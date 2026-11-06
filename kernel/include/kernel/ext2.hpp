@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/file_layout.hpp>
 #include <kernel/partition.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/ext2_htree.hpp>
@@ -41,6 +42,7 @@ class Volume {
 public:
     long open(partition::Reader, Workspace&);
     long inode(uint32_t, Inode&) const;
+    long layout(const Inode&, uint64_t page, file_pages::Layout&) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;
     long lookup(const Inode& directory, const char*, Inode&) const;

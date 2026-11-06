@@ -1,3 +1,5 @@
+#include <kernel/file_pages.hpp>
+#include <kernel/vfs_nodes.hpp>
 #include <kernel/random.hpp>
 #include <kernel/network_socket.hpp>
 #include <kernel/scheduler_stats.hpp>
@@ -44,7 +46,8 @@ long dispatch(x86::InterruptFrame& frame) {
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
     case TU_COMPATIBILITY:
-        if (a > UINT32_MAX || c || d || e || frame.r9) return -TU_EINVAL;
+        if (a > UINT32_MAX || c || d || e || frame.r9)
+            return -TU_EINVAL;
         return compatibility::control(unsigned(a), b);
     case TU_NAMESPACE:
         if (e || frame.r9 || c > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX)
@@ -59,7 +62,8 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return hardware_query(a);
     case TU_THREAD_AFFINITY:
-        if (c || d || e || frame.r9) return -TU_EINVAL;
+        if (c || d || e || frame.r9)
+            return -TU_EINVAL;
         return thread_affinity(a, b);
     case TU_CLOCK_REFERENCE:
         if (c || d || e || frame.r9)
@@ -205,13 +209,22 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_PIPE2:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::pipe);
     case TU_GETRANDOM: {
-        if (c & ~uint64_t(3)) return -TU_EINVAL;
-        struct Output { Space& space; uintptr_t address; } output{*current_task()->process->space, a};
-        if (b && !valid_range(a, b)) return -TU_EFAULT;
-        vfs::Transfer transfer{&output, [](void* p, size_t offset, const void* data, size_t bytes) {
-            auto& out = *static_cast<Output*>(p);
-            return copy_to(out.space, out.address + offset, data, bytes);
-        }, nullptr};
+        if (c & ~uint64_t(3))
+            return -TU_EINVAL;
+
+        struct Output {
+            Space& space;
+            uintptr_t address;
+        } output{*current_task()->process->space, a};
+
+        if (b && !valid_range(a, b))
+            return -TU_EFAULT;
+        vfs::Transfer transfer{&output,
+                               [](void* p, size_t offset, const void* data, size_t bytes) {
+                                   auto& out = *static_cast<Output*>(p);
+                                   return copy_to(out.space, out.address + offset, data, bytes);
+                               },
+                               nullptr};
         return random::read(transfer, b, c & 1);
     }
     case TU_PPOLL:
@@ -375,11 +388,49 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FD_RIGHTS_LIMIT:
     case TU_FCNTL:
         return file_syscall(int(frame.rax), a, b, c, d, e);
-    case TU_MMAP:
-        if (d == TU_MAP_SHARED && (c & ~3ull))
+    case TU_MSYNC:
+        // ASYNC may complete synchronously; INVALIDATE has no separately cached
+        // userspace copy to refresh. Both modes share the canonical file pages.
+        if ((c & ~7ull) || !(c & 5) || (c & 5) == 5 || !b || b > top - bottom - 4095)
             return -TU_EINVAL;
-        if (d == TU_MAP_SHARED)
-            return ipc::shared_map(int(e), a, b, unsigned(c), frame.r9);
+        return sync_file_range(*p.space, a, (b + 4095) & ~uint64_t(4095));
+    case TU_MMAP:
+        if ((c & ~7ull) || (c & 6) == 6)
+            return -TU_EINVAL;
+        if (d == TU_MAP_SHARED || d == TU_MAP_PRIVATE) {
+            vfs::Descriptor description;
+            auto result = vfs::pin_description(*p.files, int(e), 0, description);
+            if (result)
+                return result;
+            auto& file = *description.file;
+            if (file.node && file.node->file_source && file.operations == file.node->operations) {
+                const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
+                const auto rights = description.rights;
+                const auto restrictions = vfs::mount_restrictions(file.entry);
+                unsigned allowed = 0;
+                if (mode != TU_O_WRONLY && (rights & TU_RIGHT_READ) &&
+                    (rights & TU_RIGHT_MAP_READ)) {
+                    allowed = user::read;
+                    // Mutable file pages can have shared writable aliases.
+                    // Executable mappings retain the immutable image path until
+                    // V7 qualifies demand-paged executable ownership.
+                    if (d == TU_MAP_PRIVATE ||
+                        (mode == TU_O_RDWR && (rights & TU_RIGHT_WRITE) &&
+                         (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
+                        allowed |= user::write;
+                }
+                result = allowed
+                             ? map_file(*p.space, a, b, unsigned(c), file, *file.node->file_source,
+                                        frame.r9, d == TU_MAP_SHARED, allowed)
+                             : -TU_EACCES;
+                vfs::put(description.file);
+                return result;
+            }
+            vfs::put(description.file);
+            return d == TU_MAP_SHARED && !(c & ~3ull)
+                       ? ipc::shared_map(int(e), a, b, unsigned(c), frame.r9)
+                       : -TU_ENOTSUP;
+        }
         if (d != (TU_MAP_PRIVATE | TU_MAP_ANONYMOUS) || int64_t(e) != -1 || frame.r9 ||
             (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
@@ -409,9 +460,15 @@ long dispatch(x86::InterruptFrame& frame) {
             auto* current = thread::current();
             if (!current || !thread::run_statistics(*current, sample))
                 return -TU_ENOTSUP;
-            const tunix_wake_stats stats{1, sizeof(tunix_wake_stats), sample.wake_samples,
-                sample.wake_ns, sample.wake_max_ns, sample.runnable_samples,
-                sample.runnable_ns, sample.runnable_max_ns, sample.clock_regressions};
+            const tunix_wake_stats stats{1,
+                                         sizeof(tunix_wake_stats),
+                                         sample.wake_samples,
+                                         sample.wake_ns,
+                                         sample.wake_max_ns,
+                                         sample.runnable_samples,
+                                         sample.runnable_ns,
+                                         sample.runnable_max_ns,
+                                         sample.clock_regressions};
             return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
         }
         if (a == TU_ARCH_THREAD_STATS) {

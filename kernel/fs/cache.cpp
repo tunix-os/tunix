@@ -138,7 +138,8 @@ static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owne
                 auto& entry = entries[slot];
                 if (object.kind == Kind::data && slot < metadata_reserve)
                     continue;
-                if (entry.pins || dirty(entry) || (entry.object && failure(*entry.object)))
+                if (entry.pins || dirty(entry) ||
+                    (entry.object && (entry.object->managed || failure(*entry.object))))
                     continue;
                 // At the data ceiling, replace another data page only. Neither
                 // free nor metadata slots can consume the progress reserve.
@@ -342,6 +343,8 @@ uint8_t* Lease::writable() {
         if (!dirty(entry)) {
             ++dirty_pages;
             ++entry.object->dirty_pages;
+            if (entry.object->budget_parent)
+                ++entry.object->budget_parent->descendant_dirty;
             __atomic_store_n(&entry.dirty, true, __ATOMIC_RELEASE);
         }
     }
@@ -357,7 +360,127 @@ void Lease::reset() {
     unpin(entry);
 }
 
-static long flush_impl(Object& object, uint64_t owner, bool background) {
+FramePin::FramePin(FramePin&& other) : entry_(other.entry_) {
+    other.entry_ = nullptr;
+}
+
+FramePin& FramePin::operator=(FramePin&& other) {
+    if (this != &other) {
+        reset();
+        entry_ = other.entry_;
+        other.entry_ = nullptr;
+    }
+    return *this;
+}
+
+FramePin::~FramePin() {
+    reset();
+}
+
+void FramePin::reset() {
+    if (entry_) {
+        auto* entry = static_cast<Entry*>(entry_);
+        entry_ = nullptr;
+        unpin(*entry);
+    }
+}
+
+uint64_t FramePin::physical() const {
+    return entry_ ? static_cast<Entry*>(entry_)->frame : 0;
+}
+
+bool Lease::pin_frame(FramePin& pin) {
+    if (!entry_ || pin.entry_)
+        return false;
+    auto& entry = *static_cast<Entry*>(entry_);
+    if (entry.object->kind != Kind::data || !entry.frame || !entry.initialized)
+        return false;
+    pin.entry_ = entry_;
+    entry_ = nullptr;
+    entry.contents.unlock();
+    return true;
+}
+
+long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
+                bool reset_predictor) {
+    if (!count || first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)
+        return -TU_EINVAL;
+    unsigned retired = 0;
+    {
+        if (!object.publication.try_lock())
+            return -TU_EBUSY;
+
+        struct Unlock {
+            thread::Mutex& mutex;
+
+            ~Unlock() {
+                mutex.unlock();
+            }
+        } publication{object.publication};
+
+        if (!object.writeback.try_lock())
+            return -TU_EBUSY;
+        Unlock writeback{object.writeback};
+        LockedIrq guard(index_lock);
+        if (object.exclusive != owner || object.frozen)
+            return -TU_EBUSY;
+        if (const auto error = failure(object))
+            return error;
+        auto retire = [&](Entry& entry) {
+            remove(entry);
+            entry.object = nullptr;
+            entry.initialized = false;
+            ++retired;
+        };
+        if (count <= 64) {
+            // Alias retirement usually names one or two pages. Use the identity
+            // index instead of rescanning the entire descriptor pool per fault.
+            Entry* selected[64]{};
+            for (unsigned i = 0; i < count; ++i)
+                for (auto* e = buckets[bucket(&object, first + i)]; e; e = e->next)
+                    if (e->object == &object && e->page == first + i) {
+                        if (e->pins || dirty(*e))
+                            return -TU_EBUSY;
+                        selected[i] = e;
+                        break;
+                    }
+            for (unsigned i = 0; i < count; ++i)
+                if (selected[i])
+                    retire(*selected[i]);
+        } else {
+            auto selected = [&](const Entry& entry) {
+                return entry.object == &object && entry.page >= first && entry.page - first < count;
+            };
+            for (const auto& entry : entries)
+                if (selected(entry) && (entry.pins || dirty(entry)))
+                    return -TU_EBUSY;
+            for (auto& entry : entries)
+                if (selected(entry))
+                    retire(entry);
+        }
+        if (reset_predictor)
+            object.readahead = {};
+    }
+    while (retired--)
+        release(&object);
+    return 0;
+}
+
+static long flush_impl(Object& object, uint64_t owner, bool background, bool held = false) {
+    if (!held && object.enter_flush)
+        if (auto error = object.enter_flush(object.context, background))
+            return error;
+
+    struct ExternalUnlock {
+        Object& object;
+        bool held;
+
+        ~ExternalUnlock() {
+            if (!held && object.enter_flush && object.leave_flush)
+                object.leave_flush(object.context);
+        }
+    } external{object, held};
+
     if (background ? !object.publication.try_lock() : !object.publication.lock())
         return background ? -TU_EAGAIN : -TU_EINTR;
 
@@ -475,6 +598,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background) {
                         if (dirty(entry)) {
                             --dirty_pages;
                             --object.dirty_pages;
+                            if (object.budget_parent)
+                                --object.budget_parent->descendant_dirty;
                             __atomic_store_n(&entry.dirty, false, __ATOMIC_RELEASE);
                         }
                     }
@@ -499,6 +624,10 @@ long flush(Object& object, uint64_t owner) {
     return flush_impl(object, owner, false);
 }
 
+long flush_held(Object& object, uint64_t owner) {
+    return flush_impl(object, owner, false, true);
+}
+
 long begin_publication(Object& object, unsigned pages, uint64_t owner) {
     // No VM/index/contents lock or lock needed by the backend may be held here.
     // Reserve headroom before publication; never recurse into writeback from a
@@ -518,7 +647,7 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
             else if (!object.writable || object.frozen)
                 error = -TU_EROFS;
             global = reserved_dirty + dirty_pages;
-            local = object.dirty_pages;
+            local = object.dirty_pages + object.descendant_dirty;
             if (!error && pages <= budget / 2 && local + pages <= budget / 2 &&
                 global + pages <= budget * 3 / 4) {
                 object.reserved_dirty = pages;
@@ -930,6 +1059,31 @@ long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t 
 
 size_t reclaim(size_t maximum) {
     size_t count = 0, work = 0;
+    // Managed pages may have live PTE pins. Their owner revokes translations,
+    // drains I/O and removes aliases before the normal frame scavenger runs.
+    for (auto& entry : entries) {
+        if (work == maximum)
+            break;
+        Object* owner = nullptr;
+        uint64_t page = 0;
+        {
+            LockedIrq guard(index_lock);
+            if (entry.object && entry.initialized && entry.object->reclaim_page &&
+                !failure(*entry.object)) {
+                owner = entry.object;
+                page = entry.page;
+                retain(*owner);
+            }
+        }
+        if (!owner)
+            continue;
+        ++work;
+        if (owner->reclaim_page(owner->context, page)) {
+            ++count;
+            bump(activity.reclaimed);
+        }
+        release(owner);
+    }
     for (auto& entry : entries) {
         if (work == maximum)
             break;
@@ -938,7 +1092,7 @@ size_t reclaim(size_t maximum) {
         {
             LockedIrq guard(index_lock);
             if ((!entry.object && !entry.frame) || entry.pins || dirty(entry) ||
-                (entry.object && failure(*entry.object)))
+                (entry.object && (entry.object->managed || failure(*entry.object))))
                 continue;
             retired = entry.object;
             frame = entry.frame;

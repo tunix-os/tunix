@@ -1176,6 +1176,10 @@ void* mmap(void* a, size_t n, int prot, int flags, int fd, off_t offset) {
         call(TU_MMAP, pointer(a), n, prot, flags, uintptr_t(int64_t(fd)), offset));
 }
 
+int msync(void* a, size_t n, int flags) {
+    return call(TU_MSYNC, pointer(a), n, flags);
+}
+
 int munmap(void* a, size_t n) {
     return call(TU_MUNMAP, pointer(a), n);
 }

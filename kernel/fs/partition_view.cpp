@@ -1,4 +1,5 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
 #include <tunix/abi.h>
 
@@ -173,6 +174,7 @@ long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
+    if (files) return files->route_read(offset, output, bytes);
     return cache::read(*backing_, absolute, output, bytes, owner_, extent_.offset + extent_.bytes);
 }
 
@@ -186,13 +188,15 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes) {
         block::observation::withdraw(observation_);
         observation_ = 0;
     }
-    return cache::store(*backing_, absolute, input, bytes, owner_);
+    return files ? files->route_write(offset, input, bytes)
+                 : cache::store(*backing_, absolute, input, bytes, owner_);
 }
 
 long WritableView::begin_edit(unsigned pages) {
     if (pages > cache::maximum_capacity)
         return -TU_E2BIG;
     // A filesystem block may straddle two physical cache pages.
+    if (files) return files->reserve(pages * (extent_.offset % cache::page_size ? 2 : 1));
     return backing_ ? cache::begin_publication(
                           *backing_, pages * (extent_.offset % cache::page_size ? 2 : 1), owner_)
                     : -TU_EINVAL;
@@ -203,12 +207,16 @@ void WritableView::end_edit() {
 }
 
 long WritableView::flush() {
-    return backing_ ? cache::flush(*backing_, owner_) : -TU_EINVAL;
+    return files ? files->sync() : backing_ ? cache::flush(*backing_, owner_) : -TU_EINVAL;
 }
 
 long WritableView::close() {
     if (!backing_)
         return 0;
+    // The inode domain owns the mask callback lifetime. Its destructor withdraws
+    // that callback before this view may release the physical writer epoch.
+    if (files)
+        return -TU_EBUSY;
     cache::drain_readahead(*backing_);
     if (auto error = flush()) {
         block::observation::failed(observation_);

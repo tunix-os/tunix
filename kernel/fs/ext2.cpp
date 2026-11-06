@@ -53,6 +53,10 @@ long Volume::open(partition::Reader reader, Workspace& work) {
         u32(s + 24) > 2 || u32(s + 28) != u32(s + 24))
         return -TU_ENOTSUP;
     v.block_bytes_ = 1024u << u32(s + 24);
+    // A filesystem block must be independently addressable by the device.
+    // 512e remains supported; only the advertised logical sector size matters.
+    if (v.block_bytes_ < reader.sector_bytes)
+        return -TU_ENOTSUP;
     v.inodes_ = u32(s);
     v.blocks_ = u32(s + 4);
     v.first_ = u32(s + 20);
@@ -427,6 +431,21 @@ long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const 
     }
     physical = block;
     return block ? allocated(block) : 0;
+}
+
+long Volume::layout(const Inode& node, uint64_t page, file_pages::Layout& result) const {
+    result = {};
+    if (page > UINT64_MAX / 4096 || page * 4096 >= node.size)
+        return -TU_EINVAL;
+    for (unsigned offset = 0; offset < 4096 && page * 4096 + offset < node.size;
+         offset += block_bytes_) {
+        uint32_t physical;
+        if (auto error = map(node, (page * 4096 + offset) / block_bytes_, physical))
+            return error;
+        if (physical)
+            result.extents[result.count++] = {uint64_t(physical) * block_bytes_, offset, block_bytes_};
+    }
+    return 0;
 }
 
 long Volume::read(const Inode& node, uint64_t offset, void* output, size_t count) const {

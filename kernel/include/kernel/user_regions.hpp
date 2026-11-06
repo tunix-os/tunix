@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace kernel::file_pages { struct Source; }
 namespace kernel::user {
 struct Backing;
 struct Space;
@@ -35,6 +36,7 @@ struct Region {
     Space* mapping_space = nullptr;
     Region* mapping_previous = nullptr;
     Region* mapping_next = nullptr;
+    file_pages::Source* file_source = nullptr;
     size_t gap = 0; ///< Cached largest internal free gap for allocation search.
 };
 

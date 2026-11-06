@@ -7,6 +7,7 @@ namespace kernel::thread {
 class Mutex;
 }
 
+namespace kernel::file_pages { struct Source; }
 namespace kernel::vfs {
 struct Directory;
 struct Filesystem;
@@ -104,6 +105,7 @@ struct Node {
     unsigned references = 1;
     void (*destroy)(Node*) = nullptr;
     thread::Mutex* metadata_lock = nullptr;
+    file_pages::Source* file_source = nullptr; ///< Canonical regular-file residency, owned by inode.
     Directory* children = nullptr;
     uint64_t links = 0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
 };

@@ -16,9 +16,12 @@ back without exposing aliases. Stale owner tokens cannot read, flush or release 
 new epoch. Failed publication retains poisoned cache/media ownership.
 
 Namespace changes take the VFS topology writer. Each disk mount also has a
-sleepable reader/writer lock: reads coexist; allocation, append and metadata
-changes serialize. Inode metadata has a short separate lock for permission/stat
+sleepable reader/writer lock plus a file-ownership domain. The domain currently
+serializes same-filesystem backend operations, mapping preparation and ownership
+retirement; finer read/allocation concurrency is later tuning work. Inode metadata has a short separate lock for permission/stat
 snapshots. No descriptor-table or file-position mutex spans backend I/O or waits.
+Regular files use the [canonical file cache and mapping contracts](vm-cache.md);
+metadata and unowned disk slices retain physical cache identities.
 The initial implementation favors explicit ownership over parallel same-volume
 mutation; fine-grained directory/allocation locking remains an optimization.
 
@@ -105,6 +108,13 @@ reclamation split larger work into bounded edits. Ext2 writes stage up to sixtee
 filesystem blocks per edit; FAT32 writes accept up to 64 KiB and use geometry-bounded
 growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skipping;
 FAT keeps checked chain cursors, invalidated by chain mutation.
+
+Faultable user copies run outside the filesystem I/O guard. A separate mutation
+reservation retains whole-call append/write serialization and the prepaid staging
+buffer while input pages are copied; read faults must not acquire that reservation.
+Readers stage a bounded chunk under the I/O guard and release it before copyout.
+The open-description position reservation still spans the full operation, and
+completed prefixes retain ordinary short-I/O semantics.
 
 New allocations have a data-before-metadata fence: final new-block/cluster bytes
 are durable before existing metadata makes them reachable. A block freed within

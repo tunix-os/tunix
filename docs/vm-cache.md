@@ -1,8 +1,7 @@
 # Shared cache and VM backing contracts
 
-This document records the shared cache, range-I/O and writeback contracts.
-File-backed user mappings and inode-keyed resident data remain
-later work of the private `docs/vm-cache-plan.md` implementation note.
+This document records canonical file-page ownership, regular-file mappings,
+range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
 
 ## Identity and authority
 
@@ -12,14 +11,23 @@ hold references. The context owns all mount/device lifetime needed by callbacks.
 Two aliases of one backing must obtain the same Object. Namespace views, open
 files and capabilities determine access independently; a cache hit grants none.
 
-The current disk adapter publishes exactly one Object per registered device.
-Partition slices translate offsets into that common identity. Writable ext2 and
-FAT32 continue using this canonical physical cache. Creating a second
-inode-indexed writable cache above it is forbidden. V6 migration must quiesce old
-aliases, transfer ownership and invalidate overlapping physical data pages before
-publishing file objects. Metadata keeps physical identities. Read-only file
-objects also need an explicit stable source epoch; read-only mount flags alone
-do not prevent writes through other aliases.
+The disk adapter publishes one physical Object per registered device. Metadata
+and nonresident file data use that object. Each ext2/FAT32 regular inode also owns
+a stable file Object keyed by logical 4-KiB page. A resident file page takes sole
+ownership of its allocated 512-byte disk slices. Partition reads/writes route
+those slices to the file page; physical writeback masks them out. Stale physical
+bytes are never returned or written through the normal partition adapter.
+
+Ownership transitions share a per-filesystem sleeping domain gate. Fill drains
+pending physical data before installing masks. Retirement revokes cache-backed
+PTEs, completes shootdowns, flushes dirty file data, invalidates physical aliases,
+then returns slices to physical ownership. Recorded extents let file writeback
+submit sector-aligned I/O without recursively entering the filesystem. Sparse
+holes have no disk extent; shared write faults allocate them before granting a
+writable PTE. Extent validation rejects logical/physical overlap and overflow.
+Filesystem blocks must be at least the device logical sector size: ext2 1/2-KiB
+blocks remain valid on 512e, but not on 4Kn. Read-only sources retain frozen media
+leases, so their clean physical copies cannot diverge through another writer.
 
 ## Page state and ordering
 
@@ -35,10 +43,10 @@ the durability fence succeeds; a later version survives an older completion.
 Non-EAGAIN write/fence failures poison the backing and retain its pages. Failed
 reads do not poison the medium. No timeout or peer death proves DMA retirement.
 
-Only clean, unpinned, nonfailed entries may be replaced or reclaimed. Anonymous
+Only clean, unpinned, nonfailed entries may be directly replaced or reclaimed. Anonymous
 memory, shared-memory objects, service mappings and MMIO are not candidates for
-this file-cache reclaim. Future mapped file pages require reverse mappings and
-completed TLB invalidation before physical-frame reuse.
+this file-cache reclaim. Managed file entries bypass generic victim selection. The owner callback runs
+outside cache locks and retires mappings before invalidating residency.
 
 The index lock protects identity, admission and pins only. Backend I/O, allocation,
 reference destruction and page release must happen outside it. Contents leases
@@ -52,16 +60,64 @@ preflight checks every entry before invalidating anything; stale epochs fail.
 A freeze is distinct from a read-only permission. Final backing destruction and
 filesystem teardown remain sleepable operations outside VM and cache locks.
 
-## Later VM integration
+`Lease::pin_frame` transfers a dynamically allocated data frame's resident pin
+without retaining its contents lock. `FramePin` is move-only and its destructor
+only returns the index pin; it never invokes a filesystem callback. It grants no
+write or mapping authority. A VM adapter must revoke translations before releasing
+its final pin, and separately coordinate writable PTEs with dirty writeback.
 
-File-backed fault preparation pins the backing and captures its range generation,
-then releases topology locks before I/O. Installation revalidates generation,
-permissions and file size. Truncate blocks new conflicting work, invalidates file
-pages and mappings, completes shootdowns, and only then permits block reuse.
-MAP_PRIVATE uses anonymous COW; MAP_SHARED participates in dirty tracking,
-including writes through existing PTEs. Executable snapshot/image leases stay in
-force until demand-paged execution is separately qualified. Unifying accounting
-must not make anonymous/shared pages eligible for file-cache eviction.
+`invalidate` preflights a complete page interval before removing clean aliases.
+Any pinned/dirty/failed state refuses retirement without partial invalidation.
+Callers exclude new accesses and drain speculation first; reference destruction
+happens after cache locks are dropped. The API does not supply sub-page ownership
+or mapped-page shootdown automatically.
+
+## File mappings and lock order
+
+Regular ext2/FAT32 descriptors support MAP_SHARED and MAP_PRIVATE. Both require
+readable descriptions and READ/MAP_READ rights. Shared writable admission also
+requires a writable description, WRITE/MAP_WRITE rights and a writable original
+attachment. Private COW writes require no disk-write authority. The permission ceiling survives mprotect, fork and descriptor close. Regular
+file mappings are nonexecutable in this stage: mutable shared aliases cannot
+back executable translations. Executables retain the existing immutable image
+path until demand-paged executable ownership is qualified separately. W^X
+remains enforced. Mapping ownership pins the open description, inode and
+mount until a sleepable reaper drops the final backing reference.
+
+File faults capture backing/offset/generation under VM locks, prepare cache data
+outside those locks, then revalidate before installation. Shared write faults
+reserve mutation authority, allocate holes and clear privilege bits before dirty
+admission and writable-PTE publication. Writeback first write-protects shared
+aliases and waits for shootdowns. The next store must fault and mark dirty again;
+no dirty-bit sampling race can silently lose an already writable alias.
+
+Lock order is mutation reservation (writers), filesystem domain, filesystem I/O
+lease or VM topology, then page locks. Backend fill and checked user copies never
+run with VM topology or filesystem I/O locks held. Reverse-map publication uses
+a short membership lock; retirement snapshots space pins before taking topology.
+Fork retries outside topology when retirement closes new-space publication.
+Splits in an already pinned space reserve membership capacity before commit.
+
+Truncate withdraws cached aliases before block reuse; complete pages beyond EOF
+are removed even from private COW mappings and later accesses deliver SIGBUS.
+Private prefixes survive; partial-page tails are zeroed without modifying a fork
+sibling's private frame. OOM during private tail copying can return ENOMEM after
+the backend size change, just as backend truncation can report partial progress.
+Regrowth refaults from the current inode rather than resurrecting freed data.
+Reclaim leaves private anonymous COW frames alone. Immutable exec snapshots and
+image leases retain their existing separate semantics; this is not demand-paged
+exec from mutable filesystem backing.
+
+`msync(MS_SYNC)` flushes the owning filesystem domain and reports errors.
+MS_ASYNC currently completes synchronously; MS_INVALIDATE is accepted with either
+mode because aliases already share canonical bytes. munmap is not an fsync.
+The initial reverse-map bound is 256 regions per inode (including fork/splits),
+and file residency is bounded to 1,024 pages per filesystem within the shared
+cache budget. Eviction selects the oldest eligible resident. Per-filesystem gate
+serialization, per-page extent I/O and coarse sync scope are deliberate initial
+limits; finer concurrency and inode-aware readahead remain tuning work.
+Shared file-backed futex keys are rejected; process-private futexes remain usable.
+Inode-keyed shared wait subscriptions and truncate cancellation are separate work.
 
 ## V2 implementation boundary
 
@@ -80,12 +136,12 @@ contention evidence and remain tuning work. The fixed descriptor ceiling bounds
 all scans, while batched flush selection avoids a lock acquisition per clean
 entry. Writeback scratch stays bounded to 128 references and versions per batch.
 
-Read-only and writable partition views now use the generic buffered-read helper,
-so ext2/FAT32 exercise it in production without a second writable file-data copy.
+Partition views use generic physical reads for unowned slices; regular buffered
+file reads use the same canonical pages as user mappings.
 Kernel tests cover same-page concurrent fill, exact cross-page reads, dynamic
 frame return, budget refusal, allocation OOM, multi-batch fences and the existing
-stale-epoch/dirty-version/failure-retention cases. File-backed user mmap, reverse
-mappings and inode-based data migration remain V6 work. Buffered overwrite
+stale-epoch/dirty-version/failure-retention cases. Live filesystem tests cover mapped coherence, COW, fork, EOF, truncate, retained
+open descriptions, bounded reclaim and concurrent writeback. Buffered overwrite
 writeback is described below.
 
 ## Range I/O and speculative reads
@@ -133,6 +189,8 @@ cache frames or entry pins; subsequent allocation can still fail. Failed/uncerta
 backing remains charged and cannot
 be silently dropped to satisfy another writer. Dirty counts and reservations are
 maintained under the index lock; admission does not scan every cache descriptor.
+Managed inode dirties are separately charged to their physical parent for
+filesystem-wide admission, without misclassifying them as physical-cache dirties.
 
 A successful admission holds the Object's publication mutex. The caller must
 stay within its reserved bound and pair it with `end_publication`, including on

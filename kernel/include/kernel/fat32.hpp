@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/file_layout.hpp>
 #include <kernel/partition.hpp>
 
 namespace kernel::fat32 {
@@ -35,6 +36,7 @@ public:
         uint32_t cluster = 0, index = 0;
     };
 
+    long layout(const Entry&, uint64_t page, file_pages::Layout&) const;
     long read(const Entry&, uint64_t offset, void*, size_t bytes, ReadCursor* = nullptr) const;
     long lookup(const Entry& directory, const char*, Entry&) const;
 

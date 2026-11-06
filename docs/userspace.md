@@ -81,8 +81,10 @@ Anonymous mmap reserves zero-fill regions without allocating data pages. Immutab
 ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
 Backing metadata is shared across fork/splits; resident frames belong to
 reference-counted PTEs. Fork shares resident pages COW; untouched pages remain
-absent. No swap, reclaim, writable file mappings or cross-process file-page cache
-is implemented. Fault allocation failure currently becomes SIGSEGV.
+absent. No swap or anonymous-page reclaim is implemented. Regular ext2/FAT32 mappings
+share canonical reclaimable file pages; MAP_PRIVATE writes use anonymous COW.
+See [file mapping contracts](vm-cache.md). Anonymous allocation failure becomes
+SIGSEGV; file EOF faults deliver SIGBUS.
 
 A writer-preferring sleeping topology lock protects region/ancestor lifetimes.
 Uncontended readers use per-CPU counters; their lease tokens retain the original
@@ -92,8 +94,14 @@ sleeping mutexes. Independent page domains can populate, COW and copy concurrent
 same-page operations serialize through shootdown and alias access. Ancestor
 publication uses compare/exchange; losers release their private prepared table.
 Mapping edits, fork and permission changes require an exclusive topology lease.
-No copy retains an alias after its page lock, and copyout retains topology through
-the complete operation so fork cannot write-protect its frame mid-copy.
+Immutable-source misses now pin the backing, prepare bytes without VM locks,
+and revalidate the address-space generation, backing identity and logical offset
+before installing a PTE. Discarded preparations release frames and backing pins
+outside topology locks. The CPL3 checked-copy helper uses this same source path.
+Checked copies preflight source misses outside topology, then retain topology
+through the actual complete copy so fork cannot write-protect its frame mid-copy.
+No copy retains an alias after its page lock. Regular-file faults use this preparation path with filesystem ownership
+exclusion; shared write faults additionally admit dirty state before publication.
 A valid buffer can still receive a partial copy if later page population runs out
 of memory. Futex admission populates before taking queue locks; wait predicates
 remain IRQ-masked, nonfaulting reads. Empty ancestors persist until space exit.
@@ -123,7 +131,9 @@ fatal; user exceptions on ordinary stacks become process signals.
 
 Returns initially use IRETQ. Signal contexts cannot import privileged selectors,
 IOPL, NT, or VM flags. User RIP must be executable; ordinary user pages obey W^X.
-Anonymous `mmap`, `munmap`, and `mprotect`, including PROT_NONE, are supported.
+Anonymous and regular ext2/FAT32 `mmap`, `munmap`, and `mprotect`, including
+PROT_NONE, are supported. File mappings also support `msync`; see
+[permission and synchronization limits](vm-cache.md).
 The loader checks ELF sizes, ranges, alignment, segment permissions, and entry.
 ET_EXEC and ET_DYN/PIE are supported. The kernel handles static relative
 relocations and PT_TLS, and maps PT_INTERP through the immutable VFS. Main images,

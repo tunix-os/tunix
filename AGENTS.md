@@ -2196,6 +2196,21 @@ O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal befor
 replacement data, and invalidate FAT chain hints on every relevant mutation. Internal range contents locks use
 increasing page order; public leases must not nest. Drain speculative work before
 media-view retirement, and never synchronize while holding a publication gate.
-Do not introduce an incoherent inode cache or claim file-backed mmap support. `benchmark-storage`
+Do not introduce an independently writable physical/inode alias. `benchmark-storage`
 uses disposable images and 9950X affinity; run it sequentially without builds or
 stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and preserve raw results.
+
+
+V6 uses canonical inode/page residency and 512-byte physical ownership masks;
+read `docs/vm-cache.md` before changing those transitions. ext2 rejects blocks
+smaller than the logical device sector size (512e remains supported). File domain
+exclusion precedes VM topology/backend I/O; mutation reservations precede the
+domain. Never retain filesystem I/O leases across Transfer callbacks or VM locks
+across backend preparation. Shared writeback revokes writable PTEs before taking
+its snapshot. Preserve fork retirement retries, reverse-map quotas, private COW,
+EOF SIGBUS, partial-tail handling and deferred final File release. Failed fills
+also retain indexed references and must retire during Source destruction.
+`test-ext2-write[-uefi]` and `test-fat32-write[-uefi]` include file mmap, pressure
+and concurrent writeback/truncate/fork coverage; NVMe variants reuse these tests.
+`EXT2_BLOCK_BYTES=1024|2048|4096` selects ext2 geometry. Run the full host suite,
+required/AUTO/masked service profiles and sequential storage/power regressions.

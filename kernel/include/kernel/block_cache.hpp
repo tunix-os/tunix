@@ -8,4 +8,8 @@ namespace kernel::cache {
 // The adapter accepts whole 4-KiB pages. ReadOnlyView slices translate to this
 // parent identity, including when partition boundaries are not page aligned.
 Object* block_object(const block::Device&);
+/// Sector-aligned inode-owner I/O bypasses physical residency, under the same media epoch.
+long device_io(Object&, uint64_t offset, void*, size_t bytes, bool write, uint64_t owner);
+long device_flush(Object&, uint64_t owner);
+
 }

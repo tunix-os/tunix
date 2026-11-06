@@ -46,14 +46,44 @@ struct Object {
     long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
     unsigned dirty_pages = 0;    ///< Indexed dirty pages, protected by the cache index.
+    unsigned descendant_dirty = 0; ///< Managed inode pages charged to this filesystem.
     unsigned reserved_dirty = 0; ///< Protected by the cache index and publication gate.
     thread::Mutex publication{}; ///< Excludes writeback during a prepared edit's publication.
     Readahead readahead{};       ///< Predictor protected by the cache index.
+    bool (*reclaim_page)(void*, uint64_t) = nullptr; ///< Called outside cache locks.
+    bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
+    Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
+    long (*enter_flush)(void*, bool background) = nullptr;
+    void (*leave_flush)(void*) = nullptr;
+    void* mask_context = nullptr;
+    unsigned (*owned_sectors)(void*, uint64_t page) = nullptr; ///< Physical adapter only.
     unsigned frozen = 0;         // Atomic snapshots; writers hold writeback + index lock.
 };
 
 void retain(Object&);
 void release(Object*);
+
+/** Resident-frame pin without a contents lock. Used by VM ownership adapters,
+ * never as independent write authority. An adapter must revoke all translations
+ * before returning the final pin and must serialize writable mappings against
+ * writeback. Destruction only drops an index pin; it invokes no backend callback.
+ */
+class FramePin {
+public:
+    FramePin() = default;
+    FramePin(const FramePin&) = delete;
+    FramePin& operator=(const FramePin&) = delete;
+    FramePin(FramePin&&);
+    FramePin& operator=(FramePin&&);
+    ~FramePin();
+    void reset();
+    uint64_t physical() const;
+    explicit operator bool() const { return entry_ != nullptr; }
+
+private:
+    friend class Lease;
+    void* entry_ = nullptr;
+};
 
 // A lease serializes page contents. Drop it before flush/reclaim or acquiring
 // another page; filesystem transactions must stage multi-page changes separately.
@@ -70,6 +100,9 @@ public:
     // Grants write access and marks dirty before returning the pointer.
     uint8_t* writable();
     void reset();
+    /// Transfer this lease's resident pin, releasing its contents lock. Only
+    /// dynamically backed data pages qualify; metadata reserve pages do not.
+    bool pin_frame(FramePin&);
 
     explicit operator bool() const {
         return entry_ != nullptr;
@@ -94,7 +127,17 @@ long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0,
  * skips the backend read; partial pages retain untouched bytes. Caller holds
  * publication admission and the backing epoch. Errors may leave a dirty prefix. */
 long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner = 0);
+/** Retire clean physical aliases in a half-open page interval, atomically.
+ * The caller pins the object, excludes new accesses and has drained speculation.
+ * Dirty/pinned/failed state is refused, never flushed or partially invalidated.
+ * Final object references are released outside all cache locks.
+ */
+/// Ownership retirement may preserve the predictor when disk layout is unchanged.
+long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
+                bool reset_predictor = true);
 long flush(Object&, uint64_t owner = 0);
+/// Trusted extent owner already holds the external flush gate.
+long flush_held(Object&, uint64_t owner = 0);
 /** Reserve publication of a bounded prepared edit. Call with no page leases;
  * may perform writeback to reduce dirty pressure before returning. Success holds
  * the publication gate until end_publication(). Never call flush while holding

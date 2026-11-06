@@ -1298,7 +1298,7 @@ $(BUILD_DIR)/tests/rtc_test: tests/rtc_test.cpp kernel/include/kernel/rtc.hpp
 ext2-write-images: check-qemu
 	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/ext2-write" EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-ext2-write test-ext2-write-uefi: ext2-write-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --ext2-block-bytes "$(or $(EXT2_BLOCK_BYTES),1024)" $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/ext2-write/userspace" --disk "$(BUILD_DIR)/ext2-write/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2-write/results"
 
@@ -1314,7 +1314,7 @@ $(BUILD_DIR)/tests/exec_policy_test: tests/exec_policy_test.cpp kernel/include/k
 privileged-images: check-qemu
 	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/privileged" PRIV_EXEC_TEST=1 EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-privileged-exec test-privileged-exec-uefi: privileged-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --ext2-block-bytes "$(or $(EXT2_BLOCK_BYTES),1024)" $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/privileged/userspace" --disk "$(BUILD_DIR)/privileged/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/privileged/results"
 
@@ -2329,5 +2329,13 @@ test: test-cache-readahead
 test-cache-readahead: $(BUILD_DIR)/tests/cache_readahead_test
 	$<
 $(BUILD_DIR)/tests/cache_readahead_test: tests/cache_readahead_test.cpp kernel/include/kernel/cache_readahead.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-file-layout
+test: test-file-layout
+test-file-layout: $(BUILD_DIR)/tests/file_layout_test
+	$<
+$(BUILD_DIR)/tests/file_layout_test: tests/file_layout_test.cpp kernel/include/kernel/file_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"

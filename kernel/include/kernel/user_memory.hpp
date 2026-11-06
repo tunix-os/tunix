@@ -4,6 +4,8 @@
 #include <kernel/user_regions.hpp>
 #include <kernel/vfs_image.hpp>
 
+namespace kernel::vfs { struct File; }
+namespace kernel::file_pages { struct Source; }
 namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
 constexpr uintptr_t top = 0x00007ffffffff000ull;
@@ -118,6 +120,14 @@ uint64_t layout_random();         // Fortuna when ready; early boot retains a no
  */
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
                const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset);
+enum class FileRevoke { write_protect, evict, truncate };
+/// Caller owns the file domain; closes map publication and completes shootdowns.
+/// write_protect/evict use logical page ranges. truncate uses first as byte EOF
+/// and ignores count, preserving valid private COW prefixes.
+long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke);
+long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
+              vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed);
+long sync_file_range(Space&, uintptr_t address, size_t bytes);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;

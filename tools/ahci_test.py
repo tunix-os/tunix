@@ -268,6 +268,7 @@ def run(args):
         if not args.uefi:
             assert payload not in args.disk.read_bytes(), 'root demo unexpectedly embedded'
     if args.ext2_indexed: label += '-indexed'
+    if args.ext2_block_bytes != 1024: label += f'-block{args.ext2_block_bytes}'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
@@ -283,7 +284,7 @@ def run(args):
             if args.profile in ('fat32', 'fat32-write'):
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
             if args.profile in ('ext2', 'exec', 'ext2-write'):
-                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed))
+                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed, block=args.ext2_block_bytes))
             if args.profile in ('root', 'root-recovery'):
                 path.unlink()
                 if n == 0 and args.root_source:
@@ -577,6 +578,7 @@ if __name__ == '__main__':
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
     parser.add_argument('--compatibility', action='store_true', help='require signed compatibility/provider and shared-ext2 tests')
+    parser.add_argument('--ext2-block-bytes', type=int, choices=[1024, 2048, 4096], default=1024)
     parser.add_argument('--ext2-indexed', action='store_true', help='exercise dir_index and resize_inode fixtures')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')

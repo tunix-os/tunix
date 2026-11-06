@@ -1,4 +1,5 @@
 #include <kernel/ext2.hpp>
+#include <tunix/abi.h>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,17 @@ int main(int argc, char** argv) {
     if (error) {
         printf("open error %ld\n", error);
         return 1;
+    }
+    // The same on-disk bytes on native 4-KiB logical sectors must reject
+    // sub-sector filesystem blocks, while 4-KiB ext2 remains admissible.
+    {
+        auto native = disk.reader();
+        native.sector_bytes = 4096;
+        native.sectors = disk.data.size() / 4096;
+        auto native_work = std::make_unique<ext2::Workspace>();
+        ext2::Volume candidate;
+        const auto result = candidate.open(native, *native_work);
+        assert(volume.block_bytes() < 4096 ? result == -TU_ENOTSUP : result == 0);
     }
     ext2::Inode root, hello, hard, payload, sparse, link, acl;
     assert(!volume.inode(2, root));

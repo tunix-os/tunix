@@ -1,4 +1,8 @@
 #include <kernel/file_cache.hpp>
+#include <kernel/file_pages.hpp>
+#include <kernel/vfs_nodes.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/thread.hpp>
@@ -420,6 +424,51 @@ void self_test() {
     reclaim(maximum_capacity);
     console::write(
         "vfs: full-page replacement skips reads and preserves partial-page neighbors passed\n");
+
+    // VM pins retain frame identity after dropping the short contents lease.
+    require(!acquire(object, 60, page));
+    FramePin mapped;
+    require(page.pin_frame(mapped) && mapped && mapped.physical() && !page);
+    require(!acquire(object, 61, page));
+    page.reset();
+    const auto before_invalidate = backing.reads;
+    require(invalidate(object, 60, 2) == -TU_EBUSY);
+    require(!acquire(object, 61, page) && backing.reads == before_invalidate);
+    page.reset(); // Failed preflight did not invalidate the other clean page.
+    FramePin moved(static_cast<FramePin&&>(mapped));
+    require(!mapped && moved);
+    reclaim(maximum_capacity);
+    require(moved.physical() && statistics().pinned == 1);
+    moved.reset();
+    require(!invalidate(object, 60, 2) && object.references == 1);
+    require(!acquire(object, 60, page) && backing.reads == before_invalidate + 1);
+    require(page.writable());
+    page.reset();
+    require(invalidate(object, 60, 1) == -TU_EBUSY);
+    require(!flush(object) && !invalidate(object, 60, 1));
+    require(invalidate(object, UINT64_MAX, 2) == -TU_EINVAL);
+    reclaim(maximum_capacity);
+    console::write("vfs: frame pins and atomic clean-alias retirement passed\n");
+
+    // A failed file fill still owns an indexed reference despite publishing no
+    // extent aliases. Final inode retirement must drain that entry too.
+    auto* storage = memory::allocate(sizeof(file_pages::Domain));
+    require(storage != nullptr);
+    auto* domain = new (storage) file_pages::Domain;
+    file_pages::Source source;
+    vfs::Node node{};
+    domain->lock();
+    source.initialize(
+        *domain, node, nullptr, 4096,
+        [](void*, uint64_t, file_pages::Layout&) -> long { return -TU_EIO; }, nullptr);
+    require(source.acquire(0, page) == -TU_EIO && source.cache.references == 2);
+    domain->unlock();
+    source.destroy();
+    require(source.cache.references == 1 && !domain->sources && !domain->resident);
+    domain->~Domain();
+    memory::deallocate(storage);
+    reclaim(maximum_capacity);
+    console::write("vfs: failed file-fill reference retirement passed\n");
 
     // Fence failure retains dirty bytes and refuses both eviction and replay.
     require(!acquire(failed, 0, page));

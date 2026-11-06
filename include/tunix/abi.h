@@ -106,6 +106,7 @@ enum tunix_syscall {
     TU_SHMCTL = 31,
     TU_SHMDT = 67,
     TU_UMASK = 95,
+    TU_MSYNC = 26,
     TU_MMAP = 9,
     TU_MPROTECT = 10,
     TU_MUNMAP = 11,

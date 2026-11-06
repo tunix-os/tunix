@@ -13,6 +13,151 @@
 
 #if TUNIX_EXT2_WRITE_TEST || TUNIX_FAT32_WRITE_TEST
 namespace {
+void mapping_check(bool ok, unsigned line) {
+    if (!ok) {
+        printf("file-mmap: failed line=%u errno=%d\n", line, errno);
+        _exit(91);
+    }
+}
+
+#define MAP_CHECK(x) mapping_check(bool(x), __LINE__)
+
+void mapping_bus(int signal, siginfo_t* info, void*) {
+    _exit(signal == SIGBUS && info->si_code == BUS_ADRERR ? 0 : 92);
+}
+
+void file_mapping_tests() {
+    int fd = open("/mnt/mapped", O_CREAT | O_EXCL | O_RDWR, 0600);
+    MAP_CHECK(fd >= 0 && !ftruncate(fd, 12288));
+    auto* a = static_cast<volatile unsigned char*>(
+        mmap(nullptr, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* b = static_cast<volatile unsigned char*>(
+        mmap(nullptr, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* c = static_cast<volatile unsigned char*>(
+        mmap(nullptr, 12288, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
+    MAP_CHECK(a != MAP_FAILED && b != MAP_FAILED && c != MAP_FAILED && !a[0] && !a[8192]);
+    a[0] = 17;
+    a[4096] = 33;
+    MAP_CHECK(b[0] == 17 && c[0] == 17);
+    c[0] = 55;
+    MAP_CHECK(a[0] == 17);
+    unsigned char byte;
+    MAP_CHECK(pread(fd, &byte, 1, 0) == 1 && byte == 17);
+    byte = 42;
+    MAP_CHECK(pwrite(fd, &byte, 1, 4096) == 1 && a[4096] == 42 && c[4096] == 42);
+    MAP_CHECK(!msync((void*)a, 12288, MS_SYNC));
+    a[0] = 18; // Writeback must re-admit this write, rather than lose its dirty state.
+    MAP_CHECK(!fsync(fd) && pread(fd, &byte, 1, 0) == 1 && byte == 18);
+    // Checked copyout into an unresolved mapping faults outside filesystem locks.
+    MAP_CHECK(pread(fd, (void*)(b + 8192), 1, 0) == 1 && a[8192] == 18);
+    MAP_CHECK(pwrite(fd, (const void*)(a + 8192), 1, 1) == 1 && a[1] == 18);
+    auto child = fork();
+    MAP_CHECK(child >= 0);
+    if (!child) {
+        a[2] = 77;
+        c[0] = 66;
+        _exit(c[0] == 66 ? 0 : 93);
+    }
+    int status;
+    MAP_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    MAP_CHECK(a[2] == 77 && c[0] == 55);
+    child = fork();
+    MAP_CHECK(child >= 0);
+    if (!child) {
+        struct sigaction action{};
+        action.sa_sigaction = mapping_bus;
+        action.sa_flags = SA_SIGINFO;
+        MAP_CHECK(!sigaction(SIGBUS, &action, nullptr));
+        byte = a[12288];
+        (void)byte;
+        _exit(94);
+    }
+    MAP_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    c[4097] = 99;
+    MAP_CHECK(!ftruncate(fd, 4097));
+    MAP_CHECK(c[0] == 55 && c[4096] == 42 && c[4097] == 0);
+    child = fork();
+    MAP_CHECK(child >= 0);
+    if (!child) {
+        struct sigaction action{};
+        action.sa_sigaction = mapping_bus;
+        action.sa_flags = SA_SIGINFO;
+        MAP_CHECK(!sigaction(SIGBUS, &action, nullptr));
+        byte = c[8192];
+        (void)byte;
+        _exit(95);
+    }
+    MAP_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    MAP_CHECK(!ftruncate(fd, 12288) && !a[8192] && !b[8192]);
+    MAP_CHECK(!mprotect((void*)(a + 4096), 4096, PROT_READ));
+    MAP_CHECK(!mprotect((void*)(a + 4096), 4096, PROT_READ | PROT_WRITE));
+    a[4096] = 70;
+    MAP_CHECK(b[4096] == 70);
+    int ro = open("/mnt/mapped", O_RDONLY);
+    MAP_CHECK(ro >= 0);
+    auto* r = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, ro, 0);
+    MAP_CHECK(r != MAP_FAILED && mprotect(r, 4096, PROT_READ | PROT_WRITE) == -1 &&
+              errno == EACCES);
+    MAP_CHECK(mprotect(r, 4096, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
+    MAP_CHECK(!munmap(r, 4096) && !close(ro));
+    MAP_CHECK(!unlink("/mnt/mapped") && !close(fd));
+    a[3] = 88;
+    MAP_CHECK(b[3] == 88 && !msync((void*)a, 4096, MS_ASYNC));
+    MAP_CHECK(!munmap((void*)(a + 4096), 4096) && !munmap((void*)a, 4096));
+    MAP_CHECK(!munmap((void*)(a + 8192), 8192) && !munmap((void*)b, 12288) &&
+              !munmap((void*)c, 12288));
+    puts(
+        "userspace: file mmap shared/private, fork, EOF, truncate, msync and retained lifetime passed");
+}
+
+struct MappingRace {
+    volatile unsigned char* data;
+    bool stop = false;
+};
+
+void* mapping_writer(void* pointer) {
+    auto& race = *static_cast<MappingRace*>(pointer);
+    while (!__atomic_load_n(&race.stop, __ATOMIC_ACQUIRE)) {
+        race.data[0] = 101;
+        sched_yield();
+    }
+    return nullptr;
+}
+
+void file_mapping_pressure_tests() {
+    constexpr size_t pages = 1100;
+    int fd = open("/mnt/mapped-pressure", O_CREAT | O_EXCL | O_RDWR, 0600);
+    MAP_CHECK(fd >= 0 && !ftruncate(fd, pages * 4096));
+    auto* a = static_cast<volatile unsigned char*>(
+        mmap(nullptr, pages * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    MAP_CHECK(a != MAP_FAILED);
+    a[0] = 101;
+    for (size_t i = 1; i < pages; ++i)
+        MAP_CHECK(a[i * 4096] == 0);
+    MAP_CHECK(a[0] == 101); // The oldest mapping must refault after bounded residency pressure.
+    MappingRace race{a};
+    pthread_t writer;
+    MAP_CHECK(!pthread_create(&writer, nullptr, mapping_writer, &race));
+    for (unsigned i = 0; i < 12; ++i) {
+        MAP_CHECK(!fsync(fd));
+        MAP_CHECK(!ftruncate(fd, 4096) && !ftruncate(fd, 12288));
+        const auto child = fork();
+        MAP_CHECK(child >= 0);
+        if (!child)
+            _exit(a[0] == 101 ? 0 : 96);
+        int status;
+        MAP_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
+    __atomic_store_n(&race.stop, true, __ATOMIC_RELEASE);
+    MAP_CHECK(!pthread_join(writer, nullptr));
+    unsigned char byte;
+    MAP_CHECK(!fsync(fd) && pread(fd, &byte, 1, 0) == 1 && byte == 101);
+    MAP_CHECK(!munmap((void*)a, pages * 4096) && !close(fd) && !unlink("/mnt/mapped-pressure"));
+    puts("userspace: file mmap bounded reclaim and concurrent writeback/truncate/fork passed");
+}
+
+#undef MAP_CHECK
+
 struct NamespaceRace {
     bool done = false, writer_failed = false, reader_failed = false;
     unsigned reads = 0;
@@ -337,6 +482,8 @@ extern "C" void filesystem_tests() {
     REQUIRE(fd >= 0 && write(fd, "persistent userspace bytes\n", 27) == 27 && !fdatasync(fd) &&
             !close(fd));
     REQUIRE(namespace_race());
+    file_mapping_tests();
+    file_mapping_pressure_tests();
     for (unsigned variant = 0; variant < 3; ++variant) {
         child = fork();
         REQUIRE(child >= 0);
@@ -477,6 +624,8 @@ extern "C" void fat32_write_tests() {
     int directory = open("/mnt/work", O_RDONLY | O_DIRECTORY);
     FAT_CHECK(directory >= 0 && !fsync(directory) && !close(directory));
     FAT_CHECK(namespace_race());
+    file_mapping_tests();
+    file_mapping_pressure_tests();
     printf("userspace: writable FAT32 names, identity, lifetime and persistence passed\n");
 }
 #endif

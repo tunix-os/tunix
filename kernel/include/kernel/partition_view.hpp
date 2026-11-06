@@ -2,6 +2,7 @@
 #include <kernel/partition.hpp>
 #include <kernel/block_cache.hpp>
 
+namespace kernel::file_pages { struct Domain; }
 namespace kernel::partition {
 // Kernel-only read access, not a mounted filesystem or a device grant. Copies of
 // slices share the physical disk's cache identity; no partition-relative aliases.
@@ -22,6 +23,7 @@ public:
     void reset();
 
 private:
+    friend struct file_pages::Domain;
     cache::Object* backing_ = nullptr;
     Extent extent_{};
     uint32_t sector_bytes_ = 0;
@@ -49,11 +51,13 @@ public:
     long begin_edit(unsigned pages);
     void end_edit();
     long flush();
+    file_pages::Domain* files = nullptr; ///< Trusted inode-owner routing, installed once.
     long close();
     Reader reader() const;
     void poison(long);
 
 private:
+    friend struct file_pages::Domain;
     cache::Object* backing_ = nullptr;
     Extent extent_{};
     uint32_t sector_bytes_ = 0;

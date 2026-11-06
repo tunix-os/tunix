@@ -164,3 +164,35 @@ The canonical physical cache remains intentional through V5. Inode ownership,
 sub-page alias retirement and file-backed mmap move together in V6; filesystem
 I/O serialization, cold-cache controls and wider concurrency tuning remain
 explicit limits, not implied by these throughput improvements.
+
+## V6 qualification
+
+`build/storage-v6-qualified-ahci/` and `build/storage-v6-qualified-nvme/`
+retain sequential, pinned two-vCPU 9950X runs with unchanged host-cache policy,
+exact persisted bytes, e2fsck, affinity and image/counter evidence. Writes include
+all allocation barriers and final fsync; reads include byte verification.
+
+| 8-MiB fresh-file sample | AHCI | NVMe |
+| --- | --- | --- |
+| Write plus fsync | 41.6 ms | 35.6--35.8 ms |
+| Read/verify passes | 30.0--30.8 ms | 30.5--32.6 ms |
+
+Writes retain V5 throughput. Large sequential reads are slower than V5's
+15.2--20.6 ms (AHCI) and 15.5--17.1 ms (NVMe). The new path fills canonical inode
+pages through physical extents, manages sub-page ownership, and bounds inode
+residency to 4 MiB per filesystem. Logical multi-page fill/readahead and finer
+concurrency remain V7 tuning work; these measurements do not justify a read-speed
+improvement claim. Cache-fitting 2-MiB repeat reads took about 2.9--3.5 ms.
+
+Early V6 samples exposed newest-page eviction, unconditional clean-retirement
+fences, predictor resets and full-cache/list scans per eviction. Oldest-page
+selection, conditional fences, preserved forward speculation, indexed interval
+retirement and intrusive residency indexes removed that avoidable work. Earlier
+`build/storage-v6-*` directories retain those diagnostic comparisons.
+
+Cache fill/read-request counters now include inode callbacks as well as physical
+callbacks, so their totals are not directly comparable to the physical-only V5
+counts as hardware I/O counts. The fixtures report zero fill errors and pressure;
+filesystem checks and exact readback passed, including concurrent files and
+changed-pattern overwrite. These remain virtual-device samples, not hardware or
+Linux/FreeBSD comparisons.

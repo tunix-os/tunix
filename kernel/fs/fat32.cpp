@@ -291,6 +291,33 @@ long Volume::validate(const Entry& file, uint32_t& count) const {
     return uint64_t(count) * cluster_bytes_ < file.size ? -TU_EIO : 0;
 }
 
+long Volume::layout(const Entry& node, uint64_t page, file_pages::Layout& result) const {
+    result = {};
+    if (page > UINT64_MAX / 4096 || page * 4096 >= node.size)
+        return -TU_EINVAL;
+    uint32_t cluster = node.cluster;
+    const auto first = page * 4096 / cluster_bytes_;
+    if (first >= chain_limit)
+        return -TU_EFBIG;
+    for (uint64_t i = 0; i < first; ++i)
+        if (auto error = link(cluster, cluster))
+            return error;
+    unsigned offset = 0, within = (page * 4096) % cluster_bytes_;
+    while (offset < 4096 && page * 4096 + offset < node.size) {
+        if (cluster < 2 || cluster >= clusters_ + 2)
+            return -TU_EIO;
+        const auto bytes = cluster_bytes_ - within < 4096 - offset
+                             ? cluster_bytes_ - within : 4096 - offset;
+        result.extents[result.count++] = {address(cluster) + within, offset, bytes};
+        offset += bytes;
+        within = 0;
+        if (offset < 4096 && page * 4096 + offset < node.size)
+            if (auto error = link(cluster, cluster))
+                return error;
+    }
+    return 0;
+}
+
 long Volume::read(const Entry& file, uint64_t offset, void* out, size_t count,
                   ReadCursor* hint) const {
     if (!reader_.read)

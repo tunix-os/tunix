@@ -236,3 +236,8 @@ UEFI/framebuffer keyboard regressions; required MWAITX/AUTO/masked services.
 Required MWAITX recorded actual hardware attempts and zero PAUSE fallback.
 Completed reports are `build/ext2/checkpoint/results.json`, `final.json` and
 `debug.json`, with separate affinity reports and per-profile serial/hash evidence.
+
+Filesystem blocks must be at least as large as the device's logical sector size.
+Thus 1/2-KiB blocks work on 512-byte logical sectors, including 512e devices, but
+are refused on native 4-KiB-sector devices. Physical-sector size does not replace
+the logical-sector size for this admission check.

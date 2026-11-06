@@ -115,8 +115,8 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
     return path
 
 
-def disk(directory, executables=None, tools=None, indexed=False):
-    data = volume(directory, executables=executables, tools=tools, indexed=indexed).read_bytes()
+def disk(directory, executables=None, tools=None, indexed=False, block=1024):
+    data = volume(directory, block=block, executables=executables, tools=tools, indexed=indexed).read_bytes()
     prefix = bytearray(2048 * 512)
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83

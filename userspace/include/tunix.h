@@ -93,6 +93,7 @@ enum {
     PROT_READ = 1,
     PROT_WRITE = 2,
     PROT_EXEC = 4,
+    MS_ASYNC = 1, MS_INVALIDATE = 2, MS_SYNC = 4,
     MAP_SHARED = TU_MAP_SHARED,
     MAP_PRIVATE = TU_MAP_PRIVATE,
     MAP_ANONYMOUS = TU_MAP_ANONYMOUS,
@@ -386,6 +387,7 @@ int sigdelset(sigset_t*, int);
 int sigismember(const sigset_t*, int);
 void* mmap(void*, size_t, int, int, int, off_t);
 int munmap(void*, size_t);
+int msync(void*, size_t, int);
 int mprotect(void*, size_t, int);
 int shadow_stack_status(uint64_t*); /* Always enabled for native tasks; no disable API. */
 /* Clone callers supply an aligned stack and TLS {self pointer, errno}. */

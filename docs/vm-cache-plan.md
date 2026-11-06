@@ -110,7 +110,7 @@ use the gates while retaining synchronous per-edit commits.
 
 Contracts and limits are in docs/vm-cache.md; measurements and validation evidence
 are in docs/storage-benchmark.md. V5 implements filesystem batching and allocation improvements; V6 owns coherent
-inode-data migration. V6/V7 remain pending.
+inode-data migration. V6 is implemented below; V7 remains pending.
 
 
 ## V5 implementation checkpoint
@@ -128,3 +128,39 @@ Approved scope adjustment: retain the canonical physical cache through V5.
 Inode-keyed resident-data migration moves to V6, together with file-backed mmap,
 sub-page ownership for 1/2-KiB ext2 blocks and FAT clusters, and coordinated
 physical-alias retirement. Do not introduce an independently writable inode cache.
+
+
+## V6 completion
+
+V6 implements canonical inode/page residency for ext2/FAT32, checked 512-byte
+extent ownership, descriptor-authorized nonexecutable MAP_SHARED/MAP_PRIVATE,
+private COW, reverse mappings, shared-write admission/write protection, msync,
+truncate/EOF SIGBUS, fork/split/protect/unmap and mapped-page reclaim. Ordinary
+contracts and limits are in [vm-cache.md](vm-cache.md) and
+[userspace.md](userspace.md), rather than a second implementation checklist here.
+
+The approved geometry rule is enforced: filesystem blocks must be at least the
+device logical sector size. Live ext2 tests cover 1/2/4-KiB blocks on 512-byte
+logical sectors; native-4-KiB rejection of smaller blocks is host-tested. FAT
+continues requiring matching filesystem/device sector sizes.
+
+Qualification includes the full host suite and Doxygen; required MWAITX with
+actual helper attempts, AUTO and masked-PAUSE service/self-test profiles; AHCI
+and NVMe ext2/FAT32 mapping/persistence fixtures with independent filesystem
+checks; indexed ext2; and UEFI persistent-root reboot/shutdown/power-button tests.
+Live tests exercise aliases and buffered I/O, private/fork COW, checked-copy
+faults into mappings, EOF/truncate/regrowth, permission ceilings, unlinked/closed
+file lifetime, 1,100-page residency pressure and concurrent stores/fsync/truncate/
+fork. Kernel tests cover failed-fill reference retirement, frame-pin lifetime,
+atomic invalidation refusal, allocation/fence failures and prepared-source
+replacement. Logs use `build/v6-*`; pinned storage evidence is in
+`build/storage-v6-qualified-{ahci,nvme}/`.
+
+V7 retains finer filesystem locking, demand-paged executable ownership and
+measured tuning. V6's initial per-filesystem domain and 1,024-page residency bound
+are explicit; file-backed shared futex keys remain unsupported. Private futexes
+and existing anonymous/shared/service mappings keep their established paths.
+Sequential read/verify performance regressed relative to V5 despite retaining
+write throughput; [storage-benchmark.md](storage-benchmark.md) records measurements
+and the remaining logical readahead/range-fill work. This is not a claim of
+Linux/FreeBSD parity or new physical-hardware qualification.
