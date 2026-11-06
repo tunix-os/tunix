@@ -57,6 +57,10 @@ public:
     /// Validated inode-record dependency, partition-relative; no media access.
     long inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) const;
     long layout(const Inode&, uint64_t page, file_pages::Layout&) const;
+    /// Up to 64 KiB of regular-file data/hole proof, including the rounded EOF
+    /// page tail. Retain inode/lifecycle admission. Lookahead errors shorten a
+    /// validated prefix; demand at the failing block still returns the error.
+    long range(const Inode&, uint64_t offset, uint64_t maximum, file_pages::Range&) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;
     long lookup(const Inode& directory, const char*, Inode&) const;
@@ -81,8 +85,26 @@ private:
              inodes_per_group_ = 0, group_count_ = 0, inode_bytes_ = 0, table_blocks_ = 0,
              incompat_ = 0, compat_ = 0, readonly_ = 0, reserved_gdt_ = 0, resize_indirect_ = 0;
     long bytes(uint64_t, void*, size_t) const;
-    long allocated(uint32_t block) const;
-    long map(const Inode&, uint64_t logical, uint32_t& physical) const;
+
+    // Read-side windows live for one admitted walk. Mutable edits instead borrow
+    // their private staged metadata, never publishing those references to readers.
+    struct MappingScratch {
+        struct Window {
+            uint64_t offset = UINT64_MAX;
+            uint8_t data[256];
+        } windows[4];
+
+        unsigned next = 0;
+        uint64_t first = 0, end = 0; ///< Validated indirect leaf, or an absent subtree.
+        uint32_t leaf = 0, ancestors[3]{};
+        unsigned ancestors_used = 0;
+    };
+
+    long (*metadata_)(void*, uint32_t block, const uint8_t*&) = nullptr;
+    void* metadata_context_ = nullptr;
+    long metadata(uint64_t offset, void*, size_t, MappingScratch*) const;
+    long allocated(uint32_t block, MappingScratch* = nullptr) const;
+    long map(const Inode&, uint64_t logical, uint32_t& physical, MappingScratch* = nullptr) const;
     long resize_layout();
     void invalidate_indexes();
     void invalidate_directory(uint32_t inode);

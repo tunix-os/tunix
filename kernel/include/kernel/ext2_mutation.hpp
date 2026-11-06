@@ -39,6 +39,15 @@ struct MutationWorkspace {
     /// Freed in this edit: cannot be reused before publication finishes.
     unsigned retired_count = 0;
     unsigned used = 0;
+
+    // References into pages[] are private to one Edit and protected by its group
+    // leases. Patches update the same bytes; begin/end discard all references.
+    struct MetadataRef {
+        uint32_t block = UINT32_MAX;
+        const uint8_t* bytes = nullptr;
+    } metadata[4];
+
+    unsigned metadata_next = 0;
     uint8_t page_index[128]{}; ///< Open-addressed block -> staged slot+1; reset per edit.
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];

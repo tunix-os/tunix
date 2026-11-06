@@ -98,6 +98,14 @@ struct Source {
     uint64_t size = 0;
     void* context = nullptr;
     long (*layout)(void*, uint64_t, Layout&) = nullptr;
+    RangeCache::Map range =
+        nullptr;              ///< Optional contiguous/hole backend; legacy page fallback remains.
+    RangeCache layout_ranges; ///< Domain-exclusive, inode-incarnation-local proofs.
+
+    void invalidate_layout() {
+        layout_ranges.invalidate();
+    }
+
     long (*admit_write)(void*, uint64_t, const uint8_t*, size_t) = nullptr;
     SpinLock mapping_lock;
     user::Region* mappings = nullptr;

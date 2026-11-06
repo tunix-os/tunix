@@ -1033,3 +1033,43 @@ repair. This retains the existing guest-crash scope, not physical power-loss cla
 Large images/full traces were removed after validation and aggregation;
 `trace-summary.json` and `retired-artifacts.json` retain compact observations and
 hashes alongside serial, command, affinity, fsck and profiler evidence.
+
+
+## V16.2: range mapping and metadata reuse
+
+The same sequential, pinned two-vCPU NVMe fixture passed exact persisted bytes
+and e2fsck. These are single profiling-disabled emulator runs, not native SSD
+measurements or statistical confidence intervals.
+
+| 4-GiB operation | V16.1 | V16.2 |
+| --- | ---: | ---: |
+| Create + fsync | 7.262297 s | 6.135115 s |
+| Overwrite + fsync | 6.855498 s | 4.305891 s |
+| First read-only pass | 5.222930 s | 4.615209 s |
+
+Separate instrumentation (`invalid=0`) recorded overwrite tree walks falling
+from 2,097,152 to 133,171, allocation validations from 9,434,040 to 2,363,383,
+and physical-cache read calls from 15,853,425 to 689,523. `ext2_map` now counts
+actual slow tree walks/direct lookups; cached-leaf work remains in its enclosing
+scope. Full staged metadata and read windows replace tiny reads, so fewer calls
+does not imply fewer copied metadata bytes. Nested CPU scopes overlap.
+
+Read-only managed allocations increased from 24,206 to 85,562 (mostly one-page
+extents), with 171,119 shootdowns. Residency/descriptor churn remains a V16.3
+investigation target; this stage does not solve the shallow device pipeline.
+Overwrite needed one 137-page workspace growth rather than per-write mappings.
+
+The 160-MiB control measured create+fsync 0.252214 s, overwrite+fsync 0.166034 s
+and first read-only 0.176347 s. With `vm.range_mapping=0`, the legacy page callback
+measured 0.259201/0.190869/0.203621 s; transaction metadata reuse stays enabled.
+Both passed independent bytes/fsck checks. Evidence is retained under
+`build/v16-2-nvme-{control-4096,deep-4096,control-160,page-160}` with commands,
+affinity, serial output and compact trace/profile data. Verified deterministic
+images and full traces are removed after aggregation, retaining artifact hashes.
+
+Validation includes range clipping/holes/epochs/errors, corrupt indirect paths,
+failed retirement invalidation, full host tests, live userspace, required MWAITX,
+AUTO and masked service profiles, indexed 1/2/4-KiB ext2 over AHCI/NVMe on both
+IOMMU profiles, writable FAT32 and a zero-warning Doxygen build.
+The NVMe guest-crash fixture also preserved the synchronized baseline before and
+after offline fsck repair following an abrupt stop with unsynchronized writes.

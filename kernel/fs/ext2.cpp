@@ -203,7 +203,32 @@ long Volume::resize_layout() {
     return 0;
 }
 
-long Volume::allocated(uint32_t block) const {
+long Volume::metadata(uint64_t offset, void* output, size_t size, MappingScratch* scratch) const {
+    if (metadata_) {
+        const uint8_t* data;
+        if (auto error = metadata_(metadata_context_, uint32_t(offset / block_bytes_), data))
+            return error;
+        __builtin_memcpy(output, data + offset % block_bytes_, size);
+        return 0;
+    }
+    if (!scratch)
+        return bytes(offset, output, size);
+    const auto base = offset & ~uint64_t(255);
+    for (const auto& window : scratch->windows)
+        if (window.offset == base) {
+            __builtin_memcpy(output, window.data + offset - base, size);
+            return 0;
+        }
+    auto& window = scratch->windows[scratch->next++ % 4];
+    window.offset = UINT64_MAX;
+    if (auto error = bytes(base, window.data, sizeof(window.data)))
+        return error;
+    window.offset = base;
+    __builtin_memcpy(output, window.data + offset - base, size);
+    return 0;
+}
+
+long Volume::allocated(uint32_t block, MappingScratch* scratch) const {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::ext2_validate);
 #endif
@@ -218,7 +243,8 @@ long Volume::allocated(uint32_t block) const {
         return -TU_EIO;
     const auto bit = (block - first_) % per_group_;
     uint8_t value;
-    if (auto error = bytes(uint64_t(g.block_bitmap) * block_bytes_ + bit / 8, &value, 1))
+    if (auto error =
+            metadata(uint64_t(g.block_bitmap) * block_bytes_ + bit / 8, &value, 1, scratch))
         return error;
     return value & (1u << (bit % 8)) ? 0 : -TU_EIO;
 }
@@ -392,10 +418,29 @@ long Volume::inode(uint32_t number, Inode& output) const {
     return 0;
 }
 
-long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const {
+long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical,
+                 MappingScratch* scratch) const {
+    if (scratch && logical >= scratch->first && logical < scratch->end) {
+        if (!scratch->leaf) {
+            physical = 0;
+            return 0;
+        }
+        uint8_t raw[4];
+        if (auto error =
+                metadata(uint64_t(scratch->leaf) * block_bytes_ + (logical - scratch->first) * 4,
+                         raw, 4, scratch))
+            return error;
+        physical = u32(raw);
+        for (unsigned i = 0; i < scratch->ancestors_used; ++i)
+            if (physical && physical == scratch->ancestors[i])
+                return -TU_EIO;
+        return physical ? allocated(physical, scratch) : 0;
+    }
 #if !__STDC_HOSTED__
+    // Count actual branch walks; validated leaf lookups stay in caller CPU time.
     storage_profile::Scope profile(storage_profile::Phase::ext2_map);
 #endif
+    const auto original = logical;
     // Select one branch at each level. Depth is bounded by the on-disk format,
     // while ancestor IDs prevent a pointer block from aliasing its own chain.
     const uint64_t n = block_bytes_ / 4;
@@ -403,7 +448,7 @@ long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const 
     unsigned depth;
     if (logical < 12) {
         physical = node.blocks[logical];
-        return physical ? allocated(physical) : 0;
+        return physical ? allocated(physical, scratch) : 0;
     }
     logical -= 12;
     if (logical < n) {
@@ -422,15 +467,24 @@ long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const 
     uint32_t ancestors[3]{};
     unsigned used = 0;
     while (depth && block) {
-        if (auto error = allocated(block))
+        if (auto error = allocated(block, scratch))
             return error;
         ancestors[used++] = block;
         uint64_t stride = 1;
         for (unsigned i = 1; i < depth; ++i)
             stride *= n;
         uint8_t raw[4];
-        if (auto error = bytes(uint64_t(block) * block_bytes_ + (logical / stride) * 4, raw, 4))
+        if (auto error =
+                metadata(uint64_t(block) * block_bytes_ + (logical / stride) * 4, raw, 4, scratch))
             return error;
+        if (scratch && depth == 1) {
+            scratch->leaf = block;
+            scratch->first = original - logical;
+            scratch->end = scratch->first + n;
+            scratch->ancestors_used = used;
+            for (unsigned i = 0; i < used; ++i)
+                scratch->ancestors[i] = ancestors[i];
+        }
         block = u32(raw);
         logical %= stride;
         for (unsigned i = 0; i < used; ++i)
@@ -438,8 +492,17 @@ long Volume::map(const Inode& node, uint64_t logical, uint32_t& physical) const 
                 return -TU_EIO;
         --depth;
     }
+    if (scratch && depth && !block) {
+        uint64_t span = 1;
+        for (unsigned i = 0; i < depth; ++i)
+            span *= n;
+        scratch->first = original - logical;
+        scratch->end = scratch->first + span;
+        scratch->leaf = 0;
+        scratch->ancestors_used = 0;
+    }
     physical = block;
-    return block ? allocated(block) : 0;
+    return block ? allocated(block, scratch) : 0;
 }
 
 long Volume::inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) const {
@@ -449,6 +512,40 @@ long Volume::inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) con
     const auto local = (number - 1) % inodes_per_group_;
     offset = uint64_t(groups_[group].table) * block_bytes_ + uint64_t(local) * inode_bytes_;
     bytes = inode_bytes_;
+    return 0;
+}
+
+long Volume::range(const Inode& node, uint64_t offset, uint64_t maximum,
+                   file_pages::Range& result) const {
+    if (!groups_ || (node.mode & TU_S_IFMT) != TU_S_IFREG || !maximum || maximum > 65536 ||
+        offset % 512 || maximum % 512 || offset > UINT64_MAX - maximum || node.size > INT64_MAX)
+        return -TU_EINVAL;
+    const auto page_end = (node.size / 4096 + bool(node.size % 4096)) * 4096;
+    if (offset >= page_end)
+        return -TU_EINVAL;
+    if (maximum > page_end - offset)
+        maximum = page_end - offset;
+    const auto end = (node.size / block_bytes_ + bool(node.size % block_bytes_)) * block_bytes_;
+    if (offset >= end) {
+        result = {offset, maximum, 0, true};
+        return 0;
+    }
+    MappingScratch scratch;
+    uint32_t physical;
+    if (auto error = map(node, offset / block_bytes_, physical, &scratch))
+        return error;
+    const auto within = offset % block_bytes_;
+    auto bytes = maximum < block_bytes_ - within ? maximum : block_bytes_ - within;
+    while (bytes < maximum && offset + bytes < end) {
+        uint32_t next;
+        if (map(node, (offset + bytes) / block_bytes_, next, &scratch))
+            break; // Keep the validated prefix; a later demand observes the error.
+        if (physical ? next != physical + (within + bytes) / block_bytes_ : next != 0)
+            break;
+        const auto amount = maximum - bytes < block_bytes_ ? maximum - bytes : block_bytes_;
+        bytes += amount;
+    }
+    result = {offset, bytes, physical ? uint64_t(physical) * block_bytes_ + within : 0, !physical};
     return 0;
 }
 
@@ -477,15 +574,16 @@ long Volume::read(const Inode& node, uint64_t offset, void* output, size_t count
             out[i] = uint8_t(node.inline_link[offset + i]);
         return 0;
     }
+    MappingScratch scratch;
     while (count) {
         uint32_t physical;
-        if (auto error = map(node, offset / block_bytes_, physical))
+        if (auto error = map(node, offset / block_bytes_, physical, &scratch))
             return error;
         const auto within = offset % block_bytes_;
         size_t size = count < block_bytes_ - within ? count : block_bytes_ - within;
         for (unsigned run = 1; run < 16 && size < count; ++run) {
             uint32_t next;
-            if (auto error = map(node, offset / block_bytes_ + run, next))
+            if (auto error = map(node, offset / block_bytes_ + run, next, &scratch))
                 return error;
             if (physical ? next != physical + run : next != 0)
                 break;

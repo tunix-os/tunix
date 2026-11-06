@@ -468,9 +468,10 @@ long Domain::sync() {
         return error;
     for (auto* s = sources; s; s = s->next)
         if (s->cache.dirty_pages) {
-            const auto error = metadata_dependencies
-                ? cache::writeback(s->cache, cache::maximum_capacity, 0, true).error
-                : cache::flush_held(s->cache);
+            const auto error =
+                metadata_dependencies
+                    ? cache::writeback(s->cache, cache::maximum_capacity, 0, true).error
+                    : cache::flush_held(s->cache);
             if (error)
                 return error;
         }
@@ -715,6 +716,30 @@ long Source::map_range(uint64_t first, unsigned count, Layout* output) {
         first >= (size / 4096 + bool(size % 4096)) ||
         count > (size / 4096 + bool(size % 4096)) - first)
         return -TU_EINVAL;
+    if (range && tuning::get(tuning::range_mapping)) {
+        const auto end = (size / 4096 + bool(size % 4096)) * 4096;
+        for (unsigned i = 0; i < count; ++i) {
+            auto& page = output[i];
+            page = {};
+            const auto base = (first + i) * 4096;
+            for (unsigned at = 0; at < 4096;) {
+                Range mapped;
+                const auto maximum = end - (base + at) < 65536 ? end - (base + at) : 65536;
+                if (auto error = layout_ranges.resolve(context, range, base + at, maximum, mapped))
+                    return error;
+                const auto bytes = unsigned(mapped.bytes < 4096 - at ? mapped.bytes : 4096 - at);
+                if (!mapped.hole) {
+                    if (page.count == 8)
+                        return -TU_EIO;
+                    page.extents[page.count++] = {mapped.disk, at, bytes};
+                }
+                at += bytes;
+            }
+            if (!page.valid())
+                return -TU_EIO;
+        }
+        return 0;
+    }
     for (unsigned i = 0; i < count; ++i) {
         if (auto error = layout(context, first + i, output[i]))
             return error;
@@ -966,6 +991,7 @@ long Source::retire_range(uint64_t first, uint64_t count) {
         return -TU_EINVAL;
     if (!count)
         return 0;
+    invalidate_layout();            // Before any fallible retirement or backend layout edit.
     cache::cancel_readahead(cache); // Queued mappings cannot survive storage reuse.
     for (auto* page = pages; page;) {
         auto* next = page->next;
@@ -997,8 +1023,7 @@ long Source::sync(uint64_t offset, size_t bytes, vfs::SyncIntent intent) {
     // Full/data-only both include packed inode records: size, block pointers,
     // permission stripping and timestamps share storage. Extra metadata is legal.
     (void)intent;
-    if (domain->metadata_dependencies &&
-        (domain->full_sync_required || sync_ranges.overflow)) {
+    if (domain->metadata_dependencies && (domain->full_sync_required || sync_ranges.overflow)) {
         const auto error = domain->sync();
         if (error && error != -TU_EAGAIN)
             domain->writer->poison(error);
@@ -1010,14 +1035,16 @@ long Source::sync(uint64_t offset, size_t bytes, vfs::SyncIntent intent) {
         auto error = cache::writeback(cache, cache::maximum_capacity, 0, true).error;
         for (unsigned i = 0; i < sync_ranges.used && !error; ++i) {
             const auto& r = sync_ranges.ranges[i];
-            error = cache::writeback(*domain->backing(), cache::maximum_capacity,
-                                     domain->epoch(), false, r.first, r.count).error;
+            error = cache::writeback(*domain->backing(), cache::maximum_capacity, domain->epoch(),
+                                     false, r.first, r.count)
+                        .error;
         }
         if (!error && bytes) {
             const auto absolute = domain->base() + offset;
-            error = cache::writeback(*domain->backing(), cache::maximum_capacity,
-                                     domain->epoch(), false, absolute / 4096,
-                                     (absolute % 4096 + bytes + 4095) / 4096).error;
+            error =
+                cache::writeback(*domain->backing(), cache::maximum_capacity, domain->epoch(),
+                                 false, absolute / 4096, (absolute % 4096 + bytes + 4095) / 4096)
+                    .error;
         }
         // Always fence: completed/reclaimed pages no longer appear dirty.
         if (!error)

@@ -2358,7 +2358,7 @@ test-file-layout: $(BUILD_DIR)/tests/file_layout_test
 	$<
 $(BUILD_DIR)/tests/file_layout_test: tests/file_layout_test.cpp kernel/include/kernel/file_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude "$<" -o "$@"
 
 .PHONY: test-ext2-concurrency
 test: test-ext2-concurrency

@@ -2211,6 +2211,11 @@ active tokens survive migration/trim, and uncertain device requests retain backi
 independent. Bootstrap memory scaling tests cover reuse, cross-CPU return and
 allocation-failure fallback. Preserve idle reclamation through `trim_heap` and the
 cache-pressure worker.
+V16.2 adds `Source::range` and inode-local layout generations. Invalidate before
+layout mutation/reuse, including failed preparation, and preserve per-inode
+admission. Ext2 staged metadata references are private to one Edit and its group
+leases; never share them with committed readers. `vm.range_mapping=0` selects the
+page fallback. See `docs/vm-cache.md` and `docs/ext2.md` for these contracts.
 
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
 ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the

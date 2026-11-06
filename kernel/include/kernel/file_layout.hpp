@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <tunix/abi.h>
 
 namespace kernel::file_pages {
 /** Allocated disk slices of one logical 4-KiB regular-file page. Holes have no
@@ -33,4 +34,74 @@ struct Layout {
         return true;
     }
 };
+
+/** A contiguous logical byte range, including explicit holes. Disk offsets are
+ * partition-relative. This is a mapping proof, not a lifetime pin or I/O request.
+ * The backend admission lease must protect the mapping while it is consumed. */
+struct Range {
+    uint64_t offset = 0, bytes = 0, disk = 0;
+    bool hole = false;
+
+    bool valid() const {
+        return bytes && !(offset % 512) && !(bytes % 512) && offset <= UINT64_MAX - bytes &&
+               (hole ? disk == 0 : !(disk % 512) && disk <= UINT64_MAX - bytes);
+    }
+};
+
+/** Inode-local bounded mapping reuse, serialized by the owning cache domain.
+ * Invalidate before layout mutation (even failed preparation), storage reuse or
+ * inode retirement. Content-only writes need not invalidate. No negative/error
+ * result is retained. Epoch saturation disables retention instead of wrapping. */
+class RangeCache {
+public:
+    using Map = long (*)(void*, uint64_t, uint64_t, Range&);
+
+    void invalidate() {
+        if (generation_ != UINT64_MAX)
+            ++generation_;
+        for (auto& entry : entries_)
+            entry.epoch = 0;
+    }
+
+    uint64_t generation() const {
+        return generation_;
+    }
+
+    long resolve(void* context, Map map, uint64_t offset, uint64_t maximum, Range& result) {
+        if (!map || !maximum || offset % 512 || maximum % 512 || offset > UINT64_MAX - maximum)
+            return -TU_EINVAL;
+        for (const auto& entry : entries_)
+            if (entry.epoch == generation_ && offset >= entry.range.offset &&
+                offset - entry.range.offset < entry.range.bytes) {
+                result = entry.range;
+                const auto delta = offset - result.offset;
+                result.offset = offset;
+                result.bytes -= delta;
+                if (!result.hole)
+                    result.disk += delta;
+                if (result.bytes > maximum)
+                    result.bytes = maximum;
+                return 0;
+            }
+        Range fresh;
+        if (auto error = map(context, offset, maximum, fresh))
+            return error;
+        if (!fresh.valid() || fresh.offset != offset || fresh.bytes > maximum)
+            return -TU_EIO;
+        if (generation_ != UINT64_MAX)
+            entries_[next_++ % 16] = {fresh, generation_};
+        result = fresh;
+        return 0;
+    }
+
+private:
+    struct Entry {
+        Range range;
+        uint64_t epoch = 0;
+    } entries_[16]{};
+
+    uint64_t generation_ = 1;
+    unsigned next_ = 0;
+};
+
 }

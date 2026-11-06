@@ -32,6 +32,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
 | `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |
+| `vm.range_mapping` | 1; 0–1 | Use optional range/hole backends and inode-local mapping reuse; zero selects the one-page callback. Mutation-private metadata reuse is independent |
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |

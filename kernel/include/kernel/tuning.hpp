@@ -38,6 +38,7 @@ enum Key : unsigned {
     scratch_hits,
     scratch_misses,
     scratch_backing,
+    range_mapping,
     count
 };
 

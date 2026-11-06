@@ -180,6 +180,11 @@ CachedInode& cached(const vfs::Node& node) {
 
 void publish(CachedInode& node, const Inode& disk) {
     Lock guard(node.metadata);
+    bool changed = node.disk.size != disk.size || node.disk.sectors != disk.sectors;
+    for (unsigned i = 0; i < 15; ++i)
+        changed |= node.disk.blocks[i] != disk.blocks[i];
+    if (changed)
+        node.pages.invalidate_layout();
     node.disk = disk;
     node.pages.size = disk.size;
 }
@@ -317,12 +322,16 @@ void close_regular(vfs::File& file) {
 // their owner explicitly and cannot overlap this legacy mutation workspace.
 struct DependencyOwner {
     State& state;
+
     DependencyOwner(State& s, file_pages::Source& source) : state(s) {
         if (state.tracking)
             debug::panic("ext2", "nested dependency owner");
         state.tracking = &source;
     }
-    ~DependencyOwner() { state.tracking = nullptr; }
+
+    ~DependencyOwner() {
+        state.tracking = nullptr;
+    }
 };
 
 long sync_file_impl(vfs::File& file, vfs::SyncIntent intent) {
@@ -343,7 +352,8 @@ long sync_file_impl(vfs::File& file, vfs::SyncIntent intent) {
 
 long sync_file(vfs::File& file, vfs::SyncIntent intent) {
     const auto result = sync_file_impl(file, intent);
-    const auto observed = state(*file.node).files.backing()->errors.observe(file.writeback_error_seen);
+    const auto observed =
+        state(*file.node).files.backing()->errors.observe(file.writeback_error_seen);
     return result ? result : observed; // Observation never repairs a poisoned backend.
 }
 
@@ -533,7 +543,8 @@ struct WriteScratch {
     ConcurrentWrite* operation = nullptr;
 
     explicit WriteScratch(State& s) : state(s) {
-        storage_profile::Scope profile(storage_profile::Phase::ext2_scratch, sizeof(ConcurrentWrite));
+        storage_profile::Scope profile(storage_profile::Phase::ext2_scratch,
+                                       sizeof(ConcurrentWrite));
         if (s.session_wait.wait(
                 [](void* p) {
                     auto& s = *static_cast<State*>(p);
@@ -556,7 +567,8 @@ struct WriteScratch {
     }
 
     ~WriteScratch() {
-        storage_profile::Scope profile(storage_profile::Phase::ext2_scratch_free, sizeof(ConcurrentWrite));
+        storage_profile::Scope profile(storage_profile::Phase::ext2_scratch_free,
+                                       sizeof(ConcurrentWrite));
         if (!operation)
             return;
         operation->~ConcurrentWrite();
@@ -672,8 +684,8 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
     // group leases have ended; only the inode's write reservation remains.
     const auto flags = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
     if (done && (flags & TU_O_SYNC)) {
-        const auto intent = (flags & TU_O_SYNC) == TU_O_SYNC ? vfs::SyncIntent::full
-                                                           : vfs::SyncIntent::data;
+        const auto intent =
+            (flags & TU_O_SYNC) == TU_O_SYNC ? vfs::SyncIntent::full : vfs::SyncIntent::data;
         const auto synced = sync_file(file, intent);
         if (synced)
             return synced; // No successful byte count may imply a failed fence succeeded.
@@ -762,17 +774,18 @@ const vfs::Operations mutable_regular{.read = read,
                                       .read_at = read_at,
                                       .write_at = write_at};
 const vfs::Operations directory{};
+
 long open_directory(vfs::File& file, unsigned) {
     file.writeback_error_seen = state(*file.node).files.backing()->errors.sample();
     return 0;
 }
-const vfs::Operations mutable_directory{
-    .read = nullptr,
-    .write = nullptr,
-    .ioctl = nullptr,
-    .release = nullptr,
-    .open = open_directory,
-    .sync = sync_file};
+
+const vfs::Operations mutable_directory{.read = nullptr,
+                                        .write = nullptr,
+                                        .ioctl = nullptr,
+                                        .release = nullptr,
+                                        .open = open_directory,
+                                        .sync = sync_file};
 
 void initialize_inode(State& s, CachedInode& object, const Inode& disk) {
     object.disk = disk;
@@ -838,6 +851,11 @@ void cache_inode(State& s, CachedInode& object) {
                     }
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });
+        object.pages.range = [](void* p, uint64_t offset, uint64_t maximum,
+                                file_pages::Range& result) {
+            auto& n = *static_cast<CachedInode*>(p);
+            return state(n.node).volume().range(n.disk, offset, maximum, result);
+        };
         object.pages.enter = enter_data;
         object.pages.leave = leave_data;
         object.pages.try_enter_read = try_enter_read;

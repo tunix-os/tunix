@@ -393,9 +393,10 @@ Live cache tests prove overlapping publication credits and exclusive-flush exclu
 any particular workload reaches it. Small files allocating in the same group can
 still serialize. HTree validation and directory indexes are documented in [ext2](ext2.md).
 
-Each canonical range fill resolves layouts once into bounded domain scratch.
-The admission lease spans mapping, I/O and publication; no reusable layout proof
-survives the operation. Fully owned physical cache pages can drop their clean
+Each canonical range fill resolves layouts into bounded domain scratch.
+The admission lease spans mapping, I/O and publication. Borrowed output layouts
+expire with that lease; the inode-local range cache may retain backend proofs
+under the invalidation contract below. Fully owned physical cache pages can drop their clean
 read shadow. Partial metadata neighbors retain masks until ownership retirement.
 
 ### Range retirement
@@ -419,9 +420,27 @@ policy is documented in [runtime tuning](runtime-tuning.md).
 `Source::map_range` resolves up to sixteen logical pages under exclusive Domain
 and filesystem admission. Layouts describe partition-relative allocated slices;
 empty layouts describe holes. Their lease is the caller's admission: do not retain
-proofs across unlock, mutation or backend replacement. A failed call invalidates
-the whole output. The one-page backend callback remains available for filesystems
-that cannot expose a whole physical run; demand warming consumes the common range.
+borrowed outputs across unlock, mutation or backend replacement. A failed call
+invalidates the whole output. The one-page backend callback remains available
+for filesystems that cannot expose a whole physical run.
+
+Backends may instead provide `Source::range`: a bounded contiguous logical byte
+range with a partition-relative disk offset, or an explicit hole. Generic VM code
+clips these runs into page layouts and validates alignment, overlap and overflow.
+It owns a sixteen-entry, inode-incarnation-local `RangeCache`, protected by exclusive
+Domain admission. Backend run size is currently bounded to 64 KiB. Range entries
+carry a layout generation; epoch saturation disables retention rather than wrapping.
+An error or malformed backend result is never cached. No I/O, allocation or new
+shared lock is needed for a cache hit. FAT32 retains the page callback.
+
+Call `invalidate_layout()` before layout mutation/reuse, including preparations
+that can fail. `retire_range` invalidates before its first fallible action; discard
+and final Source retirement therefore invalidate too. Ext2 publication additionally
+invalidates on size, sector-count or root-pointer changes. Content-only overwrites
+preserve proofs. The backend must serialize these hooks with mapping queries and
+cover every alias of the same inode; layout generations are not device authority
+or substitutes for filesystem admission. `vm.range_mapping=0` bypasses the optional
+range backend/cache and selects the original page callback for comparison.
 
 `Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain existing
 canonical pages. Ext2 opts into `replace_full`: complete 4-KiB logical pages skip

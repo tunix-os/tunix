@@ -300,3 +300,33 @@ preallocation or delayed allocation.
 A 128-slot bounded hash indexes the operation's 64 staged pages, avoiding repeated
 linear scans. The staging payload, publication limits and scratch ownership stay
 unchanged. No workspace/cache pointer survives its operation lease.
+
+## Range mapping and metadata reuse
+
+Ext2 implements the generic VM range/hole backend described in [VM/cache](vm-cache.md).
+It returns up to 64 KiB of a contiguous run, including explicit sparse ranges and
+holes in the rounded EOF page. Lookahead failure shortens a validated prefix;
+demand at the failing block still returns the error. Indirect ancestors remain
+checked against cycles, allocation bitmaps and structural-metadata exclusion.
+
+An admitted read walk owns four 256-byte metadata windows and a validated leaf
+(or missing-subtree) cursor. These local snapshots expire at the end of the call;
+they do not hold physical-cache content locks across other acquisitions. Following
+a leaf still validates each data block and checks ancestor aliases. Generic inode
+range generations handle reuse across calls, including truncate, hole fill and
+inode retirement.
+
+Mutations instead retain four references into their existing private staged
+bitmap/indirect blocks. Group leases protect those blocks through publication;
+patches update the referenced bytes, so subsequent validation sees allocation/free
+changes immediately. Edit begin/end clears all references, including failed
+preparation, ordered-group retry and workspace reuse. No staged proof enters the
+committed inode range cache. A write cursor discards its missing/leaf path before
+allocating pointers; existing mapped blocks use the already-validated result
+instead of walking the same chain again through `ensure`.
+
+Host tests compare run bytes with tool-generated files, check bounded metadata
+reads, sparse/triple-indirect maps, failed lookahead and cyclic pointers. Mutation
+and concurrent group tests retain offline fsck and retry/failure coverage. Live
+VM cache tests cover range reuse, changed physical mappings and invalidation even
+when retirement fails because a page remains pinned.

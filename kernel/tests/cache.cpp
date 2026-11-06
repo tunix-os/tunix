@@ -146,10 +146,11 @@ void self_test() {
         select(saved);
         uint64_t outer_calls = 0, inner_calls = 0, inner_wall = 0;
         for (unsigned cpu = 0; cpu < storage_profile::cpus; ++cpu) {
-            const auto& outer = storage_profile::data.rows[cpu][8]
-                [unsigned(storage_profile::Phase::ext2_group)];
-            const auto& inner = storage_profile::data.rows[cpu][8]
-                [unsigned(storage_profile::Phase::ext2_publication)];
+            const auto& outer =
+                storage_profile::data.rows[cpu][8][unsigned(storage_profile::Phase::ext2_group)];
+            const auto& inner =
+                storage_profile::data
+                    .rows[cpu][8][unsigned(storage_profile::Phase::ext2_publication)];
             outer_calls += outer.calls;
             inner_calls += inner.calls;
             inner_wall += inner.wall_ns;
@@ -898,7 +899,9 @@ void self_test() {
         page.reset();
     }
     require(!holes.acquire(1, page));
+    const auto layout_epoch = holes.layout_ranges.generation();
     require(holes.retire_range(1, 1) == -TU_EBUSY && domain->pages == 3);
+    require(holes.layout_ranges.generation() != layout_epoch);
     page.reset();
     require(domain->pages == 3 && !holes.retire_range(1, 1) && domain->pages == 2);
     for (unsigned i = 0; i < 3; ++i) {
@@ -933,6 +936,36 @@ void self_test() {
     domain->unlock();
     holes.destroy(true);
     require(!holes.cache.dirty_pages);
+
+    struct RangeProbe {
+        unsigned calls = 0;
+        uint64_t disk = 0;
+    } range_probe;
+
+    auto* range_storage = memory::allocate(sizeof(file_pages::Source));
+    require(range_storage != nullptr);
+    auto* ranged = new (range_storage) file_pages::Source;
+    domain->lock();
+    ranged->initialize(
+        *domain, node, &range_probe, 3 * 4096,
+        [](void*, uint64_t, file_pages::Layout&) -> long { return -TU_EIO; }, nullptr);
+    ranged->range = [](void* p, uint64_t at, uint64_t bytes, file_pages::Range& out) -> long {
+        auto& range_probe = *static_cast<RangeProbe*>(p);
+        ++range_probe.calls;
+        out = {at, bytes, range_probe.disk ? range_probe.disk + at : 0, !range_probe.disk};
+        return 0;
+    };
+    require(!ranged->map_range(0, 3, layouts) && range_probe.calls == 1 && !layouts[2].count);
+    require(!ranged->map_range(1, 1, layouts) && range_probe.calls == 1);
+    require(!ranged->retire_range(0, 3));
+    range_probe.disk = 65536;
+    require(!ranged->map_range(0, 3, layouts) && range_probe.calls == 2);
+    require(layouts[0].extents[0].disk == 65536 && layouts[2].extents[0].disk == 73728);
+    domain->unlock();
+    ranged->destroy();
+    ranged->~Source();
+    memory::deallocate(range_storage);
+    console::write("vfs: generation-scoped range mapping passed\n");
     domain->~Domain();
     memory::deallocate(storage);
     reclaim(maximum_capacity);

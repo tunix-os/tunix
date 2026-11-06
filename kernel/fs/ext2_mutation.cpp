@@ -39,8 +39,27 @@ public:
         // edit, including preparation failure and rollback of unpublished data.
         m_.volume_.staged_indexes_ = m_.work_->validated;
         m_.volume_.invalidate_indexes();
+        m_.volume_.metadata_context_ = &m_;
+        m_.volume_.metadata_ = [](void* p, uint32_t block, const uint8_t*& out) -> long {
+            auto& self = *static_cast<Mutator*>(p);
+            for (const auto& ref : self.work_->metadata)
+                if (ref.block == block) {
+                    out = ref.bytes;
+                    return 0;
+                }
+            uint8_t* data;
+            const auto error = self.stage(block, data);
+            if (!error) {
+                out = data;
+                self.work_->metadata[self.work_->metadata_next++ % 4] = {block, data};
+            }
+            return error;
+        };
         m_.active_ = true;
         m_.work_->used = 0;
+        for (auto& ref : m_.work_->metadata)
+            ref = {};
+        m_.work_->metadata_next = 0;
         for (auto& slot : m_.work_->page_index)
             slot = 0;
         m_.work_->retired_count = m_.work_->retired_blocks = 0;
@@ -49,9 +68,14 @@ public:
     }
 
     ~Edit() {
+        m_.volume_.metadata_ = nullptr;
+        m_.volume_.metadata_context_ = nullptr;
         m_.volume_.staged_indexes_ = nullptr; // Discard private proofs with the edit.
         m_.active_ = false;
         m_.work_->used = 0;
+        for (auto& ref : m_.work_->metadata)
+            ref = {};
+        m_.work_->metadata_next = 0;
         m_.work_->retired_count = m_.work_->retired_blocks = 0;
     }
 
@@ -791,21 +815,22 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                 data[i] = 0;
         }
     }
+    Volume::MappingScratch mapping;
     uint32_t physical, run_first = 0;
     unsigned run_left = 0;
     size_t done = 0;
     while (done < bytes) {
         const auto at = offset + done;
         const auto logical = at / volume_.block_bytes_;
+        uint32_t mapped = 0;
         if (!run_left) {
-            uint32_t mapped;
-            if (auto error = volume_.map(node, logical, mapped))
+            if (auto error = volume_.map(node, logical, mapped, &mapping))
                 return error;
             if (!mapped) {
                 unsigned holes = 1;
                 const auto last = (offset + bytes - 1) / volume_.block_bytes_;
                 while (logical + holes <= last) {
-                    if (auto error = volume_.map(node, logical + holes, mapped))
+                    if (auto error = volume_.map(node, logical + holes, mapped, &mapping))
                         return error;
                     if (mapped)
                         break;
@@ -816,6 +841,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                 if (auto error = allocate_run(group, run_first, holes, reserved, node.number,
                                               reservation_blocks))
                     return error;
+                mapped = 0;
                 run_left = holes;
                 node.allocation_group = (run_first - volume_.first_) / volume_.per_group_;
             }
@@ -823,8 +849,15 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         const auto supplied = run_left ? run_first++ : 0;
         if (run_left)
             --run_left;
-        if (auto error = ensure(node, logical, physical, reserved, supplied))
-            return error;
+        if (mapped && !supplied)
+            physical = mapped; // map() already authenticated the complete existing chain.
+        else {
+            // Allocation can replace a missing ancestor or leaf. Never reuse a
+            // pre-allocation path proof; bitmap references point to staged bytes.
+            mapping.first = mapping.end = 0;
+            if (auto error = ensure(node, logical, physical, reserved, supplied))
+                return error;
+        }
         const auto within = at % volume_.block_bytes_;
         const auto amount = bytes - done < volume_.block_bytes_ - within
                                 ? bytes - done

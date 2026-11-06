@@ -47,6 +47,7 @@ Setting settings[count] = {
     {"vm.scratch_hits", "borrows", 0, UINT64_MAX, 0, 0, false},
     {"vm.scratch_misses", "borrows", 0, UINT64_MAX, 0, 0, false},
     {"vm.scratch_backing", "pages", 0, 16384, 0, 0, false},
+    {"vm.range_mapping", "bool", 0, 1, 1, 1},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

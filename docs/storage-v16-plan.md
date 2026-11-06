@@ -68,4 +68,8 @@ fixtures; repeat peers when comparison conditions change.
 V16.1 is complete: reusable storage, reclamation/fallback tests, driver and
 filesystem regressions, service wait profiles, crash recovery, and separate
 160-MiB/4-GiB controls plus attribution. See `storage-benchmark.md` for results
-and limits. V16.2 through V16.6 remain pending.
+and limits.
+
+V16.2 is complete: generation-scoped range/hole mapping, retained ext2 indirect
+and bitmap references, invalidation/error tests, filesystem/service regressions
+and sequential controls/attribution. V16.3 through V16.6 remain pending.

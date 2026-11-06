@@ -64,6 +64,16 @@ int main(int argc, char** argv) {
             assert(uint8_t(bytes[i]) == uint8_t((off + i) * 13 + (off + i) / 257));
         off += n;
     }
+    // The generic backend reports the same mappings as page layouts, but reads
+    // indirect/bitmap windows once per admitted run rather than once per pointer.
+    for (uint64_t at = 0; at < payload.size;) {
+        file_pages::Range run;
+        assert(!volume.range(payload, at, 65536, run) && run.valid() && !run.hole);
+        const auto bytes = run.bytes < payload.size - at ? run.bytes : payload.size - at;
+        for (uint64_t i = 0; i < bytes; ++i)
+            assert(disk.data[run.disk + i] == uint8_t((at + i) * 13 + (at + i) / 257));
+        at += run.bytes;
+    }
     assert(!volume.lookup(root, "sparse", sparse));
     assert(!volume.read(sparse, 0, bytes, sizeof(bytes)));
     for (char b : bytes)
@@ -72,6 +82,14 @@ int main(int argc, char** argv) {
     for (unsigned i = 0; i < volume.block_bytes(); ++i)
         assert(!bytes[i]);
     assert(sparse.blocks[14]);
+    file_pages::Range range;
+    assert(!volume.range(sparse, 0, 65536, range) && range.hole && range.bytes == 65536);
+    assert(!volume.range(sparse, sparse.size - volume.block_bytes(), volume.block_bytes(), range) &&
+           !range.hole && range.bytes == volume.block_bytes());
+    const auto before_ranges = disk.calls;
+    assert(!volume.range(payload, 12ull * volume.block_bytes(), 65536, range) && !range.hole);
+    assert(range.bytes >= 8 * volume.block_bytes());
+    assert(disk.calls - before_ranges < range.bytes / volume.block_bytes());
     for (const auto* name : {"relative", "longlink"}) {
         assert(!volume.lookup(root, name, link));
         assert(!volume.read(link, 0, bytes, link.size));
@@ -111,6 +129,13 @@ int main(int argc, char** argv) {
     disk.data = original;
     put(uint64_t(payload.blocks[12]) * block, payload.blocks[12]);
     assert(volume.read(payload, 12ull * block, bytes, 1) == -TU_EIO);
+    assert(volume.range(payload, 12ull * block, 65536, range) == -TU_EIO);
+    assert(!volume.range(payload, 0, 65536, range) && range.bytes <= 12 * block);
+    // Lookahead failure cannot discard an already authenticated demand prefix.
+    disk.data = original;
+    put(uint64_t(payload.blocks[12]) * block + 4, payload.blocks[12]);
+    assert(!volume.range(payload, 12ull * block, 65536, range) && range.bytes == block);
+    assert(volume.range(payload, 13ull * block, 65536, range) == -TU_EIO);
     disk.data = original;
     put(uint64_t(root.blocks[0]) * block + 4, 0);
     uint64_t cursor = 0;
