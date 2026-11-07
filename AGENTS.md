@@ -70,7 +70,7 @@ either system at the start of a session; inspect CPU features, topology and
 KVM access before selecting test backends or affinity. Neither host replaces
 the other, and neither host's feature coverage substitutes for the other's.
 
-The N100 Linux host address is `192.168.1.115` (2026-11-06); this is separate
+The N100 Linux host address is `192.168.1.105` (verified 2026-11-07); this is separate
 from the Linkr appliance endpoint. Recheck after DHCP changes.
 
 The Intel N100 (Gracemont) has four cores, one LLC and no SMT,

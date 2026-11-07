@@ -1593,3 +1593,51 @@ publication as candidates for a focused contention profile before further
 sharding. They do not establish which cache line or critical section dominates.
 Host ASan/UBSan tests cover existing sequential modes plus parallel barriers,
 exact contents, child failure, refused overwrite and stream-count bounds.
+
+## Follow-up stage 5: qualification and peer refresh
+
+The final code passed full host tests, live userspace/cache/tuning tests, indexed
+1/2/4-KiB ext2 (BIOS/UEFI, AMD/Intel IOMMUs), UEFI FAT32, mixed NVMe disk-root
+power control, abrupt-stop recovery, and required MWAITX/AUTO/masked service
+execution. Required MWAITX recorded 1,790 worker and 3,086 dispatcher hardware
+attempts, with zero PAUSE fallback; combined event waits recorded 24,657 hardware
+attempts, also with zero PAUSE fallback. Doxygen built without warnings.
+`build/storage-followup-validation.json` retains test markers and transcript hashes.
+
+The 160-MiB constrained-cache run (`vm.file_cache_pages=32`) passed all data and
+fsck checks. A same-image 4-GiB `vm.write_ahead_windows=0` control took 4.721068 s
+for create+fsync, 3.329318 s for overwrite+fsync and 1.848609/1.858746 s for reads.
+This disables persistent write windows only; ordinary worker, pressure and sync
+writeback remain enabled. Evidence: `build/storage-followup-s5-{pressure,writeoff}/`.
+
+Fresh upstream comparisons use the same current fsbench source, two pinned vCPUs
+(1/2), helpers 0/8/16/24, 1-GiB RAM, QEMU NVMe, 4-KiB ext2 and host writeback
+caching. VMs ran sequentially without concurrent builds. Linux uses the separate
+built-in ext2 driver in the checksum-pinned 7.2.13 kernel; FreeBSD uses 15.0-RELEASE
+ext2fs. Every run includes independent persisted-byte and fsck checks. Compiler,
+libc, cache budgets and fence policies still differ; these are emulator samples,
+not native SSD limits or confidence intervals. Evidence resides in
+`build/storage-followup-s5-{default,linux,freebsd}/`.
+
+| Final 4-GiB sample | Create + fsync | Overwrite + fsync | First read | Second read |
+| --- | ---: | ---: | ---: | ---: |
+| Tunix | 3.496509 s | 3.224373 s | 1.827103 s | 1.841097 s |
+| Linux ext2 | 1.198053 s | 1.085811 s | 0.893586 s | 0.886544 s |
+| FreeBSD ext2fs | 2.745628 s | 3.029292 s | 2.998551 s | 2.999957 s |
+
+Against the previous overlap baseline, Tunix creation is about 23% faster,
+overwrite 7% faster and reads about 20% faster. Linux remains roughly 2.9 times
+faster for creation, 3.0 times for overwrite and 2.0 times for reads. These
+follow-ups reduce costs but do not establish parity with Linux. The measured
+cross-LLC coordination limit merits targeted contention attribution before new
+locking or queue policy. AHCI NCQ, a userspace async-I/O API and mapped-only
+asynchronous admission remain separate extensions, not unfinished parts of
+these five follow-up stages.
+
+The physical N100 also passed a 4-GiB create/overwrite/read-verification workload,
+clean reboot and independent Linux verification of every persisted byte, followed
+by clean fsck. Its current boot log has no error/panic records. See
+[N100 qualification](n100-hardware.md#canonical-cache-io-follow-up-qualification-2026-11-07)
+for native timings and log provenance. Native hardware results are separate from
+the matched VM comparisons. Large fixtures, traces, captures and transfer staging
+were retired after retaining compact results and hashes.

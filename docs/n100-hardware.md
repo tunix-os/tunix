@@ -19,7 +19,7 @@ not permission to replace firmware discovery with N100 addresses or device IDs.
 
 ## Connection
 
-The N100 Linux host is at `192.168.1.115` (user update, 2026-11-06).
+The N100 Linux host is at `192.168.1.105` (Linkr/Linux verified, 2026-11-07).
 This is the host address, not the Linkr appliance endpoint. Recheck after DHCP changes.
 
 ## Collection and evidence
@@ -995,3 +995,32 @@ UEFI/KVM root tests passed ordinary reboot, shutdown and ACPI-button-triggered
 reboot, including saved log readback, clean-state checks and e2fsck. NVMe two-boot
 persistence, unsupported-power BIOS checks, host tests and GPR audit also passed.
 See [power](power.md) and [kernel logging](kernel-log.md) for policy and limits.
+
+## Canonical-cache I/O follow-up qualification (2026-11-07)
+
+Payload `78a3d1492297e6bd05f44a53fc97243ca7f15a517959962cc6efe82773e0dd21`
+booted once through the installed ext2-root GRUB entry. The checked payload and
+its inventory hash were updated; the previous payload was retained until
+qualification, then removed. Linux remains the default. No partition was
+formatted, and Tunix storage writes remained within the verified TUNIX partition.
+
+The current kernel log, **`/var/log/kernel-02.log`**, has inode time November 7,
+14:47. It reports 256-KiB NVMe transfers, four queues and active ext2 root, with
+no error/panic records. Numbered logs are exclusive per boot: `kernel-00.log` and
+`kernel-01.log` are retained November 4 logs, not this run. Select logs by inode
+timestamps/inventory rather than assuming slot zero is current.
+
+`/recovery/bin/fsbench` created and overwrote a new 4-GiB file, verified both
+patterns twice, and synchronized data and the parent directory. Native timings:
+create+fsync **15.071414 s**, overwrite+fsync **13.894683 s**, read-only passes
+**5.277245/5.083313 s**. These are one native consumer-SSD sample on four N100
+cores, not a matched comparison with the two-vCPU Ryzen/QEMU tests.
+
+Clean Tunix reboot returned to Linux without manual reset. Linux independently
+verified every persisted byte of the final pattern (SHA-256
+`99632fb4f5cd62501b14e559e5d6768d534bf97b171a810b540854cd2bb6bff5`),
+and offline e2fsck passed before and after retiring the benchmark file. The digital
+benchmark log, selected current kernel records and filesystem checks are retained
+in `build/linkr/storage-followup-results.txt`; deployment/preflight summaries are
+beside it. Captures, benchmark data, rollback copies and transfer staging were
+removed. The updated payload remains installed; the machine was left in Linux.
