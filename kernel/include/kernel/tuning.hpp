@@ -42,6 +42,7 @@ enum Key : unsigned {
     page_batch_pages,
     read_ahead_windows,
     write_ahead_windows,
+    read_zero_full,
     count
 };
 

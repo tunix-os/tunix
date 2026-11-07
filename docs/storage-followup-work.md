@@ -1,0 +1,30 @@
+# Storage follow-up stages
+
+Baseline: `aad0fdb` (persistent cache I/O). Approved November 7: finish these
+stages autonomously, validate and commit each before continuing. Separate future
+projects (AHCI NCQ, a userspace async-I/O ABI and mapped-only asynchronous admission)
+are not implied by these performance stages.
+
+1. Read preparation: remove redundant initialization, batch ownership where
+   measured, preserve sparse/EOF/error publication; pinned controls and profiling.
+2. Ext2 mutation: reduce repeated metadata work using operation-local proofs,
+   retaining invalidation and malformed-media checks; measure creation CPU.
+3. Overwrite: reduce snapshot/completion overhead without replay or stale cleaning;
+   compare enabled/disabled write overlap and validate redirty/pressure behavior.
+4. Scaling: add reproducible independent-stream same/split-LLC measurements;
+   change locking/queue policy only when measurements justify it.
+5. Qualification: repeat relevant filesystem/error/recovery/service tests,
+   refresh Linux/FreeBSD comparisons, and attempt N100 physical storage validation
+   using the existing documented deployment procedure. Report unavailable hardware
+   or reset needs explicitly; never claim QEMU as physical qualification.
+
+Keep performance VMs sequential, two vCPUs, helpers separately pinned, without
+concurrent builds. Preserve compact logs, hashes and metrics; retire large fixtures.
+Keep ordinary Linux-style buffering and explicit sync semantics. Completed
+contracts/results move into vm-cache.md and storage-benchmark.md.
+
+## Progress
+
+Stage 1 complete: hole-only private read initialization; same-image control,
+4-GiB profile, host/live/sparse/EOF/filesystem checks passed. Results and contracts
+are in storage-benchmark.md and vm-cache.md. Remaining stages: 2–5.

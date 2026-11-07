@@ -14,6 +14,23 @@ struct Layout {
 
     unsigned count = 0;
 
+    /** Clear only bytes that successful extent reads will not supply. Caller
+     * has validated this layout and retains private, unpublished destination RAM.
+     * Device errors must discard the entire page; EOF tails need a final clear
+     * after I/O because allocated storage may extend beyond the file size. */
+    void clear_holes(void* destination) const {
+        auto* out = static_cast<uint8_t*>(destination);
+        unsigned cursor = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& e = extents[i];
+            if (e.offset > cursor)
+                __builtin_memset(out + cursor, 0, e.offset - cursor);
+            cursor = e.offset + e.bytes;
+        }
+        if (cursor < 4096)
+            __builtin_memset(out + cursor, 0, 4096 - cursor);
+    }
+
     /// Compare sector ownership, independent of how adjacent extents are merged.
     bool same_storage(const Layout& other) const {
         if (!valid() || !other.valid())

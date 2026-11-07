@@ -73,6 +73,15 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = write_windows_original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "vm.read_zero_full");
+    check(!tunix_sysctl(&r) && r.minimum == 0 && r.maximum == 1);
+    const auto zero_original = r.value;
+    r = request(TU_SYSCTL_WRITE, "vm.read_zero_full");
+    r.value = 2;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.flags = 0;
+    r.value = zero_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_READ, "fs.ext2.reclaim_blocks");
     check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 4096 && !strcmp(r.unit, "blocks"));
     const auto reclaim_original = r.value;

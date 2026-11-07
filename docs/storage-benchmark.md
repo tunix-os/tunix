@@ -1464,3 +1464,30 @@ After the pressure-progress accounting correction, the final default repeat
 disabled-path measurement. The accounting regression test verifies that a drain
 which cleans the entire pending snapshot reports progress even with no remaining
 synchronous write batch.
+
+## Follow-up stage 1: read destination initialization
+
+Allocated extents now initialize private read destinations through successful I/O;
+only sparse holes are precleared, with allocated EOF tails cleared afterward.
+The same-image `vm.read_zero_full=1` control retains the old full-page byte loop.
+No partially filled or failed window is published.
+
+Sequential pinned 4-GiB NVMe controls (`build/storage-followup-s1-{default,zero-full}/`):
+
+| Mode | Create + fsync | Overwrite + fsync | First read | Second read |
+| --- | ---: | ---: | ---: | ---: |
+| Hole-only initialization | 4.579595 s | 3.448629 s | 1.876606 s | 1.853078 s |
+| Full-page prezeroing | 4.578837 s | 3.445471 s | 2.275032 s | 2.264108 s |
+
+Reads improved approximately 18%; write results were essentially unchanged. Both
+passed exact persisted bytes and clean fsck. The separate deep run has zero
+invalid profile samples: first-read preparation dropped from 0.773 to 0.373 s
+exclusive CPU against the previous overlap profile. Collection/fill increased
+from 0.192 to 0.251 s; some first-touch cost moves there, so preparation savings
+alone overstate the net CPU improvement. Compact evidence and artifact hashes are
+retained under `build/storage-followup-s1-deep/`.
+
+Stage-1 validation passed full host tests, all 256 sparse-sector masks with
+boundary canaries, live cache cancellation/publication and tuning checks, indexed
+1-KiB BIOS/4-KiB UEFI ext2 and UEFI FAT32 persistence/fsck. EOF, sparse writes and
+failed preparations remain covered by those production filesystem fixtures.

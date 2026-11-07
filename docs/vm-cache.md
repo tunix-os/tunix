@@ -713,3 +713,10 @@ filesystem adapters continue to use their existing background/sync callbacks.
 The domain gate still serializes preparation and collection; this is bounded
 asynchronous I/O ownership, not lock-free filesystem access. Profiling separates
 read preparation, write preparation and write completion from page-fill counters.
+
+Read preparation initializes sparse holes only. Allocated extents overwrite their
+private destinations through successful I/O; publication still requires the whole
+window to succeed. EOF tails are cleared after reading allocated tail storage.
+`vm.read_zero_full=1` retains full-page prezeroing as a diagnostic comparison.
+The common layout helper is tested across every fragmented-sector mask, including
+fully sparse and fully allocated pages, with boundary canaries.

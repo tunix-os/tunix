@@ -51,6 +51,7 @@ Setting settings[count] = {
     {"vm.page_batch_pages", "pages", 1, 64, 32, 32},
     {"vm.read_ahead_windows", "windows", 0, 4, 4, 4},
     {"vm.write_ahead_windows", "windows", 0, 2, 2, 2},
+    {"vm.read_zero_full", "bool", 0, 1, 0, 0},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

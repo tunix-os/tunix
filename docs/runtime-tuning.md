@@ -22,6 +22,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
 | `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
+| `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
 | `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |

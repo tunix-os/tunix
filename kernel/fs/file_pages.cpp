@@ -280,8 +280,12 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
         const auto remaining = s.size - (first + i) * 4096;
         residents[i]->valid = remaining < 4096 ? unsigned(remaining) : 4096;
         auto* out = static_cast<uint8_t*>(output[i]);
-        for (unsigned byte = 0; byte < 4096; ++byte)
-            out[byte] = 0;
+        if (tuning::get(tuning::read_zero_full)) {
+            for (unsigned byte = 0; byte < 4096; ++byte)
+                out[byte] = 0;
+        } else {
+            d.layouts[i].clear_holes(out);
+        }
         for (unsigned j = 0; j < d.layouts[i].count; ++j) {
             const auto& e = d.layouts[i].extents[j];
             if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
@@ -755,8 +759,12 @@ bool Source::schedule_reads(uint64_t start, uint64_t end) {
         for (unsigned i = 0; i < count; ++i) {
             auto* r = w.residents[i];
             auto* output = static_cast<uint8_t*>(w.pages.data(i));
-            for (unsigned j = 0; j < 4096; ++j)
-                output[j] = 0;
+            if (tuning::get(tuning::read_zero_full)) {
+                for (unsigned j = 0; j < 4096; ++j)
+                    output[j] = 0;
+            } else {
+                r->layout.clear_holes(output);
+            }
             for (unsigned j = 0; j < r->layout.count; ++j) {
                 const auto& e = r->layout.extents[j];
                 if (e.disk > d.length() || e.bytes > d.length() - e.disk) {

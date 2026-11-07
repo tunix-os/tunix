@@ -36,6 +36,22 @@ int main() {
     assert(p.valid());
     p.extents[0].bytes = 1;
     assert(!p.valid());
+    // Holes are initialized, while every allocated sector retains its poison
+    // until a successful device read supplies it. Test all fragmented masks.
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        Layout sparse;
+        for (unsigned sector = 0; sector < 8; ++sector)
+            if (mask & (1u << sector))
+                sparse.extents[sparse.count++] = {uint64_t(sector * 8192), sector * 512, 512};
+        unsigned char guarded[4098];
+        for (auto& byte : guarded)
+            byte = 0xa5;
+        assert(sparse.valid());
+        sparse.clear_holes(guarded + 1);
+        assert(guarded[0] == 0xa5 && guarded[4097] == 0xa5);
+        for (unsigned byte = 0; byte < 4096; ++byte)
+            assert(guarded[byte + 1] == ((mask & (1u << (byte / 512))) ? 0xa5 : 0));
+    }
     using kernel::file_pages::Ownership;
     using kernel::file_pages::ownership;
     Ownership owners[8];
