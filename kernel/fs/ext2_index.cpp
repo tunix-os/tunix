@@ -2,6 +2,9 @@
 
 namespace kernel::ext2 {
 void Volume::invalidate_indexes() {
+    if (staged_indexes_ && !staged_indexes_live_)
+        return;
+    staged_indexes_live_ = false;
     if (work_)
         for (unsigned i = 0; i < 64; ++i)
             __atomic_store_n(&(staged_indexes_ ? staged_indexes_ : work_->validated)[i],
@@ -49,6 +52,8 @@ long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
         if (auto e = validate_index(directory, tree))
             return e;
         __atomic_store_n(&slot, identity, __ATOMIC_RELEASE);
+        if (staged_indexes_)
+            staged_indexes_live_ = true;
     }
     tree.io = {}; // Never return a pointer to the temporary read context.
     return 0;

@@ -93,8 +93,10 @@ If structural mutation becomes concurrent with lookup, publication must gain a
 version/revalidation protocol before relaxing that exclusion.
 
 Each prepared edit uses separate proof slots, cleared when staged bytes change
-and discarded when the edit retires. A proof of unpublished or failed staging can
-never enter the committed cache. Cache collisions cause revalidation, never
+and discarded when the edit retires. Borrowed scratch is cleared on entry; an
+owner-local occupancy flag avoids clearing an already empty table on every dirty
+stage. Publishing a new private proof re-enables invalidation. A proof of
+unpublished or failed staging can never enter the committed cache. Cache collisions cause revalidation, never
 cross-inode reuse. No proof-cache lock spans backend I/O. The VFS still takes its
 cache-domain gate during directory walks; parallel host readers qualify the
 reader/cache implementation, not parallel VFS throughput.
@@ -277,7 +279,10 @@ integration and persisted bytes. Wider VFS lookup concurrency remains future wor
 Regular writes allocate contiguous missing-block runs, bounded by their sixteen
 filesystem-block byte budget (seventeen touched blocks for an unaligned write).
 Each run stages one bitmap slice and one accounting delta. Indirect blocks remain
-separate allocations. New zeroed data persists before reachability metadata;
+separate allocations. New allocations are fully initialized before publication.
+Aligned full-block writes supply every byte directly; partial data writes and metadata allocations
+retain zero initialization. Legacy synchronous edits persist initialized data
+before reachability metadata; buffered edits retain explicit-sync semantics;
 pre-publication failure discards every staged allocation. Existing full-disk,
 reserved-space, ordered group leases and poisoned-publication rules still apply.
 

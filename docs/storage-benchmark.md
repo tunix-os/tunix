@@ -1491,3 +1491,28 @@ Stage-1 validation passed full host tests, all 256 sparse-sector masks with
 boundary canaries, live cache cancellation/publication and tuning checks, indexed
 1-KiB BIOS/4-KiB UEFI ext2 and UEFI FAT32 persistence/fsck. EOF, sparse writes and
 failed preparations remain covered by those production filesystem fixtures.
+
+## Follow-up stage 2: ext2 preparation
+
+Private directory-proof tables now remember when they are empty, avoiding repeated
+64-slot clears during ordinary edits. A borrowed workspace is still cleared on
+entry, and publishing a proof re-enables withdrawal before the next mutation.
+Full-block regular writes also initialize fresh allocation buffers directly;
+partial writes and metadata allocations keep zero initialization. A late failure
+still discards the entire unpublished edit.
+
+Sequential pinned NVMe 4-GiB results (`build/storage-followup-s2-default/`):
+create+fsync 3.704430 s, overwrite+fsync 3.443469 s, first/second reads
+1.855285/1.887029 s, unlink 0.157305 s. Against stage 1, creation improved about
+19% and unlink about 27%; overwrite/read results were essentially unchanged.
+Creation application CPU fell from 4.000 to 3.121 s. The separate instrumented
+create-plus-verification bank reports mutation exclusive CPU 0.579 s versus
+1.401 s and staging 0.470 s versus 0.550 s; validation remains about 0.314 s.
+These timings are not additive wall-clock savings. The deep profile recorded no
+invalid samples (`build/storage-followup-s2-deep/`).
+
+Host mutation/index/concurrency tests and indexed 1/2/4-KiB production filesystem
+checks passed. Additional tests poison reused scratch, verify complete fresh
+replacement and partial-allocation gaps, and reject late failed preparation
+without publishing its data or allocation changes. Both benchmark runs verify
+persisted bytes and fsck independently; compact evidence is retained.

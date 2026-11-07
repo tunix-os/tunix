@@ -38,6 +38,9 @@ public:
         // Private proofs prevent validation of staged bytes from escaping this
         // edit, including preparation failure and rollback of unpublished data.
         m_.volume_.staged_indexes_ = m_.work_->validated;
+        // Borrowed scratch may contain another edit's proofs. Clear once here;
+        // later mutations need another clear only after a new proof is published.
+        m_.volume_.staged_indexes_live_ = true;
         m_.volume_.invalidate_indexes();
         m_.volume_.metadata_context_ = &m_;
         m_.volume_.metadata_ = [](void* p, uint32_t block, const uint8_t*& out) -> long {
@@ -609,7 +612,7 @@ long Mutator::allocate_block(uint32_t preferred, uint32_t& output, bool reserved
 }
 
 long Mutator::allocate_run(uint32_t preferred, uint32_t& output, unsigned& requested, bool reserved,
-                           uint32_t owner, unsigned window_size) {
+                           uint32_t owner, unsigned window_size, bool clear) {
     reserved_allocation_ |= reserved;
     uint8_t super[20];
     if (read(1024, super, sizeof(super)))
@@ -709,8 +712,8 @@ long Mutator::allocate_run(uint32_t preferred, uint32_t& output, unsigned& reque
                     uint8_t* data;
                     if (auto error = stage(uint32_t(start + bit + i), data, true, true))
                         return error;
-                    for (unsigned j = 0; j < volume_.block_bytes_; ++j)
-                        data[j] = 0;
+                    if (clear)
+                        __builtin_memset(data, 0, volume_.block_bytes_);
                 }
                 // These are only hints: failed preparations can advance/evict them.
                 // The next attempt always validates the authoritative bitmap again.
@@ -925,8 +928,9 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                 }
                 const auto group = node.allocation_group == UINT32_MAX ? inode_group(node.number)
                                                                        : node.allocation_group;
-                if (auto error = allocate_run(group, run_first, holes, reserved, node.number,
-                                              reservation_blocks))
+                if (auto error = allocate_run(
+                        group, run_first, holes, reserved, node.number, reservation_blocks,
+                        offset % volume_.block_bytes_ || bytes % volume_.block_bytes_))
                     return error;
                 mapped = 0;
                 run_left = holes;

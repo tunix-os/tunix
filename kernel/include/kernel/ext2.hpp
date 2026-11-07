@@ -77,6 +77,8 @@ private:
     // An edit selects private proof storage so staged bytes never authenticate
     // committed media. Null selects Workspace's shared immutable-view cache.
     uint64_t* staged_indexes_ = nullptr;
+    /// Only the edit owner touches private proofs; false means the table is empty.
+    mutable bool staged_indexes_live_ = false;
     uint32_t hash_seed_[4]{};
     unsigned default_hash_ = 1;
     bool unsigned_hash_ = false;

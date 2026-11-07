@@ -360,6 +360,41 @@ int main(int argc, char** argv) {
     std::ofstream output(argv[2], std::ios::binary);
     output.write(reinterpret_cast<const char*>(disk.bytes.data()), disk.bytes.size());
     output.close();
+    // Reused transaction RAM is deliberately nonzero. Full fresh allocations
+    // must be completely replaced; a later partial allocation must clear its gap.
+    {
+        Disk proof{disk.bytes};
+        auto geo = std::make_unique<ext2::Workspace>();
+        auto scratch = std::make_unique<ext2::MutationWorkspace>();
+        ext2::Mutator m;
+        assert(!m.open(proof.writer(), *geo, *scratch));
+        ext2::Inode parent, file;
+        assert(!m.volume().inode(2, parent));
+        assert(!m.create(parent, "initialization-proof", TU_S_IFREG | 0600, 0, 0, 1, file));
+        for (auto& page : scratch->pages)
+            std::memset(page.data, 0xa7, sizeof(page.data));
+        std::vector<uint8_t> expected(16 * block, 0x53);
+        assert(m.write(file, 0, expected.data(), expected.size(), 2) == long(expected.size()));
+        uint64_t record;
+        size_t record_bytes;
+        assert(!m.volume().inode_storage(file.number, record, record_bytes));
+        const auto before = proof.bytes;
+        proof.deny_begin = record;
+        proof.deny_end = record + record_bytes;
+        assert(m.write(file, expected.size(), expected.data(), block, 3) == -TU_EIO);
+        assert(proof.bytes == before && file.size == expected.size() && !proof.poisoned);
+        proof.deny_begin = proof.deny_end = 0;
+        for (auto& page : scratch->pages)
+            std::memset(page.data, 0xa7, sizeof(page.data));
+        const uint8_t tail = 0x91;
+        const auto end = expected.size();
+        assert(m.write(file, end + 123, &tail, 1, 3) == 1);
+        expected.resize(end + 124, 0);
+        expected.back() = tail;
+        std::vector<uint8_t> actual(expected.size());
+        assert(!m.volume().read(file, 0, actual.data(), actual.size()) && actual == expected);
+        assert(!m.close() && !proof.poisoned);
+    }
     // Buffered structural edits change live bytes, not the stable snapshot.
     // A complete explicit sync must include allocation, links and inode size.
     {

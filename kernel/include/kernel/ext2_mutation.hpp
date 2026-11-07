@@ -174,8 +174,10 @@ private:
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);
     long allocate_block(uint32_t group, uint32_t&, bool reserved);
+    /// clear=false requires full replacement of every allocated block before
+    /// commit. Failed preparation discards all private bytes and allocation edits.
     long allocate_run(uint32_t group, uint32_t& first, unsigned& count, bool reserved,
-                      uint32_t owner = 0, unsigned window = 0);
+                      uint32_t owner = 0, unsigned window = 0, bool clear = true);
     int staged(uint32_t block) const; ///< Bounded scratch lookup, no transport access.
     long free_block(uint32_t);
     long store(const Inode&);
