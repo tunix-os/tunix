@@ -49,7 +49,7 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0):
     def command(line, expected=None):
         start = len(serial.read_bytes())
         mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
@@ -74,6 +74,12 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     if storage:
         # Record actual bounds/generations beside timings, including defaults.
         command('sysctl -d -a', 'vm.file_cache_pages =')
+        if streams:
+            command(f'fsbench /home/streams {storage_large // streams} parallel {streams}',
+                    'fsbench_parallel: verified')
+            for name in ('vm.domain_wait_ns', 'vm.domain_read_peak', 'vm.ext2_peak_publishers'):
+                command('sysctl ' + name, name + ' =')
+            return
         command('fsbench /home/bench 8', 'fsbench: verified')
         command('fsbench /home/bench2 8', 'fsbench: verified')
         for _ in range(3):

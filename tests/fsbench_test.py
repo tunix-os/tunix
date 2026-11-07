@@ -57,3 +57,28 @@ corrupt = bytearray(oracle)
 corrupt[1048576] ^= 1
 assert not verify_storage_pattern(corrupt)
 print('PASS: reclaim timing modes and bulk verifier match independent bytewise oracle')
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(prefix='fsbench-', dir=binary.parent) as directory:
+    root = Path(directory)
+    for streams in (1, 2, 4):
+        prefix = root / f'streams-{streams}'
+        result = subprocess.run([str(binary), str(prefix), '1', 'parallel', str(streams)],
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0 and 'fsbench_parallel: verified' in result.stdout, result
+        for i in range(streams):
+            data = Path(str(prefix) + f'.{i}').read_bytes()
+            assert len(data) == 1 << 20 and verify_storage_pattern(data)
+    prefix = root / 'failure'
+    protected = Path(str(prefix) + '.0')
+    protected.write_bytes(b'keep existing file')
+    result = subprocess.run([str(binary), str(prefix), '1', 'parallel', '2'],
+                            capture_output=True, timeout=20)
+    assert result.returncode and b'fsbench_parallel: verified' not in result.stdout
+    assert protected.read_bytes() == b'keep existing file'
+    for value in ('0', '5', '4294967297', '-1', '18446744073709551616'):
+        result = subprocess.run([str(binary), str(root / 'invalid'), '1', 'parallel', value],
+                                capture_output=True, timeout=5)
+        assert result.returncode == 2
+    assert not list(root.glob('invalid.*'))
+print('PASS: fsbench parallel gates, exact data, refused overwrite and bounded stream counts')

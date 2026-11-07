@@ -9,6 +9,7 @@
 #include <time.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #ifndef FSBENCH_STANDALONE
 #include <tunix/sysctl.h>
 #include <tunix.h>
@@ -96,12 +97,91 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
 }
 }
 
+int fsbench_main(int argc, char** argv);
+
+namespace {
+// A shared start gate excludes fork/setup from the measured workload. Each child
+// owns a distinct exclusive-create file; this measures the complete mixed
+// create/fsync/two-verify/parent-sync workload, not pure write bandwidth.
+int parallel_benchmark(char** argv) {
+    char* end = nullptr;
+    errno = 0;
+    const auto streams_value = strtoul(argv[4], &end, 10);
+    if (errno || !*argv[4] || *end || streams_value < 1 || streams_value > 4)
+        return 2;
+    const unsigned streams = unsigned(streams_value);
+    int ready[2], gate[2];
+    if (pipe(ready))
+        return 1;
+    if (pipe(gate)) {
+        close(ready[0]);
+        close(ready[1]);
+        return 1;
+    }
+    pid_t children[4]{};
+    unsigned started = 0;
+    fflush(nullptr);
+    for (; started < streams; ++started) {
+        const pid_t child = fork();
+        if (child < 0)
+            break;
+        if (!child) {
+            close(ready[0]);
+            close(gate[1]);
+            uint8_t token = 1;
+            bool okay = transfer(ready[1], &token, 1, true);
+            close(ready[1]);
+            okay = okay && transfer(gate[0], &token, 1, false);
+            close(gate[0]);
+            char path[4096];
+            const auto length = snprintf(path, sizeof(path), "%s.%u", argv[1], started);
+            okay = okay && length > 0 && size_t(length) < sizeof(path);
+            char* arguments[]{argv[0], path, argv[2], nullptr};
+            const int result = okay ? fsbench_main(3, arguments) : 1;
+            fflush(nullptr);
+            _exit(result);
+        }
+        children[started] = child;
+    }
+    close(ready[1]);
+    close(gate[0]);
+    uint8_t tokens[4]{1, 1, 1, 1};
+    bool okay = started == streams && transfer(ready[0], tokens, started, false);
+    close(ready[0]);
+    const auto start = now();
+    // Closing the gate on setup failure releases all surviving children with
+    // EOF. Never leave a child blocked if fork or readiness failed.
+    if (okay)
+        okay = transfer(gate[1], tokens, started, true);
+    close(gate[1]);
+    for (unsigned i = 0; i < started; ++i) {
+        int status = 0;
+        pid_t result;
+        do {
+            result = waitpid(children[i], &status, 0);
+        } while (result < 0 && errno == EINTR);
+        okay &= result == children[i] && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    if (!okay) {
+        fputs("fsbench: parallel workload failed\n", stderr);
+        return 1;
+    }
+    printf("fsbench_parallel streams=%u per_stream_mib=%s mixed_ns=%llu\n", streams, argv[2],
+           (unsigned long long)(now() - start));
+    puts("fsbench_parallel: verified");
+    return 0;
+}
+}
+
 int fsbench_main(int argc, char** argv) {
+    if (argc == 5 && !strcmp(argv[3], "parallel"))
+        return parallel_benchmark(argv);
     if (argc != 3 && !(argc == 4 && (!strcmp(argv[3], "overwrite") || !strcmp(argv[3], "remove") ||
                                      !strcmp(argv[3], "orphan") || !strcmp(argv[3], "truncate") ||
-                                     !strcmp(argv[3], "crash") || !strcmp(argv[3], "read") || !strcmp(argv[3], "profile")))) {
+                                     !strcmp(argv[3], "crash") || !strcmp(argv[3], "read") ||
+                                     !strcmp(argv[3], "profile")))) {
         fputs(
-            "usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read|profile|crash]\n",
+            "usage: fsbench NEW_FILE MiB (1..4096) [overwrite|remove|orphan|truncate|read|profile|crash|parallel N]\n",
             stderr);
         return 2;
     }
@@ -146,7 +226,8 @@ int fsbench_main(int argc, char** argv) {
             break;
         }
         if (!reading) {
-            if (profiling) profile_bank(phase ? 5 : 2);
+            if (profiling)
+                profile_bank(phase ? 5 : 2);
             Usage usage;
             const auto cpu_start = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto start = now();
@@ -175,7 +256,8 @@ int fsbench_main(int argc, char** argv) {
         // depends on capacity and competing activity, and this tool cannot evict it.
         for (unsigned pass = 1; pass <= (profiling ? 3u : 2u) && okay; ++pass) {
             okay = lseek(fd, 0, SEEK_SET) == 0;
-            if (profiling) profile_bank(phase ? (pass == 3 ? 7 : 6) : (pass == 3 ? 4 : 3));
+            if (profiling)
+                profile_bank(phase ? (pass == 3 ? 7 : 6) : (pass == 3 ? 4 : 3));
             Usage usage;
             const auto cpu_before = now(CLOCK_PROCESS_CPUTIME_ID);
             const auto before = now();
@@ -198,7 +280,8 @@ int fsbench_main(int argc, char** argv) {
                 usage.report(pass <= 2 ? "read_verify" : "read_only", phase);
         }
     }
-    if (profiling) profile_bank(1);
+    if (profiling)
+        profile_bank(1);
     if (okay && argc == 4 && !strcmp(argv[3], "orphan")) {
         const auto start = now();
         okay = unlink(argv[1]) == 0;

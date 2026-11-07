@@ -2336,7 +2336,7 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 .PHONY: benchmark-storage
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_BENCH_STREAMS),--fsbench-streams "$(STORAGE_BENCH_STREAMS)") $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
 
 .PHONY: test-storage-crash
 test-storage-crash: busybox-root-images

@@ -334,7 +334,7 @@ def run(args):
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if args.httpget_profile:
-            command = ['taskset', '-c', '0,8,16,24', *command]
+            command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
         with (args.output / (label + '.stderr')).open('w') as error:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error, stderr=error)
@@ -344,7 +344,7 @@ def run(args):
                 affinity = None
                 if args.httpget_profile:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
-                    pins, helpers = [1, 2], [0, 8, 16, 24]
+                    pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
                     monitor = Qmp(qmp, process)
                     affinity = pin_vcpus(monitor, process, pins, helpers)
@@ -429,7 +429,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -528,9 +528,12 @@ def run(args):
                                 result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
                                 if args.fsbench:
-                                    for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()):
+                                    names = (tuple('streams.' + str(i) for i in range(args.fsbench_streams))
+                                             if args.fsbench_streams else
+                                             ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()))
+                                    for name in names:
                                         saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
-                                        assert len(saved) == (args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
+                                        assert len(saved) == (args.fsbench_large // args.fsbench_streams if args.fsbench_streams else args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
                                         assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite' or (name == 'large' and args.fsbench_profile))
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
@@ -612,6 +615,18 @@ if __name__ == '__main__':
             raise argparse.ArgumentTypeError('expected native setting=unsigned-decimal')
         return value
     parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])
+    def cpu_list(value):
+        try:
+            result = [int(n) for n in value.split(',')]
+        except ValueError:
+            raise argparse.ArgumentTypeError('expected comma-separated CPU numbers')
+        if not result or min(result) < 0 or len(set(result)) != len(result):
+            raise argparse.ArgumentTypeError('expected distinct nonnegative CPU numbers')
+        return result
+    parser.add_argument('--vcpu-pins', type=cpu_list, default=[1, 2])
+    parser.add_argument('--helper-cpus', type=cpu_list, default=[0, 8, 16, 24])
+    parser.add_argument('--fsbench-streams', type=int, choices=(0, 1, 2, 4), default=0,
+                        help='Barrier-started streams sharing --fsbench-large total MiB')
     parser.add_argument('--fsbench', action='store_true')
     parser.add_argument('--fsbench-profile', action='store_true')
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
@@ -630,6 +645,16 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if len(args.vcpu_pins) != 2:
+        parser.error('storage performance fixtures require exactly two vCPU pins')
+    if args.fsbench_streams:
+        if not (args.fsbench and args.shell and args.shell_kind == 'busybox' and
+                args.profile == 'root' and args.httpget_profile and
+                args.fsbench_large >= args.fsbench_streams and
+                args.fsbench_large % args.fsbench_streams == 0):
+            parser.error('streams require root BusyBox fsbench, --io-profile and divisible total MiB')
+        if args.fsbench_profile or args.fsbench_crash:
+            parser.error('streams cannot use sequential phase banks or crash mode')
     if args.fsbench_crash and not (args.fsbench and args.shell and args.shell_kind == 'busybox' and args.profile == 'root'):
         parser.error('--fsbench-crash requires the root BusyBox fsbench fixture')
     if args.profile == 'exec' and not args.executables:

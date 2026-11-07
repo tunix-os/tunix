@@ -1544,3 +1544,52 @@ snapshot preparation stays at 0.215 s. Full host tests and live userspace/cache
 checks passed, including version-preserving redirty, refused admission, detached
 progress and pin retirement with limits 1, 3 and 64. The final qualification
 matrix below covers filesystem and service regressions across all stages.
+
+## Independent-stream scaling
+
+`fsbench PREFIX MiB parallel N` starts 1–4 child processes behind a readiness/start
+pipe barrier. Each exclusively creates `PREFIX.0`, `PREFIX.1`, etc.; existing files
+are never replaced. The parent joins every child and reports success only if all
+complete file fsync, two full content-verification passes and parent-directory
+sync. `mixed_ns` starts at barrier release and includes these operations plus
+final child retirement; it is **not** pure write bandwidth. Individual child
+operation records may interleave and do not identify a global phase boundary.
+
+The QEMU fixture keeps total bytes constant across stream counts:
+
+```sh
+make benchmark-storage STORAGE_BENCH_TRANSPORT=nvme STORAGE_BENCH_LARGE=1024 \
+  STORAGE_BENCH_STREAMS=2 STORAGE_BENCH_VCPU_PINS=1,2 \
+  STORAGE_BENCH_HELPER_CPUS=0,8,16,24 \
+  STORAGE_BENCH_SYSCTL=vm.domain_profile=1
+```
+
+Use `STORAGE_BENCH_STREAMS=1` for the single-stream control and vCPU pins `1,9`
+for split LLC on the 9950X. Reselect CPUs on other hosts. Guests remain two-vCPU,
+1-GiB; helpers have separate allowed CPUs, with affinity checked before/after.
+The fixture verifies every exported byte and runs offline fsck. Sequential phase
+profiling/crash modes cannot be combined with streams. The default sequential
+fixture is unchanged. Run VMs sequentially, with no concurrent builds/stress.
+
+Two sequential repeats on the 9950X (1 GiB total, default cache/window bounds):
+
+| Host vCPU placement | One stream, mixed seconds | Two streams, mixed seconds | Two-stream accumulated domain wait |
+| --- | ---: | ---: | ---: |
+| Same LLC, 1/2 | 3.052 / 3.040 | 2.685 / 2.755 | 0.229 / 0.242 s |
+| Split LLC, 1/9 | 3.321 / 3.328 | 3.375 / 3.317 | 0.349 / 0.344 s |
+
+All eight runs passed persisted-byte verification, fsck and affinity checks;
+evidence is in `build/storage-followup-s4-{same,split}-{1,2}-r{1,2}/` and
+`build/storage-followup-scaling.json`. Shared readers peaked at two for two
+streams, while simultaneous ext2 publication remained one in these samples.
+Same-LLC overlap improves this mixed workload 9–12%; split-LLC improvement is
+not established. Domain wait is accumulated across contenders, not an additive
+wall-time component. Guest tasks retain normal scheduler placement; only host
+vCPU/helper affinity is constrained. Two repeats are not a statistical study.
+
+Queue/locking policy is unchanged: these results do not demonstrate that more
+queue credits would help. They identify cross-LLC coordination and filesystem
+publication as candidates for a focused contention profile before further
+sharding. They do not establish which cache line or critical section dominates.
+Host ASan/UBSan tests cover existing sequential modes plus parallel barriers,
+exact contents, child failure, refused overwrite and stream-count bounds.

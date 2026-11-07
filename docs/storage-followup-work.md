@@ -37,3 +37,8 @@ profile.
 Stage 3 complete: affected-shard version completion and bounded read/write pin
 retirement; scalar/default controls, separate profile, host/live checks passed.
 Remaining stages: 4–5.
+
+Stage 4 complete: bounded barrier-started independent streams, configurable
+verified host affinity and two repeats of the same/split-LLC matrix. All byte/fsck
+checks passed. Keep queue policy unchanged: contention profiling, not blind depth
+increases, is indicated. Remaining stage: 5.
