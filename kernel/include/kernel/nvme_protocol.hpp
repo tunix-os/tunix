@@ -3,7 +3,7 @@
 
 namespace kernel::nvme {
 // Bounded first profile: ordinary NVM command set, 4-KiB host pages, PRPs.
-constexpr unsigned page_bytes = 4096, max_transfer = 65536, max_queue_depth = 64;
+constexpr unsigned page_bytes = 4096, max_transfer = 262144, max_queue_depth = 64;
 constexpr unsigned max_controllers = 2, max_io_queues = 4, max_namespaces = 16;
 
 /** Checked controller limits; queue and MMIO allocation still require ownership. */
@@ -49,12 +49,12 @@ static_assert(sizeof(Command) == 64);
 
 /**
  * Already admitted, page-aligned IOVAs, not arbitrary physical addresses. Up to
- * sixteen pages and one prepaid PRP-list page. No mapping or ownership is granted.
+ * 64 pages and one prepaid PRP-list page. No mapping or ownership is granted.
  * Output changes only on success; unused list entries are cleared.
  */
 struct Prps {
     uint64_t first = 0, second = 0;
-    uint64_t list[16]{};
+    uint64_t list[max_transfer / page_bytes]{};
 };
 
 bool prps(const uint64_t* pages, size_t count, uint32_t bytes, uint64_t list_iova, Prps&);

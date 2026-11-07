@@ -19,7 +19,11 @@ constexpr device::DevicePolicy policy{
     regions,
     1,
     "kernel NVMe queues, disk writes and flush; isolated Q35 controller",
-    {(2ull << 20) - 4096, {4096, 2ull << 20}, max_io_queues + 2, max_io_queues + 1, 3}};
+    {(uint64_t(dma_leaf_pages) << 21) - 4096,
+     {4096, uint64_t(dma_leaf_pages) << 21},
+     max_io_queues + 2,
+     max_io_queues + 1,
+     3}};
 
 bool review(void* p, uint64_t record, const pci::Function& f, const pci::CatalogRecord&,
             const device::GroupAuthority&, const device::DeviceLimits&, bool exposed,
@@ -51,7 +55,8 @@ bool failed(const Controller& c) {
 }
 
 bool dma(Controller& c, unsigned pages, memory::PageAllocation& allocation, uint64_t& iova) {
-    if (!pages || pages > 512 || c.next_iova > (2ull << 20) - uint64_t(pages) * 4096)
+    if (!pages || pages > dma_leaf_pages * 512 ||
+        c.next_iova > c.domain.arena_bytes() - uint64_t(pages) * 4096)
         return false;
     allocation = memory::allocate_pages(pages);
     if (!allocation.base)
@@ -168,7 +173,8 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
                 c.engine = &engines[u];
             }
         }
-        if (!c.engine || !c.engine->attach(c.domain, c.source) || !c.engine->block(c.domain))
+        if (!c.engine || !c.engine->attach(c.domain, c.source, dma_leaf_pages) ||
+            !c.engine->block(c.domain))
             return false;
         const auto& fw = acpi::platform().io;
         const auto* ecam =
@@ -263,6 +269,21 @@ uint64_t interrupt_count() {
         for (unsigned q = 0; q < controllers[i]->queue_count; ++q)
             count += __atomic_load_n(&controllers[i]->io[q].interrupts, __ATOMIC_ACQUIRE);
     return count;
+}
+
+bool interrupt_placement(uint64_t& observed, uint64_t& configured) {
+    observed = configured = 0;
+    for (unsigned i = 0; i < controller_count; ++i)
+        for (unsigned n = 0; n < controllers[i]->queue_count; ++n) {
+            const auto& q = controllers[i]->io[n];
+            const auto seen = __atomic_load_n(&q.interrupt_cpus, __ATOMIC_ACQUIRE);
+            const auto expected = uint64_t(1) << q.cpu;
+            observed |= seen;
+            configured |= expected;
+            if (seen & ~expected)
+                return false;
+        }
+    return true;
 }
 
 bool fault(iommu::Engine& engine, uint16_t requester) {

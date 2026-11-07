@@ -296,7 +296,7 @@ Object* block_object(const block::Device& device) {
     const auto maximum = device.geometry.max_sectors / sectors;
     backing->object.max_io_pages = io_pages;
     backing->object.max_write_pages = write_io_pages;
-    backing->transfer_pages = maximum < 16 ? maximum : 16;
+    backing->transfer_pages = maximum < block::range_scratch_limit / page_size ? maximum : block::range_scratch_limit / page_size;
     backing->read_buffer = memory::allocate_pages(backing->transfer_pages);
     backing->write_buffer = memory::allocate_pages(backing->transfer_pages);
     if (!backing->read_buffer.base || !backing->write_buffer.base) {

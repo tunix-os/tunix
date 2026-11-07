@@ -64,9 +64,10 @@ The shared request ledger defaults to one active command, preserving AHCI's
 behavior. An explicitly configured depth supports out-of-order completions while
 publishing queued requests in FIFO order. Flush waits for all prior active
 commands and blocks later publication until its completion. A backend using this
-ledger across hardware queues must share one ledger per device; separate ledgers
-cannot establish a cross-queue barrier. NVMe uses that shared ledger across its hardware queues. No userspace
-asynchronous-I/O ABI is implied.
+ledger across hardware queues must share one ledger or supply a namespace-wide
+admission predicate. Independent FIFOs alone cannot establish a cross-queue barrier.
+NVMe uses queue-local ledgers plus the shared `block::Order` epoch policy; AHCI
+retains one ledger per port. No userspace asynchronous-I/O ABI is implied.
 
 Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
 plus two dedicated writeback slots with a 64-KiB limit. Both classes share one

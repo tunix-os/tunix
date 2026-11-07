@@ -31,9 +31,14 @@ int main() {
     assert(nvme::identify_controller(bytes, sizeof(bytes), controller));
     assert(!strcmp(controller.serial, "SERIAL") && !strcmp(controller.model, "MODEL?"));
     assert(controller.transfer_bytes == 8192 && controller.volatile_cache);
+    for (unsigned mdts = 4; mdts <= 7; ++mdts) {
+        bytes[77] = mdts;
+        assert(nvme::identify_controller(bytes, sizeof(bytes), controller));
+        assert(controller.transfer_bytes == (mdts < 6 ? 4096u << mdts : nvme::max_transfer));
+    }
     bytes[77] = 255; // Saturation must not shift by untrusted input.
     assert(nvme::identify_controller(bytes, sizeof(bytes), controller));
-    assert(controller.transfer_bytes == 65536);
+    assert(controller.transfer_bytes == nvme::max_transfer);
     bytes[512] = 0x55;
     assert(!nvme::identify_controller(bytes, sizeof(bytes), controller));
     memset(bytes, 0, sizeof(bytes));
@@ -42,7 +47,7 @@ int main() {
     bytes[130] = 9;
     nvme::NamespaceIdentity ns;
     assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
-    assert(ns.geometry.sector_bytes == 512 && ns.geometry.max_sectors == 128);
+    assert(ns.geometry.sector_bytes == 512 && ns.geometry.max_sectors == nvme::max_transfer / 512);
     bytes[130] = 12;
     bytes[99] = 1;
     assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
@@ -69,12 +74,15 @@ int main() {
     assert(!nvme::namespace_list(bytes, sizeof(bytes), 1, ids, 1, count));
     assert(!nvme::namespace_list(bytes, sizeof(bytes), 3, ids, 16, count));
 
-    uint64_t pages[16];
-    for (unsigned i = 0; i < 16; ++i)
+    uint64_t pages[nvme::max_transfer / 4096];
+    for (unsigned i = 0; i < nvme::max_transfer / 4096; ++i)
         pages[i] = 0x100000000ull + i * 8192;
     nvme::Prps data;
     assert(nvme::prps(pages, 1, 512, 0, data) && !data.second);
     assert(nvme::prps(pages, 2, 8192, 0, data) && data.second == pages[1]);
+    assert(nvme::prps(pages, 64, nvme::max_transfer, 0x1000, data));
+    assert(data.list[62] == pages[63] && !data.list[63]);
+    assert(!nvme::prps(pages, 65, nvme::max_transfer + 4096, 0x1000, data));
     assert(nvme::prps(pages, 16, 65536, 0x1000, data));
     assert(data.second == 0x1000 && data.list[14] == pages[15] && !data.list[15]);
     assert(!nvme::prps(pages, 16, 65536, pages[7], data));

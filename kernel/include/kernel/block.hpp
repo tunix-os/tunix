@@ -133,8 +133,9 @@ struct Ticket {
  *
  * AHCI retains depth one. An explicitly selected larger depth allows ordinary
  * commands to complete out of order; a flush drains earlier commands and blocks
- * all later publication until completion. One ledger must cover every hardware
- * queue for that device if it is used to enforce cross-queue flush ordering.
+ * all later publication until completion. Cross-queue devices must either share
+ * this ledger or supply a namespace-wide ordering predicate (see block::Order).
+ * A queue-local FIFO alone cannot enforce a device-wide fence.
  * @see [Subsystem contract](storage.md)
  */
 class Queue {
@@ -153,7 +154,8 @@ public:
     /// Reserve a queue slot; success does not imply hardware publication.
     bool submit(const Request&, Ticket&);
     /// Publish the next FIFO request if depth and flush ordering permit.
-    bool start(Ticket&, Request&);
+    /// Optional caller-held ordering predicate; refusal leaves the FIFO head queued.
+    bool start(Ticket&, Request&, bool (*admit)(void*, Ticket) = nullptr, void* context = nullptr);
     bool cancel(Ticket);
     bool finish(Ticket, Error);
     bool quarantine(Ticket);

@@ -23,6 +23,8 @@ void persistence_boot();
 bool allow_partition_writes(const block::Device&, uint64_t first, uint64_t sectors);
 #endif
 uint64_t interrupt_count();
+/// Diagnostic evidence: actual IRQ CPUs, not merely programmed destination bits.
+bool interrupt_placement(uint64_t& observed, uint64_t& configured);
 #if TUNIX_NVME_TEST
 bool inject_dma_fault(bool command = false);
 void inject_bad_completion();

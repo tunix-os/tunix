@@ -10,16 +10,37 @@ void copy(void* dest, const void* source, size_t count) {
     x86::copy_ram(dest, source, count);
 }
 
+void wake(Queue& q) {
+    __atomic_add_fetch(&q.sequence, uint64_t(1), __ATOMIC_RELEASE);
+    q.event.wake_one();
+}
+
 void wake_workers(Controller& c) {
-    for (unsigned i = 0; i < c.queue_count; ++i) {
-        __atomic_add_fetch(&c.io[i].sequence, uint64_t(1), __ATOMIC_RELEASE);
-        c.io[i].event.wake_one();
-    }
+    for (unsigned i = 0; i < c.queue_count; ++i)
+        wake(c.io[i]);
+}
+
+Lane* decode(Namespace& ns, block::Ticket& ticket) {
+    const auto lane = ticket.slot / block::Queue::capacity;
+    if (!ticket.generation || lane >= ns.controller->queue_count)
+        return nullptr;
+    ticket.slot %= block::Queue::capacity;
+    return &ns.lanes[lane];
+}
+
+// Caller owns the lane; the short namespace lock protects only fence counters.
+bool finish_order(Namespace& ns, Pending& pending, bool cancelled = false) {
+    LockedIrq guard(ns.ordering);
+    const bool waiting = ns.order.waiting();
+    if (!ns.order.finish(pending.order, cancelled))
+        debug::panic("nvme", "lost namespace ordering charge");
+    return waiting;
 }
 
 block::Error submit(void* context, const block::Request& request, const void* source,
                     block::Ticket& ticket) {
-    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::nvme_submit, request.bytes);
+    kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::nvme_submit,
+                                           request.bytes);
     auto& ns = *static_cast<Namespace*>(context);
     auto& c = *ns.controller;
     // Check before staging, ledger publication or any hardware command. The
@@ -39,20 +60,32 @@ block::Error submit(void* context, const block::Request& request, const void* so
         if (request.operation == block::Operation::write)
             copy(staging.base, source, request.bytes);
     }
+    const unsigned selected = x86::current_cpu().id.value % c.queue_count;
+    auto& lane = ns.lanes[selected];
     bool accepted = false;
     {
-        Lock lock(ns.mutex);
-        if (!failed(c) && !__atomic_load_n(&c.stopping, __ATOMIC_ACQUIRE) &&
-            ns.ledger->submit(request, ticket)) {
+        Lock lock(lane.mutex);
+        block::Order::Stamp stamp;
+        {
+            LockedIrq guard(ns.ordering);
+            if (!failed(c) && !__atomic_load_n(&c.stopping, __ATOMIC_ACQUIRE) &&
+                ns.order.can_submit(request.operation) && lane.ledger->submit(request, ticket)) {
+                if (!ns.order.submit(request.operation, stamp))
+                    debug::panic("nvme", "ordering admission changed under lock");
+                accepted = true;
+            }
+        }
+        if (accepted) {
+            // The lane excludes its worker until this snapshot is complete.
+            // Other lanes can submit/retire while a reserved payload is copied.
             if (reserved) {
-                staging = ns.reserve[ticket.slot - block::Queue::ordinary_capacity];
+                staging = lane.reserve[ticket.slot - block::Queue::ordinary_capacity];
                 if (request.operation == block::Operation::write)
                     copy(staging.base, source, request.bytes);
             }
             const auto bank = storage_profile::bank();
-            ns.pending[ticket.slot] = {staging, request, ticket.generation,
-                                      bank ? clock::now() : 0, bank};
-            accepted = true;
+            lane.pending[ticket.slot] = {
+                staging, request, ticket.generation, bank ? clock::now() : 0, bank, stamp};
         }
     }
     if (!accepted) {
@@ -60,17 +93,21 @@ block::Error submit(void* context, const block::Request& request, const void* so
             memory::release_scratch(staging);
         return failed(c) ? block::Error::uncertain : block::Error::busy;
     }
-    wake_workers(c);
+    ticket.slot += selected * block::Queue::capacity;
+    wake(c.io[selected]);
     return block::Error::none;
 }
 
 block::Error poll(void* context, block::Ticket ticket, block::Lifecycle::State& state,
                   block::Error& result) {
     auto& ns = *static_cast<Namespace*>(context);
-    if (!ns.mutex.try_lock())
+    auto* lane = decode(ns, ticket);
+    if (!lane)
+        return block::Error::invalid;
+    if (!lane->mutex.try_lock())
         return block::Error::busy;
-    const bool valid = ns.ledger->inspect(ticket, state, result);
-    ns.mutex.unlock();
+    const bool valid = lane->ledger->inspect(ticket, state, result);
+    lane->mutex.unlock();
     return valid ? block::Error::none : block::Error::invalid;
 }
 
@@ -90,17 +127,20 @@ bool activity(void* context, uint64_t sequence, uint64_t deadline) {
 
 block::Error wait(void* context, block::Ticket ticket, void* data, size_t capacity) {
     auto& ns = *static_cast<Namespace*>(context);
+    auto* lane = decode(ns, ticket);
+    if (!lane)
+        return block::Error::invalid;
     for (;;) {
         const auto sequence = __atomic_load_n(&ns.sequence, __ATOMIC_ACQUIRE);
         {
-            Lock lock(ns.mutex);
+            Lock lock(lane->mutex);
             block::Lifecycle::State state;
             block::Error result;
-            if (!ns.ledger->inspect(ticket, state, result))
+            if (!lane->ledger->inspect(ticket, state, result))
                 return block::Error::invalid;
             if (state == block::Lifecycle::State::complete ||
                 state == block::Lifecycle::State::quarantined) {
-                const auto& pending = ns.pending[ticket.slot];
+                const auto& pending = lane->pending[ticket.slot];
                 if (result == block::Error::none &&
                     pending.request.operation == block::Operation::read) {
                     if (!data || capacity < pending.request.bytes)
@@ -125,10 +165,15 @@ bool publish_devices(Controller& c) {
         submit,
         [](void* p, block::Ticket ticket) {
             auto& ns = *static_cast<Namespace*>(p);
+            auto* lane = decode(ns, ticket);
+            if (!lane)
+                return false;
             bool result;
             {
-                Lock lock(ns.mutex);
-                result = ns.ledger->cancel(ticket);
+                Lock lock(lane->mutex);
+                result = lane->ledger->cancel(ticket);
+                if (result)
+                    finish_order(ns, lane->pending[ticket.slot], true);
             }
             notify(ns);
             wake_workers(*ns.controller);
@@ -137,13 +182,16 @@ bool publish_devices(Controller& c) {
         wait,
         [](void* p, block::Ticket ticket) {
             auto& ns = *static_cast<Namespace*>(p);
+            auto* lane = decode(ns, ticket);
+            if (!lane)
+                return false;
             memory::ScratchAllocation staging;
             {
-                Lock lock(ns.mutex);
-                if (!ns.ledger->release(ticket))
+                Lock lock(lane->mutex);
+                if (!lane->ledger->release(ticket))
                     return false;
-                staging = ns.pending[ticket.slot].staging;
-                ns.pending[ticket.slot] = {};
+                staging = lane->pending[ticket.slot].staging;
+                lane->pending[ticket.slot] = {};
             }
             return ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
                    memory::release_scratch(staging);
@@ -186,20 +234,23 @@ void worker(void* context) {
             for (auto& flight : q.flights) {
                 if (!flight.ns)
                     continue;
-                Lock lock(flight.ns->mutex);
-                flight.ns->ledger->quarantine(flight.ticket);
+                auto& lane = flight.ns->lanes[q.id - 1];
+                Lock lock(lane.mutex);
+                lane.ledger->quarantine(flight.ticket);
                 notify(*flight.ns);
             }
             for (unsigned n = 0; n < c.namespace_count; ++n) {
                 auto& ns = c.namespaces[n];
-                Lock lock(ns.mutex);
+                auto& lane = ns.lanes[q.id - 1];
+                Lock lock(lane.mutex);
                 for (unsigned s = 0; s < block::Queue::capacity; ++s)
-                    ns.ledger->cancel({s, ns.pending[s].generation});
+                    if (lane.ledger->cancel({s, lane.pending[s].generation}))
+                        finish_order(ns, lane.pending[s], true);
                 notify(ns);
             }
             return; // Flight records and every hardware-visible allocation retained.
         }
-        bool completed = false;
+        bool completed = false, barrier_progress = false;
         auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) + 4096);
         for (unsigned n = 0; n < depth; ++n) {
             const auto& entry = cq[q.ring.head()];
@@ -220,8 +271,9 @@ void worker(void* context) {
             storage_profile::Scope complete(storage_profile::Phase::nvme_complete);
             auto& flight = q.flights[result.cid];
             if (flight.profile_bank)
-                storage_profile::event(storage_profile::Phase::nvme_hardware,
-                    flight.profile_bank, flight.request.bytes, clock::now() - flight.profile_published);
+                storage_profile::event(storage_profile::Phase::nvme_hardware, flight.profile_bank,
+                                       flight.request.bytes,
+                                       clock::now() - flight.profile_published);
             while (!failed(c) && (c.engine->fault_pending() || c.engine->fault_intake_active())) {
                 if (clock::now() >= flight.deadline) {
                     contain(c.engine);
@@ -232,20 +284,23 @@ void worker(void* context) {
             if (failed(c))
                 break;
             auto& ns = *flight.ns;
+            auto& lane = ns.lanes[q.id - 1];
             {
-                Lock lock(ns.mutex);
+                Lock lock(lane.mutex);
                 const auto error = result.status & 0xfffe ? block::Error::io : block::Error::none;
                 // Copy in thread context with interrupts enabled; recheck fault
                 // retirement under the short state lock before publishing success.
                 if (error == block::Error::none &&
                     flight.request.operation == block::Operation::read)
-                    copy(ns.pending[flight.ticket.slot].staging.base,
+                    copy(lane.pending[flight.ticket.slot].staging.base,
                          reinterpret_cast<void*>(uintptr_t(q.dma.base) +
-                                                 (3 + result.cid * slot_pages) * 4096),
+                                                 (3 + result.cid * c.slot_pages) * 4096),
                          flight.request.bytes);
                 LockedIrq guard(c.state);
                 if (!failed(c) && c.lifetime.finish(flight.publication)) {
-                    ns.ledger->finish(flight.ticket, error);
+                    if (!lane.ledger->finish(flight.ticket, error))
+                        debug::panic("nvme", "lost completed lane ticket");
+                    barrier_progress |= finish_order(ns, lane.pending[flight.ticket.slot]);
                     flight.ns = nullptr;
                 }
             }
@@ -264,7 +319,8 @@ void worker(void* context) {
         }
         if (completed) {
             write(c, 0x1000 + (q.id * 2 + 1) * c.capability.doorbell_stride, q.ring.head());
-            wake_workers(c); // A barrier may now admit work on another queue.
+            if (barrier_progress)
+                wake_workers(c); // Ordinary completions stay local to their queue.
         }
         if (failed(c))
             continue;
@@ -278,23 +334,38 @@ void worker(void* context) {
             auto& flight = q.flights[cid];
             for (unsigned n = 0; n < c.namespace_count; ++n) {
                 auto& ns = c.namespaces[next_namespace++ % c.namespace_count];
-                Lock lock(ns.mutex);
-                if (ns.ledger->start(flight.ticket, flight.request)) {
+                auto& lane = ns.lanes[q.id - 1];
+                Lock lock(lane.mutex);
+
+                struct Admission {
+                    Namespace& ns;
+                    Lane& lane;
+                } admission{ns, lane};
+
+                LockedIrq guard(ns.ordering);
+                if (lane.ledger->start(
+                        flight.ticket, flight.request,
+                        [](void* p, block::Ticket t) {
+                            auto& a = *static_cast<Admission*>(p);
+                            return a.ns.order.runnable(a.lane.pending[t.slot].order);
+                        },
+                        &admission)) {
                     flight.ns = &ns;
                     break;
                 }
             }
             if (!flight.ns)
                 break;
-            storage_profile::Scope publish(storage_profile::Phase::nvme_publish, flight.request.bytes);
-            const auto& pending = flight.ns->pending[flight.ticket.slot];
+            storage_profile::Scope publish(storage_profile::Phase::nvme_publish,
+                                           flight.request.bytes);
+            const auto& pending = flight.ns->lanes[q.id - 1].pending[flight.ticket.slot];
             flight.profile_bank = pending.profile_bank;
             if (flight.profile_bank)
-                storage_profile::event(storage_profile::Phase::nvme_queue,
-                    flight.profile_bank, flight.request.bytes, clock::now() - pending.profile_queued);
-            uint64_t pages[16];
-            const uint64_t list = q.iova + (2 + cid * slot_pages) * 4096;
-            for (unsigned page = 0; page < 16; ++page)
+                storage_profile::event(storage_profile::Phase::nvme_queue, flight.profile_bank,
+                                       flight.request.bytes, clock::now() - pending.profile_queued);
+            uint64_t pages[max_transfer / 4096];
+            const uint64_t list = q.iova + (2 + cid * c.slot_pages) * 4096;
+            for (unsigned page = 0; page < max_transfer / 4096; ++page)
                 pages[page] = list + (page + 1) * 4096;
             Prps data;
             Command cmd;
@@ -305,10 +376,11 @@ void worker(void* context) {
                 contain(c.engine);
                 break;
             }
-            auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + (2 + cid * slot_pages) * 4096;
+            auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + (2 + cid * c.slot_pages) * 4096;
             copy(area, data.list, sizeof(data.list));
             if (flight.request.operation == block::Operation::write)
-                copy(area + 4096, flight.ns->pending[flight.ticket.slot].staging.base,
+                copy(area + 4096,
+                     flight.ns->lanes[q.id - 1].pending[flight.ticket.slot].staging.base,
                      flight.request.bytes);
             bool published = false;
             {
@@ -319,8 +391,8 @@ void worker(void* context) {
                     static_cast<Command*>(q.dma.base)[at] = cmd;
                     flight.profile_published = clock::now();
                     flight.deadline = flight.profile_published + command_timeout;
-                    storage_profile::submission(flight.profile_bank, q.id - 1,
-                                                q.ring.outstanding(), flight.request.bytes);
+                    storage_profile::submission(flight.profile_bank, q.id - 1, q.ring.outstanding(),
+                                                flight.request.bytes);
                     published = true;
                 }
             }

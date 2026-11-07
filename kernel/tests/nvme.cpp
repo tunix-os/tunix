@@ -1,5 +1,6 @@
 #include <kernel/block_device.hpp>
 #include <kernel/nvme.hpp>
+#include <kernel/nvme_protocol.hpp>
 #include <kernel/fw_cfg.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/heap.hpp>
@@ -17,7 +18,7 @@ void test() {
         if (!okay)
             debug::panic("nvme-test", "block I/O failed; DMA retained");
     };
-    auto* buffer = static_cast<uint8_t*>(memory::allocate(65536));
+    auto* buffer = static_cast<uint8_t*>(memory::allocate(max_transfer));
     require(buffer != nullptr);
     const firmware::FwCfg fw{
         nullptr,
@@ -131,6 +132,9 @@ void test() {
         // Retained completions fill every ordinary slot. Prepaid writeback must
         // still progress without ordinary staging allocations or slot reclamation.
         // Repeating also wraps the real SQ/CQ and exercises CID reuse.
+        const auto prior_affinity = thread::affinity(*thread::current());
+        require(
+            thread::set_affinity(*thread::current(), uint64_t(1) << x86::current_cpu().id.value));
         for (unsigned round = 0; round < 4; ++round) {
             block::Io held[block::Queue::ordinary_capacity];
             for (auto& handle : held)
@@ -160,6 +164,28 @@ void test() {
             for (auto handle : held)
                 require(block::release(handle));
         }
+        const auto large = uint32_t(disk.geometry.max_sectors * disk.geometry.sector_bytes);
+        require(large == max_transfer);
+        for (unsigned n = 0; n < large; ++n)
+            buffer[n] = uint8_t(0x3c ^ n ^ ordinal);
+        require(block::submit(disk,
+                              {block::Operation::write, 1048576 / disk.geometry.sector_bytes,
+                               disk.geometry.max_sectors, large},
+                              buffer, io) == block::Error::none);
+        for (unsigned n = 0; n < large; ++n)
+            buffer[n] = 0;
+        require(block::wait(io) == block::Error::none && block::release(io));
+        require(block::submit(disk, {block::Operation::flush, 0, 0, 0}, nullptr, io) ==
+                block::Error::none);
+        require(block::wait(io) == block::Error::none && block::release(io));
+        require(block::submit(disk,
+                              {block::Operation::read, 1048576 / disk.geometry.sector_bytes,
+                               disk.geometry.max_sectors, large},
+                              nullptr, io) == block::Error::none);
+        require(block::wait(io, buffer, large) == block::Error::none && block::release(io));
+        for (unsigned n = 0; n < large; ++n)
+            require(buffer[n] == uint8_t(0x3c ^ n ^ ordinal));
+        require(thread::set_affinity(*thread::current(), prior_affinity));
         ++ordinal;
     }
     require(ordinal == 2);
@@ -211,6 +237,10 @@ void test() {
     while (!interrupt_count() && clock::now() < irq_deadline)
         thread::reschedule();
     require(interrupt_count() != 0);
+    uint64_t observed, configured;
+    require(interrupt_placement(observed, configured) && observed == configured);
+    console::printf("nvme-test: queue-owner IRQ CPUs observed=%x configured=%x\n", observed,
+                    configured);
     console::printf("nvme-test: remapped completion interrupts=%u\n", interrupt_count());
     memory::deallocate(buffer);
     console::write(

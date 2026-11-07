@@ -6,24 +6,29 @@ bool stop(Controller& c) {
         return false;
     // Serialize admission closure against each namespace's submission path.
     for (unsigned n = 0; n < c.namespace_count; ++n) {
-        Lock lock(c.namespaces[n].mutex);
-        __atomic_store_n(&c.stopping, true, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < c.queue_count; ++i) {
+            Lock lock(c.namespaces[n].lanes[i].mutex);
+            __atomic_store_n(&c.stopping, true, __ATOMIC_RELEASE);
+        }
     }
     const auto end = clock::now() + command_timeout;
     for (;;) {
         bool pending = false;
         for (unsigned n = 0; n < c.namespace_count; ++n) {
             auto& ns = c.namespaces[n];
-            Lock lock(ns.mutex);
-            for (unsigned s = 0; s < block::Queue::capacity; ++s) {
-                block::Lifecycle::State state;
-                block::Error error;
-                if (!ns.ledger->inspect({s, ns.pending[s].generation}, state, error))
-                    continue;
-                if (state == block::Lifecycle::State::quarantined)
-                    return false;
-                pending |= state == block::Lifecycle::State::queued ||
-                           state == block::Lifecycle::State::active;
+            for (unsigned i = 0; i < c.queue_count; ++i) {
+                auto& lane = ns.lanes[i];
+                Lock lock(lane.mutex);
+                for (unsigned s = 0; s < block::Queue::capacity; ++s) {
+                    block::Lifecycle::State state;
+                    block::Error error;
+                    if (!lane.ledger->inspect({s, lane.pending[s].generation}, state, error))
+                        continue;
+                    if (state == block::Lifecycle::State::quarantined)
+                        return false;
+                    pending |= state == block::Lifecycle::State::queued ||
+                               state == block::Lifecycle::State::active;
+                }
             }
         }
         if (failed(c) || clock::now() >= end)

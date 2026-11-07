@@ -148,9 +148,10 @@ struct ReadSpan {
 };
 
 constexpr unsigned read_span_limit = 1024, read_depth_limit = 4;
+constexpr size_t range_scratch_limit = 256 * 1024;
 /** Merge adjacent physical spans, submit up to depth requests before waiting,
  * and drain every accepted ticket even after partial admission/error. Scratch is
- * caller-owned, at most 64 KiB, and never DMA backing. Uncertain retirement must
+ * caller-owned, at most 256 KiB, and never DMA backing. Uncertain retirement must
  * poison/retain the caller's media owner; returning does not prove DMA stopped. */
 Error read_scattered(const Device&, const ReadSpan*, unsigned count, void* scratch,
                      size_t scratch_bytes, unsigned depth, const WriteOwner* = nullptr,

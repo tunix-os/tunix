@@ -1166,3 +1166,27 @@ refusal with reserved progress, and error/uncertain-ticket drainage. Live covera
 includes userspace, partition I/O, indexed 1/2/4-KiB ext2 over AHCI/NVMe and both
 IOMMU profiles, FAT32, two-controller/four-vCPU NVMe and required MWAITX/AUTO/masked
 service execution. Doxygen builds without warnings.
+
+
+## V16.5: queue-local NVMe transport
+
+NVMe submission now selects CPU-local software lanes with independent ledgers,
+workers and completion IRQs. A short namespace-wide epoch fence preserves flush
+ordering across lanes without holding a global lock over payload copies. Ordinary
+commands negotiate up to 256 KiB within an explicit 8-MiB controller DMA budget;
+64-KiB prepaid requests remain the allocation-pressure fallback.
+
+The 40-case AMD-Vi/VT-d, BIOS/UEFI matrix passed normal, command/DMA/timeout/flush
+errors, malformed completions, overflow and ownership-refusal checks. Normal
+runs used two controllers and four guest CPUs, observed IRQs on all four owners,
+and independently verified 256-KiB writes. Separate Intel 48-bit and single-queue
+runs also passed. Host tests cover cross-lane fences, cancelled barriers, MDTS/PRP
+bounds and large-request fallback without replay.
+
+Writable NVMe ext2 (4-KiB blocks) and FAT32 passed on both IOMMU profiles with
+independent persistence/fsck checks. Mixed AHCI/NVMe reboot, shutdown and power
+button handling passed. Full host tests, userspace and required MWAITX/AUTO/masked
+service profiles passed; Doxygen reported no warnings. These are functional KVM
+results, not physical N100
+qualification or a speed claim; final controls and attribution belong to V16.6.
+Evidence: `build/v16-5-nvme-matrix/` and the ordinary filesystem/power fixture logs.

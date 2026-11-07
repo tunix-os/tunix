@@ -222,24 +222,21 @@ void message_entry(x86::InterruptFrame& frame) {
 }
 }
 
-bool create_message(Message& message, Handler handler, void* context) {
-    x86::IrqGuard guard;
-    if (!control_context() || !handler) {
-        return false;
-    }
-    auto& cpu = x86::current_cpu();
+namespace {
+bool create_message_local(Message& message, Handler handler, void* context) {
+    auto& cpu = x86::current_cpu(); // IF clear, local call or bounded SMP RPC.
     if (message.vector) {
-        if (message.handler || cpu.irq_routes[message.vector] || apic::pending(message.vector)) {
+        if (message.cpu.value != cpu.id.value || message.handler ||
+            cpu.irq_routes[message.vector] || apic::pending(message.vector))
             return false;
-        }
         message.handler = handler;
         message.context = context;
         cpu.irq_routes[message.vector] = &message;
-        return true; // Caller established retirement of the previous source generation.
+        return true;
     }
     for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
         if (!cpu.vector_used[vector] && !cpu.handlers[vector]) {
-            message = {handler, context, static_cast<uint8_t>(vector)};
+            message = {handler, context, static_cast<uint8_t>(vector), cpu.id};
             cpu.vector_used[vector] = true;
             cpu.irq_routes[vector] = &message;
             cpu.handlers[vector] = message_entry;
@@ -249,17 +246,71 @@ bool create_message(Message& message, Handler handler, void* context) {
     return false;
 }
 
-bool retire_message(Message& message) {
-    x86::IrqGuard guard;
-    if (!control_context() || !message.vector ||
-        x86::current_cpu().irq_routes[message.vector] != &message ||
-        apic::pending(message.vector)) {
+bool retire_message_local(Message& message) {
+    auto& cpu = x86::current_cpu();
+    if (cpu.id.value != message.cpu.value || !message.vector ||
+        cpu.irq_routes[message.vector] != &message || apic::pending(message.vector))
         return false;
-    }
-    x86::current_cpu().irq_routes[message.vector] = nullptr;
+    cpu.irq_routes[message.vector] = nullptr;
     message.handler = nullptr;
     message.context = nullptr;
-    return true; // Vector remains a reserved EOI-only tombstone.
+    return true; // Vector remains a reserved EOI-only tombstone on this CPU.
+}
+
+bool remote_message_context(x86::CpuId target) {
+    return control_context() && target.value < smp::online_count() && preempt::can_block() &&
+           thread::current() && thread::affinity(*thread::current()) == 1;
+}
+}
+
+bool create_message(Message& message, Handler handler, void* context, x86::CpuId target) {
+    if (!handler)
+        return false;
+    if (!target.value) {
+        x86::IrqGuard guard;
+        return control_context() && create_message_local(message, handler, context);
+    }
+    if (!remote_message_context(target))
+        return false;
+
+    struct Work {
+        Message& message;
+        Handler handler;
+        void* context;
+        bool okay = false;
+    } work{message, handler, context};
+
+    return smp::call(
+               target,
+               [](void* p) {
+                   auto& w = *static_cast<Work*>(p);
+                   w.okay = create_message_local(w.message, w.handler, w.context);
+               },
+               &work) &&
+           work.okay;
+}
+
+bool retire_message(Message& message) {
+    if (!message.cpu.value) {
+        x86::IrqGuard guard;
+        return control_context() && retire_message_local(message);
+    }
+    if (!remote_message_context(message.cpu))
+        return false;
+
+    struct Work {
+        Message& message;
+        bool okay = false;
+    } work{message};
+
+    return smp::call(
+               message.cpu,
+               [](void* p) {
+                   auto& w = *static_cast<Work*>(p);
+                   w.okay = retire_message_local(w.message);
+               },
+               &work) &&
+           work.okay;
 }
 
 bool initialize() {

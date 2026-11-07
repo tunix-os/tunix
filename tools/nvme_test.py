@@ -57,7 +57,7 @@ def readback(qmp, qtest):
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-multi' if args.controllers == 2 else '') + f'-cpu{args.cpus}-q{args.queues}'
+    label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-multi' if args.controllers == 2 else '') + f'-cpu{args.cpus}-q{args.queues}' + (f'-aw{args.intel_aw_bits}' if args.vendor == 'intel' and args.intel_aw_bits != 39 else '')
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-nvme-') as temporary:
@@ -85,7 +85,7 @@ def run(args):
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
                    '-device', f'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXTEST,max_ioqpairs={args.queues},msix_qsize=5',
                    '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
-                   '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
+                   '-device', (f'intel-iommu,id=vi,intremap=on,aw-bits={args.intel_aw_bits}' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
         if args.controllers == 2:
@@ -147,8 +147,14 @@ def run(args):
                 if args.profile == 'normal' and (
                     'nvme-test: queue wrapping, retained completions and reserved writeback passed' not in text or
                     'nvme-test: remapped completion interrupts=' not in text or
-                    'nvme-test: concurrent producers and independent namespace queues passed' not in text):
+                    'nvme-test: concurrent producers and independent namespace queues passed' not in text or
+                    'nvme-test: queue-owner IRQ CPUs observed=' not in text):
                     raise RuntimeError('missing queue pressure, concurrent producer or actual IRQ evidence')
+                if args.vendor == 'intel' and not refusal:
+                    width = args.intel_aw_bits
+                    walk = f'iommu: VT-d second-stage address width={width} levels={4 if width == 48 else 3}'
+                    if walk not in text:
+                        raise RuntimeError('missing selected VT-d walk evidence')
                 # Stopping may drain the six-second fault-injection request.
                 qmp_commands(qmp, [('stop', {})], timeout=10)
                 hardware = readback(qmp, qtest)
@@ -162,6 +168,8 @@ def run(args):
                     expected = originals[n]
                     if args.profile == 'normal' or (args.profile == 'flush-error' and n == 0):
                         expected[65536:131072] = bytes((0xa5 ^ i ^ n) & 255 for i in range(65536))
+                    if args.profile == 'normal':
+                        expected[1048576:1048576 + 262144] = bytes((0x3c ^ i ^ n) & 255 for i in range(262144))
                     actual = disk.read_bytes()
                     # Faulted DMA may partially write the intended request extent;
                     # it must never alter bytes outside that uncertain operation.
@@ -186,6 +194,7 @@ if __name__ == '__main__':
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vendor', choices=('amd', 'intel'), default='amd')
+    parser.add_argument('--intel-aw-bits', type=int, choices=(39, 48), default=39)
     parser.add_argument('--profile', choices=('normal', 'filesystems-read', 'io-error', 'timeout', 'dma-fault', 'command-fault', 'flush-error', 'bad-completion', 'overflow', 'group-denied', 'shared-namespace'), default='normal')
     parser.add_argument('--controllers', type=int, choices=(1, 2), default=1)
     parser.add_argument('--cpus', type=int, choices=(2, 4), default=2)

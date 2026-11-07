@@ -85,4 +85,9 @@ V16.4 is complete: one completion-driven block window serves canonical and
 physical cache adapters, larger read/writeback batches use ordinary credits,
 and prepaid slots preserve progress. Host, live filesystem/service and low-cache
 checks passed; instrumented NVMe depth now reaches four. The reusable descriptor
-pool matches the larger fill window. V16.5 and V16.6 remain pending.
+pool matches the larger fill window.
+
+V16.5 implements CPU-local submission lanes, queue-local NVMe ledgers and remote
+completion IRQs, namespace-wide flush epochs, negotiated 256-KiB commands and
+explicit DMA budgets. Qualification results are in `storage-benchmark.md`.
+V16.6 remains pending: final ownership cleanup, tuning and broad measurements.

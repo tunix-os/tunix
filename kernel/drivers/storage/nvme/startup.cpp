@@ -37,6 +37,8 @@ void interrupt(void* p) {
     auto& q = *static_cast<Queue*>(p);
     // MSI-X completion notification is edge-triggered. CQ consumption/doorbells
     // belong to the worker; the IRQ only advances a sticky activity sequence.
+    __atomic_fetch_or(&q.interrupt_cpus, uint64_t(1) << x86::current_cpu().id.value,
+                      __ATOMIC_RELEASE);
     __atomic_add_fetch(&q.interrupts, uint64_t(1), __ATOMIC_RELEASE);
     __atomic_add_fetch(&q.sequence, uint64_t(1), __ATOMIC_RELEASE);
     q.event.wake_one();
@@ -145,6 +147,7 @@ bool initialize(Controller& c) {
              uint64_t(*reinterpret_cast<const uint32_t*>(p + 516)), uint64_t(p[77]));
         return false;
     }
+    c.slot_pages = 1 + c.identity.transfer_bytes / 4096;
     KLOG(info, "nvme", "identified controller namespaces=%u transfer=%u",
          uint64_t(c.identity.namespaces), uint64_t(c.identity.transfer_bytes));
     if (!identify(c, 0, 2))
@@ -172,15 +175,6 @@ bool initialize(Controller& c) {
         }
         if (c.physical_readonly && !TUNIX_NVME_PERSIST_TEST)
             ns.identity.geometry.writable = false;
-        auto* backing = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
-        if (!backing)
-            return false;
-        ns.ledger = new (backing) block::Queue(ns.identity.geometry, block::Queue::capacity);
-        for (auto& buffer : ns.reserve) {
-            buffer = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
-            if (!buffer.base)
-                return false;
-        }
         ++c.namespace_count;
     }
     return true;
@@ -230,31 +224,53 @@ bool start_io(Controller& c) {
     *msix = *msix | 0xc000;
     if ((*msix & 0xc000) != 0xc000)
         return false;
-    // Existing protected domains map only the first 2 MiB. Reserve the guard,
-    // admin SQ/CQ and Identify pages, then divide the remainder among I/O queues.
-    unsigned depth = ((512 - 4) / c.queue_count - 2) / slot_pages;
+    // Divide the explicit DMA arena among queues after MDTS negotiation. The
+    // guard, admin queues and Identify page cannot become payload credits.
+    unsigned depth = ((c.domain.arena_bytes() / 4096 - 4) / c.queue_count - 2) / c.slot_pages;
     if (depth > io_depth)
         depth = io_depth;
     if (depth > c.capability.queue_entries)
         depth = c.capability.queue_entries;
     if (depth < 2)
         return false;
+    for (unsigned n = 0; n < c.namespace_count; ++n)
+        for (unsigned i = 0; i < c.queue_count; ++i) {
+            auto& ns = c.namespaces[n];
+            auto& lane = ns.lanes[i];
+            auto* backing = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
+            if (!backing)
+                return false;
+            lane.ledger = new (backing) block::Queue(ns.identity.geometry, block::Queue::capacity);
+            for (auto& buffer : lane.reserve) {
+                buffer = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
+                if (!buffer.base)
+                    return false;
+            }
+        }
     for (unsigned n = 0; n < c.queue_count; ++n) {
         auto& q = c.io[n];
         q.controller = &c;
         q.id = n + 1;
         q.depth = depth;
+        q.cpu = n % smp::online_count();
         q.remap_slot = 48 + c.ordinal * max_io_queues + n;
         q.table_offset = (table & ~7u) + q.id * 16;
-        if (!q.ring.initialize(depth, q.id) || !dma(c, 2 + depth * slot_pages, q.dma, q.iova) ||
-            !irq::create_message(q.irq, interrupt, &q))
+        if (!q.ring.initialize(depth, q.id) || !dma(c, 2 + depth * c.slot_pages, q.dma, q.iova) ||
+            !irq::create_message(q.irq, interrupt, &q, {q.cpu}))
             return false;
+#if TUNIX_NVME_TEST
+        // The source is still masked: retire/reuse on the target CPU, and reject
+        // migration of a reserved vector to another CPU's unrelated table.
+        if (!irq::retire_message(q.irq) || (q.cpu && irq::create_message(q.irq, interrupt, &q)) ||
+            !irq::create_message(q.irq, interrupt, &q, {q.cpu}))
+            return false;
+#endif
         iommu::Engine::Completion token;
         bool submitted;
         {
             Lock lock(c.engine->submission_mutex());
-            submitted = c.engine->interrupt(q.remap_slot, c.source,
-                                            x86::current_cpu().apic_id.value, q.irq.vector, &token);
+            submitted = c.engine->interrupt(
+                q.remap_slot, c.source, x86::cpu_at({q.cpu}).apic_id.value, q.irq.vector, &token);
         }
         if (!submitted || !c.engine->wait(token))
             return false;
@@ -295,7 +311,7 @@ bool start_io(Controller& c) {
         c.live = true;
     }
     for (unsigned n = 0; n < c.queue_count; ++n)
-        if (!thread::create(worker, &c.io[n], {n % smp::online_count()}))
+        if (!thread::create(worker, &c.io[n], {c.io[n].cpu}))
             return false;
     return true;
 }

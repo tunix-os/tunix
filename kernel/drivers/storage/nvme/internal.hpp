@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/scratch.hpp>
+#include <kernel/block_order.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/nvme_protocol.hpp>
@@ -18,16 +19,27 @@
 
 namespace kernel::nvme::detail {
 constexpr uint64_t command_timeout = 5000000000ull;
-constexpr unsigned io_depth = 32, slot_pages = 17;
+constexpr unsigned io_depth = 32, slot_pages = 1 + max_transfer / 4096;
+constexpr unsigned dma_leaf_pages = 4; // Eight MiB, negotiated across hardware queues.
 struct Controller;
 struct Namespace;
 
 struct Pending {
-    memory::ScratchAllocation staging{}; ///< CPU-only snapshot/result, owned through ticket release.
+    memory::ScratchAllocation
+        staging{}; ///< CPU-only snapshot/result, owned through ticket release.
     block::Request request{};
     uint64_t generation = 0;
     uint64_t profile_queued = 0;
     unsigned profile_bank = 0;
+    block::Order::Stamp order; ///< Charged until known completion or queued cancellation.
+};
+
+/** Payload/ticket ownership is local to one namespace and hardware queue. */
+struct Lane {
+    block::Queue* ledger = nullptr;
+    thread::Mutex mutex;
+    Pending pending[block::Queue::capacity]{};
+    memory::PageAllocation reserve[block::Queue::reserve]{};
 };
 
 /** One namespace's ordering and retained request state, shared across queues. */
@@ -36,12 +48,11 @@ struct Namespace {
     uint32_t id = 0;
     NamespaceIdentity identity;
     WriteWindow writes; ///< Closed until the explicit persistence probe verifies its partition.
-    block::Queue* ledger = nullptr; ///< One flush barrier shared by every hardware queue.
-    thread::Mutex mutex;
+    Lane lanes[max_io_queues];
+    SpinLock ordering;
+    block::Order order; ///< Short cross-lane fence; never covers payload copies or waits.
     thread::WaitQueue changed;
     uint64_t sequence = 0;
-    Pending pending[block::Queue::capacity]{};
-    memory::PageAllocation reserve[block::Queue::reserve]{};
 };
 
 struct Flight {
@@ -66,8 +77,10 @@ struct Queue {
     thread::WaitQueue event;
     uint64_t sequence = 0;
     uint32_t table_offset = 0;
-    uint64_t interrupts = 0; ///< IRQ evidence, independent of software wakeups.
+    uint64_t interrupts = 0;     ///< IRQ evidence, independent of software wakeups.
+    uint64_t interrupt_cpus = 0; ///< Actual interrupt CPU mask, updated only by IRQ intake.
     unsigned remap_slot = 0;
+    unsigned cpu = 0; ///< Worker and MSI-X destination use the same logical CPU.
     Flight flights[max_queue_depth]{};
 };
 
@@ -92,8 +105,10 @@ struct Controller {
     memory::PageAllocation identify{};
     uint64_t identify_iova = 0;
     unsigned namespace_count = 0, queue_count = 0;
+    unsigned slot_pages = detail::slot_pages; ///< PRP page plus negotiated MDTS data window.
     bool failed = false, live = false, stopping = false;
-    bool physical_readonly = false; ///< Exact-board authority; writes require the explicit probe window.
+    bool physical_readonly =
+        false; ///< Exact-board authority; writes require the explicit probe window.
 #if TUNIX_NVME_TEST
     bool deny_staging = false;
     bool corrupt_completion = false;

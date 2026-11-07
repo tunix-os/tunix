@@ -39,10 +39,14 @@ struct Message {
     Handler handler = nullptr;
     void* context = nullptr;
     uint8_t vector = 0;
+    x86::CpuId cpu{0}; ///< Vector table owner; hardware destination must match.
 };
 
 // Stable boot-owned storage; source must be masked before retirement. BSP only.
-bool create_message(Message&, Handler, void*);
+// Remote targets require sleepable BSP-pinned thread context, with no atomic
+// exclusion. A bounded synchronous RPC installs/removes the CPU-local handler.
+// Retired vectors remain reserved on their original CPU and cannot migrate.
+bool create_message(Message&, Handler, void*, x86::CpuId target = {0});
 bool retire_message(Message&);
 
 // Control plane, BSP process/boot context, no locks or preemption exclusions.

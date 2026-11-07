@@ -2038,9 +2038,15 @@ transport/unit matches rather than selecting registry device zero.
 Preserve exact-prefix batch admission, capture-before-scan activity waiting,
 write snapshots, per-namespace cross-queue flush barriers and retained uncertain
 tickets. Ordinary poll contention requires retry, not parking on I/O activity.
-The current 2-MiB protected DMA window bounds hardware depths; do not silently
-expand domain mappings. CPU-affine workers own rings; MSI-X handlers remain on
-the BSP under the existing IRQ API. Remapping slots 48..55 are reserved for NVMe.
+NVMe explicitly selects an 8-MiB DMA arena and negotiates up to 256-KiB ordinary
+requests; other domain users retain the 2-MiB default. Preserve 64-KiB prepaid
+progress by splitting only unsubmitted spans. CPU-selected lanes own software
+ledgers and queue workers; a short namespace epoch policy orders flushes across
+lanes. Queued flush cancellation retains the boundary until preceding charges
+retire. Register MSI-X handlers on the owning CPU through the BSP control API
+before changing hardware destinations; retired vectors never migrate.
+Remapping slots 48..55 are reserved for NVMe. Run test-block-order and
+test-block-large, and require actual completion IRQ CPU masks in live tests.
 No automatic reset/replay, hotplug or raw userspace disk authority is implemented.
 
 Run test-nvme[-uefi] with both IOMMU vendors and the fault/refusal profiles in

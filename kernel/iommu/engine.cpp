@@ -294,9 +294,9 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
            complete(completion);
 }
 
-bool Engine::attach(Domain& domain, uint16_t requester) {
+bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
     if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
-        domain.id || domain_count_ == 8 ||
+        domain.id || !leaf_pages || leaf_pages > 8 || domain_count_ == 8 ||
         (preserved_requester_ && requester == preserved_id_)) {
         return false;
     }
@@ -306,21 +306,21 @@ bool Engine::attach(Domain& domain, uint16_t requester) {
         }
     }
     const bool intel = scope_.vendor == Vendor::intel;
-    const unsigned pages = intel && intel_aw_ == 2 ? 4 : 3;
+    const unsigned pages = 2 + leaf_pages + unsigned(intel && intel_aw_ == 2);
     const auto tables = allocate(pages);
     if (!tables) {
         return false;
     }
-    domain = {tables, next_domain_++, requester, false};
+    domain = {tables, next_domain_++, requester, false, leaf_pages};
     requesters_[domain_count_++] = requester;
     auto* root = words(tables);
     root[0] = (tables + 4096) | (intel ? 3 : amd_rw | (2 << 9) | 1);
-    root[512] = (tables + 8192) | (intel ? 3 : amd_rw | (1 << 9) | 1);
-    if (pages == 4) {
-        // Keep the bounded arena and its leaf page at the same offsets.
-        // A fourth-level root covers only the existing low IOVA subtree.
-        root[1536] = tables | 3;
-    }
+    for (unsigned i = 0; i < leaf_pages; ++i)
+        root[512 + i] = (tables + (2 + i) * 4096) | (intel ? 3 : amd_rw | (1 << 9) | 1);
+    // A fourth-level Intel root follows the entire bounded leaf array; default
+    // one-leaf domains preserve the original layout and 2-MiB authority ceiling.
+    if (intel && intel_aw_ == 2)
+        root[(2 + leaf_pages) * 512] = tables | 3;
     publish(root, pages * 4096);
     if (intel) {
         const auto bus = requester >> 8;
@@ -354,10 +354,9 @@ bool Engine::prepare(Domain& domain, Completion* completion) {
         return false;
     }
     auto* leaves = words(domain.tables + 8192);
-    for (unsigned i = 0; i < 512; ++i) {
+    for (unsigned i = 0; i < domain.leaf_pages * 512; ++i)
         leaves[i] = 0;
-    }
-    publish(leaves, 4096);
+    publish(leaves, domain.leaf_pages * 4096);
     if (!invalidate(domain, completion)) {
         return false;
     }
@@ -430,7 +429,7 @@ bool Engine::fault_pending() const {
 bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write,
                  Completion* completion) {
     if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (1ull << 39) ||
-        !iova || iova >= (1ull << 21) || ((iova | physical) & 4095) || (!read && !write)) {
+        !iova || iova >= domain.arena_bytes() || ((iova | physical) & 4095) || (!read && !write)) {
         return false;
     }
     auto* entry = words(domain.tables + 8192) + iova / 4096;
@@ -444,7 +443,7 @@ bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bo
 }
 
 bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
-    if (!healthy() || !domain.attached || !iova || iova >= (1ull << 21) || (iova & 4095)) {
+    if (!healthy() || !domain.attached || !iova || iova >= domain.arena_bytes() || (iova & 4095)) {
         return false;
     }
     auto* entry = words(domain.tables + 8192) + iova / 4096;

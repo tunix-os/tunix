@@ -59,7 +59,7 @@ bool identify_controller(const uint8_t* p, size_t size, ControllerIdentity& out)
     next.namespaces = u32(p + 516);
     next.transfer_bytes = max_transfer;
     // MDTS=0 is unlimited by this field. Saturate before shifting hostile bytes.
-    if (p[77] && p[77] < 4)
+    if (p[77] && p[77] < 6)
         next.transfer_bytes = page_bytes << p[77];
     next.volatile_cache = p[525] & 1;
     out = next;

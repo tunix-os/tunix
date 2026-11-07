@@ -29,7 +29,7 @@ bool Queue::submit(const Request& request, Ticket& ticket) {
     return false;
 }
 
-bool Queue::start(Ticket& ticket, Request& request) {
+bool Queue::start(Ticket& ticket, Request& request, bool (*admit)(void*, Ticket), void* context) {
     if (stopped_)
         return false;
     unsigned selected = capacity, active = 0;
@@ -53,6 +53,8 @@ bool Queue::start(Ticket& ticket, Request& request) {
     if (active && slots_[selected].request.operation == Operation::flush)
         return false;
     auto& slot = slots_[selected];
+    if (admit && !admit(context, {selected, slot.generation}))
+        return false;
     if (!slot.life.publish(slot.generation))
         return false;
     ticket = {selected, slot.generation};

@@ -1883,7 +1883,7 @@ NVME_TEST_CONTROLLERS ?= 1
 NVME_TEST_CPUS ?= 2
 NVME_TEST_QUEUES ?= 4
 test-nvme test-nvme-uefi: nvme-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nvme_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile "$(NVME_TEST_PROFILE)" --controllers "$(NVME_TEST_CONTROLLERS)" --cpus "$(NVME_TEST_CPUS)" --queues "$(NVME_TEST_QUEUES)" \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nvme_test.py --intel-aw-bits "$(IOMMU_TEST_INTEL_AW_BITS)" --vendor "$(IOMMU_TEST_VENDOR)" --profile "$(NVME_TEST_PROFILE)" --controllers "$(NVME_TEST_CONTROLLERS)" --cpus "$(NVME_TEST_CPUS)" --queues "$(NVME_TEST_QUEUES)" \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --disk "$(BUILD_DIR)/nvme/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nvme/results"
 
@@ -2434,3 +2434,21 @@ test-block-pipeline: $(BUILD_DIR)/tests/block_pipeline_test
 $(BUILD_DIR)/tests/block_pipeline_test: tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-block-order
+test: test-block-order
+test-block-order: $(BUILD_DIR)/tests/block_order_test
+	"$<"
+
+$(BUILD_DIR)/tests/block_order_test: tests/block_order_test.cpp kernel/block/request.cpp kernel/block/queue.cpp kernel/include/kernel/block_order.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_order_test.cpp kernel/block/request.cpp kernel/block/queue.cpp -o "$@"
+
+.PHONY: test-block-large
+test: test-block-large
+test-block-large: $(BUILD_DIR)/tests/block_large_test
+	"$<"
+
+$(BUILD_DIR)/tests/block_large_test: tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"

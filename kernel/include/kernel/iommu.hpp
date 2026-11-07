@@ -16,6 +16,8 @@ struct Domain {
     uint64_t tables = 0;
     uint16_t id = 0, requester = 0;
     bool attached = false;
+    unsigned leaf_pages = 1; ///< Immutable admitted arena, 2 MiB per leaf page.
+    uint64_t arena_bytes() const { return uint64_t(leaf_pages) << 21; }
 };
 
 struct Fault {
@@ -46,12 +48,12 @@ public:
     Engine& operator=(const Engine&) = delete;
     bool initialize(TakeoverPlan&, size_t unit);
     // Boot enrollment must finish before enable_interrupts provisions source tables.
-    bool attach(Domain&, uint16_t requester);
+    bool attach(Domain&, uint16_t requester, unsigned leaf_pages = 1);
 
     // Firmware-resolved cross-unit callers retain segment and engine identity.
     // A numeric requester ID alone is local to its engine, not globally unique.
-    bool attach(Domain& domain, const Scope& source) {
-        return matches(source) && attach(domain, source.requester);
+    bool attach(Domain& domain, const Scope& source, unsigned leaf_pages = 1) {
+        return matches(source) && attach(domain, source.requester, leaf_pages);
     }
 
     // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
@@ -165,7 +167,7 @@ private:
     uint64_t capability_ = 0;
     unsigned intel_aw_ = 0; // Legacy context AW: 1 = 39 bits, 2 = 48 bits.
     uint64_t intel_root(const Domain& domain) const {
-        return domain.tables + (intel_aw_ == 2 ? 3 * 4096 : 0);
+        return domain.tables + (intel_aw_ == 2 ? (2 + domain.leaf_pages) * 4096 : 0);
     }
     bool ready_ = false, uncertain_ = false, fault_intake_ = false;
     uint32_t read32(unsigned) const;

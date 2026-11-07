@@ -11,11 +11,15 @@ Error range_pipeline(const Device& device, const Span* spans, unsigned count, vo
                      size_t capacity, unsigned depth, const WriteOwner* owner,
                      void (*copy)(void*, const void*, size_t), Service service) {
     const auto sector = device.geometry.sector_bytes;
-    if (!spans || !count || count > read_span_limit || !scratch || !capacity || capacity > 65536 ||
-        !depth || depth > read_depth_limit || !sector || (Write && !copy))
+    if (!spans || !count || count > read_span_limit || !scratch || !capacity ||
+        capacity > range_scratch_limit || !depth || depth > read_depth_limit || !sector ||
+        (Write && !copy))
         return Error::invalid;
     const auto maximum = uint64_t(device.geometry.max_sectors) * sector;
-    const auto limit = maximum < capacity ? size_t(maximum) : capacity;
+    const auto admitted = maximum < capacity ? size_t(maximum) : capacity;
+    const auto limit = service == Service::writeback && admitted > Queue::reserve_bytes
+                           ? Queue::reserve_bytes
+                           : admitted;
     for (unsigned i = 0; i < count; ++i) {
         const auto& s = spans[i];
         if (!s.data || !s.bytes || s.bytes > limit || s.offset % sector || s.bytes % sector ||
@@ -92,12 +96,29 @@ Error range_pipeline(const Device& device, const Span* spans, unsigned count, vo
             // Bulk requests use ordinary credits. A fully refused window may
             // borrow one prepaid progress slot; no accepted work is resubmitted.
             if ((result == Error::busy || result == Error::no_memory) && !active &&
-                service == Service::ordinary)
+                service == Service::ordinary && spans[p.first].bytes <= Queue::reserve_bytes) {
+                // Reserved progress remains 64 KiB even when ordinary commands
+                // negotiate a larger payload. Split only the unsubmitted suffix.
+                const auto reserved_limit =
+                    limit < Queue::reserve_bytes ? limit : Queue::reserve_bytes;
+                p.end = p.first + 1;
+                p.bytes = spans[p.first].bytes;
+                while (p.end < count && spans[p.end].offset == spans[p.first].offset + p.bytes &&
+                       spans[p.end].bytes <= reserved_limit - p.bytes)
+                    p.bytes += spans[p.end++].bytes;
+                if constexpr (Write) {
+                    auto* out = static_cast<unsigned char*>(scratch);
+                    for (unsigned j = p.first; j < p.end; ++j) {
+                        bytes_copy(out, spans[j].data, spans[j].bytes);
+                        out += spans[j].bytes;
+                    }
+                }
                 result = submit(device,
                                 {Write ? Operation::write : Operation::read,
                                  spans[p.first].offset / sector, uint32_t(p.bytes / sector),
                                  p.bytes, Service::writeback},
                                 Write ? scratch : nullptr, p.io, owner);
+            }
             if (result != Error::none) {
                 if (active && (result == Error::busy || result == Error::no_memory))
                     break;

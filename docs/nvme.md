@@ -37,34 +37,38 @@ worker; they never copy data, allocate or wait.
 
 ## Queues and memory
 
-| Resource | Initial bound |
+| Resource | Current bound |
 | --- | --- |
 | Controllers | 2 |
 | Namespaces | 16 per controller, also subject to the global 16-device registry |
 | I/O queue pairs | Up to 4, negotiated against CPU, controller and vector limits |
-| Transfer | Up to 64 KiB, reduced by Identify MDTS |
-| Namespace request ledger | 32 ordinary slots plus 2 prepaid writeback slots |
+| Ordinary transfer | Up to 256 KiB, reduced by Identify MDTS |
+| Request ledger | Per namespace/queue: 32 ordinary slots plus 2 prepaid writeback slots |
 | Reserved transfer | Up to 64 KiB, reduced by Identify MDTS |
 | Hardware command deadline | 5 seconds |
-| Protected DMA window | First 2 MiB per controller; page zero remains unmapped |
+| Protected DMA window | First 8 MiB per controller; page zero remains unmapped |
 
-Each I/O queue has a CPU-affine worker and independent SQ/CQ bookkeeping.
-The existing message-IRQ API installs handlers on the BSP, so MSI-X destinations
-remain the BSP even when a worker runs elsewhere. Moving those vectors requires
-extending the IRQ lifetime API, not merely changing the MSI-X destination.
+Each I/O queue has a CPU-affine worker, CPU-local MSI-X handler and independent
+SQ/CQ and namespace ledgers. Submission selects a lane by current CPU modulo the
+negotiated queue count; an encoded ticket retains that lane across caller migration.
+The BSP control plane installs/retires the target CPU's vector through bounded
+SMP RPC before enabling its hardware route. Retired vectors remain reserved on
+their original CPU. Actual interrupt CPU masks are checked in the live fixture.
 
-A controller reserves admin SQ/CQ and Identify pages, then divides its remaining
-DMA window among I/O queues. Each hardware slot has one PRP-list page and sixteen
-data pages. With the current window, negotiated depths are at most 29, 14 and 7
-for one, two and four queues; one SQ entry remains empty. CAP.MQES can reduce
-these further. The larger software ledger provides bounded backlog and retains
-completed results until callers release them. Pages need not be physically
-contiguous: individually mapped pages form contiguous controller-visible IOVAs.
-Remapping slots 48..55 belong to these queues; existing service slots and xHCI
-slots 62..63 remain separate.
+A controller reserves admin SQ/CQ and Identify pages, then divides its explicit
+8-MiB DMA budget among queues. Each hardware slot has a PRP-list page plus the
+negotiated payload pages. At 256 KiB, depths are at most 31, 15 and 7 for one,
+two and four queues; one SQ entry remains empty. CAP.MQES and MDTS can reduce
+limits. The software ledgers retain completed results until callers release them.
+Pages need not be physically contiguous: individual mappings form contiguous
+IOVAs. The generic IOMMU arena supports 1–8 leaf pages (2–16 MiB), selected only
+at attachment; other drivers keep the one-leaf default. Intel's optional fourth
+root follows the entire leaf array. Remapping slots 48..55 remain separate from
+service and xHCI slots. Queue count stays bounded to four; this is not one hardware
+queue for every CPU on a 32-thread host.
 
 Submission snapshots write bytes into CPU staging before accepting the request.
-Ordinary staging is allocated per request; writeback staging is prepaid. Workers
+Ordinary staging borrows reclaimable operation storage; writeback staging is prepaid per lane. Workers
 copy into owned DMA buffers and publish commands with an ordering fence before
 ringing the doorbell. Available submissions and completions are batched without
 waiting to accumulate a batch. Reads reach caller buffers only after validated
@@ -77,17 +81,30 @@ completion diagnostics. See [the storage attribution report](storage-benchmark.m
 for measurement limits and the current upstream filesystem/VM bottlenecks.
 Having multiple queue pairs does not imply a caller keeps them occupied.
 
-One namespace ledger orders all its hardware queues. Flush waits for preceding
-active requests, then prevents later publication until its own completion.
-Namespaces have independent ordering. Successful writes alone do not imply
-persistence; callers still need Flush according to filesystem policy.
+A short namespace-wide epoch policy orders all its lanes. A flush charges a
+barrier behind every previously admitted request; later requests can queue but
+cannot publish until the flush completes. Ordering charges end at known completion
+or queued cancellation, independently of retained result buffers. Cancelling a
+queued flush retains its boundary until earlier charges retire, so two unfinished
+epochs never alias. At most one pending barrier is admitted; another flush returns
+`busy` without effects. Namespaces have independent ordering, and a successful
+write alone does not imply persistence.
 
-The worker exclusively consumes its CQ and publishes its SQ. Namespace mutexes
-protect tickets/staging, and a short controller state lock serializes publication
-with revocation. Allocation, waits and data copies stay outside IRQ-masked state
-locks. Per-device activity follows the block API's capture-before-scan contract.
-Hardware CIDs are reusable only after known completion; software ticket
-generations remain separate and protect retained results from stale handles.
+Lane mutexes protect tickets and payload snapshots; they do not serialize copies
+on other queues. The namespace ordering lock and controller lifecycle lock cover
+only short bookkeeping. Allocation, copying and waits stay outside IRQ-masked
+locks. Ordinary completion wakes its own queue; cross-queue wakeups are needed
+for barriers/cancellation. Per-device activity retains capture-before-scan
+semantics. Hardware CIDs and generation-tagged software tickets remain separate.
+
+The shared cache pipeline negotiates commands against geometry and its prepaid
+scratch capacity. Bulk requests use ordinary credits. If allocation is refused,
+it splits the unsubmitted page spans into at most 64-KiB reserved requests; it
+never replays accepted work. See [cache contracts](vm-cache.md).
+
+V16 queue sharding, larger DMA arenas and remote completion vectors are currently
+qualified in QEMU/KVM. Earlier N100 storage results describe the preceding driver;
+they do not qualify this new configuration on physical hardware.
 
 ## Failure and power contracts
 

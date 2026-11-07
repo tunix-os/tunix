@@ -1173,8 +1173,10 @@ disables decoding with readback, sizes I/O/32-bit/paired 64-bit BARs and verifie
 restoration. Its writer permits 16-bit command writes with BME off and 32-bit BAR
 writes, avoiding status W1C bits. ROM probing and arbitrary writes are absent.
 
-The engine has eight non-reused domains, 2-MiB IOVA apertures, 4-KiB pages and
-three-level AMD walks. VT-d selects four-level 48-bit walks when CAP advertises
+The engine has eight non-reused domains, 4-KiB pages and three-level AMD walks.
+IOVA apertures default to 2 MiB; attachment may explicitly select 1–8 leaf pages
+(2–16 MiB). NVMe selects 8 MiB under its reviewed controller DMA budget. The
+arena size is immutable after attachment and never expands through map calls. VT-d selects four-level 48-bit walks when CAP advertises
 them, otherwise three-level 39-bit walks; engines supporting neither are refused.
 The fourth root retains the same bounded low-IOVA arena and physical-address
 limits. Both initial attachment and regrant use the selected context AW/root.
