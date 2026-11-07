@@ -1516,3 +1516,31 @@ checks passed. Additional tests poison reused scratch, verify complete fresh
 replacement and partial-allocation gaps, and reject late failed preparation
 without publishing its data or allocation changes. Both benchmark runs verify
 persisted bytes and fsck independently; compact evidence is retained.
+
+## Follow-up stage 3: completion transitions
+
+Writeback completion now locks only affected cache shards, and retires version
+checks/pins in bounded groups. Read-window pin release uses the same grouped
+transition. `vm.io_completion_pages` selects 1–64 pages (default 32); the scalar
+control retains affected-shard locking, so it does not disable the entire change.
+Immutable snapshot copying and version-matched cleaning remain unchanged.
+
+Sequential pinned NVMe 4-GiB results:
+
+| Completion group | Create + fsync | Overwrite + fsync | First read | Second read |
+| --- | ---: | ---: | ---: | ---: |
+| 32 pages | 3.513593 s | 3.229322 s | 1.850559 s | 1.820962 s |
+| 1 page | 3.536592 s | 3.242054 s | 1.840406 s | 1.863033 s |
+
+Evidence: `build/storage-followup-s3-{default,scalar}/`. Both verify persisted
+bytes and clean fsck. Against stage 2, overwrite improved about 6%; the incremental
+batch-size difference here is below 1%, too small to establish a separate gain.
+Affected-shard locking is present in both new controls. These are individual
+samples, not confidence intervals. No snapshot copy has been removed.
+
+The separate deep profile (`build/storage-followup-s3-deep/`, zero invalid
+samples) reduces overwrite completion exclusive CPU from 0.289 to 0.111 s;
+snapshot preparation stays at 0.215 s. Full host tests and live userspace/cache
+checks passed, including version-preserving redirty, refused admission, detached
+progress and pin retirement with limits 1, 3 and 64. The final qualification
+matrix below covers filesystem and service regressions across all stages.

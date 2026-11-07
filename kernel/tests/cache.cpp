@@ -386,32 +386,50 @@ void self_test() {
             page.reset();
         }
         require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
-        for (unsigned i = 0; i < 4; ++i)
-            require(!store(target, i * page_size, input[i], page_size));
-        WritebackBatch snapshot, duplicate;
-        require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 4);
-        require(duplicate.prepare(target, replacement_bytes, 4) == -TU_EAGAIN);
-        require(invalidate(target, 0, 4) == -TU_EBUSY);
-        // Completion may clean only the version copied into its private snapshot.
-        const uint8_t redirty = 123;
-        require(!store(target, page_size, &redirty, 1));
-        snapshot.finish(0);
-        require(target.dirty_pages == 1);
-        require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 1);
-        snapshot.finish(-TU_EAGAIN);
-        require(target.dirty_pages == 1 && !target.failure);
-        require(!snapshot.prepare(target, replacement_bytes, 4));
-        target.context = &snapshot;
-        target.completion_clean = true;
-        target.drain_async_write = [](void* p, unsigned& completed) -> long {
-            completed = static_cast<WritebackBatch*>(p)->finish(0);
-            return 0;
+        auto completion_limit = [](uint64_t value) {
+            tunix_sysctl_request request{};
+            request.version = TUNIX_SYSCTL_VERSION;
+            request.bytes = sizeof(request);
+            request.operation = TU_SYSCTL_WRITE;
+            request.value = value;
+            const char name[] = "vm.io_completion_pages";
+            for (unsigned i = 0; i < sizeof(name); ++i)
+                request.name[i] = name[i];
+            require(!tuning::control(request));
         };
-        const auto detached_progress = writeback(target, 1);
-        require(!detached_progress.error && detached_progress.pages == 1 && !target.dirty_pages);
-        target.drain_async_write = nullptr;
-        target.context = &grouped;
-        require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        const auto saved_limit = tuning::get(tuning::io_completion_pages);
+        const unsigned limits[]{1, 3, 64};
+        for (auto limit : limits) {
+            completion_limit(limit);
+            for (unsigned i = 0; i < 4; ++i)
+                require(!store(target, i * page_size, input[i], page_size));
+            WritebackBatch snapshot, duplicate;
+            require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 4);
+            require(duplicate.prepare(target, replacement_bytes, 4) == -TU_EAGAIN);
+            require(invalidate(target, 0, 4) == -TU_EBUSY);
+            // Completion may clean only the version copied into its private snapshot.
+            const uint8_t redirty = 123;
+            require(!store(target, page_size, &redirty, 1));
+            snapshot.finish(0);
+            require(target.dirty_pages == 1);
+            require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 1);
+            snapshot.finish(-TU_EAGAIN);
+            require(target.dirty_pages == 1 && !target.failure);
+            require(!snapshot.prepare(target, replacement_bytes, 4));
+            target.context = &snapshot;
+            target.completion_clean = true;
+            target.drain_async_write = [](void* p, unsigned& completed) -> long {
+                completed = static_cast<WritebackBatch*>(p)->finish(0);
+                return 0;
+            };
+            const auto detached_progress = writeback(target, 1);
+            require(!detached_progress.error && detached_progress.pages == 1 &&
+                    !target.dirty_pages);
+            target.drain_async_write = nullptr;
+            target.context = &grouped;
+            require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        }
+        completion_limit(saved_limit);
         console::write(
             "vfs: detached write snapshots, redirty versions and refused admission passed\n");
         ReadBatch read_batch;

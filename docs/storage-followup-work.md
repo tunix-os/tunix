@@ -27,9 +27,13 @@ contracts/results move into vm-cache.md and storage-benchmark.md.
 
 Stage 1 complete: hole-only private read initialization; same-image control,
 4-GiB profile, host/live/sparse/EOF/filesystem checks passed. Results and contracts
-are in storage-benchmark.md and vm-cache.md. Remaining stages: 2–5.
+are in storage-benchmark.md and vm-cache.md.
 
 Stage 2 complete: empty private proof-cache withdrawal is constant time; complete
 regular writes initialize fresh allocations directly. Poisoned-scratch, rollback,
 HTree/concurrency and 1/2/4-KiB live checks passed, with separate 4-GiB control and
-profile. Remaining stages: 3–5.
+profile.
+
+Stage 3 complete: affected-shard version completion and bounded read/write pin
+retirement; scalar/default controls, separate profile, host/live checks passed.
+Remaining stages: 4–5.

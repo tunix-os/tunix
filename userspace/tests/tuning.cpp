@@ -82,6 +82,15 @@ extern "C" void tuning_tests() {
     r.flags = 0;
     r.value = zero_original;
     check(!tunix_sysctl(&r));
+    r = request(TU_SYSCTL_READ, "vm.io_completion_pages");
+    check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 64);
+    const auto completion_original = r.value;
+    r = request(TU_SYSCTL_WRITE, "vm.io_completion_pages");
+    r.value = 0;
+    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
+    r.flags = 0;
+    r.value = completion_original;
+    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_READ, "fs.ext2.reclaim_blocks");
     check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 4096 && !strcmp(r.unit, "blocks"));
     const auto reclaim_original = r.value;

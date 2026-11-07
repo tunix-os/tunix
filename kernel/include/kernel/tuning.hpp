@@ -43,6 +43,7 @@ enum Key : unsigned {
     read_ahead_windows,
     write_ahead_windows,
     read_zero_full,
+    io_completion_pages,
     count
 };
 

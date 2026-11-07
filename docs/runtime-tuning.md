@@ -24,6 +24,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
 | `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
 | `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |
+| `vm.io_completion_pages` | 32; 1–64 pages | Ordered write-version completion and read/write pin retirement chunks; one selects scalar completion, retaining affected-shard locking |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |
 | `vm.writeback_pages` | 128; 1–128 pages | New synchronous background/producer batches; retained asynchronous windows have separate bounds; explicit sync drains all |

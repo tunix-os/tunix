@@ -720,3 +720,18 @@ window to succeed. EOF tails are cleared after reading allocated tail storage.
 `vm.read_zero_full=1` retains full-page prezeroing as a diagnostic comparison.
 The common layout helper is tested across every fragmented-sector mask, including
 fully sparse and fully allocated pages, with boundary canaries.
+
+### Bounded completion transitions
+
+`vm.io_completion_pages` bounds groups of writeback version checks and read/write
+pin release (default 32, range 1–64). Write completion takes page-content locks
+in logical-page order, then the index and only the affected shards. It cleans
+only the captured version, clears pending ownership, releases content locks and
+finally releases pins. Reclamation cannot recycle a still-locked descriptor.
+Read cancellation retains its existing publication checks; backing references
+are released outside the index. No backend callback runs under these locks.
+
+Setting the control to one compares scalar retirement with batching; affected-shard
+locking remains enabled in both modes. Immutable snapshots still isolate accepted
+writes from later application changes; batching does not remove that copy or
+change synchronization semantics.

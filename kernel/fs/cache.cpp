@@ -272,6 +272,36 @@ void unpin(Entry& entry) {
     --entry.pins;
 }
 
+// Pins retain descriptor identity while contents locks are released. Drop a
+// bounded group under only its affected shards; no backend callback or reference
+// destruction may occur inside this index transition.
+void unpin_entries(Entry* const* selected, unsigned count) {
+    const auto maximum = unsigned(tuning::get(tuning::io_completion_pages));
+    if (maximum == 1) {
+        for (unsigned i = 0; i < count; ++i)
+            if (selected[i])
+                unpin(*selected[i]);
+        return;
+    }
+    for (unsigned first = 0; first < count;) {
+        const auto n = count - first < maximum ? count - first : maximum;
+        unsigned mask = 0;
+        for (unsigned i = first; i < first + n; ++i)
+            if (auto* e = selected[i])
+                mask |= 1u << (bucket(e->object, e->page) % index_shards);
+        {
+            IndexGuard guard(index_lock, mask);
+            for (unsigned i = first; i < first + n; ++i)
+                if (auto* e = selected[i]) {
+                    if (!e->pins)
+                        debug::panic("cache", "completion pin underflow");
+                    --e->pins;
+                }
+        }
+        first += n;
+    }
+}
+
 void fail(Object& object, long error) {
     long expected = 0;
     const auto reported = error < 0 ? error : -TU_EIO;
@@ -680,13 +710,8 @@ void ReadBatch::finish(bool publish) {
             }
         }
     }
-    while (locked_) {
-        auto* entry = entries_[--locked_];
-        if (entry) {
-            entry->contents.unlock();
-            unpin(*entry);
-        }
-    }
+    unlock();
+    unpin_entries(entries_, count_);
     for (unsigned i = 0; i < count_; ++i) {
         entries_[i] = nullptr;
         release(retired[i]);
@@ -754,21 +779,36 @@ unsigned WritebackBatch::finish(long error) {
     unsigned completed = 0;
     if (error && error != -TU_EAGAIN && object_)
         fail(*object_, error);
-    for (unsigned i = 0; i < count_; ++i) {
-        auto& entry = *entries_[i];
-        if (!entry.contents.lock())
-            debug::panic("cache", "cannot retire writeback snapshot");
-        {
-            IndexGuard guard(index_lock);
-            if (!error && entry.version == versions_[i] && dirty(entry)) {
-                clean(entry);
-                ++completed;
-            }
-            entry.write_pending = false;
+    const auto maximum = unsigned(tuning::get(tuning::io_completion_pages));
+    for (unsigned first = 0; first < count_;) {
+        const auto n = count_ - first < maximum ? count_ - first : maximum;
+        unsigned mask = 0;
+        // prepare sorted the pinned entries. Ordered contents locks protect the
+        // captured versions while one bounded index transition cleans the group.
+        for (unsigned i = first; i < first + n; ++i) {
+            auto& entry = *entries_[i];
+            if (!entry.contents.lock())
+                debug::panic("cache", "cannot retire writeback snapshot");
+            mask |= 1u << (bucket(entry.object, entry.page) % index_shards);
         }
-        entry.contents.unlock();
-        unpin(entry);
-        entries_[i] = nullptr;
+        {
+            IndexGuard guard(index_lock, mask);
+            for (unsigned i = first; i < first + n; ++i) {
+                auto& entry = *entries_[i];
+                if (!error && entry.version == versions_[i] && dirty(entry)) {
+                    clean(entry);
+                    ++completed;
+                }
+                entry.write_pending = false;
+            }
+        }
+        for (unsigned i = first + n; i > first;)
+            entries_[--i]->contents.unlock();
+        // Keep pins through unlock: reclamation cannot recycle a locked entry.
+        unpin_entries(entries_ + first, n);
+        for (unsigned i = first; i < first + n; ++i)
+            entries_[i] = nullptr;
+        first += n;
     }
     object_ = nullptr;
     count_ = 0;
