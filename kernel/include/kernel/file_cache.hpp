@@ -8,7 +8,8 @@
 namespace kernel::cache {
 constexpr size_t page_size = Readahead::page_bytes;
 constexpr unsigned io_pages =
-    Readahead::maximum; ///< Maximum adjacent pages in one backend request.
+    Readahead::maximum; ///< Maximum logical pages in a pipelined read window.
+constexpr unsigned write_io_pages = 128; ///< Bounded dirty snapshot, independent of device request size.
 // Boot/self-test budget; descriptors have a separate bounded upper limit.
 constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 32768;
 /// Change admission budget in thread context; shrinking requires prior reclaim.
@@ -52,6 +53,7 @@ struct Object {
     // Each callback owns all supplied buffers until it returns; no partial success.
     // EAGAIN guarantees no submission. max_io_pages must be in [1, io_pages].
     unsigned max_io_pages = 1;
+    unsigned max_write_pages = 0; ///< Zero uses max_io_pages for legacy callbacks.
     long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
     unsigned dirty_pages = 0;         ///< Indexed dirty pages, protected by the cache index.

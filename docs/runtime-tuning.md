@@ -19,7 +19,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
 | `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
-| `vm.readahead_pages` | 16; 0–16 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
+| `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |
 | `vm.writeback_pages` | 128; 1–128 pages | Background and producer-assisted completion budget; explicit sync retains full drain semantics |

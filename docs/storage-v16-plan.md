@@ -79,4 +79,10 @@ residency retirement reuses descriptors, and sleepable physical-alias retirement
 handles background writeback contention. Host, live filesystem/mmap/service,
 32-page pressure and NVMe crash-recovery checks passed. Read mapping churn fell
 sharply; normal-budget writes retain measurable ownership overhead, recorded in
-`storage-benchmark.md`. V16.4 through V16.6 remain pending.
+`storage-benchmark.md`.
+
+V16.4 is complete: one completion-driven block window serves canonical and
+physical cache adapters, larger read/writeback batches use ordinary credits,
+and prepaid slots preserve progress. Host, live filesystem/service and low-cache
+checks passed; instrumented NVMe depth now reaches four. The reusable descriptor
+pool matches the larger fill window. V16.5 and V16.6 remain pending.

@@ -892,11 +892,12 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
         }
         for (unsigned i = 0; i < count && !error;) {
             unsigned n = 1;
-            const unsigned limit = object.max_io_pages < io_pages ? object.max_io_pages : io_pages;
+            const auto requested = object.max_write_pages ? object.max_write_pages : object.max_io_pages;
+            const unsigned limit = requested < write_io_pages ? requested : write_io_pages;
             if (object.write_pages)
                 while (n < limit && i + n < count && written[i + n]->page == written[i]->page + n)
                     ++n;
-            const void* buffers[io_pages]{};
+            const void* buffers[write_io_pages]{};
             unsigned locked = 0;
             for (; locked < n; ++locked) {
                 auto& entry = *written[i + locked];

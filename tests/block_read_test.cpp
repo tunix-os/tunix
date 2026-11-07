@@ -23,7 +23,7 @@ int main() {
     Backend backend;
     Operations ops{[](void* p, const Request& r, const void*, Ticket& t) {
                        auto& b = *static_cast<Backend*>(p);
-                       assert(r.service == b.expected_service);
+                       assert(r.service == b.expected_service || r.service == Service::writeback);
                        if (b.submitted == b.refuse_after)
                            return Error::busy;
                        for (unsigned i = 0; i < 4; ++i)

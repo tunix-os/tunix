@@ -8,7 +8,7 @@ namespace kernel::cache {
  * backing before enqueueing. @see [Cache contracts](vm-cache.md) */
 struct Readahead {
     static constexpr uint64_t page_bytes = 4096;
-    static constexpr unsigned maximum = 16;
+    static constexpr unsigned maximum = 64;
 
     struct Range {
         uint64_t first = 0; ///< Logical object page, not byte offset.

@@ -228,36 +228,40 @@ pinned snapshot by backing page and merges adjacent pages within the same bound.
 There is no merging across devices, media epochs or durability fences.
 
 Internal range operations lock contents in increasing backing-page order; public
-leases still must not nest. Each callback completes before its supplied buffers
-are released. The block adapter submits to the asynchronous device ledger, then
-waits for completion/retirement. Its prepaid read/write gather areas are each at
-most 64 KiB. AHCI and NVMe now prepay two 64-KiB writeback staging slots per device
-or namespace. Ordinary queue saturation and ordinary staging allocation failure
-cannot consume those slots. Range reads use ordinary credits and fall back to
-single-page reserved demand reads on admission pressure. Canonical writeback gathers adjacent physical slices and submits up to
-`vm.write_inflight` requests before waiting, draining every accepted ticket before
-returning. A contiguous 64-KiB batch needs one request; fragmented batches can
-have several in flight, subject to driver credits (currently two prepaid writeback
-slots). Admission pressure drains the accepted prefix before retrying only its
-unsubmitted suffix. The callback boundary still waits and retains domain/
-contents admission: this is bounded background I/O, not detached completion that
-permits concurrent layout changes. AHCI transport remains non-NCQ.
+leases still must not nest. Each callback retains its buffers and layout admission
+through completion. Both physical-cache and canonical-file adapters use the same
+completion-driven block window. It merges adjacent disk spans, keeps up to
+`vm.read_inflight` or `vm.write_inflight` (1–4, default 4) requests outstanding,
+and refills after any definitive completion instead of draining the entire batch.
+A captured device activity sequence prevents lost wakeups; adapters without
+activity support retain a blocking completion fallback.
 
-Sequential reads grow an object-relative speculative window from 1 to 16 pages.
-Regular files predict logical inode offsets, independently of other files and
-physical fragmentation; physical metadata readers retain their own predictor.
-Nonsequential full-page reads reset the stream, small probes leave it intact,
-and EOF clips each window. One event-woken worker consumes a 16-job queue with
-at most one queued window per object. Object pins retain the source context.
+Cache batch size is independent of one device command. Readahead and canonical
+fills cover up to 64 pages, while writeback groups up to 128 adjacent logical
+pages. The physical adapter preserves canonical sector masks, including partial
+physical-page ownership. Each device command is still limited by its geometry
+and the prepaid gather/scatter area (currently at most 64 KiB). AHCI remains
+non-NCQ; the common window does not invent hardware concurrency there.
 
-Canonical file fills map up to 16 logical pages into at most 128 sector-aligned
-spans. Adjacent disk spans merge into requests of at most 64 KiB; up to four
-requests are submitted before waiting (`vm.read_inflight`, 1–4, default 4).
-Completed bytes populate canonical frames without allocating physical-cache
-copies. Driver DMA staging and a prepaid merge buffer remain: this is not
-zero-copy DMA. Every accepted request retires even after partial submission
-failure; uncertain retirement poisons and retains the media owner. Single-page
-demand fallback uses reserved progress credits with depth one.
+Bulk reads and writes use ordinary credits. When a window is entirely refused,
+the helper may borrow one prepaid progress credit; accepted requests are never
+replayed. Drivers keep two reserved 64-KiB staging slots per device/namespace.
+An error stops new admission and drains every accepted ticket. Unknown retirement
+poisons and retains the media owner. Single-page demand reads retain their explicit
+reserved path. Callback completion can clean matching dirty versions; explicit
+synchronization still issues the device fence. This is background asynchronous
+I/O within a retained callback, not detached completion that permits concurrent
+layout reuse or unmapping of the supplied buffers.
+
+Sequential reads grow an object-relative speculative window from 1 to 64 pages
+(`vm.readahead_pages`, default 64). Regular files predict logical inode offsets,
+independently of other files and physical fragmentation; physical metadata readers
+retain their own predictor. Nonsequential full-page reads reset the stream, small
+probes leave it intact, and EOF clips each window. One event-woken worker consumes
+a 16-job queue with at most one queued window per object. Object pins retain the
+source context. Low-residency admission may drop speculation; demand reads still
+make progress. Completed bytes populate canonical frames directly, but driver
+DMA staging and gather/scatter copies remain; this is not zero-copy DMA.
 
 Queued logical reads carry a mapping generation. The worker tries filesystem
 lifecycle/inode admission and the domain gate without waiting, then rechecks
@@ -462,7 +466,7 @@ Ext2 regular writes and truncate-tail edits use `WritePage`/`WriteBatch`.
 The filesystem prepares complete logical page images and allocation layouts,
 including unchanged sub-blocks, holes and zero EOF tails. VM reserves canonical
 frames and sector ownership before publication, reclaiming cold residency when
-needed. Detached descriptors reuse a bounded 32-entry domain pool; pressure and
+needed. Detached descriptors reuse a bounded 64-entry domain pool (one maximum fill window); pressure and
 domain destruction release idle descriptors. Small retirement ranges use the
 inode index instead of scanning every resident page. Indexed dirty-range queries
 avoid writeback for clean targets; bounded writeback selects matching identity

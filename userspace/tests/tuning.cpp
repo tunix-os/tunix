@@ -25,7 +25,7 @@ tunix_sysctl_request request(unsigned operation, const char* name) {
 
 extern "C" void tuning_tests() {
     auto r = request(TU_SYSCTL_READ, "vm.readahead_pages");
-    check(!tunix_sysctl(&r) && r.maximum == 16 && !strcmp(r.unit, "pages"));
+    check(!tunix_sysctl(&r) && r.maximum == 64 && !strcmp(r.unit, "pages"));
     const auto original = r.value, generation = r.generation;
     r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
     r.value = 0;
@@ -36,7 +36,7 @@ extern "C" void tuning_tests() {
     r.generation = generation;
     check(tunix_sysctl(&r) == -1 && errno == EAGAIN);
     r.generation = 0;
-    r.value = 17;
+    r.value = 65;
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = original;
     check(!tunix_sysctl(&r));

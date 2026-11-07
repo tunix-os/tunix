@@ -2234,11 +2234,15 @@ these proofs: only a successful final device fence can. Dup/fork aliases share
 an error cursor; observation never repairs a poisoned medium. Run
 `test-writeback-state`, live ext2/FAT32/mapped-sync tests and `test-ahci` after
 changes to these contracts. Abrupt-stop persistence fixtures must synchronize parent directories
-once namespace edits become buffered. V3/V4 add 16-page range I/O, bounded
-readahead and background writeback, dirty reservation/throttling and paired
-filesystem publication gates. Retain canonical physical identity for ext2/FAT32
-through V5; the user approved moving inode-data ownership migration to V6, with
-file-backed mmap and sub-page alias retirement.
+once namespace edits become buffered. V16.4 shares completion-driven read/write
+refill across physical-cache and canonical-file adapters, with 64-page read and
+128-page writeback windows independent of device command size. Bulk uses ordinary
+credits; prepaid credits retain progress under allocation pressure. Never replay
+accepted writes or park after a contended poll without a completion fallback.
+Canonical inode pages and physical sector masks preserve sub-page ownership;
+callbacks retain layout/content admission through all accepted completions.
+Run test-block-pipeline, filesystem regressions and low-residency fixtures after
+changing these windows or credit rules.
 The current V5-derived implementation batches up to sixteen ext2 blocks / 64-KiB
 FAT writes. These persistence rules describe current code, not the V15 target.
 With V15.2, default ext2 also buffers allocation/growth, namespace and security

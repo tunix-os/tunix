@@ -147,7 +147,7 @@ struct ReadSpan {
     size_t bytes;
 };
 
-constexpr unsigned read_span_limit = 128, read_depth_limit = 4;
+constexpr unsigned read_span_limit = 1024, read_depth_limit = 4;
 /** Merge adjacent physical spans, submit up to depth requests before waiting,
  * and drain every accepted ticket even after partial admission/error. Scratch is
  * caller-owned, at most 64 KiB, and never DMA backing. Uncertain retirement must
@@ -166,7 +166,8 @@ struct WriteSpan {
 };
 
 /** Validate the complete plan, gather adjacent slices, and keep up to depth
- * requests in flight. Busy after partial admission drains and retries only the
+ * requests in flight, refilling after each completion. Bulk uses ordinary credits;
+ * a wholly refused window can borrow a prepaid progress slot. Retry only the
  * unsubmitted suffix. An error after any accepted write never reports busy. */
 Error write_scattered(const Device&, const WriteSpan*, unsigned count, void* scratch,
                       size_t scratch_bytes, unsigned depth, const WriteOwner*,

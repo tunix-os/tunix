@@ -53,7 +53,7 @@ void* resident_storage(Domain& d) {
 }
 
 void release_resident(Domain& d, Resident& r) {
-    if (d.spare_count == 32) {
+    if (d.spare_count == cache::io_pages) {
         r.~Resident();
         memory::deallocate(&r);
         return;
@@ -198,11 +198,11 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_fill, count * 4096);
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
-    if (!count || count > 16 || count > residency_limit() || d.pages > residency_limit() - count)
+    if (!count || count > cache::io_pages || count > residency_limit() || d.pages > residency_limit() - count)
         return -TU_EAGAIN;
     if (auto error = s.map_range(first, count, d.layouts))
         return error;
-    Resident* residents[16]{};
+    Resident* residents[cache::io_pages]{};
     unsigned spans = 0, attached = 0;
     long error = 0;
     for (unsigned i = 0; i < count && !error; ++i) {
@@ -299,7 +299,7 @@ long write_page(void* context, uint64_t page, const void* input) {
 long write_pages(void* context, uint64_t first, const void* const* input, unsigned count) {
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
-    if (!count || count > cache::io_pages)
+    if (!count || count > cache::write_io_pages)
         return -TU_EINVAL;
     for (unsigned i = 0; i < count; ++i)
         if (!find(s, first + i) || !find(s, first + i)->active)
@@ -776,6 +776,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     cache.read = fill;
     cache.read_pages = fill_pages;
     cache.max_io_pages = cache::io_pages;
+    cache.max_write_pages = cache::write_io_pages;
     cache.prepare_read_ahead = [](void* p, unsigned count) {
         auto& s = *static_cast<Source*>(p);
         auto& d = *s.domain;
@@ -876,7 +877,7 @@ long Source::acquire(uint64_t page, cache::Lease& lease) {
 }
 
 long Source::map_range(uint64_t first, unsigned count, Layout* output) {
-    if (!output || !count || count > 16 || first > UINT64_MAX / 4096 ||
+    if (!output || !count || count > cache::io_pages || first > UINT64_MAX / 4096 ||
         first >= (size / 4096 + bool(size % 4096)) ||
         count > (size / 4096 + bool(size % 4096)) - first)
         return -TU_EINVAL;

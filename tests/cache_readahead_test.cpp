@@ -35,6 +35,17 @@ int main() {
     assert(!stream.observe(UINT64_MAX - 4095, UINT64_MAX, UINT64_MAX, 16).pages);
     assert(!stream.observe(0, page, page - 1, 16).pages);
     assert(!stream.observe(0, page, 16 * page, 0).pages);
+    Readahead large;
+    bool full_window = false;
+    for (unsigned i = 0; i < 400; ++i) {
+        const auto plan = large.observe(i * page, (i + 1) * page, 512 * page, 64);
+        assert(plan.pages <= 64 && plan.first + plan.pages <= 512);
+        if (plan.pages) {
+            full_window |= plan.pages == 64;
+            large.issued(plan);
+        }
+    }
+    assert(full_window);
     Readahead left, right;
     for (unsigned i = 0; i < 8; ++i) {
         const auto a = left.observe(i * page, (i + 1) * page, 20 * page, 4);

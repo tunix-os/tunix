@@ -16,7 +16,7 @@ struct Setting {
 
 Setting settings[count] = {
     {"vm.file_cache_pages", "pages", 32, 32704, 4096, 4096},
-    {"vm.readahead_pages", "pages", 0, 16, 16, 16},
+    {"vm.readahead_pages", "pages", 0, 64, 64, 64},
     {"vm.writeback_pages", "pages", 1, 128, 128, 128},
     {"vm.dirty_percent", "percent", 25, 75, 50, 50},
     {"kern.sched.protect_ns", "ns", 0, 1000000000, TUNIX_SCHED_PROTECT_NS, TUNIX_SCHED_PROTECT_NS},

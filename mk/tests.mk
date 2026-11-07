@@ -2392,7 +2392,7 @@ test-ext2-reclaim-fragmented: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
 test: test-block-read
 test-block-read: $(BUILD_DIR)/tests/block_read_test
 	"$<"
-$(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
@@ -2414,7 +2414,7 @@ benchmark-storage-freebsd: check-qemu
 test: test-block-write
 test-block-write: $(BUILD_DIR)/tests/block_write_test
 	$<
-$(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
@@ -2425,3 +2425,12 @@ test-writeback-state: $(BUILD_DIR)/tests/writeback_state_test
 $(BUILD_DIR)/tests/writeback_state_test: tests/writeback_state_test.cpp kernel/include/kernel/writeback_state.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< -o "$@"
+
+
+.PHONY: test-block-pipeline
+test: test-block-pipeline
+test-block-pipeline: $(BUILD_DIR)/tests/block_pipeline_test
+	$(BUILD_DIR)/tests/block_pipeline_test
+$(BUILD_DIR)/tests/block_pipeline_test: tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"

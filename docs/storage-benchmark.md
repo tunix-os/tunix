@@ -1136,3 +1136,33 @@ The final NVMe crash fixture preserved synchronized baseline bytes before and
 after offline fsck repair following an abrupt stop with unsynchronized writes.
 Full host tests and the live userspace/kernel contention tests passed after the
 retirement correction; Doxygen reported zero warnings.
+
+
+## V16.4: shared completion-driven cache pipeline
+
+Physical-cache and inode-page adapters now share read/write completion refill,
+ordinary bulk credits and prepaid progress fallback. Cache windows cover up to
+64 read pages or 128 write pages independently of the 64-KiB device-command bound.
+Callbacks retain their pages/layout admission through all accepted completions;
+errors stop new work and uncertain tickets never replay.
+
+The sequential pinned 160-MiB detailed run (`build/v16-4-nvme-deep-160`) passed
+exact persisted bytes and clean e2fsck with valid accounting. During overwrite,
+submission-sampled depth averaged 1.73/1.81 on the two hardware queues, peaking at
+four, versus V16.3's approximately one/peak two. Its 320 canonical write-range
+callbacks covered the 160 MiB; each command still averaged about 63 KiB. These
+are instrumented occupancy observations, not profiling-disabled speed claims.
+
+The wider read windows exposed a mismatch with the previous 32-entry spare
+resident-descriptor pool: first read-only recorded 1,545 allocations and 3,085
+shootdowns. The pool now retains one complete maximum fill window (64 descriptors),
+still released under pressure and at domain destruction. Final V16 qualification
+will remeasure this; the recorded detailed run precedes that sizing correction.
+
+The separate 32-page residency fixture passed concurrent I/O, create/overwrite,
+reads, unlink/orphan/truncate and independent persistence/fsck checks. Host tests
+exercise out-of-order completion/refill, partial admission, ordinary-allocation
+refusal with reserved progress, and error/uncertain-ticket drainage. Live coverage
+includes userspace, partition I/O, indexed 1/2/4-KiB ext2 over AHCI/NVMe and both
+IOMMU profiles, FAT32, two-controller/four-vCPU NVMe and required MWAITX/AUTO/masked
+service execution. Doxygen builds without warnings.

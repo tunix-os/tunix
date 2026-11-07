@@ -35,7 +35,7 @@ struct Domain {
     Source* sources = nullptr;
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
-    Resident* spare_residents = nullptr; ///< At most 32 detached descriptors for range turnover.
+    Resident* spare_residents = nullptr; ///< At most io_pages detached descriptors, enough for one fill window.
     unsigned spare_count = 0; ///< Pressure callbacks and destruction release idle descriptors.
     /// Buffered structural metadata uses per-inode ranges plus conservative
     /// whole-domain closure for mutations without a complete owner proof.
@@ -46,7 +46,7 @@ struct Domain {
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
     block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
-    Layout layouts[16]{}; ///< Bounded mapping proofs under exclusive gate.
+    Layout layouts[cache::io_pages]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
     // Sector ownership sees eight keys per 4-KiB page. Keep its chains short
     // at the expanded resident budget; this table is per mount, not per inode.
@@ -57,7 +57,7 @@ struct Domain {
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
     uint8_t
-        write_batch[cache::io_pages * 4096]{}; ///< Domain-serialized contiguous writeback staging.
+        write_batch[cache::write_io_pages * 4096]{}; ///< Domain-serialized contiguous writeback staging.
     ~Domain();
     cache::Object* backing() const;
     uint64_t base() const;
@@ -144,7 +144,7 @@ struct Source {
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),
                     long (*)(void*, uint64_t, const uint8_t*, size_t));
-    /** Resolve 1--16 logical pages under exclusive Domain and backend admission.
+    /** Resolve 1--cache::io_pages logical pages under exclusive Domain and backend admission.
      * Results are borrowed proofs valid only until admission is dropped or a
      * layout mutation begins. On error the entire output is unusable. Holes are
      * explicit empty layouts; page-I/O backends retain the one-page callback. */
