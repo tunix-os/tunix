@@ -9,6 +9,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
 | `vm.file_cache_pages` | 4096; 32–32704 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
+| `vm.page_batch_pages` | 32; 1–64 pages | Replacement-index reservation chunks and contiguous retirement/reclaim ranges; sampled per operation. Setting 1 retains grouped publication, ownership and read-fill admission |
 | `vm.cache_max_pages` | 8192; 128–32768 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
 | `vm.cache_free_pages` | 4096; 128–65536 pages | Free-RAM reserve triggering bounded writeback/reclaim; no allocator recursion |
 | `vm.inode_cache_entries` | 512; 32–960 entries | Per-mount opportunistic inode shrink threshold on lookup/create |

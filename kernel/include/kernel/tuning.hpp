@@ -39,6 +39,7 @@ enum Key : unsigned {
     scratch_misses,
     scratch_backing,
     range_mapping,
+    page_batch_pages,
     count
 };
 

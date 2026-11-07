@@ -24,6 +24,17 @@ tunix_sysctl_request request(unsigned operation, const char* name) {
 }
 
 extern "C" void tuning_tests() {
+    auto batch = request(TU_SYSCTL_READ, "vm.page_batch_pages");
+    check(!tunix_sysctl(&batch) && batch.minimum == 1 && batch.maximum == 64);
+    const auto batch_original = batch.value;
+    batch = request(TU_SYSCTL_WRITE, "vm.page_batch_pages");
+    batch.value = 1;
+    check(!tunix_sysctl(&batch));
+    batch.value = 65;
+    batch.flags = 0;
+    check(tunix_sysctl(&batch) == -1 && errno == ERANGE);
+    batch.value = batch_original;
+    check(!tunix_sysctl(&batch));
     auto r = request(TU_SYSCTL_READ, "vm.readahead_pages");
     check(!tunix_sysctl(&r) && r.maximum == 64 && !strcmp(r.unit, "pages"));
     const auto original = r.value, generation = r.generation;

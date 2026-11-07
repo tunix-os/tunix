@@ -2165,6 +2165,11 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
     auto** spaces = source.domain->spaces;
     {
         LockedIrq lock(source.mapping_lock);
+        // Domain exclusion prevents a new file fault from publishing a cache
+        // translation while its owner retires pages. No mapped regions means
+        // there is no VM walk or retiring-state transition to perform.
+        if (!source.mappings)
+            return 0;
         source.retiring = true;
         for (auto* r = source.mappings; r; r = r->mapping_next) {
             auto* space = r->mapping_space;
@@ -2180,6 +2185,20 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
     for (unsigned i = 0; i < used; ++i) {
         auto& space = *spaces[i];
         Guard lock(space);
+        uint64_t retired[cache::io_pages];
+        unsigned changed = 0, retained = 0;
+        auto complete = [&] {
+            if (!changed)
+                return;
+            // Keep every removed frame pinned until all CPUs acknowledge the
+            // complete PTE batch. A shared-write protection batch retains pins.
+            smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+            for (unsigned j = 0; j < retained; ++j)
+                release_frame(retired[j]);
+            if (retained)
+                __atomic_sub_fetch(&space.page_count, size_t(retained), __ATOMIC_RELAXED);
+            changed = retained = 0;
+        };
         for (auto* r = space.regions.lower_bound(bottom); r;
              r = space.regions.lower_bound(r->end)) {
             if (r->backing->file_source != &source)
@@ -2227,15 +2246,13 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
                         continue;
                     *entry = 0;
                 }
-                // Retirement waits for every CPU before releasing a cache/frame pin.
-                smp::shootdown(nullptr, 0, true,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
-                if (mode != FileRevoke::write_protect) {
-                    release_frame(physical);
-                    __atomic_sub_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
-                }
+                if (mode != FileRevoke::write_protect)
+                    retired[retained++] = physical;
+                if (++changed == cache::io_pages)
+                    complete();
             }
         }
+        complete();
     }
     {
         LockedIrq lock(source.mapping_lock);

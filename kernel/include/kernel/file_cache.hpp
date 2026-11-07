@@ -9,7 +9,8 @@ namespace kernel::cache {
 constexpr size_t page_size = Readahead::page_bytes;
 constexpr unsigned io_pages =
     Readahead::maximum; ///< Maximum logical pages in a pipelined read window.
-constexpr unsigned write_io_pages = 128; ///< Bounded dirty snapshot, independent of device request size.
+constexpr unsigned write_io_pages =
+    128; ///< Bounded dirty snapshot, independent of device request size.
 // Boot/self-test budget; descriptors have a separate bounded upper limit.
 constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 32768;
 /// Change admission budget in thread context; shrinking requires prior reclaim.
@@ -134,7 +135,9 @@ public:
     void reset();
 
 private:
-    friend long prepare_replace(Object&, uint64_t, ReplacementPin&);
+    friend long prepare_replacements(Object&, const uint64_t*, ReplacementPin* const*, unsigned);
+    friend long publish_replacements(Object&, ReplacementPin* const*, const void* const*, unsigned);
+    friend void release_replacements(ReplacementPin* const*, unsigned);
     void* entry_ = nullptr;
 };
 
@@ -162,7 +165,6 @@ public:
     }
 
 private:
-    friend long prepare_replace(Object&, uint64_t, ReplacementPin&);
     friend long store(Object&, uint64_t, const void*, size_t, uint64_t);
     friend long acquire(Object&, uint64_t, Lease&, uint64_t);
     friend long acquire_resident(Object&, uint64_t, Lease&, uint64_t);
@@ -175,10 +177,17 @@ private:
 long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /// Resident-only lookup: EAGAIN has no I/O/allocation effects. Caller pins layout.
 long acquire_resident(Object&, uint64_t page, Lease&, uint64_t owner = 0);
-/** Reserve a managed replacement without reading or copying old/new bytes.
- * Caller excludes observers until commit/cancellation, retaining this private
- * pin throughout. Existing initialized entries remain unchanged. */
-long prepare_replace(Object&, uint64_t page, ReplacementPin&);
+/** Bounded replacement admission under one index transaction. Unique logical
+ * pages and empty output pins are required. Allocation/waits occur outside index
+ * locks. Failure leaves every output empty and existing contents unchanged;
+ * newly indexed clean entries remain for owner cancellation/reuse. */
+long prepare_replacements(Object&, const uint64_t* pages, ReplacementPin* const*, unsigned count);
+/** Publish complete prepared pages with ordered contents locks and one dirty
+ * index update. Caller retains inode/publication admission and immutable input.
+ * No allocation or backend call; every fallible check precedes byte publication. */
+long publish_replacements(Object&, ReplacementPin* const*, const void* const*, unsigned count);
+/// Drop a bounded pin batch under one index admission; empty pins are allowed.
+void release_replacements(ReplacementPin* const*, unsigned count);
 /** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
  * the backing and supplies stable contents/extent through its media epoch. No
  * userspace pointer is accepted here. Drops each lease before the next page. */
@@ -209,7 +218,8 @@ bool has_dirty(Object&, uint64_t first, unsigned pages);
 /// the caller must hold no contents lease or lock needed by that I/O. Pinned or
 /// dirty pages still return EBUSY. Nonblocking reclaim keeps the default false.
 long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
-                bool reset_predictor = true, bool abandon_dirty = false, bool wait_serialization = false);
+                bool reset_predictor = true, bool abandon_dirty = false,
+                bool wait_serialization = false);
 
 /** Completion-only bounded progress. pages counts attempted snapshot pages,
  * including redirtied pages; it is a work budget, not a persistence promise. */

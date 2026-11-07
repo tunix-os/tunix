@@ -2444,3 +2444,17 @@ inodes. Never replace semantic sector-layout equality with extent-count equality
 Resident EOF validity publishes with data before the VFS inode copy. Run host
 ext2 mutation/concurrency, partition ownership, live mmap pressure and 1/2/4-KiB
 filesystem tests after changes; test-nvme-ext2 accepts EXT2_BLOCK_BYTES explicitly.
+
+
+## Batched canonical page transitions
+
+Read docs/vm-cache.md before changing replacement admission or range retirement.
+Batch index selection must not allocate, wait on contents, or release backend
+references while locked. Preserve ordered contents acquisition, all-error checks
+before replacement publication, and ownership rollback on overlap. Retirement
+keeps aliases until canonical invalidation succeeds; pinned-neighbor refusal must
+not prevent scalar reclaim progress. Removed PTE frames remain pinned until the
+batch shootdown completes. Domain retirement scratch is prepaid, not kernel-stack
+storage. `vm.page_batch_pages` controls reservation/retirement granularity only.
+Run live cache/userspace and partition tests, indexed 1/2/4-KiB ext2, FAT32,
+low-residency storage, power/crash checks and the service wait matrix after changes.

@@ -629,3 +629,45 @@ remain forbidden. Only active owners participate in raw-I/O routing and physical
 writeback masks. Unaligned partitions, fragmented layouts and holes use the same
 representation. Domain admission, alias locking and physical-writeback ordering
 are unchanged; the index does not create a second writable copy.
+
+
+## Batched page transitions
+
+Canonical fills select and pin up to 64 cache entries under one index admission.
+Replacement writes use the same selection policy, with reservation chunks bounded
+by `vm.page_batch_pages` (default 32). Total IRQ-masked victim scanning is bounded
+to the former single-selection budget, not multiplied by the batch length. Frame
+allocation, contents waits and retired-object destruction occur after unlocking.
+Failed replacement admission releases every output pin and leaves existing bytes
+unchanged; clean uninitialized entries remain available for cancellation/reuse.
+
+`WriteBatch` retains domain/inode publication exclusion. New physical ownership
+claims are admitted together under the backing writeback and alias locks; overlap
+rolls back the entire claim prefix. Publication locks contents in logical-page
+order, checks every error before copying, and advances dirty versions under one
+index lock. Complete page copies occur outside that lock. Bulk pin release follows
+publication or cancellation. This is an in-memory publication contract, not a disk
+transaction or new durability guarantee.
+
+Retirement groups contiguous pages from one source, merges only adjacent or
+overlapping physical alias ranges, and removes canonical entries before detaching
+ownership. Pins prevent canonical batch removal; physical writeback/invalidation
+may already have completed. Reclaim falls back to its original single candidate
+when a neighboring pin blocks a batch. Demand reclaim ages a bounded lookahead
+even when a hot neighbor ends the eligible prefix; only already-cold neighbors
+join that batch. Speculative admission groups clean, unmapped candidates without
+forcing writeback or revoking mappings. Large range retirement may complete earlier
+batches before returning an error. Prepaid per-domain scratch holds physical runs,
+avoiding allocations and large stack frames in reclaim/fault paths.
+
+File revocation skips address-space work when no mappings exist. Otherwise it
+collects up to 64 PTE changes per address space, shoots down translations, then
+releases removed frame pins. Private COW tail handling retains its separate
+synchronization. Frames never become reusable while stale translations remain.
+
+`vm.page_batch_pages=1` compares reservation/retirement granularity; it does not
+disable all batching. Read admission, ownership, publication and revocation keep
+their own bounded groups. Scalar lease APIs and single-page fallback remain;
+physical-shadow cleanup and some frame/pin bookkeeping still operate per page.
+Persistent asynchronous I/O ownership and deeper sustained overlap are separate
+work, unchanged by these transitions.

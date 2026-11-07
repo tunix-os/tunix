@@ -111,6 +111,7 @@ void require(bool value, unsigned line = __builtin_LINE()) {
 }
 
 // Failure fixtures deliberately retain dirty backing for the rest of boot.
+alignas(4096) uint8_t replacement_bytes[4 * page_size];
 constinit Backing failed_backing;
 constinit Object failed{Kind::data, true,        &failed_backing, read_page,
                         write_page, flush_pages, nullptr};
@@ -345,6 +346,51 @@ void self_test() {
     require(reclaim(maximum_capacity, true) == 1 && object.references == 1);
     console::write("vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed\n");
     require(memory::pages.free_pages() == frames_before && !configure(capacity));
+    {
+        Backing grouped;
+        Object target{Kind::data, true, &grouped, read_page, write_page, flush_pages, nullptr};
+        target.managed = true;
+        ReplacementPin storage[4];
+        ReplacementPin* pins[]{&storage[0], &storage[1], &storage[2], &storage[3]};
+        uint64_t indices[]{1, 3, 2, 0}; // Publication must order locks, not payloads.
+        require(!acquire(target, 1, page));
+        const auto original = page.data()[0];
+        page.reset();
+        const auto reads = grouped.reads;
+        fail_next_frame_allocation();
+        require(prepare_replacements(target, indices, pins, 4) == -TU_ENOMEM);
+        require(!acquire_resident(target, 1, page) && page.data()[0] == original);
+        page.reset();
+        require(!invalidate(target, 0, 4) && target.references == 1);
+        require(!prepare_replacements(target, indices, pins, 4) && grouped.reads == reads);
+        require(acquire_resident(target, 3, page) == -TU_EAGAIN);
+        require(invalidate(target, 0, 4) == -TU_EBUSY);
+        const void* input[4];
+        for (unsigned i = 0; i < 4; ++i) {
+            auto* out = replacement_bytes + i * page_size;
+            input[i] = out;
+            for (unsigned j = 0; j < page_size; ++j)
+                out[j] = uint8_t(i * 31 + j);
+        }
+        ReplacementPin* duplicates[]{pins[0], pins[0]};
+        require(publish_replacements(target, duplicates, input, 2) == -TU_EINVAL);
+        target.writable = false;
+        require(publish_replacements(target, pins, input, 4) == -TU_EROFS && !target.dirty_pages);
+        target.writable = true;
+        require(!publish_replacements(target, pins, input, 4) && target.dirty_pages == 4);
+        release_replacements(pins, 4);
+        for (unsigned i = 0; i < 4; ++i) {
+            require(!acquire_resident(target, indices[i], page));
+            require(page.data()[0] == uint8_t(i * 31) &&
+                    page.data()[page_size - 1] == uint8_t(i * 31 + page_size - 1));
+            page.reset();
+        }
+        require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        reclaim(maximum_capacity);
+        require(memory::pages.free_pages() == frames_before);
+        console::write(
+            "vfs: batched replacement allocation rollback, ordered publication and pin release passed\n");
+    }
     fail_next_frame_allocation();
     require(acquire(object, 0, page) == -TU_ENOMEM && !page);
     reclaim(maximum_capacity);
@@ -735,15 +781,18 @@ void self_test() {
             Object& object;
             thread::Completion entered;
         } retirement{object, {}};
+
         if (stage)
             require(object.writeback.lock());
         else
             require(object.publication.lock());
-        auto* retire = thread::create([](void* p) {
-            auto& r = *static_cast<Retirement*>(p);
-            r.entered.signal();
-            require(!invalidate(r.object, 60, 1, 0, false, false, true));
-        }, &retirement);
+        auto* retire = thread::create(
+            [](void* p) {
+                auto& r = *static_cast<Retirement*>(p);
+                r.entered.signal();
+                require(!invalidate(r.object, 60, 1, 0, false, false, true));
+            },
+            &retirement);
         require(retire && retirement.entered.wait() == thread::WaitResult::ready);
         if (stage)
             object.writeback.unlock();
@@ -927,6 +976,7 @@ void self_test() {
         page.reset();
     }
     require(!holes.acquire(1, page));
+    require(holes.retire_range(0, 3) == -TU_EBUSY && domain->pages == 3);
     const auto layout_epoch = holes.layout_ranges.generation();
     require(holes.retire_range(1, 1) == -TU_EBUSY && domain->pages == 3);
     require(holes.layout_ranges.generation() != layout_epoch);
@@ -964,6 +1014,32 @@ void self_test() {
     domain->unlock();
     holes.destroy(true);
     require(!holes.cache.dirty_pages);
+
+    // Age a complete lookahead even when the first neighbor is still hot.
+    // Otherwise sequential demand reclaim retires one page forever.
+    auto* aging_storage = memory::allocate(sizeof(file_pages::Source));
+    require(aging_storage != nullptr);
+    auto* aging = new (aging_storage) file_pages::Source;
+    domain->lock();
+    aging->initialize(*domain, node, nullptr, 16 * page_size,
+                      [](void*, uint64_t, file_pages::Layout& layout) -> long {
+                          layout = {};
+                          return 0;
+                      }, nullptr);
+    for (unsigned i = 0; i < 16; ++i) {
+        require(!aging->acquire(i, page));
+        page.reset();
+        require(!aging->acquire(i, page));
+        page.reset();
+    }
+    require(!cold(aging->cache, 0) && !cold(aging->cache, 0));
+    require(!domain->trim_one() && domain->pages == 15);
+    require(!domain->trim_one() && !domain->pages);
+    domain->unlock();
+    aging->destroy();
+    aging->~Source();
+    memory::deallocate(aging);
+    console::write("vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed\n");
 
     struct RangeProbe {
         unsigned calls = 0;

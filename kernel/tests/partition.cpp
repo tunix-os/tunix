@@ -12,9 +12,11 @@
 namespace kernel::partition {
 void self_test() {
 #if TUNIX_AHCI_TEST
-    auto require = [](bool value) {
-        if (!value)
+    auto require = [](bool value, unsigned line = __builtin_LINE()) {
+        if (!value) {
+            console::printf("partition-test: failed at line %u\n", uint64_t(line));
             debug::panic("partition-test", "partition discovery or bounded read failed");
+        }
     };
 
     // Keep the parser workspace and copied catalog off the kernel stack.
@@ -187,6 +189,10 @@ void self_test() {
         require(batch.prepare(a, replacements, 2) == -TU_EINVAL);
         batch.finish();
         require(!domain->pages);
+        replacements[1].page = 1; // Distinct logical pages, overlapping disk ownership.
+        require(batch.prepare(a, replacements, 2) == -TU_EIO);
+        batch.finish();
+        require(!domain->pages && !domain->owned_mask(media_page));
         require(!batch.prepare(a, replacements, 1));
         require(!domain->reserve(1));
         require(!batch.publish());
@@ -236,7 +242,31 @@ void self_test() {
         require(!domain->sync() && !a.retire_range(0, 1));
         require(domain->owned_mask(shared_page) == 12);
         require(!b.retire_range(0, 1) && !domain->owned_mask(shared_page) && !domain->pages);
-        console::write("vfs: grouped physical ownership, inactive overlap and subpage retirement passed\n");
+        console::write(
+            "vfs: grouped physical ownership, inactive overlap and subpage retirement passed\n");
+        // A blocked range leaves both canonical entries intact. Reclaim can
+        // still retire its unpinned neighbor, then finish after the loan ends.
+        replacements[0] = {};
+        replacements[0].layout.count = 1;
+        replacements[0].layout.extents[0] = {0, 0, 4096};
+        replacements[0].valid = 4096;
+        require(!writer.read(0, replacements[0].data, 4096));
+        replacements[1] = replacements[0];
+        replacements[1].page = 1;
+        replacements[1].layout.extents[0].disk += 4096;
+        require(!writer.read(4096, replacements[1].data, 4096));
+        require(!batch.prepare(a, replacements, 2));
+        require(!domain->reserve(2) && !batch.publish());
+        cache::end_publication(*backing);
+        batch.finish();
+        cache::FramePin loan;
+        require(!cache::acquire_resident(a.cache, 1, page) && page.pin_frame(loan));
+        require(a.retire_range(0, 2) == -TU_EBUSY && domain->pages == 2);
+        require(!domain->trim_one() && domain->pages == 1);
+        loan.reset();
+        require(!a.retire_range(0, 2) && !domain->pages);
+        console::write(
+            "vfs: batched ownership rollback, pinned-range refusal and reclaim fallback passed\n");
         memory::deallocate(replacements);
         console::write("vfs: canonical replacement prepare/cancel/publication passed\n");
 

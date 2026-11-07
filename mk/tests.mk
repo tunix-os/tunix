@@ -33,6 +33,8 @@ test-userspace test-user-irqs:
 	  --require 'vfs: local walk leases permit peer publication and exclude backing rename passed' \
 	  --require 'servicefs: scoped private clones, provider retirement and stale replacement passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
+	  --require 'vfs: batched replacement allocation rollback, ordered publication and pin release passed' \
+	  --require 'vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: thread affinity identity, authority, inheritance and placement passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \

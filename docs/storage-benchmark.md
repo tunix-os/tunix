@@ -1296,3 +1296,87 @@ control, 115 for Linux ext2, 61 for Linux ext4-on-ext2 and 31 for FreeBSD. All
 summaries had zero unmatched completions or duplicate submissions. These peaks
 span startup and every operation; they are not phase-local utilization or physical
 latency measurements. The small Tunix window remains a limit on overlap.
+
+
+## Batched canonical page transitions
+
+Replacement admission/publication, physical ownership and contiguous retirement
+now share bounded transitions; file-mapping revocation batches shootdowns before
+releasing frames. See [VM/cache contracts](vm-cache.md#batched-page-transitions).
+The completion-driven I/O window and driver queue policy are unchanged.
+
+The profiling-disabled 4-GiB control used the V16.6 fixture: two vCPUs on 9950X
+CPUs 1/2, helpers 0/8/16/24, 1-GiB guest RAM, 4-KiB ext2, NVMe and host
+cache=writeback. Runs were sequential without builds/stress. It passed persisted
+bytes, clean fsck and affinity validation, with zero profiling rows.
+These are individual emulator samples; the V16.6 comparison is retained evidence,
+not a new alternating A/B series or native SSD measurement.
+
+| 4-GiB operation | V16.6 | Batched | Time reduction |
+| --- | ---: | ---: | ---: |
+| Create + fsync | 6.601194 s | 5.612196 s | 15% |
+| Overwrite + fsync | 4.235157 s | 3.399104 s | 20% |
+| First read-only pass | 3.895737 s | 2.585197 s | 34% |
+| Separate unlink | 0.215277 s | 0.214529 s | Essentially unchanged |
+
+The second read-only pass took 2.580796 s. Against the retained Linux ext2 samples,
+create/overwrite/read-only remain about 4.7x/3.1x/3.0x slower; against FreeBSD
+ext2fs, about 2.0x/1.1x/0.86x. The earlier differences in OS cache policy,
+compiler/libc and IOMMU coverage still apply. Peers were not rerun here.
+
+The initial batching experiment reduced write retirement to 32-page groups but
+left speculative read retirement scalar; read-only took 3.183152 s. Its profile
+exposed that gap. The final implementation groups speculative admission too and
+ages a bounded demand-reclaim lookahead without evicting hot neighbors. A live
+regression verifies second-chance behavior and subsequent grouped retirement.
+
+Final evidence: `build/page-batch-final-nvme-control-4096/`. Initial experiments
+are in `build/page-batch-nvme-*`. Compact evidence retains launch, affinity,
+hashes, serial output, counters and offline checks.
+
+
+### Attribution and remaining limits
+
+The final diagnostic run passed persistence/fsck with `invalid=0`. Its image
+matches the control (SHA-256
+`9069aa714a31b04656e864e85e0e5152a49ad585c4abbbbe56ccd18e58503e16`).
+Exclusive CPU scopes, not instrumented wall times, give the following attribution:
+
+| 4-GiB phase | V16.6 calls | Batched calls | V16.6 exclusive CPU | Batched exclusive CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite reservation | 65,536 | 65,536 | 0.704519 s | 0.286991 s |
+| Overwrite retirement | 1,048,576 | 32,768 | 0.628261 s | 0.140947 s |
+| First read retirement | 1,048,775 | 32,961 | 0.714181 s | 0.120404 s |
+| First read fill | 48,809 | 58,315 | 0.830820 s | 0.734728 s |
+
+Retirement now usually covers 32 pages per call. Fill counts and geometry vary:
+first read commands averaged 71 KiB, with submission-sampled depth 1.00 and peak
+two; overwrite averaged 240 KiB, depth 1.25 and peak three. This change reduces
+transition CPU work; it does not establish sustained deep I/O overlap. The
+remaining fill work, short read commands and callback-held I/O lifetime are
+still candidates for the separate asynchronous-window work.
+
+Creation recorded 15,485 managed allocations and 34,589 shootdowns, versus
+1,400/1,516 previously; their exclusive CPU time increased to 0.055/0.115 s.
+Overwrite (82/218) and first read (56/118) remain low. The creation-only turnover
+increase is retained as a follow-up observation, not hidden by the faster total
+or attributed to a specific cause without further measurement.
+
+Evidence: `build/page-batch-final-nvme-deep-4096/`.
+
+
+The same final image with `vm.page_batch_pages=1` took 6.317658/4.054589/3.203711 s
+for create/overwrite/first read, versus 5.612196/3.399104/2.585197 s at 32. Both
+passed persistence/fsck. This isolates reservation/retirement granularity, not
+all batching: ownership, publication, read-index selection and PTE revocation
+remain grouped at either setting. The 160-MiB run with only 32 resident pages
+also passed concurrent I/O, persisted bytes and clean fsck. Evidence:
+`build/page-batch-final-nvme-{scalar-4096,pressure-160}/`.
+
+Functional validation includes full host tests, live userspace/cache rollback,
+ordered publication, pin refusal and aging tests; BIOS/UEFI partition ownership;
+indexed 1/2/4-KiB ext2 and FAT32; required MWAITX/AUTO/masked service waits;
+mixed writable-root power-off and unsynchronized-stop recovery. The targeted
+userspace/partition/filesystem checks and low-residency run were repeated after
+the speculative-retirement refinement. Doxygen builds without warnings.
+No new physical N100 qualification is claimed.

@@ -98,63 +98,91 @@ Resident* find(Source& source, uint64_t page) {
     return nullptr;
 }
 
-long attach(Resident& resident) {
-    auto& d = *resident.source->domain;
+void detach_locked(Resident&);
+
+// New private residents only. Install all claims under one physical-writeback
+// and alias admission; an overlap rolls back the installed prefix before return.
+long attach_many(Resident* const* residents, unsigned count) {
+    if (!count)
+        return 0;
+    auto& d = *residents[0]->source->domain;
     if (!d.writer)
-        return 0; // Frozen sources cannot have independently writable aliases.
-    Ownership owners[8];
-    unsigned count;
-    if (!ownership(resident.layout, d.base(), owners, count))
-        return -TU_EIO;
+        return 0;
+    unsigned sizes[cache::io_pages];
+    for (unsigned i = 0; i < count; ++i) {
+        Ownership owners[8];
+        if (!ownership(residents[i]->layout, d.base(), owners, sizes[i]))
+            return -TU_EIO;
+        for (unsigned j = 0; j < sizes[i]; ++j)
+            residents[i]->aliases[j] = {nullptr, residents[i], owners[j]};
+    }
     auto& physical = *d.backing();
     if (!physical.writeback.lock())
         return -TU_EINTR;
 
     struct Unlock {
-        thread::Mutex& m;
+        thread::Mutex& mutex;
 
         ~Unlock() {
-            m.unlock();
+            mutex.unlock();
         }
     } unlock{physical.writeback};
 
     LockedIrq lock(d.alias_lock);
-    // One node normally covers all eight sectors. Inactive reservations also
-    // exclude overlapping claims, while disjoint metadata/file neighbors coexist.
-    for (unsigned i = 0; i < count; ++i)
-        for (auto* a = d.aliases[hash(owners[i].page)]; a; a = a->next)
-            if (a->ownership.page == owners[i].page && (a->ownership.mask & owners[i].mask))
-                return -TU_EIO;
     for (unsigned i = 0; i < count; ++i) {
-        auto& a = resident.aliases[resident.aliases_used++];
-        a = {nullptr, &resident, owners[i]};
-        auto& head = d.aliases[hash(a.ownership.page)];
-        a.next = head;
-        head = &a;
+        auto& resident = *residents[i];
+        for (unsigned j = 0; j < sizes[i]; ++j) {
+            auto& entry = resident.aliases[j];
+            auto& head = d.aliases[hash(entry.ownership.page)];
+            for (auto* a = head; a; a = a->next)
+                if (a->ownership.page == entry.ownership.page &&
+                    (a->ownership.mask & entry.ownership.mask)) {
+                    for (unsigned undo = 0; undo <= i; ++undo) {
+                        detach_locked(*residents[undo]);
+                        residents[undo]->aliases_used = 0;
+                    }
+                    return -TU_EIO;
+                }
+            entry.next = head;
+            head = &entry;
+            ++resident.aliases_used;
+        }
     }
     return 0;
 }
 
-void detach(Resident& resident) {
+// Physical writeback and alias_lock are held across the complete batch.
+void detach_locked(Resident& resident) {
     auto& d = *resident.source->domain;
+    for (unsigned i = 0; i < resident.aliases_used; ++i) {
+        auto& a = resident.aliases[i];
+        auto** link = &d.aliases[hash(a.ownership.page)];
+        while (*link && *link != &a)
+            link = &(*link)->next;
+        if (!*link)
+            debug::panic("file-cache", "lost sector owner");
+        *link = a.next;
+    }
+}
+
+void detach_many(Resident* const* residents, unsigned count) {
+    auto& d = *residents[0]->source->domain;
     if (!d.writer)
         return;
-    // No whole-page physical write can retain a pre-retirement ownership mask.
+    // A physical write cannot retain an ownership mask across retirement.
     if (!d.backing()->writeback.lock())
         debug::panic("file-cache", "alias retirement context");
     {
         LockedIrq lock(d.alias_lock);
-        for (unsigned i = 0; i < resident.aliases_used; ++i) {
-            auto& a = resident.aliases[i];
-            auto** link = &d.aliases[hash(a.ownership.page)];
-            while (*link && *link != &a)
-                link = &(*link)->next;
-            if (!*link)
-                debug::panic("file-cache", "lost sector owner");
-            *link = a.next;
-        }
+        for (unsigned i = 0; i < count; ++i)
+            detach_locked(*residents[i]);
     }
     d.backing()->writeback.unlock();
+}
+
+void detach(Resident& resident) {
+    auto* pointer = &resident;
+    detach_many(&pointer, 1);
 }
 
 void publish_resident(Resident& r) {
@@ -242,9 +270,9 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
                 for (unsigned byte = unsigned(tail); byte < 4096; ++byte)
                     static_cast<uint8_t*>(output[i])[byte] = 0;
         }
-        for (; attached < count; ++attached)
-            if ((error = attach(*residents[attached])))
-                break;
+        error = attach_many(residents, count);
+        if (!error)
+            attached = count;
     }
     if (error) {
         while (attached)
@@ -326,10 +354,11 @@ long write_pages(void* context, uint64_t first, const void* const* input, unsign
     return error;
 }
 
-void unlink_resident(Resident& r) {
+void unlink_resident(Resident& r, bool detached = false) {
     auto& s = *r.source;
     auto& d = *s.domain;
-    detach(r);
+    if (!detached)
+        detach(r);
     auto** link = &s.index[r.page % Source::index_buckets];
     while (*link != &r)
         link = &(*link)->hash_next;
@@ -352,64 +381,89 @@ void unlink_resident(Resident& r) {
     release_resident(d, r);
 }
 
-long remove_page(Resident& r, bool replacement = false) {
-    storage_profile::Scope profile(storage_profile::Phase::file_retire_page, 4096);
-    if (r.preparations)
-        return -TU_EBUSY;
-    auto& s = *r.source;
+// One source and a contiguous logical range. Domain exclusion pins every
+// resident; preflight prevents a partially retired batch on pin/dirty refusal.
+long remove_pages(Resident* const* residents, unsigned count, bool replacement = false) {
+    storage_profile::Scope profile(storage_profile::Phase::file_retire_page, count * 4096);
+    auto& s = *residents[0]->source;
     auto& d = *s.domain;
-    if (auto error = user::revoke_file(s, r.page, 1, user::FileRevoke::evict))
+    const auto first = residents[0]->page;
+    for (unsigned i = 0; i < count; ++i)
+        if (residents[i]->preparations)
+            return -TU_EBUSY;
+    if (auto error = user::revoke_file(s, first, count, user::FileRevoke::evict))
         return error;
-    // The target's eviction above completes its shootdowns. Unrelated pages
-    // remain mapped/dirty; retiring one page must not revoke the whole inode.
-    if (!s.dead && cache::has_dirty(s.cache, r.page, 1)) {
-        // Residency pressure makes progress over a logical window, not one disk
-        // command per evicted page. Revoke writable PTEs before snapshotting the
-        // additional pages; ordinary truncate retirement keeps its exact range.
-        const auto count = replacement ? cache::io_pages : 1;
-        if (count > 1)
-            if (auto error = user::revoke_file(s, r.page, count, user::FileRevoke::write_protect))
+    if (!s.dead && cache::has_dirty(s.cache, first, count)) {
+        const auto window = replacement && count < cache::io_pages ? cache::io_pages : count;
+        if (window > count)
+            if (auto error = user::revoke_file(s, first, window, user::FileRevoke::write_protect))
                 return error;
-        if (auto error = cache::writeback(s.cache, count, 0, true, r.page, count).error)
+        if (auto error = cache::writeback(s.cache, window, 0, true, first, window).error)
             return error;
     }
-    // Invalidate physical neighbors before removing their write masks. Old bytes
-    // in those otherwise-clean buffers must never become authoritative again.
     if (d.writer) {
-        for (unsigned i = 0; i < r.layout.count; ++i) {
-            const auto& e = r.layout.extents[i];
-            const auto start = d.base() + e.disk;
-            const auto count = (start % 4096 + e.bytes + 4095) / 4096;
-            if (cache::has_dirty(*d.backing(), start / 4096, unsigned(count)))
-                if (auto error = cache::writeback(*d.backing(), unsigned(count), d.epoch(), false,
-                                                  start / 4096, count)
-                                     .error)
-                    return error;
-            // Background physical writeback needs no Domain gate. Wait for its
-            // serialization to finish instead of exhausting a tight reclaim scan
-            // and reporting EAGAIN despite having evictable canonical pages.
-            auto error = cache::invalidate(*d.backing(), start / 4096,
-                                           (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false,
-                                           false, true);
-            if (error == -TU_EBUSY) {
-                // Only overlapping in-flight speculation needs draining. Future
-                // queued reads see the already-completed device bytes; cancelling
-                // unrelated forward windows here destroys streaming readahead.
-                cache::drain_readahead(*d.backing());
-                error = cache::invalidate(*d.backing(), start / 4096,
-                                          (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false,
-                                          false, true);
+        // Ownership may be physically fragmented or share metadata neighbors.
+        // Merge only overlapping/adjacent physical pages, never gaps, and retain
+        // masks until every physical and canonical invalidation has succeeded.
+        using Range = Domain::RetirementRange;
+        auto* ranges = d.retirement;
+
+        unsigned used = 0;
+        for (unsigned i = 0; i < count; ++i)
+            for (unsigned j = 0; j < residents[i]->layout.count; ++j) {
+                const auto& e = residents[i]->layout.extents[j];
+                const auto start = d.base() + e.disk;
+                Range r{start / 4096, (start + e.bytes - 1) / 4096 + 1};
+                unsigned at = used;
+                while (at && ranges[at - 1].first > r.first) {
+                    ranges[at] = ranges[at - 1];
+                    --at;
+                }
+                ranges[at] = r;
+                ++used;
             }
-            if (error)
-                return error;
+        for (unsigned i = 0; i < used;) {
+            auto r = ranges[i++];
+            while (i < used && ranges[i].first <= r.end) {
+                if (ranges[i].end > r.end)
+                    r.end = ranges[i].end;
+                ++i;
+            }
+            while (r.first < r.end) {
+                const auto pages =
+                    unsigned(r.end - r.first < cache::io_pages ? r.end - r.first : cache::io_pages);
+                if (cache::has_dirty(*d.backing(), r.first, pages))
+                    if (auto error =
+                            cache::writeback(*d.backing(), pages, d.epoch(), false, r.first, pages)
+                                .error)
+                        return error;
+                auto error =
+                    cache::invalidate(*d.backing(), r.first, pages, d.epoch(), false, false, true);
+                if (error == -TU_EBUSY) {
+                    cache::drain_readahead(*d.backing());
+                    error = cache::invalidate(*d.backing(), r.first, pages, d.epoch(), false, false,
+                                              true);
+                }
+                if (error)
+                    return error;
+                r.first += pages;
+            }
         }
     }
-    if (auto error = cache::invalidate(s.cache, r.page, 1, 0, false, s.dead))
+    if (auto error = cache::invalidate(s.cache, first, count, 0, false, s.dead))
         return error;
-    if (replacement)
-        cache::evicted(s.cache, r.page);
-    unlink_resident(r);
+    detach_many(residents, count);
+    for (unsigned i = 0; i < count; ++i) {
+        if (replacement)
+            cache::evicted(s.cache, residents[i]->page);
+        unlink_resident(*residents[i], true);
+    }
     return 0;
+}
+
+long remove_page(Resident& resident, bool replacement = false) {
+    auto* pointer = &resident;
+    return remove_pages(&pointer, 1, replacement);
 }
 }
 
@@ -444,10 +498,7 @@ long WriteBatch::prepare(Source& s, const WritePage* replacement, unsigned count
                 return -TU_ENOMEM;
             r = new (storage) Resident{&s, in.page, in.layout};
             r->active = false;
-            if (auto error = attach(*r)) {
-                release_resident(d, *r);
-                return error;
-            }
+            // Domain-private until all ownership claims have been admitted.
             publish_resident(*r);
         } else {
             // A caller must retire a changed layout before reserving replacement.
@@ -458,18 +509,33 @@ long WriteBatch::prepare(Source& s, const WritePage* replacement, unsigned count
         page.resident = r;
         page.created = created;
         ++r->preparations;
-        long error;
+    }
+    Resident* created[capacity];
+    unsigned new_count = 0;
+    for (unsigned i = 0; i < used; ++i)
+        if (pages[i].created)
+            created[new_count++] = pages[i].resident;
+    if (auto error = attach_many(created, new_count))
+        return error;
+    uint64_t indices[capacity];
+    cache::ReplacementPin* pins[capacity];
+    for (unsigned i = 0; i < count; ++i) {
+        indices[i] = input[i].page;
+        pins[i] = &pages[i].pin;
+    }
+    const auto limit = unsigned(tuning::get(tuning::page_batch_pages));
+    for (unsigned at = 0; at < count;) {
+        const auto n = count - at < limit ? count - at : limit;
         for (;;) {
-            error = cache::prepare_replace(s.cache, in.page, page.pin);
+            const auto error = cache::prepare_replacements(s.cache, indices + at, pins + at, n);
+            if (!error)
+                break;
             if (error != -TU_EAGAIN)
-                break;
-            if (auto progress = d.trim_one()) {
-                error = progress;
-                break;
-            }
+                return error;
+            if (auto progress = d.trim_one())
+                return progress;
         }
-        if (error)
-            return error;
+        at += n;
     }
     return 0;
 }
@@ -477,9 +543,15 @@ long WriteBatch::prepare(Source& s, const WritePage* replacement, unsigned count
 long WriteBatch::publish() {
     if (!source || !used)
         return -TU_EINVAL;
+    cache::ReplacementPin* pins[capacity];
+    const void* data[capacity];
     for (unsigned i = 0; i < used; ++i) {
-        if (auto error = cache::store(source->cache, input[i].page * 4096, input[i].data, 4096))
-            return error;
+        pins[i] = &pages[i].pin;
+        data[i] = input[i].data;
+    }
+    if (auto error = cache::publish_replacements(source->cache, pins, data, used))
+        return error;
+    for (unsigned i = 0; i < used; ++i) {
         pages[i].resident->valid = input[i].valid;
         // Backing publication excludes physical writeback while masks change.
         __atomic_store_n(&pages[i].resident->active, true, __ATOMIC_RELEASE);
@@ -491,10 +563,13 @@ void WriteBatch::finish() {
     if (!source)
         return;
     auto& d = *source->domain;
+    cache::ReplacementPin* pins[capacity];
+    for (unsigned i = 0; i < used; ++i)
+        pins[i] = &pages[i].pin;
+    cache::release_replacements(pins, used);
     for (unsigned i = 0; i < used; ++i) {
         auto& page = pages[i];
         auto* r = page.resident;
-        page.pin.reset();
         --r->preparations;
         if (page.created && !r->active) {
             if (cache::invalidate(source->cache, r->page, 1, 0, false, true))
@@ -712,7 +787,27 @@ long Domain::trim_one(Source* except) {
         for (auto* candidate = oldest; candidate; candidate = candidate->domain_previous)
             if (candidate->source != except &&
                 cache::cold(candidate->source->cache, candidate->page)) {
-                const auto error = remove_page(*candidate, true);
+                Resident* batch[cache::io_pages]{candidate};
+                unsigned count = 1;
+                const auto limit = unsigned(tuning::get(tuning::page_batch_pages));
+                // Age the entire bounded lookahead, even after a hot neighbor
+                // closes the eligible prefix. Stopping at that first neighbor
+                // perpetually ages just one page ahead of sequential reclaim.
+                // Only already-cold contiguous pages join this retirement.
+                bool prefix = true;
+                for (unsigned ahead = 1; ahead < limit; ++ahead) {
+                    auto* next = find(*candidate->source, candidate->page + ahead);
+                    if (!next)
+                        break;
+                    const bool eligible = !next->preparations &&
+                                          cache::cold(candidate->source->cache, next->page);
+                    prefix &= eligible;
+                    if (prefix)
+                        batch[count++] = next;
+                }
+                auto error = remove_pages(batch, count, true);
+                if ((error == -TU_EAGAIN || error == -TU_EBUSY) && count > 1)
+                    error = remove_page(*candidate, true);
                 if (error != -TU_EAGAIN && error != -TU_EBUSY)
                     return error;
             }
@@ -793,7 +888,22 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
                    (candidate->source->mapping_count ||
                     __atomic_load_n(&candidate->source->cache.dirty_pages, __ATOMIC_ACQUIRE)))
                 candidate = candidate->domain_previous;
-            if (!candidate || remove_page(*candidate, true))
+            if (!candidate)
+                return false;
+            Resident* batch[cache::io_pages]{candidate};
+            unsigned used = 1;
+            const auto maximum = unsigned(tuning::get(tuning::page_batch_pages));
+            const auto needed = d.pages - (limit - count);
+            while (used < maximum && used < needed) {
+                auto* next = find(*candidate->source, candidate->page + used);
+                if (!next || next->preparations)
+                    break;
+                batch[used++] = next;
+            }
+            auto error = remove_pages(batch, used, true);
+            if ((error == -TU_EAGAIN || error == -TU_EBUSY) && used > 1)
+                error = remove_page(*candidate, true);
+            if (error)
                 return false;
         }
         return true;
@@ -1080,19 +1190,43 @@ long Source::retire_range(uint64_t first, uint64_t count) {
         return 0;
     invalidate_layout();            // Before any fallible retirement or backend layout edit.
     cache::cancel_readahead(cache); // Queued mappings cannot survive storage reuse.
-    // Small updates touch their index buckets, not every page in a large file.
+    const auto limit = unsigned(tuning::get(tuning::page_batch_pages));
+    Resident* batch[cache::io_pages];
     if (count <= index_buckets) {
-        for (uint64_t at = first; at - first < count; ++at)
-            if (auto* page = find(*this, at))
-                if (auto error = remove_page(*page))
+        for (uint64_t at = first; at - first < count;) {
+            unsigned n = 0;
+            while (n < limit && at + n - first < count && (batch[n] = find(*this, at + n)))
+                ++n;
+            if (n) {
+                if (auto error = remove_pages(batch, n))
                     return error;
+                at += n;
+            } else {
+                ++at;
+            }
+        }
         return 0;
     }
+    // Insertion normally makes this list descend through a streaming file.
+    // Only merge contiguous neighbors; other orders retain bounded scalar work.
     for (auto* page = pages; page;) {
         auto* next = page->next;
-        if (page->page >= first && page->page - first < count)
-            if (auto error = remove_page(*page))
+        if (page->page >= first && page->page - first < count) {
+            unsigned n = 1;
+            batch[0] = page;
+            while (n < limit && next && page->page >= n && next->page == page->page - n &&
+                   next->page >= first) {
+                batch[n++] = next;
+                next = next->next;
+            }
+            for (unsigned i = 0; i < n / 2; ++i) {
+                auto* swap = batch[i];
+                batch[i] = batch[n - 1 - i];
+                batch[n - 1 - i] = swap;
+            }
+            if (auto error = remove_pages(batch, n))
                 return error;
+        }
         page = next;
     }
     return 0;

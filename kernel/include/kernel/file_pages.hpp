@@ -35,7 +35,8 @@ struct Domain {
     Source* sources = nullptr;
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
-    Resident* spare_residents = nullptr; ///< At most io_pages detached descriptors, enough for one fill window.
+    Resident* spare_residents =
+        nullptr; ///< At most io_pages detached descriptors, enough for one fill window.
     unsigned spare_count = 0; ///< Pressure callbacks and destruction release idle descriptors.
     /// Buffered structural metadata uses per-inode ranges plus conservative
     /// whole-domain closure for mutations without a complete owner proof.
@@ -46,6 +47,15 @@ struct Domain {
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
     block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
+
+    /// Half-open physical-page run, merged without spanning unowned gaps.
+    struct RetirementRange {
+        uint64_t first; ///< First physical cache page.
+        uint64_t end;   ///< Exclusive physical cache page limit.
+    };
+
+    /// Prepaid scratch under exclusive Domain admission; never on a fault stack.
+    RetirementRange retirement[cache::io_pages * 8]{};
     Layout layouts[cache::io_pages]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
     // Physical-page keys retain sector masks for subpage neighbors. Normally one
@@ -56,8 +66,8 @@ struct Domain {
     user::Space* spaces[256]{}; ///< Prepaid reverse-map snapshot, serialized by gate.
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
-    uint8_t
-        write_batch[cache::write_io_pages * 4096]{}; ///< Domain-serialized contiguous writeback staging.
+    uint8_t write_batch[cache::write_io_pages *
+                        4096]{}; ///< Domain-serialized contiguous writeback staging.
     ~Domain();
     cache::Object* backing() const;
     uint64_t base() const;
@@ -75,6 +85,7 @@ struct Domain {
     cache::WritebackResult writeback(unsigned maximum); ///< Gate held; no persistence fence.
     long reserve(unsigned pages);
     long revoke_writers();
+    /// Reclaim one cold candidate and eligible adjacent pages; zero means progress.
     long trim_one(Source* except = nullptr);
     long route_read(uint64_t offset, void*, size_t);
     long route_write(uint64_t offset, const void*, size_t);

@@ -302,114 +302,93 @@ void release(Object* object) {
     }
 }
 
-static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owner,
-                    bool resident_only = false) {
-    if (output || !object.read || page > UINT64_MAX / page_size)
-        return -TU_EINVAL;
-    if (const auto error = failure(object))
-        return error;
-    Entry* selected = nullptr;
-    Object* retired = nullptr;
-    {
-        LockedIrq guard(shards[bucket(&object, page) % index_shards].lock);
-        if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner)
-            return -TU_EBUSY;
-        for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next)
-            if (entry->object == &object && entry->page == page) {
-                if (entry->pins == UINT32_MAX)
-                    return -TU_EAGAIN;
-                entry->hot |= entry->referenced;
-                entry->referenced = true;
-                ++entry->pins;
-                selected = entry;
-                bump(activity.hits);
-                bump(shard_hits);
-                break;
-            }
-    }
-    if (!selected && resident_only)
-        return -TU_EAGAIN;
-    if (!selected) {
-        IndexGuard guard(index_lock);
-        if (object.exclusive != owner)
-            return -TU_EBUSY;
-        for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
-            if (entry->object == &object && entry->page == page) {
-                if (entry->pins == UINT32_MAX)
-                    return -TU_EAGAIN;
-                entry->referenced = true;
-                bump(activity.hits);
-                selected = entry;
-                ++entry->pins;
-                break;
-            }
+// Coordinator and all shards held. No allocation, contents wait or destruction.
+static long select_entry(Object& object, uint64_t page, Entry*& selected, Object*& retired,
+                         uint64_t owner, unsigned* scan_budget = nullptr) {
+    if (object.exclusive != owner)
+        return -TU_EBUSY;
+    for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
+        if (entry->object == &object && entry->page == page) {
+            if (entry->pins == UINT32_MAX)
+                return -TU_EAGAIN;
+            entry->hot |= entry->referenced;
+            entry->referenced = true;
+            bump(activity.hits);
+            selected = entry;
+            ++entry->pins;
+            break;
         }
-        if (!selected) {
-            bump(activity.misses);
-            for (unsigned i = 0; i < page_budget * 3; ++i) {
-                const auto slot = (hand + i) % page_budget;
-                auto& entry = entries[slot];
-                if (object.kind == Kind::data && slot < metadata_reserve)
-                    continue;
-                if (entry.pins || dirty(entry) ||
-                    (entry.object && (entry.object->managed || failure(*entry.object))))
-                    continue;
-                // At the data ceiling, replace another data page only. Neither
-                // free nor metadata slots can consume the progress reserve.
-                if (object.kind == Kind::data && data_resident >= page_budget - metadata_reserve &&
-                    (!entry.object || entry.object->kind != Kind::data))
-                    continue;
-                if (entry.object && entry.referenced) {
-                    entry.referenced = false;
-                    continue; // Second chance; a sequential scan cannot instantly evict a hit.
-                }
-                if (entry.object && entry.hot) {
-                    entry.hot = false;
-                    continue;
-                }
-                selected = &entry;
-                entry.slot = slot;
-                if (entry.object) {
-                    ghosts[(entry.object->identity ^ entry.page) % 4096] = {entry.object->identity,
-                                                                            entry.page};
-                    bump(evictions);
-                }
-                if (!object.identity) {
-                    if (next_identity == UINT64_MAX)
-                        return -TU_EOVERFLOW;
-                    object.identity = next_identity++;
-                }
+    }
+    if (!selected) {
+        bump(activity.misses);
+        for (unsigned i = 0; i < page_budget * 3; ++i) {
+            if (scan_budget) {
+                if (!*scan_budget)
+                    break;
+                --*scan_budget;
+            }
+            const auto slot = (hand + i) % page_budget;
+            auto& entry = entries[slot];
+            if (object.kind == Kind::data && slot < metadata_reserve)
+                continue;
+            if (entry.pins || dirty(entry) ||
+                (entry.object && (entry.object->managed || failure(*entry.object))))
+                continue;
+            // At the data ceiling, replace another data page only. Neither
+            // free nor metadata slots can consume the progress reserve.
+            if (object.kind == Kind::data && data_resident >= page_budget - metadata_reserve &&
+                (!entry.object || entry.object->kind != Kind::data))
+                continue;
+            if (entry.object && entry.referenced) {
+                entry.referenced = false;
+                continue; // Second chance; a sequential scan cannot instantly evict a hit.
+            }
+            if (entry.object && entry.hot) {
                 entry.hot = false;
-                auto& ghost = ghosts[(object.identity ^ page) % 4096];
-                if (ghost.identity == object.identity && ghost.page == page) {
-                    entry.hot = true;
-                    ghost = {};
-                    bump(refaults);
-                }
-                hand = (slot + 1) % page_budget;
-                entry.referenced = true;
-                retired = entry.object;
-                remove(entry);
-                retain(object); // Atomic only; no backend callback under index lock.
-                entry.object = &object;
-                if (object.kind == Kind::data)
-                    ++data_resident;
-                entry.page = page;
-                entry.pins = 1;
-                entry.initialized = false;
-                entry.version = 0;
-                const auto key = bucket(&object, page);
-                entry.next = buckets[key];
-                buckets[key] = &entry;
-                break;
+                continue;
             }
+            selected = &entry;
+            entry.slot = slot;
+            if (entry.object) {
+                ghosts[(entry.object->identity ^ entry.page) % 4096] = {entry.object->identity,
+                                                                        entry.page};
+                bump(evictions);
+            }
+            if (!object.identity) {
+                if (next_identity == UINT64_MAX)
+                    return -TU_EOVERFLOW;
+                object.identity = next_identity++;
+            }
+            entry.hot = false;
+            auto& ghost = ghosts[(object.identity ^ page) % 4096];
+            if (ghost.identity == object.identity && ghost.page == page) {
+                entry.hot = true;
+                ghost = {};
+                bump(refaults);
+            }
+            hand = (slot + 1) % page_budget;
+            entry.referenced = true;
+            retired = entry.object;
+            remove(entry);
+            retain(object); // Atomic only; no backend callback under index lock.
+            entry.object = &object;
+            if (object.kind == Kind::data)
+                ++data_resident;
+            entry.page = page;
+            entry.pins = 1;
+            entry.initialized = false;
+            entry.version = 0;
+            const auto key = bucket(&object, page);
+            entry.next = buckets[key];
+            buckets[key] = &entry;
+            break;
         }
     }
-    release(retired); // May reclaim a filesystem context; always outside index lock.
-    if (!selected) {
-        bump(activity.pressure);
-        return -TU_EAGAIN;
-    }
+    return 0;
+}
+
+// Consumes the selection pin on failure; success retains a contents lock.
+static long lock_storage(Object& object, Entry* selected, bool resident_only) {
     if (!selected->contents.lock()) {
         unpin(*selected);
         return -TU_EINTR;
@@ -447,6 +426,48 @@ static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owne
         unpin(*selected);
         return error < 0 ? error : -TU_EIO;
     }
+    return 0;
+}
+
+static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owner,
+                    bool resident_only = false) {
+    if (output || !object.read || page > UINT64_MAX / page_size)
+        return -TU_EINVAL;
+    if (const auto error = failure(object))
+        return error;
+    Entry* selected = nullptr;
+    Object* retired = nullptr;
+    {
+        LockedIrq guard(shards[bucket(&object, page) % index_shards].lock);
+        if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner)
+            return -TU_EBUSY;
+        for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next)
+            if (entry->object == &object && entry->page == page) {
+                if (entry->pins == UINT32_MAX)
+                    return -TU_EAGAIN;
+                entry->hot |= entry->referenced;
+                entry->referenced = true;
+                ++entry->pins;
+                selected = entry;
+                bump(activity.hits);
+                bump(shard_hits);
+                break;
+            }
+    }
+    if (!selected && resident_only)
+        return -TU_EAGAIN;
+    if (!selected) {
+        IndexGuard guard(index_lock);
+        if (auto error = select_entry(object, page, selected, retired, owner))
+            return error;
+    }
+    release(retired); // May reclaim a filesystem context; always outside index lock.
+    if (!selected) {
+        bump(activity.pressure);
+        return -TU_EAGAIN;
+    }
+    if (auto error = lock_storage(object, selected, resident_only))
+        return error;
     output = selected;
     return 0;
 }
@@ -494,17 +515,55 @@ long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
     return 0;
 }
 
+// Select a bounded index batch, returning pins for its admitted prefix. This
+// shares exactly the single-page clock/replacement policy and scan budget.
+static long select_entries(Object& object, uint64_t first, const uint64_t* pages, Entry** selected,
+                           unsigned count, unsigned& used, uint64_t owner) {
+    Object* retired[io_pages]{};
+    long error = 0;
+    used = 0;
+    if (!object.read || !count || count > io_pages ||
+        (!pages && (first > UINT64_MAX / page_size ||
+                    count - 1 > UINT64_MAX / page_size - first)))
+        return -TU_EINVAL;
+    {
+        IndexGuard guard(index_lock);
+        // Bound total IRQ-masked scanning to one ordinary selection budget.
+        unsigned scans = page_budget * 3;
+        for (; used < count; ++used) {
+            error = select_entry(object, (pages ? pages[used] : first + used), selected[used],
+                                 retired[used], owner, &scans);
+            if (error || !selected[used]) {
+                if (!error) {
+                    bump(activity.pressure);
+                    error = -TU_EAGAIN;
+                }
+                break;
+            }
+        }
+    }
+    for (auto* object : retired)
+        release(object);
+    return error;
+}
+
 // Internal multi-page users acquire contents in increasing backing-page order.
 // Public leases remain single-page: callers must not nest acquire or range I/O.
 static long fill_range(Object& object, uint64_t first, unsigned count, uint64_t owner) {
     Entry* batch[io_pages]{};
     void* buffers[io_pages]{};
-    unsigned prepared = 0;
-    long error = 0;
-    for (; prepared < count; ++prepared) {
-        error = prepare(object, first + prepared, batch[prepared], owner);
-        if (error)
-            break;
+    unsigned selected = 0, prepared = 0;
+    long error = failure(object);
+    if (!error)
+        error = select_entries(object, first, nullptr, batch, count, selected, owner);
+    for (unsigned i = 0; i < selected; ++i) {
+        if (error) {
+            unpin(*batch[i]);
+            continue;
+        }
+        error = lock_storage(object, batch[i], false);
+        if (!error)
+            ++prepared;
     }
     for (unsigned i = 0; i < prepared && !error;) {
         if (batch[i]->initialized) {
@@ -545,15 +604,117 @@ void ReplacementPin::reset() {
     }
 }
 
-long prepare_replace(Object& object, uint64_t page, ReplacementPin& pin) {
-    if (!object.managed || object.kind != Kind::data || pin.entry_)
+long prepare_replacements(Object& object, const uint64_t* pages, ReplacementPin* const* pins,
+                          unsigned count) {
+    if (!object.managed || object.kind != Kind::data || !object.read || !pages || !pins || !count ||
+        count > io_pages)
         return -TU_EINVAL;
-    Entry* entry = nullptr;
-    if (auto error = prepare(object, page, entry, 0))
+    for (unsigned i = 0; i < count; ++i) {
+        if (!pins[i] || pins[i]->entry_ || pages[i] > UINT64_MAX / page_size)
+            return -TU_EINVAL;
+        for (unsigned j = 0; j < i; ++j)
+            if (pages[j] == pages[i] || pins[j] == pins[i])
+                return -TU_EINVAL;
+    }
+    if (auto error = failure(object))
         return error;
-    pin.entry_ = entry;
-    entry->contents.unlock();
-    return 0;
+    Entry* selected[io_pages]{};
+    unsigned used = 0;
+    long error = select_entries(object, 0, pages, selected, count, used, 0);
+    // Frame allocation and contents synchronization stay outside index admission.
+    // On error every output stays empty; new clean entries remain indexed until
+    // the owner cancels its prepared residency or a later operation reuses them.
+    for (unsigned i = 0; i < used; ++i) {
+        if (error) {
+            unpin(*selected[i]);
+            continue;
+        }
+        error = lock_storage(object, selected[i], false);
+        if (!error) {
+            pins[i]->entry_ = selected[i];
+            selected[i]->contents.unlock();
+        }
+    }
+    if (error)
+        for (unsigned i = 0; i < count; ++i)
+            pins[i]->reset();
+    return error;
+}
+
+long publish_replacements(Object& object, ReplacementPin* const* pins, const void* const* input,
+                          unsigned count) {
+    storage_profile::Scope profile(storage_profile::Phase::cache_store, count * page_size);
+    if (!pins || !input || !count || count > io_pages || !object.managed)
+        return -TU_EINVAL;
+    Entry* ordered[io_pages];
+    for (unsigned i = 0; i < count; ++i) {
+        auto* entry = pins[i] ? static_cast<Entry*>(pins[i]->entry_) : nullptr;
+        if (!entry || entry->object != &object || !entry->bytes || !input[i])
+            return -TU_EINVAL;
+        unsigned at = i;
+        while (at && ordered[at - 1]->page > entry->page) {
+            ordered[at] = ordered[at - 1];
+            --at;
+        }
+        if (at && ordered[at - 1] == entry)
+            return -TU_EINVAL;
+        ordered[at] = entry;
+    }
+    unsigned locked = 0;
+    long error = 0;
+    for (; locked < count; ++locked)
+        if (!ordered[locked]->contents.lock()) {
+            error = -TU_EINTR;
+            break;
+        }
+    if (!error) {
+        error = failure(object);
+        if (!error && (!object.writable || !object.write ||
+                       __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
+            error = -TU_EROFS;
+        for (unsigned i = 0; i < count && !error; ++i)
+            if (ordered[i]->version == UINT64_MAX) {
+                fail(object, -TU_EOVERFLOW);
+                error = -TU_EOVERFLOW;
+            }
+    }
+    if (!error) {
+        {
+            LockedIrq guard(index_lock);
+            for (unsigned i = 0; i < count; ++i) {
+                ++ordered[i]->version;
+                if (!dirty(*ordered[i]))
+                    mark_dirty(*ordered[i]);
+            }
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            auto* entry = static_cast<Entry*>(pins[i]->entry_);
+            x86::copy_ram(entry->bytes, input[i], page_size);
+            entry->initialized = true;
+        }
+    }
+    while (locked)
+        ordered[--locked]->contents.unlock();
+    return error;
+}
+
+void release_replacements(ReplacementPin* const* pins, unsigned count) {
+    if (count > io_pages || (count && !pins))
+        debug::panic("cache", "invalid replacement release batch");
+    if (!count)
+        return;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (auto* entry = static_cast<Entry*>(pins[i]->entry_))
+            mask |= 1u << (bucket(entry->object, entry->page) % index_shards);
+    IndexGuard guard(index_lock, mask);
+    for (unsigned i = 0; i < count; ++i)
+        if (auto* entry = static_cast<Entry*>(pins[i]->entry_)) {
+            if (!entry->pins)
+                debug::panic("cache", "replacement pin underflow");
+            --entry->pins;
+            pins[i]->entry_ = nullptr;
+        }
 }
 
 long store(Object& object, uint64_t offset, const void* input, size_t bytes, uint64_t owner) {
@@ -892,7 +1053,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
         }
         for (unsigned i = 0; i < count && !error;) {
             unsigned n = 1;
-            const auto requested = object.max_write_pages ? object.max_write_pages : object.max_io_pages;
+            const auto requested =
+                object.max_write_pages ? object.max_write_pages : object.max_io_pages;
             const unsigned limit = requested < write_io_pages ? requested : write_io_pages;
             if (object.write_pages)
                 while (n < limit && i + n < count && written[i + n]->page == written[i]->page + n)
