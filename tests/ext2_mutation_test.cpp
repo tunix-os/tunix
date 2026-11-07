@@ -73,11 +73,86 @@ struct Disk {
     }
 };
 
+// Exercise the filesystem side of canonical-page publication independently of
+// VM: the sink writes each admitted layout and checks preparation cancellation.
+void canonical_pages(const Disk& initial) {
+    struct Sink {
+        Disk disk;
+        const file_pages::WritePage* pages = nullptr;
+        unsigned count = 0, committed = 0, finished = 0;
+        bool reject = false;
+    } sink{initial};
+
+    auto geometry = std::make_unique<ext2::Workspace>();
+    auto workspace = std::make_unique<ext2::MutationWorkspace>();
+    auto transport = sink.disk.writer();
+    // Ordinary byte callbacks still use Disk; canonical callbacks use its owner.
+    // Disk is the first member, so context can be recovered without a registry.
+    transport.prepare_pages = [](void* p, const file_pages::WritePage* pages,
+                                 unsigned count) -> long {
+        auto& sink = *reinterpret_cast<Sink*>(p);
+        assert(!sink.pages && count && count <= 18);
+        sink.pages = pages;
+        sink.count = count;
+        for (unsigned i = 0; i < count; ++i) {
+            assert(pages[i].layout.valid() && pages[i].valid && pages[i].valid <= 4096);
+            for (unsigned at = pages[i].valid; at < 4096; ++at)
+                assert(!pages[i].data[at]);
+        }
+        return sink.reject ? -TU_ENOMEM : 0;
+    };
+    transport.publish_pages = [](void* p) -> long {
+        auto& sink = *reinterpret_cast<Sink*>(p);
+        assert(sink.pages);
+        for (unsigned i = 0; i < sink.count; ++i) {
+            const auto& page = sink.pages[i];
+            for (unsigned j = 0; j < page.layout.count; ++j) {
+                const auto& e = page.layout.extents[j];
+                if (auto error =
+                        sink.disk.writer().write(&sink.disk, e.disk, page.data + e.offset, e.bytes))
+                    return error;
+            }
+        }
+        ++sink.committed;
+        return 0;
+    };
+    transport.finish_pages = [](void* p) {
+        auto& sink = *reinterpret_cast<Sink*>(p);
+        assert(sink.pages);
+        sink.pages = nullptr;
+        sink.count = 0;
+        ++sink.finished;
+    };
+    ext2::Mutator writer;
+    assert(!writer.open(transport, *geometry, *workspace));
+    ext2::Inode root, file;
+    assert(!writer.volume().inode(2, root));
+    assert(!writer.create(root, "canonical", TU_S_IFREG | 0600, 0, 0, 0, file));
+    const auto block = writer.volume().block_bytes();
+    std::vector<uint8_t> input(16 * block, 0x73), output(input.size());
+    const auto before = sink.disk.bytes;
+    sink.reject = true;
+    assert(writer.write(file, 17, input.data(), input.size(), 1) == -TU_ENOMEM);
+    assert(!sink.pages && !sink.disk.poisoned && sink.disk.bytes == before && !file.size);
+    sink.reject = false;
+    assert(writer.write(file, 17, input.data(), input.size(), 1) == long(input.size()));
+    assert(!writer.volume().read(file, 17, output.data(), output.size()) && output == input);
+    assert(!writer.truncate(file, 19, 2));
+    assert(!writer.truncate(file, 3 * 4096, 3));
+    uint8_t bytes[64];
+    assert(!writer.volume().read(file, 0, bytes, sizeof(bytes)));
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        assert(bytes[i] == (i == 17 || i == 18 ? 0x73 : 0));
+    assert(sink.committed >= 2 && sink.finished == sink.committed + 1 && !sink.pages);
+    assert(!writer.close());
+}
+
 int main(int argc, char** argv) {
     assert(argc == 3);
     std::ifstream input(argv[1], std::ios::binary);
     Disk disk{{std::istreambuf_iterator<char>(input), {}}};
     assert(disk.bytes.size() >= 64 * 1024 * 1024);
+    canonical_pages(disk);
     auto geometry = std::make_unique<ext2::Workspace>();
     auto work = std::make_unique<ext2::MutationWorkspace>();
     ext2::Mutator writer;

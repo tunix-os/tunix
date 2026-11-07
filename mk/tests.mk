@@ -1896,7 +1896,7 @@ test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi: check-q
 	  NVME_BOOT=1 NVME_TEST=0 AHCI_BOOT=0 AHCI_TEST=0 IOMMU_BOOT=1 \
 	  BUSYBOX=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/ahci_test.py --transport nvme --vendor "$(IOMMU_TEST_VENDOR)" --nic \
-	  --profile $(if $(findstring fat32,$@),fat32-write,ext2-write) $(if $(and $(filter 1,$(EXT2_INDEXED)),$(findstring ext2,$@)),--ext2-indexed) \
+	  --profile $(if $(findstring fat32,$@),fat32-write,ext2-write) $(if $(findstring ext2,$@),--ext2-block-bytes "$(or $(EXT2_BLOCK_BYTES),1024)") $(if $(and $(filter 1,$(EXT2_INDEXED)),$(findstring ext2,$@)),--ext2-indexed) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/userspace" \
 	  --disk "$(BUILD_DIR)/nvme-$(if $(findstring fat32,$@),fat32,ext2)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \

@@ -53,7 +53,7 @@ PROFILE_PHASES = ('user_copy ext2_write ext2_prepare ext2_mutate ext2_promote ex
                   'nvme_publish nvme_lock nvme_queue nvme_hardware ahci_copy page_alloc '
                   'file_retire ext2_group ext2_publication ext2_sync ahci_worker '
                   'page_free vm_shootdown ext2_scratch ext2_scratch_free ext2_map ext2_validate '
-                  'ext2_stage ext2_commit').split()
+                  'ext2_stage ext2_commit file_reserve file_retire_page ext2_file_prepare').split()
 PROFILE_FIELDS = ('calls bytes wall_ns cpu_ns exclusive_wall_ns exclusive_cpu_ns '
                   'maximum_wall_ns maximum_cpu_ns').split()
 

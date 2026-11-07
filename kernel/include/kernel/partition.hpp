@@ -2,6 +2,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace kernel::file_pages {
+struct WritePage;
+}
+
 namespace kernel::partition {
 constexpr unsigned capacity = 128;
 enum class Format { mbr, gpt };
@@ -33,6 +37,13 @@ struct Writer {
     /// Opt-in buffered structural edits. The filesystem must synchronize all
     /// allocation/reachability dependencies before acknowledging explicit sync.
     bool defer_metadata = false;
+    /** Optional regular-file publication. Prepare reserves canonical ownership
+     * without exposing replacement bytes; publish runs inside begin/end_edit.
+     * finish releases preparation on success or failure, outside publication.
+     * The complete private page array stays alive through finish. */
+    long (*prepare_pages)(void*, const file_pages::WritePage*, unsigned) = nullptr;
+    long (*publish_pages)(void*) = nullptr;
+    void (*finish_pages)(void*) = nullptr;
 };
 
 struct Entry {

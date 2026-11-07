@@ -79,7 +79,8 @@ void self_test() {
         const auto read_lease = metadata().lease;
         require(read_lease && !(metadata().flags & TU_MEDIA_WRITE_OWNER));
         ReadOnlyView peer;
-        require(!peer.open_disk(device) && peer.discover(state->workspace, state->catalog) == Error::none);
+        require(!peer.open_disk(device) &&
+                peer.discover(state->workspace, state->catalog) == Error::none);
         require(metadata().lease == read_lease);
         peer.reset();
         require(metadata().lease == read_lease);
@@ -163,6 +164,49 @@ void self_test() {
         auto map = [](void*, uint64_t, file_pages::Layout&) -> long { return -TU_EIO; };
         a.initialize(*domain, node_a, nullptr, 0, map, nullptr);
         b.initialize(*domain, node_b, nullptr, 0, map, nullptr);
+        // Reservation cannot hide physical bytes or expose a failed edit. The
+        // fixture republishes identical bytes, preserving external disk checks.
+        auto* replacements = static_cast<file_pages::WritePage*>(
+            memory::allocate(2 * sizeof(file_pages::WritePage)));
+        require(replacements);
+        new (&replacements[0]) file_pages::WritePage;
+        new (&replacements[1]) file_pages::WritePage;
+        replacements[0].layout.count = 1;
+        replacements[0].layout.extents[0] = {0, 0, 4096};
+        require(!writer.read(0, replacements[0].data, 4096));
+        file_pages::WriteBatch batch;
+        const auto media_page = domain->base() / 4096;
+        require(!batch.prepare(a, replacements, 1));
+        require(!domain->owned_mask(media_page) && domain->pages == 1);
+        require(a.retire_range(0, 1) == -TU_EBUSY);
+        batch.finish();
+        require(!domain->pages && !a.cache.dirty_pages && !domain->owned_mask(media_page));
+        // A duplicate logical page fails after preparing the first; cancellation
+        // must reclaim exactly that prefix and permit a fresh reservation.
+        replacements[1] = replacements[0];
+        require(batch.prepare(a, replacements, 2) == -TU_EINVAL);
+        batch.finish();
+        require(!domain->pages);
+        require(!batch.prepare(a, replacements, 1));
+        require(!domain->reserve(1));
+        require(!batch.publish());
+        cache::end_publication(*backing);
+        batch.finish();
+        const auto first_mask = (255u << ((domain->base() % 4096) / 512)) & 255;
+        require(a.cache.dirty_pages == 1 && domain->owned_mask(media_page) == first_mask);
+        // Writeback uses the committed resident EOF, even before inode metadata
+        // publication advances Source::size from its original zero length.
+        require(!domain->sync());
+        const auto old_byte = replacements[0].data[0];
+        replacements[0].data[0] ^= 255;
+        require(!batch.prepare(a, replacements, 1));
+        batch.finish();
+        require(!cache::acquire_resident(a.cache, 0, page) && page.data()[0] == old_byte);
+        page.reset();
+        require(!a.retire_range(0, 1) && !domain->pages);
+        memory::deallocate(replacements);
+        console::write("vfs: canonical replacement prepare/cancel/publication passed\n");
+
         require(!domain->sync()); // Establish a known namespace/dependency baseline.
         uint8_t byte_a, byte_b;
         require(!writer.read(0, &byte_a, 1) && !writer.read(8192, &byte_b, 1));
@@ -225,7 +269,8 @@ void self_test() {
         require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.close());
         cache::release(backing);
     }
-    console::write("partition-test: selective sync, completed dependencies and fallback closure passed\n");
+    console::write(
+        "partition-test: selective sync, completed dependencies and fallback closure passed\n");
     state->~State();
     require(memory::deallocate(state));
     console::write(

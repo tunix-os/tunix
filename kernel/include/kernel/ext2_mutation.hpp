@@ -13,12 +13,18 @@ struct MutationWorkspace {
 
     struct Page {
         uint32_t block;
+        uint64_t logical; ///< Regular-file block index, UINT64_MAX for metadata.
         bool dirty;
         bool fresh; ///< Newly allocated block; legacy synchronous mode persists it before links.
         uint8_t data[4096];
         /// Private baseline; packed metadata publishes whole changed records.
         uint8_t original[4096];
     } pages[capacity];
+
+    file_pages::WritePage replacements[18]; ///< Complete private canonical-page images.
+    uint32_t replacement_blocks[18][4]; ///< Already validated dirty data blocks, zero means absent.
+    unsigned replacement_count = 0;
+    bool replacement_prepared = false;
 
     struct HashEntry {
         uint32_t hash;
@@ -163,6 +169,7 @@ private:
     long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false,
                bool replace = false);
     long patch(uint64_t, const void*, size_t);
+    long prepare_file(const Inode&);
     long commit(bool durable = true, bool synchronous = false);
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);

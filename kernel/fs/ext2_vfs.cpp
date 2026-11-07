@@ -56,6 +56,7 @@ struct State {
     bool writable = false;
     power::Storage power_storage{this};
     bool power_ready = false;
+    file_pages::WriteBatch replacement;     ///< Exclusive legacy mutation preparation.
     file_pages::Source* tracking = nullptr; ///< Exclusive legacy-operation dependency owner.
     unsigned orphans = 0; // Retained unlinked inodes must retire before a clean power-off.
 
@@ -395,6 +396,7 @@ struct ConcurrentWrite {
     State& state;
     file_pages::Source* source = nullptr;
     MutationWorkspace scratch;
+    file_pages::WriteBatch replacement;
     Mutator mutator;
     GroupLeases leases;
     bool ready = false;
@@ -502,7 +504,23 @@ struct ConcurrentWrite {
                  return static_cast<ConcurrentWrite*>(p)->begin_publication(pages);
              },
              [](void* p) { static_cast<ConcurrentWrite*>(p)->end_publication(); }, !TUNIX_FS_SYNC,
-             nullptr, !TUNIX_FS_SYNC},
+             nullptr, !TUNIX_FS_SYNC,
+             [](void* p, const file_pages::WritePage* pages, unsigned count) -> long {
+                 auto& op = *static_cast<ConcurrentWrite*>(p);
+                 if (!op.source)
+                     return -TU_EINVAL;
+                 op.state.files.lock();
+                 const auto error = op.replacement.prepare(*op.source, pages, count);
+                 op.state.files.unlock();
+                 return error;
+             },
+             [](void* p) { return static_cast<ConcurrentWrite*>(p)->replacement.publish(); },
+             [](void* p) {
+                 auto& op = *static_cast<ConcurrentWrite*>(p);
+                 op.state.files.lock();
+                 op.replacement.finish();
+                 op.state.files.unlock();
+             }},
             scratch,
             {this,
              [](void* p, unsigned group) {
@@ -657,12 +675,6 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
                     }
                     s.files.lock();
                     publish(node, changed); // Privilege removal may precede a preparation retry.
-                    if (error > 0 && !TUNIX_FS_SYNC)
-                        if (auto promotion =
-                                node.pages.promote_write(offset + done, size_t(error))) {
-                            s.writer.poison(promotion);
-                            error = promotion;
-                        }
                     s.files.unlock();
                     if (operation.leases.restart())
                         continue;
@@ -844,11 +856,6 @@ void cache_inode(State& s, CachedInode& object) {
                     s.mutator.write(changed, offset, data, bytes, timestamp(), false, false,
                                     unsigned(tuning::get(tuning::ext2_reservation_blocks)));
                 publish(n, changed);
-                if (result > 0 && !TUNIX_FS_SYNC)
-                    if (auto promotion = n.pages.promote_write(offset, size_t(result))) {
-                        s.writer.poison(promotion);
-                        return promotion;
-                    }
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });
         object.pages.range = [](void* p, uint64_t offset, uint64_t maximum,
@@ -1439,7 +1446,16 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
                  return static_cast<State*>(p)->writer.begin_edit(pages);
              },
              [](void* p) { static_cast<State*>(p)->writer.end_edit(); }, !TUNIX_FS_SYNC,
-             [](void*) { thread::reschedule_if_needed(); }, !TUNIX_FS_SYNC},
+             [](void*) { thread::reschedule_if_needed(); }, !TUNIX_FS_SYNC,
+             [](void* p, const file_pages::WritePage* pages, unsigned count) -> long {
+                 auto& state = *static_cast<State*>(p);
+                 const auto error = state.tracking
+                                        ? state.replacement.prepare(*state.tracking, pages, count)
+                                        : -TU_EINVAL;
+                 return error;
+             },
+             [](void* p) { return static_cast<State*>(p)->replacement.publish(); },
+             [](void* p) { static_cast<State*>(p)->replacement.finish(); }},
             s->workspace, *s->mutation_workspace);
     if (!error)
         s->writable = true;

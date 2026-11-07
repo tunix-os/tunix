@@ -330,3 +330,15 @@ reads, sparse/triple-indirect maps, failed lookahead and cyclic pointers. Mutati
 and concurrent group tests retain offline fsck and retry/failure coverage. Live
 VM cache tests cover range reuse, changed physical mappings and invalidation even
 when retirement fails because a page remains pinned.
+
+
+## Canonical data publication
+
+Regular writes and truncate-tail updates prepare full logical page images through
+`partition::Writer`'s optional page callbacks. Ext2 owns allocation/layout and
+partial-block preservation; generic `file_pages::WriteBatch` owns reservation,
+reclamation, alias activation and cancellation. Data publishes directly into the
+inode cache, including when files exceed residency capacity. Metadata remains in
+the physical cache, with existing group leases and record-level publication.
+See [VM cache](vm-cache.md) for the prepare/publish/finish contract. Host sinks
+without page callbacks retain physical byte publication for format tests.

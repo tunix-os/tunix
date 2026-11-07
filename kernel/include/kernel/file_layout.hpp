@@ -14,6 +14,25 @@ struct Layout {
 
     unsigned count = 0;
 
+    /// Compare sector ownership, independent of how adjacent extents are merged.
+    bool same_storage(const Layout& other) const {
+        if (!valid() || !other.valid())
+            return false;
+        for (unsigned offset = 0; offset < 4096; offset += 512) {
+            uint64_t left = UINT64_MAX, right = UINT64_MAX;
+            for (unsigned i = 0; i < count; ++i)
+                if (offset >= extents[i].offset && offset - extents[i].offset < extents[i].bytes)
+                    left = extents[i].disk + offset - extents[i].offset;
+            for (unsigned i = 0; i < other.count; ++i)
+                if (offset >= other.extents[i].offset &&
+                    offset - other.extents[i].offset < other.extents[i].bytes)
+                    right = other.extents[i].disk + offset - other.extents[i].offset;
+            if (left != right)
+                return false;
+        }
+        return true;
+    }
+
     /// Reject overlapping logical slices, duplicate physical blocks and overflow
     /// before publishing any ownership mask. Holes and fragmented extents are valid.
     bool valid() const {
@@ -33,6 +52,16 @@ struct Layout {
         }
         return true;
     }
+};
+
+/** Complete private replacement for one logical page. The filesystem resolves
+ * storage and preserves untouched bytes before publication; VM owns residency.
+ * EOF tails and holes must be initialized, never copied from uninitialized RAM. */
+struct WritePage {
+    uint64_t page = 0;
+    unsigned valid = 4096; ///< Initialized prefix; remaining bytes are zero.
+    Layout layout;
+    uint8_t data[4096];
 };
 
 /** A contiguous logical byte range, including explicit holes. Disk offsets are

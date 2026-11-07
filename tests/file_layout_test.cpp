@@ -4,6 +4,15 @@
 using kernel::file_pages::Layout;
 
 int main() {
+    Layout merged, split;
+    merged.count = 1;
+    merged.extents[0] = {8192, 0, 4096};
+    split.count = 4;
+    for (unsigned i = 0; i < 4; ++i)
+        split.extents[i] = {8192 + i * 1024, i * 1024, 1024};
+    assert(merged.same_storage(split) && split.same_storage(merged));
+    split.extents[2].disk += 4096;
+    assert(!merged.same_storage(split));
     Layout p;
     assert(p.valid()); // Entirely sparse page.
     p = {{{8192, 0, 1024}, {16384, 2048, 2048}}, 2};

@@ -57,6 +57,8 @@ public:
         };
         m_.active_ = true;
         m_.work_->used = 0;
+        m_.work_->replacement_count = 0;
+        m_.work_->replacement_prepared = false;
         for (auto& ref : m_.work_->metadata)
             ref = {};
         m_.work_->metadata_next = 0;
@@ -68,6 +70,10 @@ public:
     }
 
     ~Edit() {
+        if (m_.work_->replacement_prepared)
+            m_.writer_.finish_pages(m_.writer_.context);
+        m_.work_->replacement_prepared = false;
+        m_.work_->replacement_count = 0;
         m_.volume_.metadata_ = nullptr;
         m_.volume_.metadata_context_ = nullptr;
         m_.volume_.staged_indexes_ = nullptr; // Discard private proofs with the edit.
@@ -214,8 +220,7 @@ long Mutator::read(uint64_t offset, void* output, size_t count) const {
         if (index >= 0)
             staged = work_->pages[index].data;
         if (staged) {
-            for (size_t i = 0; i < amount; ++i)
-                out[i] = staged[within + i];
+            __builtin_memcpy(out, staged + within, amount);
         } else if (!writer_.reader.read(writer_.reader.context, offset, out, amount))
             return -TU_EIO;
         offset += amount;
@@ -271,6 +276,7 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
     page.block = block;
     page.dirty = dirty;
     page.fresh = initialize;
+    page.logical = UINT64_MAX;
     unsigned slot = (block * 2654435761u) & 127;
     while (work_->page_index[slot])
         slot = (slot + 1) & 127;
@@ -301,6 +307,77 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
     return 0;
 }
 
+long Mutator::prepare_file(const Inode& node) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::ext2_file_prepare);
+#endif
+    if (!writer_.prepare_pages)
+        return 0;
+    if (!writer_.publish_pages || !writer_.finish_pages)
+        return -TU_EINVAL;
+    // Dirty data stages already carry allocation proofs under this edit's inode
+    // and group leases. Reuse them instead of walking and validating their tree
+    // again merely to change the cache ownership key.
+    for (unsigned i = 0; i < work_->used; ++i) {
+        const auto& block = work_->pages[i];
+        if (!block.dirty || block.logical == UINT64_MAX)
+            continue;
+        const auto page = block.logical * volume_.block_bytes_ / 4096;
+        unsigned slot = 0;
+        while (slot < work_->replacement_count && work_->replacements[slot].page != page)
+            ++slot;
+        if (slot == work_->replacement_count) {
+            if (slot == 18)
+                return -TU_E2BIG;
+            work_->replacements[slot].page = page;
+            for (auto& b : work_->replacement_blocks[slot])
+                b = 0;
+            ++work_->replacement_count;
+        }
+        work_->replacement_blocks[slot][block.logical % (4096 / volume_.block_bytes_)] =
+            block.block;
+    }
+    Volume::MappingScratch mapping;
+    for (unsigned i = 0; i < work_->replacement_count; ++i) {
+        auto& replacement = work_->replacements[i];
+        const auto base = replacement.page * 4096;
+        if (base >= node.size)
+            return -TU_EIO;
+        const auto left = node.size - base;
+        replacement.valid = left < 4096 ? unsigned(left) : 4096;
+        replacement.layout = {};
+        for (unsigned at = 0; at < 4096; at += volume_.block_bytes_) {
+            uint32_t physical = work_->replacement_blocks[i][at / volume_.block_bytes_];
+            if (!physical && at < replacement.valid)
+                if (auto error =
+                        volume_.map(node, (base + at) / volume_.block_bytes_, physical, &mapping))
+                    return error;
+            if (!physical) {
+                __builtin_memset(replacement.data + at, 0, volume_.block_bytes_);
+                continue;
+            }
+            const uint64_t disk = uint64_t(physical) * volume_.block_bytes_;
+            if (auto error = read(disk, replacement.data + at, volume_.block_bytes_))
+                return error;
+            auto& layout = replacement.layout;
+            if (layout.count &&
+                layout.extents[layout.count - 1].disk + layout.extents[layout.count - 1].bytes ==
+                    disk &&
+                layout.extents[layout.count - 1].offset + layout.extents[layout.count - 1].bytes ==
+                    at)
+                layout.extents[layout.count - 1].bytes += volume_.block_bytes_;
+            else
+                layout.extents[layout.count++] = {disk, at, volume_.block_bytes_};
+        }
+        for (unsigned at = replacement.valid; at < 4096; ++at)
+            replacement.data[at] = 0;
+    }
+    if (!work_->replacement_count)
+        return 0;
+    work_->replacement_prepared = true;
+    return writer_.prepare_pages(writer_.context, work_->replacements, work_->replacement_count);
+}
+
 long Mutator::commit(bool durable, bool synchronous) {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::ext2_commit);
@@ -318,6 +395,7 @@ long Mutator::commit(bool durable, bool synchronous) {
         if (auto error = concurrent_.reserve_counts(concurrent_.context, block_delta_, inode_delta_,
                                                     reserved_allocation_))
             return error; // No byte has been published; discard this private edit.
+    bool published_data = false;
     bool fresh = false;
     for (unsigned i = 0; i < work_->used; ++i)
         fresh |= work_->pages[i].dirty && work_->pages[i].fresh;
@@ -345,12 +423,18 @@ long Mutator::commit(bool durable, bool synchronous) {
             }
         } publication{writer_, writer_.begin_edit != nullptr};
 
+        if (work_->replacement_count && !published_data) {
+            if (auto error = writer_.publish_pages(writer_.context))
+                return fail(error);
+            published_data = true;
+        }
         if (pass == 1 && concurrent_.publish_counts && (block_delta_ || inode_delta_))
             if (auto error = concurrent_.publish_counts(concurrent_.context))
                 return fail(error);
         for (unsigned i = 0; i < work_->used; ++i) {
             const auto& page = work_->pages[i];
-            if (page.dirty && (writer_.defer_metadata || page.fresh == (pass == 0))) {
+            if (page.dirty && !(work_->replacement_count && page.logical != UINT64_MAX) &&
+                (writer_.defer_metadata || page.fresh == (pass == 0))) {
                 __atomic_add_fetch(&counters().committed_pages, uint64_t(1), __ATOMIC_RELAXED);
                 const auto record = shared_record(page.block);
                 if (concurrent_.group && !page.fresh && record) {
@@ -377,6 +461,8 @@ long Mutator::commit(bool durable, bool synchronous) {
                     for (unsigned n = 0; merge && n < count; ++n) {
                         const auto index = staged(page.block + n);
                         merge = index >= 0 && work_->pages[index].dirty &&
+                                !(work_->replacement_count &&
+                                  work_->pages[index].logical != UINT64_MAX) &&
                                 !shared_record(page.block + n) &&
                                 (writer_.defer_metadata || work_->pages[index].fresh == page.fresh);
                         if (merge)
@@ -810,6 +896,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
             uint8_t* data;
             if (auto error = stage(tail, data, true))
                 return error;
+            work_->pages[staged(tail)].logical = node.size / volume_.block_bytes_;
             for (unsigned i = unsigned(node.size % volume_.block_bytes_); i < volume_.block_bytes_;
                  ++i)
                 data[i] = 0;
@@ -870,6 +957,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         } else if (auto error = patch(uint64_t(physical) * volume_.block_bytes_ + within,
                                       static_cast<const uint8_t*>(source) + done, amount))
             return error;
+        work_->pages[staged(physical)].logical = logical;
         done += amount;
     }
     if (offset + bytes > node.size)
@@ -877,6 +965,8 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
     node.mode &= ~06000u;
     node.mtime = node.ctime = now;
     if (auto error = store(node))
+        return error;
+    if (auto error = prepare_file(node))
         return error;
     const bool durable = synchronous || node.size != original.size ||
                          node.sectors != original.sectors || (original.mode & 06000u);
@@ -978,6 +1068,7 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned re
                     uint8_t* data;
                     if (auto error = stage(block, data, true))
                         return error;
+                    work_->pages[staged(block)].logical = tail_size / volume_.block_bytes_;
                     for (unsigned i = unsigned(within); i < volume_.block_bytes_; ++i)
                         data[i] = 0;
                 }
@@ -998,6 +1089,8 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned re
         node.mode &= ~06000u;
         node.mtime = node.ctime = now;
         if (auto error = store(node))
+            return error;
+        if (auto error = prepare_file(node))
             return error;
         if (auto error = commit())
             return error;

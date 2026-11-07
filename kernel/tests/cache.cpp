@@ -487,8 +487,10 @@ void self_test() {
         const auto partial = writeback(first, 1);
         require(!partial.error && partial.pages == 1 && first.dirty_pages == 2 &&
                 first_backing.flushes == fences + 1);
+        require(!has_dirty(first, 0, 1) && has_dirty(first, 1, 2) && !has_dirty(first, 3, 64));
         const auto range = writeback(first, 1, 0, false, 2, 1);
         require(!range.error && range.pages == 1 && first.dirty_pages == 1);
+        require(!has_dirty(first, 2, 1) && has_dirty(first, 1, 1));
         require(!writeback(first, 1).error && !first.dirty_pages);
         for (unsigned i = 0; i < 2; ++i) {
             require(!acquire(first, i, page) && page.writable());
@@ -708,6 +710,7 @@ void self_test() {
     page.reset();
     const auto before_invalidate = backing.reads;
     require(invalidate(object, 60, 2) == -TU_EBUSY);
+    require(invalidate(object, 60, 2, 0, true, false, true) == -TU_EBUSY);
     require(!acquire(object, 61, page) && backing.reads == before_invalidate);
     page.reset(); // Failed preflight did not invalidate the other clean page.
     FramePin moved(static_cast<FramePin&&>(mapped));
@@ -724,6 +727,31 @@ void self_test() {
     require(invalidate(object, UINT64_MAX, 2) == -TU_EINVAL);
     reclaim(maximum_capacity);
     console::write("vfs: frame pins and atomic clean-alias retirement passed\n");
+
+    // Sleepable alias retirement waits for transient serialization, while the
+    // nonblocking path above still refuses pins and an unpublished transaction.
+    for (unsigned stage = 0; stage < 2; ++stage) {
+        struct Retirement {
+            Object& object;
+            thread::Completion entered;
+        } retirement{object, {}};
+        if (stage)
+            require(object.writeback.lock());
+        else
+            require(object.publication.lock());
+        auto* retire = thread::create([](void* p) {
+            auto& r = *static_cast<Retirement*>(p);
+            r.entered.signal();
+            require(!invalidate(r.object, 60, 1, 0, false, false, true));
+        }, &retirement);
+        require(retire && retirement.entered.wait() == thread::WaitResult::ready);
+        if (stage)
+            object.writeback.unlock();
+        else
+            object.publication.unlock();
+        require(thread::join(*retire) == thread::WaitResult::ready && thread::reap(*retire));
+    }
+    console::write("vfs: sleepable alias retirement waits for publication and writeback passed\n");
 
     // A failed file fill still owns an indexed reference despite publishing no
     // extent aliases. Final inode retirement must drain that entry too.

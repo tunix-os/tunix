@@ -5,7 +5,7 @@ range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
 The [project priorities](design.md#project-priorities) guide future changes:
 persistence fences are implementation contracts, not a maximum-durability
 objective. V15.2 buffers ordinary ext2 structural edits; V15.3 adds no-read full-block
-replacement and canonical promotion. V15.4/V15.5 add merged device submissions,
+replacement, now published through V16.3 canonical reservations. V15.4/V15.5 add merged device submissions,
 completion-only writeback and bounded per-device dirty scheduling. V15.6 adds selective inode synchronization with conservative full-mount fallback;
 see [filesystem synchronization](filesystem-sync.md).
 
@@ -458,24 +458,35 @@ when ownership and publication phase permit. Packed metadata records remain
 independently merged. Fragmented or partially covered physical pages may still
 need old neighboring sectors.
 
-After buffered ext2 publication, `Source::promote_write` snapshots committed,
-already-resident physical bytes into canonical inode pages. It marks canonical
-bytes dirty before attaching their physical-sector aliases. A fully superseded
-physical shadow can then be discarded, including its old dirty version; partial
-physical pages retain neighboring metadata and their ownership masks. Reservation
-holds no physical contents lease, and shadow retirement runs after releasing the
-physical publication gate. Existing mapped pages retain identity, so shared maps
-observe writes while detached private COW pages retain their private contents.
+Ext2 regular writes and truncate-tail edits use `WritePage`/`WriteBatch`.
+The filesystem prepares complete logical page images and allocation layouts,
+including unchanged sub-blocks, holes and zero EOF tails. VM reserves canonical
+frames and sector ownership before publication, reclaiming cold residency when
+needed. Detached descriptors reuse a bounded 32-entry domain pool; pressure and
+domain destruction release idle descriptors. Small retirement ranges use the
+inode index instead of scanning every resident page. Indexed dirty-range queries
+avoid writeback for clean targets; bounded writeback selects matching identity
+buckets instead of walking a whole dirty list.
 
-Promotion is bounded and best-effort: missing physical residency, allocation
-refusal or a full inode-page budget leaves physical-cache ownership intact. Other
-errors poison the writer. Normal cache allocation may reuse clean physical slots,
-and dirty reservation can still invoke pressure writeback. Synchronous writes
-skip promotion after their explicit
-drain. This is not zero-copy or delayed allocation: private mutation staging and
-the physical-cache fallback remain. Shared cache copies use the existing GPR-only
-RAM-copy helper. Short writes retain their accepted prefix; failed user copies or
-metadata preparation cannot publish speculative replacement bytes.
+New reservations are inactive: they neither route physical accesses nor mask
+physical writeback. A non-mappable `ReplacementPin` reserves uninitialized
+private frames without copying replacement bytes; only publication initializes
+them. No contents lock survives preparation.
+Failed preparation cancels its prefix without changing old bytes. Existing pages
+keep their identity and data until commit. Publication copies the complete private
+images, marks them dirty and activates sector ownership under the backing gate.
+Resident EOF validity publishes with bytes, so writeback does not depend on the
+later VFS inode metadata copy. Equivalent layouts may merge extents differently;
+ownership comparison uses sectors, not extent counts.
+
+After publication, finish releases pins and retires fully superseded physical
+shadows. Partial physical pages retain neighboring metadata. Regular ext2 data
+no longer goes through physical-cache writes followed by optional promotion;
+metadata still uses the physical cache. Both buffered and synchronous edits use
+the canonical path. FAT32 retains its existing coherent physical writer/routing.
+Private mutation staging remains; this is neither zero-copy nor delayed allocation.
+Shared copies use the GPR-only RAM-copy helper. Short writes preserve accepted
+prefixes, and failed user copies/preparation cannot publish replacement data.
 
 
 ## Dirty scheduling and completion
@@ -594,3 +605,11 @@ Reused contents are not zeroed. Callers must initialize all bytes exposed to use
 or devices, and must end object lifetimes before returning raw workspace storage.
 Bootstrap memory tests cover no-shootdown warm reuse, stale generations, size changes,
 failed growth/stack fallback, cross-CPU return and concurrent trim of held buffers.
+
+Sleepable canonical-page retirement waits for physical-cache publication and
+writeback serialization before invalidating an alias. Background physical
+writeback does not need the inode Domain gate, so a nonblocking lock refusal is
+not proof that all resident pages are unevictable. The generic invalidation API
+keeps nonblocking behavior by default; opting into serialization waits never
+bypasses dirty pages, frame pins, freeze or ownership checks, and requires the
+caller to hold no contents lease or lock needed by the pending I/O.

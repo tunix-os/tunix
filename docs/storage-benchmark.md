@@ -1069,7 +1069,70 @@ images and full traces are removed after aggregation, retaining artifact hashes.
 
 Validation includes range clipping/holes/epochs/errors, corrupt indirect paths,
 failed retirement invalidation, full host tests, live userspace, required MWAITX,
-AUTO and masked service profiles, indexed 1/2/4-KiB ext2 over AHCI/NVMe on both
-IOMMU profiles, writable FAT32 and a zero-warning Doxygen build.
+AUTO and masked service profiles, 1/2/4-KiB host ext2 tests, live indexed ext2
+over AHCI/NVMe on both IOMMU profiles, writable FAT32 and a zero-warning Doxygen
+build. The NVMe target then used its default 1-KiB fixture despite an
+EXT2_BLOCK_BYTES override; V16.3 fixes that option and explicitly runs 4-KiB coverage.
 The NVMe guest-crash fixture also preserved the synchronized baseline before and
 after offline fsck repair following an abrupt stop with unsynchronized writes.
+
+
+## V16.3: canonical buffered-write ownership
+
+Buffered ext2 writes now prepare complete inode-page images before publication,
+including files larger than the residency budget. The physical-to-inode promotion
+path is removed. Reserved replacements are not mappable or visible to physical
+alias routing until commit; failed preparation preserves the previous bytes.
+Range retirement and a bounded reusable descriptor pool avoid per-page VM churn.
+
+Sequential, pinned, profiling-disabled NVMe controls passed exact persisted bytes
+and e2fsck:
+
+| Operation | V16.2, 160 MiB | V16.3, 160 MiB | V16.2, 4 GiB | V16.3, 4 GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Create + fsync | 0.252214 s | 0.274772 s | 6.135115 s | 7.239024 s |
+| Overwrite + fsync | 0.166034 s | 0.202083 s | 4.305891 s | 5.236447 s |
+| First read-only pass | 0.176347 s | 0.155819 s | 4.615209 s | 4.025112 s |
+
+Canonical ownership still adds write CPU cost; this stage is not a write-speed
+improvement. The first implementation was considerably slower (4-GiB create
+11.377 s, overwrite 8.637 s). Indexed dirty-range lookup, reuse of already validated
+private allocation proofs, and noncopying replacement reservation removed most
+of that regression. These are single emulator runs, not statistical or native SSD
+performance claims.
+
+Separate profiling recorded valid accounting (`invalid=0`). First read-only
+managed allocations/shootdowns fell from 85,562/171,119 to 18/36. Overwrite retained
+V16.2's 133,171 slow tree walks and 2,363,383 allocation validations. Reservation
+and per-page retirement still consumed approximately 0.638/0.528 seconds exclusive
+CPU; writeback still sampled queue depth 1.00, peak 2, with roughly 63-KiB commands.
+Those are targets for the shared pipeline and final tuning, not evidence that
+canonical ownership alone closes the Linux/FreeBSD gap. Nested scopes overlap.
+
+Evidence lives in `build/v16-3-nvme-{control-160,control-4096,deep-4096,pressure-fixed}`;
+initial results are separately labeled `v16-3-initial-*`. Retain compact metrics,
+affinity, commands, serial logs, fsck results and hashes after removing verified
+large fixtures. Validation covers replacement cancellation/publication, semantic
+sector-layout equivalence, mmap pressure, explicit live 1/2/4-KiB ext2, synchronous
+ext2, FAT32, host policy/concurrency tests, required MWAITX/AUTO/masked service
+execution and zero-warning Doxygen output.
+
+The final low-residency qualification initially exposed a transient-lock bug:
+with `vm.file_cache_pages=32`, background physical writeback could make every
+nonblocking alias-retirement attempt fail, returning EAGAIN despite 32 cold,
+unreserved pages. Sleepable retirement now waits for that serialization; pins
+and dirty-state refusals remain explicit. Dedicated kernel contention tests cover
+both publication and writeback locks. The timings above precede this targeted
+retirement-wait correction; they are attribution controls, not a claim that every
+artifact has an identical final source hash.
+
+The corrected 32-page residency fixture passed concurrent reads/writes, 160-MiB
+create/overwrite/read, unlink/orphan/truncate, exact persisted bytes and clean
+e2fsck. Its create/overwrite/read timings are pressure evidence, not replacements
+for the normal-budget controls above. Failed diagnostic logs remain separately
+labeled; temporary tracing was removed after isolating the serialization race.
+
+The final NVMe crash fixture preserved synchronized baseline bytes before and
+after offline fsck repair following an abrupt stop with unsynchronized writes.
+Full host tests and the live userspace/kernel contention tests passed after the
+retirement correction; Doxygen reported zero warnings.

@@ -2222,7 +2222,7 @@ ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
 approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
 completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
 structural edits with whole-mount synchronization; V15.3 adds no-read full-block
-replacement and committed canonical promotion. V15.4/V15.5 implement merged
+replacement; V16.3 replaces post-commit promotion with prepared canonical pages. V15.4/V15.5 implement merged
 request submission, completion-only pressure/reclaim and per-device dirty policy;
 V15.6 adds full/data-only intent, bounded per-inode physical dependency unions
 and per-open-description error observation. V15.7 VM failure/recovery qualification
@@ -2246,11 +2246,12 @@ metadata. `Writer::defer_metadata` requires `Domain::metadata_dependencies` so
 explicit file/mapped synchronization covers all allocation and metadata backing.
 FAT32 structural edits and FS_SYNC=1 retain the earlier synchronous policy.
 Only backends with transactional complete-block replacement may opt into
-`prepare_write(..., true)`. Ext2 promotes resident committed bytes after publishing
-size/layout under domain/backend exclusion; resource refusal retains physical
-ownership. Dirty canonical bytes must precede alias publication, and only fully
-superseded physical shadows may abandon their dirty version. Do not hold a physical
-contents lease across reservation or retire shadows inside its publication gate.
+`prepare_write(..., true)`. Ext2 reserves canonical pages before publication,
+including under residency pressure. Inactive reservations do not mask physical
+writeback; dirty canonical bytes must precede alias activation. Cancel a failed
+reservation's prefix and preserve old bytes. Only fully superseded physical
+shadows may abandon their dirty version after publication. No contents lease may
+span reservation/progress; compare sector layouts independently of extent grouping.
 Keep full/partial replacement, failed-copy/metadata preparation, short-prefix and
 shared/private mmap tests when changing these paths.
 Canonical write plans retain domain/contents admission until all accepted tickets
@@ -2421,3 +2422,13 @@ The block scattered-read helper drains every accepted ticket after partial
 failure and retains uncertain ownership. Run `test-block-read`, full host tests,
 required/AUTO/masked service profiles, indexed 1-KiB ext2, FAT32 and writable-root
 power tests after changes. Performance runs remain sequential and pinned.
+
+### Canonical ext2 writes
+
+Regular ext2 writes/truncate tails use WritePage/WriteBatch preparation and
+publication. New aliases stay inactive until dirty bytes publish; cancellation
+releases the reserved prefix. Preserve shared domain publication across independent
+inodes. Never replace semantic sector-layout equality with extent-count equality.
+Resident EOF validity publishes with data before the VFS inode copy. Run host
+ext2 mutation/concurrency, partition ownership, live mmap pressure and 1/2/4-KiB
+filesystem tests after changes; test-nvme-ext2 accepts EXT2_BLOCK_BYTES explicitly.

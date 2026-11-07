@@ -82,8 +82,13 @@ bool transfer(int fd, uint8_t* buffer, size_t bytes, bool writing) {
         const auto done = writing ? write(fd, buffer, bytes) : read(fd, buffer, bytes);
         if (done < 0 && errno == EINTR)
             continue;
-        if (done <= 0)
+        if (done <= 0) {
+            if (done < 0)
+                perror(writing ? "fsbench: write" : "fsbench: read");
+            else
+                fputs("fsbench: unexpected zero-length transfer\n", stderr);
             return false;
+        }
         buffer += done;
         bytes -= size_t(done);
     }
@@ -151,8 +156,10 @@ int fsbench_main(int argc, char** argv) {
                 okay = transfer(fd, buffer, chunk, true);
             }
             const auto written = now();
-            if (okay)
-                okay = fsync(fd) == 0;
+            if (okay && fsync(fd)) {
+                perror("fsbench: fsync");
+                okay = false;
+            }
             const auto durable = now();
             const auto cpu_durable = now(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
             if (okay)

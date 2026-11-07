@@ -72,4 +72,11 @@ and limits.
 
 V16.2 is complete: generation-scoped range/hole mapping, retained ext2 indirect
 and bitmap references, invalidation/error tests, filesystem/service regressions
-and sequential controls/attribution. V16.3 through V16.6 remain pending.
+and sequential controls/attribution.
+
+V16.3 is complete: prepared canonical writes replace physical promotion, bounded
+residency retirement reuses descriptors, and sleepable physical-alias retirement
+handles background writeback contention. Host, live filesystem/mmap/service,
+32-page pressure and NVMe crash-recovery checks passed. Read mapping churn fell
+sharply; normal-budget writes retain measurable ownership overhead, recorded in
+`storage-benchmark.md`. V16.4 through V16.6 remain pending.

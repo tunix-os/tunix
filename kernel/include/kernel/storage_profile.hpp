@@ -13,7 +13,7 @@ enum class Phase : unsigned {
     ext2_write,
     ext2_prepare,
     ext2_mutate,
-    ext2_promote, ///< Reserved diagnostic slot; canonical promotion uses file_promote.
+    ext2_promote, ///< Retained diagnostic slot for historical profiles.
     ext2_read,
     file_fill,
     file_copy,
@@ -46,6 +46,9 @@ enum class Phase : unsigned {
     ext2_validate,
     ext2_stage,
     ext2_commit,
+    file_reserve,
+    file_retire_page,
+    ext2_file_prepare,
     count
 };
 constexpr unsigned banks = 9, cpus = 32, phases = unsigned(Phase::count);

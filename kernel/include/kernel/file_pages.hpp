@@ -35,6 +35,8 @@ struct Domain {
     Source* sources = nullptr;
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
+    Resident* spare_residents = nullptr; ///< At most 32 detached descriptors for range turnover.
+    unsigned spare_count = 0; ///< Pressure callbacks and destruction release idle descriptors.
     /// Buffered structural metadata uses per-inode ranges plus conservative
     /// whole-domain closure for mutations without a complete owner proof.
     bool metadata_dependencies = false;
@@ -56,7 +58,6 @@ struct Domain {
     uint8_t admission[4096]{};
     uint8_t
         write_batch[cache::io_pages * 4096]{}; ///< Domain-serialized contiguous writeback staging.
-    uint8_t promotion[4096]{}; ///< Committed bytes, separate from write-fault admission scratch.
     ~Domain();
     cache::Object* backing() const;
     uint64_t base() const;
@@ -78,6 +79,28 @@ struct Domain {
     long route_read(uint64_t offset, void*, size_t);
     long route_write(uint64_t offset, const void*, size_t);
     unsigned owned_mask(uint64_t physical_page);
+};
+
+/** Operation-owned canonical replacement reservation. Backend inode admission
+ * precedes prepare/finish's exclusive Domain gate. publish uses shared Domain
+ * admission and a backing publication credit; it allocates nothing. No content
+ * lock survives a callback. Cancelled new pages never mask physical writeback. */
+struct WriteBatch {
+    static constexpr unsigned capacity = 18;
+    Source* source = nullptr;
+    const WritePage* input = nullptr;
+    unsigned used = 0;
+
+    struct Page {
+        Resident* resident = nullptr;
+        cache::ReplacementPin pin;
+        bool created = false;
+    } pages[capacity];
+
+    ~WriteBatch(); ///< Requires finish under Domain admission before destruction.
+    long prepare(Source&, const WritePage*, unsigned);
+    long publish();
+    void finish();
 };
 
 /** Stable inode incarnation, owned by its node. Final node release retires every
@@ -134,12 +157,6 @@ struct Source {
      * replace_full skips cold fills only for complete 4-KiB logical pages; the
      * backend must stage complete replacement bytes without reading old data. */
     long prepare_write(uint64_t offset, size_t bytes, bool replace_full = false);
-    /** Best-effort canonical promotion of committed bytes using resident physical
-     * cache data only. Caller holds backend/domain admission and published size.
-     * Resource refusal leaves physical ownership intact; the caller must poison
-     * the writer on other errors. No old-data I/O or speculative dirty publication
-     * before commit. */
-    long promote_write(uint64_t offset, size_t bytes);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
     long read(uint64_t offset, void*, size_t);

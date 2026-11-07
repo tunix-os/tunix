@@ -39,7 +39,7 @@ struct Object {
     bool completion_clean = false;
     uint64_t identity = 0; ///< Nonrecycled cache incarnation for nonowning refault history.
     long failure = 0;
-    WritebackErrors errors{}; ///< Published independently of page residency.
+    WritebackErrors errors{};  ///< Published independently of page residency.
     thread::Mutex writeback{}; // One flush transaction per backing identity.
     // Optional backend media barrier, paired on the first/last frozen owner.
     // Admission runs under writeback serialization, outside the index lock.
@@ -120,6 +120,22 @@ private:
     void* entry_ = nullptr;
 };
 
+/** Non-mappable reservation of a managed replacement entry. Unlike FramePin,
+ * this may pin uninitialized private storage. It grants no byte or PTE access;
+ * only publication initializes it. Cancellation drops the pin before retirement. */
+class ReplacementPin {
+public:
+    ReplacementPin() = default;
+    ReplacementPin(const ReplacementPin&) = delete;
+    ReplacementPin& operator=(const ReplacementPin&) = delete;
+    ~ReplacementPin();
+    void reset();
+
+private:
+    friend long prepare_replace(Object&, uint64_t, ReplacementPin&);
+    void* entry_ = nullptr;
+};
+
 // A lease serializes page contents. Drop it before flush/reclaim or acquiring
 // another page; filesystem transactions must stage multi-page changes separately.
 // All leases are kernel-only, single-thread owners, and cannot escape to userspace.
@@ -144,6 +160,7 @@ public:
     }
 
 private:
+    friend long prepare_replace(Object&, uint64_t, ReplacementPin&);
     friend long store(Object&, uint64_t, const void*, size_t, uint64_t);
     friend long acquire(Object&, uint64_t, Lease&, uint64_t);
     friend long acquire_resident(Object&, uint64_t, Lease&, uint64_t);
@@ -156,6 +173,10 @@ private:
 long acquire(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /// Resident-only lookup: EAGAIN has no I/O/allocation effects. Caller pins layout.
 long acquire_resident(Object&, uint64_t page, Lease&, uint64_t owner = 0);
+/** Reserve a managed replacement without reading or copying old/new bytes.
+ * Caller excludes observers until commit/cancellation, retaining this private
+ * pin throughout. Existing initialized entries remain unchanged. */
+long prepare_replace(Object&, uint64_t page, ReplacementPin&);
 /** Exact buffered kernel read; a failure may have copied a prefix. Caller pins
  * the backing and supplies stable contents/extent through its media epoch. No
  * userspace pointer is accepted here. Drops each lease before the next page. */
@@ -168,6 +189,10 @@ long read(Object&, uint64_t offset, void*, size_t bytes, uint64_t owner = 0,
  * skips the backend read; partial pages retain untouched bytes. Caller holds
  * publication admission and the backing epoch. Errors may leave a dirty prefix. */
 long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner = 0);
+/** Indexed observation of dirty pages in a bounded range (at most 128 pages).
+ * This is not an exclusion lease: callers retain their ownership/publication
+ * admission when using it to skip redundant writeback before retirement. */
+bool has_dirty(Object&, uint64_t first, unsigned pages);
 /** Retire clean physical aliases in a half-open page interval, atomically.
  * The caller pins the object, excludes new accesses and has drained speculation.
  * Dirty/pinned/failed state is refused, never flushed or partially invalidated.
@@ -178,8 +203,11 @@ long store(Object&, uint64_t offset, const void*, size_t bytes, uint64_t owner =
 /// range, an unpublished duplicate, or a physical shadow fully superseded by
 /// canonical owners that retain dirty bytes. Exclude observers/reuse until return.
 /// It never bypasses pins, failure, freeze, publication or writeback admission.
+/// wait_serialization lets sleepable owners wait for publication/writeback locks;
+/// the caller must hold no contents lease or lock needed by that I/O. Pinned or
+/// dirty pages still return EBUSY. Nonblocking reclaim keeps the default false.
 long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
-                bool reset_predictor = true, bool abandon_dirty = false);
+                bool reset_predictor = true, bool abandon_dirty = false, bool wait_serialization = false);
 
 /** Completion-only bounded progress. pages counts attempted snapshot pages,
  * including redirtied pages; it is a work budget, not a persistence promise. */

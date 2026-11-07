@@ -274,8 +274,8 @@ void unpin(Entry& entry) {
 void fail(Object& object, long error) {
     long expected = 0;
     const auto reported = error < 0 ? error : -TU_EIO;
-    if (__atomic_compare_exchange_n(&object.failure, &expected, reported, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    if (__atomic_compare_exchange_n(&object.failure, &expected, reported, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE))
         object.errors.record(reported);
 }
 }
@@ -533,6 +533,29 @@ static long fill_range(Object& object, uint64_t first, unsigned count, uint64_t 
     return error;
 }
 
+ReplacementPin::~ReplacementPin() {
+    reset();
+}
+
+void ReplacementPin::reset() {
+    if (entry_) {
+        auto* entry = static_cast<Entry*>(entry_);
+        entry_ = nullptr;
+        unpin(*entry);
+    }
+}
+
+long prepare_replace(Object& object, uint64_t page, ReplacementPin& pin) {
+    if (!object.managed || object.kind != Kind::data || pin.entry_)
+        return -TU_EINVAL;
+    Entry* entry = nullptr;
+    if (auto error = prepare(object, page, entry, 0))
+        return error;
+    pin.entry_ = entry;
+    entry->contents.unlock();
+    return 0;
+}
+
 long store(Object& object, uint64_t offset, const void* input, size_t bytes, uint64_t owner) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_store, bytes);
     if ((!input && bytes) || bytes > UINT64_MAX - offset)
@@ -653,15 +676,32 @@ bool Lease::pin_frame(FramePin& pin) {
     return true;
 }
 
+bool has_dirty(Object& object, uint64_t first, unsigned count) {
+    if (!count || count > capacity || first > UINT64_MAX / page_size ||
+        count - 1 > UINT64_MAX / page_size - first)
+        return true; // Invalid observations must not authorize skipping work.
+    if (!__atomic_load_n(&object.dirty_pages, __ATOMIC_ACQUIRE))
+        return false;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < count; ++i)
+        mask |= 1u << (bucket(&object, first + i) % index_shards);
+    IndexGuard guard(index_lock, mask);
+    for (unsigned i = 0; i < count; ++i)
+        for (auto* entry = buckets[bucket(&object, first + i)]; entry; entry = entry->next)
+            if (entry->object == &object && entry->page == first + i && dirty(*entry))
+                return true;
+    return false;
+}
+
 long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
-                bool reset_predictor, bool abandon_dirty) {
+                bool reset_predictor, bool abandon_dirty, bool wait_serialization) {
     if (abandon_dirty && !object.managed)
         return -TU_EINVAL;
     if (!count || first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)
         return -TU_EINVAL;
     unsigned retired = 0;
     {
-        if (!object.publication.try_lock())
+        if (!(wait_serialization ? object.publication.lock() : object.publication.try_lock()))
             return -TU_EBUSY;
 
         struct Unlock {
@@ -672,7 +712,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             }
         } publication{object.publication};
 
-        if (!object.writeback.try_lock())
+        if (!(wait_serialization ? object.writeback.lock() : object.writeback.try_lock()))
             return -TU_EBUSY;
 
         struct WritebackUnlock {
@@ -799,10 +839,33 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
     // Publication/writeback exclude retirement and other cleaners. Newly dirtied
     // pages append after last; they belong to a later completion, not this fence.
     const auto batch_limit = background ? unsigned(tuning::get(tuning::writeback_pages)) : capacity;
-    while (cursor && attempted < maximum) {
+    const bool indexed_range = pages <= capacity;
+    uint64_t range_cursor = 0;
+    if (indexed_range)
+        cursor = nullptr;
+    while ((cursor || (indexed_range && range_cursor < pages)) && attempted < maximum) {
         unsigned count = 0;
         {
             IndexGuard guard(index_lock);
+            // Small retirement/sync requests visit their identity buckets, not
+            // every dirty page in a large file or on the physical medium.
+            while (indexed_range && range_cursor < pages && count < batch_limit &&
+                   count < maximum - attempted) {
+                const auto page = first + range_cursor++;
+                for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
+                    if (entry->object != &object || entry->page != page || !dirty(*entry))
+                        continue;
+                    if (entry->pins == UINT32_MAX) {
+                        error = -TU_EAGAIN;
+                        break;
+                    }
+                    ++entry->pins;
+                    written[count++] = entry;
+                    break;
+                }
+                if (error)
+                    break;
+            }
             while (cursor && count < batch_limit && count < maximum - attempted) {
                 auto& entry = *cursor;
                 cursor = &entry == last ? nullptr : entry.dirty_next;
