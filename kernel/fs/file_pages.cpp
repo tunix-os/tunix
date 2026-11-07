@@ -17,8 +17,7 @@ namespace kernel::file_pages {
 struct Domain::Alias {
     Alias* next = nullptr;
     Resident* resident = nullptr;
-    uint64_t sector = 0;
-    unsigned offset = 0;
+    Ownership ownership;
 };
 
 struct Resident {
@@ -80,14 +79,14 @@ unsigned residency_limit() {
     return requested < available ? requested : available;
 }
 
-unsigned hash(uint64_t sector) {
-    return unsigned((sector ^ (sector >> 13)) & (Domain::alias_buckets - 1));
+unsigned hash(uint64_t page) {
+    return unsigned((page ^ (page >> 13)) & (Domain::alias_buckets - 1));
 }
 
-Domain::Alias* alias(Domain& domain, uint64_t sector, bool reserved = false) {
-    for (auto* a = domain.aliases[hash(sector)]; a; a = a->next)
-        if (a->sector == sector &&
-            (reserved || __atomic_load_n(&a->resident->active, __ATOMIC_ACQUIRE)))
+Domain::Alias* alias(Domain& domain, uint64_t sector) {
+    for (auto* a = domain.aliases[hash(sector / 8)]; a; a = a->next)
+        if (a->ownership.page == sector / 8 && (a->ownership.mask & (1u << (sector % 8))) &&
+            __atomic_load_n(&a->resident->active, __ATOMIC_ACQUIRE))
             return a;
     return nullptr;
 }
@@ -103,6 +102,10 @@ long attach(Resident& resident) {
     auto& d = *resident.source->domain;
     if (!d.writer)
         return 0; // Frozen sources cannot have independently writable aliases.
+    Ownership owners[8];
+    unsigned count;
+    if (!ownership(resident.layout, d.base(), owners, count))
+        return -TU_EIO;
     auto& physical = *d.backing();
     if (!physical.writeback.lock())
         return -TU_EINTR;
@@ -116,23 +119,18 @@ long attach(Resident& resident) {
     } unlock{physical.writeback};
 
     LockedIrq lock(d.alias_lock);
-    for (unsigned e = 0; e < resident.layout.count; ++e) {
-        const auto& extent = resident.layout.extents[e];
-        for (unsigned i = 0; i < extent.bytes; i += 512) {
-            const auto sector = (d.base() + extent.disk + i) / 512;
-            if (alias(d, sector, true))
-                return -TU_EIO; // Cross-linked writable files are not admitted.
-        }
-    }
-    for (unsigned e = 0; e < resident.layout.count; ++e) {
-        const auto& extent = resident.layout.extents[e];
-        for (unsigned i = 0; i < extent.bytes; i += 512) {
-            auto& a = resident.aliases[resident.aliases_used++];
-            a = {nullptr, &resident, (d.base() + extent.disk + i) / 512, extent.offset + i};
-            auto& head = d.aliases[hash(a.sector)];
-            a.next = head;
-            head = &a;
-        }
+    // One node normally covers all eight sectors. Inactive reservations also
+    // exclude overlapping claims, while disjoint metadata/file neighbors coexist.
+    for (unsigned i = 0; i < count; ++i)
+        for (auto* a = d.aliases[hash(owners[i].page)]; a; a = a->next)
+            if (a->ownership.page == owners[i].page && (a->ownership.mask & owners[i].mask))
+                return -TU_EIO;
+    for (unsigned i = 0; i < count; ++i) {
+        auto& a = resident.aliases[resident.aliases_used++];
+        a = {nullptr, &resident, owners[i]};
+        auto& head = d.aliases[hash(a.ownership.page)];
+        a.next = head;
+        head = &a;
     }
     return 0;
 }
@@ -148,7 +146,7 @@ void detach(Resident& resident) {
         LockedIrq lock(d.alias_lock);
         for (unsigned i = 0; i < resident.aliases_used; ++i) {
             auto& a = resident.aliases[i];
-            auto** link = &d.aliases[hash(a.sector)];
+            auto** link = &d.aliases[hash(a.ownership.page)];
             while (*link && *link != &a)
                 link = &(*link)->next;
             if (!*link)
@@ -159,7 +157,7 @@ void detach(Resident& resident) {
     d.backing()->writeback.unlock();
 }
 
-void publish_resident(Resident& r, bool transferred_dirty = false) {
+void publish_resident(Resident& r) {
     auto& s = *r.source;
     auto& d = *s.domain;
     r.hash_next = s.index[r.page % Source::index_buckets];
@@ -175,18 +173,16 @@ void publish_resident(Resident& r, bool transferred_dirty = false) {
         d.oldest = &r;
     d.resident = &r;
     ++d.pages;
-    // Drop a fully covered physical shadow. Promotion copied committed bytes
-    // into dirty canonical ownership before masking it, so its old dirty version
-    // is superseded too. Other fills only retire clean shadows. Partial-page
-    // metadata neighbors must retain their physical ownership and dirty state.
+    // Fills retire only clean physical shadows. Prepared writes retire their
+    // superseded dirty shadows in WriteBatch::finish, after canonical publication.
+    // Partial-page metadata neighbors retain physical ownership and dirty state.
     if (d.writer && r.active)
         for (unsigned i = 0; i < r.layout.count; ++i) {
             const auto& extent = r.layout.extents[i];
             const auto begin = d.base() + extent.disk, end = begin + extent.bytes;
             for (auto page = begin / 4096; page <= (end - 1) / 4096; ++page)
                 if (d.owned_mask(page) == 255)
-                    (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false,
-                                            transferred_dirty);
+                    (void)cache::invalidate(*d.backing(), page, 1, d.epoch(), false);
         }
 }
 
@@ -198,7 +194,8 @@ long fill_pages_impl(void* context, uint64_t first, void* const* output, unsigne
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::file_fill, count * 4096);
     auto& s = *static_cast<Source*>(context);
     auto& d = *s.domain;
-    if (!count || count > cache::io_pages || count > residency_limit() || d.pages > residency_limit() - count)
+    if (!count || count > cache::io_pages || count > residency_limit() ||
+        d.pages > residency_limit() - count)
         return -TU_EAGAIN;
     if (auto error = s.map_range(first, count, d.layouts))
         return error;
@@ -391,16 +388,17 @@ long remove_page(Resident& r, bool replacement = false) {
             // Background physical writeback needs no Domain gate. Wait for its
             // serialization to finish instead of exhausting a tight reclaim scan
             // and reporting EAGAIN despite having evictable canonical pages.
-            auto error =
-                cache::invalidate(*d.backing(), start / 4096,
-                                  (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false, false, true);
+            auto error = cache::invalidate(*d.backing(), start / 4096,
+                                           (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false,
+                                           false, true);
             if (error == -TU_EBUSY) {
                 // Only overlapping in-flight speculation needs draining. Future
                 // queued reads see the already-completed device bytes; cancelling
                 // unrelated forward windows here destroys streaming readahead.
                 cache::drain_readahead(*d.backing());
                 error = cache::invalidate(*d.backing(), start / 4096,
-                                          (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false, false, true);
+                                          (start % 4096 + e.bytes + 4095) / 4096, d.epoch(), false,
+                                          false, true);
             }
             if (error)
                 return error;
@@ -595,9 +593,9 @@ void Domain::bind(const partition::ReadOnlyView& view, thread::Mutex& reservatio
 unsigned Domain::owned_mask(uint64_t page) {
     LockedIrq guard(alias_lock);
     unsigned mask = 0;
-    for (unsigned i = 0; i < 8; ++i)
-        if (alias(*this, page * 8 + i))
-            mask |= 1u << i;
+    for (auto* a = aliases[hash(page)]; a; a = a->next)
+        if (a->ownership.page == page && __atomic_load_n(&a->resident->active, __ATOMIC_ACQUIRE))
+            mask |= a->ownership.mask;
     return mask;
 }
 
@@ -731,12 +729,16 @@ static long route(Domain& d, uint64_t offset, void* data, size_t bytes, bool wri
         if (amount > bytes)
             amount = bytes;
         cache::Object* object = a ? &a->resident->source->cache : d.backing();
-        const auto at = a ? a->resident->page * 4096 + a->offset + within : absolute;
+        const auto at =
+            a ? a->resident->page * 4096 + a->ownership.offsets[(absolute / 512) % 8] * 512 + within
+              : absolute;
         // Coalesce identical owners/offsets, retaining the existing range-I/O path.
         while (amount < bytes && amount < 65536) {
             auto* next = alias(d, (absolute + amount) / 512);
             if (a ? (!next || next->resident->source != a->resident->source ||
-                     next->resident->page * 4096 + next->offset != at + amount)
+                     next->resident->page * 4096 +
+                             next->ownership.offsets[((absolute + amount) / 512) % 8] * 512 !=
+                         at + amount)
                   : next != nullptr)
                 break;
             auto extra = bytes - amount < 512 ? bytes - amount : 512;

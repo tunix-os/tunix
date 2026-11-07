@@ -54,6 +54,40 @@ struct Layout {
     }
 };
 
+/** Physical-page ownership assembled before index publication. A mask retains
+ * 512-byte granularity for small filesystem blocks and unaligned partitions.
+ * Logical sector offsets make redirected reads independent of extent grouping. */
+struct Ownership {
+    uint64_t page = 0;
+    unsigned mask = 0;
+    uint8_t offsets[8]{};
+};
+
+/// Build at most eight physical owners; failure publishes nothing to an index.
+inline bool ownership(const Layout& layout, uint64_t base, Ownership (&owners)[8],
+                      unsigned& count) {
+    count = 0;
+    if (base % 512 || !layout.valid())
+        return false;
+    for (unsigned e = 0; e < layout.count; ++e) {
+        const auto& extent = layout.extents[e];
+        if (base > UINT64_MAX - extent.disk - extent.bytes)
+            return false;
+        for (unsigned i = 0; i < extent.bytes; i += 512) {
+            const auto absolute = base + extent.disk + i;
+            unsigned slot = 0;
+            while (slot < count && owners[slot].page != absolute / 4096)
+                ++slot;
+            if (slot == count)
+                owners[count++] = {absolute / 4096, 0, {}};
+            const unsigned sector = (absolute % 4096) / 512;
+            owners[slot].mask |= 1u << sector;
+            owners[slot].offsets[sector] = (extent.offset + i) / 512;
+        }
+    }
+    return true;
+}
+
 /** Complete private replacement for one logical page. The filesystem resolves
  * storage and preserves untouched bytes before publication; VM owns residency.
  * EOF tails and holes must be initialized, never copied from uninitialized RAM. */

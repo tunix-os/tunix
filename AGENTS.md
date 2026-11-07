@@ -2286,7 +2286,9 @@ stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and preserve raw results
 
 
 V6 uses canonical inode/page residency and 512-byte physical ownership masks;
-read `docs/vm-cache.md` before changing those transitions. ext2 rejects blocks
+the index groups physical pages while retaining disjoint subpage owners. Inactive
+reservations reject overlap but never mask physical writeback.
+Read `docs/vm-cache.md` before changing those transitions. ext2 rejects blocks
 smaller than the logical device sector size (512e remains supported). File domain
 exclusion precedes VM topology/backend I/O; mutation reservations precede the
 domain. Never retain filesystem I/O leases across Transfer callbacks or VM locks

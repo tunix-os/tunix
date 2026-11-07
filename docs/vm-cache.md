@@ -240,12 +240,13 @@ Cache batch size is independent of one device command. Readahead and canonical
 fills cover up to 64 pages, while writeback groups up to 128 adjacent logical
 pages. The physical adapter preserves canonical sector masks, including partial
 physical-page ownership. Each device command is still limited by its geometry
-and the prepaid gather/scatter area (up to 256 KiB for NVMe, 64 KiB for AHCI). AHCI remains
-non-NCQ; the common window does not invent hardware concurrency there.
+and the prepaid gather/scatter area (up to 256 KiB for NVMe, 64 KiB for AHCI).
+AHCI remains non-NCQ; the common window does not invent hardware concurrency there.
 
 Bulk reads and writes use ordinary credits. When a window is entirely refused,
 the helper may borrow one prepaid progress credit; accepted requests are never
-replayed. Drivers keep two reserved 64-KiB staging slots per AHCI port or NVMe namespace/queue.
+replayed. Drivers keep two reserved 64-KiB staging slots per AHCI port or NVMe
+namespace/queue.
 Larger ordinary requests split into reserved-size unsubmitted spans on refusal.
 An error stops new admission and drains every accepted ticket. Unknown retirement
 poisons and retains the media owner. Single-page demand reads retain their explicit
@@ -618,3 +619,13 @@ not proof that all resident pages are unevictable. The generic invalidation API
 keeps nonblocking behavior by default; opting into serialization waits never
 bypasses dirty pages, frame pins, freeze or ownership checks, and requires the
 caller to hold no contents lease or lock needed by the pending I/O.
+
+
+The ownership index hashes physical pages and retains an eight-bit sector mask
+plus logical offsets for each owner. An aligned 4-KiB page normally contributes
+one node instead of eight. Disjoint 1/2-KiB data or metadata neighbors can share
+a physical page; overlapping claims, including inactive write reservations,
+remain forbidden. Only active owners participate in raw-I/O routing and physical
+writeback masks. Unaligned partitions, fragmented layouts and holes use the same
+representation. Domain admission, alias locking and physical-writeback ordering
+are unchanged; the index does not create a second writable copy.

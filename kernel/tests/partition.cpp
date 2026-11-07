@@ -204,6 +204,39 @@ void self_test() {
         require(!cache::acquire_resident(a.cache, 0, page) && page.data()[0] == old_byte);
         page.reset();
         require(!a.retire_range(0, 1) && !domain->pages);
+        // Inactive ownership excludes overlap without masking physical I/O.
+        // Disjoint small-file blocks share one physical page and retire separately.
+        const auto aligned = (4096 - domain->base() % 4096) % 4096;
+        const auto shared_page = (domain->base() + aligned) / 4096;
+        replacements[0] = {};
+        replacements[0].valid = 1024;
+        replacements[0].layout.count = 1;
+        replacements[0].layout.extents[0] = {aligned, 0, 1024};
+        require(!writer.read(aligned, replacements[0].data, 1024));
+        replacements[1] = replacements[0];
+        file_pages::WriteBatch neighbor;
+        require(!batch.prepare(a, replacements, 1));
+        require(neighbor.prepare(b, replacements + 1, 1) == -TU_EIO);
+        neighbor.finish();
+        require(!domain->owned_mask(shared_page));
+        replacements[1].layout.extents[0].disk += 1024;
+        require(!writer.read(aligned + 1024, replacements[1].data, 1024));
+        require(!neighbor.prepare(b, replacements + 1, 1));
+        require(!domain->owned_mask(shared_page) && domain->pages == 2);
+        require(!domain->reserve(1) && !batch.publish());
+        cache::end_publication(*backing);
+        batch.finish();
+        require(domain->owned_mask(shared_page) == 3);
+        require(!domain->reserve(1) && !neighbor.publish());
+        cache::end_publication(*backing);
+        neighbor.finish();
+        require(domain->owned_mask(shared_page) == 15);
+        uint8_t routed;
+        require(!writer.read(aligned + 1024, &routed, 1) && routed == replacements[1].data[0]);
+        require(!domain->sync() && !a.retire_range(0, 1));
+        require(domain->owned_mask(shared_page) == 12);
+        require(!b.retire_range(0, 1) && !domain->owned_mask(shared_page) && !domain->pages);
+        console::write("vfs: grouped physical ownership, inactive overlap and subpage retirement passed\n");
         memory::deallocate(replacements);
         console::write("vfs: canonical replacement prepare/cancel/publication passed\n");
 

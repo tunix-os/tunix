@@ -1190,3 +1190,109 @@ service profiles passed; Doxygen reported no warnings. These are functional KVM
 results, not physical N100
 qualification or a speed claim; final controls and attribution belong to V16.6.
 Evidence: `build/v16-5-nvme-matrix/` and the ordinary filesystem/power fixture logs.
+
+
+## V16.6: final cache ownership and qualification
+
+Physical ownership is indexed once per physical page, retaining sector masks and
+logical offsets for partial neighbors. The obsolete promotion parameter is gone.
+The shared pipeline defaults remain 64-page read and 128-page writeback windows,
+with up to four in-flight requests; device geometry independently caps commands.
+The runtime controls in `vm-cache.md` remain available for comparisons.
+
+Final profiling-disabled controls used two vCPUs pinned to 9950X CPUs 1/2, helpers
+0/8/16/24, 1-GiB RAM, 4-KiB ext2 and QEMU NVMe with host cache=writeback. VMs ran
+sequentially without builds/stress. Both controls passed exact persisted bytes,
+clean e2fsck and affinity checks; their profiling snapshots contain zero rows.
+These are single emulator samples, not native SSD throughput or confidence intervals.
+
+| Operation | V16.3, 160 MiB | Final, 160 MiB | V16.3, 4 GiB | Final, 4 GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Create + fsync | 0.274772 s | 0.253330 s | 7.239024 s | 6.601194 s |
+| Overwrite + fsync | 0.202083 s | 0.162951 s | 5.236447 s | 4.235157 s |
+| First read-only pass | 0.155819 s | 0.130075 s | 4.025112 s | 3.895737 s |
+
+The separate 4-GiB unlink took 0.215277 s. Relative to V15.7's NVMe controls,
+create/overwrite/read-only fell by about 46%/64%/36%. First read-only means the
+first unverified read phase after the fixture's two verification passes, not a
+cold host-cache measurement. The final overwrite read-only pass took 4.302572 s;
+there is still variability and a substantial peer gap.
+
+### Detailed attribution
+
+The separate 4-GiB profile passed byte/fsck checks with `invalid=0`. Overwrite
+commands averaged 240 KiB, with submission-sampled depths 1.32/1.34 and peak three
+on the two queues. Larger commands carry more bytes in flight than the previous
+63-KiB commands, but this is not evidence of full queue utilization. Read-only
+commands averaged about 84 KiB and depth approximately one.
+
+First read-only recorded 47 managed allocations and 104 shootdowns; overwrite
+recorded 71/185. These costs are now small, compared with V15.7's repeated
+per-operation mappings. Overwrite retained 133,171 mapping walks and 2,363,383
+allocation validations; their exclusive CPU costs were about 0.041/0.116 s.
+The NVMe lock scope consumed about 0.011 s, and owned-RAM NVMe copies 0.127 s.
+
+Remaining CPU costs concentrate in canonical page transitions: overwrite
+reservation/retirement consumed about 0.705/0.628 s exclusive CPU, while first
+read-only fill/retirement consumed 0.831/0.714 s. Each streamed page still crosses
+individual cache, reverse-map and physical-alias retirement boundaries. Grouping
+the ownership index alone does not eliminate those transitions, and its isolated
+speed contribution was not measured. Future work should batch those generic VM
+transitions and improve sustained read overlap, rather than assume NVMe queue
+locking or SIMD copies explain the remaining gap. Nested CPU/wall scopes overlap
+and must not be added indiscriminately.
+
+### Functional coverage
+
+Full host tests and zero-warning Doxygen passed. Live coverage includes indexed
+1/2/4-KiB ext2 over AHCI/NVMe, FAT32, userspace, required MWAITX/AUTO/masked service
+execution, USB shells and multi-unit NIC restart on both IOMMU profiles. A live
+partition test verifies inactive overlap refusal, disjoint subpage publication,
+physical routing and independent retirement on BIOS/AMD and UEFI/Intel. The
+32-page residency workload passed concurrent I/O, 160-MiB operations and offline
+persistence/fsck. An abrupt unsynchronized stop preserved synchronized baseline
+bytes before and after fsck repair. Earlier V16.5 fault and power checks cover
+the same final driver/IRQ implementation.
+
+Evidence: `build/v16-6-nvme-{control-160,control-4096,deep-4096,pressure-160}` and
+the ordinary functional fixture directories. Commands, image hashes,
+affinity, serial, profile/cache counters and offline checks are retained; verified
+large images and traces can be reduced to hashes and compact summaries. The N100
+was not rebooted for V16; older physical results do not qualify the new queues.
+
+A profiling-disabled 160-MiB tuning control set `vm.read_inflight=1`,
+`vm.write_inflight=1`, `vm.readahead_pages=16` and `vm.writeback_pages=16`. Its
+create/overwrite/read-only times were 0.746971/0.256884/0.167866 s, versus the
+defaults' 0.253330/0.162951/0.130075 s. This supports retaining the wider defaults
+for this workload, but changes several controls together and is not an isolated
+per-knob or statistical result. Evidence: `build/v16-6-nvme-serial-160/`.
+
+
+### Fresh peer controls
+
+The same pinned NVMe fixtures, 1-GiB guest memory, 4-KiB ext2 geometry and fsbench
+source were rerun sequentially after Tunix. All passed exact bytes, clean e2fsck
+and affinity checks. Linux uses the retained checksum-pinned 7.2.13 kernel build;
+FreeBSD uses 15.0-RELEASE.
+
+| 4-GiB operation | Final Tunix | Linux ext2 | Linux ext4 on ext2 | FreeBSD ext2fs |
+| --- | ---: | ---: | ---: | ---: |
+| Create + fsync | 6.601194 s | 1.185872 s | 1.157441 s | 2.750186 s |
+| Overwrite + fsync | 4.235157 s | 1.093403 s | 1.075823 s | 3.020204 s |
+| First read-only pass | 3.895737 s | 0.866436 s | 0.811866 s | 3.021319 s |
+| Separate unlink | 0.215277 s | 0.037933 s | 0.034589 s | 0.120747 s |
+
+Tunix remains approximately 5.6x/3.9x/4.5x slower than Linux ext2 on the three
+streaming operations. V16 removes the dominant temporary-mapping behavior and
+establishes common range/canonical/completion interfaces; it does not close the
+peer performance gap. OS cache policies, compiler/libc choices, guest startup and
+flush/FUA behavior differ. Linux uses translated AMD-Vi domains; FreeBSD does not
+attach its IOMMU driver in this fixture, so protection coverage is not equivalent.
+The host can cache all backing files; none of these numbers represents native SSD
+performance. Evidence: `build/v16-6-{linux-ext2,linux-ext4,freebsd-ext2}-nvme-4096/`.
+
+Whole-workload QEMU traces observed peak outstanding requests of 3 for the Tunix
+control, 115 for Linux ext2, 61 for Linux ext4-on-ext2 and 31 for FreeBSD. All
+summaries had zero unmatched completions or duplicate submissions. These peaks
+span startup and every operation; they are not phase-local utilization or physical
+latency measurements. The small Tunix window remains a limit on overlap.

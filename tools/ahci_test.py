@@ -377,7 +377,8 @@ def run(args):
                     media_ready = (args.profile != 'partitions' or
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
-                                   'partition-test: selective sync, completed dependencies and fallback closure passed' in text)
+                                   'partition-test: selective sync, completed dependencies and fallback closure passed' in text and
+                                   'vfs: grouped physical ownership, inactive overlap and subpage retirement passed' in text)
                     images_ready = (args.profile not in ('ext2', 'exec') or
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
                     busybox_ready = (not args.busybox_default or

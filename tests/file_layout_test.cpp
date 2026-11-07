@@ -36,6 +36,41 @@ int main() {
     assert(p.valid());
     p.extents[0].bytes = 1;
     assert(!p.valid());
+    using kernel::file_pages::Ownership;
+    using kernel::file_pages::ownership;
+    Ownership owners[8];
+    unsigned count;
+    assert(ownership(merged, 0, owners, count) && count == 1);
+    assert(owners[0].page == 2 && owners[0].mask == 255);
+    for (unsigned i = 0; i < 8; ++i)
+        assert(owners[0].offsets[i] == i);
+    // A sector-aligned partition need not be aligned to a physical cache page.
+    assert(ownership(merged, 512, owners, count) && count == 2);
+    assert(owners[0].mask == 254 && owners[1].mask == 1 && owners[1].offsets[0] == 7);
+    assert(!ownership(merged, 1, owners, count));
+    assert(!ownership(merged, UINT64_MAX - 511, owners, count));
+    Layout neighbor = {{{8192, 0, 1024}}, 1};
+    assert(ownership(neighbor, 0, owners, count) && count == 1 && owners[0].mask == 3);
+    auto first_mask = owners[0].mask;
+    neighbor.extents[0].disk += 1024;
+    assert(ownership(neighbor, 0, owners, count) && !(first_mask & owners[0].mask));
+    neighbor.extents[0].disk -= 512;
+    assert(ownership(neighbor, 0, owners, count) && (first_mask & owners[0].mask));
+    // Every fragmented sector routes to its own logical offset, including holes.
+    for (unsigned mask = 0; mask < 256; ++mask)
+        for (unsigned shift = 0; shift < 8; ++shift) {
+            Layout fragmented;
+            for (unsigned i = 0; i < 8; ++i)
+                if (mask & (1u << i))
+                    fragmented.extents[fragmented.count++] = {uint64_t(i * 8192), i * 512, 512};
+            assert(ownership(fragmented, shift * 512, owners, count));
+            assert(count == fragmented.count);
+            for (unsigned i = 0; i < count; ++i) {
+                assert(owners[i].mask == (1u << shift));
+                assert(owners[i].page == fragmented.extents[i].disk / 4096);
+                assert(owners[i].offsets[shift] == fragmented.extents[i].offset / 512);
+            }
+        }
     using kernel::file_pages::Range;
     using kernel::file_pages::RangeCache;
 

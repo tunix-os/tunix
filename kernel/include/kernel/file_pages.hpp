@@ -48,8 +48,8 @@ struct Domain {
     block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
     Layout layouts[cache::io_pages]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
-    // Sector ownership sees eight keys per 4-KiB page. Keep its chains short
-    // at the expanded resident budget; this table is per mount, not per inode.
+    // Physical-page keys retain sector masks for subpage neighbors. Normally one
+    // node covers a resident page; this bounded table is per mount, not per inode.
     static constexpr unsigned alias_buckets = 8192;
     Alias* aliases[alias_buckets]{};
     SpinLock alias_lock;
