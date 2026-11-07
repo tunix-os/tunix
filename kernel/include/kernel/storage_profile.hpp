@@ -49,6 +49,9 @@ enum class Phase : unsigned {
     file_reserve,
     file_retire_page,
     ext2_file_prepare,
+    file_read_prepare,   ///< Detached admission and canonical reservation CPU.
+    file_write_prepare,  ///< Snapshot and asynchronous write submission CPU.
+    file_write_complete, ///< Completion collection and version publication CPU.
     count
 };
 constexpr unsigned banks = 9, cpus = 32, phases = unsigned(Phase::count);

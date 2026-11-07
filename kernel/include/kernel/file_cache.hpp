@@ -62,7 +62,13 @@ struct Object {
     unsigned descendant_reserved = 0; ///< Child publication credits, separate from our own.
     unsigned reserved_dirty = 0;      ///< Protected by the cache index and publication gate.
     thread::RwLock publication{};     ///< Excludes writeback during a prepared edit's publication.
-    Readahead readahead{};            ///< Predictor protected by the cache index.
+    /// Backend admission held. Drain before a sync snapshot and report cleaned
+    /// pages, so pressure callers count progress made by previously submitted I/O.
+    long (*drain_async_write)(void*, unsigned& completed) = nullptr;
+    bool (*collect_async_io)(void*) = nullptr; ///< Nonblocking admission; false retries later.
+    /// Optional caller-admitted persistent pipeline; true handles this observation.
+    bool (*observe_async_read)(void*, uint64_t start, uint64_t end, uint64_t limit) = nullptr;
+    Readahead readahead{};                           ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t) = nullptr; ///< Called outside cache locks.
     bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
     Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
@@ -139,6 +145,56 @@ private:
     friend long publish_replacements(Object&, ReplacementPin* const*, const void* const*, unsigned);
     friend void release_replacements(ReplacementPin* const*, unsigned);
     void* entry_ = nullptr;
+};
+
+/** Pinned, initially unread canonical destinations for detached read I/O.
+ * prepare leaves contents unlocked. lock revalidates that no intervening fill or
+ * writer initialized a page; finish publishes only after a successful locked
+ * device collection. Cancellation removes only our otherwise-unowned empty slots.
+ * The source owns layout/lifetime admission and serializes this object. */
+class ReadBatch {
+public:
+    ReadBatch() = default;
+    ReadBatch(const ReadBatch&) = delete;
+    ReadBatch& operator=(const ReadBatch&) = delete;
+    ~ReadBatch();
+    long prepare(Object&, uint64_t first, unsigned count);
+    bool lock();
+    void unlock(); ///< Release contents while keeping the pending reservation pins.
+    void finish(bool publish);
+    void* data(unsigned index) const;
+
+private:
+    Entry* entries_[io_pages]{};
+    unsigned count_ = 0, locked_ = 0;
+};
+
+/** Versioned immutable writeback snapshot. The caller owns the scratch buffer
+ * and layout pins through completion. Pending entries remain dirty/charged;
+ * completion cleans only matching versions, so concurrent redirtying survives.
+ * Caller serializes snapshot/flush/retirement through backend admission and
+ * revokes writable mappings before prepare; ordinary redirtying may continue. */
+class WritebackBatch {
+public:
+    static constexpr unsigned maximum = write_io_pages;
+    WritebackBatch() = default;
+    WritebackBatch(const WritebackBatch&) = delete;
+    WritebackBatch& operator=(const WritebackBatch&) = delete;
+    ~WritebackBatch();
+    long prepare(Object&, void* snapshot, unsigned maximum_pages);
+    unsigned finish(long error); ///< Number of matching dirty versions cleaned.
+
+    unsigned count() const {
+        return count_;
+    }
+
+    uint64_t page(unsigned index) const;
+
+private:
+    Object* object_ = nullptr;
+    Entry* entries_[maximum]{};
+    uint64_t versions_[maximum]{};
+    unsigned count_ = 0;
 };
 
 // A lease serializes page contents. Drop it before flush/reclaim or acquiring
@@ -305,6 +361,11 @@ struct Counters {
 };
 
 Counters counters();
+bool track_io(Object&); ///< Bounded collector registration, retains the backing identity.
+void untrack_io(Object&);
+/// Account externally owned canonical read flights in the ordinary cache counters.
+void submitted_read(unsigned pages);
+void completed_read(bool published, unsigned failed_pages = 0);
 /// Second-chance replacement policy, called under the managed owner gate.
 bool cold(Object&, uint64_t page);
 /// Record completed managed retirement; the owner holds exclusive domain admission.

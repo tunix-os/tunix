@@ -171,6 +171,68 @@ long device_io(Object& object, uint64_t offset, void* data, size_t bytes, bool w
     return bytes_io(*static_cast<Backing*>(object.context), offset, data, bytes, write);
 }
 
+DeviceRead::~DeviceRead() {
+    if (object_)
+        debug::panic("cache", "live read flight destroyed");
+}
+
+long DeviceRead::start(Object& object, const block::ReadSpan* spans, unsigned count, unsigned depth,
+                       uint64_t owner) {
+    if (object_ || __atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner ||
+        (!owner && !__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
+        return -TU_EACCES;
+    if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
+        return error;
+    auto& b = *static_cast<Backing*>(object.context);
+    if (!b.readers.lock())
+        return -TU_EINTR;
+    retain(object);
+    object_ = &object;
+    window_ = new (storage_)
+        Window(*b.device, spans, count, b.read_buffer.base, b.transfer_pages * page_size, depth,
+               owner ? &b.owner : nullptr, x86::copy_ram, block::Service::ordinary, false);
+    window_->submit_only();
+    const auto result = window_->result();
+    b.readers.unlock();
+    // Even an admission failure may retain accepted tickets. The caller always
+    // finishes an active owner before freeing spans or retrying demand I/O.
+    return result == block::Error::none ? 0 : -TU_EAGAIN;
+}
+
+long DeviceRead::finish(bool discard) {
+    return advance(true, discard);
+}
+
+long DeviceRead::advance(bool wait, bool discard) {
+    if (!object_)
+        return 0;
+    auto& b = *static_cast<Backing*>(object_->context);
+    if (!b.readers.lock())
+        debug::panic("cache", "cannot drain read flight");
+    if (discard)
+        window_->discard();
+    window_->advance(wait);
+    // An error still requires definitive drain of every accepted ticket.
+    if (window_->result() != block::Error::none)
+        (void)window_->finish();
+    if (!window_->done()) {
+        b.readers.unlock();
+        return 0;
+    }
+    const auto result = window_->result();
+    window_->~Window();
+    window_ = nullptr;
+    b.readers.unlock();
+    auto* object = object_;
+    object_ = nullptr;
+    if (result == block::Error::uncertain)
+        poison(*object, -TU_EIO);
+    release(object);
+    return result == block::Error::none                                        ? 0
+           : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
+}
+
 long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned count,
                         unsigned depth, uint64_t owner, bool demand) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_read, 0);
@@ -189,6 +251,62 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     backing.readers.unlock();
     if (result == block::Error::uncertain)
         poison(object, -TU_EIO);
+    return result == block::Error::none                                        ? 0
+           : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
+}
+
+DeviceWrite::~DeviceWrite() {
+    if (object_)
+        debug::panic("cache", "live write flight destroyed");
+}
+
+long DeviceWrite::start(Object& object, const block::WriteSpan* spans, unsigned count,
+                        unsigned depth, uint64_t owner) {
+    if (object_ || !owner || object.exclusive != owner || !object.writable)
+        return -TU_EACCES;
+    if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
+        return error;
+    auto& b = *static_cast<Backing*>(object.context);
+    if (!b.writers.lock())
+        return -TU_EINTR;
+    retain(object);
+    object_ = &object;
+    window_ = new (storage_)
+        Window(*b.device, spans, count, b.write_buffer.base, b.transfer_pages * page_size, depth,
+               &b.owner, x86::copy_ram, block::Service::ordinary, false);
+    window_->submit_only();
+    const auto result = window_->result();
+    b.writers.unlock();
+    return result == block::Error::none                                        ? 0
+           : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
+                                                                               : -TU_EIO;
+}
+
+long DeviceWrite::advance(bool wait) {
+    if (!object_)
+        return 0;
+    auto& b = *static_cast<Backing*>(object_->context);
+    if (!b.writers.lock())
+        debug::panic("cache", "cannot drain write flight");
+    if (wait)
+        window_->enable_progress();
+    window_->advance(wait);
+    if (window_->result() != block::Error::none)
+        (void)window_->finish();
+    if (!window_->done()) {
+        b.writers.unlock();
+        return 0;
+    }
+    const auto result = window_->result();
+    window_->~Window();
+    window_ = nullptr;
+    b.writers.unlock();
+    auto* object = object_;
+    object_ = nullptr;
+    if (result == block::Error::uncertain)
+        poison(*object, -TU_EIO);
+    release(object);
     return result == block::Error::none                                        ? 0
            : result == block::Error::busy || result == block::Error::no_memory ? -TU_EAGAIN
                                                                                : -TU_EIO;
@@ -296,7 +414,9 @@ Object* block_object(const block::Device& device) {
     const auto maximum = device.geometry.max_sectors / sectors;
     backing->object.max_io_pages = io_pages;
     backing->object.max_write_pages = write_io_pages;
-    backing->transfer_pages = maximum < block::range_scratch_limit / page_size ? maximum : block::range_scratch_limit / page_size;
+    backing->transfer_pages = maximum < block::range_scratch_limit / page_size
+                                  ? maximum
+                                  : block::range_scratch_limit / page_size;
     backing->read_buffer = memory::allocate_pages(backing->transfer_pages);
     backing->write_buffer = memory::allocate_pages(backing->transfer_pages);
     if (!backing->read_buffer.base || !backing->write_buffer.base) {

@@ -49,6 +49,8 @@ Setting settings[count] = {
     {"vm.scratch_backing", "pages", 0, 16384, 0, 0, false},
     {"vm.range_mapping", "bool", 0, 1, 1, 1},
     {"vm.page_batch_pages", "pages", 1, 64, 32, 32},
+    {"vm.read_ahead_windows", "windows", 0, 4, 4, 4},
+    {"vm.write_ahead_windows", "windows", 0, 2, 2, 2},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;

@@ -671,3 +671,45 @@ their own bounded groups. Scalar lease APIs and single-page fallback remain;
 physical-shadow cleanup and some frame/pin bookkeeping still operate per page.
 Persistent asynchronous I/O ownership and deeper sustained overlap are separate
 work, unchanged by these transitions.
+
+## Persistent I/O windows
+
+Canonical file reads and buffered writeback can retain device tickets across
+application calls. The common block `RangeWindow` is also used by synchronous
+range I/O: it refills completed slots, supports out-of-order completion, and drains
+every accepted request after an error. Speculation uses ordinary device credits;
+foreground write drains may use the existing reserved progress credit. No request
+with an unknown result is replayed.
+
+A source may retain four read windows of up to 64 pages and two write snapshots of
+up to 128 pages. Pending pages are charged to the filesystem residency budget,
+with combined pending ownership capped at half that budget. Runtime controls are
+listed in [runtime tuning](runtime-tuning.md). A bounded registry of 16 active
+sources retains their identities; the existing cache worker collects completions
+every 10 ms when backend/domain admission is available. Registry or memory pressure
+falls back to ordinary demand and writeback. No filesystem/cache lock remains held
+between window calls.
+
+Read destinations stay private and uninitialized until collection. A generation
+change, cancellation or intervening writer prevents publication. Cancellation
+abandons only unsubmitted work; accepted reads drain through driver-owned staging.
+Reclaim can cancel pending reads. Sequential refill reserves a full window rather
+than shrinking commands to the amount consumed by one application read.
+
+Write snapshots retain page versions and layout pins. Pending pages remain dirty
+and charged; completion cleans only unchanged versions. A page cannot enter a
+second write snapshot until its earlier request retires. This preserves disk write
+ordering while allowing the application to redirty its cached contents. Snapshot
+storage uses the shared scratch pool; device submissions own their DMA staging.
+Explicit sync drains outstanding writes before taking its dirty snapshot and
+issuing the normal persistence fence. Pressure completion counts pages cleaned
+by previously submitted windows as progress, even if no new batch is needed.
+Layout retirement, truncate, destruction and
+reclaim drain writes before releasing their storage. Read-only cancellation does
+not imply that writes can be cancelled.
+
+Buffered canonical writes initiate this overlap. Mapped-only dirtying and other
+filesystem adapters continue to use their existing background/sync callbacks.
+The domain gate still serializes preparation and collection; this is bounded
+asynchronous I/O ownership, not lock-free filesystem access. Profiling separates
+read preparation, write preparation and write completion from page-fill counters.

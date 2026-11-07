@@ -1,4 +1,5 @@
 #include <kernel/block_device.hpp>
+#include <kernel/block_range.hpp>
 #include <cassert>
 #include <cstring>
 #include <cstdio>
@@ -16,7 +17,7 @@ struct Backend {
     unsigned char disk[32 * 8192]{};
     unsigned submitted = 0, retired = 0, active = 0, peak = 0, reserved = 0;
     uint64_t sequence = 0;
-    bool refuse_ordinary = false, fail = false, uncertain = false;
+    bool refuse_ordinary = false, fail = false, uncertain = false, discard = false;
 };
 
 int main() {
@@ -51,7 +52,7 @@ int main() {
                        assert(s.live && s.generation == ticket.generation && s.ready);
                        // Keep the first request unfinished while later completions refill
                        // the window. Waiting for the whole first batch fails this check.
-                       if (ticket.generation == 1 && !b.refuse_ordinary && !b.fail)
+                       if (ticket.generation == 1 && !b.refuse_ordinary && !b.fail && !b.discard)
                            assert(b.submitted == 32);
                        if (b.fail)
                            return Error::io;
@@ -124,6 +125,64 @@ int main() {
                Error::none);
         assert(b.submitted == 32 && b.retired == 32 && !b.active);
         assert(!std::memcmp(input, output, sizeof(input)));
+    }
+    // Submission returns with every ticket retained and no destination touched.
+    // Out-of-order completions continue to refill after resuming the same owner.
+    b = {};
+    std::memset(output, 0x77, sizeof(output));
+    {
+        detail::RangeWindow<false, ReadSpan> window(*device, reads, 32, scratch, sizeof(scratch), 4,
+                                                    &owner, copy, Service::ordinary);
+        window.submit_only();
+        assert(window.outstanding() == 4 && !window.done() && b.submitted == 4);
+        assert(b.sequence == 0 && output[0][0] == 0x77);
+        assert(window.finish() == Error::none && window.done() && !b.active);
+        assert(output[0][0] == 0 && b.retired == 32);
+    }
+    // Cancel only the unsubmitted suffix; accepted DMA drains without exposing
+    // stale bytes in a destination whose layout proof has been revoked.
+    b = {};
+    b.discard = true;
+    std::memset(output, 0x55, sizeof(output));
+    {
+        detail::RangeWindow<false, ReadSpan> window(*device, reads, 32, scratch, sizeof(scratch), 4,
+                                                    &owner, copy, Service::ordinary);
+        window.submit_only();
+        window.discard();
+        assert(window.finish() == Error::none && window.done());
+        assert(b.submitted == 4 && b.retired == 4 && !b.active);
+        for (const auto& page : output)
+            for (auto byte : page)
+                assert(byte == 0x55);
+    }
+    b = {};
+    b.refuse_ordinary = true;
+    {
+        detail::RangeWindow<false, ReadSpan> speculative(*device, reads, 32, scratch,
+                                                         sizeof(scratch), 4, &owner, copy,
+                                                         Service::ordinary, false);
+        speculative.submit_only();
+        assert(speculative.done() && speculative.finish() == Error::no_memory);
+        assert(!b.submitted && !b.reserved && !b.active);
+    }
+    // Partial admission must retain its suffix when ordinary credits disappear.
+    // A later blocking drain can use reserved progress without replaying writes.
+    b = {};
+    b.discard = true; // Disable the out-of-order-only fixture assertion.
+    {
+        detail::RangeWindow<true, WriteSpan> pending(*device, writes, 32, scratch, sizeof(scratch),
+                                                     4, &owner, copy, Service::ordinary, false);
+        pending.submit_only();
+        assert(b.submitted == 4);
+        b.refuse_ordinary = true;
+        for (auto& slot : b.slots)
+            slot.ready = true;
+        pending.advance(false);
+        assert(!pending.done() && !b.active && b.retired == 4);
+        assert(pending.result() == Error::none);
+        pending.enable_progress();
+        assert(pending.finish() == Error::none && pending.done());
+        assert(b.submitted == 32 && b.retired == 32 && b.reserved == 28);
     }
     b = {};
     b.fail = true;

@@ -22,6 +22,8 @@ class ReadOnlyView;
 namespace kernel::file_pages {
 struct Source;
 struct Resident;
+struct ReadAhead;
+struct WriteBehind;
 
 /** Per-filesystem coherence boundary. Independent ext2 publications share the
  * gate; alias changes, fills, writeback and VM retirement require exclusivity.
@@ -43,6 +45,8 @@ struct Domain {
     bool metadata_dependencies = false;
     bool full_sync_required = true; ///< Unknown/retired dependency owners require closure.
     unsigned pages = 0;
+    unsigned pending_writes = 0; ///< Versioned snapshots still charged to dirty residency.
+    unsigned pending_reads = 0;  ///< Included in pages; capped to preserve demand headroom.
     unsigned writeback_turn = 0; ///< Fair bounded progress across inode and physical owners.
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
@@ -133,7 +137,16 @@ struct Source {
     void* context = nullptr;
     long (*layout)(void*, uint64_t, Layout&) = nullptr;
     RangeCache::Map range =
-        nullptr;              ///< Optional contiguous/hole backend; legacy page fallback remains.
+        nullptr; ///< Optional contiguous/hole backend; legacy page fallback remains.
+    WriteBehind* write_behind = nullptr; ///< Buffered write snapshots; Domain-exclusive.
+    long collect_writes(bool wait, unsigned* completed = nullptr);
+    void schedule_writes();
+    bool pending_io() const;
+    ReadAhead* read_ahead = nullptr; ///< Lazy persistent request ledger; Domain-exclusive.
+    uint64_t previous_read_end = UINT64_MAX;
+    /// Collect matching pending pages, or all on mutation/retirement. Domain held.
+    void collect_reads(uint64_t page = UINT64_MAX, bool discard = false, bool wait = true);
+    bool schedule_reads(uint64_t start, uint64_t end);
     RangeCache layout_ranges; ///< Domain-exclusive, inode-incarnation-local proofs.
 
     void invalidate_layout() {

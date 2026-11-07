@@ -8,6 +8,7 @@
 #include <kernel/user_memory.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/scratch.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/thread.hpp>
 #include <new>
@@ -34,6 +35,41 @@ struct Resident {
     unsigned valid = 4096; ///< Published EOF prefix, independent of delayed inode metadata copy.
     bool active = true;    ///< Release-published only after canonical replacement is dirty.
     unsigned preparations = 0; ///< Domain-exclusive reservations prevent eviction/revocation.
+};
+
+/** Driver tickets retain DMA staging, not pointers into these cache frames.
+ * Only collection under Domain + ordered contents locks copies completed bytes.
+ * Pending residents reserve capacity but publish no physical alias ownership. */
+struct ReadAhead {
+    struct Window {
+        cache::ReadBatch pages;
+        cache::DeviceRead device;
+        block::ReadSpan spans[cache::io_pages * 8];
+        Resident* residents[cache::io_pages]{};
+        uint64_t first = 0, generation = 0;
+        unsigned count = 0;
+        bool cancelled = false;
+    } windows[4];
+
+    uint64_t horizon = 0;
+    unsigned active = 0;
+};
+
+/** Layout-pinned write snapshots outlive the preparing syscall. Data remains
+ * dirty until completion validates its version; no second flight may snapshot
+ * the same entry meanwhile. Retirement drains before releasing physical blocks. */
+struct WriteBehind {
+    struct Window {
+        cache::WritebackBatch pages;
+        cache::DeviceWrite device;
+        memory::ScratchAllocation snapshot;
+        block::WriteSpan spans[block::read_span_limit];
+        Resident* residents[cache::write_io_pages]{};
+        bool active = false;
+        long error = 0; ///< Admission failure before a device ticket exists.
+    } windows[2];
+
+    unsigned active = 0;
 };
 
 namespace {
@@ -388,6 +424,8 @@ long remove_pages(Resident* const* residents, unsigned count, bool replacement =
     auto& s = *residents[0]->source;
     auto& d = *s.domain;
     const auto first = residents[0]->page;
+    if (auto error = s.collect_writes(true))
+        return error;
     for (unsigned i = 0; i < count; ++i)
         if (residents[i]->preparations)
             return -TU_EBUSY;
@@ -472,6 +510,284 @@ WriteBatch::~WriteBatch() {
         debug::panic("file-cache", "unfinished canonical reservation");
 }
 
+bool Source::pending_io() const {
+    return (read_ahead && read_ahead->active) || (write_behind && write_behind->active);
+}
+
+long Source::collect_writes(bool wait, unsigned* completed) {
+    if (!write_behind || !write_behind->active)
+        return 0;
+    storage_profile::Scope profile(storage_profile::Phase::file_write_complete);
+    long error = 0;
+    for (auto& w : write_behind->windows) {
+        if (!w.active)
+            continue;
+        const auto result = w.error ? w.error : w.device.advance(wait);
+        if (w.device.active())
+            continue;
+        const auto count = w.pages.count();
+        for (unsigned i = 0; i < count; ++i) {
+            --w.residents[i]->preparations;
+            w.residents[i] = nullptr;
+        }
+        domain->pending_writes -= count;
+        const auto cleaned = w.pages.finish(result);
+        if (completed)
+            *completed += cleaned;
+        // Driver submit owns a snapshot; this scratch never backs device DMA.
+        // Even a quarantined driver ticket retains its own independent staging.
+        if (!memory::release_scratch(w.snapshot))
+            debug::panic("file-cache", "lost write snapshot storage");
+        w.active = false;
+        --write_behind->active;
+        if (result && result != -TU_EAGAIN) {
+            domain->writer->poison(result);
+            error = result;
+        }
+    }
+    if (!pending_io())
+        cache::untrack_io(cache);
+    return error;
+}
+
+void Source::schedule_writes() {
+    storage_profile::Scope profile(storage_profile::Phase::file_write_prepare);
+    const auto windows = unsigned(tuning::get(tuning::write_ahead_windows));
+    if (!domain->writer || closed || collect_writes(false) || !windows ||
+        __atomic_load_n(&cache.failure, __ATOMIC_ACQUIRE))
+        return;
+    constexpr auto count = cache::write_io_pages;
+    const auto limit = residency_limit();
+    if (count > limit / 2 || __atomic_load_n(&cache.dirty_pages, __ATOMIC_ACQUIRE) < count)
+        return;
+    if (!write_behind) {
+        auto* storage = memory::allocate(sizeof(WriteBehind));
+        if (!storage)
+            return;
+        write_behind = new (storage) WriteBehind;
+    }
+    auto& d = *domain;
+    auto& pipeline = *write_behind;
+    for (unsigned slot = 0; slot < windows; ++slot) {
+        auto& w = pipeline.windows[slot];
+        if (w.active || d.pending_reads + d.pending_writes + count > limit / 2)
+            continue;
+        unsigned pending = 0;
+        for (const auto& flight : pipeline.windows)
+            if (flight.active)
+                pending += flight.pages.count();
+        if (__atomic_load_n(&cache.dirty_pages, __ATOMIC_ACQUIRE) < pending + count)
+            break;
+        if (user::revoke_file(*this, 0, UINT64_MAX, user::FileRevoke::write_protect) ||
+            !cache::track_io(cache))
+            break;
+        w.snapshot = memory::acquire_scratch(count);
+        if (!w.snapshot.base)
+            break;
+        const auto prepared = w.pages.prepare(cache, w.snapshot.base, count);
+        if (prepared) {
+            if (!memory::release_scratch(w.snapshot))
+                debug::panic("file-cache", "write snapshot allocation rollback");
+            break;
+        }
+        unsigned spans = 0, pinned = 0;
+        long error = 0;
+        for (unsigned i = 0; i < w.pages.count(); ++i) {
+            auto* r = find(*this, w.pages.page(i));
+            if (!r || !r->active) {
+                error = -TU_EIO;
+                break;
+            }
+            w.residents[i] = r;
+            ++r->preparations;
+            ++pinned;
+            auto* data = static_cast<uint8_t*>(w.snapshot.base) + i * 4096;
+            for (unsigned byte = r->valid; byte < 4096; ++byte)
+                data[byte] = 0;
+            for (unsigned j = 0; j < r->layout.count; ++j) {
+                const auto& e = r->layout.extents[j];
+                if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
+                    error = -TU_EIO;
+                    break;
+                }
+                w.spans[spans++] = {d.base() + e.disk, data + e.offset, e.bytes};
+            }
+            if (error)
+                break;
+        }
+        if (error) {
+            for (unsigned i = 0; i < pinned; ++i) {
+                --w.residents[i]->preparations;
+                w.residents[i] = nullptr;
+            }
+            w.pages.finish(error);
+            (void)memory::release_scratch(w.snapshot);
+            d.writer->poison(error);
+            break;
+        }
+        w.error = 0;
+        w.active = true;
+        ++pipeline.active;
+        d.pending_writes += w.pages.count();
+        if (spans)
+            error = w.device.start(*d.backing(), w.spans, spans,
+                                   unsigned(tuning::get(tuning::write_inflight)), d.epoch());
+        if (error && !w.device.active())
+            w.error = error;
+        if (error || !spans)
+            (void)collect_writes(true);
+        if (error)
+            break;
+    }
+    if (!pending_io())
+        cache::untrack_io(cache);
+}
+
+void Source::collect_reads(uint64_t page, bool discard, bool wait) {
+    if (!read_ahead || !read_ahead->active)
+        return;
+    auto& d = *domain;
+    for (auto& w : read_ahead->windows) {
+        if (!w.count || (page != UINT64_MAX && (page < w.first || page - w.first >= w.count)))
+            continue;
+        storage_profile::Scope profile(storage_profile::Phase::file_fill, w.count * 4096);
+        w.cancelled |= !w.pages.lock();
+        w.cancelled |= discard || closed || w.generation != layout_ranges.generation();
+        const auto error = w.device.advance(wait, w.cancelled);
+        if (w.device.active()) {
+            w.pages.unlock();
+            continue;
+        }
+        bool valid = !w.cancelled && !error;
+        if (valid)
+            valid = !attach_many(w.residents, w.count);
+        for (unsigned i = 0; i < w.count; ++i) {
+            auto* resident = w.residents[i];
+            --resident->preparations;
+            if (valid) {
+                resident->active = true;
+            } else {
+                unlink_resident(*resident); // No alias was installed on refusal.
+            }
+            w.residents[i] = nullptr;
+        }
+        d.pending_reads -= w.count;
+        cache::completed_read(valid, error ? w.count : 0);
+        w.pages.finish(valid);
+        w.count = 0;
+        --read_ahead->active;
+    }
+    if (!pending_io())
+        cache::untrack_io(cache);
+}
+
+bool Source::schedule_reads(uint64_t start, uint64_t end) {
+    storage_profile::Scope profile(storage_profile::Phase::file_read_prepare, end - start);
+    const auto windows = unsigned(tuning::get(tuning::read_ahead_windows));
+    if (!windows)
+        return false;
+    if (start >= end || start % 4096 || end % 4096)
+        return true;
+    const bool sequential = previous_read_end == start;
+    previous_read_end = end;
+    if (!sequential) {
+        collect_reads(UINT64_MAX, true);
+        if (read_ahead)
+            read_ahead->horizon = end / 4096;
+        return true;
+    }
+    const auto width = unsigned(tuning::get(tuning::readahead_pages));
+    const auto limit = residency_limit();
+    // Leave at least half the mount's residency available for ordinary demand.
+    const auto eof = size / 4096;
+    if (end / 4096 >= eof || !width || width > limit / 2 ||
+        (domain->writer && __atomic_load_n(&domain->backing()->dirty_pages, __ATOMIC_ACQUIRE)))
+        return true;
+    if (!read_ahead) {
+        auto* storage = memory::allocate(sizeof(ReadAhead));
+        if (!storage)
+            return true;
+        read_ahead = new (storage) ReadAhead;
+    }
+    auto& d = *domain;
+    auto& pipeline = *read_ahead;
+    auto at = pipeline.horizon > end / 4096 ? pipeline.horizon : end / 4096;
+    const auto target = end / 4096 + width * windows < eof ? end / 4096 + width * windows : eof;
+    for (auto& w : pipeline.windows) {
+        if (at >= target || d.pending_reads + d.pending_writes >= limit / 2)
+            break;
+        if (w.count)
+            continue;
+        while (at < target && find(*this, at))
+            ++at;
+        pipeline.horizon = at;
+        unsigned count = 0;
+        // Refill a full window, not the small amount consumed by this syscall.
+        // A small target increment must not collapse 256-KiB flights to 64 KiB.
+        while (count < width && at + count < eof && !find(*this, at + count))
+            ++count;
+        if (!count || count > limit / 2 - d.pending_reads - d.pending_writes)
+            break;
+        while (d.pages > limit - count)
+            if (d.trim_one())
+                return true;
+        if (map_range(at, count, d.layouts) || !cache::track_io(cache))
+            break;
+        unsigned made = 0;
+        for (; made < count; ++made) {
+            auto* storage = resident_storage(d);
+            if (!storage)
+                break;
+            auto* r = new (storage) Resident{this, at + made, d.layouts[made]};
+            r->active = false;
+            r->preparations = 1;
+            w.residents[made] = r;
+        }
+        if (made != count || w.pages.prepare(cache, at, count)) {
+            for (unsigned i = 0; i < made; ++i) {
+                release_resident(d, *w.residents[i]);
+                w.residents[i] = nullptr;
+            }
+            break;
+        }
+        unsigned spans = 0;
+        bool valid = true;
+        for (unsigned i = 0; i < count; ++i) {
+            auto* r = w.residents[i];
+            auto* output = static_cast<uint8_t*>(w.pages.data(i));
+            for (unsigned j = 0; j < 4096; ++j)
+                output[j] = 0;
+            for (unsigned j = 0; j < r->layout.count; ++j) {
+                const auto& e = r->layout.extents[j];
+                if (e.disk > d.length() || e.bytes > d.length() - e.disk) {
+                    valid = false;
+                    break;
+                }
+                w.spans[spans++] = {d.base() + e.disk, output + e.offset, e.bytes};
+            }
+            publish_resident(*r);
+        }
+        w.first = at;
+        w.count = count;
+        ++pipeline.active;
+        w.cancelled = false;
+        w.generation = layout_ranges.generation();
+        d.pending_reads += count;
+        cache::submitted_read(count);
+        if (!valid ||
+            (spans && w.device.start(*d.backing(), w.spans, spans,
+                                     unsigned(tuning::get(tuning::read_inflight)), d.epoch()))) {
+            collect_reads(at, true);
+            break;
+        }
+        at += count;
+        pipeline.horizon = at;
+    }
+    if (!pending_io())
+        cache::untrack_io(cache);
+    return true;
+}
+
 long WriteBatch::prepare(Source& s, const WritePage* replacement, unsigned count) {
     storage_profile::Scope profile(storage_profile::Phase::file_reserve, count * 4096);
     if (source || !replacement || !count || count > capacity || !s.domain->writer)
@@ -479,6 +795,7 @@ long WriteBatch::prepare(Source& s, const WritePage* replacement, unsigned count
     source = &s;
     input = replacement;
     auto& d = *s.domain;
+    s.collect_reads();
     for (unsigned i = 0; i < count; ++i) {
         const auto& in = input[i];
         if (!in.layout.valid() || !in.valid || in.valid > 4096 ||
@@ -587,6 +904,7 @@ void WriteBatch::finish() {
         page.resident = nullptr;
         page.created = false;
     }
+    source->schedule_writes();
     source = nullptr;
     input = nullptr;
     used = 0;
@@ -700,6 +1018,11 @@ long Domain::revoke_writers() {
 }
 
 long Domain::sync() {
+    for (auto* source = sources; source; source = source->next) {
+        if (auto error = source->collect_writes(true))
+            return error;
+        source->collect_reads(UINT64_MAX, true);
+    }
     if (auto error = revoke_writers())
         return error;
     for (auto* s = sources; s; s = s->next)
@@ -799,8 +1122,8 @@ long Domain::trim_one(Source* except) {
                     auto* next = find(*candidate->source, candidate->page + ahead);
                     if (!next)
                         break;
-                    const bool eligible = !next->preparations &&
-                                          cache::cold(candidate->source->cache, next->page);
+                    const bool eligible =
+                        !next->preparations && cache::cold(candidate->source->cache, next->page);
                     prefix &= eligible;
                     if (prefix)
                         batch[count++] = next;
@@ -874,6 +1197,31 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     cache.read_pages = fill_pages;
     cache.max_io_pages = cache::io_pages;
     cache.max_write_pages = cache::write_io_pages;
+    cache.collect_async_io = [](void* p) {
+        auto& s = *static_cast<Source*>(p);
+        unsigned token = 0;
+        if (s.enter && !s.try_enter_read)
+            return false;
+        if (s.try_enter_read && s.try_enter_read(s.context, token))
+            return false;
+        if (!s.domain->gate.try_lock()) {
+            if (s.try_enter_read)
+                s.leave(s.context, false, token);
+            return false;
+        }
+        s.collect_reads(UINT64_MAX, false, false);
+        (void)s.collect_writes(false);
+        s.domain->unlock();
+        if (s.try_enter_read)
+            s.leave(s.context, false, token);
+        return true;
+    };
+    cache.drain_async_write = [](void* p, unsigned& completed) {
+        return static_cast<Source*>(p)->collect_writes(true, &completed);
+    };
+    cache.observe_async_read = [](void* p, uint64_t start, uint64_t end, uint64_t) {
+        return static_cast<Source*>(p)->schedule_reads(start, end);
+    };
     cache.prepare_read_ahead = [](void* p, unsigned count) {
         auto& s = *static_cast<Source*>(p);
         auto& d = *s.domain;
@@ -967,7 +1315,11 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         if (!s.domain->gate.try_lock())
             return false;
         auto* r = find(s, page);
-        const auto ok = !s.closed && r && !remove_page(*r, true);
+        const bool existed = r != nullptr;
+        if (r && !r->active)
+            s.collect_reads(page, true);
+        r = find(s, page);
+        const auto ok = !s.closed && existed && (!r || !remove_page(*r, true));
         trim_descriptors(*s.domain);
         s.domain->unlock();
         return ok;
@@ -977,6 +1329,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
 }
 
 long Source::acquire(uint64_t page, cache::Lease& lease) {
+    collect_reads(page);
     if (closed || page > UINT64_MAX / 4096 || page * 4096 >= size)
         return -TU_ENXIO;
     auto error = cache::acquire(cache, page, lease);
@@ -1188,6 +1541,9 @@ long Source::retire_range(uint64_t first, uint64_t count) {
         return -TU_EINVAL;
     if (!count)
         return 0;
+    if (auto error = collect_writes(true))
+        return error;
+    collect_reads(UINT64_MAX, true);
     invalidate_layout();            // Before any fallible retirement or backend layout edit.
     cache::cancel_readahead(cache); // Queued mappings cannot survive storage reuse.
     const auto limit = unsigned(tuning::get(tuning::page_batch_pages));
@@ -1320,6 +1676,16 @@ void Source::destroy(bool abandon_unlinked_data) {
     // Closing admission and removing all indexed pages prevents new candidates.
     while (__atomic_load_n(&cache.references, __ATOMIC_ACQUIRE) != 1)
         thread::yield();
+    if (read_ahead) {
+        read_ahead->~ReadAhead();
+        memory::deallocate(read_ahead);
+        read_ahead = nullptr;
+    }
+    if (write_behind) {
+        write_behind->~WriteBehind();
+        memory::deallocate(write_behind);
+        write_behind = nullptr;
+    }
     domain = nullptr;
 }
 }

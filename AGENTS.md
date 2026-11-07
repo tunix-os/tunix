@@ -2458,3 +2458,17 @@ batch shootdown completes. Domain retirement scratch is prepaid, not kernel-stac
 storage. `vm.page_batch_pages` controls reservation/retirement granularity only.
 Run live cache/userspace and partition tests, indexed 1/2/4-KiB ext2, FAT32,
 low-residency storage, power/crash checks and the service wait matrix after changes.
+
+## Persistent cache I/O
+
+Read `docs/vm-cache.md` before changing detached cache windows. Read publication
+requires current layout generation and private destination contents; cancelled
+reads still drain accepted tickets. Write snapshots retain layout pins and dirty
+versions; never clean a redirtied page or recycle storage before completion.
+Explicit sync drains pending writes before its dirty snapshot and final fence.
+The cache worker collects idle completions through bounded retained source pins.
+`vm.read_ahead_windows=0` and `vm.write_ahead_windows=0` provide comparison paths;
+combined pending residency remains bounded. Validate cache lifecycle tests,
+indexed ext2 geometries, FAT32, power/crash recovery and sequential pinned NVMe
+controls after changing these contracts. Keep preparation/collection CPU separate
+when comparing storage profile counters.

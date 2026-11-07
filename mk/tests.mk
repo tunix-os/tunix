@@ -34,6 +34,8 @@ test-userspace test-user-irqs:
 	  --require 'servicefs: scoped private clones, provider retirement and stale replacement passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
 	  --require 'vfs: batched replacement allocation rollback, ordered publication and pin release passed' \
+	  --require 'vfs: detached read pins, writer precedence, cancellation and publication passed' \
+	  --require 'vfs: detached write snapshots, redirty versions and refused admission passed' \
 	  --require 'vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: thread affinity identity, authority, inheritance and placement passed' \

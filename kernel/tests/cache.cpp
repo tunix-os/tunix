@@ -386,6 +386,58 @@ void self_test() {
             page.reset();
         }
         require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        for (unsigned i = 0; i < 4; ++i)
+            require(!store(target, i * page_size, input[i], page_size));
+        WritebackBatch snapshot, duplicate;
+        require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 4);
+        require(duplicate.prepare(target, replacement_bytes, 4) == -TU_EAGAIN);
+        require(invalidate(target, 0, 4) == -TU_EBUSY);
+        // Completion may clean only the version copied into its private snapshot.
+        const uint8_t redirty = 123;
+        require(!store(target, page_size, &redirty, 1));
+        snapshot.finish(0);
+        require(target.dirty_pages == 1);
+        require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 1);
+        snapshot.finish(-TU_EAGAIN);
+        require(target.dirty_pages == 1 && !target.failure);
+        require(!snapshot.prepare(target, replacement_bytes, 4));
+        target.context = &snapshot;
+        target.completion_clean = true;
+        target.drain_async_write = [](void* p, unsigned& completed) -> long {
+            completed = static_cast<WritebackBatch*>(p)->finish(0);
+            return 0;
+        };
+        const auto detached_progress = writeback(target, 1);
+        require(!detached_progress.error && detached_progress.pages == 1 && !target.dirty_pages);
+        target.drain_async_write = nullptr;
+        target.context = &grouped;
+        require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        console::write(
+            "vfs: detached write snapshots, redirty versions and refused admission passed\n");
+        ReadBatch read_batch;
+        require(!read_batch.prepare(target, 0, 4));
+        require(acquire_resident(target, 0, page) == -TU_EAGAIN);
+        require(invalidate(target, 0, 4) == -TU_EBUSY);
+        // An intervening writer wins; cancelled reads cannot erase or overwrite it.
+        require(!store(target, page_size, input[0], page_size));
+        require(!read_batch.lock());
+        read_batch.finish(false);
+        require(!acquire_resident(target, 1, page) &&
+                page.data()[0] == static_cast<const uint8_t*>(input[0])[0]);
+        page.reset();
+        require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        require(!read_batch.prepare(target, 0, 4) && read_batch.lock());
+        for (unsigned i = 0; i < 4; ++i)
+            for (unsigned j = 0; j < page_size; ++j)
+                static_cast<uint8_t*>(read_batch.data(i))[j] = uint8_t(71 + i);
+        read_batch.finish(true);
+        for (unsigned i = 0; i < 4; ++i) {
+            require(!acquire_resident(target, i, page) && page.data()[0] == 71 + i);
+            page.reset();
+        }
+        require(!invalidate(target, 0, 4) && target.references == 1);
+        console::write(
+            "vfs: detached read pins, writer precedence, cancellation and publication passed\n");
         reclaim(maximum_capacity);
         require(memory::pages.free_pages() == frames_before);
         console::write(
@@ -1021,11 +1073,13 @@ void self_test() {
     require(aging_storage != nullptr);
     auto* aging = new (aging_storage) file_pages::Source;
     domain->lock();
-    aging->initialize(*domain, node, nullptr, 16 * page_size,
-                      [](void*, uint64_t, file_pages::Layout& layout) -> long {
-                          layout = {};
-                          return 0;
-                      }, nullptr);
+    aging->initialize(
+        *domain, node, nullptr, 16 * page_size,
+        [](void*, uint64_t, file_pages::Layout& layout) -> long {
+            layout = {};
+            return 0;
+        },
+        nullptr);
     for (unsigned i = 0; i < 16; ++i) {
         require(!aging->acquire(i, page));
         page.reset();
@@ -1039,7 +1093,8 @@ void self_test() {
     aging->destroy();
     aging->~Source();
     memory::deallocate(aging);
-    console::write("vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed\n");
+    console::write(
+        "vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed\n");
 
     struct RangeProbe {
         unsigned calls = 0;
@@ -1070,6 +1125,63 @@ void self_test() {
     ranged->~Source();
     memory::deallocate(range_storage);
     console::write("vfs: generation-scoped range mapping passed\n");
+    // The complete asynchronous source lifecycle also works for sparse windows,
+    // independent of device timing: pending capacity, generation cancellation,
+    // idle collection and pressure retirement all use production paths.
+    auto set_window = [](uint64_t value) {
+        tunix_sysctl_request request{};
+        request.version = TUNIX_SYSCTL_VERSION;
+        request.bytes = sizeof(request);
+        request.operation = TU_SYSCTL_WRITE;
+        request.value = value;
+        const char name[] = "vm.readahead_pages";
+        for (unsigned i = 0; i < sizeof(name); ++i)
+            request.name[i] = name[i];
+        require(!tuning::control(request));
+    };
+    const auto old_window = tuning::get(tuning::readahead_pages);
+    set_window(8);
+    auto* flight_storage = memory::allocate(sizeof(file_pages::Source));
+    require(flight_storage != nullptr);
+    auto* flight = new (flight_storage) file_pages::Source;
+    domain->lock();
+    flight->initialize(
+        *domain, node, nullptr, 128 * page_size,
+        [](void*, uint64_t, file_pages::Layout& layout) -> long {
+            layout = {};
+            return 0;
+        },
+        nullptr);
+    auto queue = [&] {
+        require(flight->schedule_reads(0, page_size));
+        require(flight->schedule_reads(page_size, 2 * page_size));
+        require(domain->pending_reads == 32 && domain->pages == 32);
+    };
+    queue();
+    require(acquire_resident(flight->cache, 2, page) == -TU_EAGAIN);
+    flight->invalidate_layout();
+    flight->collect_reads();
+    require(!domain->pending_reads && !domain->pages && flight->cache.references == 1);
+    queue();
+    domain->unlock();
+    require(flight->cache.collect_async_io(flight));
+    domain->lock();
+    require(!domain->pending_reads && domain->pages == 32);
+    require(!flight->acquire(2, page) && page.data()[0] == 0);
+    page.reset();
+    require(!flight->discard());
+    queue();
+    domain->unlock();
+    reclaim(maximum_capacity);
+    domain->lock();
+    require(!domain->pending_reads && !domain->pages && flight->cache.references == 1);
+    domain->unlock();
+    flight->destroy();
+    flight->~Source();
+    memory::deallocate(flight);
+    set_window(old_window);
+    console::write(
+        "vfs: asynchronous read generations, idle collection and pressure cancellation passed\n");
     domain->~Domain();
     memory::deallocate(storage);
     reclaim(maximum_capacity);

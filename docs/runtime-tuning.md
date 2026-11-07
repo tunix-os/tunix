@@ -21,9 +21,11 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
 | `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
 | `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
+| `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
+| `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |
 | `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
 | `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |
-| `vm.writeback_pages` | 128; 1–128 pages | Background and producer-assisted completion budget; explicit sync retains full drain semantics |
+| `vm.writeback_pages` | 128; 1–128 pages | New synchronous background/producer batches; retained asynchronous windows have separate bounds; explicit sync drains all |
 | `vm.dirty_background_percent` | 25; 1–74 percent | Early writeback threshold; clamped below the effective device hard limit |
 | `vm.dirty_device_pages` | 32768; 128–32768 pages | Caps each device's aggregate dirty/publication budget, additionally limited by `vm.dirty_percent` |
 | `vm.dirty_pause_us` | 100; 0–10000 us | Maximum proportional ext2 producer delay above background threshold; zero disables early producer help/delay, not hard admission |
@@ -84,3 +86,8 @@ comparisons; run VMs sequentially with the documented affinity and no concurrent
 builds. Keep command JSON, actual settings and source/image hashes with results.
 See [storage benchmarks](storage-benchmark.md). A larger budget is not necessarily
 faster: compare latency, throughput and contention, not only total completion time.
+
+Persistent cache I/O shares a cap of half the filesystem residency budget across
+pending reads and writes. Reducing a window knob stops new admission; accepted
+requests still retire. Small caches automatically use demand/background paths.
+These controls change overlap, not `fsync` or device-flush semantics.

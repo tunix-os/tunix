@@ -1380,3 +1380,87 @@ mixed writable-root power-off and unsynchronized-stop recovery. The targeted
 userspace/partition/filesystem checks and low-residency run were repeated after
 the speculative-retirement refinement. Doxygen builds without warnings.
 No new physical N100 qualification is claimed.
+
+## Persistent cache I/O overlap
+
+The follow-up uses the same synchronous/asynchronous block-window state machine
+for retained read tickets and versioned write snapshots. It preserves explicit
+sync/fence semantics. Runtime `vm.read_ahead_windows` and
+`vm.write_ahead_windows` permit same-image controls; zero selects the previous
+worker/background paths. See [VM/cache ownership](vm-cache.md#persistent-io-windows).
+
+Final NVMe runs use two KVM vCPUs pinned to 1/2 on the 9950X, helpers
+0/8/16/24, one VM at a time with no concurrent builds. Timings below are individual
+observations, not confidence intervals. Profiling-disabled controls retain trace,
+affinity and persistence checks; instrumented CPU/depth runs are separate.
+
+An initial read-window experiment regressed because it refilled only the pages
+consumed by each small application read, shrinking requests to 64 KiB. Full-window
+refill corrected that. The idle collector also prevents completed driver tickets
+from remaining held when an application stops reading. Rejected speculative work
+falls back to demand I/O, with no reserved-credit consumption.
+
+The read-only intermediate profile (`build/overlap-v2-deep-4096/`) reduced first-read
+commands from 59,406 to 18,507 and raised mean request size from 71 to 227 KiB.
+Submission-sampled depth rose only from 1.00 to 1.14: larger commands and overlap
+with application execution mattered more than deep queueing. Its apparent
+`file_fill` CPU reduction partly moved preparation into `file_copy`; it must not
+be reported as an equivalent reduction in total CPU. The final profiler adds
+explicit `file_read_prepare`, `file_write_prepare` and `file_write_complete` scopes.
+
+### Final same-image controls (4 GiB)
+
+| Configuration | Create + fsync | Overwrite + fsync | First read-only | Second read-only | Unlink |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Read/write overlap (defaults) | 4.603513 s | 3.465416 s | 2.265692 s | 2.281770 s | 0.212848 s |
+| Write overlap off, read overlap on | 5.597502 s | 3.406447 s | 2.281885 s | 2.288329 s | 0.212754 s |
+| Both overlap paths off | 5.583294 s | 3.394302 s | 2.483946 s | 2.551793 s | 0.212053 s |
+
+Defaults reduced create+sync wall time by about 18% and first-read wall time by
+about 9% against the fully disabled control. Overwrite was about 2% slower;
+these measurements do not establish a uniform write speedup. Creation application
+CPU stayed near 4.00–4.07 s, consistent with overlapping waits rather than removing
+that computation. Application read CPU is not total read CPU: worker-path work
+runs on another thread, whereas the new path prepares windows in the caller.
+
+Evidence: `build/overlap-final-{control,writeoff,bothoff}-4096/`. All passed exact
+persisted-byte verification and clean fsck. Each directory retains command,
+affinity, sysctl, serial, counter/profile and trace-summary evidence; large images
+and traces were removed after verification, with hashes recorded.
+
+### Detailed profile and remaining costs
+
+`build/overlap-final-deep-4096/` reports zero invalid accounting samples. The
+first-read bank issued 18,506 commands averaging 227 KiB; depth sampled at
+submission averaged 1.13, peaking at four. This remains a shallow workload despite
+the ability to keep windows outstanding. Read preparation accounts for 0.773 s
+exclusive CPU, versus 0.192 s in collection/fill and 0.186 s in file copying.
+The next read-side opportunity is cheaper reservation/preparation and retirement,
+not simply increasing queue limits.
+
+The overwrite bank issued 17,483 commands, averaging 240 KiB and sampled depth
+1.08. Snapshot preparation and completion cost 0.218/0.290 s exclusive CPU.
+This explains why asynchronous ownership alone does not promise faster
+CPU-limited overwrites. The create-plus-verification bank issued 57,699 commands;
+its 5,492 page allocations and 13,331 shootdowns are low-cost (0.008/0.032 s
+exclusive CPU) relative to mutation/preparation. That bank includes verification
+reads: its totals must not be labelled pure creation cost. Asynchronous request
+latencies and nested scope wall times overlap and must not be summed as elapsed
+benchmark time.
+
+Validation also passed the full host suite; live cache/read cancellation,
+write-version/redirty and pressure-progress tests; indexed ext2 with 1/2/4-KiB
+blocks; FAT32; mixed-device clean shutdown; unsynchronized-stop recovery; and
+required MWAITX, AUTO and masked service-wait profiles. The MWAITX profile recorded
+hardware helper execution with zero PAUSE fallback. The 160-MiB run constrained
+to 32 resident pages passed persisted bytes and fsck, exercising fallback rather
+than oversized pending windows. Doxygen built without warnings. No additional
+physical N100 qualification is claimed.
+
+After the pressure-progress accounting correction, the final default repeat
+(`build/overlap-final-recheck-4096/`) passed persistence/fsck with create+fsync
+4.563062 s, overwrite+fsync 3.465705 s, reads 2.287844/2.263362 s and unlink
+0.212976 s. This is consistent with the earlier controls; it is not an additional
+disabled-path measurement. The accounting regression test verifies that a drain
+which cleans the entire pending snapshot reports progress even with no remaining
+synchronous write batch.

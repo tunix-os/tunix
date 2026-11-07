@@ -27,6 +27,7 @@ struct Entry {
     bool initialized = false, dirty = false;
     thread::Mutex contents;
     bool referenced = false, hot = false;
+    bool write_pending = false; ///< Protected by index; a WritebackBatch owns the pin.
     unsigned slot = 0;
     uint64_t frame = 0;
     uint8_t* bytes = nullptr;
@@ -523,8 +524,7 @@ static long select_entries(Object& object, uint64_t first, const uint64_t* pages
     long error = 0;
     used = 0;
     if (!object.read || !count || count > io_pages ||
-        (!pages && (first > UINT64_MAX / page_size ||
-                    count - 1 > UINT64_MAX / page_size - first)))
+        (!pages && (first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)))
         return -TU_EINVAL;
     {
         IndexGuard guard(index_lock);
@@ -602,6 +602,177 @@ void ReplacementPin::reset() {
         entry_ = nullptr;
         unpin(*entry);
     }
+}
+
+ReadBatch::~ReadBatch() {
+    if (count_)
+        debug::panic("cache", "live read batch destroyed");
+}
+
+long ReadBatch::prepare(Object& object, uint64_t first, unsigned count) {
+    if (count_ || !object.managed)
+        return -TU_EINVAL;
+    unsigned selected = 0;
+    auto error = select_entries(object, first, nullptr, entries_, count, selected, 0);
+    count_ = selected;
+    for (unsigned i = 0; i < selected && !error; ++i) {
+        error = lock_storage(object, entries_[i], false);
+        if (error) {
+            entries_[i] = nullptr; // lock_storage consumed this pin.
+            break;
+        }
+        if (entries_[i]->initialized)
+            error = -TU_EAGAIN;
+        entries_[i]->contents.unlock();
+    }
+    if (error)
+        finish(false);
+    return error;
+}
+
+bool ReadBatch::lock() {
+    if (!count_ || locked_)
+        return false;
+    bool valid = true;
+    for (; locked_ < count_; ++locked_) {
+        auto* entry = entries_[locked_];
+        if (!entry)
+            continue;
+        if (!entry->contents.lock())
+            debug::panic("cache", "cannot collect read batch");
+        valid &= !entry->initialized && !failure(*entry->object);
+    }
+    return valid;
+}
+
+void* ReadBatch::data(unsigned index) const {
+    return index < count_ && entries_[index] ? entries_[index]->bytes : nullptr;
+}
+
+void ReadBatch::unlock() {
+    while (locked_) {
+        auto* entry = entries_[--locked_];
+        if (entry)
+            entry->contents.unlock();
+    }
+}
+
+void ReadBatch::finish(bool publish) {
+    if (!count_)
+        return;
+    if (!locked_)
+        (void)lock();
+    Object* retired[io_pages]{};
+    {
+        IndexGuard guard(index_lock);
+        for (unsigned i = 0; i < count_; ++i) {
+            auto* entry = entries_[i];
+            if (!entry)
+                continue;
+            if (publish)
+                entry->initialized = true;
+            // Other canonical owners may have filled or published while the
+            // request was in flight. Never erase their residency on cancellation.
+            if (!entry->initialized && entry->pins == 1) {
+                retired[i] = entry->object;
+                remove(*entry);
+                entry->object = nullptr;
+            }
+        }
+    }
+    while (locked_) {
+        auto* entry = entries_[--locked_];
+        if (entry) {
+            entry->contents.unlock();
+            unpin(*entry);
+        }
+    }
+    for (unsigned i = 0; i < count_; ++i) {
+        entries_[i] = nullptr;
+        release(retired[i]);
+    }
+    count_ = 0;
+}
+
+WritebackBatch::~WritebackBatch() {
+    if (count_)
+        debug::panic("cache", "live writeback snapshot destroyed");
+}
+
+uint64_t WritebackBatch::page(unsigned index) const {
+    return index < count_ ? entries_[index]->page : UINT64_MAX;
+}
+
+long WritebackBatch::prepare(Object& object, void* snapshot, unsigned maximum_pages) {
+    if (count_ || !snapshot || !maximum_pages || maximum_pages > maximum || !object.managed)
+        return -TU_EINVAL;
+    if (const auto error = failure(object))
+        return error;
+    object_ = &object;
+    {
+        IndexGuard guard(index_lock);
+        for (auto* entry = object.dirty_head; entry && count_ < maximum_pages;
+             entry = entry->dirty_next) {
+            if (entry->write_pending || entry->pins == UINT32_MAX)
+                continue;
+            entry->write_pending = true;
+            ++entry->pins;
+            entries_[count_++] = entry;
+        }
+    }
+    for (unsigned i = 1; i < count_; ++i) {
+        auto* entry = entries_[i];
+        unsigned j = i;
+        while (j && entries_[j - 1]->page > entry->page) {
+            entries_[j] = entries_[j - 1];
+            --j;
+        }
+        entries_[j] = entry;
+    }
+    for (unsigned i = 0; i < count_; ++i) {
+        auto& entry = *entries_[i];
+        if (!entry.contents.lock()) {
+            finish(-TU_EAGAIN);
+            return -TU_EINTR;
+        }
+        versions_[i] = entry.version;
+        x86::copy_ram(static_cast<uint8_t*>(snapshot) + i * page_size, entry.bytes, page_size);
+        entry.contents.unlock();
+    }
+    if (!count_)
+        object_ = nullptr;
+    else {
+        for (unsigned i = 0; i < count_; ++i)
+            bump(activity.writes);
+        bump(activity.write_requests);
+        bump(activity.writeback_batches);
+    }
+    return count_ ? 0 : -TU_EAGAIN;
+}
+
+unsigned WritebackBatch::finish(long error) {
+    unsigned completed = 0;
+    if (error && error != -TU_EAGAIN && object_)
+        fail(*object_, error);
+    for (unsigned i = 0; i < count_; ++i) {
+        auto& entry = *entries_[i];
+        if (!entry.contents.lock())
+            debug::panic("cache", "cannot retire writeback snapshot");
+        {
+            IndexGuard guard(index_lock);
+            if (!error && entry.version == versions_[i] && dirty(entry)) {
+                clean(entry);
+                ++completed;
+            }
+            entry.write_pending = false;
+        }
+        entry.contents.unlock();
+        unpin(entry);
+        entries_[i] = nullptr;
+    }
+    object_ = nullptr;
+    count_ = 0;
+    return completed;
 }
 
 long prepare_replacements(Object& object, const uint64_t* pages, ReplacementPin* const* pins,
@@ -956,6 +1127,15 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
         }
     } external{object, held};
 
+    unsigned asynchronous_completed = 0;
+    if (object.drain_async_write) {
+        const auto error = object.drain_async_write(object.context, asynchronous_completed);
+        if (completed)
+            *completed = asynchronous_completed;
+        if (error)
+            return error;
+    }
+
     if (background ? !object.publication.try_lock() : !object.publication.lock())
         return background ? -TU_EAGAIN : -TU_EINTR;
 
@@ -1118,7 +1298,7 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
         }
         attempted += count;
         if (completed)
-            *completed = attempted;
+            *completed = asynchronous_completed + attempted;
         if (error || background)
             break;
     }
@@ -1605,6 +1785,8 @@ thread::WaitQueue read_events;
 unsigned read_pending;
 
 void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
+    if (object.observe_async_read && object.observe_async_read(object.context, start, end, limit))
+        return;
     if (start == end || start % page_size || end % page_size)
         return; // Small inode/directory probes must not reset a file-data stream.
     const auto window = unsigned(tuning::get(tuning::readahead_pages));
@@ -1647,6 +1829,71 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
     if (queued)
         read_events.wake_one();
 }
+}
+
+namespace {
+Object* asynchronous_io[16]{};
+
+void collect_asynchronous_io() {
+    // Snapshot one retained source at a time. Its callback takes backend/domain
+    // admission without waiting; no global cache lock spans provider execution.
+    for (unsigned i = 0; i < 16; ++i) {
+        Object* object;
+        {
+            LockedIrq guard(index_lock);
+            object = asynchronous_io[i];
+            if (object)
+                retain(*object);
+        }
+        if (object) {
+            if (object->collect_async_io)
+                (void)object->collect_async_io(object->context);
+            release(object);
+        }
+    }
+}
+}
+
+bool track_io(Object& object) {
+    LockedIrq guard(index_lock);
+    for (auto* entry : asynchronous_io)
+        if (entry == &object)
+            return true;
+    for (auto*& entry : asynchronous_io)
+        if (!entry) {
+            retain(object);
+            entry = &object;
+            return true;
+        }
+    return false;
+}
+
+void untrack_io(Object& object) {
+    bool found = false;
+    {
+        LockedIrq guard(index_lock);
+        for (auto*& entry : asynchronous_io)
+            if (entry == &object) {
+                entry = nullptr;
+                found = true;
+                break;
+            }
+    }
+    if (found)
+        release(&object);
+}
+
+void submitted_read(unsigned pages) {
+    bump(activity.readahead_queued);
+    bump(activity.read_requests);
+    __atomic_add_fetch(&activity.fills, uint64_t(pages), __ATOMIC_RELAXED);
+}
+
+void completed_read(bool published, unsigned failed_pages) {
+    if (published)
+        bump(activity.readahead_completed);
+    if (failed_pages)
+        __atomic_add_fetch(&activity.fill_errors, uint64_t(failed_pages), __ATOMIC_RELAXED);
 }
 
 void observe_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
@@ -1832,8 +2079,7 @@ size_t reclaim(size_t maximum, bool age) {
         uint64_t page = 0;
         {
             IndexGuard guard(index_lock);
-            if (entry.object && entry.initialized && entry.object->reclaim_page &&
-                !failure(*entry.object)) {
+            if (entry.object && entry.object->reclaim_page && !failure(*entry.object)) {
                 if (age && entry.referenced) {
                     entry.referenced = false;
                     continue;
@@ -2008,6 +2254,7 @@ bool start_writeback() {
                 const bool pressure = free < reserve;
                 if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
                     (void)memory::trim_scratch();
+                collect_asynchronous_io();
                 (void)writeback_step(pressure);
                 const auto sampled = budget();
                 const auto target =

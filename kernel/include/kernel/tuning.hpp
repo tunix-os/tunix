@@ -40,6 +40,8 @@ enum Key : unsigned {
     scratch_backing,
     range_mapping,
     page_batch_pages,
+    read_ahead_windows,
+    write_ahead_windows,
     count
 };
 
