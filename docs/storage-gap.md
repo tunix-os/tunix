@@ -7,11 +7,10 @@ The comparison uses the same fsbench source and 4-GiB deterministic file on
 host `cache=writeback`, and two vCPUs pinned to 9950X CPUs 1/2. Helpers use
 0/8/16/24. Runs are sequential without concurrent builds or stress.
 
-V15.2 subsequently removed ordinary ext2 per-edit persistence, and V15.3 skips
-old-data reads for complete replacements and promotes committed cache bytes.
-V15.4/V15.5 add merged writes and completion-only pressure/reclaim. Current
-measurements and limits are in
-[the completion/writeback report](storage-benchmark.md#v154v155-completion-and-dirty-pressure).
+Subsequent work replaced per-edit persistence with buffered publication, added
+canonical replacement pages, merged I/O, reusable scratch and persistent read/write
+windows. Current measurements and limits are in
+[the final qualification report](storage-benchmark.md#follow-up-stage-5-qualification-and-peer-refresh).
 The traces and timings below describe the earlier implementation.
 
 ## Measurements
@@ -91,7 +90,7 @@ NCQ data commands bypass QEMU's `ide_bus_exec_cmd` event. Peer traces therefore
 also enable `execute_ncq_command_read`, `execute_ncq_command_write` and
 `ncq_finish`; an absence of legacy data commands is not an absence of I/O.
 
-## Upstream techniques and next work
+## Upstream techniques and resulting changes
 
 The relevant upstream pattern is to avoid fetching old contents for fully
 covered blocks and to aggregate dirty-buffer I/O. Linux's reference
@@ -106,22 +105,14 @@ can obtain an existing full-overwrite data buffer without reading it.
 These are reference techniques, not imported implementations or proof of equal
 crash semantics. Linux v6.18 is a source reference, not the measured kernel.
 
-Priorities supported by this investigation:
-
-1. Implemented in V15.4/V15.5: merged canonical write plans, retaining layout/
-   version and DMA ownership through completion, with explicit persistence fences.
-   Fragmented layouts, sub-page blocks, tails and failures retain their contracts.
-2. Completed in V15.3: no-read full-block replacement and canonical promotion,
-   preserving partial writes, failed copies, mmap/COW coherence and preparation
-   rollback. Physical-cache fallback remains under resource pressure.
-3. Qualify larger requests and real transport concurrency, through AHCI NCQ or
-   NVMe, with bounded per-request DMA ownership and completion retirement.
-4. V15.2 replaces ordinary ext2 per-edit persistence with buffered metadata
-   publication and whole-mount explicit synchronization; selective sync and
-   writeback/fence separation remain later V15 work. The project accepts ordinary unjournaled
-   crash limitations; these fences are not permanent requirements. Separate
-   in-memory correctness from persistence and update writeback/error contracts
-   together, rather than deleting flush calls from the existing algorithm.
+These findings led to the implemented [VM/cache architecture](vm-cache.md):
+merged completion-driven requests, no-read full-block replacement, canonical
+publication under memory pressure and explicit synchronization separated from
+ordinary writeback. NVMe now uses sharded queues and larger commands; AHCI NCQ
+remains a separate extension. [Synchronization semantics](filesystem-sync.md)
+describe selective inode closure and the accepted unjournaled crash limitations.
+The current design preserves in-memory ownership and permissions without retaining
+the per-edit persistence cost measured here.
 
 ## Reproduction and validation
 

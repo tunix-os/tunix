@@ -1,12 +1,14 @@
 PROJECT_NAME           = Tunix
 PROJECT_BRIEF          = "Native x86-64 kernel and isolated userspace services"
 OUTPUT_DIRECTORY      = "$(TUNIX_DOC_OUTPUT)"
-INPUT                 = third_party/uacpi/README.tunix.md third_party/monocypher/README.tunix.md qemu/README.tunix.md docs kernel include/tunix userspace/libc userspace/ldso userspace/services userspace/include
+INPUT                 = README.md third_party/uacpi/README.tunix.md third_party/monocypher/README.tunix.md qemu/README.tunix.md docs kernel include/tunix userspace/libc userspace/ldso userspace/services userspace/include
 RECURSIVE             = YES
 FILE_PATTERNS         = *.md *.hpp *.h *.cpp *.c
-EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/* */docs/libc-network-plan.md */docs/network-stack-evaluation.md */docs/network-service-plan.md */docs/vm-cache-plan.md */docs/storage-v16-plan.md
+EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/* */docs/libc-network-plan.md */docs/network-stack-evaluation.md */docs/network-service-plan.md
 USE_MDFILE_AS_MAINPAGE = docs/index.md
 MARKDOWN_SUPPORT      = YES
+# Preserve the same heading fragments used by Markdown links in the repository.
+MARKDOWN_ID_STYLE     = GITHUB
 EXTRACT_ALL           = YES
 EXTRACT_PRIVATE       = NO
 EXTRACT_STATIC        = YES

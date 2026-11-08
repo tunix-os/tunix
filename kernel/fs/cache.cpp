@@ -15,6 +15,11 @@
 #include <tunix/abi.h>
 
 namespace kernel::cache {
+/** Stable descriptor shared by indexed residency, dirty lists and short pins.
+ * Contents locks protect bytes/versions; index admission protects membership,
+ * pin counts and pending-I/O state. A pin outlives every contents-lock holder,
+ * so reclaim cannot recycle storage underneath a sleeping waiter or completion.
+ */
 struct Entry {
     Entry* next = nullptr;
     Entry* dirty_previous = nullptr;
@@ -23,7 +28,7 @@ struct Entry {
     Object* object = nullptr;
     uint64_t page = 0;
     unsigned pins = 0;
-    uint64_t version = 0;
+    uint64_t version = 0; ///< Writeback can clean only the version its snapshot captured.
     bool initialized = false, dirty = false;
     thread::Mutex contents;
     bool referenced = false, hot = false;

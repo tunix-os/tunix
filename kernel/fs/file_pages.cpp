@@ -41,17 +41,20 @@ struct Resident {
  * Only collection under Domain + ordered contents locks copies completed bytes.
  * Pending residents reserve capacity but publish no physical alias ownership. */
 struct ReadAhead {
+    // count is the reservation lifetime, independent of whether device admission
+    // succeeded. Even a refused request must release these private destinations.
     struct Window {
         cache::ReadBatch pages;
         cache::DeviceRead device;
         block::ReadSpan spans[cache::io_pages * 8];
         Resident* residents[cache::io_pages]{};
-        uint64_t first = 0, generation = 0;
+        uint64_t first = 0; ///< First logical page; collection can select an intersecting window.
+        uint64_t generation = 0; ///< Layout proof captured before dropping Domain admission.
         unsigned count = 0;
-        bool cancelled = false;
+        bool cancelled = false; ///< Sticky: later progress can drain but never publish bytes.
     } windows[4];
 
-    uint64_t horizon = 0;
+    uint64_t horizon = 0; ///< First not-yet-predicted logical page, independent of completed slots.
     unsigned active = 0;
 };
 
@@ -65,6 +68,7 @@ struct WriteBehind {
         memory::ScratchAllocation snapshot;
         block::WriteSpan spans[block::read_span_limit];
         Resident* residents[cache::write_io_pages]{};
+        /// Snapshot owned even if start failed before a device ticket existed.
         bool active = false;
         long error = 0; ///< Admission failure before a device ticket exists.
     } windows[2];
@@ -535,6 +539,8 @@ long Source::collect_writes(bool wait, unsigned* completed) {
             w.residents[i] = nullptr;
         }
         domain->pending_writes -= count;
+        // Count only unchanged versions actually cleaned, not the number of
+        // submitted pages: redirtied pages still need writeback and budget.
         const auto cleaned = w.pages.finish(result);
         if (completed)
             *completed += cleaned;
@@ -655,6 +661,8 @@ void Source::collect_reads(uint64_t page, bool discard, bool wait) {
         if (!w.count || (page != UINT64_MAX && (page < w.first || page - w.first >= w.count)))
             continue;
         storage_profile::Scope profile(storage_profile::Phase::file_fill, w.count * 4096);
+        // Cancellation is sticky across nonblocking collection. Releasing the
+        // Domain between calls permits intervening fills and layout mutations.
         w.cancelled |= !w.pages.lock();
         w.cancelled |= discard || closed || w.generation != layout_ranges.generation();
         const auto error = w.device.advance(wait, w.cancelled);

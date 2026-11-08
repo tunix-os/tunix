@@ -20,13 +20,13 @@ unsigned budget();
 enum class Kind { data, metadata };
 struct Entry; // Private cache descriptor; intrusive dirty links require no allocation.
 
-// A backend object is an immutable identity, not a raw inode pointer. Its
-// context owns whatever mount/backing references I/O needs. The cache pins the
-// object until its final page is evicted; no address can be reused underneath it.
-// Backend callbacks run in ordinary thread context and can sleep. Read fills
-// exactly one page (zeroing holes/tail itself). Write errors are terminal: the
-// cache retains dirty bytes and never automatically replays an uncertain write.
-// EAGAIN alone means no publication and permits an explicit retry.
+/** Counted backing incarnation, not a pathname or raw inode number. Its context
+ * retains mount/device lifetime through indexed pages and asynchronous work.
+ * Backend callbacks run in sleepable thread context outside the cache index.
+ * A one-page read initializes holes/tails itself. Write errors retain dirty
+ * bytes; EAGAIN alone permits retry without replaying published work.
+ * @see @ref md_docs_2vm-cache "Identity and authority"
+ */
 struct Object {
     Kind kind;
     bool writable;
@@ -158,10 +158,16 @@ public:
     ReadBatch(const ReadBatch&) = delete;
     ReadBatch& operator=(const ReadBatch&) = delete;
     ~ReadBatch();
+    /// Reserve 1..io_pages destinations; no I/O or initialized-byte publication.
     long prepare(Object&, uint64_t first, unsigned count);
+    /** Lock a prepared, unlocked batch in page order and revalidate. A failed
+     * revalidation still leaves locks held: discard the device result, then
+     * unlock() or finish(false). */
     bool lock();
     void unlock(); ///< Release contents while keeping the pending reservation pins.
+    /// Release every pin/lock. publish=true requires successful, validated I/O.
     void finish(bool publish);
+    /// Borrowed private destination; access only under this batch's contents locks.
     void* data(unsigned index) const;
 
 private:
@@ -181,13 +187,20 @@ public:
     WritebackBatch(const WritebackBatch&) = delete;
     WritebackBatch& operator=(const WritebackBatch&) = delete;
     ~WritebackBatch();
+    /** Copy up to maximum_pages dirty entries in logical-page order into caller
+     * storage (maximum_pages * page_size bytes). Retain that immutable snapshot
+     * and backend layout admission until finish(); EAGAIN selects no work. */
     long prepare(Object&, void* snapshot, unsigned maximum_pages);
-    unsigned finish(long error); ///< Number of matching dirty versions cleaned.
+    /** Retire after device access ends. Nonzero error keeps pages dirty; EAGAIN
+     * denotes refused admission, other errors poison the backing. Returns only
+     * matching dirty versions cleaned, for pressure-progress accounting. */
+    unsigned finish(long error);
 
     unsigned count() const {
         return count_;
     }
 
+    /// Logical page corresponding to a packed snapshot slot; UINT64_MAX if out of range.
     uint64_t page(unsigned index) const;
 
 private:
@@ -361,7 +374,10 @@ struct Counters {
 };
 
 Counters counters();
-bool track_io(Object&); ///< Bounded collector registration, retains the backing identity.
+/// Idempotent bounded collector registration; success retains the identity until untrack_io().
+/// Failure retains nothing and leaves progress/lifetime responsibility with the caller.
+bool track_io(Object&);
+/// Drop the registry reference after all windows retire; an executing callback retains its own pin.
 void untrack_io(Object&);
 /// Account externally owned canonical read flights in the ordinary cache counters.
 void submitted_read(unsigned pages);

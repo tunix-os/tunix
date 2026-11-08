@@ -8,11 +8,12 @@ namespace kernel::file_pages {
  * The geometry admission rule makes every extent independently sector writable. */
 struct Layout {
     struct Extent {
-        uint64_t disk = 0;
-        unsigned offset = 0, bytes = 0;
+        uint64_t disk = 0;   ///< Partition-relative byte address, not a media LBA.
+        unsigned offset = 0; ///< Byte offset within the logical 4-KiB page.
+        unsigned bytes = 0;  ///< Sector-aligned allocated length; gaps represent holes.
     } extents[8]{};
 
-    unsigned count = 0;
+    unsigned count = 0; ///< Initialized extents, ordered by nonoverlapping logical offset.
 
     /** Clear only bytes that successful extent reads will not supply. Caller
      * has validated this layout and retains private, unpublished destination RAM.
@@ -119,8 +120,10 @@ struct WritePage {
  * partition-relative. This is a mapping proof, not a lifetime pin or I/O request.
  * The backend admission lease must protect the mapping while it is consumed. */
 struct Range {
-    uint64_t offset = 0, bytes = 0, disk = 0;
-    bool hole = false;
+    uint64_t offset = 0; ///< Logical file byte offset.
+    uint64_t bytes = 0;  ///< Nonempty, sector-aligned length.
+    uint64_t disk = 0;   ///< Partition-relative byte address; zero for holes.
+    bool hole = false;   ///< No allocated storage; readers synthesize zeroes.
 
     bool valid() const {
         return bytes && !(offset % 512) && !(bytes % 512) && offset <= UINT64_MAX - bytes &&

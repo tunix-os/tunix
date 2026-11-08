@@ -106,8 +106,8 @@ Modification timestamps are stored as UTC with FAT's two-second precision and
 Ext2 buffers ordinary data and structural metadata by default. Explicit sync
 uses bounded per-inode physical dependencies, with full-mount closure for unknown
 or overflowing dependencies. FAT32 retains synchronous structural edits.
-[The V15 contract](filesystem-sync.md) distinguishes these implementation limits
-from the target Linux-style desktop semantics.
+[The synchronization contract](filesystem-sync.md) defines visibility, persistence
+boundaries and the current limits of these Linux-style desktop semantics.
 
 Each bounded mutation stages changes privately before publication. ext2 stages
 at most 64 filesystem blocks; FAT stages at most 64 4-KiB pages. Allocation and
@@ -116,9 +116,9 @@ filesystem blocks per edit; FAT32 writes accept up to 64 KiB and use geometry-bo
 growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skipping;
 FAT keeps checked chain cursors, invalidated by chain mutation.
 Full ext2 block replacements skip old-data reads; adjacent fully staged sub-page
-blocks can publish together. Buffered committed bytes move into canonical inode
-pages when resources permit, with physical-cache ownership retained as the bounded
-fallback. Partial blocks, packed metadata and private COW contents remain preserved.
+blocks can publish together. Ext2 reserves canonical inode pages before publication,
+reclaiming cold residency when needed; regular data does not fall back to a second
+physical-cache copy. Partial blocks, packed metadata and private COW contents remain preserved.
 See [write preparation and ownership transfer](vm-cache.md#range-mapping-and-write-preparation).
 
 Faultable user copies run outside the filesystem I/O guard. A separate mutation

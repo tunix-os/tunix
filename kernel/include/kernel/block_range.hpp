@@ -6,7 +6,15 @@ namespace kernel::block::detail {
  * spans, destination/source storage, scratch and WriteOwner through finish().
  * advance(false) submits/reaps available work without waiting for device I/O;
  * finish drains every accepted ticket, including after admission failure.
- * Single caller at a time; no lock or worker ownership crosses calls. */
+ * Single caller at a time; no lock or worker ownership crosses calls. Scratch
+ * is temporary gather/scatter space: submit snapshots writes into driver storage,
+ * so accepted requests never borrow this buffer between calls. The enclosing
+ * owner serializes access if several windows share scratch.
+ *
+ * Check done(), not result()==none, for completion. Drain before destruction;
+ * destruction itself neither waits nor cancels accepted device requests.
+ * @see @ref md_docs_2vm-cache "Cache I/O lifetime"
+ */
 template <bool Write, typename Span> class RangeWindow {
 public:
     RangeWindow(const Device& d, const Span* s, unsigned n, void* buffer, size_t bytes,
@@ -20,23 +28,29 @@ public:
     RangeWindow(const RangeWindow&) = delete;
     RangeWindow& operator=(const RangeWindow&) = delete;
 
+    /// True once no accepted tickets remain and all spans finished or were refused.
     bool done() const {
         return !active && (cursor == count || error != Error::none);
     }
 
+    /// Accepted tickets still owned by this window, including completed but unreaped I/O.
     unsigned outstanding() const {
         return active;
     }
 
+    /** Current error, not a completion predicate. Write admission failure after
+     * any accepted work becomes I/O error so callers cannot replay a prefix. */
     Error result() const {
         return Write && submitted && (error == Error::busy || error == Error::no_memory) ? Error::io
                                                                                          : error;
     }
 
+    /// Permit a foreground drain to borrow reserved credits for an unsubmitted suffix.
     void enable_progress() {
         allow_reserve = true;
     }
 
+    /// Drain accepted tickets and any remaining admissible spans; may sleep.
     Error finish() {
         advance(true);
         return result();
@@ -55,6 +69,9 @@ public:
         cursor = count;
     }
 
+    /** Refill on each completion instead of waiting for an entire batch.
+     * Nonblocking progress retains unfinished work; collect=false only submits.
+     * Callers must make read destinations writable before allowing collection. */
     void advance(bool blocking, bool collect = true) {
         while (cursor < count || active) {
             uint64_t sequence = 0;
@@ -71,11 +88,7 @@ public:
                        spans[p.end].bytes <= limit - p.bytes)
                     p.bytes += spans[p.end++].bytes;
                 if constexpr (Write) {
-                    auto* out = static_cast<unsigned char*>(scratch);
-                    for (unsigned j = p.first; j < p.end; ++j) {
-                        bytes_copy(out, spans[j].data, spans[j].bytes);
-                        out += spans[j].bytes;
-                    }
+                    gather(p);
                 }
                 auto result = submit(device,
                                      {Write ? Operation::write : Operation::read,
@@ -98,11 +111,7 @@ public:
                            spans[p.end].bytes <= reserved_limit - p.bytes)
                         p.bytes += spans[p.end++].bytes;
                     if constexpr (Write) {
-                        auto* out = static_cast<unsigned char*>(scratch);
-                        for (unsigned j = p.first; j < p.end; ++j) {
-                            bytes_copy(out, spans[j].data, spans[j].bytes);
-                            out += spans[j].bytes;
-                        }
+                        gather(p);
                     }
                     result = submit(device,
                                     {Write ? Operation::write : Operation::read,
@@ -200,7 +209,8 @@ private:
         bool live = false;
     } pending[read_depth_limit];
 
-    unsigned cursor = 0, active = 0;
+    unsigned cursor = 0; ///< First unsubmitted span; accepted work never rewinds this cursor.
+    unsigned active = 0; ///< Number of live Pending slots, not device execution depth.
     bool submitted = false, discard_read = false;
     Error error = Error::none;
 
@@ -232,6 +242,16 @@ private:
         else
             for (size_t i = 0; i < bytes; ++i)
                 static_cast<unsigned char*>(out)[i] = static_cast<const unsigned char*>(in)[i];
+    }
+
+    // Shared by ordinary and reserved submissions. Only the refused suffix may
+    // be regrouped; accepted payloads already belong to driver-owned staging.
+    void gather(const Pending& p) {
+        auto* out = static_cast<unsigned char*>(scratch);
+        for (unsigned j = p.first; j < p.end; ++j) {
+            bytes_copy(out, spans[j].data, spans[j].bytes);
+            out += spans[j].bytes;
+        }
     }
 
     void complete(Pending& p) {

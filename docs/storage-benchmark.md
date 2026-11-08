@@ -1,5 +1,9 @@
 # Storage-only measurements
 
+The [final qualification and peer comparison](#follow-up-stage-5-qualification-and-peer-refresh)
+is the current baseline. Earlier sections retain chronological measurements and
+their limits; they do not describe current implementation gaps.
+
 `fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read|profile]` creates a fresh file exclusively (1 through 4096 MiB),
 writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
 reads/verifies every byte twice. It explicitly synchronizes the parent directory
@@ -7,7 +11,8 @@ after namespace changes and the file after truncate, outside the reported
 operation timings. It retains the file even on failure for diagnosis.
 Existing files are never opened for modification. `profile` adds overwrite,
 per-operation user/kernel CPU accounting and a third read without verification
-in each phase. See [the 4-GiB investigation](storage-gap.md) for results and controls. `read` opens an existing
+in each phase. See [the original 4-GiB investigation](storage-gap.md) for historical
+results and controls. `read` opens an existing
 pattern file read-only and runs two verification passes without writing. The optional `overwrite`
 argument adds a second write/fsync/read cycle to the file this invocation created,
 using a different byte pattern. `write_ns` includes pattern generation;
@@ -44,9 +49,9 @@ shell/executable and background cache activity within that interval, not only th
 benchmark's file bytes. No production syscall or counter-reset authority is added.
 Ext2 allocation diagnostics still require kernel instrumentation/debugger access.
 
-V0 is a baseline rather than a complete workload suite: controlled cold-cache
-reads, random I/O, explicit latency histograms and
-fault-matrix expansion remain necessary as the corresponding VM features land.
+The initial V0 measurements below established a baseline. Controlled cold-cache
+reads, random I/O and explicit latency histograms remain separate workload extensions;
+later failure/recovery coverage is recorded with each qualified implementation.
 No throughput claim may omit the final fence or compare differing QEMU host-cache
 policies. Host fsbench tests qualify patterns and refusal behavior, not storage
 performance. Generic cache ownership tests execute against production code in

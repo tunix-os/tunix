@@ -5,7 +5,7 @@ namespace kernel::cache {
 /** Bounded object-relative stream predictor; caller serializes observe/issued with its
  * backing index. Small metadata probes do not disturb a full-page data stream.
  * A plan grants no authority: the caller validates the media epoch and pins the
- * backing before enqueueing. @see [Cache contracts](vm-cache.md) */
+ * backing before enqueueing. @see @ref md_docs_2vm-cache "Cache contracts" */
 struct Readahead {
     static constexpr uint64_t page_bytes = 4096;
     static constexpr unsigned maximum = 64;

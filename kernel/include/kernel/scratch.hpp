@@ -7,7 +7,7 @@ namespace kernel::memory {
  * readers (including asynchronous completions) have retired. Borrowed contents
  * are unspecified: initialize every byte before exposing it outside the kernel.
  * Slots are process-independent and may be returned on a different CPU.
- * @see [VM and cache ownership](vm-cache.md)
+ * @see @ref md_docs_2vm-cache "VM and cache ownership"
  */
 struct ScratchAllocation : PageAllocation {
     ScratchAllocation() = default;

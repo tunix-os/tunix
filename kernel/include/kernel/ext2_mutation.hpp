@@ -8,6 +8,13 @@ namespace kernel::ext2 {
 // write fails, poison must retain admission/backing and prohibit further use.
 using Writer = partition::Writer;
 
+/** Private scratch for one admitted Mutator session. Borrowers may reuse the
+ * allocation without clearing its payload: Edit resets counts/proof indexes,
+ * and each staging path initializes the bytes it exposes. Only used prefixes
+ * are valid; stale payload and metadata references never cross edit boundaries.
+ * Keep this large workspace off the kernel stack and retain it through finish.
+ * @see @ref md_docs_2ext2 "Ext2 publication and metadata reuse"
+ */
 struct MutationWorkspace {
     static constexpr unsigned capacity = 64;
 
@@ -23,8 +30,8 @@ struct MutationWorkspace {
 
     file_pages::WritePage replacements[18]; ///< Complete private canonical-page images.
     uint32_t replacement_blocks[18][4]; ///< Already validated dirty data blocks, zero means absent.
-    unsigned replacement_count = 0;
-    bool replacement_prepared = false;
+    unsigned replacement_count = 0;     ///< Initialized private replacement images in this edit.
+    bool replacement_prepared = false;  ///< finish_pages is owed, including failed preparation.
 
     struct HashEntry {
         uint32_t hash;
@@ -44,7 +51,7 @@ struct MutationWorkspace {
     unsigned retired_blocks = 0; ///< Total blocks, independent of compact run count.
     /// Freed in this edit: cannot be reused before publication finishes.
     unsigned retired_count = 0;
-    unsigned used = 0;
+    unsigned used = 0; ///< Initialized pages[] prefix; unused payload is unspecified.
 
     // References into pages[] are private to one Edit and protected by its group
     // leases. Patches update the same bytes; begin/end discard all references.
@@ -59,9 +66,13 @@ struct MutationWorkspace {
     uint8_t attribute_old[4096], attribute_new[4096];
 };
 
-// Bounded prepared metadata edits. Pre-publication errors discard staging;
-// publication errors retain a failed filesystem, rather than inventing rollback.
-// An unclean marker is durable before any edits; clean close follows final sync.
+/** Bounded prepared metadata edits under caller-owned inode/group admission.
+ * Pre-publication errors discard staging; publication errors retain a failed
+ * filesystem because already visible bytes cannot be rolled back safely.
+ * An unclean marker is durable before any edits; clean close follows final sync.
+ * Ordinary buffered edits publish coherently without an implicit device fence.
+ * @see @ref md_docs_2filesystem-sync "Buffered I/O and synchronization semantics"
+ */
 class Mutator {
 public:
     struct Diagnostics {

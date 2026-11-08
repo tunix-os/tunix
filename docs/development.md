@@ -40,6 +40,9 @@ guide, add its Doxygen page ID to the appropriate topic and rebuild. Use the ID
 from its generated HTML filename (without `.html`); a file link can resolve
 without establishing sidebar ancestry. Check the generated navigation as well
 as warnings.log. Keep existing guide paths stable for header and external links.
+Heading anchors use GitHub-style IDs, so Markdown section links also work in HTML.
+In header comments, use `@ref` with the guide's page ID and a label: a bare `.md`
+link can select Doxygen's source-file listing instead of the rendered guide.
 
 ## Validation discipline
 

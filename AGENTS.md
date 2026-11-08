@@ -20,9 +20,9 @@ substantial performance cost. Distinguish essential memory/lifetime correctness,
 permissions and truthful API behavior from optional stronger guarantees. Use
 Linux as the filesystem performance/semantics reference and measure overhead.
 Existing conservative implementation limits are revisable contracts, not the
-project's overarching priority. V15 is approved to move ordinary data/metadata
-writes to Linux-style buffering and explicit synchronization; document and test
-that semantic change instead of preserving per-edit durability by default.
+project's overarching priority. Ordinary ext2 data/metadata writes use Linux-style
+buffering and explicit synchronization; preserve these documented semantics rather than restoring
+per-edit durability by default.
 
 - Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
   with x86_64 assembly for boot, interrupt entry, and context/state switching.
@@ -136,9 +136,10 @@ deployment remains a separate stage; AMD MWAITX tests do not qualify N100 WAITPK
 The native N100 report in docs/n100-hardware.md records qualified common-TSC,
 WAITPKG timing/store-wake, two active VT-d units, restricted firmware display,
 and protected xHCI diagnostic keyboard report/slot retirement. Persistent USB
-service/shell qualification is tracked separately there. These results do not
-qualify general physical assignment or native storage writes. The separate
-NVMe section in that report qualifies read-only access and controller shutdown.
+service/shell qualification is tracked separately there. These board-specific
+results do not qualify general physical assignment. The NVMe sections record
+bounded native ext2 writes, clean reboot and 4-GiB persistence verification with
+the current cache/driver configuration.
 
 ## Thread affinity
 
@@ -189,7 +190,8 @@ but failures after filesystem clean-state commit must retain frozen backing and 
 Run test-power, test-power-uefi, test-power-unsupported and test-power-root[-uefi]
 sequentially. Existing ext2 roots can use the commands under /recovery/bin.
 Native N100 FADT reset and S5 power-off passed via the USB shell; see
-docs/n100-hardware.md. Native storage flush remains unqualified.
+docs/n100-hardware.md. The November 7 N100 storage run verified a synchronized
+4-GiB file after clean reboot; this does not qualify sudden physical power loss.
 
 ## USB input
 
@@ -2207,9 +2209,13 @@ transcripts. Reference adaptation/provenance is in third_party/freebsd-net/INTER
 
 ## VM/cache performance work
 
-The approved next architecture work is in `docs/storage-v16-plan.md` (outside
-Doxygen). Start with reusable temporary storage, then range mapping, canonical
-buffered writes and sustained asynchronous block I/O; io_uring is not in V16.
+Storage modernization and the measured follow-ups are complete. Current contracts
+are in `docs/vm-cache.md`, `docs/filesystem-sync.md` and `docs/nvme.md`; qualified
+results and remaining performance limits are in `docs/storage-benchmark.md`.
+AHCI NCQ, a userspace async-I/O API and mapped-only asynchronous admission remain
+separate extensions. Preserve the validated defaults unless new evidence warrants
+changing them.
+
 Reusable operation scratch is shared by ext2 workspaces, VFS transfers and ordinary
 AHCI/NVMe staging. Follow `docs/vm-cache.md`: borrowed contents are unspecified,
 active tokens survive migration/trim, and uncertain device requests retain backing.
@@ -2217,31 +2223,29 @@ active tokens survive migration/trim, and uncertain device requests retain backi
 independent. Bootstrap memory scaling tests cover reuse, cross-CPU return and
 allocation-failure fallback. Preserve idle reclamation through `trim_heap` and the
 cache-pressure worker.
-V16.2 adds `Source::range` and inode-local layout generations. Invalidate before
+
+`Source::range` uses inode-local layout generations. Invalidate before
 layout mutation/reuse, including failed preparation, and preserve per-inode
 admission. Ext2 staged metadata references are private to one Edit and its group
 leases; never share them with committed readers. `vm.range_mapping=0` selects the
 page fallback. See `docs/vm-cache.md` and `docs/ext2.md` for these contracts.
 
 Read `docs/vm-cache.md` and `docs/storage-benchmark.md` before changing cache
-ownership, memory pressure or block batching. `docs/vm-cache-plan.md` is the
-approved staged plan (outside Doxygen). Read `docs/filesystem-sync.md` for the
-completed V15.1 semantic contract and migration gates. V15.2 buffers ext2
-structural edits with whole-mount synchronization; V15.3 adds no-read full-block
-replacement; V16.3 replaces post-commit promotion with prepared canonical pages. V15.4/V15.5 implement merged
-request submission, completion-only pressure/reclaim and per-device dirty policy;
-V15.6 adds full/data-only intent, bounded per-inode physical dependency unions
-and per-open-description error observation. V15.7 VM failure/recovery qualification
-and matched NVMe Linux ext2/ext4-on-ext2/FreeBSD comparisons are complete; see
-`docs/storage-benchmark.md` for profiling overhead and limits. Never defer allocation metadata before explicit synchronization
-can find its dependencies. Unknown/overflowing dependency owners and retirement
+ownership, memory pressure or block batching. `docs/filesystem-sync.md` defines
+buffered ext2 structural edits, prepared canonical replacement pages, merged
+completion-only writeback and per-device pressure. Full/data-only synchronization
+uses per-inode physical dependency unions and per-open-description error cursors.
+Never defer allocation metadata before explicit synchronization can find its
+dependencies. Unknown/overflowing dependency owners and retirement
 with pending ranges force full-domain closure. Completion/reclaim cannot clear
 these proofs: only a successful final device fence can. Dup/fork aliases share
 an error cursor; observation never repairs a poisoned medium. Run
 `test-writeback-state`, live ext2/FAT32/mapped-sync tests and `test-ahci` after
-changes to these contracts. Abrupt-stop persistence fixtures must synchronize parent directories
-once namespace edits become buffered. V16.4 shares completion-driven read/write
-refill across physical-cache and canonical-file adapters, with 64-page read and
+changes to these contracts. Abrupt-stop persistence fixtures must synchronize
+parent directories for buffered namespace edits.
+
+The shared pipeline provides completion-driven read/write refill across
+physical-cache and canonical-file adapters, with 64-page read and
 128-page writeback windows independent of device command size. Bulk uses ordinary
 credits; prepaid credits retain progress under allocation pressure. Never replay
 accepted writes or park after a contended poll without a completion fallback.
@@ -2249,10 +2253,10 @@ Canonical inode pages and physical sector masks preserve sub-page ownership;
 callbacks retain layout/content admission through all accepted completions.
 Run test-block-pipeline, filesystem regressions and low-residency fixtures after
 changing these windows or credit rules.
-The current V5-derived implementation batches up to sixteen ext2 blocks / 64-KiB
-FAT writes. These persistence rules describe current code, not the V15 target.
-With V15.2, default ext2 also buffers allocation/growth, namespace and security
-metadata. `Writer::defer_metadata` requires `Domain::metadata_dependencies` so
+
+The implementation batches up to sixteen ext2 blocks / 64-KiB FAT writes.
+Default ext2 also buffers allocation/growth, namespace and security metadata.
+`Writer::defer_metadata` requires `Domain::metadata_dependencies` so
 explicit file/mapped synchronization covers all allocation and metadata backing.
 FAT32 structural edits and FS_SYNC=1 retain the earlier synchronous policy.
 Only backends with transactional complete-block replacement may opt into
@@ -2264,29 +2268,37 @@ shadows may abandon their dirty version after publication. No contents lease may
 span reservation/progress; compare sector layouts independently of extent grouping.
 Keep full/partial replacement, failed-copy/metadata preparation, short-prefix and
 shared/private mmap tests when changing these paths.
-Canonical write plans retain domain/contents admission until all accepted tickets
-retire. A busy partial submission drains its accepted prefix and retries only the
-unsubmitted suffix; failures after any accepted write cannot report no-effect
+
+Synchronous canonical write plans retain domain/contents admission until their
+accepted tickets retire. Persistent windows instead retain immutable snapshots
+and layout pins between calls; see the persistent cache I/O rules below. A busy
+partial submission drains its accepted prefix and retries only the unsubmitted
+suffix; failures after any accepted write cannot report no-effect
 EAGAIN. Completion-only cleaning compares versions, and explicit fsync must fence
 even after completed pages are reclaimed. Reclaim writes only the target page and
 physical neighbors. Preserve per-device child/reservation accounting, bounded
 progress and round-robin selection; producer delays run outside publication/domain
-leases. New controls are vm.write_inflight, vm.dirty_background_percent,
+leases. Relevant controls are vm.write_inflight, vm.dirty_background_percent,
 vm.dirty_device_pages and vm.dirty_pause_us. Run test-block-write, cache policy/boot
 regressions, the storage/power matrix and all three service profiles.
-In synchronous mode new allocation bytes precede reachability metadata; freed-in-edit blocks cannot be
-reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
+
+In synchronous mode new allocation bytes precede reachability metadata;
+freed-in-edit blocks cannot be reused in that edit. `FS_SYNC=1` forces synchronous diagnostics; open-time
 O_SYNC/O_DSYNC are retained across F_SETFL. Preserve privilege-bit removal in live
 state before replacement data, and invalidate FAT chain hints on every relevant
-mutation. Internal range contents locks use increasing page order; public leases must not nest. Drain speculative work before
-media-view retirement, and never synchronize while holding a publication gate.
+mutation. Internal range contents locks use increasing page order; public leases
+must not nest. Drain speculative work before media-view retirement, and never synchronize while holding a publication gate.
 Do not introduce an independently writable physical/inode alias. `benchmark-storage`
 uses disposable images and 9950X affinity; run it sequentially without builds or
-stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and preserve raw results.
+stress, select `STORAGE_BENCH_TRANSPORT=nvme` for NVMe, and retain compact results
+and hashes after verifying and retiring large generated fixtures.
+`STORAGE_BENCH_STREAMS` runs barrier-started independent files at a fixed total
+`STORAGE_BENCH_LARGE`; vCPU/helper pin overrides select same/split LLC placement.
+See `docs/storage-benchmark.md` for workload boundaries and measured limits.
 
 
-V6 uses canonical inode/page residency and 512-byte physical ownership masks;
-the index groups physical pages while retaining disjoint subpage owners. Inactive
+Regular-file caching uses canonical inode/page residency and 512-byte physical
+ownership masks; the index groups physical pages while retaining disjoint subpage owners. Inactive
 reservations reject overlap but never mask physical writeback.
 Read `docs/vm-cache.md` before changing those transitions. ext2 rejects blocks
 smaller than the logical device sector size (512e remains supported). File domain
@@ -2302,7 +2314,7 @@ and concurrent writeback/truncate/fork coverage; NVMe variants reuse these tests
 required/AUTO/masked service profiles and sequential storage/power regressions.
 
 
-V13 grows cache descriptors in stable 128-entry chunks (32768-slot hard ceiling);
+The cache grows descriptors in stable 128-entry chunks (32768-slot hard ceiling);
 chunks retain bounded metadata until reboot, while frames remain reclaimable.
 Resident hits/unpins use one of sixteen shards; membership transitions acquire
 coordinator then affected shards (all shards for full-pool operations). Dirty accounting alone needs the coordinator and a
@@ -2311,7 +2323,7 @@ The worker adjusts a soft pressure budget; dirty/pinned/failed backing can defer
 shrink. Preserve the eight prepaid metadata slots. Metadata pruning is mount-local,
 on demand and try-only; detach cache-owned names/inodes before dropping final pins
 outside backend locks. FAT32's bounded stable-identity ledger survives inode eviction.
-V14 permits shared ext2 resident reads; misses drop shared admission and recheck
+Ext2 permits shared resident reads; misses drop shared admission and recheck
 EOF under exclusive admission before filling. Alias transitions, fills and mapped
 retirement stay exclusive. FAT32 chain hints still require exclusive reads.
 Use vm.parallel_reads and vm.domain_profile for controlled comparisons; profile

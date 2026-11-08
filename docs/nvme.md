@@ -102,9 +102,12 @@ scratch capacity. Bulk requests use ordinary credits. If allocation is refused,
 it splits the unsubmitted page spans into at most 64-KiB reserved requests; it
 never replays accepted work. See [cache contracts](vm-cache.md).
 
-V16 queue sharding, larger DMA arenas and remote completion vectors are currently
-qualified in QEMU/KVM. Earlier N100 storage results describe the preceding driver;
-they do not qualify this new configuration on physical hardware.
+Queue sharding, larger DMA arenas and remote completion vectors are qualified in
+QEMU/KVM. The [November 7 N100 run](n100-hardware.md#canonical-cache-io-follow-up-qualification-2026-11-07)
+also exercised the current four-queue, 256-KiB configuration through a 4-GiB
+create/overwrite/read workload and verified persistence after clean reboot.
+This is qualification of that board/controller, not general NVMe hardware coverage
+or physical power-loss testing.
 
 ## Failure and power contracts
 

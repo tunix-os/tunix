@@ -1,21 +1,21 @@
 # N100 physical-platform preparation
 
-Read-only survey on 2026-10-29, at tunix `36ae568`. This machine and the Ryzen
-9950X are both active development hosts. This report concerns the actual N100
-platform; [Intel VM validation](intel-validation.md) records the separate KVM
-qualification. USB/input implementation is explicitly deferred to the next project.
+This report records the AZW MINI S / Intel N100's physical qualification, from
+its read-only survey at `36ae568` through the dated native runs below. It and the
+Ryzen 9950X remain active development hosts; [Intel VM validation](intel-validation.md)
+records separate KVM coverage.
 
-**The diagnostic profile reaches userspace; physical DMA protection remains unqualified.**
-On 2026-10-30 the screenshot-first UEFI boot completed after adding checked AML
-ECAM access and read-only firmware views. See [physical diagnostic results](diagnostic-uefi.md#first-complete-physical-diagnostic-boot).
-Later repeat boots qualified common TSC at 806.4 MHz and executed 32/32 bounded
-CPL3 WAITPKG calls. Subsequent bounded timer and post-store-fence cross-core wake
-checks passed (results below); power-state residency remains unqualified.
-The initial survey reproduced an early ACPI parser rejection. The preparation
-changes below fix that rejection and extend VT-d format handling. Physical AML initialization now completes; device ownership/handoff remains
-unqualified.
-The observations below are inputs to generic mechanisms and bounded quirks,
-not permission to replace firmware discovery with N100 addresses or device IDs.
+Current board-specific evidence includes common-TSC/WAITPKG timing and store wake,
+[active VT-d and interrupt remapping](#first-successful-native-vt-d-activation-2026-10-30),
+restricted firmware scanout, persistent USB keyboard input, ACPI reboot/shutdown,
+an installed ext2 root and [4-GiB NVMe persistence after clean reboot](#canonical-cache-io-follow-up-qualification-2026-11-07).
+It does not qualify arbitrary physical assignment, exhaustive SMM behavior,
+power-state residency or sudden power loss. Common-TSC admission can still reject
+an individual boot and select the reference clock.
+
+The initial survey and dated checkpoints below preserve the state at each test,
+including earlier refusals; they are not current missing-feature lists. Observed
+addresses and device IDs inform checked platform policy, never replace discovery.
 
 ## Connection
 
@@ -233,41 +233,20 @@ defaults such as IRQ0/IRQ1 are not the routing values to copy into APIC mode.
 Linux's thermal-trip and i915 VBT warnings are retained in the raw log; neither
 justifies importing graphics or thermal driver behavior into this platform stage.
 
-## Intended implementation order
+## Preparation outcome
 
-1. **Boot foundations:** fix MADT placeholder handling with synthetic regression
-   fixtures; add capability-based HPET exclusion and PM-timer tests; cover high
-   GOP/BAR addresses and explicit diagnostic output. Preserve BIOS/OVMF, active
-   PCID, required WAITPKG and masked-fallback regressions.
-2. **Physical ACPI qualification:** add phase/path diagnostics and bounded replay
-   fixtures for exercised AML/resource patterns, then qualify the live interpreter
-   on the board. Require complete root/resource discovery and correct SCI handling;
-   discovery-only failure must remain distinguishable from hardware initialization
-   failure after writes. Preserve firmware `_OSC` ownership.
-3. **Generic VT-d formats:** admit reviewed DMAR revision-2 records, select 39/48-bit
-   table walks from CAP, validate addresses/queue formats, and exercise both depths
-   with the QEMU fork. Include two units, IOAPIC ownership, DMA/IRQ, queue pressure,
-   revoke and containment tests; keep AMD-Vi regressions.
-4. **Physical ownership and admission:** design explicit RMRR/graphics preservation,
-   unknown-requester containment, modern capability states and ACS transitions.
-   Prove alias/group closure before narrowing refusals. Introduce a physical
-   provider through the existing takeover protocol, separate from Q35. Observed
-   addresses and Linux groups are comparison data, never authority.
-5. **Controlled board qualification:** use a separate GRUB entry or removable EFI
-   image, embedded root and visible framebuffer checkpoints. First establish CPU,
-   memory, clock and complete ACPI/PCI diagnostics without grants; then qualify
-   protected DMA/interrupt activation with the reviewed provider. Preserve the
-   working Linux installation and collect actual cold-boot handoff state. USB,
-   NVMe/Realtek drivers and network layers remain separate implementation work.
-
-Completion of this survey does not authorize or certify a physical DMA grant.
-No host boot entry, firmware setting or physical device configuration was changed.
-The kernel changes are tested below; physical deployment remains separate.
-
+Boot foundations, physical ACPI, reviewed VT-d formats and the bounded board
+provider were implemented and qualified in the later runs below. Current ownership
+and source boundaries are in [platform drivers](platform-drivers.md); the
+[handoff checkpoint](n100-handoff-work.md) records the initial activation evidence
+and remaining general-assignment limits.
 
 ## First physical boot and handoff boundary
 
-The initial image must use the embedded root, `AHCI_BOOT=0`,
+This section records the initial pre-provider diagnostic contract. Later native
+activation, USB and storage qualification supersede its missing-driver status.
+
+The initial image used the embedded root, `AHCI_BOOT=0`,
 `PCI_BOOT_ALLOCATE=0`, `PCI_RESOURCES=0`, normal full ACPI, and `LOG_LEVEL=3`.
 Keep `IOMMU_BOOT=1`: it reports the missing physical provider rather than
 silently suggesting protection. Disable stress/self-tests for the first boot.
@@ -853,7 +832,8 @@ size 4096. This native result therefore qualifies the existing resize layout and
 `dir_index` feature admission, not indexed-directory traversal on hardware.
 Host/e2fsprogs interoperability and AHCI/NVMe VM fixtures cover actual HTree
 lookup, collision traversal, conversion, splitting and mutations; see
-[ext2](ext2.md). Native filesystem writes remain unqualified.
+[ext2](ext2.md). This probe did not qualify writes; the following section records
+subsequent native write qualification.
 
 This boot selected ACPI-PM after common-TSC round-trip qualification failed on
 CPU 1, round 3. It supplies filesystem functionality evidence, not new WAITPKG or

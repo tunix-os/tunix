@@ -549,5 +549,5 @@ init supervisor. Two retained role slots permit replacement overlap; it has no
 hardware grants, launch rights or protected endpoint rights. Process/image-bound
 scope snapshots and immutable accepted-peer attestation supply NIC access without
 trusting a numeric UID. Fork is refused; threads remain supported. See the
-[delegation contract](nic.md#controlled-network-service-delegation) for descriptor,
+[delegation contract](nic.md#delegation-and-replacement) for descriptor,
 exec, rollback and provider-loss semantics. Normal boot does not start this service.

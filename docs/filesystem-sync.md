@@ -1,15 +1,13 @@
 # Buffered I/O and synchronization semantics
 
-This is the approved V15.1 contract for kernel filesystems, following the
-[desktop performance priorities](design.md#project-priorities). It defines the
-V15 target; V15.2 implements buffered ext2 publication with coarse synchronization;
-V15.3 adds no-read replacement and canonical promotion. V15.4/V15.5 implement
-completion-only writeback and per-device pressure policy. V15.6 adds selective
-synchronization and error observation. V15.7 VM failure/recovery qualification and
-peer comparisons are recorded in [the storage report](storage-benchmark.md#v157-nvme-layer-attribution). Current narrower interfaces and FAT32 persistence policy are
-identified below and in [writable filesystems](writable-filesystems.md). Ordinary
-ext2 allocation and namespace edits are buffered; FAT32 retains its existing
-structural fences.
+This is the implemented kernel filesystem contract, following the
+[desktop performance priorities](design.md#project-priorities). Ordinary ext2
+data, allocation and namespace edits are buffered. Prepared canonical pages,
+completion-only writeback and per-device pressure keep live state coherent;
+explicit synchronization closes per-inode dependencies, with a whole-mount
+fallback when necessary. FAT32 retains synchronous structural edits. Narrower
+interfaces and persistence limits are described below and in
+[writable filesystems](writable-filesystems.md).
 
 ## Visibility and persistence
 
@@ -38,7 +36,7 @@ These semantics follow Linux's distinction between successful
 
 ## Operation contract
 
-| Operation | V15 completion requirement |
+| Operation | Completion requirement |
 | --- | --- |
 | Ordinary write/pwrite/writev | Return the accepted count after coherent live publication. No implicit persistence boundary. Pressure may throttle the writer. |
 | Growth, truncate, chmod/chown/ACL and namespace edits | Publish coherent live metadata and enforce permissions immediately. Disk persistence may be deferred. Runtime setuid/setgid stripping still precedes exposure of replacement data. |
@@ -122,11 +120,11 @@ the device correctly reporting completion and honoring flushes. QEMU termination
 on a live host is not equivalent to physical power loss: host caches may retain
 writes. Tests must distinguish these cases.
 
-## Current implementation audit and migration gates
+## Implementation and regression coverage
 
-| Current code or fixture | V15 follow-up |
+| Current code or fixture | Current behavior |
 | --- | --- |
-| `kernel/fs/ext2_mutation.cpp`: default ext2 edits use one buffered publication gate | V15.2 complete; synchronous mode retains legacy rounds and runtime allocation/reuse exclusion. |
+| `kernel/fs/ext2_mutation.cpp`: default ext2 edits use one buffered publication gate | Synchronous mode retains structural rounds and runtime allocation/reuse exclusion. |
 | `kernel/fs/ext2_vfs.cpp::sync_file`, FAT32 equivalent, and `file_pages::Source::sync` | Buffered ext2 uses per-inode physical dependency ranges with a full-mount fallback for unknown/overflowing ownership. FAT32 and synchronous ext2 retain their prior inode/entry closure. |
 | `kernel/sys/files.cpp` and `vfs::Operations::sync(File&, SyncIntent)` | Full/data-only intent travels through VFS to the backend. Packed inode records can persist additional timestamps in either mode. |
 | `cache::writeback`, dirty versions and physical/inode alias ownership | Buffered ext2 completes selected owners/ranges, then issues one final device fence even when background completion/reclaim removed all dirty pages. |
@@ -134,10 +132,7 @@ writes. Tests must distinguish these cases.
 | `tools/ahci_test.py` and storage peer fixtures | Keep exact-byte/fsck checks for cleanly synchronized workloads; classify deliberately interrupted unsynchronized workloads separately. Do not silently waive corruption in synchronized cases. |
 | `fsbench` and command traces | Retain write+fsync timing, and report buffered write time separately. Flush counts should follow explicit sync/clean-state boundaries, not scale with every 64-KiB edit. |
 
-V15.1 completed the semantic contract and audit without runtime changes. V15.2
-implements buffered ext2 with a coarse dependency closure; its validation is
-recorded in `docs/vm-cache-plan.md`. Remaining stages must retain and extend
-coverage of:
+Changes to these contracts must preserve coverage of:
 
 - Full and partial writes, ENOSPC, failed copies, sparse tails, mmap/truncate races
   and immediate permission/privilege changes.

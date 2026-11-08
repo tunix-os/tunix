@@ -136,8 +136,9 @@ not qualify N100 WAITPKG; native N100 execution remains a separate requirement.
 This is functional emulator coverage, not N100 hardware qualification. The
 [N100 survey](n100-hardware.md) describes the required physical checks and
 remaining drivers. Full ACPI executes firmware methods; this is not a promise
-of read-only hardware operation. Physical DMA protection remains unqualified.
-The existing [NVMe logging plan](diagnostic-uefi-plan.md) is a separate extension;
+of read-only hardware operation. Board-specific physical DMA/IRQ qualification
+is recorded separately in the N100 report. Optional
+[diagnostic-profile disk logging](diagnostic-uefi-plan.md) is a separate extension;
 this screenshot-first profile performs no diagnostic disk writes.
 
 Validation on the AMD 9950X development host (2026-10-30) reached diagnostic

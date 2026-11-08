@@ -85,7 +85,8 @@ or native-hardware latency.
 The 9950X validation passed BIOS/UEFI live tests, a BIOS LOG_MIRROR=0 run,
 the full host suite and AUTO/MWAITX/masked service execution. Evidence is under
 `build/kernel-log-{uefi,no-mirror,full-host,service,host}.log`. Native N100 logging
-has not been qualified in this stage.
+was outside that stage. Later [native disk logging](n100-hardware.md#usb-disconnect-diagnostics-and-power-button-policy-2026-11-04)
+qualified the file-backed collector described below.
 
 ## File-backed diagnostic capture
 

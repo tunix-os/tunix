@@ -1,28 +1,20 @@
-# Physical diagnostic disk logging
+# Diagnostic-profile disk logging integration
 
-This is remaining work, separate from the implemented [NVMe backend](nvme.md)
-and screenshot-first [UEFI diagnostic profile](diagnostic-uefi.md). It does not
-authorize writes to the development machine's partitions.
+Native NVMe, writable ext2 roots and the bounded userspace log collector are
+implemented and [qualified on the N100](n100-hardware.md). The installed-root
+profile enables `LOG_DISK=1`; see [file-backed capture](kernel-log.md#file-backed-diagnostic-capture).
+These are no longer storage bring-up prerequisites.
 
-Reuse the kernel block/cache/FAT32 stack to save bounded diagnostic results to
-an explicitly selected destination. GRUB still loads the kernel through
-Multiboot2; no direct EFI kernel entry or firmware disk-service dependency is
-needed. Native qualification status belongs in [the N100 report](n100-hardware.md).
+The optional remaining extension is integrating that collector into the separate,
+noninteractive [UEFI diagnostic profile](diagnostic-uefi.md). That profile currently
+disables storage startup and relies on its RAM log and framebuffer replay.
 
-## Remaining requirements
-
-1. Qualify native read access and select a dedicated write-test destination before
-   enabling physical mutations. Controller readiness or emulator tests alone do
-   not establish native I/O or persistence. Retain whole-platform ownership and
-   VT-d protection; never infer permission from partition order or type.
-2. Specify and provision a bounded diagnostic destination. Prefer a dedicated
-   FAT32 partition and a preallocated log file over the Linux EFI System
-   Partition. Selection, layout and provisioning need review; repartitioning the
-   host is outside this task.
-3. Save bounded RAM logs through the existing filesystem API, flush successful
-   output before reporting persistence, and report failures on screen. Integrate
-   this into the noninteractive diagnostic profile with explicit progress and
-   final status. Do not duplicate controller or queue implementations.
+If added, use the existing block/filesystem and collector interfaces with an
+explicitly selected writable destination. Preserve the storage-free profile for
+early bring-up; report destination admission, log completion and errors on screen.
+Do not infer a write destination from partition order or silently use the Linux
+EFI System Partition. Qualification must cover bounded output, synchronization,
+clean shutdown and independent Linux readback.
 
 Failures before storage becomes usable still require framebuffer capture. The
 N100/Linkr setup has no usable UART channel. Disk logging supplements the retained

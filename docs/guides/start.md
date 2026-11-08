@@ -2,6 +2,7 @@
 
 Architecture, development workflow and the public native programming model.
 
+- @subpage md_README "Repository overview and quick start"
 - @subpage md_docs_2architecture-overview "Architecture and ownership map"
 - @subpage md_docs_2development "Build, test and document"
 - @subpage md_docs_2design "Kernel design"

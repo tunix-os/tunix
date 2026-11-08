@@ -30,8 +30,10 @@ struct WriteBehind;
  * Filesystem lifecycle/inode/group leases precede this gate. User copies never
  * retain it. Legacy backends retain exclusive operation admission. */
 struct Domain {
+    /// Shared resident access/publication; exclusive layout and I/O transitions.
     thread::RwLock gate;
     thread::Mutex* mutations = nullptr;
+    /// Borrowed writable partition; outlives bound sources.
     partition::WritableView* writer = nullptr;
     const partition::ReadOnlyView* reader = nullptr;
     Source* sources = nullptr;
@@ -44,7 +46,7 @@ struct Domain {
     /// whole-domain closure for mutations without a complete owner proof.
     bool metadata_dependencies = false;
     bool full_sync_required = true; ///< Unknown/retired dependency owners require closure.
-    unsigned pages = 0;
+    unsigned pages = 0;          ///< Published and pending logical residents charged to this mount.
     unsigned pending_writes = 0; ///< Versioned snapshots still charged to dirty residency.
     unsigned pending_reads = 0;  ///< Included in pages; capped to preserve demand headroom.
     unsigned writeback_turn = 0; ///< Fair bounded progress across inode and physical owners.
@@ -102,9 +104,9 @@ struct Domain {
  * lock survives a callback. Cancelled new pages never mask physical writeback. */
 struct WriteBatch {
     static constexpr unsigned capacity = 18;
-    Source* source = nullptr;
-    const WritePage* input = nullptr;
-    unsigned used = 0;
+    Source* source = nullptr;         ///< Bound inode; retained by the enclosing operation.
+    const WritePage* input = nullptr; ///< Borrowed immutable replacements through finish().
+    unsigned used = 0; ///< Prepared prefix requiring release, including failed preparation.
 
     struct Page {
         Resident* resident = nullptr;
@@ -113,15 +115,18 @@ struct WriteBatch {
     } pages[capacity];
 
     ~WriteBatch(); ///< Requires finish under Domain admission before destruction.
+    /// Reserve/initialize without exposing bytes; finish() is required even on partial failure.
     long prepare(Source&, const WritePage*, unsigned);
+    /// Publish prepared bytes without allocation; caller retains backend/shared-domain admission.
     long publish();
+    /// Exclusive Domain admission; release reservations and schedule eligible write snapshots.
     void finish();
 };
 
 /** Stable inode incarnation, owned by its node. Final node release retires every
  * cache alias before freeing this object. Mappings separately retain an open
  * description and therefore the original mount/permission policy.
- * @see [File-cache contracts](vm-cache.md)
+ * @see @ref md_docs_2vm-cache "File-cache contracts"
  */
 struct Source {
     cache::SyncRanges sync_ranges; ///< Physical dependencies survive completion/reclaim.
@@ -139,16 +144,24 @@ struct Source {
     RangeCache::Map range =
         nullptr; ///< Optional contiguous/hole backend; legacy page fallback remains.
     WriteBehind* write_behind = nullptr; ///< Buffered write snapshots; Domain-exclusive.
+    /** Exclusive Domain/backend admission. Collect snapshots, adding cleaned
+     * versions to *completed when supplied. wait=true drains; false can still
+     * sleep on admission/error retirement. Device completion is not a fence. */
     long collect_writes(bool wait, unsigned* completed = nullptr);
+    /// Best-effort full-window admission under exclusive Domain/backend ownership.
     void schedule_writes();
+    /// Domain-protected observation of retained read/write windows, not an I/O barrier.
     bool pending_io() const;
     ReadAhead* read_ahead = nullptr; ///< Lazy persistent request ledger; Domain-exclusive.
+    /// Sequential-read predictor, in bytes; UINT64_MAX means unset.
     uint64_t previous_read_end = UINT64_MAX;
     /// Collect matching pending pages, or all on mutation/retirement. Domain held.
     void collect_reads(uint64_t page = UINT64_MAX, bool discard = false, bool wait = true);
+    /// Observe byte interval [start,end); true handles prediction even if no request fits.
     bool schedule_reads(uint64_t start, uint64_t end);
     RangeCache layout_ranges; ///< Domain-exclusive, inode-incarnation-local proofs.
 
+    /// Withdraw cached proofs before storage mutation/reuse; also cancels stale read publication.
     void invalidate_layout() {
         layout_ranges.invalidate();
     }

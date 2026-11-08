@@ -1,13 +1,15 @@
-# Shared cache and VM backing contracts
+# VM and filesystem cache
 
-This document records canonical file-page ownership, regular-file mappings,
-range I/O and writeback. The implementation plan is in `docs/vm-cache-plan.md`.
-The [project priorities](design.md#project-priorities) guide future changes:
-persistence fences are implementation contracts, not a maximum-durability
-objective. V15.2 buffers ordinary ext2 structural edits; V15.3 adds no-read full-block
-replacement, now published through V16.3 canonical reservations. V15.4/V15.5 add merged device submissions,
-completion-only writeback and bounded per-device dirty scheduling. V15.6 adds selective inode synchronization with conservative full-mount fallback;
-see [filesystem synchronization](filesystem-sync.md).
+The shared kernel cache owns coherent file pages, physical metadata, bounded
+range I/O and writeback. Ext2 reserves canonical pages before publication, uses
+completion-driven read/write windows and buffers ordinary structural edits.
+FAT32 shares cache ownership and range I/O while retaining synchronous structural
+edits. Explicit synchronization drains data and metadata dependencies before a
+device fence; see [filesystem synchronization](filesystem-sync.md).
+
+The contracts below describe current behavior. Completed implementation history
+and qualified performance results live in [storage measurements](storage-benchmark.md);
+[runtime tuning](runtime-tuning.md) lists controls and their application boundaries.
 
 ## Identity and authority
 
@@ -344,8 +346,9 @@ without a backing read. There is still only one mutable resident copy.
 VFS reads use bounded transient 64-KiB copy buffers, falling back to stack-page
 reads if allocation fails. Ext2 maps adjacent filesystem blocks into one backend
 read, including holes; FAT coalesces adjacent clusters. These buffers are temporary
-copy staging, not an independently writable inode cache. Filesystem write staging
-is prepaid per mount and serialized by its existing I/O guard. User-copy failure
+copy staging, not an independently writable inode cache. Ext2 uses bounded private
+operation workspaces and per-inode admission; FAT32 retains its serialized mount
+workspace. User-copy failure
 before a batch publishes leaves that batch untouched; prior batches may survive.
 Executable snapshot leases, ACL checks and mount/namespace authority are unchanged.
 
@@ -544,14 +547,16 @@ untouched; uncertain failures poison backing. A caller holding the external gate
 marks that dependency held. Graph stability and object lifetime are caller-owned;
 this is a synchronous ordered list, not an asynchronous journal or arbitrary DAG.
 
-Regular-file fsync in ext2/FAT32 revokes that source's writable mappings, completes
-its canonical data, then its physical inode record/short directory entry. Packed
-physical pages may incidentally persist neighboring records. Unlinked FAT files
-have no remaining directory dependency. Directory fsync, structural edits,
-filesystem sync and clean shutdown retain the whole-filesystem drain. The existing
-filesystem/domain exclusion remains; this change narrows I/O, not lock scope.
+Regular-file fsync revokes that source's writable mappings and completes canonical
+data. Buffered ext2 then closes retained allocation/inode dependencies, falling
+back to the whole mount for unknown or overflowing ownership. FAT32 and synchronous
+ext2 retain inode-record/directory-entry closure; packed pages can incidentally
+persist neighboring records. Directory fsync, filesystem sync and clean shutdown
+drain the whole filesystem. Ordinary buffered ext2 structural edits do not imply
+a drain. See [synchronization semantics](filesystem-sync.md) for error observation
+and full/data-only intent.
 
-## Buffered structural publication (V15.2)
+## Buffered structural publication
 
 `partition::Writer::defer_metadata` opts ext2 into single-gate publication of a
 complete staged edit. Dirty metadata remains in the physical cache; canonical
@@ -669,8 +674,8 @@ synchronization. Frames never become reusable while stale translations remain.
 disable all batching. Read admission, ownership, publication and revocation keep
 their own bounded groups. Scalar lease APIs and single-page fallback remain;
 physical-shadow cleanup and some frame/pin bookkeeping still operate per page.
-Persistent asynchronous I/O ownership and deeper sustained overlap are separate
-work, unchanged by these transitions.
+Persistent I/O windows have independent admission controls; changing transition
+granularity does not disable overlap.
 
 ## Persistent I/O windows
 
@@ -735,3 +740,14 @@ Setting the control to one compares scalar retirement with batching; affected-sh
 locking remains enabled in both modes. Immutable snapshots still isolate accepted
 writes from later application changes; batching does not remove that copy or
 change synchronization semantics.
+
+## Remaining scope
+
+The implemented storage stages are complete. Separate extensions include AHCI
+NCQ/larger commands, a userspace asynchronous-I/O ABI, mapped-only asynchronous
+window admission, delayed allocation, journaling, swap and larger-than-page cache
+units. File-backed shared futex keys remain unsupported. The background cache
+worker is single-threaded; domain preparation/collection and metadata publication
+still limit scaling. Keep the measured defaults for now; the
+[comparison report](storage-benchmark.md#independent-stream-scaling) records the
+cross-LLC limits and the evidence needed before changing queue or locking policy.

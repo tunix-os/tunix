@@ -7,7 +7,7 @@ with experimental microkernel/exokernel service isolation. Scalability, practica
 security with low overhead, and modern x86 acceleration guide the design; it is
 not a mission-critical OS. VFS, filesystems, page cache and block drivers remain
 in kernelspace. See [project priorities](docs/design.md#project-priorities) for
-tradeoffs and the Linux-style buffered-I/O direction.
+tradeoffs and the implemented Linux-style buffered-I/O policy.
 
 It boots through BIOS or UEFI GRUB, prints to VGA text or an RGB framebuffer
 and serial, and runs
@@ -62,8 +62,11 @@ Ext2 buffers ordinary data and metadata in bounded publication batches; explicit
 `fsync` completes per-inode data/metadata dependencies, with a full-mount fallback
 when dependency ownership is unknown or exceeds the bounded ledger. FAT32 retains
 synchronous structural edits. `make demo FS_SYNC=1` forces synchronous writes for
-diagnostics. See
-[durability and errors](docs/writable-filesystems.md).
+diagnostics. Reusable operation buffers, range mapping and bounded asynchronous
+cache windows serve both block backends; completion never cleans a newer dirty
+version. See [cache contracts](docs/vm-cache.md),
+[durability and errors](docs/writable-filesystems.md) and
+[current storage measurements](docs/storage-benchmark.md#follow-up-stage-5-qualification-and-peer-refresh).
 
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox

@@ -7,15 +7,26 @@ namespace kernel::cache {
 /** Explicit read-flight owner. start submits without waiting or touching output
  * spans; finish copies only after the caller revalidates/locks those destinations.
  * Backing remains pinned through every accepted ticket's retirement. Methods are
- * externally serialized; no backend mutex remains held between calls. */
+ * externally serialized in sleepable context; no backend mutex remains held
+ * between calls. The span array and destination addresses stay valid until
+ * active() is false. Destruction requires an inactive owner.
+ * @see @ref md_docs_2vm-cache "Persistent cache windows"
+ */
 class DeviceRead {
 public:
     DeviceRead() = default;
     DeviceRead(const DeviceRead&) = delete;
     DeviceRead& operator=(const DeviceRead&) = delete;
     ~DeviceRead();
+    /** Start under the physical backing's media admission. Even a failed start
+     * can leave active work: drain it before releasing spans or retrying reads. */
     long start(Object&, const block::ReadSpan*, unsigned count, unsigned depth, uint64_t owner);
+    /// Drain; discard suppresses destination copies, not accepted device requests.
     long finish(bool discard = false);
+    /** Zero can mean still active. Check active() after every call. Without
+     * discard, hold destination contents locks and revalidate layout first.
+     * wait=false avoids waiting for normal I/O, but mutex admission and error
+     * retirement can still sleep; this is not an IRQ-safe polling API. */
     long advance(bool wait, bool discard = false);
 
     bool active() const {
@@ -31,14 +42,24 @@ private:
 
 /** Immutable write-flight owner. submit snapshots into driver-owned staging;
  * unsubmitted spans retain their operation snapshot until definitive retirement.
- * Foreground drain may borrow progress credits, background admission cannot. */
+ * Foreground drain may borrow progress credits, background admission cannot.
+ * Retain the span array, immutable source bytes and layout admission until
+ * active() is false; destruction is not implicit synchronization. Methods are
+ * externally serialized in sleepable context.
+ * @see DeviceRead
+ * @see @ref md_docs_2vm-cache "Writeback versions and lifetime"
+ */
 class DeviceWrite {
 public:
     DeviceWrite() = default;
     DeviceWrite(const DeviceWrite&) = delete;
     DeviceWrite& operator=(const DeviceWrite&) = delete;
     ~DeviceWrite();
+    /// Exact writable media-owner token required. A failed start may still be active.
     long start(Object&, const block::WriteSpan*, unsigned count, unsigned depth, uint64_t owner);
+    /** Collect/refill; wait=true also permits reserved progress and drains.
+     * Zero is not a completion predicate: check active(). Error retirement and
+     * mutex admission can sleep even when wait=false. Never replay accepted I/O. */
     long advance(bool wait);
 
     bool active() const {
