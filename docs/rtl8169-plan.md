@@ -33,8 +33,8 @@ Firmware, gigabit carrier, LAN/Internet TCP transfers, ICMP, moderation controls
 and persistent file hashes passed. Graceful/forced restart passed; a UDP fixture
 receive timed out during the documented recovery quiet period. Linux recovered
 the synchronized log and confirmed the lifecycle checks passed. The fixture
-now preserves PID 1 and waits on published recovery status before UDP testing. UDP echoes and fragment reassembly now pass after honoring that gate. Cable
-reconnect and final performance comparisons remain pending. Use disk-backed logging
+now preserves PID 1 and waits on published recovery status before UDP testing. UDP echoes and fragment reassembly now pass after honoring that gate. Physical cable down/up and a fresh 64-MiB transfer now pass. R5 is complete;
+R6 final CPU/moderation comparisons and production demo deployment remain. Use disk-backed logging
 and Linkr for native qualification; no serial channel is available.
 
 ## R0 — Inspect hardware and establish provenance
