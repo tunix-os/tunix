@@ -65,6 +65,14 @@ struct Worker {
     Header first{};
     bool delegated{}, ready{};
     uint64_t raw_tx{}, raw_rx{}, waits{};
+    // Advisory samples only: the dispatcher never reads mutable queue state.
+    uint64_t sampled_tx{}, sampled_rx{}, sampled_dropped{}, sampled_waits{};
+    void sample() {
+        __atomic_store_n(&sampled_tx, raw_tx + shared.tx, __ATOMIC_RELAXED);
+        __atomic_store_n(&sampled_rx, raw_rx + shared.rx, __ATOMIC_RELAXED);
+        __atomic_store_n(&sampled_dropped, shared.dropped + hardware.wire_drops(), __ATOMIC_RELAXED);
+        __atomic_store_n(&sampled_waits, waits, __ATOMIC_RELAXED);
+    }
 
     Worker(Driver& d, unsigned i, uint64_t instance) : driver(d), index(i), shared(instance) {}
     bool stopped() const;
@@ -79,6 +87,39 @@ struct Worker {
 struct Driver {
     uint64_t instance{}, mac{}, interrupts{};
     unsigned pairs{};
+    uint64_t policy{};
+    volatile uint8_t* realtek_registers = nullptr;
+    uint32_t reported_link = UINT32_MAX;
+    uint64_t next_link_sample = 0;
+    uint32_t link() const {
+        if (!realtek_registers) return 0; // Other backends do not promise carrier sampling yet.
+        const auto status = realtek_registers[0x6c];
+        if (status == 0xff) return 0;
+        const unsigned speed = status & 16 ? 1000 : status & 8 ? 100 : status & 4 ? 10 : 0;
+        return status & 2 ? (3 | (status & 1 ? 4 : 0) | (speed << 16)) : 1;
+    }
+    void report_link() {
+        if (!realtek_registers || now() < next_link_sample) return;
+        next_link_sample = now() + 1000000000;
+        const auto state = link();
+        if (state != reported_link) {
+            dprintf(2, "rtl8169: carrier=%s speed=%u duplex=%s\n",
+                    !(state & 1) ? "unknown" : state & 2 ? "up" : "down", state >> 16, (state & 3) != 3 ? "unknown" : state & 4 ? "full" : "half");
+            reported_link = state;
+        }
+    }
+    void statistics(uint8_t* out) const {
+        put(out, policy, 4); put(out + 4, link(), 4);
+        uint64_t tx = 0, rx = 0, dropped = 0, waits = 0;
+        for (unsigned i = 0; i < pairs; ++i) {
+            tx += __atomic_load_n(&workers[i]->sampled_tx, __ATOMIC_RELAXED);
+            rx += __atomic_load_n(&workers[i]->sampled_rx, __ATOMIC_RELAXED);
+            dropped += __atomic_load_n(&workers[i]->sampled_dropped, __ATOMIC_RELAXED);
+            waits += __atomic_load_n(&workers[i]->sampled_waits, __ATOMIC_RELAXED);
+        }
+        put(out + 8, tx, 8); put(out + 16, rx, 8); put(out + 24, dropped, 8);
+        put(out + 32, interrupts, 8); put(out + 40, waits, 8);
+    }
     int irq = -1;
     bool stop{}, failed{};
     EventState* events{};
@@ -96,7 +137,9 @@ struct Driver {
         check(call(0, r) && r.argument == 0x1000, "dedicated NIC arena");
         auto* registers = reinterpret_cast<void*>(r.mapping[0]);
         auto* arena = reinterpret_cast<void*>(r.mapping[1]);
-        const auto policy = r.policy, arena_bytes = r.bytes;
+        policy = r.policy;
+        const auto arena_bytes = r.bytes;
+        if (policy == 4) realtek_registers = static_cast<volatile uint8_t*>(registers);
         irq = r.descriptors[0];
         r = request(TUNIX_DEVICE_ACTIVATE);
         check(call(0, r), "NIC activation");
@@ -133,6 +176,7 @@ bool Worker::wait(uint64_t observed, pollfd* fds, unsigned count, uint64_t deadl
     if (stopped() || now() >= deadline) return false;
     bool ready;
     ++waits;
+    sample();
     const auto result = event().wait(observed, fds, count, deadline, ready);
     return !stopped() && (result >= 0 || errno == EINTR);
 }
@@ -318,12 +362,14 @@ extern "C" int main(int argc, char** argv, char** env) {
         }
     const char ready = 1;
     check(write(5, &ready, 1) == 1, "NIC readiness"); close(5);
+    driver.report_link();
     Pending pending[16];
     for (;;) {
         const auto observed = SharedEvent{driver.events[16]}.observe();
         if (__atomic_load_n(&driver.failed, __ATOMIC_ACQUIRE)) break;
         pollfd fds[19]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {driver.irq, POLLIN, 0}};
-        uint64_t deadline = UINT64_MAX;
+        driver.report_link();
+        uint64_t deadline = driver.realtek_registers ? driver.next_link_sample : UINT64_MAX;
         for (unsigned i = 0; i < 16; ++i) {
             if (pending[i].fd >= 0 && now() >= pending[i].deadline) {
                 close(pending[i].fd); pending[i] = {};
@@ -374,7 +420,34 @@ extern "C" int main(int argc, char** argv, char** env) {
             Header h{};
             unsigned group = 0;
             bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open);
+                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == statistics || h.operation == moderation);
+            if (okay && h.operation == moderation) {
+                uint8_t response[header_size + 2]{};
+                h.operation |= reply;
+                if (p.delegated || !driver.realtek_registers) {
+                    h.error = p.delegated ? uint32_t(EACCES) : uint32_t(ENOTSUP);
+                    h.bytes = 0;
+                } else {
+                    auto* reg = reinterpret_cast<volatile uint16_t*>(driver.realtek_registers + 0xe2);
+                    if (h.bytes == 2) *reg = uint16_t(get(wire + header_size, 2));
+                    const uint16_t value = *reg;
+                    put(response + header_size, value, 2);
+                    h.bytes = 2;
+                }
+                encode(response, h);
+                (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+                close(p.fd); p = {};
+                continue;
+            }
+            if (okay && h.operation == statistics) {
+                uint8_t response[header_size + 48]{};
+                driver.statistics(response + header_size);
+                h.operation |= reply; h.bytes = 48;
+                encode(response, h);
+                (void)send(p.fd, response, sizeof(response), MSG_DONTWAIT | MSG_NOSIGNAL);
+                close(p.fd); p = {};
+                continue;
+            }
             if (okay && h.operation == queue_open) {
                 group = get(wire + header_size, 4);
                 okay = p.delegated && group < driver.pairs;

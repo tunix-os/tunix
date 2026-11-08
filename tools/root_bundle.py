@@ -17,11 +17,18 @@ def main():
     parser.add_argument('--programs', type=Path, required=True)
     parser.add_argument('--loader', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--interfaces', type=Path, help='Explicit network interfaces policy to stage')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='root-bundle-', dir=args.output) as temp:
         tree = Path(temp) / 'root'
         inventory = root_image.stage_tree(args.programs, tree)
+        if args.interfaces:
+            policy = args.interfaces.read_bytes()
+            if not policy or len(policy) > 16384 or b'\0' in policy:
+                raise ValueError('interfaces policy must be nonempty text within 16 KiB')
+            (tree / 'etc/network/interfaces').write_bytes(policy)
+            (tree / 'etc/network/interfaces').chmod(0o644)
         boot = tree / 'tunix/installed'
         boot.mkdir(parents=True)
         shutil.copyfile(args.loader, boot / 'tunix-root.efi')

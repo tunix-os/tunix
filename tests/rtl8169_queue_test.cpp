@@ -76,6 +76,7 @@ int main() {
     unsigned length = 0;
     assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::empty &&
            (rx[0].command & own));
+    assert(q.dropped() == 1);
     rx[1].address = UINT64_MAX;
     rx[1].command = first_fragment | last_fragment | 64;
     assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::malformed &&

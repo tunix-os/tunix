@@ -3,8 +3,8 @@
 Approved 2026-11-08; R0 survey and source pinning are complete. R1 defines the approved full BAR2 authority
 and shared DMA layout; see `docs/rtl8169.md`. R2 trusted-provider integration is implemented behind default-off N100_NIC;
 R3 named userspace backend, bounded firmware interpreter and launch integration
-are implemented. R4 network configuration/observation is next; native qualification
-remains pending. This is a working note,
+are implemented. R4 network profile, explicit configuration staging and scoped diagnostics are
+implemented. R5 native traffic/lifecycle qualification is next. This is a working note,
 excluded from Doxygen. Move completed contracts into subsystem documentation and
 remove finished planning material as the work progresses.
 
@@ -16,8 +16,8 @@ to `network-srv`. Protocol processing remains in the existing network service;
 applications retain the native/libc socket interfaces and direct shared path.
 
 The recorded board survey identifies PCI `01:00.0`, Realtek RTL8168H/8111H,
-`10ec:8168`, revision 15. The N100 platform profile currently classifies it as
-inactive. Refresh the exact MAC/PHY revision, resources and isolation evidence
+`10ec:8168`, revision 15. The N100 platform profile keeps it inactive unless the explicit NIC option is
+selected. Refresh the exact MAC/PHY revision, resources and isolation evidence
 before admission; a PCI ID or Linux's initialized state is insufficient.
 
 Initial scope is this verified variant, Ethernet MTU 1500, hardware MAC address,
@@ -25,9 +25,8 @@ autonegotiation, link reporting and bounded RX/TX rings. Defer jumbo frames,
 VLAN/checksum/segmentation offloads and power-management features. DHCP is separate
 work; reuse existing static interface/address/route configuration.
 
-The N100 was left running the installed ext2-root demo. Do not reboot it merely
-to record this plan. Coordinate the return to Linux when hardware inspection
-requires it. Use disk-backed logging and Linkr; no serial channel is available.
+The N100 is currently in Linux for inspection/deployment. Use disk-backed logging
+and Linkr for native qualification; no serial channel is available.
 
 ## R0 — Inspect hardware and establish provenance
 

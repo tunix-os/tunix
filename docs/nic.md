@@ -322,3 +322,13 @@ The explicit fresh `unshare -Urn` fixture supplies real multiqueue TAP descripto
 without touching host interfaces or routes. Scripted traffic deliberately selects
 RX queues and tests every negotiated pair; it is functional evidence. The separate
 [network benchmark](network-benchmark.md) uses natural flow placement.
+
+## Scoped diagnostics
+
+`nic-info --stats` performs a one-shot optional raw-protocol query without taking
+an active data worker. Counters are advisory worker publications, not an atomic
+whole-driver snapshot. Realtek reports physical carrier/speed/duplex; other
+backends report unknown carrier until they implement that observation.
+`nic-info --moderation [RAW16]` is a root-only Realtek diagnostic control; delegated
+network clients cannot change it. See [Realtek runtime controls](rtl8169.md) for
+encoding, unknown outcomes and native qualification status.

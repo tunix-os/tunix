@@ -451,7 +451,7 @@ $(BUILD_DIR)/userspace/tests/network_tcp.o: tests/network_tcp_test.cpp $(wildcar
 
 -include $(BUILD_DIR)/userspace/tests/tuning.d
 
-$(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o: third_party/rtl8169/rtl8168h-2.fw
+$(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o: third_party/rtl8169/rtl8168h-2.fw third_party/rtl8169/LICENSE.firmware
 
 # The common signed NIC image contains reviewed hardware backends. The Realtek
 # installation name shares those bytes; device policy remains the grant ceiling.

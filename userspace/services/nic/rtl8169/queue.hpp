@@ -18,6 +18,7 @@ class Queue {
     unsigned lengths_[tunix::rtl8169::descriptors]{};
     unsigned rx_head_ = 0, tx_head_ = 0, tx_tail_ = 0, pending_ = 0;
     bool kick_ = false, failed_ = false;
+    uint64_t dropped_ = 0;
 
     static constexpr uint32_t end(unsigned slot) {
         return slot == tunix::rtl8169::descriptors - 1 ? tunix::rtl8169::ring_end : 0;
@@ -57,6 +58,10 @@ public:
 
     unsigned pending() const {
         return pending_;
+    }
+
+    uint64_t dropped() const {
+        return dropped_;
     }
 
     bool failed() const {
@@ -141,6 +146,8 @@ public:
             __atomic_thread_fence(__ATOMIC_RELEASE);
             d.command = own | end(rx_head_) | buffer_bytes;
             rx_head_ = (rx_head_ + 1) % capacity;
+            if (!valid)
+                ++dropped_;
             if (valid) {
                 length = size - 4;
                 return Receive::frame;

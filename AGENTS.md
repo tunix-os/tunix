@@ -2484,3 +2484,29 @@ combined pending residency remains bounded. Validate cache lifecycle tests,
 indexed ext2 geometries, FAT32, power/crash recovery and sequential pinned NVMe
 controls after changing these contracts. Keep preparation/collection CPU separate
 when comparing storage profile counters.
+
+
+## Native Realtek NIC bring-up
+
+Read `docs/rtl8169.md` and the working `docs/rtl8169-plan.md` before changing the
+N100 NIC. R0–R4 implementation is complete; native R5/R6 qualification is pending.
+`make n100-network-uefi` builds the combined USB/NVMe/Realtek profile, with explicit
+partition/filesystem identities. It does not deploy or select GRUB entries.
+`N100_NIC=1` is default-off and requires the reviewed N100 handoff.
+
+`rtl8169-drv` shares the common signed NIC ELF/role 3 and transport, with an
+explicitly broader policy 4: the whole BAR2 page includes NIC-local indirect PCI,
+MSI-X, PHY and eFuse controls. This authority was approved by the user after review.
+Do not describe it as a queue-only mapping. External IOMMU/IRQ isolation, whole-group
+closure, live ACS checks and retained physical resource proof remain mandatory.
+Native RMRR inspection must require zero NIC reservations without rejecting the
+separate graphics reservation. Teardown masks alternate MSI-X as well as MSI.
+
+`test-rtl8169-control`, `test-rtl8169-queue` and `test-rtl8169-service-policy` are
+host checks, not physical qualification. The unchanged firmware notice/source hash
+is under `third_party/rtl8169`; bounded PHY bytecode is interpreted in userspace.
+`nic-info --stats` queries advisory counters/carrier through an inherited scope;
+root-only `nic-info --moderation [RAW16]` tunes the hardware encoding, not generic
+microseconds. Unknown configuration outcomes require a query before retry.
+Keep physical traffic evidence separate from virtual NIC regressions, and preserve
+USB keyboard/NVMe root operation during native tests.

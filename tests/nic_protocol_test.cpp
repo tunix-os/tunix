@@ -7,17 +7,25 @@ using namespace raw_nic;
 int main() {
     uint8_t message[max_message]{};
     Header output{99, 9, 9, 9, 9};
-    for (const auto op : {info, transmit, receive, queue_open}) {
+    for (const auto op : {info, transmit, receive, queue_open, statistics, moderation}) {
         for (unsigned bytes = 0; bytes <= max_frame + 1; ++bytes) {
             Header h{op, 1, 1, bytes, 0};
             encode(message, h);
-            const bool valid = op == transmit ? bytes >= 60 && bytes <= max_frame : op == queue_open ? bytes == 4 : bytes == 0;
+            const bool valid = op == transmit ? bytes >= 60 && bytes <= max_frame : op == queue_open ? bytes == 4 : op == moderation ? (bytes == 0 || bytes == 2) : bytes == 0;
             assert(decode(message, header_size + bytes, output) == valid);
         }
     }
     encode(message, {uint16_t(queue_open | reply), 1, 1, 16, 0});
     assert(decode(message, header_size + 16, output));
     assert(!decode(message, header_size + 8, output));
+    for (unsigned n = 0; n <= 49; ++n) {
+        encode(message, {uint16_t(statistics | reply), 1, 1, n, 0});
+        assert(decode(message, header_size + n, output) == (n == 48));
+    }
+    for (unsigned n = 0; n <= 3; ++n) {
+        encode(message, {uint16_t(moderation | reply), 1, 1, n, 0});
+        assert(decode(message, header_size + n, output) == (n == 2));
+    }
     const Header good{info, 1, 1, 0, 0};
     encode(message, good);
     for (unsigned bytes = 0; bytes < header_size; ++bytes)

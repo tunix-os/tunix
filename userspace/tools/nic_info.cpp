@@ -6,8 +6,24 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-int main() {
+int main(int argc, char** argv) {
+    const bool statistics = argc == 2 && !strcmp(argv[1], "--stats");
+    const bool moderation = (argc == 2 || argc == 3) && !strcmp(argv[1], "--moderation");
+    const bool setting = moderation && argc == 3;
+    unsigned register_value = 0;
+    if (setting) {
+        char* end;
+        const auto value = strtoul(argv[2], &end, 0);
+        if (!*argv[2] || *end || value > 0xffff)
+            return 2;
+        register_value = unsigned(value);
+    }
+    if (argc > 1 && !statistics && !moderation) {
+        fputs("usage: nic-info [--stats | --moderation [RAW16]]\n", stderr);
+        return 2;
+    }
     // This inherited directory conveys connection rights only. No global name,
     // driver role, device grant or raw register access is acquired by this tool.
     const char* value = getenv("TUNIX_ETHERNET_FD");
@@ -32,21 +48,61 @@ int main() {
     }
     ucred peer{};
     socklen_t size = sizeof(peer);
-    uint8_t message[raw_nic::header_size + 8];
-    raw_nic::Header header{raw_nic::info, endpoint.instance, 1, 0, 0};
+    const unsigned payload = moderation ? 2 : statistics ? 48 : 8;
+    uint8_t message[raw_nic::header_size + 48];
+    const auto operation = moderation   ? raw_nic::moderation
+                           : statistics ? raw_nic::statistics
+                                        : raw_nic::info;
+    raw_nic::Header header{operation, endpoint.instance, 1, setting ? 2u : 0u, 0};
+    if (setting)
+        raw_nic::put(message + raw_nic::header_size, register_value, 2);
     raw_nic::encode(message, header);
     pollfd event{fd, POLLIN, 0};
     const bool sent = !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) &&
                       peer.pid == endpoint.pid && peer.uid == 2 &&
-                      send(fd, message, raw_nic::header_size, MSG_NOSIGNAL) == raw_nic::header_size;
+                      send(fd, message, raw_nic::header_size + header.bytes, MSG_NOSIGNAL) ==
+                          ssize_t(raw_nic::header_size + header.bytes);
     const bool ready = sent && poll(&event, 1, 3000) == 1;
-    const auto bytes = ready ? recv(fd, message, sizeof(message), 0) : -1;
+    const auto bytes = ready ? recv(fd, message, raw_nic::header_size + payload, MSG_TRUNC) : -1;
     close(fd);
-    if (bytes != sizeof(message) || !raw_nic::decode(message, bytes, header) ||
-        header.operation != (raw_nic::info | raw_nic::reply) || header.error ||
-        header.instance != endpoint.instance || header.sequence != 1 || header.bytes != 8) {
-        puts("nic-info: unavailable or invalid service reply");
+    const bool envelope = bytes >= ssize_t(raw_nic::header_size) &&
+                          raw_nic::decode(message, bytes, header) &&
+                          header.operation == (operation | raw_nic::reply) &&
+                          header.instance == endpoint.instance && header.sequence == 1;
+    if (envelope && header.error) {
+        errno = int(header.error);
+        perror("nic-info");
         return 1;
+    }
+    if (!envelope || bytes != ssize_t(raw_nic::header_size + payload) || header.bytes != payload) {
+        puts(setting ? "nic-info: configuration outcome unknown; query --moderation before retrying"
+                     : "nic-info: unavailable or invalid service reply");
+        return 1;
+    }
+    if (moderation) {
+        printf("ethernet: RTL8168H moderation=0x%04x (raw register encoding)\n",
+               unsigned(raw_nic::get(message + raw_nic::header_size, 2)));
+        return 0;
+    }
+    if (statistics) {
+        const auto* data = message + raw_nic::header_size;
+        const auto link = unsigned(raw_nic::get(data + 4, 4));
+        printf("ethernet: policy=%u carrier=%s speed=%u duplex=%s\n",
+               unsigned(raw_nic::get(data, 4)),
+               !(link & 1) ? "unknown"
+               : link & 2  ? "up"
+                           : "down",
+               link >> 16,
+               !(link & 1) ? "unknown"
+               : link & 4  ? "full"
+                           : "half");
+        printf("TX-completed=%llu RX-delivered=%llu drops=%llu IRQ=%llu waits=%llu\n",
+               (unsigned long long)raw_nic::get(data + 8, 8),
+               (unsigned long long)raw_nic::get(data + 16, 8),
+               (unsigned long long)raw_nic::get(data + 24, 8),
+               (unsigned long long)raw_nic::get(data + 32, 8),
+               (unsigned long long)raw_nic::get(data + 40, 8));
+        return 0;
     }
     const auto* mac = message + raw_nic::header_size;
     printf("ethernet: %02x:%02x:%02x:%02x:%02x:%02x max-frame=%u\n", mac[0], mac[1], mac[2], mac[3],

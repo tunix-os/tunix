@@ -93,3 +93,11 @@ Persistent cache I/O shares a cap of half the filesystem residency budget across
 pending reads and writes. Reducing a window knob stops new admission; accepted
 requests still retire. Small caches automatically use demand/background paths.
 These controls change overlap, not `fsync` or device-flush semantics.
+
+## Realtek NIC diagnostics
+
+The opt-in physical driver exposes `nic-info --stats` and scoped root-only
+`nic-info --moderation [RAW16]`. The latter uses the RTL8168H register encoding,
+not generic microseconds, and zero disables moderation. It is a userspace driver
+control rather than a kernel sysctl. See [Realtek](rtl8169.md) for authority and
+measurement limits; existing network-service budget controls remain applicable.

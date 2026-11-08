@@ -137,8 +137,12 @@ void initialize(void*) {
         }
         Scope source;
         const auto* provider = device::reviewed_provider(f);
-        if (bindings == 2 || !provider ||
-            resolve(io, inventory, config, i, source) != ScopeError::none) {
+        ReservedMemory reserved[8];
+        size_t reserved_count = 0;
+        const auto route = physical_n100 ? inspect_intel_route(io, inventory, config, i, source,
+                                                               reserved, 8, reserved_count)
+                                         : resolve(io, inventory, config, i, source);
+        if (bindings == 2 || !provider || route != ScopeError::none || reserved_count) {
             return;
         }
         for (size_t u = 0; u < count; ++u) {

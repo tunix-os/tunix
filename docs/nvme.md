@@ -230,6 +230,9 @@ python3 tools/root_bundle.py --programs build/n100-root/userspace \
   --loader build/n100-root/images/tunix-root.efi --output build/root-bundle
 ```
 
+The optional `--interfaces FILE` stages an explicit network policy before manifest
+hashing. Without it, the archive retains the default loopback policy.
+
 The archive includes the complete selected recovery inventory, disk conveniences,
 `/tunix/installed/tunix-root.efi` and `/etc/tunix-install.json` with file hashes,
 modes and symlink targets. Archive ownership is root; `/tmp` is mode 1777.
