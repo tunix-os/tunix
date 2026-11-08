@@ -1,5 +1,6 @@
 #include <kernel/device_admission.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/rtl8169_policy.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace kernel;
@@ -325,6 +326,31 @@ void merged_fixture() {
 }
 
 int main() {
+    // Revision 0x15 is shared by an extended family; admission needs a second
+    // trusted silicon check before reset, independently of the PCI policy match.
+    const auto& rtl = nic::rtl8169_policy;
+    assert(valid_policy(rtl));
+    pci::Function realtek{};
+    realtek.vendor = 0x10ec;
+    realtek.device_id = 0x8168;
+    realtek.class_revision = 0x02000015;
+    assert(matches(rtl, realtek));
+    realtek.class_revision = 0x02000016;
+    assert(!matches(rtl, realtek));
+    realtek.class_revision = 0x02000014;
+    assert(!matches(rtl, realtek));
+    using namespace tunix::rtl8169;
+    assert(supported_xid(0x54100000));
+    assert(!supported_xid(0x54000000) && !supported_xid(0x6c000000));
+    assert(!supported_xid(UINT32_MAX) && !supported_xid(0));
+    assert(rtl.regions[0].bar == 2 && rtl.regions[0].offset == 0 && rtl.regions[0].bytes == 4096 &&
+           rtl.limits.dma_bytes == 65 * 4096);
+    auto excessive = rtl.limits;
+    excessive.iova.end += 4096;
+    assert(!within(excessive, rtl.limits));
+    excessive = rtl.limits;
+    ++excessive.irq_routes;
+    assert(!within(excessive, rtl.limits));
     setup();
     policies();
     ownership();

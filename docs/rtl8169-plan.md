@@ -1,7 +1,7 @@
 # N100 userspace Realtek NIC implementation plan
 
-Approved 2026-11-08; R0 survey and source pinning are complete. R1 identified
-register-page authority requiring review; see `docs/rtl8169.md`. This is a working note,
+Approved 2026-11-08; R0 survey and source pinning are complete. R1 defines the approved full BAR2 authority
+and shared DMA layout; see `docs/rtl8169.md`. R2 provider implementation is next. This is a working note,
 excluded from Doxygen. Move completed contracts into subsystem documentation and
 remove finished planning material as the work progresses.
 

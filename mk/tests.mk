@@ -589,9 +589,9 @@ DEVICE_ADMISSION_SOURCES := tests/device_admission_test.cpp kernel/device/admiss
 test-device-admission: $(BUILD_DIR)/tests/device_admission_test $(BUILD_DIR)/kernel/device/admission.o
 	$(BUILD_DIR)/tests/device_admission_test
 
-$(BUILD_DIR)/tests/device_admission_test: $(DEVICE_ADMISSION_SOURCES) kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/device_admission_test: $(DEVICE_ADMISSION_SOURCES) kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(DEVICE_ADMISSION_SOURCES) -o "$@"
 
 .PHONY: test-service-execution
