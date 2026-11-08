@@ -4,7 +4,7 @@ Approved 2026-11-08; R0 survey and source pinning are complete. R1 defines the a
 and shared DMA layout; see `docs/rtl8169.md`. R2 trusted-provider integration is implemented behind default-off N100_NIC;
 R3 named userspace backend, bounded firmware interpreter and launch integration
 are implemented. R4 network profile, explicit configuration staging and scoped diagnostics are
-implemented. R5 native traffic/lifecycle qualification is next. This is a working note,
+implemented. R5 native qualification is in progress. This is a working note,
 excluded from Doxygen. Move completed contracts into subsystem documentation and
 remove finished planning material as the work progresses.
 
@@ -29,7 +29,12 @@ Native qualification is in progress. The memory-decode fix passed hardware
 retest, including a clean USB-shell reboot. Controlled launch then refused the
 NIC; the boot catalog still has one whole-platform isolation group. A retained
 NIC-root-port ACS enable/catalog finalization path passed native admission;
-PHY/firmware initialization is the current focus. Use disk-backed logging
+Firmware, gigabit carrier, LAN/Internet TCP transfers, ICMP, moderation controls
+and persistent file hashes passed. Graceful/forced restart passed; a UDP fixture
+receive timed out during the documented recovery quiet period. Linux recovered
+the synchronized log and confirmed the lifecycle checks passed. The fixture
+now preserves PID 1 and waits on published recovery status before UDP testing. UDP echoes and fragment reassembly now pass after honoring that gate. Cable
+reconnect and final performance comparisons remain pending. Use disk-backed logging
 and Linkr for native qualification; no serial channel is available.
 
 ## R0 — Inspect hardware and establish provenance

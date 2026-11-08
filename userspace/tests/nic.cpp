@@ -25,12 +25,21 @@
 #include <sys/uio.h>
 #include <sys/time.h>
 
-#if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST
+#if TUNIX_NIC_LAB || TUNIX_NIC_BOOT_TEST || TUNIX_N100_NIC_TEST
 namespace {
 using namespace raw_nic;
+#if TUNIX_N100_NIC_TEST
+int native_log = -1;
+#endif
 
 void check(bool okay, const char* why) {
     if (!okay) {
+#if TUNIX_N100_NIC_TEST
+        if (native_log >= 0) {
+            dprintf(native_log, "FAILED %s errno=%d\n", why, errno);
+            fsync(native_log);
+        }
+#endif
         printf("nic-test: FAILED %s errno=%d\n", why, errno);
         _exit(1);
     }
@@ -167,8 +176,7 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
     check(readonly != MAP_FAILED, "read-only launch result");
     int failed = -1;
     for (unsigned i = 0; i < 5000; ++i) {
-        failed = tunix_service_start_network(
-            &input, static_cast<tunix_service_launch*>(readonly));
+        failed = tunix_service_start_network(&input, static_cast<tunix_service_launch*>(readonly));
         if (!failed || errno != EAGAIN)
             break;
         const timespec delay{0, 1000000};
@@ -221,18 +229,21 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
             const auto begin_control = [&](int descriptor, unsigned operation) {
                 const network::ControlRequest request{1, operation, descriptor, 0};
                 const int fd = tunix_service_connect(service.scope, "network", SOCK_NONBLOCK);
-                check(fd >= 0 && send(fd, &request, sizeof(request), MSG_NOSIGNAL) == sizeof(request),
+                check(fd >= 0 &&
+                          send(fd, &request, sizeof(request), MSG_NOSIGNAL) == sizeof(request),
                       "network supervisor notification");
                 return fd;
             };
             const auto finish_control = [&](int fd, char expected) {
-                pollfd ready{fd, POLLIN, 0}; char done;
+                pollfd ready{fd, POLLIN, 0};
+                char done;
                 check(poll(&ready, 1, 15000) == 1 && recv(fd, &done, 1, 0) == 1 && done == expected,
                       "network supervisor response");
             };
             const auto control_request = [&](int descriptor, unsigned operation) {
                 const int fd = begin_control(descriptor, operation);
-                finish_control(fd, 1); close(fd);
+                finish_control(fd, 1);
+                close(fd);
             };
             tunix_service_endpoint before{}, after{};
             check(!tunix_service_query(second, &before), "peer before network replacement");
@@ -240,9 +251,12 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
             finish_control(loss, 2);
             const int unaffected = begin_control(7, 1);
             check(!kill(first_driver.pid(), SIGSTOP) && !first_driver.stop(20) &&
-                      WIFSIGNALED(first_driver.status()), "forced shared NIC loss");
-            finish_control(loss, 1); close(loss);
-            finish_control(unaffected, 1); close(unaffected);
+                      WIFSIGNALED(first_driver.status()),
+                  "forced shared NIC loss");
+            finish_control(loss, 1);
+            close(loss);
+            finish_control(unaffected, 1);
+            close(unaffected);
             check(!first_driver.start(5000), "replace delegated NIC");
             control_request(6, 2);
             tunix_network_delegate fresh{1, sizeof(fresh), service.scope, first, -1, 0, 0};
@@ -265,7 +279,9 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         check(socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENETUNREACH,
               "UDP dead context cannot reconnect");
         tunix_net_message retired{};
-        retired.version = 1; retired.size = sizeof(retired); retired.operation = TU_NET_SNAPSHOT;
+        retired.version = 1;
+        retired.size = sizeof(retired);
+        retired.operation = TU_NET_SNAPSHOT;
         check(tunix_network_management(old_management, &retired) == -1,
               "retired management cannot reconnect");
         close(old_management);
@@ -326,6 +342,163 @@ void multi_nic_tests() {
 #endif
 
 }
+
+#if TUNIX_N100_NIC_TEST
+namespace {
+uint64_t native_now() {
+    timespec time{};
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
+}
+
+bool native_expect(bool okay, const char* why) {
+    if (!okay && native_log >= 0) {
+        dprintf(native_log, "FAILED %s errno=%d\n", why, errno);
+        fsync(native_log);
+    }
+    return okay;
+}
+
+struct NativeFd {
+    int fd = -1;
+
+    ~NativeFd() {
+        if (fd >= 0)
+            close(fd);
+    }
+};
+
+bool native_identity(int scope, uint64_t& instance, uint64_t& mac) {
+    tunix_service_endpoint endpoint{};
+    if (!native_expect(!tunix_service_query(scope, &endpoint), "native endpoint"))
+        return false;
+    NativeFd connection{tunix_service_connect(scope, "ethernet", 0)};
+    if (!native_expect(connection.fd >= 0, "native INFO connect"))
+        return false;
+    uint8_t message[max_message];
+    Header header{info, endpoint.instance, 1, 0, 0};
+    encode(message, header);
+    if (!native_expect(send(connection.fd, message, header_size, MSG_NOSIGNAL) == header_size,
+                       "native INFO send"))
+        return false;
+    pollfd event{connection.fd, POLLIN, 0};
+    if (!native_expect(poll(&event, 1, 5000) == 1, "native INFO deadline"))
+        return false;
+    const auto bytes = recv(connection.fd, message, sizeof(message), 0);
+    if (!native_expect(bytes > 0 && decode(message, bytes, header) &&
+                           header.operation == (info | reply) &&
+                           header.instance == endpoint.instance && header.sequence == 1 &&
+                           !header.error && header.bytes == 8,
+                       "native INFO reply"))
+        return false;
+    instance = header.instance;
+    mac = get(message + header_size, 6);
+    return true;
+}
+}
+
+// Exact-board opt-in fixture. Failures are durable diagnostics; PID 1 survives
+// and supervisors retire their resources before the ordinary shell starts.
+extern "C" void nic_native_tests() {
+    native_log = open("/var/log/nic-native.log", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (native_log < 0)
+        return;
+    const bool passed = [] {
+        service::Supervisor supervisor(TU_ROLE_NIC);
+        uint64_t previous = 0, mac = 0;
+        for (unsigned pass = 0; pass < 3; ++pass) {
+            if (!native_expect(!supervisor.start(15000), "native controlled start/restart"))
+                return false;
+            uint64_t instance, current;
+            if (!native_identity(supervisor.scope(), instance, current) ||
+                !native_expect(instance != previous && current && (!mac || mac == current),
+                               "native fresh incarnation and stable MAC"))
+                return false;
+            previous = instance;
+            mac = current;
+            if (pass == 1 && !native_expect(!kill(supervisor.pid(), SIGSTOP), "native suspend"))
+                return false;
+            if (!native_expect(!supervisor.stop(pass == 1 ? 20 : 5000), "native retirement") ||
+                !native_expect(pass == 1 ? WIFSIGNALED(supervisor.status()) &&
+                                               WTERMSIG(supervisor.status()) == SIGKILL
+                                         : WIFEXITED(supervisor.status()) &&
+                                               !WEXITSTATUS(supervisor.status()),
+                               "native graceful/forced status"))
+                return false;
+        }
+        return true;
+    }();
+    if (passed)
+        dprintf(native_log, "identity, graceful and forced restart passed\n");
+    fsync(native_log);
+}
+
+extern "C" void network_native_tests() {
+    if (native_log < 0)
+        return;
+    const bool passed = [] {
+        NativeFd management{tunix_network_management_open(TUNIX_NET_INSPECT)};
+        if (!native_expect(management.fd >= 0, "native network inspection"))
+            return false;
+        // Fresh network providers quarantine non-atomic IPv4 IDs. Respect the
+        // published recovery gate rather than treating delayed UDP as NIC loss.
+        const auto deadline = native_now() + 130000000000ull;
+        for (unsigned attempt = 0;; ++attempt) {
+            tunix_net_message snapshot{};
+            snapshot.version = TUNIX_NET_VERSION;
+            snapshot.size = sizeof(snapshot);
+            snapshot.operation = TU_NET_SNAPSHOT;
+            if (!native_expect(!tunix_network_management(management.fd, &snapshot),
+                               "native recovery status"))
+                return false;
+            if (!snapshot.quiet_remaining_ns)
+                break;
+            if (attempt == 130 || native_now() >= deadline) {
+                errno = ETIMEDOUT;
+                native_expect(false, "native recovery deadline");
+                return false;
+            }
+            const timespec pause{1, 0};
+            nanosleep(&pause, nullptr);
+        }
+        NativeFd socket_fd{socket(AF_INET, SOCK_DGRAM, 0)};
+        if (!native_expect(socket_fd.fd >= 0, "native UDP socket"))
+            return false;
+        sockaddr_in peer{};
+        peer.sin_family = AF_INET;
+        peer.sin_port = htons(18772);
+        peer.sin_addr.s_addr = htonl(0xc0a80168); // Explicit qualification peer 192.168.1.104.
+        uint8_t sent[4096], received[4096];
+        for (unsigned n = 0; n < sizeof(sent); ++n)
+            sent[n] = uint8_t(n * 37 + 11);
+        const unsigned sizes[]{16, 1400, 4096};
+        for (unsigned bytes : sizes) {
+            if (!native_expect(sendto(socket_fd.fd, sent, bytes, 0,
+                                      reinterpret_cast<sockaddr*>(&peer),
+                                      sizeof(peer)) == ssize_t(bytes),
+                               "native UDP transmit"))
+                return false;
+            // Bound the fixture with readiness and a nonblocking final receive.
+            pollfd ready{socket_fd.fd, POLLIN, 0};
+            if (!native_expect(poll(&ready, 1, 5000) == 1 && (ready.revents & POLLIN),
+                               "native UDP receive deadline"))
+                return false;
+            if (!native_expect(recv(socket_fd.fd, received, sizeof(received), MSG_DONTWAIT) ==
+                                       ssize_t(bytes) &&
+                                   !memcmp(sent, received, bytes),
+                               "native UDP echo and reassembly"))
+                return false;
+        }
+        return true;
+    }();
+    if (passed)
+        dprintf(native_log, "UDP LAN echo, fragmentation and reassembly passed\n");
+    fsync(native_log);
+    close(native_log);
+    native_log = -1;
+}
+
+#endif
 
 extern "C" void nic_tests() {
     const auto ordinary = fork();
@@ -404,9 +577,11 @@ extern "C" void nic_tests() {
 #if TUNIX_NIC_MULTI_TEST
 extern "C" int network_udp_exec_test(const char* closed, const char* inherited) {
     const int a = atoi(closed), b = atoi(inherited);
-    if (fcntl(a, F_GETFD) != -1 || errno != EBADF || fcntl(b, F_GETFD) < 0) return 92;
+    if (fcntl(a, F_GETFD) != -1 || errno != EBADF || fcntl(b, F_GETFD) < 0)
+        return 92;
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return 93;
+    if (fd < 0)
+        return 93;
     close(fd);
     return 0;
 }

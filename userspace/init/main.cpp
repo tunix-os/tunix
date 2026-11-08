@@ -1,6 +1,8 @@
 extern "C" void device_tests();
 extern "C" void process_accounting_tests();
 extern "C" void nic_tests();
+extern "C" void nic_native_tests();
+extern "C" void network_native_tests();
 extern "C" void network_benchmarks();
 extern "C" void service_launch_tests();
 #include <tunix.h>
@@ -1767,6 +1769,9 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
     // Init retains the supervisor and its private connection directory. A
     // missing/refused device is optional; a failed launch does not stop the shell.
+#if TUNIX_N100_NIC_TEST
+    nic_native_tests();
+#endif
     service::Supervisor nic(TU_ROLE_NIC);
     bool nic_running = false;
 #if !TUNIX_IOMMU_USER_LAB
@@ -1828,6 +1833,9 @@ extern "C" int main(int argc, char** argv, char**) {
         }
     } else
         printf("init: network launch failed errno=%d\n", errno);
+#endif
+#if TUNIX_N100_NIC_TEST
+    network_native_tests();
 #endif
 #if TUNIX_STREAM_TEST
     service_stream_tests();

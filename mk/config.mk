@@ -243,6 +243,17 @@ USB_START_TEST ?= 0
 CPPFLAGS += -DTUNIX_USB_START_TEST=$(USB_START_TEST)
 N100_HANDOFF ?= 0
 N100_NIC ?= 0
+N100_NIC_TEST ?= 0
+ifneq ($(filter $(N100_NIC_TEST),0 1),$(N100_NIC_TEST))
+$(error N100_NIC_TEST must be 0 or 1)
+endif
+ifeq ($(N100_NIC_TEST),1)
+ifeq ($(filter n100-network-uefi,$(MAKECMDGOALS)),)
+ifneq ($(N100_NIC),1)
+$(error N100_NIC_TEST requires N100_NIC=1)
+endif
+endif
+endif
 CPPFLAGS += -DTUNIX_N100_NIC=$(N100_NIC)
 ifneq ($(filter $(N100_NIC),0 1),$(N100_NIC))
 $(error N100_NIC must be 0 or 1)

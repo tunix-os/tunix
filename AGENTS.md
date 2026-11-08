@@ -2489,7 +2489,11 @@ when comparing storage profile counters.
 ## Native Realtek NIC bring-up
 
 Read `docs/rtl8169.md` and the working `docs/rtl8169-plan.md` before changing the
-N100 NIC. R0–R4 implementation is complete; native R5/R6 qualification is pending.
+N100 NIC. R0–R4 implementation is complete; native R5/R6 qualification is in progress.
+Native gigabit carrier, LAN/Internet HTTP, ICMP, moderation controls, persistent
+file hashes, UDP fragmentation and graceful/forced restart passed. The opt-in N100_NIC_TEST fixture
+waits for published IPv4 recovery status before UDP testing and preserves PID 1
+on ordinary test failures; normal demo boots keep it disabled.
 `make n100-network-uefi` builds the combined USB/NVMe/Realtek profile, with explicit
 partition/filesystem identities. It does not deploy or select GRUB entries.
 `N100_NIC=1` is default-off and requires the reviewed N100 handoff.
