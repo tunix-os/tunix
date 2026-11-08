@@ -39,4 +39,7 @@ bool build_catalog(const Discovery&, Config, uint64_t epoch, Catalog&);
 bool verify_catalog_path(const Catalog&, const Inventory&, Config, uint64_t epoch, uint64_t record);
 bool reset_affects(const Inventory&, size_t bridge, size_t function);
 const Catalog& platform_catalog();
+/** Boot-only refresh after retained platform isolation controls change, before
+ * any device group registry or userspace reader starts. Identities stay fixed. */
+bool finalize_boot_catalog(Config);
 }

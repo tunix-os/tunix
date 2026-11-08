@@ -309,6 +309,7 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
             auto& state = *static_cast<Context*>(p);
             state.last_offset = o;
             state.last_width = w;
+            v = UINT32_MAX;
             const bool okay = state.underlying.read(state.underlying.context, o, w, v);
             state.last_value = v;
             return okay;
@@ -485,6 +486,29 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
                 !nvme::retain_readonly(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 16384))
                 return false;
         }
+    }
+    // The firmware leaves ACS disabled. Only the retained, sole-child NIC
+    // port changes: require all catalog isolation controls, read back the live
+    // state, then finish the boot catalog before any group registry starts.
+    if (TUNIX_N100_NIC) {
+        for (size_t i = 0; i < inventory.count; ++i) {
+            if (profile(inventory.functions[i])->kind != Kind::nic)
+                continue;
+            size_t parent;
+            if (!nic_upstream(inventory, i, parent))
+                return false;
+            const auto& bridge = inventory.functions[parent];
+            const auto cap = bridge.capabilities[pci::acs];
+            uint32_t acs;
+            uint16_t controls;
+            if (!cap || !read(bridge, cap + 4, 4, acs) || !nic_acs_control(acs, controls) ||
+                !write16(bridge, cap + 6, controls))
+                return false;
+            KLOG(info, "n100-handoff", "NIC upstream ACS enabled controls=%x",
+                 uint64_t((acs >> 16) | 0x1f));
+        }
+        if (!pci::finalize_boot_catalog(config))
+            return false;
     }
     // Transfer the already-claimed, halted controller extents to the kernel
     // diagnostic only after every requester in both units passed verification.

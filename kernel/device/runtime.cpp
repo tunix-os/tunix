@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/debug.hpp>
 #include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
@@ -1725,6 +1726,7 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     if (exact.valid() && exact.epoch != epoch)
         return -TU_ENODEV;
     if (!initialized) {
+        KLOG(warning, "device", "service grant refused: runtime not initialized");
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
     }
     // A compiled profile may cover several hardware backends. Selection still
@@ -1742,6 +1744,11 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
         available |= eligible(d) && (exact.empty() || d.record == exact.record);
     }
     if (!available) {
+        KLOG(warning, "device", "no eligible binding devices=%u rules=%u", uint64_t(devices.count),
+             uint64_t(profile.device_count));
+        for (const auto& d : devices)
+            KLOG(warning, "device", "available policy=%u record=%u",
+                 uint64_t(d.provider->policy->id), d.record);
         return -TU_ENODEV;
     }
     auto* storage = memory::allocate(sizeof(Grant), alignof(Grant));

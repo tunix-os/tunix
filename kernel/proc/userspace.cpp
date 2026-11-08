@@ -2174,6 +2174,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
                                           network_start ? &network : nullptr);
         }
         if (error) {
+            KLOG(warning, "service-launch", "controlled role=%u device/startup errno=%u", uint64_t(role), uint64_t(-error));
             revoke_service(*child);
             device::owner_lost(*child);
             discard_task(*task);

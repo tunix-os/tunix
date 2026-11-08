@@ -89,6 +89,14 @@ inline bool nic_decode_command(const pci::Function& f, uint32_t command, uint32_
     return true;
 }
 
+// Require the catalog's complete ACS boundary; do not enable peer egress.
+inline bool nic_acs_control(uint32_t acs, uint16_t& output) {
+    if ((acs & 0x1f) != 0x1f || ((acs >> 16) & 0x40))
+        return false;
+    output = uint16_t((acs >> 16) | 0x1f);
+    return true;
+}
+
 // An unassigned aperture is not a zero-based resource. Only the reviewed LPSS
 // functions may retain it, with D3hot and both decoding enables still clear.
 inline bool sleeping_unassigned_bar(const pci::Function& f, uint32_t command, uint32_t power,

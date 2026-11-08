@@ -7,14 +7,14 @@ enum DmaAccess : uint8_t { device_read = 1, device_write = 2 };
 
 struct DeviceLimits {
     uint64_t dma_bytes = 0; ///< Maximum charged DMA backing bytes.
-    Range iova{}; ///< Allowed device-visible address interval, not a CPU mapping.
+    Range iova{};           ///< Allowed device-visible address interval, not a CPU mapping.
     uint32_t dma_objects = 0, irq_routes = 0;
     uint8_t dma_access = 0; ///< Allowed device-read/device-write directions.
 };
 
 struct RegisterRegion {
     uint64_t offset = 0, bytes = 0; ///< Reviewed byte extent within the selected BAR.
-    uint8_t bar = 0; ///< PCI BAR index; does not itself authorize mapping.
+    uint8_t bar = 0;                ///< PCI BAR index; does not itself authorize mapping.
     bool writable = false;
 };
 
@@ -128,6 +128,12 @@ public:
     GroupClaims(const GroupClaims&) = delete;
     GroupClaims& operator=(const GroupClaims&) = delete;
     bool initialize(const pci::Discovery&, const pci::Catalog&);
+
+    /// Even a failed first initialization pins the catalog contract.
+    bool started() const {
+        return attempted_;
+    }
+
     AdmissionError acquire(const GroupAuthority&, uint64_t record, const DeviceLimits&,
                            AdmissionProvider, Lifecycle&, GroupLease&);
     /// Preparing only; repeat live evidence before committing descriptor or

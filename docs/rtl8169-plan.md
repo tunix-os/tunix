@@ -25,9 +25,11 @@ autonegotiation, link reporting and bounded RX/TX rings. Defer jumbo frames,
 VLAN/checksum/segmentation offloads and power-management features. DHCP is separate
 work; reuse existing static interface/address/route configuration.
 
-Native qualification is in progress; the first payload halted before init during
-NIC MMIO acquisition. The checked memory-decode fix awaits a manual reset and
-hardware confirmation. Use disk-backed logging
+Native qualification is in progress. The memory-decode fix passed hardware
+retest, including a clean USB-shell reboot. Controlled launch then refused the
+NIC; the boot catalog still has one whole-platform isolation group. A retained
+NIC-root-port ACS enable/catalog finalization path passed native admission;
+PHY/firmware initialization is the current focus. Use disk-backed logging
 and Linkr for native qualification; no serial channel is available.
 
 ## R0 — Inspect hardware and establish provenance

@@ -47,6 +47,13 @@ int main() {
         assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, power, 0));
     assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, 11, 4096));
     assert(!platform::azw_n100::sleeping_unassigned_bar(inventory.functions[1], 4, 11, 0));
+    uint16_t acs_controls = 0;
+    assert(platform::azw_n100::nic_acs_control(0x1f, acs_controls) && acs_controls == 0x1f);
+    assert(platform::azw_n100::nic_acs_control(0x001d001f, acs_controls) && acs_controls == 0x1f);
+    for (unsigned acs : {0u, 0x001d001du, 0x0040001fu, UINT32_MAX}) {
+        acs_controls = 0x55aa;
+        assert(!platform::azw_n100::nic_acs_control(acs, acs_controls) && acs_controls == 0x55aa);
+    }
     auto rtl = inventory.functions[17];
     rtl.class_revision = 0x02000015;
     uint16_t decoded = 0xffff;

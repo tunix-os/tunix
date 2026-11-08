@@ -5,6 +5,7 @@
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/device_contract.hpp>
+#include <kernel/device_admission.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
 
@@ -173,6 +174,21 @@ bool discover_platform() {
         debug::panic("pci", "ECAM mapping retirement failed");
     }
     return discovery.state == DiscoveryState::complete;
+}
+
+bool finalize_boot_catalog(Config config) {
+    static bool finalized;
+    static Catalog prepared;
+    if (finalized || device::platform_group_claims().started() ||
+        !build_catalog(discovery, config, catalog.epoch, prepared) ||
+        prepared.count != catalog.count)
+        return false;
+    for (size_t i = 0; i < catalog.count; ++i)
+        if (!(prepared.records[i].address == catalog.records[i].address))
+            return false;
+    catalog = prepared;
+    finalized = true;
+    return true;
 }
 
 const Catalog& platform_catalog() {
