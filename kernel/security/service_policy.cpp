@@ -1,6 +1,7 @@
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/nic_policy.hpp>
+#include <kernel/rtl8169_policy.hpp>
 
 namespace kernel::service_policy {
 namespace {
@@ -9,8 +10,12 @@ constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.li
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},
-    {&device::nic::virtio_policy, device::nic::virtio_policy.limits}};
-constexpr Budget nic_budget{1, device::nic::virtio_policy.limits.dma_bytes, 1, 1, 0};
+    {&device::nic::virtio_policy, device::nic::virtio_policy.limits},
+    {&device::nic::rtl8169_policy, device::nic::rtl8169_policy.limits}};
+constexpr uint64_t nic_dma_max = device::nic::virtio_policy.limits.dma_bytes >
+    device::nic::rtl8169_policy.limits.dma_bytes ? device::nic::virtio_policy.limits.dma_bytes :
+    device::nic::rtl8169_policy.limits.dma_bytes;
+constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
     {Role::network, 7, 7, 0077, "/bin/network-srv", "--service-bootstrap", "--service-provider",
      "network", 0},
@@ -24,8 +29,13 @@ constexpr Launch launches[]{
      "terminal", 0},
     {Role::edu_driver, 1, 1, 0077, "/bin/edu-drv", "--service-bootstrap", "--service-device",
      "edu", device::edu::policy.id},
+#if TUNIX_N100_NIC
+    {Role::nic_driver, 2, 2, 0077, "/bin/rtl8169-drv", "--service-bootstrap", "--service-device",
+     "ethernet", device::nic::rtl8169_policy.id},
+#else
     {Role::nic_driver, 2, 2, 0077, "/bin/nic-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::policy.id},
+#endif
 };
 constexpr Profile profiles[]{
     {Role::network, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -50,11 +60,11 @@ constexpr Profile profiles[]{
      service_image::policy_abi,
      4, // Two reviewed NICs, each with retained-instance/replacement headroom.
      nic_budget,
-     {4, 4 * device::nic::virtio_policy.limits.dma_bytes, 4, 4, 0},
+     {4, 4 * nic_dma_max, 4, 4, 0},
      nullptr,
      0,
      nic_devices,
-     2,
+     3,
      nullptr,
      0},
 };

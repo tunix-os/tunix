@@ -1,0 +1,111 @@
+#include "../userspace/services/nic/rtl8169/queue.hpp"
+#include "../userspace/services/nic/rtl8169/firmware.hpp"
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <vector>
+using namespace tunix::rtl8169;
+
+struct Patch {
+    unsigned calls = 0, fail = 0;
+
+    bool patch_read(bool, unsigned, uint16_t& value) {
+        value = 0;
+        return ++calls != fail;
+    }
+
+    bool patch_write(bool, unsigned, uint16_t) {
+        return ++calls != fail;
+    }
+
+    bool delay_ms(unsigned) {
+        return ++calls != fail;
+    }
+};
+
+int main() {
+    alignas(4096) static std::array<uint8_t, arena_bytes> memory;
+    alignas(4096) uint8_t registers[4096]{};
+    raw_nic::rtl8169::Queue q;
+    assert(!q.initialize(registers, memory.data() + 1, memory.size()));
+    assert(q.initialize(registers, memory.data(), memory.size()));
+    assert(!q.initialize(registers, memory.data(), memory.size()));
+    auto* rx = reinterpret_cast<Descriptor*>(memory.data() + rx_ring);
+    auto* tx = reinterpret_cast<Descriptor*>(memory.data() + tx_ring);
+    uint8_t packet[max_frame], received[max_frame + 16];
+    for (unsigned i = 0; i < max_frame; ++i)
+        packet[i] = uint8_t(i * 13);
+    using Result = raw_nic::rtl8169::Queue::Result;
+    Result result{};
+    assert(!q.reap(result));
+    for (unsigned round = 0; round < 3; ++round) {
+        for (unsigned i = 0; i < descriptors; ++i)
+            assert(q.submit(1 + round * descriptors + i, packet, max_frame));
+        assert(q.pending() == descriptors && !q.submit(999, packet, 60));
+        assert(!q.reap(result) && registers[0x38] == 0);
+        q.flush();
+        assert(registers[0x38] == 0x40);
+        registers[0x38] = 0;
+        q.flush();
+        assert(registers[0x38] == 0);
+        tx[1].command &= ~own;
+        assert(!q.reap(result)); // Later completion cannot release the front.
+        for (unsigned i = 0; i < descriptors; ++i) {
+            assert(tx[i].address == iova + tx_buffers + i * buffer_bytes);
+            assert(!memcmp(memory.data() + tx_buffers + i * buffer_bytes, packet, max_frame));
+            tx[i].command &= ~own;
+            assert(q.reap(result) && result.request == 1 + round * descriptors + i &&
+                   result.length == max_frame);
+        }
+        assert(!q.pending());
+        for (unsigned i = 0; i < descriptors; ++i) {
+            memcpy(memory.data() + rx_buffers + i * buffer_bytes, packet, max_frame);
+            rx[i].command = (i == descriptors - 1 ? ring_end : 0) | first_fragment | last_fragment |
+                            (max_frame + 4);
+            memset(received, 0xcc, sizeof(received));
+            unsigned length = 0;
+            assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::frame);
+            assert(length == max_frame && !memcmp(received, packet, length));
+            assert(received[max_frame] == 0xcc && (rx[i].command & own));
+        }
+    }
+    // Wire errors get dropped/rearmed, rather than taking down a driver service.
+    rx[0].command = first_fragment | last_fragment | (1u << 21) | 64;
+    unsigned length = 0;
+    assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::empty &&
+           (rx[0].command & own));
+    rx[1].address = UINT64_MAX;
+    rx[1].command = first_fragment | last_fragment | 64;
+    assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::malformed &&
+           q.failed());
+
+    std::ifstream input("third_party/rtl8169/rtl8168h-2.fw", std::ios::binary);
+    std::vector<uint8_t> firmware{std::istreambuf_iterator<char>(input), {}};
+    assert(firmware.size() == 976);
+    raw_nic::rtl8169::Firmware program;
+    assert(program.open(firmware.data(), firmware.size()));
+    Patch patch;
+    assert(program.run(patch) && patch.calls > 100);
+    for (unsigned i = 1; i < 25; ++i) {
+        Patch fail;
+        fail.fail = i;
+        assert(!program.run(fail) && fail.calls == i);
+    }
+    for (size_t i = 0; i < firmware.size(); ++i) {
+        auto corrupt = firmware;
+        corrupt[i] ^= 1;
+        assert(!program.open(corrupt.data(), corrupt.size()));
+    }
+    assert(!program.open(nullptr, 976) && !program.open(firmware.data(), 44));
+    auto invalid = firmware;
+    invalid[128 + 3] = 0xf0;
+    uint8_t sum = 0;
+    for (auto b : invalid)
+        sum += b;
+    invalid[44] -= sum;
+    assert(!program.open(invalid.data(), invalid.size()));
+    puts(
+        "PASS: Realtek ring wrap, ordered TX retirement, RX wire drops, corruption and bounded firmware");
+}

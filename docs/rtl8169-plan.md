@@ -2,7 +2,8 @@
 
 Approved 2026-11-08; R0 survey and source pinning are complete. R1 defines the approved full BAR2 authority
 and shared DMA layout; see `docs/rtl8169.md`. R2 trusted-provider integration is implemented behind default-off N100_NIC;
-R3 named userspace backend and launch integration are next. Native qualification
+R3 named userspace backend, bounded firmware interpreter and launch integration
+are implemented. R4 network configuration/observation is next; native qualification
 remains pending. This is a working note,
 excluded from Doxygen. Move completed contracts into subsystem documentation and
 remove finished planning material as the work progresses.

@@ -7,7 +7,7 @@ USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(
 ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
-USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf
+USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf
@@ -199,7 +199,7 @@ $(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/user
 
 -include $(BUILD_DIR)/userspace/tests/bash.d
 
-$(BUILD_DIR)/userspace/nic-drv.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/nic-drv.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o $(USER_COMMON)
 	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/nic/main.d
 
@@ -450,3 +450,10 @@ $(BUILD_DIR)/userspace/tests/network_tcp.o: tests/network_tcp_test.cpp $(wildcar
 -include $(BUILD_DIR)/userspace/tests/network_tcp.d
 
 -include $(BUILD_DIR)/userspace/tests/tuning.d
+
+$(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o: third_party/rtl8169/rtl8168h-2.fw
+
+# The common signed NIC image contains reviewed hardware backends. The Realtek
+# installation name shares those bytes; device policy remains the grant ceiling.
+$(BUILD_DIR)/userspace/rtl8169-drv.elf: $(BUILD_DIR)/userspace/nic-drv.elf
+	cp "$<" "$@"

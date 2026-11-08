@@ -21,6 +21,10 @@
  * The kernel retains an additional control page outside the CPU mapping.
  * NIC_INFO.sequence reports negotiated pairs (1..16); PREPARE.policy identifies
  * the reviewed backend (2=82574L, 3=modern virtio-net).
+ * RTL8168H: 260 KiB arena and the complete 4-KiB BAR2 register page. Unlike
+ * virtual providers, this explicitly includes NIC-local reset/PHY/indirect
+ * configuration; external IOMMU/interrupt remapping remains kernel-owned.
+ * Policy 4 selects this opt-in, exact-board provider.
  * PREPARE returns only an IRQ FD; the arena has no independent handle/lifetime.
  * Version 1's DMA/IRQ descriptor pair is no longer accepted. */
 enum {

@@ -35,14 +35,21 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `input-srv` | Central input handling, HID decoding, layout, repeat and LEDs | 5 |
 | `compat-srv` | Optional observation compatibility views | 6 |
 | `stream-srv` | Service-backed stream qualification provider | 7 |
-| `network-srv` | Controlled NIC delegation bootstrap (stack pending) | 8 |
+| `network-srv` | IPv4 network stack and interface management | 8 |
 | `edu-drv` | EDU device qualification driver | 2 |
-| `nic-drv` | Reviewed NIC driver | 3 |
+| `nic-drv` | Reviewed Intel/virtio NIC driver | 3 |
+| `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
 
 These names apply to `/bin` entries, ELF build artifacts and controlled launch
 argv. Names do not grant authority: role IDs, signatures, capability ceilings
 and IPC contracts remain independent. Init and client/test commands such as
 `nic-info`, `compat-run` and `service-demo` are not renamed by this convention.
+
+The current common NIC ELF contains all reviewed queue backends. `rtl8169-drv`
+installs identical authenticated bytes under the hardware-specific name; the
+explicit N100 NIC build selects that controlled-launch name and Realtek policy.
+This shares the existing NIC role and transport, without a new role or duplicate
+kernel image. Runtime policy and provider admission still select actual hardware.
 
 Fresh recovery and ext2 images use these names without legacy aliases. Existing
 persistent roots are not rewritten by a build: refresh their OS inventory with

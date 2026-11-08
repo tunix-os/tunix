@@ -5,7 +5,10 @@ virtio-net queue backends. It owns private DMA descriptors, packet copies,
 doorbells and completion processing; the kernel retains device configuration,
 IOMMU/IRQ authority and whole-device retirement. ARP/IPv4/ICMP/UDP/TCP belong to
 [network-srv](network-runtime.md), not the raw driver. Multiple independent
-NIC service instances can serve one network service.
+NIC service instances can serve one network service. The opt-in N100
+`rtl8169-drv` uses the same signed image/framework with a separate whole-controller
+policy; its hardware authority, firmware and pending native qualification are in
+[Realtek bring-up](rtl8169.md).
 
 ## Ownership and authority
 

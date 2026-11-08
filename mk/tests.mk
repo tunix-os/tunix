@@ -1030,9 +1030,9 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 test: test-service-signing
 
 SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
 .PHONY: test-service-policy
 test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/security/service_policy.o
@@ -1040,9 +1040,9 @@ test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/
 test: test-service-policy
 
 SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_INSTANCE_SOURCES) -o "$@"
 .PHONY: test-service-instance
 test-service-instance: $(BUILD_DIR)/tests/service_instance_test $(BUILD_DIR)/kernel/security/service_instance.o
@@ -2466,3 +2466,20 @@ $(BUILD_DIR)/tests/rtl8169_control_test: $(RTL8169_CONTROL_SOURCES) kernel/inclu
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(RTL8169_CONTROL_SOURCES) -o "$@"
+
+.PHONY: test-rtl8169-queue
+test: test-rtl8169-queue
+test-rtl8169-queue: $(BUILD_DIR)/tests/rtl8169_queue_test
+	$(BUILD_DIR)/tests/rtl8169_queue_test
+$(BUILD_DIR)/tests/rtl8169_queue_test: tests/rtl8169_queue_test.cpp userspace/services/nic/rtl8169/queue.hpp userspace/services/nic/rtl8169/firmware.hpp include/tunix/hardware/rtl8169.hpp third_party/rtl8169/rtl8168h-2.fw
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iinclude \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
+
+.PHONY: test-rtl8169-service-policy
+test: test-rtl8169-service-policy
+test-rtl8169-service-policy: $(BUILD_DIR)/tests/rtl8169_service_policy_test
+	$(BUILD_DIR)/tests/rtl8169_service_policy_test
+$(BUILD_DIR)/tests/rtl8169_service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/nic_policy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -DTUNIX_N100_NIC=1 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"

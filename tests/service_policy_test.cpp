@@ -1,5 +1,6 @@
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/rtl8169_policy.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -9,6 +10,14 @@ using namespace kernel::service_policy;
 
 int main() {
     assert(validate_compiled());
+#if TUNIX_N100_NIC
+    assert(launch(Role::nic_driver)->device_policy == device::nic::rtl8169_policy.id);
+    assert(!strcmp(launch(Role::nic_driver)->executable, "/bin/rtl8169-drv"));
+#endif
+    const auto* rtl = eligible_device(*lookup(Role::nic_driver), device::nic::rtl8169_policy.id,
+                                     device::nic::rtl8169_policy.limits);
+    assert(rtl && rtl->policy == &device::nic::rtl8169_policy);
+    assert(lookup(Role::nic_driver)->per_instance.dma_bytes >= rtl->limits.dma_bytes);
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
     auto init = *lookup(Role::init);
     assert(may_launch(init, Role::nic_driver));

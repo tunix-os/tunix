@@ -122,7 +122,7 @@ struct Driver {
         r = request(TUNIX_DEVICE_START_IO);
         check(call(0, r), "enable configured RX/TX queues");
         dprintf(2, "nic: backend=%s DMA-bytes=%llu queue-pairs=%u instance=%llu\n",
-                policy == 3 ? "virtio-net" : "e1000e", (unsigned long long)arena_bytes, pairs, (unsigned long long)instance);
+                policy == 4 ? "rtl8169" : policy == 3 ? "virtio-net" : "e1000e", (unsigned long long)arena_bytes, pairs, (unsigned long long)instance);
     }
 };
 
