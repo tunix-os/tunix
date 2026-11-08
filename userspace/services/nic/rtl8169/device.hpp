@@ -60,12 +60,12 @@ class Device {
             *reinterpret_cast<volatile uint32_t*>(r_ + at) = v;
     }
 
-    bool poll(unsigned at, uint32_t mask, bool high) {
+    bool poll(unsigned at, uint32_t mask, bool high, unsigned width = 4) {
         last_register_ = at;
         const auto start = now();
         for (unsigned n = 0; okay_ && n < 10000; ++n) {
-            const auto value = r32(at);
-            if (value == UINT32_MAX)
+            const auto value = width == 1 ? uint32_t(r8(at)) : r32(at);
+            if (value == (width == 1 ? 0xffu : UINT32_MAX))
                 break;
             if (bool(value & mask) == high)
                 return true;
@@ -175,10 +175,11 @@ class Device {
     }
 
     void configure_phy() {
-        phase_ = "PHY power/firmware";
+        phase_ = "PHY power";
         // Leave NIC-local PLL available; firmware still owns parent ASPM policy.
         w8(0x6f, r8(0x6f) | 0xc0);
         phy_write(0xa400, 0x1140);
+        phase_ = "PHY/MAC firmware";
         Firmware firmware;
         if (!firmware.open(tunix_rtl8168h_firmware_start,
                            size_t(tunix_rtl8168h_firmware_end - tunix_rtl8168h_firmware_start)) ||
@@ -285,7 +286,20 @@ public:
             return false;
         deadline_ = now() + 10000000000ull;
         (void)delay_ms(20);
-        configure_phy();
+        // Linux's cold probe exits firmware OOB mode before resetting the MAC.
+        // Kernel reset alone does not release the shared MAC/PHY FIFO ownership.
+        phase_ = "firmware OOB exit";
+        w8(0x37, r8(0x37) & ~0x0c);
+        (void)delay_ms(1);
+        w8(0xd3, r8(0xd3) & ~0x80u);
+        mac_modify(0xe8de, 0x4000, 0);
+        (void)poll(0xd3, 2, true, 1);
+        mac_modify(0xe8de, 0, 0x8000);
+        (void)poll(0xd3, 2, true, 1);
+        w8(0x37, 0x10);
+        (void)poll(0x37, 0x10, false, 1);
+        if (okay_)
+            configure_phy();
         if (okay_)
             configure_mac();
         if (!okay_)
@@ -310,7 +324,7 @@ public:
     }
 
     bool patch_write(bool mac, unsigned reg, uint16_t data) {
-        if (reg > 31)
+        if (reg > (mac ? 0xfffu : 31u))
             return okay_ = false;
         if (reg == 31) {
             patch_base_ = mac ? uint32_t(data) << 4 : (data ? uint32_t(data) << 4 : 0xa400);
@@ -326,7 +340,7 @@ public:
     }
 
     bool patch_read(bool mac, unsigned reg, uint16_t& data) {
-        if (reg > 31)
+        if (reg > (mac ? 0xfffu : 31u))
             return okay_ = false;
         if (reg == 31 && !mac) {
             data = patch_base_ == 0xa400 ? 0 : uint16_t(patch_base_ >> 4);

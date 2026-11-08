@@ -2471,7 +2471,7 @@ $(BUILD_DIR)/tests/rtl8169_control_test: $(RTL8169_CONTROL_SOURCES) kernel/inclu
 test: test-rtl8169-queue
 test-rtl8169-queue: $(BUILD_DIR)/tests/rtl8169_queue_test
 	$(BUILD_DIR)/tests/rtl8169_queue_test
-$(BUILD_DIR)/tests/rtl8169_queue_test: tests/rtl8169_queue_test.cpp userspace/services/nic/rtl8169/queue.hpp userspace/services/nic/rtl8169/firmware.hpp include/tunix/hardware/rtl8169.hpp third_party/rtl8169/rtl8168h-2.fw
+$(BUILD_DIR)/tests/rtl8169_queue_test: tests/rtl8169_queue_test.cpp userspace/services/nic/rtl8169/queue.hpp userspace/services/nic/rtl8169/firmware.hpp userspace/services/nic/rtl8169/device.hpp include/tunix/hardware/rtl8169.hpp third_party/rtl8169/rtl8168h-2.fw
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"

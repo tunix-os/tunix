@@ -1,5 +1,6 @@
 #include "../userspace/services/nic/rtl8169/queue.hpp"
 #include "../userspace/services/nic/rtl8169/firmware.hpp"
+#include "../userspace/services/nic/rtl8169/device.hpp"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -28,6 +29,15 @@ struct Patch {
 int main() {
     alignas(4096) static std::array<uint8_t, arena_bytes> memory;
     alignas(4096) uint8_t registers[4096]{};
+    // Firmware MAC writes use byte offsets beyond the PHY's 5-bit register
+    // numbers. Exercise the production MMIO adapter, not only the mock VM.
+    raw_nic::rtl8169::Device mmio_patch(registers);
+    assert(mmio_patch.patch_write(true, 31, 0x0f80));
+    assert(mmio_patch.patch_write(true, 0x100, 0xabcd));
+    assert(*reinterpret_cast<uint32_t*>(registers + 0xb0) ==
+           (0x80000000u | (0xf900u << 15) | 0xabcd));
+    assert(!mmio_patch.patch_write(false, 32, 0));
+    memset(registers, 0, sizeof(registers));
     raw_nic::rtl8169::Queue q;
     assert(!q.initialize(registers, memory.data() + 1, memory.size()));
     assert(q.initialize(registers, memory.data(), memory.size()));
