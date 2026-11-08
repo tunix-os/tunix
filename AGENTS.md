@@ -196,8 +196,9 @@ docs/n100-hardware.md. The November 7 N100 storage run verified a synchronized
 ## USB input
 
 Read docs/usb.md before extending USB transport, HID interpretation or input
-service authority. USB_BOOT=1 is opt-in and currently excludes concurrent managed
-NIC grants. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
+service authority. USB_BOOT=1 is opt-in; virtual fixtures exclude concurrent
+managed NIC grants. The explicit N100 network profile supports its reviewed
+Realtek NIC alongside kernel USB/NVMe owners. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
 and wakes. Unknown completion or uncertain retirement retains controller backing.
 The signed input role (ID 5) receives copied reports and bounded Output requests,
 with no MMIO/DMA grants. It implements HID decoding, US layout, repeat and USB LEDs.
@@ -351,8 +352,9 @@ shared backing pins outlive peer loss. DELEGATE_NIC requires init-to-network ima
 lock ordering and explicit notification, never silent retargeting. Run the host
 NIC transport tests and test-nic-multi[-uefi] on both IOMMUs, with and without
 NIC_TEST_MULTI_UNIT=1. NIC data workers allocate nothing and continue accepting
-scan hints while DRAIN waits for CQ consumption. Normal boot
-does not start the network bootstrap; test-nic-multi[-uefi] covers it.
+scan hints while DRAIN waits for CQ consumption. Normal boot starts network-srv
+with the admitted NICs, or loopback when none are available; test-nic-multi[-uefi]
+covers multiple delegated devices and replacement.
 The opt-in stream fixture uses the existing controlled provider
 and scoped connection-directory factory. Run test-service-stream[-uefi] for its
 shared/copied, transfer, confinement, crash/restart and delayed-pointer tests.
@@ -2488,8 +2490,8 @@ when comparing storage profile counters.
 
 ## Native Realtek NIC bring-up
 
-Read `docs/rtl8169.md` and the working `docs/rtl8169-plan.md` before changing the
-N100 NIC. R0–R4 implementation is complete; native R5/R6 qualification is in progress.
+Read `docs/rtl8169.md` before changing the N100 NIC. The exact board/variant
+passed native functional and initial performance qualification.
 Native gigabit carrier, LAN/Internet HTTP, ICMP, moderation controls, persistent
 file hashes, UDP fragmentation and graceful/forced restart passed. The opt-in N100_NIC_TEST fixture
 waits for published IPv4 recovery status before UDP testing and preserves PID 1

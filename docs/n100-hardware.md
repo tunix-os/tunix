@@ -8,7 +8,7 @@ records separate KVM coverage.
 Current board-specific evidence includes common-TSC/WAITPKG timing and store wake,
 [active VT-d and interrupt remapping](#first-successful-native-vt-d-activation-2026-10-30),
 restricted firmware scanout, persistent USB keyboard input, ACPI reboot/shutdown,
-an installed ext2 root and [4-GiB NVMe persistence after clean reboot](#canonical-cache-io-follow-up-qualification-2026-11-07).
+[native Realtek networking](rtl8169.md), an installed ext2 root and [4-GiB NVMe persistence after clean reboot](#canonical-cache-io-follow-up-qualification-2026-11-07).
 It does not qualify arbitrary physical assignment, exhaustive SMM behavior,
 power-state residency or sudden power loss. Common-TSC admission can still reject
 an individual boot and select the reference clock.
@@ -74,7 +74,7 @@ Relevant PCI functions:
 | `00:0d.0`, `00:14.0` | Intel xHCI `8086:464e`, `8086:54ed` | Include in firmware handoff accounting; USB driver implementation deferred |
 | `00:14.2` | PCH shared SRAM | Shares Linux group with `00:14.0`; cannot assume per-function independence |
 | `00:14.3` | Intel CNVi/AX101 | Unimplemented driver; must still have an explicit ownership/containment state |
-| `00:1c.0` → `01:00.0` | Realtek RTL8168h/8111h `10ec:8168`, revision 15 | Existing tunix 82574L driver does not match |
+| `00:1c.0` → `01:00.0` | Realtek RTL8168h/8111h `10ec:8168`, revision 15 | Native rtl8169-drv now supports this exact XID 541 variant |
 | `00:1c.6` → `02:00.0` | Phison NVMe `1987:5015` | No AHCI controller is enumerated; existing AHCI support does not access this disk |
 | `00:1d.0` → `03:00.0` | MemryX MX3 `1fe9:0100` | Include this additional accelerator in whole-platform requester accounting; no tunix provider |
 | Remaining integrated functions | I2C, UART, SPI, eSPI, audio, SMBus, host bridge | Reserve firmware/chipset resources; generic BME clearing alone is not a handoff proof |
@@ -268,7 +268,9 @@ SCI/GPE startup; and the explicit physical-handoff refusal. Preserve serial outp
 if the board's UART is accessible, otherwise photograph the framebuffer checkpoint.
 The 800×600 GRUB request can differ from Linux's original 1920×1080 mode; compare
 actual base, pitch, bounds and pixel layout rather than requiring identical dimensions.
-USB input and native storage/NIC drivers remain separate work.
+At this initial survey, USB input and native storage/NIC drivers were still separate
+work; the later qualification sections and [Realtek driver](rtl8169.md) record
+the implemented paths.
 
 A physical provider must establish the following before engine programming:
 
@@ -292,17 +294,17 @@ A physical provider must establish the following before engine programming:
 4. **Device-specific quiescence.** Each controller must have a reviewed procedure
    covering firmware ownership, interrupt masking/draining, outstanding DMA and
    readback, followed by BME containment and a retained acquisition token. This
-   board's xHCI, graphics, NVMe, WiFi, Realtek and accelerator currently lack those
-   providers. USB driver implementation is deferred, but xHCI ownership cannot be
-   omitted from a whole-unit DMA handoff.
+   board's functions initially lacked those providers. The later board handoff
+   supplies reviewed quiescence/containment for every requester, with functional
+   xHCI, graphics, NVMe and Realtek paths described in the subsequent reports.
 5. **Transactional activation.** Reserve all extents/backing before mutation;
    establish all-unit/group closure before modifying the first engine; coordinate
    SCI/IOAPIC transition through the existing protocol. Failure after mutation
    retains state and backing and stops. No partially protected fallback or reuse
    is permitted. Only then may reviewed per-device grants be enabled.
 
-These are unresolved physical evidence/provider requirements, not requests to
-weaken the existing gates. The captured Linux state and QEMU results cannot
+These were the initial physical evidence/provider requirements, completed by the
+subsequent qualified board handoff. The captured Linux state and QEMU results cannot
 complete them. Initial physical qualification can proceed independently of
 implementing a usable USB, storage or network stack.
 

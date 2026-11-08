@@ -9,8 +9,9 @@ unchanged. Applications use their ordinary terminal descriptors, not raw keys.
 
 `USB_BOOT=1` enables this path; it is opt-in. The initial reviewed providers are
 QEMU's exact MSI-only qemu-xhci fixture and the explicit AZW N100 board handoff.
-USB startup currently excludes concurrent managed NIC grants: shared-unit fault
-containment and message-slot allocation with those grants need separate review.
+Virtual USB fixtures exclude concurrent managed NIC grants. The explicit N100
+network profile supports its reviewed Realtek NIC alongside kernel USB/NVMe
+owners under the retained board handoff; see [native NIC support](rtl8169.md).
 It does not bypass device-group ownership or assign the physical xHCI controller
 to userspace. See [hardware delegation](hardware-delegation.md).
 
