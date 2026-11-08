@@ -25,7 +25,9 @@ autonegotiation, link reporting and bounded RX/TX rings. Defer jumbo frames,
 VLAN/checksum/segmentation offloads and power-management features. DHCP is separate
 work; reuse existing static interface/address/route configuration.
 
-The N100 is currently in Linux for inspection/deployment. Use disk-backed logging
+Native qualification is in progress; the first payload halted before init during
+NIC MMIO acquisition. The checked memory-decode fix awaits a manual reset and
+hardware confirmation. Use disk-backed logging
 and Linkr for native qualification; no serial channel is available.
 
 ## R0 — Inspect hardware and establish provenance

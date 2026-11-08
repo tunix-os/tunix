@@ -283,6 +283,16 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
         if (f.class_revision != 0x02000015 || (f.bars[2] & 15) != 4)
             return false;
         const auto base = (uint64_t(f.bars[3]) << 32) | (f.bars[2] & ~15u);
+        uint32_t command = UINT32_MAX, power = UINT32_MAX;
+        if (!f.capabilities[pci::pm] || !read(f, 4, 2, command) ||
+            !read(f, f.capabilities[pci::pm] + 4, 2, power))
+            return false;
+        KLOG(info, "n100-handoff", "Realtek command=%x PMCSR=%x BAR2=%x", uint64_t(command),
+             uint64_t(power), base);
+        uint16_t decoding;
+        if (!nic_decode_command(f, command, power, decoding) ||
+            (decoding != command && !write16(f, 4, decoding)))
+            return false;
         const auto map = memory::map_device({base}, 1);
         if (!map.base)
             return false;
@@ -290,12 +300,18 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
 
         struct Context {
             device::rtl8169::Io underlying;
+            unsigned last_offset = 0, last_width = 0;
+            uint32_t last_value = 0;
         } context{io};
 
         io.context = &context;
         io.read = [](void* p, unsigned o, unsigned w, uint32_t& v) {
-            auto& underlying = static_cast<Context*>(p)->underlying;
-            return underlying.read(underlying.context, o, w, v);
+            auto& state = *static_cast<Context*>(p);
+            state.last_offset = o;
+            state.last_width = w;
+            const bool okay = state.underlying.read(state.underlying.context, o, w, v);
+            state.last_value = v;
+            return okay;
         };
         io.write = [](void* p, unsigned o, unsigned w, uint32_t v) {
             work.published = true;
@@ -306,6 +322,9 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
         io.pause = [](void*) { thread::sleep_until(clock::now() + 100000); };
         const bool okay = device::rtl8169::stop(io, work.controllers[index]);
         if (!memory::unmap_device(map) || !okay) {
+            KLOG(error, "n100-handoff", "Realtek last read register=%x width=%u value=%x",
+                 uint64_t(context.last_offset), uint64_t(context.last_width),
+                 uint64_t(context.last_value));
             KLOG(error, "n100-handoff", "Realtek stop failed error=%u status=%x",
                  uint64_t(work.controllers[index].error),
                  uint64_t(work.controllers[index].last_status));

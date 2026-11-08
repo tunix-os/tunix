@@ -47,6 +47,19 @@ int main() {
         assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, power, 0));
     assert(!platform::azw_n100::sleeping_unassigned_bar(lpss, 4, 11, 4096));
     assert(!platform::azw_n100::sleeping_unassigned_bar(inventory.functions[1], 4, 11, 0));
+    auto rtl = inventory.functions[17];
+    rtl.class_revision = 0x02000015;
+    uint16_t decoded = 0xffff;
+    assert(platform::azw_n100::nic_decode_command(rtl, 0, 8, decoded) && decoded == 2);
+    assert(platform::azw_n100::nic_decode_command(rtl, 6, 8, decoded) && decoded == 6);
+    for (unsigned command : {4u, 0xffffu, 0x10000u}) {
+        decoded = 0x55aa;
+        assert(!platform::azw_n100::nic_decode_command(rtl, command, 8, decoded) &&
+               decoded == 0x55aa);
+    }
+    for (unsigned power : {1u, 2u, 3u, 0xffffu})
+        assert(!platform::azw_n100::nic_decode_command(rtl, 0, power, decoded));
+    assert(!platform::azw_n100::nic_decode_command(host, 0, 8, decoded));
     // Root-port forwarding is enabled only for the retained, single-child path.
     for (auto& f : inventory.functions)
         f.parent = UINT16_MAX;

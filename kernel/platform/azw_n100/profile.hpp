@@ -75,6 +75,20 @@ inline bool nic_upstream(const pci::Inventory& inventory, size_t index, size_t& 
     return device_upstream(inventory, index, Kind::nic, parent);
 }
 
+// Pure command preparation, not acquisition authority. The caller already owns
+// complete resources and has masked interrupts. Do not wake D3 or adopt DMA
+// from an endpoint whose CPU decoding is disabled. Leave active, decoded DMA
+// running until the controller stop protocol drains it.
+inline bool nic_decode_command(const pci::Function& f, uint32_t command, uint32_t power,
+                               uint16_t& output) {
+    const auto* d = profile(f);
+    if (!d || d->kind != Kind::nic || f.class_revision != 0x02000015 || command >= 0xffff ||
+        power >= 0xffff || (power & 3) || (!(command & 2) && (command & 4)))
+        return false;
+    output = uint16_t(command | 2u);
+    return true;
+}
+
 // An unassigned aperture is not a zero-based resource. Only the reviewed LPSS
 // functions may retain it, with D3hot and both decoding enables still clear.
 inline bool sleeping_unassigned_bar(const pci::Function& f, uint32_t command, uint32_t power,
