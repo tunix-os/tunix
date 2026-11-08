@@ -2456,3 +2456,13 @@ test-block-large: $(BUILD_DIR)/tests/block_large_test
 $(BUILD_DIR)/tests/block_large_test: tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+
+.PHONY: test-rtl8169-control
+test: test-rtl8169-control
+RTL8169_CONTROL_SOURCES := tests/rtl8169_control_test.cpp kernel/drivers/net/rtl8169/control.cpp
+test-rtl8169-control: $(BUILD_DIR)/tests/rtl8169_control_test
+	$(BUILD_DIR)/tests/rtl8169_control_test
+$(BUILD_DIR)/tests/rtl8169_control_test: $(RTL8169_CONTROL_SOURCES) kernel/include/kernel/drivers/rtl8169.hpp kernel/include/kernel/drivers/handoff.hpp include/tunix/hardware/rtl8169.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all $(RTL8169_CONTROL_SOURCES) -o "$@"

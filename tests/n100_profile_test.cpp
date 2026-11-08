@@ -66,6 +66,21 @@ int main() {
     nvme.parent = 18;
     assert(!platform::azw_n100::nvme_upstream(inventory, 18, parent));
     nvme.parent = UINT16_MAX;
+    // The Realtek path has the same sole-child constraint, but cannot borrow
+    // the NVMe root port or accept a foreign endpoint behind that port.
+    auto& nic = inventory.functions[17];
+    auto& nic_bridge = inventory.functions[8];
+    nic.parent = 8;
+    nic_bridge.capabilities[pci::pcie] = 0x40;
+    nic_bridge.secondary = nic_bridge.subordinate = 1;
+    assert(platform::azw_n100::nic_upstream(inventory, 17, parent) && parent == 8);
+    assert(!platform::azw_n100::nvme_upstream(inventory, 17, parent));
+    inventory.functions[19].parent = 8;
+    assert(!platform::azw_n100::nic_upstream(inventory, 17, parent));
+    inventory.functions[19].parent = UINT16_MAX;
+    nic_bridge.capabilities[pci::pcie] = 0;
+    assert(!platform::azw_n100::nic_upstream(inventory, 17, parent));
+    nic.parent = UINT16_MAX;
     --inventory.count;
     assert(!platform::azw_n100::matches_inventory(inventory));
     ++inventory.count;

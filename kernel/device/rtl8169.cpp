@@ -1,0 +1,98 @@
+#include <kernel/device_provider.hpp>
+#include <kernel/rtl8169_policy.hpp>
+#include <kernel/drivers/rtl8169.hpp>
+
+namespace kernel::device {
+namespace {
+using namespace tunix::rtl8169;
+
+volatile uint8_t* bytes(volatile uint32_t* r) {
+    return reinterpret_cast<volatile uint8_t*>(r);
+}
+
+volatile uint16_t& word(volatile uint32_t* r, unsigned offset) {
+    return *reinterpret_cast<volatile uint16_t*>(bytes(r) + offset);
+}
+
+constexpr uint16_t interrupts = 0x803f; // RX/TX completion/error, link, system error.
+
+void mask(volatile uint32_t* r) {
+    word(r, 0x3c) = 0;
+    const uint16_t posted = word(r, 0x3c);
+    (void)posted;
+}
+
+void arm(volatile uint32_t* r) {
+    word(r, 0x3c) = interrupts;
+}
+
+void ack(volatile uint32_t* r) {
+    word(r, 0x3e) = word(r, 0x3e);
+}
+
+bool pending(volatile uint32_t* r) {
+    return (word(r, 0x3e) & interrupts) != 0;
+}
+
+bool quiescent(volatile uint32_t* r) {
+    return supported_xid(r[0x40 / 4]) && !(bytes(r)[0x37] & 0x1c) && !word(r, 0x3c);
+}
+
+bool readback(volatile uint32_t* r) {
+    asm volatile("mfence" ::: "memory");
+    return supported_xid(r[0x40 / 4]);
+}
+
+bool drain(volatile uint32_t* r) {
+    ControllerStop result;
+    return rtl8169::stop(rtl8169::mmio(r), result);
+}
+
+bool sanitize(volatile uint32_t* r, uint64_t) {
+    // Userspace initializes PHY and queues through its whole-controller grant.
+    // Reset here withdraws state left by a preceding instance before reuse.
+    return drain(r) && quiescent(r);
+}
+
+bool start(volatile uint32_t* r, uint64_t) {
+    if (!supported_xid(r[0x40 / 4]) || r[0xe4 / 4] != iova + rx_ring || r[0xe8 / 4] ||
+        r[0x20 / 4] != iova + tx_ring || r[0x24 / 4])
+        return false;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    bytes(r)[0x37] = 0x0c;
+    return (bytes(r)[0x37] & 0x1c) == 0x0c;
+}
+
+uint64_t identity(volatile uint32_t* r) {
+    if (!supported_xid(r[0x40 / 4]))
+        return 0;
+    uint64_t mac = 0;
+    for (unsigned n = 0; n < 6; ++n)
+        mac |= uint64_t(bytes(r)[n]) << (8 * n);
+    return !mac || mac == 0xffffffffffffull || (mac & 1) ? 0 : mac;
+}
+
+const Provider provider{&nic::rtl8169_policy,
+                        4096,
+                        1,
+                        quiescent,
+                        readback,
+                        drain,
+                        sanitize,
+                        mask,
+                        arm,
+                        ack,
+                        pending,
+                        ack,
+                        start,
+                        identity,
+                        2,
+                        true,
+                        false,
+                        false};
+}
+
+const Provider& rtl8169_provider() {
+    return provider;
+}
+}

@@ -1,6 +1,7 @@
 #include <kernel/platform/azw_n100.hpp>
 #include <kernel/platform/azw_n100_graphics.hpp>
 #include <kernel/drivers/handoff.hpp>
+#include <kernel/drivers/rtl8169.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/acpi_runtime.hpp>
@@ -206,7 +207,7 @@ bool review(void*, const pci::Function& f, const Scope& scope, const ReservedMem
             (power & 3) != 3 || (command & 3))
             return false;
     }
-    if (d->kind == Kind::inactive && (command & 4))
+    if ((d->kind == Kind::inactive || (d->kind == Kind::nic && !TUNIX_N100_NIC)) && (command & 4))
         return false;
     return !work.stopped || d->kind == Kind::host || !(command & 4);
 }
@@ -276,6 +277,41 @@ bool stop_function(size_t index, const pci::Function& f, const Device& d) {
             return false;
         }
     }
+    if (d.kind == Kind::nic && TUNIX_N100_NIC) {
+        // The whole platform already owns this exact BAR and has masked PCI
+        // message delivery. Stop the MAC before containing the endpoint's BME.
+        if (f.class_revision != 0x02000015 || (f.bars[2] & 15) != 4)
+            return false;
+        const auto base = (uint64_t(f.bars[3]) << 32) | (f.bars[2] & ~15u);
+        const auto map = memory::map_device({base}, 1);
+        if (!map.base)
+            return false;
+        auto io = device::rtl8169::mmio(map.base);
+
+        struct Context {
+            device::rtl8169::Io underlying;
+        } context{io};
+
+        io.context = &context;
+        io.read = [](void* p, unsigned o, unsigned w, uint32_t& v) {
+            auto& underlying = static_cast<Context*>(p)->underlying;
+            return underlying.read(underlying.context, o, w, v);
+        };
+        io.write = [](void* p, unsigned o, unsigned w, uint32_t v) {
+            work.published = true;
+            auto& underlying = static_cast<Context*>(p)->underlying;
+            return underlying.write(underlying.context, o, w, v);
+        };
+        io.now = [](void*) { return clock::now(); };
+        io.pause = [](void*) { thread::sleep_until(clock::now() + 100000); };
+        const bool okay = device::rtl8169::stop(io, work.controllers[index]);
+        if (!memory::unmap_device(map) || !okay) {
+            KLOG(error, "n100-handoff", "Realtek stop failed error=%u status=%x",
+                 uint64_t(work.controllers[index].error),
+                 uint64_t(work.controllers[index].last_status));
+            return false;
+        }
+    }
     uint32_t command;
     if (!read(f, 4, 2, command) || !write16(f, 4, command & ~4u))
         return false;
@@ -311,20 +347,20 @@ bool stop_platform_sources() {
             return false;
         }
         device::ControllerStop result;
-        const device::ControllerControl io{
-            {map.base, 4096,
-             [](void* p, uint32_t offset, uint32_t& value) {
-                 value = *reinterpret_cast<volatile uint32_t*>(
-                     reinterpret_cast<uintptr_t>(p) + offset);
-                 return true;
-             }},
-            [](void* p, uint32_t offset, uint32_t value) {
-                work.published = true;
-                *reinterpret_cast<volatile uint32_t*>(
-                    reinterpret_cast<uintptr_t>(p) + offset) = value;
-                return true;
-            },
-            nullptr, nullptr};
+        const device::ControllerControl io{{map.base, 4096,
+                                            [](void* p, uint32_t offset, uint32_t& value) {
+                                                value = *reinterpret_cast<volatile uint32_t*>(
+                                                    reinterpret_cast<uintptr_t>(p) + offset);
+                                                return true;
+                                            }},
+                                           [](void* p, uint32_t offset, uint32_t value) {
+                                               work.published = true;
+                                               *reinterpret_cast<volatile uint32_t*>(
+                                                   reinterpret_cast<uintptr_t>(p) + offset) = value;
+                                               return true;
+                                           },
+                                           nullptr,
+                                           nullptr};
         const bool okay = device::stop_hpet_interrupts(io, result);
         KLOG(info, "n100-handoff", "HPET interrupt containment=%u error=%u last-config=%x",
              uint64_t(okay), uint64_t(result.error), uint64_t(result.last_status));
@@ -427,8 +463,7 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         for (size_t i = 0; i < inventory.count; ++i) {
             const auto& f = inventory.functions[i];
             if (profile(f)->kind == Kind::nvme &&
-                !nvme::retain_readonly(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u),
-                                      16384))
+                !nvme::retain_readonly(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 16384))
                 return false;
         }
     }
@@ -438,13 +473,31 @@ bool prepare_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
         for (size_t i = 0; i < inventory.count; ++i) {
             const auto& f = inventory.functions[i];
             if (profile(f)->kind == Kind::xhci &&
-                !usb::xhci::retain(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u),
-                                   65536))
+                !usb::xhci::retain(i, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 65536))
                 return false;
         }
     }
     KLOG(info, "n100-handoff", "whole platform retained; graphics-only DMA mappings prepared");
     return true;
+}
+
+bool retained_nic(size_t index, uint64_t bar, size_t bytes) {
+    if (!work.verified || !work.claimed || !work.stopped || !work.inventory ||
+        index >= work.inventory->count || !bar || bytes != 4096 || (bar & 4095))
+        return false;
+    const auto& f = work.inventory->functions[index];
+    const auto* d = profile(f);
+    if (!d || d->kind != Kind::nic || f.class_revision != 0x02000015 ||
+        work.controllers[index].state != device::StopState::stopped || (f.bars[2] & 15) != 4 ||
+        ((uint64_t(f.bars[3]) << 32) | (f.bars[2] & ~15u)) != bar)
+        return false;
+    // claim_function covered every assigned aperture before any controller
+    // write. The board retains that ownership for the entire boot lifetime.
+    for (size_t n = 0; n < work.extent_count; ++n)
+        if (work.extents[n].kind == device::SpaceKind::memory && work.extents[n].begin == bar &&
+            work.extents[n].end == bar + bytes)
+            return true;
+    return false;
 }
 
 bool retained_nvme(size_t index, uint64_t bar, size_t bytes) {
@@ -453,39 +506,60 @@ bool retained_nvme(size_t index, uint64_t bar, size_t bytes) {
         return false;
     const auto& f = work.inventory->functions[index];
     const auto* d = profile(f);
-    if (!d || d->kind != Kind::nvme || !f.capabilities[pci::msix] ||
-        (f.bars[0] & 15) != 4 || ((uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u)) != bar)
+    if (!d || d->kind != Kind::nvme || !f.capabilities[pci::msix] || (f.bars[0] & 15) != 4 ||
+        ((uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u)) != bar)
         return false;
     for (size_t i = 0; i < work.extent_count; ++i)
-        if (work.extents[i].kind == device::SpaceKind::memory &&
-            work.extents[i].begin == bar && work.extents[i].end == bar + bytes)
+        if (work.extents[i].kind == device::SpaceKind::memory && work.extents[i].begin == bar &&
+            work.extents[i].end == bar + bytes)
             return true;
     return false;
 }
 
-bool enable_nvme_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& domain) {
-    // Called under the engine's sleepable submission serialization, after all
-    // queue mappings completed. Bridge BME forwards upstream requests; it must
-    // not be confused with an endpoint's permission to initiate DMA.
+namespace {
+bool enable_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& domain, Kind kind) {
+    // Endpoint DMA tables are installed before upstream forwarding. A bridge's
+    // forwarding permission is separate from its child's BME authority.
     size_t parent;
     if (!work.verified || !work.inventory || !domain.attached || !domain.tables ||
-        domain.requester != 0x200 || engine.vendor() != iommu::Vendor::intel ||
+        engine.vendor() != iommu::Vendor::intel ||
         !engine.covers(work.epoch, 0, domain.requester) ||
-        !nvme_upstream(*work.inventory, index, parent) ||
-        !pci::verify_catalog_path(pci::platform_catalog(), *work.inventory, work.config,
-                                  work.epoch, index + 1))
+        !device_upstream(*work.inventory, index, kind, parent) ||
+        domain.requester != profile(work.inventory->functions[index])->requester ||
+        !pci::verify_catalog_path(pci::platform_catalog(), *work.inventory, work.config, work.epoch,
+                                  index + 1))
         return false;
     const auto& f = work.inventory->functions[index];
     const auto& bridge = work.inventory->functions[parent];
+    const bool retained =
+        kind == Kind::nic
+            ? retained_nic(index, (uint64_t(f.bars[3]) << 32) | (f.bars[2] & ~15u), 4096)
+            : retained_nvme(index, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 16384);
+    if (kind == Kind::nic) {
+        uint32_t acs;
+        if (!bridge.capabilities[pci::acs] ||
+            !read(bridge, bridge.capabilities[pci::acs] + 4, 4, acs) || (acs & 0x1d) != 0x1d ||
+            ((acs >> 16) & 0x1d) != 0x1d)
+            return false;
+    }
     uint32_t endpoint_command, bridge_command;
-    if (!retained_nvme(index, (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u), 16384) ||
-        !disabled_extensions(bridge) || !read(f, 4, 2, endpoint_command) ||
-        (endpoint_command & 4) || !read(bridge, 4, 2, bridge_command) ||
-        (bridge_command & 6) != 2 || !write16(bridge, 4, bridge_command | 4u))
+    if (!retained || !disabled_extensions(bridge) || !read(f, 4, 2, endpoint_command) ||
+        (endpoint_command & 4) || !read(bridge, 4, 2, bridge_command) || !(bridge_command & 2) ||
+        (!(bridge_command & 4) && !write16(bridge, 4, bridge_command | 4u)))
         return false;
-    KLOG(info, "n100-handoff", "NVMe upstream enabled RID=%x command=%x protected-requester=%x",
+    KLOG(info, "n100-handoff", "upstream enabled RID=%x command=%x protected-requester=%x",
          uint64_t(profile(bridge)->requester), uint64_t(bridge_command | 4u),
          uint64_t(domain.requester));
     return true;
 }
+}
+
+bool enable_nvme_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& domain) {
+    return enable_upstream(index, engine, domain, Kind::nvme);
+}
+
+bool enable_nic_upstream(size_t index, iommu::Engine& engine, const iommu::Domain& domain) {
+    return enable_upstream(index, engine, domain, Kind::nic);
+}
+
 }

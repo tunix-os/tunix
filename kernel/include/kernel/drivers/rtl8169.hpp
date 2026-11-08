@@ -1,0 +1,25 @@
+#pragma once
+#include <kernel/drivers/handoff.hpp>
+
+namespace kernel::device::rtl8169 {
+/** Trusted register transport. Widths are explicit: ChipCmd is an 8-bit register
+ * adjacent to unrelated controls; widening its store is not permitted. The
+ * caller owns all BAR/config/group resources and has withdrawn software access.
+ */
+struct Io {
+    void* context;
+    bool (*read)(void*, unsigned offset, unsigned width, uint32_t&);
+    bool (*write)(void*, unsigned offset, unsigned width, uint32_t);
+    uint64_t (*now)(void*); ///< Monotonic nanoseconds, independently qualified by the caller.
+    void (*pause)(void*);   ///< Sleepable bounded wait; no admission/index lock is held.
+};
+
+/** Stop the reviewed XID 541 controller. Success is a controller-local proof,
+ * not DMA retirement: PCI transaction drain, IRQ/IOMMU invalidations and backing
+ * lifetime remain provider obligations. Failed attempted writes latch retention;
+ * no reset is used to conceal a failed FIFO drain. Single-use result record.
+ */
+bool stop(Io, ControllerStop&);
+/// Transport for an already claimed UC BAR2 page; does not own/unmap it.
+Io mmio(volatile void*);
+}

@@ -2,7 +2,7 @@
 #include <kernel/pci.hpp>
 
 namespace kernel::platform::azw_n100 {
-enum class Kind { host, graphics, xhci, nvme, sleeping_lpss, bridge, espi, inactive };
+enum class Kind { host, graphics, xhci, nvme, sleeping_lpss, bridge, espi, nic, inactive };
 
 struct Device {
     uint16_t requester, vendor, product;
@@ -30,7 +30,7 @@ inline constexpr Device devices[] = {
     {0x0fb, 0x8086, 0x54c8, Kind::inactive, {16384, 0, 0, 0, 1u << 20, 0}},
     {0x0fc, 0x8086, 0x54a3, Kind::inactive, {256, 0, 0, 0, 32, 0}},
     {0x0fd, 0x8086, 0x54a4, Kind::inactive, {4096}},
-    {0x100, 0x10ec, 0x8168, Kind::inactive, {256, 0, 4096, 0, 16384, 0}},
+    {0x100, 0x10ec, 0x8168, Kind::nic, {256, 0, 4096, 0, 16384, 0}},
     {0x200, 0x1987, 0x5015, Kind::nvme, {16384}},
     {0x300, 0x1fe9, 0x0100, Kind::inactive, {256u << 20, 1u << 20}}};
 
@@ -46,12 +46,13 @@ inline const Device* profile(const pci::Function& f) {
 }
 
 /** Exact NVMe path with no other downstream requester sharing its forwarding gate. */
-inline bool nvme_upstream(const pci::Inventory& inventory, size_t index, size_t& parent) {
+inline bool device_upstream(const pci::Inventory& inventory, size_t index, Kind kind,
+                            size_t& parent) {
     if (inventory.count > pci::Inventory::capacity || index >= inventory.count)
         return false;
     const auto& f = inventory.functions[index];
     const auto* d = profile(f);
-    if (!d || d->kind != Kind::nvme || f.parent >= index)
+    if (!d || d->kind != kind || (kind != Kind::nvme && kind != Kind::nic) || f.parent >= index)
         return false;
     const auto& bridge = inventory.functions[f.parent];
     const auto* b = profile(bridge);
@@ -64,6 +65,14 @@ inline bool nvme_upstream(const pci::Inventory& inventory, size_t index, size_t&
             return false;
     parent = f.parent;
     return true;
+}
+
+inline bool nvme_upstream(const pci::Inventory& inventory, size_t index, size_t& parent) {
+    return device_upstream(inventory, index, Kind::nvme, parent);
+}
+
+inline bool nic_upstream(const pci::Inventory& inventory, size_t index, size_t& parent) {
+    return device_upstream(inventory, index, Kind::nic, parent);
 }
 
 // An unassigned aperture is not a zero-based resource. Only the reviewed LPSS

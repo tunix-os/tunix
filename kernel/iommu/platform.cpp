@@ -11,6 +11,7 @@
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
+#include <kernel/rtl8169_policy.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_resource_plan.hpp>
@@ -130,7 +131,8 @@ void initialize(void*) {
     const pci::Function* functions[2]{};
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (physical_n100 || !device::nic::reviewed(f)) {
+        if (physical_n100 ? (!TUNIX_N100_NIC || !device::matches(device::nic::rtl8169_policy, f))
+                          : !device::nic::reviewed(f)) {
             continue;
         }
         Scope source;
@@ -155,7 +157,8 @@ void initialize(void*) {
             return;
         }
         uint64_t physical;
-        if (!provider->register_address(f, physical)) return;
+        if (!provider->register_address(f, physical))
+            return;
         device_mmio[bindings] = memory::map_device({physical}, provider->kernel_pages);
         if (!device_mmio[bindings].base) {
             return;
@@ -170,7 +173,8 @@ void initialize(void*) {
         return;
     }
     if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
-        (bindings || !usb::xhci::enroll(engines, count, takeover, config, physical_n100)))
+        ((bindings && !physical_n100) ||
+         !usb::xhci::enroll(engines, count, takeover, config, physical_n100)))
         return;
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
     // Complete enrollment before making any remapped IRQ source visible.

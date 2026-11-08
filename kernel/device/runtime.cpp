@@ -6,6 +6,8 @@
 #include <kernel/virtio_pci.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/device_provider.hpp>
+#include <kernel/rtl8169_policy.hpp>
+#include <kernel/platform/azw_n100.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/pci_transport.hpp>
@@ -253,37 +255,48 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
         !c.engine->covers(authority.epoch, f.address.segment, entry.requester)) {
         return false;
     }
-    const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
-    if (!acquired || !acquired->count || acquired->owner != record + 1 ||
-        device->domain->requester != entry.requester || device->domain->attached ||
+    const bool physical = device->provider->policy == &nic::rtl8169_policy;
+    if (device->domain->requester != entry.requester || device->domain->attached ||
         (*device->command & 4) || !device->message_registers.masked() ||
-        !device->provider->quiescent(regs(*device))) {
+        !device->provider->quiescent(regs(*device)))
         return false;
-    }
-    const pci::Bar* selected = nullptr;
-    for (size_t i = 0; i < acquired->count; ++i)
-        if (acquired->extents[i].index == device->provider->register_bar) {
-            if (selected) return false;
-            selected = &acquired->extents[i];
-        }
-    uint64_t physical;
-    if (!selected || !device->provider->register_address(f, physical) ||
-        physical != device->physical) return false;
-    const auto& extent = *selected;
-    if (extent.io || extent.wide != device->provider->register_wide ||
-        extent.prefetch != device->provider->register_prefetch ||
-        extent.range.begin != physical ||
-        extent.range.end - extent.range.begin != device->provider->register_bytes) {
+    uint64_t physical_address;
+    if (!device->provider->register_address(f, physical_address) ||
+        physical_address != device->physical)
         return false;
-    }
-    for (size_t i = 0; i < acquired->count; ++i) {
-        const auto& bar = acquired->extents[i];
-        Resource resource;
-        if (!pci::platform_resources().inspect(acquired->claims[i], resource) ||
-            resource.owner != acquired->owner || resource.kind != ClaimKind::exclusive ||
-            !(resource.space == Space{bar.io ? SpaceKind::io : SpaceKind::memory, 0}) ||
-            resource.range.begin != bar.range.begin || resource.range.end != bar.range.end) {
+    if (physical) {
+        // Board handoff owns every endpoint BAR and its configuration for the
+        // boot lifetime. It is not a Q35 acquisition or a synthetic resource
+        // token; validate that distinct retained proof explicitly.
+        if (!platform::azw_n100::retained_nic(record - 1, physical_address, 4096))
             return false;
+    } else {
+        const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
+        if (!acquired || !acquired->count || acquired->owner != record + 1)
+            return false;
+        const pci::Bar* selected = nullptr;
+        for (size_t i = 0; i < acquired->count; ++i)
+            if (acquired->extents[i].index == device->provider->register_bar) {
+                if (selected)
+                    return false;
+                selected = &acquired->extents[i];
+            }
+        if (!selected)
+            return false;
+        const auto& extent = *selected;
+        if (extent.io || extent.wide != device->provider->register_wide ||
+            extent.prefetch != device->provider->register_prefetch ||
+            extent.range.begin != physical_address ||
+            extent.range.end - extent.range.begin != device->provider->register_bytes)
+            return false;
+        for (size_t i = 0; i < acquired->count; ++i) {
+            const auto& bar = acquired->extents[i];
+            Resource resource;
+            if (!pci::platform_resources().inspect(acquired->claims[i], resource) ||
+                resource.owner != acquired->owner || resource.kind != ClaimKind::exclusive ||
+                !(resource.space == Space{bar.io ? SpaceKind::io : SpaceKind::memory, 0}) ||
+                resource.range.begin != bar.range.begin || resource.range.end != bar.range.end)
+                return false;
         }
     }
     const auto* config = static_cast<volatile uint32_t*>(device->config.base);
@@ -303,8 +316,9 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
     }
     for (size_t i = 0; i < policy.region_count; ++i) {
         const auto& region = policy.regions[i];
-        if (region.bar != extent.index || region.offset > extent.range.end - extent.range.begin ||
-            region.bytes > extent.range.end - extent.range.begin - region.offset) {
+        if (region.bar != device->provider->register_bar ||
+            region.offset > device->provider->register_bytes ||
+            region.bytes > device->provider->register_bytes - region.offset) {
             return false;
         }
     }
@@ -325,11 +339,25 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
 void mask(Device& d) {
     d.provider->mask(regs(d));
     d.message_registers.mask();
+    if (d.provider->policy == &nic::rtl8169_policy) {
+        // The complete Realtek page can select its own MSI-X mode indirectly.
+        // Mask the alternate PCI source too; do not assume the initial MSI mode
+        // stayed immutable while a signed whole-controller driver was running.
+        const auto cap = pci::platform_inventory().functions[d.record - 1].capabilities[pci::msix];
+        if (cap) {
+            auto* control = reinterpret_cast<volatile uint16_t*>(
+                static_cast<uint8_t*>(d.config.base) + cap + 2);
+            *control = (*control | (1u << 14)) & ~(1u << 15);
+            const uint16_t posted = *control;
+            (void)posted;
+        }
+    }
 }
 
 bool master(Device& d, bool enable) {
     // All BME transitions run on the BSP. Exclude its fault worker between
-    // checking the unit latch and enabling; userspace cannot map PCI config.
+    // checking the unit latch and enabling. Realtek can reach own-device config
+    // indirectly; mapping withdrawal and IOMMU blocking bound its retirement.
     x86::IrqGuard irq;
     if (enable && __atomic_load_n(&d.controller->failed, __ATOMIC_ACQUIRE)) {
         return false;
@@ -1073,8 +1101,8 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     const auto& region = d.provider->policy->regions[0];
     g.mmio = user::reserve_device(*g.space, d.physical + region.offset, region.bytes,
                                   memory::Cache::uncached, &g);
-    g.arena = user::reserve_device(*g.space, g.physical, driver_bytes(d),
-                                   memory::Cache::write_back, &g, true);
+    g.arena = user::reserve_device(*g.space, g.physical, driver_bytes(d), memory::Cache::write_back,
+                                   &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
     if (g.mmio && g.arena && irq::create_message(d.message, interrupt, &d)) {
         d.routed = &g;
@@ -1231,34 +1259,46 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     // next admission. BME stays disabled throughout; CPU aliases are still inert.
     for (unsigned first = TUNIX_DEVICE_DMA_BATCH_PAGES; first < arena_pages(d);) {
         const unsigned remaining = arena_pages(d) - first;
-        const unsigned count = remaining < TUNIX_DEVICE_DMA_BATCH_PAGES
-            ? remaining : TUNIX_DEVICE_DMA_BATCH_PAGES;
+        const unsigned count =
+            remaining < TUNIX_DEVICE_DMA_BATCH_PAGES ? remaining : TUNIX_DEVICE_DMA_BATCH_PAGES;
         const auto deadline = clock::now() + 1000000000;
         bool submitted = false;
         while (!submitted) {
             if (!admission(g) || clock::now() >= deadline) {
                 // All prior batches are acknowledged. Ordinary cancellation or
                 // queue pressure can use normal retirement, never guessed reuse.
-                if (!g.lifecycle.finish(g.publication)) uncertain();
+                if (!g.lifecycle.finish(g.publication))
+                    uncertain();
                 revoke(g);
                 return -TU_EAGAIN;
             }
             {
                 Lock unit(c.engine->submission_mutex());
                 const auto space = c.engine->admission(3 * count);
-                if (space == iommu::QueueSpace::invalid) uncertain();
+                if (space == iommu::QueueSpace::invalid)
+                    uncertain();
                 if (space == iommu::QueueSpace::ready) {
                     for (unsigned page = first; page < first + count; ++page)
                         if (!c.engine->map(*d.domain,
-                            d.provider->policy->limits.iova.begin + page * 4096,
-                            g.physical + page * 4096, true, true, &completion)) uncertain();
+                                           d.provider->policy->limits.iova.begin + page * 4096,
+                                           g.physical + page * 4096, true, true, &completion))
+                            uncertain();
                     submitted = true;
                 }
             }
-            if (!submitted) thread::sleep_until(clock::now() + 1000000);
+            if (!submitted)
+                thread::sleep_until(clock::now() + 1000000);
         }
-        if (!c.engine->wait(completion)) uncertain();
+        if (!c.engine->wait(completion))
+            uncertain();
         first += count;
+    }
+    if (d.provider->policy == &nic::rtl8169_policy &&
+        !platform::azw_n100::enable_nic_upstream(d.record - 1, *c.engine, *d.domain)) {
+        if (!g.lifecycle.finish(g.publication))
+            uncertain();
+        revoke(g);
+        return -TU_EIO;
     }
     if (!master(d, true)) {
         if (!g.lifecycle.finish(g.publication)) {
@@ -1345,7 +1385,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
         g.event_active = true;
         g.status_phase = TUNIX_DEVICE_ACTIVE;
-        if (!d.message_registers.arm()) uncertain();
+        if (!d.message_registers.arm())
+            uncertain();
         d.provider->arm(regs(d));
     }
     return 0;
@@ -1474,7 +1515,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!admission(g) || g.lifecycle.phase() != Phase::active) {
                     return -TU_EPERM;
                 }
-                if (g.io_started) return 0;
+                if (g.io_started)
+                    return 0;
                 if (!d.provider->start_io(regs(d), g.physical)) {
                     // A control command may have reached the device. Contain and
                     // reset the grant; another START cannot turn uncertainty into
@@ -1494,7 +1536,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!g.event.acknowledge(request.argument)) {
                     return -TU_EINVAL;
                 }
-                if (!d.message_registers.arm()) uncertain();
+                if (!d.message_registers.arm())
+                    uncertain();
                 d.provider->arm(regs(d));
                 if (d.provider->pending(regs(d))) {
                     mask(d);
@@ -1566,50 +1609,57 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         }
         auto* config = static_cast<uint8_t*>(d.config.base);
         d.command = reinterpret_cast<volatile uint16_t*>(config + 4);
-        if (*d.command & 4) return false;
+        if (*d.command & 4)
+            return false;
         if (d.provider->message_msix) {
             // Initial modern virtio provider: all resources were acquired by
             // the reviewed virtual handoff. Parse the actual capability chain;
             // device IDs alone cannot authorize a notify or MSI-X mapping.
-            const auto* acquired = pci::fixture_acquisition(pci::platform_catalog().epoch, d.record);
-            if (!acquired || acquired->owner != d.record + 1) return false;
+            const auto* acquired =
+                pci::fixture_acquisition(pci::platform_catalog().epoch, d.record);
+            if (!acquired || acquired->owner != d.record + 1)
+                return false;
             virtio::Bar bars[6]{};
             for (size_t n = 0; n < acquired->count; ++n) {
                 const auto& extent = acquired->extents[n];
-                if (extent.index >= 6 || bars[extent.index].bytes) return false;
+                if (extent.index >= 6 || bars[extent.index].bytes)
+                    return false;
                 bars[extent.index] = {extent.range.end - extent.range.begin, !extent.io};
             }
             uint8_t snapshot[256];
             const auto* volatile_config = reinterpret_cast<volatile uint8_t*>(config);
-            for (unsigned n = 0; n < sizeof(snapshot); ++n) snapshot[n] = volatile_config[n];
+            for (unsigned n = 0; n < sizeof(snapshot); ++n)
+                snapshot[n] = volatile_config[n];
             virtio::Layout layout;
             if (!virtio::parse(snapshot, bars, layout) || !virtio::reviewed_net_layout(layout) ||
-                layout.msix_capability != f.capabilities[pci::msix]) return false;
+                layout.msix_capability != f.capabilities[pci::msix])
+                return false;
             // Keep the first provider's MSI-X table in the reviewed BAR1 page.
             // Wider layouts require an explicit acquisition/provider extension.
-            if (layout.msix_table.bar != 1 || layout.msix_pending.bar != 1 ||
-                (f.bars[1] & 15) || !f.bars[1] || layout.msix_table.offset ||
-                layout.msix_table.bytes > 4096 ||
+            if (layout.msix_table.bar != 1 || layout.msix_pending.bar != 1 || (f.bars[1] & 15) ||
+                !f.bars[1] || layout.msix_table.offset || layout.msix_table.bytes > 4096 ||
                 uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes > 4096)
                 return false;
             const auto& region = d.provider->policy->regions[0];
             if (layout.notify.bar != region.bar || layout.notify.offset != region.offset ||
                 layout.notify.bytes != region.bytes || layout.notify_multiplier != 4 ||
-                layout.common.bar != 4 || layout.common.offset != 0 ||
-                layout.isr.bar != 4 || layout.isr.offset != 0x1000 ||
-                layout.device.bar != 4 || layout.device.offset != 0x2000)
+                layout.common.bar != 4 || layout.common.offset != 0 || layout.isr.bar != 4 ||
+                layout.isr.offset != 0x1000 || layout.device.bar != 4 ||
+                layout.device.offset != 0x2000)
                 return false;
             d.message_table = memory::map_device({f.bars[1]}, 1);
-            if (!d.message_table.base || !d.message_registers.initialize_msix(
-                reinterpret_cast<volatile uint16_t*>(config + layout.msix_capability + 2),
-                static_cast<volatile uint32_t*>(d.message_table.base), layout.vectors, 0))
+            if (!d.message_table.base ||
+                !d.message_registers.initialize_msix(
+                    reinterpret_cast<volatile uint16_t*>(config + layout.msix_capability + 2),
+                    static_cast<volatile uint32_t*>(d.message_table.base), layout.vectors, 0))
                 return false;
         } else {
             const auto cap = f.capabilities[pci::msi];
             if (!cap || !d.message_registers.initialize_msi(
-                    reinterpret_cast<volatile uint16_t*>(config + cap + 2),
-                    reinterpret_cast<volatile uint32_t*>(config + cap + 4),
-                    reinterpret_cast<volatile uint16_t*>(config + cap + 12))) return false;
+                            reinterpret_cast<volatile uint16_t*>(config + cap + 2),
+                            reinterpret_cast<volatile uint32_t*>(config + cap + 4),
+                            reinterpret_cast<volatile uint16_t*>(config + cap + 12)))
+                return false;
         }
     }
     for (unsigned i = 0; i < controller_count; ++i) {
@@ -1683,7 +1733,8 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     // profile, not a userspace device-family selector.
     const auto eligible = [&](const Device& d) {
         for (size_t i = 0; i < profile.device_count; ++i)
-            if (profile.devices[i].policy == d.provider->policy) return true;
+            if (profile.devices[i].policy == d.provider->policy)
+                return true;
         return false;
     };
     bool available = false;
@@ -1706,9 +1757,9 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
                     (exact.empty() || devices[i].record == exact.record) &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);
-                    if (!user::service_device_charge(p, devices[i].provider->policy->id, {epoch, devices[i].record},
-                                                     devices[i].provider->policy->limits,
-                                                     g->service_charge)) {
+                    if (!user::service_device_charge(
+                            p, devices[i].provider->policy->id, {epoch, devices[i].record},
+                            devices[i].provider->policy->limits, g->service_charge)) {
                         g->~Grant();
                         g = nullptr;
                         continue;
