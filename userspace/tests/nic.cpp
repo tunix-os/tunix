@@ -36,10 +36,12 @@ void check(bool okay, const char* why) {
     }
 }
 
+#if TUNIX_NIC_MULTI_TEST
 #include "network_udp_live.hpp"
 #include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
 #include "network_management_live.hpp"
+#endif
 
 struct Client {
     int fd;
