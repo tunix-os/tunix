@@ -764,7 +764,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             const security::Credentials* authority = nullptr,
             service_image::Role required_role = service_image::Role::none,
             long* load_error = nullptr, bool secure = false,
-            vfs::MountNamespace* filesystem = nullptr) {
+            vfs::MountNamespace* filesystem = nullptr,
+            uint64_t stack_limit = ResourceLimits::default_stack) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -875,9 +876,11 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         frame.ss = x86::user_data_selector;
         frame.rflags = 0x202;
         frame.rsp = stack_top - ((layout_random() & 0xffff) << 12);
-        if (map_anonymous(*space, frame.rsp - 16 * 4096, 16 * 4096, read | write) !=
-            frame.rsp - 16 * 4096)
+        if (!create_main_stack(*space, frame.rsp, stack_limit)) {
+            if (load_error)
+                *load_error = stack_limit < 4096 ? -TU_E2BIG : -TU_ENOMEM;
             goto fail;
+        }
     }
     space->initial_shadow = map_shadow_stack(*space);
     if (!space->initial_shadow)
@@ -1686,7 +1689,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts);
+                       &load_error, identity.secure, p.filesystem->mounts,
+                       main_stack_limit(*p.space));
     if (!space ||
         !initial_stack(*space, replacement, *args, identity.credentials, identity.secure)) {
         if (space)
@@ -2135,7 +2139,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     x86::InterruptFrame frame;
     uintptr_t tls;
-    child->space = load({data, data + bytes}, frame, tls, &child->credentials, role);
+    child->space = load({data, data + bytes}, frame, tls, &child->credentials, role,
+                        nullptr, false, nullptr, child->resource_limits.stack.current);
     const bool loaded =
         child->space && initial_stack(*child->space, frame, *args, child->credentials);
     child->observed_args_flags = observe_arguments(child->observed_args, *args);

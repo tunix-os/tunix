@@ -94,6 +94,8 @@ void add(ResourceCounters& counters, size_t bytes) {
 
 tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
     switch (resource) {
+    case TU_RLIMIT_STACK:
+        return &limits.stack;
     case TU_RLIMIT_NPROC:
         return &limits.nproc;
     case TU_RLIMIT_THREADS:
@@ -106,6 +108,14 @@ tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
         return nullptr;
     }
 }
+}
+
+uint64_t main_stack_limit(const Space& space) {
+    auto* task = current_task();
+    if (!task || task->process->space != &space)
+        return 0; // Unpublished/foreign spaces never borrow the caller's limit.
+    LockedIrq guard(task->process->authority_lock);
+    return task->process->resource_limits.stack.current;
 }
 
 bool reserve_user_process(Process& process) {

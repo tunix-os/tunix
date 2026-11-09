@@ -61,4 +61,9 @@ rm a.txt b.txt c.txt
 if cat missing; then fail missing_file; fi
 if times; then fail unsupported_times; fi
 if ulimit; then fail unsupported_ulimit; fi
+[ "$(ulimit -s)" = 8192 ] || fail stack_default
+[ "$(ulimit -Hs)" = unlimited ] || fail stack_hard_default
+(ulimit -Ss 16384 && [ "$(ulimit -s)" = 16384 ]) || fail stack_soft_update
+[ "$(ulimit -s)" = 8192 ] || fail stack_subshell_isolation
+if ulimit -s 18014398509481984; then fail stack_numeric_overflow; fi
 echo 'busybox-suite: native ash commands, files, pipes, scripts, waits and signals passed'

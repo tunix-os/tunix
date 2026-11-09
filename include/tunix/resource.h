@@ -4,8 +4,9 @@
 #define TU_RLIM_INFINITY UINT64_MAX
 
 // NPROC counts creation-UID tasks, including reserved/retiring tasks. The other
-// resources are Tunix extensions, not POSIX resource numbers or RSS limits.
+// resources numbered 64+ are Tunix extensions, not POSIX resource numbers or RSS limits.
 enum tunix_resource {
+    TU_RLIMIT_STACK = 3, // Main-stack growth limit, bytes; not a resident-RAM reservation.
     TU_RLIMIT_NPROC = 6,
     TU_RLIMIT_THREADS = 64,
     TU_RLIMIT_TASK_BYTES = 65,

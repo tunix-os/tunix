@@ -9,6 +9,7 @@
 #include <time.h>
 #include <string.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <tunix/capability.h>
 #include <tunix/affinity.h>
 
@@ -49,6 +50,20 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && (!strcmp(argv[1], "--stack-limit") ||
+                      !strcmp(argv[1], "--stack-unlimited"))) {
+        const bool unlimited = !strcmp(argv[1], "--stack-unlimited");
+        rlimit limit{};
+        pthread_attr_t attr;
+        size_t bytes = 0;
+        if (getrlimit(RLIMIT_STACK, &limit) || pthread_attr_init(&attr) ||
+            pthread_attr_getstacksize(&attr, &bytes) ||
+            limit.rlim_cur != (unlimited ? RLIM_INFINITY : 3 * 1024 * 1024) ||
+            bytes != (unlimited ? 2u : 3u) * 1024 * 1024)
+            return 97;
+        pthread_attr_destroy(&attr);
+        return 0;
+    }
     if (argc == 2 && equal(argv[1], "fast-clock")) {
         timespec t{};
         return !getauxval(tunix::clock::auxiliary) || clock_gettime(CLOCK_MONOTONIC, &t);

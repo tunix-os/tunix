@@ -70,8 +70,10 @@ userspace line discipline and kernel foreground/signal authority; the disposable
 fixture exercises Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and terminal-mode restoration.
 A TUNIX_NATIVE-only ash change saves stopped-job termios and restores it on fg,
 while restoring shell modes on stop/signal. Fancy line editing, networking and
-standalone applet lookup remain disabled. `times` and `ulimit` explicitly fail: process CPU accounting and the
-traditional complete resource-limit interface are not implemented. Special-node
+standalone applet lookup remain disabled. `ulimit -s` exposes stack limits in KiB (`-S` soft, `-H` hard);
+`ulimit -u` exposes the native creation-UID task limit. `ulimit -a` lists these
+supported classes. Bare `ulimit`/file-size limits and other unsupported classes
+fail explicitly. `times` remains disabled in this shell port. Special-node
 copying also fails explicitly. Root-only passwd/group descriptions are not an
 account database; filesystem credentials and numeric ownership still apply.
 

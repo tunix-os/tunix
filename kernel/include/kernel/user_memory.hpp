@@ -10,6 +10,8 @@ namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
 constexpr uintptr_t top = 0x00007ffffffff000ull;
 constexpr uintptr_t stack_top = top - 4096;
+constexpr size_t initial_stack_bytes = 64 * 1024;
+constexpr size_t stack_guard_bytes = 1024 * 1024;
 
 enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 
@@ -63,7 +65,19 @@ struct Space {
     uintptr_t checked_copy = 0; ///< Immutable executable helper; zero before ELF setup.
     uintptr_t tls_layout = 0;
     uintptr_t clock_page = 0; ///< Permanent read-only kernel clock alias.
+    uintptr_t main_stack_top = 0; ///< Fixed main-stack ceiling; topology lease required.
+    uintptr_t main_stack_low = 0; ///< Lowest usable VMA address, or zero after withdrawal.
 };
+
+/** Install a small lazy main stack and a reserved, inaccessible low guard gap.
+ * Growth moves the gap downward, preserving existing resident/COW pages.
+ * Neither helper allocates stack data pages. Limits are bytes from the top;
+ * callers snapshot process authority before acquiring the VM topology writer.
+ */
+bool create_main_stack(Space&, uintptr_t high, uint64_t limit);
+bool grow_main_stack(Space&, uintptr_t address, uint64_t limit);
+/// Snapshot the current process's soft limit, or zero for a foreign space.
+uint64_t main_stack_limit(const Space&);
 
 /**
  * Trusted device adapter only: caller owns the physical claim/backing and its

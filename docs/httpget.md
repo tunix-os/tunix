@@ -274,3 +274,25 @@ N100 median improved to **6.028 s** discard and **5.776 s** file output, versus
 its Linux LAN median **2.648 s**. See the
 [native profile](rtl8169.md#scheduler-managed-receive-path-profile-2026-11-09)
 for clock/notification costs and comparison limits.
+
+## TCP log transfer
+
+`netcat [-w SECONDS] IPv4 PORT` relays stdin to a numeric IPv4 TCP peer and
+its replies to stdout. It supports binary data, partial transfers and independent
+half-closes; stdin EOF sends FIN while replies continue until peer EOF. `-w`
+sets the connect/idle timeout (1–3600 seconds, default 30). A failure can follow
+partial delivery: the command does not reconnect or replay. There is no listener,
+UDP, name resolution or TLS support. Use only a trusted diagnostic LAN.
+
+For a host-side TCP receiver on port 8772, a native upload is:
+
+```sh
+netcat -w 10 192.168.1.104 8772 < /var/log/kernel-00.log
+```
+
+Retain disk logs until the receiving host verifies the byte count/hash. This
+ordinary socket client follows the same service-backed libc dispatch as
+`httpget`; it requires no privileged NIC or filesystem grants. Both embedded
+recovery and fresh/updated ext2 root images include it. `make test-netcat` checks
+binary duplex transfer, EOF ordering, early peer FIN, timeouts and errors using
+the production relay against host TCP sockets. Native testing is separate.

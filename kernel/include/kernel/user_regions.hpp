@@ -13,7 +13,8 @@ enum class RegionKind : uint8_t {
     device,
     service,
     user_helper,
-    kernel_page
+    kernel_page,
+    stack_guard
 };
 
 /**

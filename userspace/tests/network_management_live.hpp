@@ -74,6 +74,26 @@ static void network_management_live(int scope) {
         check(!tunix_network_management(writer, &tune) && tune.tuning.value == enabled,
               "window update policy checkpoint");
     }
+    const char* credit_names[]{"net.nic.rx_credits", "net.nic.tx_credits"};
+    const unsigned credit_values[]{0, 17, 16, 1, 16};
+    for (const auto* name : credit_names) {
+        for (unsigned value : credit_values) {
+            prepare_tune(TU_SYSCTL_WRITE, value);
+            strcpy(tune.tuning.name, name);
+            if (!value || value > 16)
+                check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
+                      "NIC posting credit bounds");
+            else {
+                check(tunix_network_management(reader, &tune) == -1 && errno == EPERM,
+                      "NIC credits require configuration authority");
+                check(!tunix_network_management(writer, &tune) && tune.tuning.value == value,
+                      "NIC credit checkpoint");
+            }
+        }
+        prepare_tune(TU_SYSCTL_WRITE, !strcmp(name, "net.nic.rx_credits") ? 8 : 4);
+        strcpy(tune.tuning.name, name);
+        check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
+    }
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

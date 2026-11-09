@@ -77,6 +77,44 @@ slices coalesce after protection changes. Fork copies region metadata and retain
 origins before copying COW leaves. A generation counts committed topology and
 permission edits.
 
+### Userspace stack policy
+
+`getrlimit`/`setrlimit(RLIMIT_STACK)` expose a process-wide soft/hard byte limit.
+The initial defaults are 8 MiB/unlimited. Limits are inherited by fork/clone and
+retained by exec; raising the hard limit requires effective UID zero.
+BusyBox ash exposes `ulimit -s` in KiB; use `ulimit -Ss 16384` to change only
+the soft limit, and `ulimit -Hs` to inspect the hard limit. Lowering
+a limit does not remove existing mappings or resident pages. Limits are not RAM
+reservations, and allocation or address-space collisions can stop growth sooner.
+
+The main stack starts with up to 64 KiB of zero-fill virtual mapping and grows
+downward on data faults or kernel user-copy misses. Each growth checks the calling
+process's current soft limit, prepares replacement zero-fill metadata, and moves
+a reserved 1-MiB inaccessible gap below the new lower boundary. Growth is batched
+up to 64 KiB where space and the limit permit. Only touched pages acquire physical
+frames; existing resident/COW pages stay in place. Fork copies bounds and guard
+metadata; shared-VM processes share the mapping but retain their own limits.
+Growth admitted by one shared-VM process is subsequently mapped for its peers.
+
+No growth crosses a neighboring mapping or makes the stack executable. Ordinary
+mapping/protection operations cannot remove or make the reserved gap accessible.
+Explicitly unmapping/replacing the bottom stack mapping disables automatic growth
+there. Faults beyond the limit or into a blocked gap deliver SIGSEGV. Compiler
+`-fstack-clash-protection` probes large native C/C++ frames so they cannot silently
+jump over a guard into an unrelated mapping. Handwritten assembly and externally
+built applications must obey equivalent probing rules.
+
+Pthread stacks have explicit, fixed virtual extents, configurable with pthread
+attributes, and demand-paged backing. Their startup defaults are described below;
+they do not use the main stack's automatic VMA growth. CET shadow stacks remain
+separate guarded 64-KiB objects; this ordinary-stack policy does not resize them.
+Alternate signal stacks and Linux's exact exec argument/stack-limit coupling
+remain outside the implemented subset. `test-userspace` exercises stack growth,
+overflow, signal delivery, default/explicit pthread sizes and fork/exec limits;
+bootstrap VM tests check lazy residency, independent fork growth and collisions.
+
+### Demand paging and concurrency
+
 Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable
 ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
 Backing metadata is shared across fork/splits; resident frames belong to
@@ -343,8 +381,12 @@ allocated lazily; a two-level free-page bitmap bounds allocation searches. Pages
 remain mapped until process exit to preserve generations and lockless self lookup.
 The kernel admission budget, reserved share and existing workers impose a lower
 live-thread limit. Exhausted
-generations retire their slot rather than wrapping. Default stacks are 256 KiB
-plus a 4-KiB low guard, with a 16-KiB minimum. Guards are rounded up to pages and
+generations retire their slot rather than wrapping. Libc samples the finite
+`RLIMIT_STACK` soft limit at program startup for default pthread stack size
+(normally 8 MiB); an unlimited startup limit selects 2 MiB. The minimum is
+16 KiB. Later limit changes do not resize existing pthreads or change that
+startup default; `pthread_attr_setstacksize` selects an explicit extent.
+These fixed virtual extents are demand-paged, with a 4-KiB low guard by default. Guards are rounded up to pages and
 are additional to usable stack size. Caller stacks need 16-byte base alignment;
 the caller owns their lifetime and protection, and guardsize is ignored for them.
 The loader-owned initial ordinary stack stays mapped for process lifetime; its

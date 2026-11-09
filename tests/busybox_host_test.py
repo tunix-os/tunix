@@ -49,6 +49,9 @@ def main():
         for applet, status in [('true', 0), ('false', 1), ('missing-applet', 127)]:
             assert subprocess.run([executable, applet], capture_output=True).returncode == status
         assert subprocess.check_output([executable, 'echo', 'native', 'port']) == b'native port\n'
+        limits = subprocess.check_output([executable, 'sh', '-c', 'ulimit -a'], text=True)
+        assert 'stack size (kb)' in limits and '(-s)' in limits
+        assert subprocess.check_output([executable, 'sh', '-c', 'ulimit -Hs']).strip()
         data = b'a\x00b\n' * 3000
         assert subprocess.check_output([executable, 'cat'], input=data) == data
         assert subprocess.run([executable, 'cat', str(output / 'absent')], capture_output=True).returncode == 1

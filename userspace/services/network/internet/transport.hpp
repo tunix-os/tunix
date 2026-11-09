@@ -5,8 +5,8 @@
 
 namespace network::internet {
 /** Single interface owner connecting Internet packets to protected NIC SQ/CQ.
- * Four TX and eight RX leases remain independent. RX is copied to a private
- * stack snapshot before decoding/reposting. Completion identity returns a buffer;
+ * TX and RX leases remain independent, with runtime posting ceilings up to 16.
+ * RX is copied to a private stack snapshot before decoding/reposting. Completion identity returns a buffer;
  * queue consumption alone does not. No syscall/wait runs inside Owner methods.
  */
 class Transport {
@@ -20,6 +20,7 @@ class Transport {
         bool live{};
     } leases_[2][16]{};
 
+    unsigned rx_credits_ = 8, tx_credits_ = 4;
     bool stopping_{};
     uint64_t received_{}, transmitted_{};
     void* input_context_{};
@@ -44,9 +45,16 @@ class Transport {
             const auto published = __atomic_load_n(&map.cursor(4)->sequence, __ATOMIC_ACQUIRE);
             if (published - consumed_[lane] > 16)
                 return false;
+            // Count drained batches, including those that returned every posted
+            // RX credit. This is queue-pressure evidence, not hardware ring loss.
+            if (lane && profile::active && consumed_[lane] != published) {
+                ++profile::active->values[profile::rx_batches];
+                if (published - consumed_[lane] >= rx_credits_)
+                    ++profile::active->values[profile::rx_credit_batches];
+            }
             while (consumed_[lane] != published) {
                 const auto c = map.completions()[consumed_[lane] % 16];
-                if (!c.buffer || c.buffer > (lane ? 8u : 4u) || c.flags || c.reserved[0] ||
+                if (!c.buffer || c.buffer > 16 || c.flags || c.reserved[0] ||
                     c.reserved[1] || c.reserved[2])
                     return false;
                 auto& lease = leases_[lane][c.buffer - 1];
@@ -104,7 +112,7 @@ public:
                 close(object);
                 return false;
             }
-            for (unsigned slot = 0; slot < (lane ? 8u : 4u); ++slot) {
+            for (unsigned slot = 0; slot < 16; ++slot) {
                 nic::RegisterBuffer buffer{slot + 1, lane + 1, slot * 2048u, 2048, 0};
                 if (client_.rpc(lane, nic::ControlOperation::register_buffer, &buffer,
                                 sizeof(buffer), object)) {
@@ -116,6 +124,11 @@ public:
         }
         return true;
     }
+
+    /** Called by the owning worker after the runtime configuration barrier.
+     * Lowering a ceiling stops reposting higher slots; their real completions
+     * still return normally. No cancellation or buffer remapping is needed. */
+    void credits(unsigned rx, unsigned tx) { rx_credits_ = rx; tx_credits_ = tx; }
 
     uint64_t received() const { return received_; }
     uint64_t transmitted() const { return transmitted_; }
@@ -142,10 +155,10 @@ public:
         if (idle_tx())
             owner.transmit_quiescent(now);
         owner.tick(now);
-        for (unsigned slot = 0; slot < 8; ++slot)
+        for (unsigned slot = 0; slot < rx_credits_; ++slot)
             if (!leases_[1][slot].live && !submit(1, slot, 1514))
                 return false;
-        for (unsigned slot = 0; slot < 4; ++slot)
+        for (unsigned slot = 0; slot < tx_credits_; ++slot)
             if (!leases_[0][slot].live && owner.output()) {
                 const auto* frame = owner.output();
                 memcpy(data_[0] + slot * 2048, frame->bytes, frame->size);
@@ -153,6 +166,8 @@ public:
                     return false;
                 owner.output_done();
             }
+        if (profile::active && owner.output())
+            ++profile::active->values[profile::tx_pressure];
         const bool changed = before != submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
         if (progress)
             *progress |= changed;
@@ -165,7 +180,7 @@ public:
      * backing: caller abandons the connection/process, never fabricates CQEs. */
     bool retire() {
         stopping_ = true;
-        for (unsigned slot = 0; slot < 8; ++slot)
+        for (unsigned slot = 0; slot < 16; ++slot)
             if (leases_[1][slot].live) {
                 const nic::Cancel cancel{leases_[1][slot].request, 0};
                 const int error =
@@ -190,7 +205,7 @@ public:
             nic::Cancel fence{submitted_[lane], 0};
             if (client_.rpc(lane, nic::ControlOperation::drain, &fence, sizeof(fence)))
                 return false;
-            for (unsigned slot = 0; slot < (lane ? 8u : 4u); ++slot) {
+            for (unsigned slot = 0; slot < 16; ++slot) {
                 nic::RegisterBuffer buffer{slot + 1, 0, 0, 0, 0};
                 if (client_.rpc(lane, nic::ControlOperation::unregister_buffer, &buffer,
                                 sizeof(buffer)))

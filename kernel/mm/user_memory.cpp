@@ -1172,8 +1172,12 @@ FaultResult populate(Space& space, uintptr_t address, bool output, bool instruct
         // lease. Only file faults dispatch to the separate sleepable I/O path.
         bool file = false;
         auto result = populate_nonfile(space, address, output, instruction, file);
-        if (!file)
+        if (!file) {
+            if (!instruction && (result == FaultResult::unmapped || result == FaultResult::protection) &&
+                grow_main_stack(space, address, main_stack_limit(space)))
+                continue;
             return result;
+        }
         bool redispatch = false;
         result = populate_file(space, address, output, instruction, redispatch);
         if (!redispatch)
@@ -1281,7 +1285,13 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
             for (size_t offset = 0; offset < bytes;) {
                 const auto at = address + offset;
                 const auto* region = space.regions.find(at);
-                if (!region || region->kind == RegionKind::device ||
+                if (!region || region->kind == RegionKind::stack_guard) {
+                    // Stack expansion and its process-limit snapshot must run
+                    // after releasing this topology reader (also for copyout).
+                    missing = at;
+                    break;
+                }
+                if (region->kind == RegionKind::device ||
                     region->kind == RegionKind::service || !region->permissions ||
                     (output && !(region->permissions & write)))
                     return false;
@@ -1489,6 +1499,8 @@ static Space* fork_space_attempt(Space& parent, SharedObject*& retry, Backing*& 
         child->hint = parent.hint;
         child->checked_copy = parent.checked_copy;
         child->clock_page = parent.clock_page;
+        child->main_stack_top = parent.main_stack_top;
+        child->main_stack_low = parent.main_stack_low;
         if (ok)
             for (unsigned i = 0; i < 32; ++i)
                 if (parent.attachments[i].context) {
@@ -2446,6 +2458,75 @@ long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions
     }
 }
 
+bool create_main_stack(Space& space, uintptr_t high, uint64_t limit) {
+    const size_t bytes = limit < initial_stack_bytes
+                             ? size_t(limit) & ~size_t(4095) : initial_stack_bytes;
+    if (!bytes || (high & 4095) || high < bottom + bytes + stack_guard_bytes || high > top)
+        return false;
+    Guard lock(space);
+    if (space.main_stack_top ||
+        space.regions.first_overlap(high - bytes - stack_guard_bytes, high))
+        return false;
+    auto* stack = new_region(high - bytes, high, read | write);
+    auto* guard = new_region(high - bytes - stack_guard_bytes, high - bytes, 0);
+    if (!stack || !guard) {
+        if (stack) release_region(stack);
+        if (guard) release_region(guard);
+        return false;
+    }
+    guard->kind = RegionKind::stack_guard;
+    insert_region(space, *guard);
+    insert_region(space, *stack);
+    space.main_stack_top = high;
+    space.main_stack_low = high - bytes;
+    space.hint = high; // Preserve the loader's allocation frontier above its stack.
+    ++space.generation;
+    return true;
+}
+
+bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
+    Guard lock(space);
+    const auto low = space.main_stack_low, high = space.main_stack_top;
+    const auto requested = address & ~uintptr_t(4095);
+    auto target = requested;
+    if (!low || address >= low || target < bottom + stack_guard_bytes ||
+        high - target > limit)
+        return false;
+    auto* guard = space.regions.find(low - 1);
+    auto* stack = space.regions.find(low);
+    if (!guard || guard->kind != RegionKind::stack_guard || guard->end != low ||
+        !stack || stack->begin != low || stack->kind != RegionKind::ordinary ||
+        stack->backing->shared || stack->backing->file_source || stack->backing->data ||
+        stack->backing->image.size())
+        return false; // Explicit unmapping/remapping does not recreate a stack.
+    // Amortize topology edits across sequential stack probes/faults. Limits
+    // and neighboring mappings still decide whether the speculative chunk fits.
+    const auto chunk = requested & ~uintptr_t(initial_stack_bytes - 1);
+    if (chunk >= bottom + stack_guard_bytes && high - chunk <= limit &&
+        space.regions.first_overlap(chunk - stack_guard_bytes, low) == guard)
+        target = chunk;
+    // Reserve a moving gap before the lowest usable page. Never grow through
+    // another mapping, even if a large frame jumped entirely over the old gap.
+    if (space.regions.first_overlap(target - stack_guard_bytes, low) != guard)
+        return false;
+    // Replace only zero-fill origin metadata. Existing resident/COW PTEs stay
+    // untouched, and fork siblings retain their own origin and topology.
+    auto* grown = new_region(target, stack->end, stack->permissions);
+    if (!grown)
+        return false;
+    grown->protection_key = stack->protection_key;
+    space.regions.remove(guard->begin);
+    space.regions.remove(stack->begin);
+    guard->begin = target - stack_guard_bytes;
+    guard->end = target;
+    insert_region(space, *guard);
+    insert_region(space, *grown);
+    space.main_stack_low = target;
+    ++space.generation;
+    release_region(stack);
+    return true;
+}
+
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return 0;
@@ -2479,6 +2560,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
          region = space.regions.lower_bound(region->end)) {
         if (region->kind == RegionKind::device || region->kind == RegionKind::service ||
             region->kind == RegionKind::user_helper || region->kind == RegionKind::kernel_page ||
+            region->kind == RegionKind::stack_guard ||
             (region->kind == RegionKind::shadow_stack) != shadow)
             return false;
         if (shadow && (region->begin != address || region->end != address + bytes))
@@ -2489,6 +2571,9 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
         return false;
     }
     splits.commit();
+    if (space.main_stack_low >= address && space.main_stack_low < address + bytes) {
+        space.main_stack_low = space.main_stack_top = 0;
+    }
     // Walk reserved extents, not every page in the requested span. Sparse
     // unmaps can cover terabytes of holes without scanning their absent PTEs.
     while (auto* region = space.regions.first_overlap(address, address + bytes)) {
@@ -3548,6 +3633,49 @@ bool region_self_test() {
 }
 #endif
 
+bool main_stack_self_test() {
+#if TUNIX_SELF_TESTS
+    constexpr uintptr_t high = 0x40000000;
+    constexpr uint64_t limit = 8 * 1024 * 1024;
+    auto* space = create_space();
+    if (!space) return false;
+    bool ok = true;
+    for (size_t budget = 0; budget < 4 && ok; ++budget) {
+        metadata_budget = budget;
+        const bool created = create_main_stack(*space, high, limit);
+        metadata_budget = SIZE_MAX;
+        ok = !created && !space->regions.count() && !space->main_stack_top && !space->page_count;
+    }
+    ok = ok && create_main_stack(*space, high, limit) && !space->page_count &&
+         grow_main_stack(*space, high - 2 * 1024 * 1024, limit) && !space->page_count;
+    const auto original_low = space->main_stack_low, generation = space->generation;
+    for (size_t budget = 0; budget < 2 && ok; ++budget) {
+        metadata_budget = budget;
+        const bool grown = grow_main_stack(*space, high - 3 * 1024 * 1024, limit);
+        metadata_budget = SIZE_MAX;
+        ok = !grown && space->main_stack_low == original_low && space->generation == generation;
+    }
+    uint64_t value = 0x123456789abcdef0, result = 0;
+    ok = ok && copy_to(*space, high - 4096, &value, sizeof(value)) && space->page_count == 1 &&
+         !grow_main_stack(*space, high - limit - 1, limit) &&
+         !protect(*space, space->main_stack_low - 4096, 4096, read | write) &&
+         !unmap(*space, space->main_stack_low - 4096, 4096);
+    auto* child = ok ? fork_space(*space) : nullptr;
+    ok = ok && child && child->main_stack_top == high &&
+         grow_main_stack(*child, high - 4 * 1024 * 1024, limit) &&
+         child->main_stack_low < space->main_stack_low &&
+         copy_from(*child, &result, high - 4096, sizeof(result)) && result == value;
+    if (child) release_space(*child);
+    // An unrelated mapping below the reserved gap must block stack growth.
+    ok = ok && map_anonymous(*space, high - limit, 4096, read | write) == high - limit &&
+         !grow_main_stack(*space, high - limit + 4096, limit);
+    release_space(*space);
+    return ok;
+#else
+    return true;
+#endif
+}
+
 bool memory_self_test() {
 #if TUNIX_SELF_TESTS
     // Direct-map splits are permanent; exercise shadow OOM before the existing
@@ -3557,7 +3685,8 @@ bool memory_self_test() {
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
-    if (!region_self_test() || !demand_self_test() || !source_fault_revalidation_self_test() ||
+    if (!main_stack_self_test() || !region_self_test() || !demand_self_test() ||
+        !source_fault_revalidation_self_test() ||
         !isolation_self_test() || !service_mapping_self_test() || !resident_mapping_self_test() ||
         !shared_alias_pin_self_test() || !shared_mapping_index_self_test() ||
         !shared_fault_result_self_test() || !shared_resize_transaction_self_test()) {

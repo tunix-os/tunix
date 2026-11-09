@@ -44,6 +44,8 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
+| `net.nic.rx_credits` | 8; 1–16 buffers | Per-interface RX posting ceiling; lower values retire higher slots through real completions |
+| `net.nic.tx_credits` | 4; 1–16 buffers | Per-interface TX posting ceiling; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
 
 Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state
@@ -127,3 +129,11 @@ time appears only after it wakes. Instrumentation perturbs throughput, so retain
 separate profiling-disabled samples. Normal turns perform no profiling TSC reads
 or counter publication. Query explicit names: kernel `sysctl -a` does not
 enumerate this provider.
+
+NIC profiling also counts `net.profile_rx_batches` (nonempty CQ snapshots),
+`net.profile_rx_credit_batches` (snapshots returning at least the current RX
+posting ceiling), and `net.profile_tx_pressure` (turns with output left after
+posting TX). These indicate software batching pressure, not hardware ring loss.
+All 16 slots per direction are registered at startup; changing ceilings requires
+no new shared objects or mappings. Lowering a ceiling leaves existing leases
+valid until real completion, and retirement scans every registered slot.

@@ -1328,7 +1328,14 @@ sequentially with rotating variant order and validated host/guest LLC placement.
 
 CPU capacity is 32. H1/FIFO use dynamic admission (defaults: 4096 threads,
 1024 owners, 1024 MiB); H2 retains 128 threads/owners and 64 MiB. Counts include
-permanent workers. Ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
+permanent workers. Kernel ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
+Userspace main stacks grow through demand faults/copyout up to RLIMIT_STACK
+(default soft 8 MiB, hard unlimited), with a moving reserved 1-MiB low gap.
+Fork/clone inherit limits and exec retains them. Libc samples the startup soft
+limit for pthread defaults (2 MiB when unlimited); explicit attributes override it.
+Preserve demand paging, guard collision checks and compiler stack probes. Run
+`test-userspace` for large frames, copyout growth, overflow and fork/exec coverage;
+see docs/userspace.md#userspace-stack-policy.
 VM allocation arenas remain 16; do not equate arena count with CPU count.
 `SCHED_TOPOLOGY=1` prefers idle physical cores before idle SMT siblings and uses
 bounded LLC locality preference. Prepared AP threads may be queued before online

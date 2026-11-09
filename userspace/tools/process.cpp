@@ -155,6 +155,7 @@ int kernel_log_main(int, char**);
 int network_config_main(int, char**);
 int network_admin_main(int, char**);
 int httpget_main(int, char**);
+int netcat_main(int, char**);
 int fsbench_main(int, char**);
 int sysctl_main(int, char**);
 int hardware_main(int, char**, unsigned);
@@ -168,6 +169,8 @@ extern "C" int main(int argc, char** argv) {
         return sysctl_main(argc, argv);
     if (!strcmp(name, "fsbench"))
         return fsbench_main(argc, argv);
+    if (!strcmp(name, "netcat"))
+        return netcat_main(argc, argv);
     if (!strcmp(name, "httpget"))
         return httpget_main(argc, argv);
     if (!strcmp(name, "ifquery"))

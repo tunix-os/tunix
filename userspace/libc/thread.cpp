@@ -1,5 +1,6 @@
 #include "thread_internal.hpp"
 #include <new>
+#include <sys/resource.h>
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
 #include <tunix/mount_namespace.h>
@@ -409,8 +410,11 @@ bool allocate_stack(Control* c, const Attribute& a, void*& top) {
     return true;
 }
 
+// Sampled once at exec startup, matching the glibc/NPTL policy. Explicit
+// pthread attributes remain independent of later RLIMIT_STACK changes.
+size_t default_stack_size = 2 * 1024 * 1024;
 Attribute defaults() {
-    return {attr_magic, 256 * 1024, page, nullptr, PTHREAD_CREATE_JOINABLE};
+    return {attr_magic, default_stack_size, page, nullptr, PTHREAD_CREATE_JOINABLE};
 }
 
 bool attribute(const pthread_attr_t* source, Attribute& a) {
@@ -477,6 +481,14 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     while (*aux)
         ++aux;
     __tunix_auxiliary_startup(aux + 1);
+    rlimit stack_limit{};
+    if (!raw(TU_GETRLIMIT, RLIMIT_STACK, uintptr_t(&stack_limit)) &&
+        stack_limit.rlim_cur != RLIM_INFINITY) {
+        const auto minimum = size_t(PTHREAD_STACK_MIN);
+        const auto chosen = stack_limit.rlim_cur < minimum ? minimum : stack_limit.rlim_cur;
+        // Preserve rounding headroom used by allocate_stack()/attribute().
+        default_stack_size = chosen > SIZE_MAX / 2 ? SIZE_MAX / 2 : size_t(chosen);
+    }
     for (++aux; *aux; aux += 2)
         if (*aux == tunix::tls::auxiliary)
             layout = reinterpret_cast<const tunix::tls::Layout*>(aux[1]);

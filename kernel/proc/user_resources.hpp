@@ -12,6 +12,8 @@ struct ResourceCounters {
 };
 
 struct ResourceLimits {
+    static constexpr uint64_t default_stack = 8 * 1024 * 1024;
+    tunix_rlimit stack{default_stack, UINT64_MAX}; ///< Main VMA growth; inherited across fork/exec.
     tunix_rlimit nproc{UINT64_MAX, UINT64_MAX};
     tunix_rlimit threads{UINT64_MAX, UINT64_MAX};
     tunix_rlimit bytes{UINT64_MAX, UINT64_MAX};

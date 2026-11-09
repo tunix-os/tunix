@@ -25,6 +25,7 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'stacks: demand growth, limits, guard overflow, pthreads, signals, fork/exec passed' \
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
@@ -2512,3 +2513,11 @@ test: test-directional-event
 $(BUILD_DIR)/tests/directional_event_test: tests/directional_event_test.cpp userspace/services/directional_event.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-netcat
+test: test-netcat
+test-netcat: $(BUILD_DIR)/tests/netcat
+	$(PYTHON) tests/netcat_test.py "$<"
+$(BUILD_DIR)/tests/netcat: userspace/tools/netcat.cpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DNETCAT_STANDALONE -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

@@ -33,6 +33,7 @@ extern "C" void ipc_rights_tests();
 extern "C" void service_tests();
 extern "C" void service_execution_tests();
 extern "C" void shared_memory_tests();
+extern "C" void stack_tests();
 extern "C" void pshared_tests();
 extern "C" void ring_tests();
 extern "C" void sysv_semaphore_tests();
@@ -1725,6 +1726,7 @@ extern "C" int main(int argc, char** argv, char**) {
         terminal_control_tests();
         terminal_direct_tests();
         terminal_service_tests(&terminal_pid);
+        stack_tests();
         resource_tests();
         sysv_message_tests();
         posix_queue_tests();

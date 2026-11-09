@@ -22,6 +22,9 @@ enum Metric : unsigned {
     tx_frames,
     kicks,
     nic_wakes,
+    rx_batches,
+    rx_credit_batches,
+    tx_pressure,
     count
 };
 
@@ -39,7 +42,10 @@ inline constexpr const char* names[count] = {"net.profile_turns",
                                              "net.profile_rx_frames",
                                              "net.profile_tx_frames",
                                              "net.profile_kicks",
-                                             "net.profile_nic_wakes"};
+                                             "net.profile_nic_wakes",
+                                             "net.profile_rx_batches",
+                                             "net.profile_rx_credit_batches",
+                                             "net.profile_tx_pressure"};
 
 /** Storage indexed by Metric. Workers mutate local copies; dispatcher-visible
  * copies publish each scalar atomically at the end of a completed turn. */

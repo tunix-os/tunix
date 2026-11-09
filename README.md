@@ -14,7 +14,9 @@ and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.
 Userspace supports COW fork, clone, exec, exit/wait, targeted futex waits, basic POSIX-oriented signals,
 a native POSIX-oriented pthread lifecycle/TLS/key and private/shared synchronization subset,
-and a driver-thread IRQ API. Memory uses demand paging, concurrent page domains,
+and a driver-thread IRQ API. Userspace main stacks grow on demand under configurable `RLIMIT_STACK` limits;
+see [stack policy](docs/userspace.md#userspace-stack-policy).
+Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
 and layout randomization with [documented entropy admission](docs/random.md). CPU-local EEVDF is the default scheduler, with 50-us

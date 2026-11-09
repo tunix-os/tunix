@@ -37,7 +37,8 @@ template <class T> void dispose(T* value) {
 class Runtime {
     static constexpr unsigned delay_key = profile::count + 2;
     static constexpr unsigned windows_key = delay_key + 1;
-    static constexpr unsigned tuning_keys = windows_key + 1;
+    static constexpr unsigned rx_key = windows_key + 1, tx_key = rx_key + 1;
+    static constexpr unsigned tuning_keys = tx_key + 1;
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -703,6 +704,8 @@ class Runtime {
                     auto* internet = link.internet;
                     auto* transport = link.transport;
                     auto& client = link.client;
+                    transport->credits(__atomic_load_n(&runtime.rx_credits_, __ATOMIC_ACQUIRE),
+                                       __atomic_load_n(&runtime.tx_credits_, __ATOMIC_ACQUIRE));
                     if (!transport->pump(*internet, nic::Client::now(), &work))
                         fatal();
                     internet::Owner::Error error;
@@ -894,6 +897,7 @@ class Runtime {
     unsigned ack_delay_us_ = 20000;
     bool coalesce_windows_ = true;
     bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
+    unsigned rx_credits_ = 8, tx_credits_ = 4;
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
@@ -1009,6 +1013,10 @@ class Runtime {
                 key = delay_key;
             else if (!strcmp(t.name, "net.tcp.window_updates"))
                 key = windows_key;
+            else if (!strcmp(t.name, "net.nic.rx_credits"))
+                key = rx_key;
+            else if (!strcmp(t.name, "net.nic.tx_credits"))
+                key = tx_key;
             else if (strcmp(t.name, "net.worker_batch")) {
                 for (unsigned i = 0; i < profile::count; ++i)
                     if (!strcmp(t.name, profile::names[i]))
@@ -1038,7 +1046,8 @@ class Runtime {
                 }
                 if ((!key && (!t.value || t.value > 64)) ||
                     ((key == 1 || key == windows_key) && t.value > 1) ||
-                    (key == delay_key && t.value > 200000)) {
+                    (key == delay_key && t.value > 200000) ||
+                    (key >= rx_key && (!t.value || t.value > 16))) {
                     result.error = ERANGE;
                     return;
                 }
@@ -1053,6 +1062,9 @@ class Runtime {
                     __atomic_store_n(&ack_delay_us_, unsigned(t.value), __ATOMIC_RELEASE);
                 else if (key == windows_key)
                     __atomic_store_n(&coalesce_windows_, bool(t.value), __ATOMIC_RELEASE);
+                else if (key == rx_key || key == tx_key)
+                    __atomic_store_n(key == rx_key ? &rx_credits_ : &tx_credits_,
+                                     unsigned(t.value), __ATOMIC_RELEASE);
                 else
                     __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
                 ++configuration_generation_;
@@ -1084,13 +1096,20 @@ class Runtime {
                         t.value += __atomic_load_n(&workers_[i]->profile_published.values[key - 2],
                                                    __ATOMIC_RELAXED);
             }
-            if (key >= delay_key) {
+            if (key == delay_key || key == windows_key) {
                 t.minimum = 0;
                 t.maximum = key == delay_key ? 200000 : 1;
                 t.initial = key == delay_key ? 20000 : 1;
                 t.value = key == delay_key ? ack_delay_us_ : unsigned(coalesce_windows_);
                 strcpy(t.name, key == delay_key ? "net.tcp.delack_us" : "net.tcp.window_updates");
                 strcpy(t.unit, key == delay_key ? "us" : "bool");
+            }
+            if (key == rx_key || key == tx_key) {
+                t.minimum = 1; t.maximum = 16;
+                t.initial = key == rx_key ? 8 : 4;
+                t.value = key == rx_key ? rx_credits_ : tx_credits_;
+                strcpy(t.name, key == rx_key ? "net.nic.rx_credits" : "net.nic.tx_credits");
+                strcpy(t.unit, "buffers");
             }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);
