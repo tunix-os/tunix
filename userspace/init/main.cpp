@@ -42,6 +42,7 @@ extern "C" void terminal_direct_tests();
 extern "C" void busybox_tests();
 extern "C" void busybox_fat32_tests();
 extern "C" void checked_copy_tests();
+extern "C" void fast_clock_tests();
 extern "C" void terminal_service_tests(pid_t*);
 extern "C" void libc_string_tests();
 extern "C" void libc_expansion_tests();
@@ -1720,6 +1721,7 @@ extern "C" int main(int argc, char** argv, char**) {
         sysv_semaphore_tests();
         identity_tests();
         checked_copy_tests();
+        fast_clock_tests();
         terminal_control_tests();
         terminal_direct_tests();
         terminal_service_tests(&terminal_pid);

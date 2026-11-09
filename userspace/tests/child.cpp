@@ -1,6 +1,7 @@
 #include <tunix/mount_namespace.h>
 #include <stdlib.h>
 #include <tunix/checked_copy.h>
+#include <tunix/clock_page.hpp>
 #include <sys/auxv.h>
 #include <tunix.h>
 #include <tunix/process_info.h>
@@ -48,6 +49,10 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && equal(argv[1], "fast-clock")) {
+        timespec t{};
+        return !getauxval(tunix::clock::auxiliary) || clock_gettime(CLOCK_MONOTONIC, &t);
+    }
     if (argc == 4 && equal(argv[1], "thread-affinity")) {
         tunix_thread_affinity request{};
         return tunix_syscall6(TU_THREAD_AFFINITY, TU_AFFINITY_GET, uintptr_t(&request),

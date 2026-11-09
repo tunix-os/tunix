@@ -810,8 +810,11 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     } else if (!relocate_static(*space, main, true)) {
         goto fail;
     }
-    if (!install_copy_helper(*space))
+    if (!install_copy_helper(*space) || !install_clock_page(*space)) {
+        if (load_error)
+            *load_error = -TU_ENOMEM;
         goto fail;
+    }
     {
         // Variant-II static TLS precedes the thread pointer. The existing
         // bootstrap TCB keeps self at FS:0 and errno at FS:8.
@@ -1065,6 +1068,8 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     words[n++] = x86::xstate::userspace_features();
     words[n++] = TU_AT_STATIC_IFUNC_V1;
     words[n++] = space.static_ifunc;
+    words[n++] = tunix::clock::auxiliary;
+    words[n++] = space.clock_page;
     words[n++] = tunix::tls::auxiliary;
     words[n++] = space.tls_layout;
     words[n++] = 0;

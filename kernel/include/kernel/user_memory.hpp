@@ -62,6 +62,7 @@ struct Space {
     uintptr_t initial_shadow = 0;
     uintptr_t checked_copy = 0; ///< Immutable executable helper; zero before ELF setup.
     uintptr_t tls_layout = 0;
+    uintptr_t clock_page = 0; ///< Permanent read-only kernel clock alias.
 };
 
 /**
@@ -102,6 +103,7 @@ bool close_service_mapping(Space&, uintptr_t address, void* owner);
 bool revoke_service_mapping(Space&, uintptr_t address, void* owner);
 
 bool install_copy_helper(Space&);
+bool install_clock_page(Space&);
 bool recover_copy_fault(const Space&, uintptr_t& instruction, uint64_t error);
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();

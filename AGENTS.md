@@ -198,6 +198,16 @@ Run test-process-info and test-process-info-uefi sequentially for production
 coverage and make test for publication/index
 coverage, plus the required service-execution profiles for scheduler changes.
 
+## Fast clocks
+
+Read `docs/fast-clock.md` before changing clocksource publication or libc clocks.
+The kernel-owned readonly auxv page shares canonical per-CPU floors, with thread
+floors carried through scheduler accounting on migration. Preserve bounded
+RDTSCP/floor/RDTSCP reads, checked result copies and syscall fallback for missing
+or unqualified sources. `kern.fast_clock` cannot override qualification. Run
+`test-clock-page`, normal and `FORCE_REFERENCE_CLOCK=1` userspace tests, and
+required/AUTO/masked service profiles after clock or mapping changes.
+
 ## Power control
 
 Read docs/power.md before extending reboot/shutdown or writable-mount retirement.
@@ -406,7 +416,9 @@ Final FD close must release blocked accept/connect waiters even while they retai
 file pins. Protocol orphans remain charged until safe closing/TIME_WAIT retirement.
 Run `test-network-tcp`, `test-network-tcp-connection`, `test-network-tcp-server`,
 `test-network-tcp-peer`, `test-network-tcp-linux` and `test-network-tcp-freebsd`
-after TCP changes, plus the eight-profile NIC matrix. The Linux peer uses a private
+after TCP changes, plus the eight-profile NIC matrix. Read `docs/tcp-ack.md`
+for owner-confined delayed ACK/window policies and runtime controls; substantial
+window reopening must override a pending delay to avoid sender stalls. The Linux peer uses a private
 user/network namespace; the FreeBSD peer uses a checksum-pinned disposable image.
 Direct sockets reuse common process-bound mappings with a kernel-published socket
 kind. Owner workers snapshot hostile requests, stamp trusted endpoint/cookie IDs,

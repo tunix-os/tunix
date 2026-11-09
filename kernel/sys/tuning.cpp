@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/clock.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/file_cache.hpp>
 #include <kernel/wait.hpp>
@@ -53,6 +54,7 @@ Setting settings[count] = {
     {"vm.write_ahead_windows", "windows", 0, 2, 2, 2},
     {"vm.read_zero_full", "bool", 0, 1, 0, 0},
     {"vm.io_completion_pages", "pages", 1, 64, 32, 32},
+    {"kern.fast_clock", "bool", 0, 1, 1, 1},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
@@ -160,6 +162,8 @@ long control(tunix_sysctl_request& request) {
         if (generation == UINT64_MAX)
             return -TU_EOVERFLOW;
         __atomic_store_n(&setting.value, request.value, __ATOMIC_RELEASE);
+        if (index == fast_clock)
+            clock::configure_userspace(request.value != 0);
         ++generation;
     }
     request = {};

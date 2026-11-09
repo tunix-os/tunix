@@ -1244,7 +1244,19 @@ int clock_getres(clockid_t clock, timespec* value) {
     return call(TU_CLOCK_GETRES, clock, pointer(value));
 }
 
+extern "C" int __tunix_fast_clock(clockid_t, timespec*) __attribute__((weak));
+
 int clock_gettime(clockid_t clock, timespec* value) {
+    // ld-tunix.so can use the syscall before libc/auxv startup is available.
+    if (__tunix_fast_clock) {
+        const auto result = __tunix_fast_clock(clock, value);
+        if (result > 0)
+            return 0;
+        if (result < 0) {
+            errno = -result;
+            return -1;
+        }
+    }
     return call(TU_CLOCK_GETTIME, clock, pointer(value));
 }
 

@@ -1,4 +1,5 @@
 #include <tunix/checked_copy.h>
+#include <tunix/clock_page.hpp>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #include <errno.h>
@@ -12,6 +13,7 @@ unsigned count;
 extern "C" {
 bool __tunix_secure;
 void __tunix_checked_copy_startup(uintptr_t);
+void __tunix_clock_startup(uintptr_t);
 
 void __tunix_auxiliary_startup(const uintptr_t* input) {
     for (; count < 32 && input[0]; input += 2) {
@@ -19,6 +21,8 @@ void __tunix_auxiliary_startup(const uintptr_t* input) {
         values[count++][1] = input[1];
         if (input[0] == TU_AT_CHECKED_COPY_V1)
             __tunix_checked_copy_startup(input[1]);
+        if (input[0] == tunix::clock::auxiliary)
+            __tunix_clock_startup(input[1]);
         if (input[0] == AT_SECURE)
             __tunix_secure = input[1] != 0;
     }

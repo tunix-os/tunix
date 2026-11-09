@@ -6,6 +6,7 @@ guarantees.
 
 - @subpage md_docs_2process-observation "Process observation and accounting"
 - @subpage md_docs_2thread-affinity "Thread CPU affinity and placement authority"
+- @subpage md_docs_2fast-clock "Fast monotonic and realtime clocks"
 - @subpage md_docs_2runtime-loader "Native runtime loading"
 - @subpage md_docs_2libc-primitives "Libc primitives and porting utilities"
 - @subpage md_docs_2network-addresses "Internet address and numeric resolver APIs"

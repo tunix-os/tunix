@@ -1,4 +1,5 @@
 #include <kernel/clock.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -27,6 +28,8 @@ uint64_t tsc_hz;
 // Readers acquire that publication before using the epoch and scale.
 uint64_t reference_origin, common_cycles, common_ns;
 bool common_ready = false;
+tunix::clock::Page published;
+bool published_realtime;
 
 bool unreliable_hpet() {
     uint32_t a, b, c, d;
@@ -235,6 +238,34 @@ bool initialize_local() {
     return true;
 }
 
+static_assert(x86::max_cpus == tunix::clock::maximum_cpus);
+
+void configure_userspace(bool enabled) {
+    // Changing only this atomic selector needs no metadata rewrite or seqlock.
+    // In-flight reads may finish; subsequent reads observe the new selection.
+    __atomic_store_n(&published.flags,
+                     enabled && common_tsc()
+                         ? tunix::clock::qualified_tsc |
+                               (published_realtime ? tunix::clock::realtime_valid : 0)
+                         : uint64_t(0),
+                     __ATOMIC_RELEASE);
+}
+
+const tunix::clock::Page& user_page() {
+    return published;
+}
+
+uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate) {
+    // This is the canonical CPU floor, not a periodically copied approximation.
+    // Cache-line ownership stays local; readers in userspace have no write alias.
+    auto& floor = published.floors[cpu].ns;
+    const auto previous = __atomic_load_n(&floor, __ATOMIC_RELAXED);
+    if (candidate < previous)
+        candidate = previous;
+    __atomic_store_n(&floor, candidate, __ATOMIC_RELAXED);
+    return candidate;
+}
+
 uint64_t now() {
     x86::IrqGuard guard;
     const auto value =
@@ -302,6 +333,19 @@ void finalize() {
     }
     KLOG(info, "clock", "common TSC worst-round-trip-ticks=%u limit=%u", worst_round_trip,
          tsc_hz / 20000);
+    // Boot-only metadata publication. Sequence remains available for future
+    // clocksource changes; readers never consume a partially changed epoch.
+    __atomic_store_n(&published.sequence, uint64_t(1), __ATOMIC_RELEASE);
+    published.cpus = smp::online_count();
+    published.cycles = common_cycles;
+    published.nanoseconds = common_ns;
+    published.multiplier = tsc_scale.multiplier;
+    published_realtime = realtime_parameters(published.realtime_epoch, published.realtime_origin);
+    published.flags =
+        valid && tuning::get(tuning::fast_clock)
+            ? tunix::clock::qualified_tsc | (published_realtime ? tunix::clock::realtime_valid : 0)
+            : 0;
+    __atomic_store_n(&published.sequence, uint64_t(2), __ATOMIC_RELEASE);
     __atomic_store_n(&common_ready, valid, __ATOMIC_RELEASE);
     KLOG(info, "clock", "common source=%s reference-reads=%s",
          valid ? "validated-TSC" : "reference",

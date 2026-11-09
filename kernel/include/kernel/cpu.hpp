@@ -105,7 +105,6 @@ struct alignas(4096) CpuLocal {
     // Local calibration selects event hardware; the global common clock
     // epoch is separate and published after all CPUs are qualified.
     uint64_t tsc_epoch = 0, clock_epoch = 0, lapic_hz = 0;
-    uint64_t clock_floor = 0;
     bool use_tsc = false, deadline_timer = false;
     timer::Queue timers;
     uint64_t timer_interrupts = 0, timer_max_lateness = 0;

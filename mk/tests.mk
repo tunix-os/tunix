@@ -54,6 +54,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
 	  --require 'userspace: libc expansion strings/options/paths/glob/config passed' \
+	  --require 'fast-clock: auxv, readonly mapping, migration, signal, fork/exec and fallback passed' \
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
@@ -2491,3 +2492,11 @@ test-iommu-fault-intake: $(BUILD_DIR)/tests/iommu_fault_intake_test
 $(BUILD_DIR)/tests/iommu_fault_intake_test: tests/iommu_fault_intake_test.cpp kernel/include/kernel/iommu_fault_intake.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-clock-page
+test-clock-page: $(BUILD_DIR)/tests/clock_page_test
+	$<
+test: test-clock-page
+$(BUILD_DIR)/tests/clock_page_test: tests/clock_page_test.cpp include/tunix/clock_page.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

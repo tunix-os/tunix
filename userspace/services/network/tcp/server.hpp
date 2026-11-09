@@ -36,7 +36,8 @@ template <class Transport, unsigned Capacity = 64> class Server {
     Transport& transport_;
     socket::Tokens& tokens_;
     unsigned owner_;
-    uint64_t now_{};
+    uint64_t now_{}, ack_delay_ns_{};
+    bool coalesce_windows_{};
     SynCache<64, Listener::Ticket> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
@@ -105,6 +106,7 @@ template <class Transport, unsigned Capacity = 64> class Server {
         const auto& t = s.binding.tuple;
         new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_);
         s.connection = true;
+        s.tcp().ack_policy(ack_delay_ns_, coalesce_windows_, now_);
         s.tcp().keepalive(s.keepalive);
         s.tcp().nodelay(s.nodelay);
     }
@@ -277,6 +279,8 @@ public:
         auto* s = find(r.endpoint);
         if (s && !synchronize(*s))
             s = nullptr;
+        if (s && s->connection && s->cookie == r.cookie)
+            s->tcp().observe_time(now);
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
                 if (existing.used && existing.cookie == r.cookie)
@@ -658,6 +662,18 @@ public:
     bool is_listener(uint64_t endpoint) {
         auto* s = find(endpoint);
         return s && bool(s->listener);
+    }
+
+    /// Called at the runtime owner boundary; no foreign connection state escapes.
+    void ack_policy(uint64_t delay_ns, bool windows, uint64_t now) {
+        if (delay_ns == ack_delay_ns_ && windows == coalesce_windows_)
+            return;
+        now_ = now;
+        ack_delay_ns_ = delay_ns;
+        coalesce_windows_ = windows;
+        for (auto& socket : sockets_)
+            if (socket.used && socket.connection)
+                socket.tcp().ack_policy(delay_ns, windows, now);
     }
 
     uint64_t next_deadline() {

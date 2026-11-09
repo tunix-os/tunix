@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <tunix/clock_page.hpp>
 
 namespace kernel::clock {
 
@@ -23,10 +24,14 @@ struct Scale {
 bool initialize(); // BSP, IF clear; establishes a continuously running reference.
 // Boot-only UTC RTC capture; no runtime CMOS access or clock-setting API.
 void initialize_realtime();
+bool realtime_parameters(uint64_t& epoch, uint64_t& origin); ///< Boot RTC anchor, immutable.
 bool realtime(uint64_t& nanoseconds); // False when no valid wall-clock origin exists.
 bool initialize_local();              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
 void finalize();                      // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
+void configure_userspace(bool enabled); ///< Select fast reads; never override qualification.
+const tunix::clock::Page& user_page();  ///< Permanent kernel-owned publication.
+uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate); ///< Owner CPU, IF clear.
 uint64_t common_tsc_frequency();
 
 // Bounds a remote sample by the sender's timestamp bracket. Invariant TSC

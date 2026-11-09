@@ -1,0 +1,95 @@
+# Fast clocks
+
+Libc `clock_gettime` for MONOTONIC and REALTIME reads a kernel-owned clock publication
+without a syscall when the kernel has qualified a common invariant TSC. Other
+clock IDs, older kernels without the publication, disabled fast reads and
+unqualified clock sources retain the syscall path. When qualified, kernel and libc realtime use the same monotonic clocksource,
+anchored to the boot RTC UTC epoch. Unqualified realtime retains the reference
+clock; unavailable RTC state retains the existing syscall error behavior.
+
+## Publication and ownership
+
+`TU_AT_CLOCK_V1` is represented by `tunix::clock::auxiliary` in
+`<tunix/clock_page.hpp>`. Its auxiliary-vector value names a permanent read-only,
+nonexecutable page in the process image. Fork inherits the same publication;
+exec installs an alias in the replacement image. Threads sharing an address
+space share the alias. Generic unmap, mapping hints and permission changes
+cannot remove or write it. Backing belongs to the kernel for the boot lifetime;
+no device or service authority is involved.
+
+The page contains a version, size, metadata sequence, qualified-source flag,
+TSC epoch, nanosecond epoch, RTC UTC anchor and fixed-point conversion multiplier/shift. Metadata
+is published once at boot. The selector can be disabled independently; any future
+metadata writer must use the sequence protocol. Readers retry only a bounded
+number of times before using the syscall.
+
+Each CPU has a separate cache-line floor. It is the kernel's canonical CPU
+floor, not a periodically updated copy. Kernel reads also retain the existing
+thread floor; scheduler accounting samples the outgoing thread before it may
+migrate, and samples the incoming thread after installing it as current. Thus
+the published destination floor includes the incoming thread's carried floor.
+Userspace never writes these values or supplies a time floor to the kernel.
+
+## Read path
+
+Libc samples RDTSCP to select a CPU, loads that CPU's floor, and samples RDTSCP
+again. A changed CPU ID retries. The second sample bounds the floor load in time;
+using a floor from a CPU visited before migration could otherwise expose a later
+unrelated task's value. It then converts the TSC using the kernel's epoch/scale,
+clamps to the sampled floor and verifies the metadata sequence. Conversion rejects
+unsupported layout, backward epochs and overflow.
+
+No TLS mutation, allocation, global counter or lock is required. Signal handlers
+can use the same path. Result copying uses the existing recoverable copy helper,
+preserving EFAULT and protection-key handling without an ordinary faulting libc
+store. A failed output copy may have modified a prefix, like other checked copies.
+The early dynamic loader retains syscall access before auxv/libc startup.
+
+`kern.fast_clock` requests fast reads (default 1); setting 0 selects syscalls.
+Setting 1 never overrides common-TSC qualification. In-flight fast reads may
+complete during a selector change; following reads use the new selection.
+The flag is volatile and restored on reboot.
+
+## Validation
+
+`make test-clock-page` covers conversion, floors and overflow boundaries under
+ASan/UBSan. `make test-userspace` covers raw/fast/raw ordering, read-only mapping,
+forced CPU migration, signal-handler use, bad outputs, fork/exec and runtime
+fallback. `FORCE_REFERENCE_CLOCK=1` exercises a genuinely unqualified publication.
+Required/AUTO/masked service execution and physical N100 coverage are separate
+qualification stages. A failed boot qualification keeps the fallback even on
+a previously qualified machine; a new fast-clock selector never overrides it.
+Throughput measurements use profiling-disabled downloads
+and retain the earlier baseline for comparison.
+
+## November 9 qualification and measurements
+
+Qualified-TSC and forced-reference userspace tests passed, including migration,
+signals, fork/exec, output faults, readonly mapping and runtime selection.
+Required MWAITX, AUTO and masked service execution passed; required mode recorded
+1,766 worker and 2,790 dispatcher hardware attempts with zero PAUSE fallbacks.
+The masked profile recorded no hardware attempts.
+
+The two-vCPU 9950X/e1000e fixture measured 64-MiB discard at 2.490/2.331 s
+and buffered ext2 output including fsync at 2.386/2.492 s. Persisted bytes and
+readonly e2fsck passed. These are separate runs from the earlier 2.74–2.97 s
+file samples, not a simultaneous Linux VM comparison. Compact evidence is in
+`build/httpget64-clock/`.
+
+On the N100, an ordinary application verified flags=3 (qualified TSC and RTC),
+raw/fast/raw ordering across all four CPUs and runtime selection. One pair of
+50,000-call batches measured 45.212 ms with syscalls and 4.053 ms with fast reads
+(about 904 versus 81 ns/call). These elapsed averages are not latency percentiles.
+Three alternating clock-off/on 64-MiB pairs in the same boot measured:
+
+| Operation | Syscall median | Fast-clock median |
+| --- | ---: | ---: |
+| Discard | 5.900 s | 5.867 s |
+| Buffered ext2 output | 5.941 s | 5.894 s |
+
+The throughput difference is within the observed Wi-Fi-backed variation. Faster
+clock reads do not establish a meaningful native download speedup: earlier
+profiled clock intervals included descheduling and are not additive critical-path
+costs. No service or driver was pinned. Linux verified the final 64-MiB SHA-256
+and readonly fsck passed after clean reboot; the fresh kernel log had no error or
+panic records. Native evidence is in `build/rtl8169/clock-native-20261109.json`.

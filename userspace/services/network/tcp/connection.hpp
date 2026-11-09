@@ -47,7 +47,8 @@
  * SUCH DAMAGE.
  */
 
-// Native owner adaptation of synchronized input/close paths; see TCP-PORT.md.
+// Native owner adaptation of synchronized input/close and tcp_output window
+// update/delayed-ACK policies; see TCP-PORT.md for the pinned FreeBSD sources.
 #pragma once
 #include "buffer.hpp"
 #include "recovery.hpp"
@@ -88,6 +89,9 @@ template <class Output> class Connection {
     uint8_t peer_scale_{};
     bool timestamps_{}, scaling_{}, sack_permitted_{};
     uint32_t recent_timestamp_{}, last_ack_sent_{};
+    uint16_t last_window_sent_ = ReceiveBuffer<>::capacity;
+    uint64_t ack_delay_ns_{}, delayed_ack_at_{};
+    bool coalesce_windows_{};
     uint64_t timestamp_age_{};
     uint64_t now_{}, retransmit_at_{}, persist_at_{}, expire_at_{}, last_input_{}, keep_at_{};
     uint64_t sample_at_{}, challenge_epoch_{};
@@ -116,12 +120,49 @@ template <class Output> class Connection {
         retransmit_at_ = persist_at_ = keep_at_ = 0;
     }
 
+    unsigned advertised_remaining() const {
+        const auto advanced = uint32_t(receive_.next() - last_ack_sent_);
+        return advanced < last_window_sent_ ? last_window_sent_ - advanced : 0;
+    }
+
+    // FreeBSD tcp_output: suppress tiny window openings and never move a live
+    // advertised right edge backward. FIN permanently closes the receive side.
+    uint16_t advertised_window(uint8_t flags) const {
+        unsigned space = receive_.window();
+        if (!coalesce_windows_)
+            return uint16_t(space);
+        if ((flags & rst) || receive_.eof())
+            return 0;
+        if (space < ReceiveBuffer<>::capacity / 4 && space < mss_)
+            space = 0;
+        const auto remaining = advertised_remaining();
+        return uint16_t(space < remaining ? remaining : space);
+    }
+
+    bool window_update_due() const {
+        const auto available = advertised_window(ack);
+        const auto remaining = advertised_remaining();
+        if (!available || available <= remaining)
+            return false;
+        if (!remaining)
+            return true; // Promptly advertise a meaningful zero-window reopening.
+        // A substantial reopening must override a pending delayed ACK: the
+        // peer may have exhausted full-segment credit at the old right edge.
+        const auto gain = available - remaining;
+        constexpr auto capacity = ReceiveBuffer<>::capacity;
+        // Independent updates need substantial room. Ordinary data ACKs carry
+        // intermediate increases without another packet or copied NIC hint.
+        return (gain >= unsigned(2 * mss_) &&
+                (gain >= capacity / 4 || available <= capacity / 8 || capacity <= 8u * mss_)) ||
+               2 * gain >= capacity;
+    }
+
     bool emit(uint32_t sequence, uint8_t flags, Bytes bytes = {}) {
         Header header{source_port_,
                       destination_port_,
                       sequence,
                       flags & ack ? receive_.next() : 0,
-                      receive_.window(),
+                      advertised_window(flags),
                       0,
                       flags};
         Options options;
@@ -146,8 +187,12 @@ template <class Output> class Connection {
         }
         if (!output_.emit(source_, destination_, header, options, bytes))
             return false;
-        if (flags & ack)
+        if (flags & ack) {
             last_ack_sent_ = header.acknowledgement;
+            last_window_sent_ = header.window;
+            need_ack_ = false;
+            delayed_ack_at_ = 0; // A successful data/FIN ACK also retires a delayed pure ACK.
+        }
         return true;
     }
 
@@ -251,11 +296,28 @@ template <class Output> class Connection {
 
     void receive_data(const Segment& segment, uint32_t sequence) {
         const bool eof = receive_.eof();
-        receive_.insert(sequence, segment.payload, segment.header.flags & fin);
+        const auto previous = receive_.next();
+        const bool reassembling = receive_.reassembling();
+        const bool changed = receive_.insert(sequence, segment.payload, segment.header.flags & fin);
         if (read_closed_)
             receive_.consume(receive_.size());
-        if (segment.payload.size || (segment.header.flags & fin))
-            need_ack_ = true;
+        if (segment.payload.size || (segment.header.flags & fin)) {
+            // MSS is a maximum, not the peer's actual packet size (Slirp,
+            // for example, sends 1440 after advertising 1460). Ordered bulk
+            // data may coalesce; short PSH-marked tails remain prompt.
+            const bool regular =
+                changed && !reassembling && !receive_.reassembling() && sequence == previous &&
+                receive_.next() == previous + uint32_t(segment.payload.size) &&
+                (segment.payload.size >= segment_limit() || !(segment.header.flags & push)) &&
+                !(segment.header.flags & fin) &&
+                !receive_.eof() && receive_.window();
+            if (need_ack_ || !ack_delay_ns_ || !regular || !last_window_sent_ || delayed_ack_at_) {
+                need_ack_ = true;
+                delayed_ack_at_ = 0; // ACK at least every second ordinary segment.
+            } else {
+                delayed_ack_at_ = deadline(now_, ack_delay_ns_);
+            }
+        }
         if (!eof && receive_.eof()) {
             if (state_ == State::established)
                 state_ = State::close_wait;
@@ -372,6 +434,7 @@ public:
         una_ = next_ = maximum_ = iss_ + 1;
         state_ = State::established;
         connected_once_ = true;
+        last_ack_sent_ = receive_.next();
     }
 
     /** Expand validated SYN-cache state. Final ACK payload/FIN is still handled
@@ -410,8 +473,11 @@ public:
             // After FIN the receive window is permanently closed. Redundant
             // window-update ACKs can reach a peer that has already retired its
             // LAST_ACK state and provoke an unnecessary reset.
-            need_ack_ = true;
-            flush();
+            if (!coalesce_windows_ || window_update_due()) {
+                need_ack_ = true;
+                delayed_ack_at_ = 0;
+                flush();
+            }
         }
         return true;
     }
@@ -444,6 +510,34 @@ public:
             expire_at_ = deadline(now_, 300 * second); // Bound orphan zero-window retention.
     }
 
+    /// Refresh before application operations assign timestamps or new timers.
+    void observe_time(uint64_t now) {
+        if (now > now_)
+            now_ = now;
+    }
+
+    /** Owner-only policy checkpoint. Shortening a delay never postpones an
+     * existing ACK; disabling it flushes the pending acknowledgement promptly. */
+    void ack_policy(uint64_t delay_ns, bool windows, uint64_t now) {
+        observe_time(now);
+        const bool changed = windows != coalesce_windows_;
+        coalesce_windows_ = windows;
+        ack_delay_ns_ = delay_ns;
+        if (delayed_ack_at_) {
+            if (!delay_ns) {
+                delayed_ack_at_ = 0;
+                need_ack_ = true;
+            } else {
+                const auto at = deadline(now_, delay_ns);
+                if (at < delayed_ack_at_)
+                    delayed_ack_at_ = at;
+            }
+        }
+        if (changed && !receive_.eof() && advertised_window(ack) > advertised_remaining())
+            need_ack_ = true;
+        flush();
+    }
+
     void nodelay(bool enabled) {
         nodelay_ = enabled;
         if (enabled)
@@ -463,6 +557,7 @@ public:
         error_ = error;
         retransmit_at_ = persist_at_ = expire_at_ = keep_at_ = 0;
         need_syn_ = need_ack_ = retry_ = false;
+        delayed_ack_at_ = 0;
     }
 
     void input(const Segment& s, uint64_t now) {
@@ -654,13 +749,11 @@ public:
             retry_ = false;
             retransmit_at_ = deadline(now_, rto_.interval());
         }
-        if (need_ack_) {
-            if (!emit(next_, ack))
-                return;
-            need_ack_ = false;
-        }
-        if (state_ == State::time_wait || !peer_window_)
+        if (state_ == State::time_wait || !peer_window_) {
+            if (need_ack_)
+                (void)emit(next_, ack);
             return;
+        }
         uint8_t data[1460];
         for (unsigned budget = 0; budget < 8; ++budget) {
             const auto limit =
@@ -704,6 +797,10 @@ public:
             } else
                 break;
         }
+        // A data/FIN segment above already carried the current ACK. Emit a
+        // standalone one only when no outgoing segment retired the obligation.
+        if (need_ack_)
+            (void)emit(next_, ack);
     }
 
     /** Earliest protocol timer; UINT64_MAX means no timed work. Output credit
@@ -711,7 +808,7 @@ public:
     uint64_t next_deadline() const {
         if (state_ == State::closed) return UINT64_MAX;
         uint64_t result = UINT64_MAX;
-        const uint64_t timers[]{retransmit_at_, persist_at_, expire_at_, keep_at_};
+        const uint64_t timers[]{retransmit_at_, persist_at_, expire_at_, keep_at_, delayed_ack_at_};
         for (const auto at : timers)
             if (at && at < result) result = at;
         return result;
@@ -721,6 +818,10 @@ public:
         if (now < now_ || state_ == State::closed)
             return;
         now_ = now;
+        if (delayed_ack_at_ && now >= delayed_ack_at_) {
+            delayed_ack_at_ = 0;
+            need_ack_ = true; // Output pressure keeps this pending, without a timer busy loop.
+        }
         if (expire_at_ && now >= expire_at_) {
             if (state_ == State::time_wait)
                 state_ = State::closed;

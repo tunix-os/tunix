@@ -7,7 +7,14 @@ namespace kernel::user {
 struct Backing;
 struct Space;
 struct SharedObject;
-enum class RegionKind : uint8_t { ordinary, shadow_stack, device, service, user_helper };
+enum class RegionKind : uint8_t {
+    ordinary,
+    shadow_stack,
+    device,
+    service,
+    user_helper,
+    kernel_page
+};
 
 /**
  * Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.

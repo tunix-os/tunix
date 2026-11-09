@@ -125,6 +125,151 @@ void ordered_receive_ranges() {
         }
 }
 
+void ack_policy() {
+    constexpr uint64_t delay = 20000000;
+    uint8_t bytes[1460]{};
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        c.input(incoming(201, 101, ack, 32768, {bytes, sizeof(bytes)}), 1);
+        assert(out.packets.empty() && c.next_deadline() == delay + 1);
+        c.tick(delay);
+        assert(out.packets.empty());
+        c.input(incoming(1661, 101, ack, 32768, {bytes, sizeof(bytes)}), delay);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 3121);
+        assert(c.next_deadline() == UINT64_MAX);
+        c.input(incoming(3121, 101, ack, 32768, {bytes, sizeof(bytes)}), delay + 1);
+        c.tick(2 * delay + 1);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 4581);
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        c.input(incoming(201, 101, ack, 32768, {bytes, sizeof(bytes)}), 1);
+        // A successful response carries the ACK and cancels its separate timer.
+        assert(c.append({bytes, 3}) == 3 && out.packets.size() == 1);
+        const auto reply = out.pop();
+        assert(reply.bytes.size() == 3 && reply.header.acknowledgement == 1661);
+        c.tick(delay + 1);
+        assert(out.packets.empty());
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        c.input(incoming(201, 101, ack, 32768, {bytes, sizeof(bytes)}), 1);
+        // Duplicates are immediate, not another delay or another accepted copy.
+        c.input(incoming(201, 101, ack, 32768, {bytes, sizeof(bytes)}), 2);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 1661);
+        assert(c.readable() == sizeof(bytes));
+        c.input(incoming(3121, 101, ack, 32768, {bytes, sizeof(bytes)}), 3);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 1661);
+        c.input(incoming(1661, 101, ack, 32768, {bytes, sizeof(bytes)}), 4);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 4581);
+        c.input(incoming(4581, 101, uint8_t(ack | push), 32768, {bytes, 1}), 5);
+        assert(out.packets.size() == 1);
+        out.pop(); // Short input remains immediate.
+        c.input(incoming(4582, 101, uint8_t(ack | fin), 32768, {bytes, sizeof(bytes)}), 6);
+        assert(c.eof() && out.packets.size() == 1 && !out.pop().header.window);
+        assert(c.consume(c.readable()) && out.packets.empty());
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        c.input(incoming(201, 101, ack, 32768, {bytes, sizeof(bytes)}), 1);
+        c.ack_policy(2 * delay, true, 5);
+        assert(c.next_deadline() == delay + 1); // A policy change cannot postpone this ACK.
+        c.ack_policy(0, true, 6);
+        assert(out.packets.size() == 1);
+        out.pop();
+        c.ack_policy(delay, true, 7);
+        c.input(incoming(1661, 101, ack, 32768, {bytes, sizeof(bytes)}), 8);
+        out.blocked = true;
+        c.tick(delay + 8);
+        assert(out.packets.empty() && c.next_deadline() == UINT64_MAX);
+        out.blocked = false;
+        c.flush();
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 3121);
+        c.tick(2 * delay + 8);
+        assert(out.packets.empty());
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(0, true, 0);
+        for (unsigned total = 0; total < 32768 - sizeof(bytes);) {
+            const auto n = 32768 - sizeof(bytes) - total < sizeof(bytes)
+                               ? 32768 - sizeof(bytes) - total
+                               : sizeof(bytes);
+            c.input(incoming(c.receive_next(), 101, ack, 32768, {bytes, n}), total + 1);
+            out.packets.clear();
+            total += n;
+        }
+        c.ack_policy(delay, true, 40000);
+        c.input(incoming(c.receive_next(), 101, ack, 32768, {bytes, sizeof(bytes)}), 40001);
+        assert(out.packets.size() == 1 && !out.pop().header.window);
+        assert(c.next_deadline() == UINT64_MAX); // Do not delay announcing a closed window.
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        // The peer may send less than the MSS it advertised: Slirp sends 1440.
+        c.input(incoming(201, 101, ack, 32768, {bytes, 1440}), 1);
+        assert(out.packets.empty());
+        c.input(incoming(1641, 101, ack, 32768, {bytes, 1440}), 2);
+        assert(out.packets.size() == 1 && out.pop().header.acknowledgement == 3081);
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(200, 32768, 1460);
+        c.ack_policy(delay, true, 0);
+        for (unsigned n = 0; n < 20; ++n) {
+            c.input(incoming(c.receive_next(), 101, ack, 32768, {bytes, 1440}), n + 1);
+            out.packets.clear();
+        }
+        c.input(incoming(c.receive_next(), 101, ack, 32768, {bytes, 1440}), 21);
+        assert(out.packets.empty() && c.next_deadline() == delay + 21);
+        assert(c.consume(1) && out.packets.empty()); // Tiny growth may ride the delayed ACK.
+        assert(c.consume(c.readable()) && out.packets.size() == 1);
+        const auto reopened = out.pop();
+        assert(reopened.header.acknowledgement == c.receive_next() && reopened.header.window == 32768);
+        assert(c.next_deadline() == UINT64_MAX); // Significant growth cancels the delay.
+    }
+    {
+        Output out;
+        Conn c(out, 1, 2, 1000, 2000, 100, 0);
+        c.established(0xfffffff0, 32768, 1460);
+        c.ack_policy(0, true, 0);
+        uint32_t right = c.receive_next() + 32768;
+        for (unsigned total = 0; total < 32768;) {
+            const auto n = 32768 - total < sizeof(bytes) ? 32768 - total : sizeof(bytes);
+            c.input(incoming(c.receive_next(), 101, ack, 32768, {bytes, n}), total + 1);
+            assert(out.packets.size() == 1);
+            const auto p = out.pop();
+            assert(p.header.acknowledgement + p.header.window == right);
+            total += n;
+        }
+        assert(!out.packets.size());
+        assert(c.consume(1) && out.packets.empty()); // Do not open a one-byte silly window.
+        assert(c.consume(1459) && out.packets.size() == 1);
+        assert(out.pop().header.window == 1460);
+        assert(c.consume(1) && out.packets.empty());
+        assert(c.consume(8192) && out.packets.size() == 1);
+        assert(out.pop().header.window == 9653);
+    }
+}
+
 void recovery() {
     Rto rto;
     assert(rto.interval() == second);
@@ -556,6 +701,7 @@ void simultaneous() {
 int main() {
     buffers();
     ordered_receive_ranges();
+    ack_policy();
     recovery();
     handshake();
     loss_and_backpressure();

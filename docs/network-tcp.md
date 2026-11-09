@@ -7,6 +7,9 @@ shared data dispatch alongside the copied path. Host state
 and wire tests, live platform regressions, and Linux/FreeBSD interoperability
 qualify this functional profile. Performance qualification is described in [network measurements](network-benchmark.md).
 
+The [ACK/window policy](tcp-ack.md) provides bounded delayed ACKs, piggybacking
+and substantial standalone window updates, with runtime controls.
+
 ## Input and output
 
 `wire.hpp` adapts fixed-header admission and option decoding from the pinned

@@ -52,6 +52,28 @@ static void network_management_live(int scope) {
     prepare_tune(TU_SYSCTL_WRITE);
     strcpy(tune.tuning.name, "net.profile");
     check(!tunix_network_management(writer, &tune), "disable owner profiling");
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, "net.tcp.delack_us");
+    check(!tunix_network_management(reader, &tune) && tune.tuning.value == 20000 &&
+              tune.tuning.maximum == 200000,
+          "delayed ACK metadata");
+    prepare_tune(TU_SYSCTL_WRITE, 0);
+    strcpy(tune.tuning.name, "net.tcp.delack_us");
+    check(tunix_network_management(reader, &tune) == -1 && errno == EPERM,
+          "inspection cannot change ACK policy");
+    check(!tunix_network_management(writer, &tune), "immediate ACK selection");
+    prepare_tune(TU_SYSCTL_WRITE, 200001);
+    strcpy(tune.tuning.name, "net.tcp.delack_us");
+    check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE, "delayed ACK bound");
+    prepare_tune(TU_SYSCTL_WRITE, 20000);
+    strcpy(tune.tuning.name, "net.tcp.delack_us");
+    check(!tunix_network_management(writer, &tune), "restore delayed ACK policy");
+    for (unsigned enabled = 0; enabled < 2; ++enabled) {
+        prepare_tune(TU_SYSCTL_WRITE, enabled);
+        strcpy(tune.tuning.name, "net.tcp.window_updates");
+        check(!tunix_network_management(writer, &tune) && tune.tuning.value == enabled,
+              "window update policy checkpoint");
+    }
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

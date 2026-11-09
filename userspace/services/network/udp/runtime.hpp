@@ -35,6 +35,9 @@ template <class T> void dispose(T* value) {
  * I/O-only worker for the second interface. Private completion events join
  * cross-owner work, returned credits, NIC readiness and protocol deadlines. */
 class Runtime {
+    static constexpr unsigned delay_key = profile::count + 2;
+    static constexpr unsigned windows_key = delay_key + 1;
+    static constexpr unsigned tuning_keys = windows_key + 1;
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -91,6 +94,8 @@ class Runtime {
 
         uint64_t frame_handoffs{}, frame_drops{};
         profile::Counters profile_local, profile_published;
+        unsigned ack_delay_applied{};
+        bool windows_applied{};
 
         Worker(Runtime& r, unsigned i)
             : runtime(r), index(i),
@@ -510,6 +515,13 @@ class Runtime {
                     recovery_fenced = true;
                 }
                 configuration_boundary(pending);
+                const auto delay = __atomic_load_n(&runtime.ack_delay_us_, __ATOMIC_ACQUIRE);
+                const auto windows = __atomic_load_n(&runtime.coalesce_windows_, __ATOMIC_ACQUIRE);
+                if (delay != ack_delay_applied || windows != windows_applied) {
+                    streams.ack_policy(uint64_t(delay) * 1000, windows, nic::Client::now());
+                    ack_delay_applied = delay;
+                    windows_applied = windows;
+                }
                 profile::Turn measurement(
                     __atomic_load_n(&runtime.profile_enabled_, __ATOMIC_ACQUIRE), profile_local,
                     profile_published);
@@ -846,6 +858,8 @@ class Runtime {
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
     uint64_t configuration_generation_ = 1, recovery_fence_{};
+    unsigned ack_delay_us_ = 20000;
+    bool coalesce_windows_ = true;
     bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
@@ -951,13 +965,17 @@ class Runtime {
             // Additional keys belong to this exact provider incarnation too.
             unsigned key = 0;
             if (operation == TU_SYSCTL_NEXT) {
-                if (t.cursor > profile::count + 1) {
+                if (t.cursor >= tuning_keys) {
                     result.error = ENOENT;
                     return;
                 }
                 key = unsigned(t.cursor);
             } else if (!strcmp(t.name, "net.profile"))
                 key = 1;
+            else if (!strcmp(t.name, "net.tcp.delack_us"))
+                key = delay_key;
+            else if (!strcmp(t.name, "net.tcp.window_updates"))
+                key = windows_key;
             else if (strcmp(t.name, "net.worker_batch")) {
                 for (unsigned i = 0; i < profile::count; ++i)
                     if (!strcmp(t.name, profile::names[i]))
@@ -981,11 +999,13 @@ class Runtime {
                     result.error = EAGAIN;
                     return;
                 }
-                if (key >= 2) {
+                if (key >= 2 && key < delay_key) {
                     result.error = EROFS;
                     return;
                 }
-                if ((!key && (!t.value || t.value > 64)) || (key == 1 && t.value > 1)) {
+                if ((!key && (!t.value || t.value > 64)) ||
+                    ((key == 1 || key == windows_key) && t.value > 1) ||
+                    (key == delay_key && t.value > 200000)) {
                     result.error = ERANGE;
                     return;
                 }
@@ -996,6 +1016,10 @@ class Runtime {
                 configuration_phase(1);
                 if (key == 1)
                     __atomic_store_n(&profile_enabled_, bool(t.value), __ATOMIC_RELEASE);
+                else if (key == delay_key)
+                    __atomic_store_n(&ack_delay_us_, unsigned(t.value), __ATOMIC_RELEASE);
+                else if (key == windows_key)
+                    __atomic_store_n(&coalesce_windows_, bool(t.value), __ATOMIC_RELEASE);
                 else
                     __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
                 ++configuration_generation_;
@@ -1005,7 +1029,7 @@ class Runtime {
             t.version = TUNIX_SYSCTL_VERSION;
             t.bytes = sizeof(t);
             t.operation = operation;
-            t.flags = key < 2 ? TU_SYSCTL_WRITABLE : 0;
+            t.flags = key < 2 || key >= delay_key ? TU_SYSCTL_WRITABLE : 0;
             t.cursor = operation == TU_SYSCTL_NEXT ? key + 1 : 0;
             t.generation = configuration_generation_;
             t.value = worker_batch_;
@@ -1014,7 +1038,7 @@ class Runtime {
             t.initial = 16;
             strcpy(t.name, "net.worker_batch");
             strcpy(t.unit, "items");
-            if (key) {
+            if (key && key < delay_key) {
                 t.minimum = t.initial = 0;
                 t.maximum = key == 1 ? 1 : UINT64_MAX;
                 t.value = key == 1 ? profile_enabled_ : 0;
@@ -1026,6 +1050,14 @@ class Runtime {
                     for (unsigned i = 0; i < worker_count_; ++i)
                         t.value += __atomic_load_n(&workers_[i]->profile_published.values[key - 2],
                                                    __ATOMIC_RELAXED);
+            }
+            if (key >= delay_key) {
+                t.minimum = 0;
+                t.maximum = key == delay_key ? 200000 : 1;
+                t.initial = key == delay_key ? 20000 : 1;
+                t.value = key == delay_key ? ack_delay_us_ : unsigned(coalesce_windows_);
+                strcpy(t.name, key == delay_key ? "net.tcp.delack_us" : "net.tcp.window_updates");
+                strcpy(t.unit, key == delay_key ? "us" : "bool");
             }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);

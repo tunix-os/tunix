@@ -1238,12 +1238,9 @@ uint64_t preemptions() {
 uint64_t clamp_time(uint64_t candidate) {
     auto& cpu = x86::current_cpu();
     auto* t = scheduler().current;
-    auto floor = cpu.clock_floor;
-    if (t && t->clock_floor > floor)
-        floor = t->clock_floor;
-    if (candidate < floor)
-        candidate = floor;
-    cpu.clock_floor = candidate;
+    if (t && candidate < t->clock_floor)
+        candidate = t->clock_floor;
+    candidate = clock::clamp_cpu_floor(cpu.id.value, candidate);
     if (t)
         t->clock_floor = candidate;
     return candidate;

@@ -145,6 +145,12 @@ template <unsigned Capacity = 32768> class ReceiveBuffer {
     }
 
 public:
+    static constexpr unsigned capacity = Capacity;
+
+    bool reassembling() const {
+        return stored_ != size() || (have_fin_ && !eof_);
+    }
+
     void reset(uint32_t sequence) {
         memset(present_, 0, sizeof(present_));
         base_ = next_ = sequence;

@@ -1,4 +1,5 @@
 #include <kernel/storage_profile.hpp>
+#include <kernel/clock.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/thread.hpp>
@@ -1225,6 +1226,14 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
             ++child.page_count;
             continue;
         }
+        if (original && original->kind == RegionKind::kernel_page) {
+            auto* destination = leaf(child, address, true);
+            if (!destination || !(entry & borrowed) || (entry & writable))
+                return false;
+            *destination = entry;
+            ++child.page_count;
+            continue; // Permanent kernel-owned RAM; no frame reference or COW.
+        }
         if (entry & borrowed)
             return false; // Device mappings cannot be inherited.
         auto* destination = leaf(child, address, true);
@@ -1479,6 +1488,7 @@ static Space* fork_space_attempt(Space& parent, SharedObject*& retry, Backing*& 
         smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
         child->hint = parent.hint;
         child->checked_copy = parent.checked_copy;
+        child->clock_page = parent.clock_page;
         if (ok)
             for (unsigned i = 0; i < 32; ++i)
                 if (parent.attachments[i].context) {
@@ -2468,7 +2478,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
         if (region->kind == RegionKind::device || region->kind == RegionKind::service ||
-            region->kind == RegionKind::user_helper ||
+            region->kind == RegionKind::user_helper || region->kind == RegionKind::kernel_page ||
             (region->kind == RegionKind::shadow_stack) != shadow)
             return false;
         if (shadow && (region->begin != address || region->end != address + bytes))
@@ -2686,6 +2696,34 @@ bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes) {
 
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes) {
     return transfer(space, address, const_cast<void*>(input), bytes, true);
+}
+
+bool install_clock_page(Space& space) {
+    memory::Mapping mapping;
+    if (!memory::query({uintptr_t(&clock::user_page())}, mapping) ||
+        mapping.cache != memory::Cache::write_back || (mapping.physical.value & 4095))
+        return false;
+    Guard guard(space);
+    if (space.clock_page)
+        return false;
+    const auto address = space.regions.find_gap(space.hint, top, 4096);
+    if (!address)
+        return false;
+    auto* region = new_region(address, address + 4096, read);
+    if (!region)
+        return false;
+    auto* entry = leaf(space, address, true);
+    if (!entry || *entry) {
+        release_region(region);
+        return false;
+    }
+    region->kind = RegionKind::kernel_page;
+    *entry = mapping.physical.value | present | user | borrowed | nx;
+    insert_region(space, *region);
+    ++space.page_count;
+    space.clock_page = address;
+    ++space.generation;
+    return true;
 }
 
 bool install_copy_helper(Space& space) {

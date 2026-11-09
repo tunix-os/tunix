@@ -34,3 +34,11 @@ SYN-cache and buffer capacity replaces fallible per-segment allocation.
 Host parser, virtual-clock and broker tests pass, as do live copied-FD and
 independent loss/reorder tests. Linux and pinned FreeBSD OS peers and all eight
 BIOS/UEFI/IOMMU profiles pass; see `docs/network-tcp.md` for coverage and limits.
+
+
+The ACK/window adaptation in `tcp/connection.hpp` also uses the reviewed
+`tcp_input.c` delayed-ACK predicate and `tcp_output.c` nonshrinking/SWS window
+selection and substantial-update rules. Owner-local nanosecond deadlines replace
+TT_DELACK callbacks; native runtime controls apply through owner checkpoints.
+See `docs/tcp-ack.md` for the implemented policy and comparisons. The original
+BSD-3-Clause notices in the connection adaptation cover these source files.

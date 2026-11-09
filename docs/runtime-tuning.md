@@ -8,6 +8,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
+| `kern.fast_clock` | 1; 0–1 | Next libc clock read; never overrides common-TSC qualification |
 | `vm.file_cache_pages` | 4096; 32–32704 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
 | `vm.page_batch_pages` | 32; 1–64 pages | Replacement-index reservation chunks and contiguous retirement/reclaim ranges; sampled per operation. Setting 1 retains grouped publication, ownership and read-fill admission |
 | `vm.cache_max_pages` | 8192; 128–32768 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
@@ -41,6 +42,8 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
+| `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
+| `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
 | `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
 
 Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state

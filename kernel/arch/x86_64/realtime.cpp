@@ -58,10 +58,23 @@ void initialize_realtime() {
          epoch / 1000000000);
 }
 
+bool realtime_parameters(uint64_t& nanosecond_epoch, uint64_t& monotonic_origin) {
+    if (!available)
+        return false;
+    nanosecond_epoch = epoch;
+    monotonic_origin = origin;
+    return true;
+}
+
 bool realtime(uint64_t& output) {
     if (!available)
         return false;
-    const auto elapsed = reference_now() - origin;
+    // Once qualified, wall time follows the same clocksource as monotonic time.
+    // RTC supplies UTC origin, not a second continuously sampled clocksource.
+    const auto current = common_tsc() ? now() : reference_now();
+    if (current < origin)
+        return false;
+    const auto elapsed = current - origin;
     if (elapsed > UINT64_MAX - epoch)
         return false;
     output = epoch + elapsed;
