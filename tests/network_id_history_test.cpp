@@ -19,10 +19,15 @@ int main() {
     assert(!history.acquire(*first, 9, id));
     assert(!history.acquire(*first, 10 + DatagramIds::lifetime - 1, id));
     const auto ready = 10 + DatagramIds::lifetime;
+    assert(!history.needs_quiescence());
     assert(history.acquire(*first, ready, id) && id == 1);
+    assert(history.needs_quiescence());
+    history.quiescent(ready);
+    assert(!history.needs_quiescence());
     // Interface removal/reconstruction does not reset source allocation history.
     assert(history.admit(1, 0x0a000001) == first);
     assert(history.acquire(*first, ready, id) && id == 3);
+    assert(history.needs_quiescence());
     auto* other_domain = history.admit(2, 0x0a000001);
     assert(other_domain && other_domain != first);
     assert(!history.admit(1, 0x0a000002));

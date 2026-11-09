@@ -34,6 +34,11 @@ public:
         }
     }
 
+    /// No allocation since the last proved TX retirement needs another sample.
+    bool needs_quiescence() const {
+        return issued_ && !drained_;
+    }
+
     uint64_t retry_deadline() const {
         if (issued_ != capacity_ || !drained_ || drained_at_ > UINT64_MAX - lifetime) return UINT64_MAX;
         return drained_at_ + lifetime;

@@ -430,7 +430,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -635,6 +635,7 @@ if __name__ == '__main__':
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--httpget-size-mib', type=int, default=8, choices=range(1, 257))
+    parser.add_argument('--httpget-owner-profile', action='store_true', help='Collect opt-in network owner counters')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
@@ -647,6 +648,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
+        parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:
         parser.error('storage performance fixtures require exactly two vCPU pins')
     if args.fsbench_streams:

@@ -101,3 +101,26 @@ The opt-in physical driver exposes `nic-info --stats` and scoped root-only
 not generic microseconds, and zero disables moderation. It is a userspace driver
 control rather than a kernel sysctl. See [Realtek](rtl8169.md) for authority and
 measurement limits; existing network-service budget controls remain applicable.
+
+
+## Network owner profiling
+
+`sysctl net.profile=1` enables owner-local measurement in the selected
+`network-srv` incarnation; `net.profile=0` disables it. Configuration rights are
+required. It defaults off, does not pin workers and changes no queue/timer policy.
+Read-only `net.profile_*` counters are cumulative until provider restart; compare
+before/after samples around a transfer. Counters cover turns, clock calls, NIC
+RX/TX frames, kick attempts, received hints and waits. Stage counters ending in
+`_ticks` measure control/cross-owner work, NIC transport, direct socket dispatch,
+maintenance and waiting. `net.profile_clock_ticks` is nested within those stages,
+not an additional phase.
+
+Timestamps use ordered TSC reads. They measure elapsed time including interrupts
+and descheduling, not execution cycles; samples whose endpoint CPU IDs differ
+are discarded and counted in `net.profile_migrations`. A leave-and-return
+migration cannot be detected. Published fields are independent atomic samples
+from completed owner turns, not one coherent snapshot. An asleep owner's wait
+time appears only after it wakes. Instrumentation perturbs throughput, so retain
+separate profiling-disabled samples. Normal turns perform no profiling TSC reads
+or counter publication. Query explicit names: kernel `sysctl -a` does not
+enumerate this provider.

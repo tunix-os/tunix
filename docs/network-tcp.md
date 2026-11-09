@@ -59,7 +59,10 @@ and NIC selection. UDP uses the same endpoint allocator.
 Each connection prepays 32 KiB send and receive windows plus bounded bitmaps.
 Application write acceptance retains bytes in the send buffer. Wire submission
 and NIC completion never release them: only a validated cumulative ACK does.
-Receive reassembly keeps first-accepted bytes across overlaps and holds FIN until
+Ordered receive data uses up to two libc copies across ring wrap and bulk bitmap
+updates; overlap/out-of-order data retains the first-arrival byte path. Copyout
+and prefix consumption also use bounded ranges. Receive reassembly keeps
+first-accepted bytes across overlaps and holds FIN until
 preceding holes close. Application copyout is an offer; commit consumes its prefix,
 while cancellation and MSG_PEEK preserve it.
 

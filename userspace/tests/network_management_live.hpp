@@ -35,6 +35,23 @@ static void network_management_live(int scope) {
           "stale service tuning generation");
     tune.tuning.generation = 0;
     check(!tunix_network_management(writer, &tune), "restore service owner budget");
+    // Profiling shares ordinary provider authority; counters stay read-only.
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, "net.profile");
+    check(!tunix_network_management(reader, &tune) && !tune.tuning.value,
+          "network profiling defaults off");
+    prepare_tune(TU_SYSCTL_WRITE, 1);
+    strcpy(tune.tuning.name, "net.profile");
+    check(tunix_network_management(reader, &tune) == -1 && errno == EPERM,
+          "inspection cannot enable profiling");
+    check(!tunix_network_management(writer, &tune), "enable owner profiling");
+    prepare_tune(TU_SYSCTL_WRITE, 1);
+    strcpy(tune.tuning.name, "net.profile_clocks");
+    check(tunix_network_management(writer, &tune) == -1 && errno == EROFS,
+          "profiling counters are read only");
+    prepare_tune(TU_SYSCTL_WRITE);
+    strcpy(tune.tuning.name, "net.profile");
+    check(!tunix_network_management(writer, &tune), "disable owner profiling");
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

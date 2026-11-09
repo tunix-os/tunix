@@ -2321,7 +2321,7 @@ $(BUILD_DIR)/tests/httpget: userspace/tools/httpget.cpp
 
 .PHONY: test-httpget-live test-httpget-live-uefi
 test-httpget-live test-httpget-live-uefi: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(filter 1,$(HTTPGET_OWNER_PROFILE)),--httpget-owner-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget-results"
 

@@ -58,6 +58,8 @@ class Transport {
                     return false;
                 if (!c.error) {
                     if (lane) ++received_; else ++transmitted_;
+                    if (profile::active)
+                        ++profile::active->values[lane ? profile::rx_frames : profile::tx_frames];
                 }
                 if (lane && !c.error && owner) {
                     uint8_t private_frame[1514];

@@ -73,6 +73,14 @@ public:
         return result;
     }
 
+    /// Avoid a clock syscall when every allocated ID already has a TX fence.
+    bool needs_quiescence() const {
+        for (const auto& record : records_)
+            if (record.domain && record.ids.needs_quiescence())
+                return true;
+        return false;
+    }
+
     /** One worker has fenced ALL attached egress, not only a single NIC. */
     void quiescent(uint64_t now) {
         for (auto& record : records_)

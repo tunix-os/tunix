@@ -49,7 +49,7 @@ def server():
         instance.server_close()
         thread.join()
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False):
     def command(line, expected=None):
         start = len(serial.read_bytes())
         mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
@@ -105,6 +105,8 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     command('ip addr show', '10.0.2.15/24 dev en525400123456')
     command('ip link show', 'en525400123456: UP')
     command('ip route show', '0.0.0.0/0 via 10.0.2.2 dev en525400123456')
+    if owner_profile:
+        command("sysctl net.profile=1", "net.profile = 1")
     if profile:
         # Same payload/peer as the guest; keep host transfers outside guest timing.
         import subprocess, json
@@ -120,6 +122,12 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
             command(f'httpget --stats --discard http://10.0.2.2:{port}/image.iso', f'discarded {len(PAYLOAD)} bytes')
             for size in (0, 65536):
                 command(f'httpget --stats --write-buffer {size} -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
+    if owner_profile:
+        command("sysctl net.profile=0", "net.profile = 0")
+        for name in ("turns", "clocks", "clock_ticks", "control_ticks", "transport_ticks",
+                     "direct_ticks", "maintenance_ticks", "wait_ticks", "hints", "waits",
+                     "migrations", "rx_frames", "tx_frames", "kicks"):
+            command("sysctl net.profile_" + name, "net.profile_" + name + " =")
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')

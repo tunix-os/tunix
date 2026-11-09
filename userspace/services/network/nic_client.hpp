@@ -1,5 +1,6 @@
 #pragma once
 #include "nic_mappings.hpp"
+#include "profile.hpp"
 #include "../nic/protocol.hpp"
 #include <tunix/ipc.h>
 #include <tunix/service.h>
@@ -27,8 +28,16 @@ public:
     Mappings lanes[2];
 
     static uint64_t now() {
+        auto* counters = profile::active;
+        profile::Stamp begin{};
+        if (counters)
+            begin = profile::stamp();
         timespec t{};
         clock_gettime(CLOCK_MONOTONIC, &t);
+        if (counters) {
+            ++counters->values[profile::clocks];
+            profile::elapsed(*counters, profile::clock_ticks, begin, profile::stamp());
+        }
         return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
     }
 
@@ -177,6 +186,8 @@ public:
     }
 
     bool kick() {
+        if (profile::active)
+            ++profile::active->values[profile::kicks];
         const char hint = 0;
         ssize_t result;
         do {

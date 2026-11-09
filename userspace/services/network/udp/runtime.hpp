@@ -90,6 +90,7 @@ class Runtime {
         } links[2];
 
         uint64_t frame_handoffs{}, frame_drops{};
+        profile::Counters profile_local, profile_published;
 
         Worker(Runtime& r, unsigned i)
             : runtime(r), index(i),
@@ -509,6 +510,9 @@ class Runtime {
                     recovery_fenced = true;
                 }
                 configuration_boundary(pending);
+                profile::Turn measurement(
+                    __atomic_load_n(&runtime.profile_enabled_, __ATOMIC_ACQUIRE), profile_local,
+                    profile_published);
                 if (event.prepare_scan())
                     fatal();
 #if TUNIX_NETWORK_BENCHMARK
@@ -673,6 +677,7 @@ class Runtime {
                         }
                     }
                 }
+                measurement.phase(profile::transport_ticks);
                 for (auto& link : links) {
                     if (!link.internet)
                         continue;
@@ -731,17 +736,24 @@ class Runtime {
                             continue; // Stop/resume interrupts waits, not the queue contract.
                         if (got != 1 || hint[0])
                             fatal();
+                        if (profile::active)
+                            ++profile_local.values[profile::hints];
                         work = true; // Rescan CQs after draining the readiness edge.
                     }
                 }
-                bool all_egress_retired = true;
-                for (auto& link : links)
-                    if (link.internet)
-                        all_egress_retired &= link.transport->idle_tx() &&
-                                              !link.internet->output() &&
-                                              !link.internet->pending_count();
-                if (all_egress_retired)
-                    ids.quiescent(nic::Client::now());
+                measurement.phase(profile::direct_ticks);
+                // Atomic DF traffic allocates no fragment IDs. Already fenced
+                // histories also need neither a new timestamp nor an egress scan.
+                if (ids.needs_quiescence()) {
+                    bool all_egress_retired = true;
+                    for (auto& link : links)
+                        if (link.internet)
+                            all_egress_retired &= link.transport->idle_tx() &&
+                                                  !link.internet->output() &&
+                                                  !link.internet->pending_count();
+                    if (all_egress_retired)
+                        ids.quiescent(nic::Client::now());
+                }
                 auto run = [&](socket::Message& m) { socket_request(m); };
                 if (direct.poll([] { return nic::Client::now(); }, run,
                                 [&](socket::Message& m) { publish(m); })) {
@@ -749,6 +761,7 @@ class Runtime {
                     if (control(socket::Control::wake) < 0)
                         fatal();
                 }
+                measurement.phase(profile::maintenance_ticks);
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
                 streams.tick(nic::Client::now(), [&](socket::Message& m) { publish(m); });
@@ -782,6 +795,9 @@ class Runtime {
                     bool ready;
                     ++waits;
                     timed += deadline != UINT64_MAX;
+                    measurement.phase(profile::wait_ticks);
+                    if (profile::active)
+                        ++profile_local.values[profile::waits];
                     if (event.wait(descriptors, 2, deadline, ready) < 0 && errno != EINTR)
                         fatal();
                     for (const auto& descriptor : descriptors)
@@ -830,6 +846,7 @@ class Runtime {
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
     uint64_t configuration_generation_ = 1, recovery_fence_{};
+    bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
@@ -930,10 +947,25 @@ class Runtime {
                 return;
             }
             const auto operation = t.operation;
-            if ((operation == TU_SYSCTL_NEXT && t.cursor) ||
-                (operation != TU_SYSCTL_NEXT && strcmp(t.name, "net.worker_batch"))) {
-                result.error = ENOENT;
-                return;
+            // Preserve cursor zero for the original worker-budget control.
+            // Additional keys belong to this exact provider incarnation too.
+            unsigned key = 0;
+            if (operation == TU_SYSCTL_NEXT) {
+                if (t.cursor > profile::count + 1) {
+                    result.error = ENOENT;
+                    return;
+                }
+                key = unsigned(t.cursor);
+            } else if (!strcmp(t.name, "net.profile"))
+                key = 1;
+            else if (strcmp(t.name, "net.worker_batch")) {
+                for (unsigned i = 0; i < profile::count; ++i)
+                    if (!strcmp(t.name, profile::names[i]))
+                        key = i + 2;
+                if (!key) {
+                    result.error = ENOENT;
+                    return;
+                }
             }
             if (operation != TU_SYSCTL_NEXT && t.cursor) {
                 result.error = EINVAL;
@@ -949,7 +981,11 @@ class Runtime {
                     result.error = EAGAIN;
                     return;
                 }
-                if (!t.value || t.value > 64) {
+                if (key >= 2) {
+                    result.error = EROFS;
+                    return;
+                }
+                if ((!key && (!t.value || t.value > 64)) || (key == 1 && t.value > 1)) {
                     result.error = ERANGE;
                     return;
                 }
@@ -958,7 +994,10 @@ class Runtime {
                     return;
                 }
                 configuration_phase(1);
-                __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
+                if (key == 1)
+                    __atomic_store_n(&profile_enabled_, bool(t.value), __ATOMIC_RELEASE);
+                else
+                    __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
                 ++configuration_generation_;
                 configuration_phase(0);
             }
@@ -966,8 +1005,8 @@ class Runtime {
             t.version = TUNIX_SYSCTL_VERSION;
             t.bytes = sizeof(t);
             t.operation = operation;
-            t.flags = TU_SYSCTL_WRITABLE;
-            t.cursor = operation == TU_SYSCTL_NEXT ? 1 : 0;
+            t.flags = key < 2 ? TU_SYSCTL_WRITABLE : 0;
+            t.cursor = operation == TU_SYSCTL_NEXT ? key + 1 : 0;
             t.generation = configuration_generation_;
             t.value = worker_batch_;
             t.minimum = 1;
@@ -975,6 +1014,19 @@ class Runtime {
             t.initial = 16;
             strcpy(t.name, "net.worker_batch");
             strcpy(t.unit, "items");
+            if (key) {
+                t.minimum = t.initial = 0;
+                t.maximum = key == 1 ? 1 : UINT64_MAX;
+                t.value = key == 1 ? profile_enabled_ : 0;
+                strcpy(t.name, key == 1 ? "net.profile" : profile::names[key - 2]);
+                strcpy(t.unit, key == 1                  ? "bool"
+                               : strstr(t.name, "ticks") ? "TSC ticks"
+                                                         : "events");
+                if (key >= 2)
+                    for (unsigned i = 0; i < worker_count_; ++i)
+                        t.value += __atomic_load_n(&workers_[i]->profile_published.values[key - 2],
+                                                   __ATOMIC_RELAXED);
+            }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);
             return;

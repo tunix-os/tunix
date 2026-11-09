@@ -247,3 +247,30 @@ A source audit identified repeated packet-path `nic::Client::now()` calls backed
 by syscall-based libc `clock_gettime`, plus copied NIC hint traffic. These are
 profiling candidates, not measured explanations of the remaining N100 gap.
 Measure their cost before changing protocol timing or notification contracts.
+
+
+#### Kernel-worker follow-up (2026-11-09)
+
+After removing unnecessary kernel worker affinities and narrowing BSP scopes,
+the sequential two-vCPU e1000e/AMD-Vi fixture measured 3.036/2.709 seconds for
+discard and 3.118/2.964 seconds for buffered file output including fsync.
+Immediate per-receive writes took 5.015/5.512 seconds. Host vCPU/helper affinity
+was verified, ordinary guest services remained scheduler-managed, and persisted
+bytes, truncated replacement preservation and readonly e2fsck passed. Compact
+evidence is in `build/httpget64-worker-baseline/`. This retains the earlier
+absolute target; host loopback curl is still not a matched Linux VM comparison.
+
+`HTTPGET_OWNER_PROFILE=1` additionally enables the selected provider's runtime
+[owner profiler](runtime-tuning.md#network-owner-profiling), records counters
+and disables it after the timed comparisons. Use it with `HTTPGET_PROFILE=1`
+and retain separate disabled runs to quantify instrumentation overhead.
+
+
+With ordered TCP buffer copies and redundant ID-fence sampling removed, the
+same fixture measured discard **2.841/2.569 s**, buffered output including fsync
+**2.966/2.744 s**, and immediate writes **4.800/5.300 s**. Persisted content and
+readonly fsck passed. Evidence is in `build/httpget64-bulk/`. The comparable native
+N100 median improved to **6.028 s** discard and **5.776 s** file output, versus
+its Linux LAN median **2.648 s**. See the
+[native profile](rtl8169.md#scheduler-managed-receive-path-profile-2026-11-09)
+for clock/notification costs and comparison limits.

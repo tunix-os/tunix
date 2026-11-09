@@ -97,6 +97,34 @@ void buffers() {
     assert(receive.eof() && receive.size() == 8 && receive.next() == 109);
 }
 
+// Ordered copies exercise every bitmap-byte alignment and both ring wrap edges.
+// Duplicate bytes retain their first arrival, including after a partial consume.
+void ordered_receive_ranges() {
+    uint8_t data[48], result[32], wrong[32]{};
+    for (unsigned i = 0; i < sizeof(data); ++i)
+        data[i] = uint8_t(i + 1);
+    for (unsigned offset = 0; offset < 32; ++offset)
+        for (unsigned count = 1; count <= 16; ++count) {
+            ReceiveBuffer<16> r;
+            const uint32_t start = 0xfffffff0u + offset;
+            r.reset(start);
+            assert(r.insert(start, {data, count}, false));
+            assert(!r.insert(start, {wrong, count}, false));
+            assert(r.copy(result, sizeof(result)) == count && !memcmp(result, data, count));
+            const unsigned removed = count / 2;
+            assert(r.consume(removed));
+            const unsigned extra = 16 - count + removed;
+            if (extra)
+                assert(r.insert(start + count, {data + count, extra}, false));
+            assert(r.size() == 16 && !r.window());
+            assert(r.copy(result, sizeof(result)) == 16 && !memcmp(result, data + removed, 16));
+            assert(r.consume(16) && !r.size());
+            assert(r.insert(start + count + extra, {data + 32, 8}, true));
+            assert(r.eof() && r.copy(result, sizeof(result)) == 8);
+            assert(!memcmp(result, data + 32, 8));
+        }
+}
+
 void recovery() {
     Rto rto;
     assert(rto.interval() == second);
@@ -527,6 +555,7 @@ void simultaneous() {
 
 int main() {
     buffers();
+    ordered_receive_ranges();
     recovery();
     handshake();
     loss_and_backpressure();

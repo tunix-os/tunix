@@ -1,6 +1,7 @@
 #pragma once
 #include "wire.hpp"
 #include "../internet/wire.hpp"
+#include <string.h>
 
 namespace network::tcp {
 /** Owner-confined retained send bytes. Application acceptance appends here;
@@ -109,6 +110,40 @@ template <unsigned Capacity = 32768> class ReceiveBuffer {
         return present_[slot / 8] & (1u << (slot % 8));
     }
 
+    // Update a contiguous physical portion of the bitmap. Preserve the bits
+    // beside partial bytes; neighbouring out-of-order bytes may still occupy them.
+    void presence_span(unsigned slot, unsigned count, bool set) {
+        if (slot % 8 && count) {
+            const unsigned head = count < 8 - slot % 8 ? count : 8 - slot % 8;
+            const unsigned mask = ((1u << head) - 1) << (slot % 8);
+            if (set)
+                present_[slot / 8] |= mask;
+            else
+                present_[slot / 8] &= ~mask;
+            slot += head;
+            count -= head;
+        }
+        const unsigned whole = count / 8;
+        if (whole)
+            memset(present_ + slot / 8, set ? 0xff : 0, whole);
+        slot += whole * 8;
+        count %= 8;
+        if (count) {
+            const unsigned mask = (1u << count) - 1;
+            if (set)
+                present_[slot / 8] |= mask;
+            else
+                present_[slot / 8] &= ~mask;
+        }
+    }
+
+    void presence_range(uint32_t sequence, unsigned count, bool set) {
+        const unsigned slot = sequence & (Capacity - 1);
+        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+        presence_span(slot, first, set);
+        presence_span(0, count - first, set);
+    }
+
 public:
     void reset(uint32_t sequence) {
         memset(present_, 0, sizeof(present_));
@@ -137,7 +172,26 @@ public:
         if (eof_)
             return false;
         bool changed = false;
-        for (size_t i = 0; i < input.size; ++i) {
+        // The common ordered stream has no overlapping/out-of-order bytes.
+        // Move its payload in at most two libc copies and mark bitmap ranges,
+        // retaining the first-arrival byte path for overlap/reassembly cases.
+        const bool ordered = input.size && sequence == next_ && stored_ == size() &&
+                             input.size <= window() &&
+                             (!have_fin_ || before_equal(sequence + uint32_t(input.size), fin_));
+        if (ordered) {
+            const unsigned slot = sequence & (Capacity - 1);
+            const unsigned count = unsigned(input.size);
+            const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+            memcpy(bytes_ + slot, input.data, first);
+            if (count > first)
+                memcpy(bytes_, input.data + first, count - first);
+            presence_range(sequence, count, true);
+            stored_ += count;
+            next_ += count;
+            recent_ = next_ - 1;
+            changed = true;
+        }
+        for (size_t i = 0; !ordered && i < input.size; ++i) {
             const uint32_t pos = sequence + uint32_t(i);
             if (!in_window(pos, base_, Capacity) || (have_fin_ && !before(pos, fin_)))
                 continue;
@@ -204,18 +258,19 @@ public:
 
     unsigned copy(uint8_t* output, unsigned capacity) const {
         const auto count = size() < capacity ? size() : capacity;
-        for (unsigned i = 0; i < count; ++i)
-            output[i] = bytes_[(base_ + i) & (Capacity - 1)];
+        const unsigned slot = base_ & (Capacity - 1);
+        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+        if (first)
+            memcpy(output, bytes_ + slot, first);
+        if (count > first)
+            memcpy(output + first, bytes_, count - first);
         return count;
     }
 
     bool consume(unsigned count) {
         if (count > size())
             return false;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto slot = (base_ + i) & (Capacity - 1);
-            present_[slot / 8] &= ~(1u << (slot % 8));
-        }
+        presence_range(base_, count, false);
         base_ += count;
         stored_ -= count;
         return true;
