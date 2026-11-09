@@ -57,7 +57,12 @@ ASan/UBSan. `make test-userspace` covers raw/fast/raw ordering, read-only mappin
 forced CPU migration, signal-handler use, bad outputs, fork/exec and runtime
 fallback. `FORCE_REFERENCE_CLOCK=1` exercises a genuinely unqualified publication.
 Required/AUTO/masked service execution and physical N100 coverage are separate
-qualification stages. A failed boot qualification keeps the fallback even on
+qualification stages. Each AP must provide 32 correctly ordered IPI brackets within the original
+50-us round-trip bound. Up to 128 attempts per AP allow latency-only outliers;
+RPC failure, backward sender time or a remote timestamp outside the bracket
+reject immediately, including on a late sample. Exhausting the budget retains
+the reference clock. Boot logs report accepted/late/attempt counts.
+A failed boot qualification keeps the fallback even on
 a previously qualified machine; a new fast-clock selector never overrides it.
 Throughput measurements use profiling-disabled downloads
 and retain the earlier baseline for comparison.
@@ -93,3 +98,12 @@ profiled clock intervals included descheduling and are not additive critical-pat
 costs. No service or driver was pinned. Linux verified the final 64-MiB SHA-256
 and readonly fsck passed after clean reboot; the fresh kernel log had no error or
 panic records. Native evidence is in `build/rtl8169/clock-native-20261109.json`.
+
+Subsequent N100 profiling exposed two correctly ordered IPI brackets exceeding
+50 us, causing the old all-or-nothing collector to retain the reference clock.
+The bounded collector above retries only that latency condition; host tests
+cover retry success, exhausted budget and immediate ordering/RPC rejection.
+Required/AUTO/masked KVM service runs passed, and subsequent native network boots
+qualified all four CPUs and passed raw/fast ordering. Those native boots needed
+32 attempts per AP with no late samples; the retry branch itself is covered by
+the deterministic host tests, not claimed as exercised on hardware.

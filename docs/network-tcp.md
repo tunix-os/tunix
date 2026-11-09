@@ -224,3 +224,19 @@ oldest-ready selection, cancel/retry and commit-after-close lifetime. The server
 suite runs local and remote-owner accepts, including listener closure during SYN,
 before accept and immediately after commit. Live worker counters distinguish
 expanded connections from those expanded away from their listener owner.
+
+## Receive-credit policy
+
+`net.tcp.recv_window` selects receive credit for future connections (32768–65535
+bytes; default 65535). Owners snapshot it at connection construction; changing it never shrinks
+an existing peer's credit. Each prepaid receive ring now has 65536 bytes, with
+an independently selected logical limit; out-of-order storage and advertised
+right edges obey that limit. `SO_RCVBUF` reports the selected connection limit,
+while `SO_SNDBUF` retains its independent send-buffer size. The extra prepaid
+storage is about 36 KiB per connection slot, or 2.25 MiB per 64-slot socket owner.
+
+The wire profile still offers a zero receive-window scale and caps credit at
+65535 bytes, avoiding 16-bit wrap. The SYN cache advertises 32768 bytes; promotion
+may expand it to the selected limit. Negotiating a larger receive scale and
+buffer autotuning remain separate work. These limits do not change NIC/DMA
+ownership, application mapping rights, or transactional receive consumption.

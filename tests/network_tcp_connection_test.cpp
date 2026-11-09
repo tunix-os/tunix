@@ -58,6 +58,31 @@ Segment incoming(uint32_t seq, uint32_t acknowledgement, uint8_t flags = ack,
     return s;
 }
 
+void receive_credit() {
+    Output out;
+    Conn opening(out, 1, 2, 1000, 2000, 100, 0, 65535);
+    opening.active_open();
+    auto syn_packet = out.pop();
+    assert(syn_packet.header.window == 65535 && syn_packet.options.scale == 0);
+    Conn c(out, 1, 2, 1000, 2000, 100, 0, 65535);
+    c.established(UINT32_MAX - 100, 32768, 1460);
+    c.ack_policy(0, false, 0);
+    std::vector<uint8_t> payload(65535, 0x5a), copy(65535);
+    const auto first = c.receive_next();
+    c.input(incoming(first, 101, ack, 32768, {payload.data(), payload.size()}), 1);
+    assert(c.readable() == 65535 && c.receive_limit() == 65535);
+    assert(!out.pop().header.window); // 65536 must never wrap to a false zero/full window.
+    assert(c.copy(copy.data(), copy.size()) == copy.size() && copy == payload);
+    assert(c.consume(copy.size()) && out.pop().header.window == 65535);
+    ReceiveBuffer<65536> sparse;
+    assert(sparse.window_limit(65535));
+    sparse.reset(UINT32_MAX - 16);
+    uint8_t byte = 9;
+    assert(!sparse.insert(sparse.next() + 65535, {&byte, 1}, false));
+    assert(sparse.insert(sparse.next() + 65534, {&byte, 1}, false));
+    assert(!sparse.window_limit(32768)); // Cannot shrink retained out-of-order data.
+}
+
 void buffers() {
     SendBuffer<16> send;
     send.reset(0xfffffffc);
@@ -699,6 +724,7 @@ void simultaneous() {
 }
 
 int main() {
+    receive_credit();
     buffers();
     ordered_receive_ranges();
     ack_policy();

@@ -38,6 +38,7 @@ template <class Transport, unsigned Capacity = 64> class Server {
     unsigned owner_;
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
+    unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
     SynCache<64, Listener::Ticket> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
@@ -104,7 +105,8 @@ template <class Transport, unsigned Capacity = 64> class Server {
 
     void connection(Socket& s, uint32_t iss) {
         const auto& t = s.binding.tuple;
-        new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_);
+        new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_,
+                              receive_window_);
         s.connection = true;
         s.tcp().ack_policy(ack_delay_ns_, coalesce_windows_, now_);
         s.tcp().keepalive(s.keepalive);
@@ -515,7 +517,9 @@ public:
                 uint64_t value = 0;
                 if (option == 1)
                     value = s->connection ? s->tcp().error() : 0;
-                else if (option == 2 || option == 3)
+                else if (option == 2) // SO_RCVBUF in the native socket protocol.
+                    value = s->connection ? s->tcp().receive_limit() : receive_window_;
+                else if (option == 3) // SO_SNDBUF.
                     value = 32768;
                 else if (option == 6)
                     value = s->binding.reuse;
@@ -663,6 +667,11 @@ public:
         auto* s = find(endpoint);
         return s && bool(s->listener);
     }
+
+    /// Future active opens and promoted SYNs only; existing connection credit
+    /// is immutable. The SYN cache advertises 32768, no more than this policy.
+    /// @pre The caller validated 32768 <= bytes <= 65535.
+    void receive_window(unsigned bytes) { receive_window_ = bytes; }
 
     /// Called at the runtime owner boundary; no foreign connection state escapes.
     void ack_policy(uint64_t delay_ns, bool windows, uint64_t now) {

@@ -289,7 +289,7 @@ bool common_tsc() {
 }
 
 // Invariant rate alone does not prove cross-CPU agreement. Bracket remote
-// samples before publishing one common epoch; any failed check keeps fallback time.
+// samples before publishing one common epoch; only imprecise latency samples retry.
 void finalize() {
     bool valid = tsc_qualified;
     if (!valid)
@@ -299,27 +299,34 @@ void finalize() {
         valid = x86::cpu_at({cpu}).use_tsc;
         if (!valid)
             KLOG(warning, "clock", "common TSC rejected: local qualification cpu=%u", uint64_t(cpu));
-        for (unsigned round = 0; valid && cpu && round < 32; ++round) {
+        if (!valid || !cpu)
+            continue;
+        TscQualification samples;
+        while (samples.pending()) {
             uint64_t remote = 0;
             const auto before = tsc();
-            valid = smp::call({cpu}, [](void* p) { *static_cast<uint64_t*>(p) = tsc(); }, &remote);
+            const bool completed = smp::call({cpu}, [](void* p) { *static_cast<uint64_t*>(p) = tsc(); }, &remote);
             const auto after = tsc();
             const auto limit = tsc_hz / 20000; // <=50 us, unchanged admission bound.
             const auto elapsed = after >= before ? after - before : UINT64_MAX;
             if (elapsed > worst_round_trip)
                 worst_round_trip = elapsed;
-            const char* reason = !valid ? "IPI-call" : after < before ? "sender-backward" :
-                                 elapsed > limit ? "round-trip" : remote < before ? "remote-behind" :
-                                 remote > after ? "remote-ahead" : "none";
-            valid &= valid_tsc_sample(before, remote, after, limit);
+            samples.sample(completed, before, remote, after, limit);
             // Log only after the measured bracket; screen I/O must not distort it.
-            if (!valid) {
-                KLOG(warning, "clock", "common TSC rejected: %s cpu=%u round=%u", reason,
-                     uint64_t(cpu), uint64_t(round));
+            if (samples.rejected) {
+                const char* reason = !completed ? "IPI-call" : after < before ? "sender-backward" :
+                                     remote < before ? "remote-behind" : "remote-ahead";
+                KLOG(warning, "clock", "common TSC rejected: %s cpu=%u attempt=%u", reason,
+                     uint64_t(cpu), uint64_t(samples.attempts));
                 KLOG(warning, "clock", "TSC bracket before=%u remote=%u after=%u limit=%u",
                      before, remote, after, limit);
             }
         }
+        valid = samples.qualified();
+        KLOG(info, "clock", "common TSC samples cpu=%u accepted=%u late=%u attempts=%u", uint64_t(cpu),
+             uint64_t(samples.accepted), uint64_t(samples.late), uint64_t(samples.attempts));
+        if (!valid && !samples.rejected)
+            KLOG(warning, "clock", "common TSC rejected: latency budget cpu=%u", uint64_t(cpu));
     }
     if (valid) {
         const auto before = reference_now();

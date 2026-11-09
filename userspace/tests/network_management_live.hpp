@@ -94,6 +94,17 @@ static void network_management_live(int scope) {
         strcpy(tune.tuning.name, name);
         check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
     }
+    const unsigned receive_values[]{32767, 65536, 32768, 65535};
+    for (auto value : receive_values) {
+        prepare_tune(TU_SYSCTL_WRITE, value);
+        strcpy(tune.tuning.name, "net.tcp.recv_window");
+        if (value < 32768 || value > 65535)
+            check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
+                  "TCP receive credit range");
+        else
+            check(!tunix_network_management(writer, &tune) && tune.tuning.value == value,
+                  "TCP receive credit checkpoint");
+    }
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

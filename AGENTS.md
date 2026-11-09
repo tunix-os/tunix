@@ -432,6 +432,11 @@ role retirement. Read leases permit opposite-direction writes; copied controls
 wait for a newer owner sequence only after an explicit no-effect rejection.
 Run test-network-direct and the direct live marker on both
 service lifetimes. Refresh owner clocks before assigning packet/read-lease deadlines.
+`net.tcp.recv_window` selects 32768–65535 bytes for new connections (default
+65535); existing connections retain their admitted credit. Owners use prepaid
+64-KiB receive rings, and the current local wire scale remains zero. Preserve
+SYN-cache credit, buffer/sequence wrap and SO_RCVBUF/SO_SNDBUF distinctions.
+See docs/rtl8169.md for native paired comparisons and remaining scaled-window work.
 Static fixture addressing
 and functional KVM evidence do not qualify normal deployment or performance.
 

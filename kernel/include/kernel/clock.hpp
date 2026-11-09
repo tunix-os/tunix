@@ -42,6 +42,29 @@ constexpr bool valid_tsc_sample(uint64_t before, uint64_t remote, uint64_t after
            remote <= after;
 }
 
+/** Bounded boot qualification. Late but correctly ordered IPI brackets carry
+ * insufficient precision and are retried; clock-order or RPC failures are fatal.
+ * Every admitted sample still satisfies valid_tsc_sample's original bound. */
+struct TscQualification {
+    static constexpr unsigned required = 32, maximum_attempts = 128;
+    unsigned attempts = 0, accepted = 0, late = 0;
+    bool rejected = false;
+
+    bool pending() const { return !rejected && accepted < required && attempts < maximum_attempts; }
+    bool qualified() const { return !rejected && accepted == required; }
+
+    void sample(bool completed, uint64_t before, uint64_t remote, uint64_t after, uint64_t limit) {
+        if (!pending()) return;
+        ++attempts;
+        if (!completed || after < before || remote < before || remote > after)
+            rejected = true;
+        else if (valid_tsc_sample(before, remote, after, limit))
+            ++accepted;
+        else
+            ++late;
+    }
+};
+
 // Nanoseconds since boot. now clamps CPU/thread-local floors across
 // migration; reference_now supplies the shared reference for strict ordering.
 uint64_t now();

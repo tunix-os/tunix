@@ -38,7 +38,8 @@ class Runtime {
     static constexpr unsigned delay_key = profile::count + 2;
     static constexpr unsigned windows_key = delay_key + 1;
     static constexpr unsigned rx_key = windows_key + 1, tx_key = rx_key + 1;
-    static constexpr unsigned tuning_keys = tx_key + 1;
+    static constexpr unsigned receive_key = tx_key + 1;
+    static constexpr unsigned tuning_keys = receive_key + 1;
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -525,6 +526,7 @@ class Runtime {
                     recovery_fenced = true;
                 }
                 configuration_boundary(pending);
+                streams.receive_window(__atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE));
                 const auto delay = __atomic_load_n(&runtime.ack_delay_us_, __ATOMIC_ACQUIRE);
                 const auto windows = __atomic_load_n(&runtime.coalesce_windows_, __ATOMIC_ACQUIRE);
                 if (delay != ack_delay_applied || windows != windows_applied) {
@@ -898,6 +900,7 @@ class Runtime {
     bool coalesce_windows_ = true;
     bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned rx_credits_ = 8, tx_credits_ = 4;
+    unsigned receive_window_ = 65535;
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
@@ -1017,6 +1020,8 @@ class Runtime {
                 key = rx_key;
             else if (!strcmp(t.name, "net.nic.tx_credits"))
                 key = tx_key;
+            else if (!strcmp(t.name, "net.tcp.recv_window"))
+                key = receive_key;
             else if (strcmp(t.name, "net.worker_batch")) {
                 for (unsigned i = 0; i < profile::count; ++i)
                     if (!strcmp(t.name, profile::names[i]))
@@ -1047,7 +1052,8 @@ class Runtime {
                 if ((!key && (!t.value || t.value > 64)) ||
                     ((key == 1 || key == windows_key) && t.value > 1) ||
                     (key == delay_key && t.value > 200000) ||
-                    (key >= rx_key && (!t.value || t.value > 16))) {
+                    ((key == rx_key || key == tx_key) && (!t.value || t.value > 16)) ||
+                    (key == receive_key && (t.value < 32768 || t.value > 65535))) {
                     result.error = ERANGE;
                     return;
                 }
@@ -1062,6 +1068,8 @@ class Runtime {
                     __atomic_store_n(&ack_delay_us_, unsigned(t.value), __ATOMIC_RELEASE);
                 else if (key == windows_key)
                     __atomic_store_n(&coalesce_windows_, bool(t.value), __ATOMIC_RELEASE);
+                else if (key == receive_key)
+                    __atomic_store_n(&receive_window_, unsigned(t.value), __ATOMIC_RELEASE);
                 else if (key == rx_key || key == tx_key)
                     __atomic_store_n(key == rx_key ? &rx_credits_ : &tx_credits_,
                                      unsigned(t.value), __ATOMIC_RELEASE);
@@ -1110,6 +1118,12 @@ class Runtime {
                 t.value = key == rx_key ? rx_credits_ : tx_credits_;
                 strcpy(t.name, key == rx_key ? "net.nic.rx_credits" : "net.nic.tx_credits");
                 strcpy(t.unit, "buffers");
+            }
+            if (key == receive_key) {
+                t.minimum = 32768; t.initial = t.maximum = 65535;
+                t.value = receive_window_;
+                strcpy(t.name, "net.tcp.recv_window");
+                strcpy(t.unit, "bytes");
             }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);

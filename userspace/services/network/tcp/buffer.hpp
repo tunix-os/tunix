@@ -98,12 +98,12 @@ public:
  * cannot allocate. The advertised right edge advances only with application
  * consumption, not out-of-order arrival. FIN is retained until holes close. */
 template <unsigned Capacity = 32768> class ReceiveBuffer {
-    static_assert(Capacity >= 8 && !(Capacity & (Capacity - 1)) && Capacity < 65536);
+    static_assert(Capacity >= 8 && !(Capacity & (Capacity - 1)) && Capacity <= 65536);
     uint8_t bytes_[Capacity]{}, present_[Capacity / 8]{};
     uint32_t base_{}, next_{}, fin_{};
     bool have_fin_{}, eof_{};
     uint32_t recent_{};
-    unsigned stored_{};
+    unsigned stored_{}, limit_ = Capacity;
 
     bool present(uint32_t sequence) const {
         const auto slot = sequence & (Capacity - 1);
@@ -166,9 +166,15 @@ public:
         return uint32_t(next_ - base_);
     }
 
-    uint16_t window() const {
-        return eof_ ? 0 : uint16_t(Capacity - size());
+    unsigned window() const { return eof_ ? 0 : limit_ - size(); }
+
+    /// Connection setup only; never shrink a live peer's advertised right edge.
+    bool window_limit(unsigned bytes) {
+        if (!bytes || bytes > Capacity || stored_ || have_fin_) return false;
+        limit_ = bytes;
+        return true;
     }
+    unsigned window_limit() const { return limit_; }
 
     bool eof() const {
         return eof_;
@@ -199,7 +205,7 @@ public:
         }
         for (size_t i = 0; !ordered && i < input.size; ++i) {
             const uint32_t pos = sequence + uint32_t(i);
-            if (!in_window(pos, base_, Capacity) || (have_fin_ && !before(pos, fin_)))
+            if (!in_window(pos, base_, limit_) || (have_fin_ && !before(pos, fin_)))
                 continue;
             const auto slot = pos & (Capacity - 1);
             if (!present(pos)) {
@@ -216,7 +222,7 @@ public:
             fin_ = end;
             // A later-arriving FIN can cut off previously queued out-of-order
             // data. Discard that suffix; it must never appear in SACK reports.
-            for (uint32_t i = end - base_; i < Capacity; ++i) {
+            for (uint32_t i = end - base_; i < limit_; ++i) {
                 const auto slot = (base_ + i) & (Capacity - 1);
                 if (present(base_ + i)) {
                     present_[slot / 8] &= ~(1u << (slot % 8));
@@ -225,7 +231,7 @@ public:
             }
             changed = true;
         }
-        while (uint32_t(next_ - base_) < Capacity && present(next_) &&
+        while (uint32_t(next_ - base_) < limit_ && present(next_) &&
                (!have_fin_ || next_ != fin_))
             ++next_;
         if (have_fin_ && next_ == fin_)
@@ -239,7 +245,7 @@ public:
         if (eof_ || stored_ == size())
             return 0;
         unsigned count = 0;
-        for (uint32_t offset = size(); offset < Capacity;) {
+        for (uint32_t offset = size(); offset < limit_;) {
             if (!present(base_ + offset)) {
                 ++offset;
                 continue;
@@ -247,7 +253,7 @@ public:
             const uint32_t first = base_ + offset;
             do {
                 ++offset;
-            } while (offset < Capacity && present(base_ + offset));
+            } while (offset < limit_ && present(base_ + offset));
             const Sack block{first, base_ + offset};
             if (in_window(recent_, first, block.last - first)) {
                 if (capacity) {

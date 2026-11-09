@@ -42,6 +42,7 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
+| `net.tcp.recv_window` | 65535; 32768–65535 bytes | New connections only, at the owner checkpoint; existing peer credit remains unchanged |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
 | `net.nic.rx_credits` | 8; 1–16 buffers | Per-interface RX posting ceiling; lower values retire higher slots through real completions |

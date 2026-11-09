@@ -80,7 +80,7 @@ template <class Output> class Connection {
     uint16_t source_port_, destination_port_;
     State state_ = State::closed;
     SendBuffer<> send_;
-    ReceiveBuffer<> receive_;
+    ReceiveBuffer<65536> receive_;
     NewReno congestion_;
     Rto rto_;
     uint32_t iss_, irs_{}, una_, next_, maximum_, window_sequence_{}, window_ack_{};
@@ -133,7 +133,7 @@ template <class Output> class Connection {
             return uint16_t(space);
         if ((flags & rst) || receive_.eof())
             return 0;
-        if (space < ReceiveBuffer<>::capacity / 4 && space < mss_)
+        if (space < receive_.window_limit() / 4 && space < mss_)
             space = 0;
         const auto remaining = advertised_remaining();
         return uint16_t(space < remaining ? remaining : space);
@@ -149,7 +149,7 @@ template <class Output> class Connection {
         // A substantial reopening must override a pending delayed ACK: the
         // peer may have exhausted full-segment credit at the old right edge.
         const auto gain = available - remaining;
-        constexpr auto capacity = ReceiveBuffer<>::capacity;
+        const auto capacity = receive_.window_limit();
         // Independent updates need substantial room. Ordinary data ACKs carry
         // intermediate increases without another packet or copied NIC hint.
         return (gain >= unsigned(2 * mss_) &&
@@ -333,12 +333,17 @@ template <class Output> class Connection {
 
 public:
     Connection(Output& output, uint32_t source, uint32_t destination, uint16_t source_port,
-               uint16_t destination_port, uint32_t iss, uint64_t now)
+               uint16_t destination_port, uint32_t iss, uint64_t now, unsigned receive_window = 32768)
         : output_(output), source_(source), destination_(destination), source_port_(source_port),
           destination_port_(destination_port), iss_(iss), una_(iss), next_(iss), maximum_(iss),
           now_(now), last_input_(now) {
         send_.reset(iss + 1);
         receive_.reset(0);
+        // The current wire profile advertises an unscaled window. Keep its
+        // maximum below 65536, even though the ring itself is a power of two.
+        if (!receive_.window_limit(receive_window > 65535 ? 65535 : receive_window))
+            __builtin_trap();
+        last_window_sent_ = uint16_t(receive_.window_limit());
         congestion_.initialize(mss_);
     }
 
@@ -365,6 +370,8 @@ public:
     unsigned retained() const {
         return send_.size();
     }
+
+    unsigned receive_limit() const { return receive_.window_limit(); }
 
     unsigned readable() const {
         return receive_.size();

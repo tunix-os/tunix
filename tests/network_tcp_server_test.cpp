@@ -54,6 +54,7 @@ void scenario(bool distributed, unsigned abandon = 0) {
     auto server = std::make_unique<Server<Transport, 4>>(1, directory, transport, tokens);
     auto peer = std::make_unique<Server<Transport, 4>>(0, directory, transport, tokens);
     auto* flow = distributed ? peer.get() : server.get();
+    flow->receive_window(65535);
     using Op = socket::Operation;
     auto create = request(Op::create);
     create.request.argument[0] = 1;
@@ -183,6 +184,18 @@ void scenario(bool distributed, unsigned abandon = 0) {
     flow->request(commit, 11);
     assert(!commit.reply.error && !(commit.readiness & POLLIN));
     assert(directory.lookup(tuple, found) && found.endpoint == child); // Accepted child survives.
+    flow->receive_window(32768); // Existing peer credit must not shrink.
+    auto rcv = request(Op::get_option, child, 88);
+    rcv.request.argument[0] = 2;
+    flow->request(rcv, 12);
+    uint64_t size = 0;
+    memcpy(&size, rcv.data, sizeof(size));
+    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == 65535);
+    auto snd = request(Op::get_option, child, 88);
+    snd.request.argument[0] = 3;
+    flow->request(snd, 12);
+    memcpy(&size, snd.data, sizeof(size));
+    assert(!snd.reply.error && snd.reply.payload_bytes == 8 && size == 32768);
     server->clear();
     peer->clear();
     assert(!directory.lookup(tuple, found));
