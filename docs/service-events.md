@@ -1,7 +1,7 @@
 # Shared events and descriptor waiting
 
 `<tunix/event.h>` provides the native `tunix_wait_events` operation. It waits for
-one shared 64-bit event word together with up to TU_OPEN_MAX (1024) ordinary poll descriptors
+shared 64-bit event words together with up to TU_OPEN_MAX (1024) ordinary poll descriptors
 and an absolute monotonic deadline. This is a combined wait primitive, not a new
 service registry, message transport, scheduling priority or revocation mechanism.
 
@@ -40,6 +40,28 @@ peer-lifetime mechanism; EOF is not a universal process-death signal.
 Notification authority comes from existing descriptors and scoped capabilities,
 never a caller-selected PID or APIC destination. Controlled bindings retain exact
 role incarnation semantics; notifications grant no additional authority.
+
+## Multiple independent words
+
+`tunix_wait_events_many` uses a version-2, 56-byte envelope containing an array of
+1–8 `{address, expected}` specs. Each address must meet the same readable shared
+backing and alignment rules as v1. Admission snapshots the specs and pins each key;
+partial failure releases all acquired keys. Version 1 and its layout remain valid.
+The descriptor count/rights and absolute deadline keep their existing semantics.
+
+`event_ready` is an eight-bit readiness mask in v2, rather than v1's boolean.
+Each bit reports changed state or a possibly spurious wake for that subscription.
+The return value still counts ready FDs. The final park condition rechecks every
+retained predicate; all subscriptions are removed before any backing or stack
+storage is reclaimed. Ordinary poll/select construct no event subscriptions.
+The internal NIC helper additionally offers an opt-in fast rescan when a
+predicate already changed. That userspace return does not sample FDs and requires
+bounded busy-loop FD checks; the public kernel operations and ordinary helper
+callers retain unconditional FD inspection. Idle parking still combines all
+predicates and descriptors with no periodic wakeup.
+
+Independent words avoid a cross-provider writable aggregate; see
+[NIC directional notifications](nic-notifications.md) for the first user.
 
 ## Hardware-assisted userspace helper
 

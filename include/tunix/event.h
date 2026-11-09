@@ -21,12 +21,31 @@ struct tunix_event_wait {
     uint32_t event_ready, reserved; ///< Separate event readiness output and mandatory-zero reserved field.
 };
 
+/** V2 combines independently owned shared predicates without granting any
+ * publisher access to another publisher's state. Each spec is pinned separately.
+ * event_ready is a bitmask; descriptor readiness is still the return value.
+ */
+#define TUNIX_EVENT_MAX_WORDS 8u
+struct tunix_event_spec {
+    uint64_t address, expected;
+};
+struct tunix_event_wait_many {
+    uint32_t version, bytes; ///< Set version=2 and bytes=sizeof this record.
+    uint64_t events, event_count, descriptors; ///< Specs array, 1..8 words, pollfd array.
+    uint32_t count, flags;
+    uint64_t deadline_ns;
+    uint32_t event_ready, reserved; ///< Ready-word bitmask; zero on input.
+};
+
 #ifdef __cplusplus
+static_assert(sizeof(tunix_event_wait_many) == 56);
 static_assert(sizeof(tunix_event_wait) == 56);
 extern "C" {
 #endif
 /// Low-level wait, no userspace dereference of event_address. Returns -1/errno on error.
 int tunix_wait_events(struct tunix_event_wait* request);
+/// V2 multi-predicate counterpart; preserves independent backing and FD lifetime.
+int tunix_wait_events_many(struct tunix_event_wait_many* request);
 #ifdef __cplusplus
 }
 #endif

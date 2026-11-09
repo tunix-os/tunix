@@ -2,6 +2,7 @@
 #include <tunix.h>
 #include <tunix/event.h>
 #include <poll.h>
+#include "directional_event.hpp"
 #include "../libc/wait_internal.hpp"
 
 namespace tunix::service {
@@ -36,6 +37,58 @@ struct SharedEvent {
     int publish() {
         __atomic_add_fetch(&state.sequence, uint64_t(1), __ATOMIC_SEQ_CST);
         return notify();
+    }
+
+    /** Combine this private cooperative event with independent directional
+     * endpoints. Briefly monitor the first peer before arming kernel delivery;
+     * all predicates are rechecked after enrollment. No publisher shares this
+     * aggregate's writable state. One consumer owns the entire set. */
+    int wait_many(uint64_t expected, DirectionalEvent** peers, unsigned peers_count,
+                  pollfd* fds, unsigned count, uint64_t deadline, bool& event_ready,
+                  bool fast_rescan = false) {
+        if (peers_count >= TUNIX_EVENT_MAX_WORDS) {
+            errno = EINVAL;
+            return -1;
+        }
+        tunix_event_spec specs[TUNIX_EVENT_MAX_WORDS]{{uintptr_t(&state.sequence), expected}};
+        for (unsigned i = 0; i < peers_count; ++i)
+            specs[i + 1] = peers[i]->predicate();
+        bool changed = false;
+        for (unsigned i = 0; i <= peers_count; ++i)
+            changed |= __atomic_load_n(reinterpret_cast<const uint64_t*>(specs[i].address),
+                                       __ATOMIC_ACQUIRE) != specs[i].expected;
+        if (deadline && !changed) {
+            const auto& primary = specs[peers_count ? 1 : 0];
+            sync::brief_wait(reinterpret_cast<uint32_t*>(primary.address), uint32_t(primary.expected));
+        }
+        // NIC loops independently inspect control descriptors at bounded busy
+        // intervals. They may rescan an already changed event without entering
+        // the kernel; ordinary callers retain unconditional FD inspection.
+        if (fast_rescan) {
+            for (unsigned i = 0; i <= peers_count; ++i)
+                if (__atomic_load_n(reinterpret_cast<const uint64_t*>(specs[i].address),
+                                    __ATOMIC_ACQUIRE) != specs[i].expected) {
+                    for (unsigned fd = 0; fd < count; ++fd) fds[fd].revents = 0;
+                    event_ready = true;
+                    return 0;
+                }
+        }
+        __atomic_exchange_n(&state.armed, 1u, __ATOMIC_SEQ_CST);
+        unsigned armed = 0;
+        for (; armed < peers_count; ++armed)
+            if (const int error = peers[armed]->arm()) {
+                while (armed) peers[--armed]->disarm();
+                __atomic_exchange_n(&state.armed, 0u, __ATOMIC_SEQ_CST);
+                errno = error;
+                return -1;
+            }
+        tunix_event_wait_many request{2, sizeof(request), uintptr_t(specs), peers_count + 1,
+                                      uintptr_t(fds), count, 0, deadline, 0, 0};
+        const int result = tunix_wait_events_many(&request);
+        while (armed) peers[--armed]->disarm();
+        __atomic_exchange_n(&state.armed, 0u, __ATOMIC_SEQ_CST);
+        event_ready = request.event_ready;
+        return result;
     }
 
     // Capture expected BEFORE scanning covered queues. Only call wait after that

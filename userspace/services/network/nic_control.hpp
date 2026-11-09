@@ -46,7 +46,7 @@ public:
         switch (header.operation) {
         case ControlOperation::setup:
             payload = sizeof(Setup);
-            expected_handles = 0; // Six objects are already bound by kernel enrollment.
+            expected_handles = 0; // Components are already bound by kernel enrollment.
             break;
         case ControlOperation::register_buffer:
             payload = sizeof(RegisterBuffer);
@@ -71,7 +71,8 @@ public:
         switch (header.operation) {
         case ControlOperation::setup:
             memcpy(&result.setup, body, sizeof(Setup));
-            if (result.setup.reserved || result.setup.features)
+            if (result.setup.reserved || (result.setup.features & ~shared_notifications) ||
+                (result.setup.features && result.setup.direction != 1))
                 return fail();
             break;
         case ControlOperation::register_buffer:

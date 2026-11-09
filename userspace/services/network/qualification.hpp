@@ -195,6 +195,15 @@ inline void qualify(Client& client) {
             submit(0, i + 1, 128);
         }
         require(client.kick(), "batch wake");
+        // Shared bells and copied controls are independent paths. Observe SQ
+        // admission before asserting committed cancellation; socket FIFO used
+        // to provide this ordering accidentally through the copied kick byte.
+        const auto admitted = Client::now() + 5000000000;
+        while (__atomic_load_n(&client.lanes[0].cursor(2)->sequence, __ATOMIC_ACQUIRE) != submitted[0]) {
+            require(Client::now() < admitted, "committed TX admission fence");
+            const timespec pause{0, 1000000};
+            nanosleep(&pause, nullptr);
+        }
         Cancel committed{submitted[0], 0};
         require(client.rpc(0, ControlOperation::cancel, &committed, sizeof(committed)) == EALREADY,
                 "committed TX cancellation does not fabricate nontransmission");

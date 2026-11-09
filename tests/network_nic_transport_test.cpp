@@ -11,6 +11,13 @@ unsigned buffer_calls{};
 unsigned direction = 1;
 }
 
+// The host transport fixture does not park a guest task. Wake-count/race and
+// actual backing-key delivery are covered separately by directional-event tests.
+extern "C" int futex(uint32_t*, int operation, uint32_t count, const timespec*) {
+    assert(operation == TU_FUTEX_WAKE && count == INT32_MAX);
+    return 0;
+}
+
 extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* value) {
     if (operation == TU_NIC_QUEUE_ATTACH) {
         if (value->identity != 11) {
@@ -47,7 +54,7 @@ extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* valu
     return 0;
 }
 
-int main() {
+int main(int argc, char**) {
     Mappings failed;
     assert(failed.attach(0, 77) == -1 && !failed.value.identity && !failed.value.mapping[0]);
     failed.release();
@@ -81,7 +88,7 @@ int main() {
         memcpy(&response, wire, sizeof(response));
         assert(response.flags == 1 && response.error == expected && response.request == sequence);
     };
-    const Setup setup{16, 1, 1514, 16, 0, 0};
+    const Setup setup{16, 1, 1514, 16, argc > 1 ? shared_notifications : 0, 0};
     command(ControlOperation::setup, &setup, sizeof(setup));
     reply(0);
     for (unsigned i = 1; i <= 4; ++i) {

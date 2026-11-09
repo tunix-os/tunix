@@ -263,7 +263,8 @@ contracts live in `docs/service-dispatch.md` and `docs/service-authority-audit.m
 Follow `docs/service-notifications-plan.md` for approved notification, dependency
 and optional adapter-lifetime work. Preserve separate trust boundaries and keep
 hardware acceleration capability-gated. No networking or service-injected code.
-Read `docs/service-events.md` before changing combined event waits. They share
+Read `docs/service-events.md` before changing combined event waits. V1 keeps
+one shared predicate; V2 pins up to eight independent words and returns a bitmask. They share
 the ordinary futex FIFO/count semantics and poll readiness, pin shared backing
 by object/offset, and release subscriptions before stack/key/FD reclamation.
 The internal SharedEvent helper requires one consumer and cooperating producers;
@@ -371,9 +372,9 @@ executable mappings under W^X. Privileged operations must always enforce kernel
 role/grant ceilings independently of which code a service executes.
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
 stream=7 and network=8. The network bootstrap receives process/image-bound NIC
-scopes through START_NETWORK, never device grants. Read docs/nic.md before changing
+scopes through START_NETWORK, never device grants. Read docs/nic.md and docs/nic-notifications.md before changing
 its delegated-peer attestation, mandatory CLOEXEC or fork refusal. Queue CREATE/
-ATTACH binds six kernel-created objects with immutable per-peer mapping ceilings;
+ATTACH binds six disjoint components in two kernel-created objects with immutable per-peer mapping ceilings;
 shared backing pins outlive peer loss. DELEGATE_NIC requires init-to-network image
 lock ordering and explicit notification, never silent retargeting. Run the host
 NIC transport tests and test-nic-multi[-uefi] on both IOMMUs, with and without

@@ -10,6 +10,11 @@ NIC service instances can serve one network service. The opt-in N100
 policy; its hardware authority, firmware and pending native qualification are in
 [Realtek bring-up](rtl8169.md).
 
+Shared queue peers use [directional shared notifications](nic-notifications.md)
+for data/credit hints; copied control RPCs retain setup and retirement authority.
+The default needs no copied byte while its peer is unarmed. `NIC_SHARED_EVENTS=0`
+retains the copied-hint comparison path.
+
 ## Ownership and authority
 
 The signed `/bin/nic-drv` image has compiled role `TU_ROLE_NIC`, UID/GID 2,

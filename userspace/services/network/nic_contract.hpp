@@ -8,6 +8,7 @@ namespace network::nic {
  * These records contain no process pointers or DMA addresses.
  */
 constexpr uint32_t version = 1;
+constexpr uint64_t shared_notifications = 1; ///< SETUP feature: directional cursor-page bells.
 constexpr uint32_t min_entries = 16, max_entries = 4096;
 
 enum class Operation : uint16_t { transmit = 1, receive_post = 2 };
@@ -97,8 +98,8 @@ struct Control {
     uint64_t reserved[2];
 };
 
-/** Setup fixes one direction. Kernel enrollment supplies exactly six distinct shared objects:
- * SQ entries, SQ producer cursor, SQ consumer cursor, CQ entries and two cursors.
+/** Setup fixes one direction. Kernel enrollment supplies six disjoint components:
+ * SQ/CQ entries and cursors in two backing objects grouped by write owner.
  * SETUP carries no handles; ATTACH validates the bundle and authenticated peer.
  */
 struct Setup {
@@ -106,7 +107,7 @@ struct Setup {
     uint32_t direction; ///< 1=TX, 2=RX.
     uint32_t max_frame;
     uint32_t max_buffers;
-    uint64_t features; ///< Zero in initial version.
+    uint64_t features; ///< shared_notifications on the TX lane, zero for copied hints.
     uint64_t reserved;
 };
 

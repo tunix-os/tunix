@@ -10,6 +10,10 @@
 #include <time.h>
 #include <stdio.h>
 
+#ifndef TUNIX_NIC_SHARED_EVENTS
+#define TUNIX_NIC_SHARED_EVENTS 1
+#endif
+
 namespace network::nic {
 /** One owner per connection. Control RPCs use absolute deadlines and never replay
  * submitted operations on timeout. Data/CQ cursors remain caller-owned; a lost
@@ -17,6 +21,8 @@ namespace network::nic {
  */
 class Client {
     uint64_t sequence_[2]{};
+    tunix::service::DirectionalEvent notification_;
+    uint64_t last_notice_{};
 
 public:
     Client() = default;
@@ -156,7 +162,7 @@ public:
                 dprintf(2, "network-srv: create queue %u errno=%d\n", i, errno);
                 return false;
             }
-            Setup setup{16, i + 1, 1514, 16, 0, 0};
+            Setup setup{16, i + 1, 1514, 16, !i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0, 0};
             if (tokens && !i) {
                 const auto own = lanes[i].value.identity;
                 __atomic_store_n(&tokens[index], own, __ATOMIC_RELEASE);
@@ -182,12 +188,23 @@ public:
                 return false;
             }
         }
+        if (TUNIX_NIC_SHARED_EVENTS)
+            notification_.bind(lanes[0].notice(1), lanes[0].notice(2));
         return true;
     }
+
+    tunix::service::DirectionalEvent& notification() { return notification_; }
 
     bool kick() {
         if (profile::active)
             ++profile::active->values[profile::kicks];
+        if (notification_.active()) {
+            const auto before = notification_.wakes;
+            const auto error = notification_.publish();
+            if (profile::active)
+                profile::active->values[profile::nic_wakes] += notification_.wakes - before;
+            return !error;
+        }
         const char hint = 0;
         ssize_t result;
         do {
@@ -200,6 +217,25 @@ public:
     }
 
     bool notified(uint64_t deadline) {
+        if (notification_.active()) {
+            for (;;) {
+                notification_.capture();
+                if (notification_.predicate().expected != last_notice_) {
+                    last_notice_ = notification_.predicate().expected;
+                    return true;
+                }
+                if (notification_.arm()) return false;
+                auto spec = notification_.predicate();
+                pollfd control{fd, POLLIN, 0};
+                tunix_event_wait_many request{2, sizeof(request), uintptr_t(&spec), 1,
+                                              uintptr_t(&control), 1, 0, deadline, 0, 0};
+                const int result = tunix_wait_events_many(&request);
+                notification_.disarm();
+                if (result < 0 && errno == EINTR) continue;
+                if (result < 0 || control.revents) return false;
+                if (!request.event_ready) { errno = ETIMEDOUT; return false; }
+            }
+        }
         char byte;
         for (;;) {
             const auto result = recv(fd, &byte, 1, MSG_DONTWAIT);
@@ -218,6 +254,7 @@ public:
         if (fd >= 0)
             close(fd);
         fd = -1;
+        notification_.bind(nullptr, nullptr);
         for (auto& lane : lanes)
             lane.release();
     }
@@ -227,6 +264,7 @@ public:
             if (rpc(i, ControlOperation::close))
                 return false;
             lanes[i].release();
+            if (!i) notification_.bind(nullptr, nullptr);
         }
         if (shutdown(fd, SHUT_WR))
             return false;

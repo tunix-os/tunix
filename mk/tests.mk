@@ -86,6 +86,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: SMP lifecycle/fork/exit/exec stress passed' \
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: independent directional events and multi-word waits passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: shared rings passed' \
 	  --require 'userspace: SysV semaphore sets passed' \
@@ -608,6 +609,7 @@ test-service-launch-uefi: check-qemu
 	  --expect 'keytest: ready>' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: independent directional events and multi-word waits passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed' \
@@ -635,6 +637,7 @@ test-service-execution: check-qemu
 	  --require 'vfs: cold write preparation batches reads and preserves fallback passed' \
 	  --require 'vfs: full-page write preparation skips fills and preserves partial boundaries passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
+	  --require 'userspace: independent directional events and multi-word waits passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
@@ -2054,7 +2057,8 @@ test-nic-multi test-nic-multi-uefi: nic-multi-images
 test: test-network-nic-transport
 test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
 	$<
-$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/shared.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
+	$< shared
+$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2500,3 +2504,11 @@ test: test-clock-page
 $(BUILD_DIR)/tests/clock_page_test: tests/clock_page_test.cpp include/tunix/clock_page.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-directional-event
+test-directional-event: $(BUILD_DIR)/tests/directional_event_test
+	$<
+test: test-directional-event
+$(BUILD_DIR)/tests/directional_event_test: tests/directional_event_test.cpp userspace/services/directional_event.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

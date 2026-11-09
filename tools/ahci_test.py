@@ -113,6 +113,10 @@ def exercise_network_shell(qmp, serial, recovery=False):
                 ('ifdown lo', None), ('ip link show', 'lo: DOWN mtu'),
                 ('ifup -a', None), ('ip addr show', '127.0.0.1/8 dev lo'),
                 ('ip route show', None), ('ip neigh show', None)]
+    # Repeated idle snapshots exercise configuration wake/capture ordering with
+    # no packet traffic to hide a lost administrative wake. Keep this outside
+    # timed downloads and use the same production management path as the shell.
+    commands += [('ip neigh show', None)] * 16
     for command, expected in commands:
         start = len(serial.read_bytes())
         for char in command:

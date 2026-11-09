@@ -79,10 +79,13 @@ class Shared {
     Lane* deferred_{};
     bool reply_pending_{}, notify_{};
     uint64_t instance_;
+    tunix::service::DirectionalEvent notification_;
 
     void destroy(Lane*& lane) {
         if (!lane)
             return;
+        if (lane == lanes_[0])
+            notification_.bind(nullptr, nullptr);
         lane->ledger.close();
         lane->ledger.reclaim_retired(); // Outer loop has proved no outstanding private DMA.
         lane->~Lane();
@@ -113,6 +116,11 @@ public:
         reply_pending_ = notify_ = false;
     }
 
+    tunix::service::DirectionalEvent& notification() { return notification_; }
+    void capture() {
+        if (notification_.active()) notification_.capture();
+    }
+
     bool active() const {
         return lanes_[0] || lanes_[1];
     }
@@ -141,6 +149,10 @@ public:
             if (sent != ssize_t(length))
                 return false;
             reply_pending_ = false;
+        }
+        if (notify_ && notification_.active()) {
+            if (notification_.publish()) return false;
+            notify_ = false;
         }
         if (notify_) {
             const char byte = 0;
@@ -201,6 +213,8 @@ public:
                 request.setup.max_frame != max_frame || request.setup.max_buffers != 16 ||
                 lane->last)
                 return false;
+            if (request.setup.features & network::nic::shared_notifications)
+                notification_.bind(lane->mappings.notice(2), lane->mappings.notice(1));
             break;
         case Op::register_buffer: {
             if (lane->closing || lane->draining || !request.buffer.extent ||

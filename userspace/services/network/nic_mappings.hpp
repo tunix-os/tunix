@@ -2,6 +2,7 @@
 #include "nic_contract.hpp"
 #include <tunix/nic_queue.h>
 #include <sys/mman.h>
+#include "../directional_event.hpp"
 
 namespace network::nic {
 /** One local alias set. No destructor implies device retirement: the owner must
@@ -50,6 +51,11 @@ struct Mappings {
 
     Cursor* cursor(unsigned index) const {
         return reinterpret_cast<Cursor*>(value.mapping[index]);
+    }
+
+    /// Spare cache lines of the SQ producer/consumer pages; ring cursors stay unchanged.
+    tunix::service::DirectionalState* notice(unsigned component) const {
+        return reinterpret_cast<tunix::service::DirectionalState*>(value.mapping[component] + 64);
     }
 
     Completion* completions() const {

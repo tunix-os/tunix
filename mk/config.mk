@@ -129,6 +129,10 @@ CPPFLAGS += -DTUNIX_WORKER_MIGRATION_TEST=$(WORKER_MIGRATION_TEST)
 # Explicit comparison knobs; production defaults change only after measurement.
 NETWORK_DIRECT_SPINS ?= 1
 NIC_BATCH ?= 0
+NIC_SHARED_EVENTS ?= 1
+ifeq ($(filter $(NIC_SHARED_EVENTS),0 1),)
+$(error NIC_SHARED_EVENTS must be 0 or 1)
+endif
 NETWORK_CHECKSUM_AVX2 ?= 1
 ifeq ($(filter $(NETWORK_DIRECT_SPINS),1 4 8 32 128),)
 $(error NETWORK_DIRECT_SPINS must be 1, 4, 8, 32 or 128)

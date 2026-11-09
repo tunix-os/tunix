@@ -75,6 +75,17 @@ public:
         return 0;
     }
 
+    int wait_many(DirectionalEvent** peers, unsigned peers_count, pollfd* fds,
+                  unsigned count, uint64_t deadline, bool& event_ready,
+                  bool fast_rescan = false) {
+        if (!state_) {
+            errno = EINVAL; // Multi-source peers require the explicitly shared backend.
+            return -1;
+        }
+        return SharedEvent{*state_}.wait_many(observed_, peers, peers_count, fds,
+                                            count, deadline, event_ready, fast_rescan);
+    }
+
     int wait(pollfd* fds, unsigned count, uint64_t deadline, bool& event_ready) {
         event_ready = false;
         if (state_)

@@ -89,7 +89,7 @@ exchanging setup records. No caller-provided shared object can replace a queue p
 
 | Operation | Request payload / handles | Success condition |
 | --- | --- | --- |
-| SETUP | Setup / no handles | Exact kernel-enrolled six-object bundle attached through the authenticated transport |
+| SETUP | Setup / no handles | Exact kernel-enrolled six-component bundle attached through the authenticated transport |
 | REGISTER_BUFFER | RegisterBuffer / one shared object | New nonzero ID and checked nonempty interval registered for the queue direction |
 | UNREGISTER_BUFFER | RegisterBuffer with only buffer nonzero / none | No in-flight lease or queued terminal result references it; otherwise EBUSY |
 | CANCEL | Cancel / none | Exact live target selected before commitment; target CQE will carry ECANCELED |
@@ -102,16 +102,21 @@ publication and cannot resume it; only CLOSE may follow. A fence below already
 consumed work is invalid. Completion draining must continue during DRAIN; waiting
 for its response while refusing to consume the CQ can deadlock and is forbidden.
 The receiver reserves a control-reply slot independent of data completion credit.
-Only one control RPC is outstanding per connection. One-byte zero scan hints are
-separate coalescible notifications; even a deferred DRAIN accepts these hints.
+Only one control RPC is outstanding per connection. SETUP may select directional shared notifications on the TX lane; see
+`docs/nic-notifications.md` for counter/ticket ownership and park ordering. Zero
+features retain one-byte zero scan hints. Both modes accept hints during deferred
+DRAIN. Control and shared hint paths have no mutual FIFO ordering.
 No blocking RPC or allocation occurs under shared queue/descriptor table locks.
 
 Initial shared-object mappings must cover exactly the negotiated ring extents:
 entries*64 bytes of records and one page per cursor. Entry arrays are page-rounded;
 unused tail bytes are never descriptors. Cursor pages require zero reserved bytes.
 The producer can write only its entries/cursor pages, the consumer only its cursor;
-CQ reverses these roles. Objects must be distinct and have no unauthorized writable
-aliases under the trusted binding policy. Queue state remains private to each peer.
+CQ reverses these roles. Components have disjoint extents in two backing objects grouped by write owner;
+there are no unauthorized writable aliases under the trusted binding policy.
+The first cursor cache line keeps zero reserved bytes. Negotiated directional
+notification state occupies cache lines at offsets 64 and 128 of the SQ cursor
+pages, outside that cursor record. Queue state remains private to each peer.
 Buffer registration forbids overlapping intervals of the same backing object,
 including aliases under different handles, until prior registration is retired.
 

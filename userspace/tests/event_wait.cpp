@@ -75,6 +75,115 @@ void fanout(tunix::service::EventState* state) {
     puts("userspace: combined event fanout 16 owners passed");
 }
 
+// Independent producer words are never placed in the private aggregate's page.
+// This tests readonly consumer aliases and real multi-key futex enrollment.
+void independent_events(tunix::service::EventState* aggregate) {
+    using namespace tunix::service;
+    const int object = tunix_shm_create(4096, O_CLOEXEC);
+    check(object >= 0, "directional backing");
+    auto* own = static_cast<DirectionalState*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                                                    MAP_SHARED, object, 0));
+    auto* alias = static_cast<DirectionalState*>(mmap(nullptr, 4096, PROT_READ,
+                                                     MAP_SHARED, object, 0));
+    check(own != MAP_FAILED && alias != MAP_FAILED, "directional readonly alias");
+    auto* a = new (&own[0]) DirectionalState{};
+    auto* b = new (&own[1]) DirectionalState{};
+    DirectionalEvent consumer, producer;
+    consumer.bind(a, &alias[1]);
+    producer.bind(b, &alias[0]);
+    tunix_event_spec specs[TUNIX_EVENT_MAX_WORDS]{{uintptr_t(&aggregate->sequence), 0},
+                             {uintptr_t(&alias[1].sequence), 0}};
+    __atomic_store_n(&b->sequence, uint64_t(1) << 32, __ATOMIC_RELEASE);
+    tunix_event_wait_many request{2, sizeof(request), uintptr_t(specs), 2, 0, 0, 0, 0, 0, 0};
+    specs[0].expected = SharedEvent{*aggregate}.observe();
+    check(!tunix_wait_events_many(&request) && request.event_ready == 2, "multi full-width mask");
+    for (unsigned i = 2; i < TUNIX_EVENT_MAX_WORDS; ++i) {
+        new (&own[i]) DirectionalState{};
+        specs[i] = {uintptr_t(&alias[i].sequence), 0};
+    }
+    __atomic_store_n(&own[7].sequence, uint64_t(1), __ATOMIC_RELEASE);
+    request.event_ready = 0;
+    request.event_count = 8;
+    check(!tunix_wait_events_many(&request) && request.event_ready == 130, "multi maximum ready mask");
+    __atomic_store_n(&own[7].sequence, uint64_t(0), __ATOMIC_RELEASE);
+    request.event_ready = 0;
+    request.event_count = 9;
+    check(tunix_wait_events_many(&request) == -1 && errno == EINVAL, "multi count bound");
+    request.event_count = 2;
+    const uint64_t private_word = 0;
+    specs[1].address = uintptr_t(&private_word);
+    for (unsigned i = 0; i < 32; ++i)
+        check(tunix_wait_events_many(&request) == -1 && errno == EINVAL, "multi partial admission cleanup");
+    specs[1].address = uintptr_t(&alias[1].sequence);
+    auto* read_only = static_cast<tunix_event_wait_many*>(mmap(nullptr, 4096,
+        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(read_only != MAP_FAILED, "multi copyout fixture");
+    *read_only = request;
+    check(!mprotect(read_only, 4096, PROT_READ), "multi request protection");
+    for (unsigned i = 0; i < 16; ++i)
+        check(tunix_wait_events_many(read_only) == -1 && errno == EFAULT, "multi copyout cleanup");
+    munmap(read_only, 4096);
+    specs[1].expected = uint64_t(1) << 32;
+    int control[2];
+    check(!pipe2(control, O_NONBLOCK | O_CLOEXEC), "multi control pipe");
+    pollfd fd{control[0], POLLIN, 0};
+    request.descriptors = uintptr_t(&fd);
+    request.count = 1;
+    check(write(control[1], "x", 1) == 1 && tunix_wait_events_many(&request) == 1 &&
+          !request.event_ready && (fd.revents & POLLIN), "multi descriptor readiness");
+    char byte;
+    check(read(control[0], &byte, 1) == 1, "multi drain control");
+    const int limited = dup(control[0]);
+    check(limited >= 0 && !tunix_fd_rights_limit(limited, TU_RIGHT_READ), "multi limited FD");
+    fd.fd = limited;
+    request.event_ready = 0;
+    check(tunix_wait_events_many(&request) == -1 && errno == EPERM, "multi FD rights cleanup");
+    close(limited);
+    fd.fd = control[0];
+    __atomic_store_n(&b->sequence, uint64_t(0), __ATOMIC_RELEASE);
+    pthread_t thread;
+    check(!pthread_create(&thread, nullptr, [](void* p) -> void* {
+        auto& event = *static_cast<DirectionalEvent*>(p);
+        for (unsigned i = 0; i < 256; ++i) {
+            const timespec delay{0, 100000};
+            nanosleep(&delay, nullptr);
+            check(!event.publish(), "directional publish");
+        }
+        return nullptr;
+    }, &producer), "directional producer");
+    SharedEvent local{*aggregate};
+    auto* peer = &consumer;
+    for (;;) {
+        const auto observed = local.observe();
+        consumer.capture();
+        if (consumer.predicate().expected == 256) break;
+        bool changed;
+        check(local.wait_many(observed, &peer, 1, &fd, 1, deadline(), changed) >= 0 && changed,
+              "multi directional park race");
+    }
+    check(!pthread_join(thread, nullptr), "directional join");
+    // Fast-rescan is an internal opt-in: a changed predicate may bypass FD
+    // inspection. Production NIC loops owe a separate bounded lifetime check.
+    consumer.capture();
+    check(!producer.publish(), "fast rescan publication");
+    pollfd invalid{INT32_MAX, POLLIN, POLLERR};
+    bool fast_changed;
+    check(!local.wait_many(local.observe(), &peer, 1, &invalid, 1, deadline(), fast_changed, true) &&
+          fast_changed && !invalid.revents, "changed event avoids kernel FD inspection");
+    check(local.wait_many(local.observe(), &peer, 1, &invalid, 1, deadline(), fast_changed) == 1 &&
+          (invalid.revents & POLLNVAL), "ordinary multi wait still inspects FDs");
+    close(control[1]);
+    consumer.capture();
+    bool changed;
+    check(local.wait_many(local.observe(), &peer, 1, &fd, 1, deadline(), changed) == 1 &&
+          (fd.revents & POLLHUP), "multi idle closure");
+    close(control[0]);
+    munmap(alias, 4096);
+    munmap(own, 4096);
+    close(object);
+    puts("userspace: independent directional events and multi-word waits passed");
+}
+
 void handler(int) {}
 void* interrupt(void* pointer) {
     const timespec delay{0, 10000000};
@@ -202,6 +311,7 @@ extern "C" void event_wait_tests(int mode) {
     check(event.wait(event.observe(), &fd, 1, deadline(), changed) == 1 &&
               (fd.revents & POLLHUP), "idle control closure");
     close(control[0]);
+    independent_events(state);
     fanout(state);
     munmap(state, 4096);
     close(object);

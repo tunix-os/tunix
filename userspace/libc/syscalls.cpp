@@ -1202,6 +1202,10 @@ int clone(int (*fn)(void*), void* stack, int flags, void* arg, pid_t* ptid, void
 extern "C" int tunix_wait_events(struct tunix_event_wait* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
+extern "C" int tunix_wait_events_many(struct tunix_event_wait_many* request) {
+    return call(TU_EVENT_WAIT, pointer(request));
+}
+
 
 int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {
     return call(TU_FUTEX, pointer(a), op, value, pointer(timeout));

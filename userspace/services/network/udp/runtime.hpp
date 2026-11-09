@@ -504,10 +504,19 @@ class Runtime {
             __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
             Output pending[16];
             uint64_t waits = 0, timed = 0;
+            unsigned control_turn = 0;
 #if TUNIX_NETWORK_BENCHMARK
             uint64_t timer_late = 0, timer_late_max = 0, timer_late_ns = 0;
 #endif
             for (;;) {
+                // Capture before ALL work predicates, including administrative
+                // phases. Capturing after a phase check can absorb its wake and
+                // park an idle owner while the manager waits for its phase ACK.
+                for (auto& link : links)
+                    if (link.internet && link.client.notification().active())
+                        link.client.notification().capture();
+                if (event.prepare_scan())
+                    fatal();
                 const auto fence = __atomic_load_n(&runtime.recovery_fence_, __ATOMIC_ACQUIRE);
                 if (fence && !recovery_fenced) {
                     if (!ids.recovery_fenced(fence))
@@ -525,8 +534,6 @@ class Runtime {
                 profile::Turn measurement(
                     __atomic_load_n(&runtime.profile_enabled_, __ATOMIC_ACQUIRE), profile_local,
                     profile_published);
-                if (event.prepare_scan())
-                    fatal();
 #if TUNIX_NETWORK_BENCHMARK
                 // Earliest real protocol deadline at turn entry. Zero means
                 // immediate local work, not a timer, and is excluded.
@@ -739,7 +746,7 @@ class Runtime {
                                            binding.owner);
                     }
                     // Hints are advisory; drain them without blocking timer work.
-                    for (unsigned budget = 0; budget < 32; ++budget) {
+                    for (unsigned budget = 0; !client.notification().active() && budget < 32; ++budget) {
                         char hint[2];
                         const auto got = recv(client.fd, hint, sizeof(hint), MSG_DONTWAIT);
                         if (got < 0 && errno == EAGAIN)
@@ -777,6 +784,23 @@ class Runtime {
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
                 streams.tick(nic::Client::now(), [&](socket::Message& m) { publish(m); });
+                // An idle owner observes closure in its combined wait. Under
+                // sustained traffic, bound lifetime checks too: one busy NIC
+                // must not hide another NIC's dead control connection forever.
+                if (++control_turn == 64) {
+                    control_turn = 0;
+                    pollfd control[2];
+                    for (unsigned i = 0; i < 2; ++i)
+                        control[i] = {links[i].internet ? links[i].client.fd : -1, POLLIN, 0};
+                    const int inspected = poll(control, 2, 0);
+                    if (inspected < 0 && errno != EINTR) fatal();
+                    if (inspected >= 0)
+                        for (unsigned i = 0; i < 2; ++i)
+                            if ((control[i].revents & (POLLERR | POLLHUP | POLLNVAL)) ||
+                                (links[i].client.notification().active() &&
+                                 (control[i].revents & POLLIN)))
+                                fatal();
+                }
                 if (__atomic_load_n(&runtime.stop_, __ATOMIC_ACQUIRE) &&
                     runtime.commands_[index].drained())
                     break;
@@ -810,8 +834,17 @@ class Runtime {
                     measurement.phase(profile::wait_ticks);
                     if (profile::active)
                         ++profile_local.values[profile::waits];
-                    if (event.wait(descriptors, 2, deadline, ready) < 0 && errno != EINTR)
+                    tunix::service::DirectionalEvent* peers[2];
+                    unsigned peer_count = 0;
+                    for (auto& link : links)
+                        if (link.internet && link.client.notification().active())
+                            peers[peer_count++] = &link.client.notification();
+                    if (event.wait_many(peers, peer_count, descriptors, 2, deadline, ready, true) < 0 && errno != EINTR)
                         fatal();
+                    for (unsigned i = 0; i < 2; ++i)
+                        if (links[i].internet && links[i].client.notification().active() &&
+                            (descriptors[i].revents & POLLIN))
+                            fatal(); // No unsolicited copied records in shared notification mode.
                     for (const auto& descriptor : descriptors)
                         if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
                             fatal();

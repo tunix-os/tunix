@@ -230,11 +230,21 @@ bool Worker::connection(int fd) {
         // Capture before every queue scan; a dispatcher IRQ during that scan
         // must prevent the following event wait from sleeping indefinitely.
         const auto observed = event().observe();
+        shared.capture();
         if (stopped()) return true;
         if (shared_client && (!shared.tick(hardware) || !shared.flush(fd))) return false;
         pollfd input{fd, short((!shared_client || shared.input() ? POLLIN : 0) |
                               (shared_client && shared.output() ? POLLOUT : 0)), 0};
-        if (!wait(observed, &input, 1, UINT64_MAX)) return stopped();
+        if (shared.notification().active()) {
+            auto* peer = &shared.notification();
+            bool ready;
+            ++waits;
+            sample();
+            const auto result = event().wait_many(observed, &peer, 1, &input, 1, UINT64_MAX, ready,
+                                                   (waits & 63) != 0);
+            if (stopped()) return true;
+            if (result < 0 && errno != EINTR) return false;
+        } else if (!wait(observed, &input, 1, UINT64_MAX)) return stopped();
         if (!(input.revents & (POLLIN | POLLHUP | POLLERR))) continue;
         if (shared_client && !shared.input()) continue;
         iovec vector{message, sizeof(message)};
