@@ -4,12 +4,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from nic_test import verify_placement, verify_idle
+from nic_test import verify_placement, verify_idle, verify_nic_groups
 
 
 def transcript(owners, cpus):
     return ''.join(f'network-srv: worker={i} cpu={i % cpus} socket-owners={owners} '
-                   f'NICs={nics} placement verified\n'
+                   f'NICs={nics} scheduler-managed\n'
                    for nics in (2, 1) for i in range(max(owners, nics)))
 
 
@@ -19,6 +19,24 @@ class Placement(unittest.TestCase):
             for cpus in (2, 4, 8, 16):
                 result = verify_placement(transcript(owners, cpus), owners, cpus)
                 self.assertEqual(result['socket_owners'], owners)
+
+    def test_scheduler_managed_workers(self):
+        # A migration-capable worker can start on any online CPU; repeated CPUs
+        # are valid and do not change the worker/queue ownership checks.
+        text = transcript(4, 2)
+        self.assertEqual(verify_placement(text, 4, 2)['socket_owners'], 4)
+        with self.assertRaises(RuntimeError):
+            verify_placement(text.split('\n', 1)[1], 4, 2)
+
+    def test_scheduler_managed_nic_queues(self):
+        text = ('nic: backend=virtio-net DMA-bytes=8192 queue-pairs=2 instance=9\n'
+                'nic: instance=9 queue=0 cpu=1 scheduler-managed\n'
+                'nic: instance=9 queue=1 cpu=1 scheduler-managed\n')
+        self.assertEqual(len(verify_nic_groups(text, 2, 2)[9]['workers']), 2)
+        for bad in (text.rsplit('nic:', 1)[0], text + text.splitlines()[1],
+                    text.replace('cpu=1', 'cpu=2')):
+            with self.assertRaises(RuntimeError):
+                verify_nic_groups(bad, 2, 2)
 
     def test_idle_evidence(self):
         for owners in (1, 2, 4, 8, 16):
@@ -34,7 +52,8 @@ class Placement(unittest.TestCase):
         good = transcript(4, 4)
         bad = ['', good.split('\n', 1)[1], good + good.splitlines()[0],
                good.replace('cpu=3', 'cpu=4'), good.replace('socket-owners=4', 'socket-owners=8'),
-               good.replace('worker=3', 'worker=4'), good.replace('NICs=2', 'NICs=3')]
+               good.replace('worker=3', 'worker=4'), good.replace('NICs=2', 'NICs=3'),
+               good.replace('scheduler-managed', 'placement verified')]
         for text in bad:
             with self.assertRaises(RuntimeError):
                 verify_placement(text, 4, 4)

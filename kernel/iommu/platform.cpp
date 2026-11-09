@@ -32,26 +32,28 @@ size_t count;
 bool success;
 bool physical_n100;
 
-struct FaultIntake {
+struct FaultConsumer {
     Engine* engine;
     irq::Message message;
     thread::Completion event;
 };
 
-constinit FaultIntake intake[max_units]{};
+constinit FaultConsumer intake[max_units]{};
 
 void fault_irq(void* p) {
-    auto& state = *static_cast<FaultIntake*>(p);
+    auto& state = *static_cast<FaultConsumer*>(p);
     state.engine->begin_fault_intake();
     state.engine->mask_fault_interrupt();
     state.event.signal();
 }
 
 void fault_worker(void* p) {
-    auto& state = *static_cast<FaultIntake*>(p);
+    thread::verify_migratable_worker("platform-fault");
+    auto& state = *static_cast<FaultConsumer*>(p);
     for (;;) {
         state.event.wait();
         state.event.reset();
+        const auto intake = state.engine->begin_fault_intake();
         Fault records[16];
         size_t count = 0;
         bool overflow = false;
@@ -71,16 +73,16 @@ void fault_worker(void* p) {
         }
         if (overflow) {
             block::contain(state.engine);
-            state.engine->end_fault_intake();
+            state.engine->end_fault_intake(intake);
             KLOG(error, "iommu", "kernel unit overflow; DMA retained, engine stays protected");
             return; // Lost fault ownership: keep unit fault source masked.
         }
-        state.engine->end_fault_intake();
+        state.engine->end_fault_intake(intake);
         if (!state.engine->unmask_fault_interrupt()) {
             block::contain();
             debug::panic("iommu", "fault rearm failed; backing retained");
         }
-        if (state.engine->fault_pending())
+        if (state.engine->fault_pending() || state.engine->fault_intake_active())
             fault_irq(&state);
     }
 }
@@ -195,7 +197,7 @@ void initialize(void*) {
         auto& state = intake[i];
         state.engine = &engines[i];
         if (!irq::create_message(state.message, fault_irq, &state) ||
-            !thread::create(fault_worker, &state, {0}) ||
+            !thread::create(fault_worker, &state) ||
             !engines[i].configure_fault_interrupt(state.message.vector,
                                                   x86::current_cpu().apic_id.value)) {
             return;

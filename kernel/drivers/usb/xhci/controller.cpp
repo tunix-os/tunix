@@ -22,12 +22,14 @@ void write(Controller& c, unsigned at, uint32_t value) {
 
 void interrupt(void* context) {
     auto& c = *static_cast<Controller*>(context);
-    __atomic_add_fetch(&c.interrupts, uint64_t(1), __ATOMIC_RELEASE);
-    c.wake.wake_one();
-    // Only acknowledge status here. Boot test owns ring consumption; the later
-    // runtime worker will own parsing and transfer completion dispatch.
+    // Complete/flush source acknowledgement before publishing to a worker on
+    // another CPU. It can advance ERDP immediately; waking first could clear a
+    // newer pending event with this IRQ's late W1C write.
     write(c, c.capability.operation + 4, 1u << 3);
     write(c, c.capability.runtime + 0x20, 3);
+    (void)read(c, c.capability.runtime + 0x20);
+    __atomic_add_fetch(&c.interrupts, uint64_t(1), __ATOMIC_RELEASE);
+    c.wake.wake_one(); // Ring consumption remains the sole worker's job.
 }
 
 device::ControllerControl io(Controller& c) {
@@ -252,7 +254,7 @@ bool startup_test() {
             !inventory::controller(c.ordinal, true))
             return false;
         if (c.persistent) {
-            if (!thread::create(worker, &c, {0}))
+            if (!thread::create(worker, &c))
                 return false;
             continue;
         }

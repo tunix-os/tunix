@@ -1508,14 +1508,10 @@ bool usage_times(Thread& t, account::Usage& out, bool force_rpc) {
 
 // Changing affinity requests a handoff; it does not move an executing stack.
 // Pinned timed waiters complete cancellation on their previous CPU first.
-bool set_affinity(Thread& t, CpuMask mask) {
-    if (!mask || (mask & ~online_mask()))
-        return false;
-    LockedIrq guard(t.lock);
-    if (t.worker || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::dead ||
-        __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::retired ||
-        __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free)
-        return false;
+namespace {
+// t.lock held; all scheduler publication follows the same path for explicit
+// requests and restoration after a temporary control scope.
+void apply_affinity(Thread& t, CpuMask mask) {
     __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
 #if TUNIX_SCHED_SHARED
     shared_affinity(t);
@@ -1532,7 +1528,55 @@ bool set_affinity(Thread& t, CpuMask mask) {
     for (unsigned i = 0; i < smp::online_count(); ++i)
         if (mask & (1ull << i))
             kick({i});
+}
+}
+
+bool set_affinity(Thread& t, CpuMask mask) {
+    if (!mask || (mask & ~online_mask()))
+        return false;
+    LockedIrq guard(t.lock);
+    if (t.worker || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::dead ||
+        __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::retired ||
+        __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free)
+        return false;
+    if (t.bsp_scopes)
+        t.affinity_restore = mask;
+    else
+        apply_affinity(t, mask);
     return true;
+}
+
+CpuMask requested_affinity(Thread& t) {
+    LockedIrq guard(t.lock);
+    return t.bsp_scopes ? t.affinity_restore : t.affinity;
+}
+
+BspControlScope::BspControlScope() : thread_(current()) {
+    if (!thread_ || !preempt::can_block() || thread_->worker)
+        debug::panic("irq-control", "invalid BSP control scope");
+    {
+        LockedIrq guard(thread_->lock);
+        if (!thread_->bsp_scopes) {
+            thread_->affinity_restore = thread_->affinity;
+            apply_affinity(*thread_, 1);
+        }
+        if (thread_->bsp_scopes == UINT32_MAX)
+            debug::panic("irq-control", "BSP scope nesting overflow");
+        ++thread_->bsp_scopes;
+    }
+    while (x86::current_cpu().id.value)
+        reschedule();
+}
+
+BspControlScope::~BspControlScope() {
+    LockedIrq guard(thread_->lock);
+    if (current() != thread_ || !thread_->bsp_scopes)
+        debug::panic("irq-control", "invalid BSP scope release");
+    if (!--thread_->bsp_scopes) {
+        const auto mask = thread_->affinity_restore;
+        thread_->affinity_restore = 0;
+        apply_affinity(*thread_, mask);
+    }
 }
 
 bool in_deferred() {
@@ -1560,6 +1604,36 @@ void wake_worker() {
     if (!worker_started())
         preempt::request(); // Bootstrap drains run on idle.
 }
+
+#if TUNIX_WORKER_MIGRATION_TEST
+void verify_migratable_worker(const char* role) {
+    auto& task = *current();
+    const auto mask = affinity(task);
+    if (mask != online_mask())
+        debug::panic("worker-migration", "ordinary worker has restricted affinity");
+    auto move = [&](unsigned cpu) {
+        if (!set_affinity(task, 1ull << cpu))
+            debug::panic("worker-migration", "affinity update failed");
+        const auto limit = clock::now() + 2000000000;
+        while (x86::current_cpu().id.value != cpu) {
+            if (clock::now() >= limit)
+                debug::panic("worker-migration", "handoff timed out");
+            yield();
+        }
+    };
+    move(0);
+    // Leave a real CPU-local timeout behind before moving this production
+    // worker's stack. Normal completion/IRQ work then starts on the other CPU.
+    if (!sleep_until(clock::now() + 1000000))
+        debug::panic("worker-migration", "timer retirement failed");
+    const auto destination = smp::online_count() - 1;
+    move(destination);
+    if (!set_affinity(task, mask))
+        debug::panic("worker-migration", "mask restore failed");
+    KLOG(info, "worker-migration", "%s timeout and CPU handoff passed CPUs=%u",
+         role, uint64_t(smp::online_count()));
+}
+#endif
 
 // Workers are CPU-affine consumers of that CPU's deferred queue. Before
 // publication, early boot drains the queue directly instead.

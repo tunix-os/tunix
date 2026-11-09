@@ -52,7 +52,7 @@ struct Task {
     Task* retire_next = nullptr;
     SpinLock retirement_lock;
     bool reap_waiting = false;
-    unsigned reaper_cpu = 0;
+    unsigned reaper_queue = 0; ///< Retirement shard; consumer CPU may change.
     bool visible = false, retiring = false;
     thread::WaitQueue* interrupt_wait = nullptr; // Pinned by InterruptWait registration.
     int32_t tid = 0;
@@ -154,7 +154,7 @@ struct Process {
     Task* tasks = nullptr;
     unsigned task_count = 0, live_tasks = 0, parked_tasks = 0;
     Process* finalize_next = nullptr;
-    unsigned finalize_cpu = 0;
+    unsigned finalize_queue = 0; ///< Original task-retirement shard, not a CPU binding.
     bool controller_done = false;
     State state = State::building;
     bool dying = false, stopped = false, executed = false;

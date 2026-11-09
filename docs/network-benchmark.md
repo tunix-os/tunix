@@ -4,7 +4,10 @@ The N7 harness measures the application, network service and two protected moder
 virtio NIC services together. It uses exactly two KVM vCPUs and a native Linux echo
 peer in an explicit fresh `unshare -Urn` network namespace. It neither configures
 host interfaces/routes nor sends packets to an external network. Logical owner
-count is concurrency, not a claim of that many dedicated cores.
+count is concurrency, not a claim of that many dedicated cores. The explicit
+`NETWORK_BENCHMARK=1` image pins stack/NIC workers for this comparison; ordinary
+builds leave worker placement to the scheduler. Historical pinned measurements
+must not be described as current production placement.
 
 ## Workloads and interpretation
 

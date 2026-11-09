@@ -87,7 +87,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::stream) == TU_ROLE_STREAM &&
               uint32_t(service_image::Role::network) == TU_ROLE_NETWORK);
 
-// Permanent CPU-local queues own creator references after off-stack publication.
+// Permanent retirement shards own creator references after off-stack publication.
+// Consumer identity follows the explicit queue pointer, not its current CPU.
 struct alignas(64) Reaper {
     SpinLock lock;
     Task* tasks = nullptr;
@@ -129,7 +130,7 @@ void revoke_service(Process& p) {
 }
 
 void enqueue_task(Task& task) {
-    auto& queue = reapers[task.reaper_cpu];
+    auto& queue = reapers[task.reaper_queue];
     {
         LockedIrq guard(queue.lock);
         task.retire_next = nullptr;
@@ -1074,6 +1075,7 @@ bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
 
 void reap_task(Task& task) {
     auto& p = *task.process;
+    const auto completion_queue = task.reaper_queue;
     {
         LockedIrq guard(p.tasks_lock);
         if (!task.retiring) {
@@ -1085,7 +1087,7 @@ void reap_task(Task& task) {
         LockedIrq guard(task.retirement_lock);
         if (__atomic_load_n(&task.references, __ATOMIC_ACQUIRE) != 1) {
             task.reap_waiting = true;
-            __atomic_add_fetch(&reapers[task.reaper_cpu].waiting, 1u, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&reapers[task.reaper_queue].waiting, 1u, __ATOMIC_RELEASE);
             return;
         }
     }
@@ -1132,8 +1134,10 @@ void reap_task(Task& task) {
     release_owned_space(*retired_space);
     terminal_owner_exit(p);
     reparent_children(p);
-    // Transfer the final task's process pin through the BSP controller phase.
-    p.finalize_cpu = x86::current_cpu().id.value;
+    // Transfer the final task's process pin through controller cleanup; individual
+    // IRQ operations enter their own BSP scope.
+    // Return to the originating shard, even if its consumer migrated.
+    p.finalize_queue = completion_queue;
     enqueue_process(p, 0);
 }
 
@@ -1141,7 +1145,7 @@ void finalize_process(Process& p) {
     if (!p.controller_done) {
         release_interrupts(p.pid);
         p.controller_done = true;
-        enqueue_process(p, p.finalize_cpu);
+        enqueue_process(p, p.finalize_queue);
         return;
     }
     // All user threads have been reaped: the process owner has no writers.
@@ -1191,6 +1195,7 @@ bool reap_one(Reaper& queue, bool prefer_process) {
 }
 
 void reaper_worker(void* context) {
+    thread::verify_migratable_worker("process-reaper");
     auto& queue = *static_cast<Reaper*>(context);
     for (;;) {
         for (unsigned budget = 0; budget < 32; ++budget)
@@ -1260,7 +1265,7 @@ void retire_task(void* pointer) {
     auto& task = *static_cast<Task*>(pointer);
     task.charge.retire();
     task.shadow_charge.retire();
-    task.reaper_cpu = x86::current_cpu().id.value;
+    task.reaper_queue = x86::current_cpu().id.value;
     enqueue_task(task);
 }
 
@@ -1271,7 +1276,7 @@ void put_task(Task& task) {
         debug::panic("user", "invalid task lease release");
     if (old == 2 && task.reap_waiting) {
         task.reap_waiting = false;
-        __atomic_sub_fetch(&reapers[task.reaper_cpu].waiting, 1u, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&reapers[task.reaper_queue].waiting, 1u, __ATOMIC_RELEASE);
         enqueue_task(task);
     }
 }
@@ -2242,7 +2247,7 @@ bool start() {
                    retirement_lease_test();
 #endif
                    for (unsigned i = 1; i < smp::online_count(); ++i)
-                       if (!thread::create(reaper_worker, &reapers[i], {i}))
+                       if (!thread::create(reaper_worker, &reapers[i]))
                            debug::panic("user", "retirement worker allocation failed");
                    auto* p = prepare_process(nullptr, 0);
                    if (!p)
@@ -2291,6 +2296,10 @@ bool start() {
                    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
                    thread::start(*task->thread);
                    console::printf("userspace: init PID=%u ring 3 ready\n", uint64_t(p->pid));
+                   // Bootstrap needed BSP route control; retirement owns an
+                   // explicit queue and enters BSP scopes only when necessary.
+                   if (!thread::set_affinity(*thread::current(), x86::cpu_bits(smp::online_count())))
+                       debug::panic("user", "reaper affinity release failed");
                    reaper_worker(&reapers[0]);
                },
                nullptr, {0}) != nullptr;

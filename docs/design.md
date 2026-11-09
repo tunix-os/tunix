@@ -56,7 +56,10 @@ is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
 Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown
 topology; placement now prefers idle physical cores and applies bounded LLC affinity.
 Native [thread affinity](thread-affinity.md) permits same-process placement within
-an immutable process CPU ceiling. NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
+an immutable process CPU ceiling. Ordinary services and drivers leave placement
+to the scheduler rather than assigning one core per service; logical queue/socket
+owners are worker identities that survive CPU migration. Fixed placement is an
+explicit benchmarking condition. NUMA placement and SMT capacity weighting remain deferred. Performance-only scheduler diagnostics and
 controlled benchmarks are described in [the comparison report](scheduler-comparison.md).
 
 An opt-in [kernel block layer](storage.md) with AHCI and [NVMe](nvme.md) backends now supports isolated virtual

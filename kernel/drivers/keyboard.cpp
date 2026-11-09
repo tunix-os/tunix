@@ -134,6 +134,7 @@ bool available(void*) {
 }
 
 void worker(void*) {
+    thread::verify_migratable_worker("ps2");
     for (;;) {
         events.wait(available, nullptr);
         uint8_t bytes[capacity];
@@ -218,7 +219,7 @@ bool initialize() {
         return false;
     }
 #endif
-    auto* thread = thread::create(worker, nullptr, {0});
+    auto* thread = thread::create(worker, nullptr);
     // Driver is permanent: its creator reference and route storage remain owned
     // by the kernel. Opening/closing a terminal never starts/stops this worker.
     ready = thread && keyboard_command(0xf4) && command(0x60) &&

@@ -149,7 +149,7 @@ performance results. Evidence lives under `build/busybox-root/httpget-results/`.
 
 ### Bulk-transfer investigation (9950X, QEMU NAT)
 
-An 8-MiB local HTTP peer exposed burst loss in the common NIC transport: it
+An earlier 8-MiB local HTTP peer exposed burst loss in the common NIC transport: it
 consumed completed hardware RX descriptors even when no shared receive request
 was posted, then discarded those frames. The fix retains completed frames until
 credits return. This is bounded backpressure, not additional DMA authority or an
@@ -171,11 +171,10 @@ time inside file writes fell from 0.95–0.99 seconds to 0.65–0.72 seconds wit
 batching; application write calls fell from 2342 to 128. This motivates the
 64-KiB default without claiming the filesystem is now fully optimized.
 
-The VFS also issued a second ext2 sync after every mutation, although the mutator
-already commits and flushes before returning success. Removing that duplicate
-barrier preserves synchronous durability. Ext2 still commits bounded edits per
-filesystem block; asynchronous/batched filesystem transactions remain separate
-work. TCP retains a 32-KiB receive buffer and no local window scaling. QEMU NAT
+At the time of that investigation, the VFS also issued a duplicate ext2 sync
+after each mutation. That historical synchronous implementation has since been
+replaced by buffered writes, writeback and explicit synchronization; see
+[VM and storage cache](vm-cache.md) for the current contracts. TCP retains a 32-KiB receive buffer and no local window scaling. QEMU NAT
 terminates the guest TCP connection, so the remote mirror RTT alone cannot be
 used to calculate the guest window limit in this setup.
 
@@ -195,3 +194,56 @@ cancellation/drain, concurrent traffic and exact-device restart. Required MWAITX
 service execution passed with actual worker/dispatcher hardware attempts and no
 PAUSE fallback; AUTO and explicitly masked PAUSE profiles passed separately.
 These are functional regressions, not further throughput measurements.
+
+### 64-MiB comparison (2026-11-09)
+
+Increase the fixture payload with `HTTPGET_SIZE_MIB` (1–256, default 8):
+
+```sh
+make test-httpget-live HTTPGET_PROFILE=1 HTTPGET_SIZE_MIB=64 IOMMU_TEST_VENDOR=amd
+```
+
+The fixture enlarges its disposable ext2 image to accommodate replacement files.
+Profile mode also records three Linux curl samples from the same HTTP peer,
+outside guest timings, in `httpget-linux-baseline.json`.
+
+On the 9950X, two sequential e1000e/AMD-Vi BIOS runs with two KVM vCPUs pinned to
+1/2 and helpers on 0/8/16/24 measured:
+
+| 64-MiB operation | Elapsed seconds |
+| --- | --- |
+| Tunix receive/discard | 2.516, 2.758 |
+| Tunix file, default 64-KiB buffering, including fsync | 2.687, 2.929 |
+| Tunix file, immediate per-receive writes | 5.650, 5.788 |
+| Host Linux curl, local loopback peer | 0.006177, 0.003887, 0.005760 |
+
+No concurrent builds or other benchmark VMs ran during the transfers. Exact
+64-MiB persisted bytes, chunked output, preservation after a truncated replacement
+and clean e2fsck passed. The guest meets the initial approximately 3.77-second
+absolute target. This does **not** establish Linux-equivalent efficiency: host
+curl uses loopback without the guest stack/NAT, and the N100 reference uses a LAN
+path with a Wi-Fi peer and a slower CPU. The [native Realtek comparison](rtl8169.md#worker-placement-comparison-2026-11-09)
+therefore remains a separate experiment. Immediate small writes are substantially
+slower; default buffered file output is close to discard in this fixture.
+
+Compact serial, affinity, hash, fsck and command evidence is retained under
+`build/httpget64-e1000/`; disposable disk images and bulk packet traces are removed
+after verification. These results qualify neither Internet throughput nor
+required hardware-wait execution.
+
+#### Scheduler-managed follow-up
+
+After removing ordinary NIC/network worker affinity, the same 9950X two-vCPU
+fixture measured 3.053/2.757 seconds for discard and 3.154/2.930 seconds for
+buffered file output. Immediate per-receive file writes took 4.984/5.300 seconds.
+All persisted bytes, truncation preservation and readonly fsck passed. These
+small samples remain within the initial absolute target and reveal no severe
+scheduler regression; they do not establish equal throughput for every workload.
+Host vCPU pinning remains a controlled measurement condition; guest service
+threads retain scheduler-managed placement. Evidence is in
+`build/httpget64-scheduled/`.
+
+A source audit identified repeated packet-path `nic::Client::now()` calls backed
+by syscall-based libc `clock_gettime`, plus copied NIC hint traffic. These are
+profiling candidates, not measured explanations of the remaining N100 gap.
+Measure their cost before changing protocol timing or notification contracts.

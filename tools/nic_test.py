@@ -21,9 +21,9 @@ from tcp_peer import TcpPeer
 
 
 def verify_placement(text, owners, cpus):
-    """Functional guest placement only; this does not establish host affinity."""
+    """Require scheduler-managed workers; CPU samples do not imply affinity."""
     records = re.findall(r'network-srv: worker=(\d+) cpu=(\d+) socket-owners=(\d+) '
-                         r'NICs=(\d+) placement verified', text)
+                         r'NICs=(\d+) scheduler-managed', text)
     groups = {1: {}, 2: {}}
     for worker, cpu, count, nics in records:
         worker, cpu, count, nics = map(int, (worker, cpu, count, nics))
@@ -36,7 +36,7 @@ def verify_placement(text, owners, cpus):
         if set(workers) != set(range(max(owners, nics))):
             raise RuntimeError('missing network worker placement evidence')
     return {'socket_owners': owners, 'guest_cpus': cpus, 'instances_by_nic_count': groups,
-            'kind': 'functional guest placement; host affinity not measured'}
+            'kind': 'functional startup CPU samples; affinity is not implied'}
 
 
 def verify_idle(text, owners):
@@ -64,7 +64,7 @@ def verify_nic_groups(text, cpus, expected):
         if identity in instances or groups != (expected if backend == 'virtio-net' else 1):
             raise RuntimeError('incorrect or duplicate NIC group negotiation')
         instances[identity] = {'backend': backend, 'groups': groups, 'DMA_bytes': size, 'workers': {}}
-    for identity, group, cpu in re.findall(r'nic: instance=(\d+) queue=(\d+) cpu=(\d+) placement verified', text):
+    for identity, group, cpu in re.findall(r'nic: instance=(\d+) queue=(\d+) cpu=(\d+) scheduler-managed', text):
         identity, group, cpu = map(int, (identity, group, cpu))
         if identity not in instances or group >= instances[identity]['groups'] or cpu >= cpus or group in instances[identity]['workers']:
             raise RuntimeError('invalid NIC worker placement')

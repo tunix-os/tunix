@@ -48,7 +48,7 @@ worker; they never copy data, allocate or wait.
 | Hardware command deadline | 5 seconds |
 | Protected DMA window | First 8 MiB per controller; page zero remains unmapped |
 
-Each I/O queue has a CPU-affine worker, CPU-local MSI-X handler and independent
+Each I/O queue has a scheduler-managed worker, CPU-local MSI-X handler and independent
 SQ/CQ and namespace ledgers. Submission selects a lane by current CPU modulo the
 negotiated queue count; an encoded ticket retains that lane across caller migration.
 The BSP control plane installs/retires the target CPU's vector through bounded

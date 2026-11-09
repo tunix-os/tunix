@@ -120,6 +120,12 @@ CPPFLAGS += -DTUNIX_NIC_QUEUE_PAIRS=$(NIC_QUEUE_PAIRS)
 NIC_BOOT_TEST ?= 0
 NIC_MULTI_TEST ?= 0
 NETWORK_OWNERS ?= 2
+# Diagnostic workers cross CPUs and exercise a timer before entering their loop.
+WORKER_MIGRATION_TEST ?= 0
+ifneq ($(filter $(WORKER_MIGRATION_TEST),0 1),$(WORKER_MIGRATION_TEST))
+$(error WORKER_MIGRATION_TEST must be 0 or 1)
+endif
+CPPFLAGS += -DTUNIX_WORKER_MIGRATION_TEST=$(WORKER_MIGRATION_TEST)
 # Explicit comparison knobs; production defaults change only after measurement.
 NETWORK_DIRECT_SPINS ?= 1
 NIC_BATCH ?= 0

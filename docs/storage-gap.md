@@ -67,8 +67,8 @@ changes. FreeBSD's verified and unverified passes both took about three seconds.
   capability-selected RAM-copy helper. This does not change MMIO/user-copy
   handling or remove staging ownership. Other mutation/cache copies remain
   candidates for profiling.
-- **Transport is serialized.** Tunix AHCI has one active non-NCQ command per
-  port, a 64-KiB request ceiling, fixed DMA backing and a BSP worker. Software
+- **Transport was serialized.** That Tunix AHCI build had one active non-NCQ
+  command per port, a 64-KiB request ceiling, fixed DMA backing and a BSP worker. Software
   queue capacity and `vm.read_inflight` do not create hardware concurrency.
   Linux reported depth 32, a 4096-KiB request ceiling and 8192-KiB readahead;
   traces contained requests up to 4096 KiB. The control run confirmed depth 1,

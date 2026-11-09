@@ -23,7 +23,7 @@ slot reuse gets a new ID and generation changes invalidate paginated queries.
 
 ## Boundaries and lifetime
 
-Hard IRQ work acknowledges the controller and wakes its permanent BSP worker.
+Hard IRQ work acknowledges the controller and wakes its permanent scheduler-managed worker.
 The worker owns command/control transfers, copies completed interrupt reports,
 rearms IN transfers and checks root/hub attachment at 100-ms intervals. There
 are two controller slots, eight devices per controller and four HID interfaces

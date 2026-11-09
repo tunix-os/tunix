@@ -311,7 +311,7 @@ bool start_io(Controller& c) {
         c.live = true;
     }
     for (unsigned n = 0; n < c.queue_count; ++n)
-        if (!thread::create(worker, &c.io[n], {c.io[n].cpu}))
+        if (!thread::create(worker, &c.io[n]))
             return false;
     return true;
 }

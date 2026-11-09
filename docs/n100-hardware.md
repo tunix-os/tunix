@@ -19,8 +19,11 @@ addresses and device IDs inform checked platform policy, never replace discovery
 
 ## Connection
 
-The N100 Linux host is at `192.168.1.105` (Linkr/Linux verified, 2026-11-07).
-This is the host address, not the Linkr appliance endpoint. Recheck after DHCP changes.
+Linux currently has `192.168.1.107` on Ethernet and `192.168.1.108` on Wi-Fi
+(Linkr/Linux verified, 2026-11-09). The native Tunix profile uses `.107/24`
+with gateway `192.168.1.1`. These are host addresses, not the Linkr appliance
+endpoint. Recheck DHCP leases before deployment; a reservation would avoid
+stale static demo addresses. Dated results below retain their original addresses.
 
 ## Collection and evidence
 
@@ -1006,3 +1009,24 @@ benchmark log, selected current kernel records and filesystem checks are retaine
 in `build/linkr/storage-followup-results.txt`; deployment/preflight summaries are
 beside it. Captures, benchmark data, rollback copies and transfer staging were
 removed. The updated payload remains installed; the machine was left in Linux.
+
+
+## Scheduler-managed kernel workers (2026-11-09)
+
+The worker migration diagnostic completed timed sleep and CPU handoff for all
+16 affected worker instances on this four-core board: four NVMe queue workers,
+two xHCI workers, ACPI work/notification, log notification, managed and platform
+IOMMU fault consumers, device cleanup and four process reapers. Both VT-d units
+remained active. USB shell typing worked and a 64-MiB HTTP transfer persisted
+to ext2. Clean Tunix reboot returned to Linux; offline e2fsck passed and Linux
+verified SHA-256
+`281e519df3077b557c6b03f5da83c4e8d397219259615dd7c3308f89cae8f2a6`.
+This was functional hardware coverage, not a controlled throughput comparison.
+No physical USB disconnect/reconnect or injected physical IOMMU fault was tested.
+
+The production payload was then reinstalled with `WORKER_MIGRATION_TEST=0`;
+all 84 bundle entries and offline filesystem checks passed. The machine was
+left at the normal Tunix shell. Compact installation/readback records live in
+`build/rtl8169/worker-*-20261109.json`; temporary captures and transfer payloads
+were removed after transcription. See [thread affinity](thread-affinity.md)
+for retained CPU-local workers and narrow BSP control scopes.

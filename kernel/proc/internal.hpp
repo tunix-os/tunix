@@ -95,7 +95,9 @@ struct Thread {
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};
-    uint64_t affinity = 1;
+    uint64_t affinity = 1; // Effective scheduler mask.
+    uint64_t affinity_restore = 0; // Requested mask while a BSP control scope is active.
+    unsigned bsp_scopes = 0; // Owner-thread nesting; all fields protected by lock.
     unsigned migration_pins = 0;
 
     // A remote wake records wake_pending while on_cpu is true. Publishing

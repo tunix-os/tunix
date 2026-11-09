@@ -70,8 +70,10 @@ either system at the start of a session; inspect CPU features, topology and
 KVM access before selecting test backends or affinity. Neither host replaces
 the other, and neither host's feature coverage substitutes for the other's.
 
-The N100 Linux host address is `192.168.1.105` (verified 2026-11-07); this is separate
-from the Linkr appliance endpoint. Recheck after DHCP changes.
+The N100 Linux host addresses are `192.168.1.107` (Ethernet) and
+`192.168.1.108` (Wi-Fi), verified 2026-11-09. The native Tunix network profile
+uses `.107`. These are separate from the Linkr appliance endpoint; recheck
+after DHCP changes.
 
 The Intel N100 (Gracemont) has four cores, one LLC and no SMT,
 with native PCID, INVPCID, WAITPKG and CET; MWAITX and AVX-512 are absent.
@@ -142,6 +144,20 @@ bounded native ext2 writes, clean reboot and 4-GiB persistence verification with
 the current cache/driver configuration.
 
 ## Thread affinity
+
+Ordinary kernel PS/2/AHCI/xHCI/NVMe, ACPI work, log, retirement and device/IOMMU
+fault workers are migratable. Keep only CPU-local deferred consumers and the
+qualified entropy collector pinned. Temporary boot/IRQ/power control uses BSP
+scopes; do not broaden those scopes over DMA waits or filesystem work. Read
+`docs/thread-affinity.md` for mask override and fault-epoch contracts. Diagnostic
+`WORKER_MIGRATION_TEST=1` forces affected workers through timeout/CPU handoff;
+production builds leave it zero.
+
+Ordinary services/drivers retain scheduler-managed placement; do not pin each
+service or worker to a core. Logical owners and SPSC endpoints identify threads,
+not CPUs, and must tolerate migration. Fixed NIC/network affinity belongs only to
+the explicit `NETWORK_BENCHMARK=1` fixture. Diagnose scheduling problems in the
+scheduler rather than assigning permanent per-service cores.
 
 Read docs/thread-affinity.md before changing placement authority. The native
 TU_THREAD_AFFINITY API and pthread wrappers currently address only same-process
@@ -416,7 +432,7 @@ and functional KVM evidence do not qualify normal deployment or performance.
 | `kernel/include/kernel/` | Kernel interfaces and hardware/concurrency contracts |
 | `kernel/mm/` | Boot memory map, sharded page allocation, frame caches, heap, safe scheduling checkpoints |
 | `kernel/proc/` | Process ownership, EEVDF/FIFO schedulers, preemption, waits and synchronization |
-| `kernel/irq/` | Timer queues, deferred queues and CPU-affine workers |
+| `kernel/irq/` | Timer queues and CPU-local deferred consumers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
 | `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2, AHCI, USB/xHCI and reusable handoff protocols |
 | `kernel/platform/` | Bounded Q35 and AZW N100 board policy, firmware quirks and physical handoff |
@@ -879,13 +895,14 @@ services and Secure Boot are out of scope.
   reclamation. Completion storage stays mapped until an acquire load sees zero.
   Futex bucket locks pin private waiter queues; order is bucket -> wait queue ->
   thread -> run queue. Timer callbacks/predicates never take the bucket lock.
-- Off-stack user retirement transfers creator ownership to CPU-local intrusive
-  queues. Ordinary pinned workers drain at most 32 items before yielding; idle
+- Off-stack user retirement transfers creator ownership to intrusive retirement
+  shards indexed by exit CPU. Scheduler-managed workers drain at most 32 items before yielding; idle
   workers park on events without polling timers. Lookup leases postpone cleanup
   until their final release requeues the task under its retirement lock.
   The last reclaimed task owns process finalization; bulk VM/files/IPC cleanup
-  runs locally, IRQ teardown runs on the BSP, then the originating worker publishes
-  status. Clear-child-TID follows stack/root reclamation. Wait claims survive
+  runs on the shard consumer, IRQ teardown uses a scoped BSP transition, then the
+  originating shard publishes status independently of its consumer's CPU.
+  Clear-child-TID follows stack/root reclamation. Wait claims survive
   copyout; disposition changes and reparenting handle auto-reap without global scans.
 - User VA reservations use an augmented AVL region index. Split metadata is
   prepared before mutation, and partial unmap may return ENOMEM. Anonymous
@@ -1063,7 +1080,7 @@ extending the interface, rather than assuming full POSIX/Linux binary compatibil
 
 Keyboard IRQ1 is kernel-owned and remains separate from the userspace PIT grant.
 The hard handler only drains into preallocated storage and wakes the permanent
-BSP keyboard worker. Decoding runs there; the signed userspace terminal service
+scheduler-managed keyboard worker. Decoding runs there; the signed userspace terminal service
 handles editing and echo. Preserve GPR-only
 IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination

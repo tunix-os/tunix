@@ -295,6 +295,10 @@ void Worker::run() {
         ~Report() { network_benchmark::counters("nic", index); }
     } report{index};
 #endif
+    unsigned low, high, actual;
+#if TUNIX_NETWORK_BENCHMARK
+    // Fixed placement belongs only to the explicit comparison fixture. Queue
+    // ownership follows this thread, so ordinary workers may migrate freely.
     cpu_set_t allowed{}, selected{};
     check(!pthread_getaffinity_np(pthread_self(), sizeof(allowed), &allowed), "worker CPU ceiling");
     const unsigned count = CPU_COUNT(&allowed);
@@ -303,16 +307,20 @@ void Worker::run() {
     for (; cpu < CPU_SETSIZE; ++cpu) if (CPU_ISSET(cpu, &allowed) && !ordinal--) break;
     CPU_SET(cpu, &selected);
     check(!pthread_setaffinity_np(pthread_self(), sizeof(selected), &selected), "NIC worker placement");
-    unsigned actual = 0;
     for (unsigned attempt = 0;; ++attempt) {
-        unsigned low, high;
         asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(actual) : : "memory");
         if (actual == cpu) break;
         check(attempt < 1000, "NIC actual worker placement");
         sched_yield();
     }
-    dprintf(2, "nic: instance=%llu queue=%u cpu=%u placement verified\n",
-            (unsigned long long)driver.instance, index, actual);
+    const char* placement = "placement verified";
+#else
+    // This CPU is a startup observation, not an affinity restriction.
+    asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(actual) : : "memory");
+    const char* placement = "scheduler-managed";
+#endif
+    dprintf(2, "nic: instance=%llu queue=%u cpu=%u %s\n",
+            (unsigned long long)driver.instance, index, actual, placement);
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     for (;;) {
         const auto observed = event().observe();

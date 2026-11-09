@@ -224,6 +224,7 @@ bool publish_devices(Controller& c) {
 }
 
 void worker(void* context) {
+    thread::verify_migratable_worker("nvme");
     auto& q = *static_cast<Queue*>(context);
     auto& c = *q.controller;
     const unsigned depth = q.depth;

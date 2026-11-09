@@ -42,7 +42,7 @@ long thread_affinity(uint64_t operation, uintptr_t address) {
     if (!result && operation == TU_AFFINITY_SET)
         result = thread::set_affinity(*target->thread, request.mask) ? 0 : -TU_ESRCH;
     if (!result && operation == TU_AFFINITY_GET) {
-        request.mask = thread::affinity(*target->thread);
+        request.mask = thread::requested_affinity(*target->thread);
         request.allowed = process.allowed_cpus;
     }
     if (!current)

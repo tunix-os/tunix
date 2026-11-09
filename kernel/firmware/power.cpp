@@ -90,18 +90,6 @@ long request(unsigned operation) {
         return -TU_EBUSY;
     struct Evaluation { ~Evaluation() { acpi::end_evaluation(); } } evaluation;
 
-    auto& current = *thread::current();
-    const auto previous = thread::affinity(current);
-    if (!thread::set_affinity(current, 1))
-        return -TU_EBUSY;
-    struct Affinity {
-        thread::Thread& task;
-        thread::CpuMask previous;
-        ~Affinity() { thread::set_affinity(task, previous); }
-    } affinity{current, previous};
-    while (x86::current_cpu().id.value != 0)
-        thread::reschedule();
-
     bool reset_cf9 = false;
     uint8_t reset_value = 0;
     // Refuse an absent FADT reset interface before freezing or closing disks.
@@ -146,6 +134,7 @@ long request(unsigned operation) {
                 return error;
 
     if (operation == TU_POWER_OFF) {
+        thread::BspControlScope control;
         const auto status = uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5);
         if (status != UACPI_STATUS_OK) {
             KLOG(error, "power", "S5 preparation failed: %s", uacpi_status_to_string(status));
@@ -165,6 +154,7 @@ long request(unsigned operation) {
             debug::panic("power", "controller shutdown failed; frozen storage retained");
     KLOG(info, "power", "filesystems frozen and clean; ACPI %s",
          operation == TU_POWER_REBOOT ? "reboot" : "S5 shutdown");
+    thread::BspControlScope control;
     if (reset_cf9) {
         // CF9 aliases the protected PCI-config port range. Generic AML remains
         // denied there. Only this committed transition may issue the exact

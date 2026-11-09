@@ -34,6 +34,7 @@ void notify() {
 }
 
 void worker(void*) {
+    thread::verify_migratable_worker("log");
     End last[ring_count]{};
 #if TUNIX_LOG_TEST
     unsigned ticks = 0;
@@ -207,7 +208,7 @@ void capture(unsigned level, const char* component, const char* text, va_list ar
 }
 
 bool initialize() {
-    if (!thread::create(worker, nullptr, {0}))
+    if (!thread::create(worker, nullptr))
         return false;
     __atomic_store_n(&initialized, true, __ATOMIC_RELEASE);
     return true;

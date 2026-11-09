@@ -137,16 +137,21 @@ bool irq_handler(void*) {
     const auto status = r[2];
     if (!status)
         return false;
+    uint32_t ready = 0;
     for (auto& port : controller->ports) {
         if (port.regs && (status & (1u << port.number))) {
             const auto events = port.regs[0x10 / 4];
             port.regs[0x10 / 4] = events;
-            __atomic_add_fetch(&port.irqs, uint64_t(1), __ATOMIC_RELAXED);
-            port.interrupt.signal();
+            ready |= 1u << port.number;
         }
     }
     r[2] = status;
-    (void)r[2];
+    (void)r[2]; // Flush W1C before an awakened remote worker issues another command.
+    for (auto& port : controller->ports)
+        if (port.regs && (ready & (1u << port.number))) {
+            __atomic_add_fetch(&port.irqs, uint64_t(1), __ATOMIC_RELAXED);
+            port.interrupt.signal();
+        }
     return true;
 }
 
@@ -230,6 +235,7 @@ bool review(void*, uint64_t record, const pci::Function& f, const pci::CatalogRe
 }
 
 void worker(void* context) {
+    thread::verify_migratable_worker("ahci");
     auto& port = *static_cast<Port*>(context);
     for (;;) {
         block::Ticket ticket;
@@ -489,7 +495,7 @@ bool start() {
         if (!storage)
             return startup_failed(__LINE__);
         port.queue = new (storage) block::Queue(port.identity.geometry);
-        if (!thread::create(worker, &port, {0}))
+        if (!thread::create(worker, &port))
             return startup_failed(__LINE__);
         KLOG(info, "ahci", "disk=%u sectors=%u sector-bytes=%u flush=%u", uint64_t(i),
              port.identity.geometry.sectors, uint64_t(port.identity.geometry.sector_bytes),

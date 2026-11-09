@@ -386,6 +386,7 @@ bool scan(Controller& c) {
 }
 
 void worker(void* context) {
+    thread::verify_migratable_worker("xhci");
     auto& c = *static_cast<Controller*>(context);
     KLOG(info, "usb", "controller worker ready controller=%u", uint64_t(c.ordinal));
     for (;;) {

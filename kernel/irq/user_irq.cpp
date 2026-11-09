@@ -19,23 +19,7 @@ struct Binding {
 
 Binding pit;
 
-class Bsp {
-public:
-    Bsp() : thread_(*thread::current()), affinity_(thread::affinity(thread_)) {
-        if (!thread::set_affinity(thread_, 1))
-            debug::panic("user-irq", "BSP affinity failed");
-        while (x86::current_cpu().id.value)
-            thread::yield();
-    }
-
-    ~Bsp() {
-        thread::set_affinity(thread_, affinity_);
-    }
-
-private:
-    thread::Thread& thread_;
-    uint64_t affinity_;
-};
+using Bsp = thread::BspControlScope;
 
 uint64_t handle() {
     return (uint64_t(pit.generation) << 32) | 1;

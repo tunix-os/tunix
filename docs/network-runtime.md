@@ -171,12 +171,16 @@ count before publication. Each row has one producer, each column one consumer;
 shutdown joins all producers/consumers, drains packet pins and closes pools before
 freeing lane storage. No packet-path allocation resizes the topology.
 
-Workers use the [same-process affinity API](thread-affinity.md) to select CPUs
-from the creator's allowed mask and check actual RDTSCP execution before readiness.
-This round-robin placement is startup policy, not ownership or a performance claim.
+Ordinary NIC and socket-owner workers keep their inherited allowed CPU masks.
+The scheduler places and migrates them; queue/connection ownership follows the
+worker thread, not the CPU. Startup RDTSCP records are observations only, marked
+`scheduler-managed`, and do not promise continued execution on that CPU.
+`NETWORK_BENCHMARK=1` alone enables the controlled fixture's round-robin affinity
+and actual-placement checks. Services must not reserve one core per worker or
+encode CPU identity into socket ownership; dozens of services can share CPUs.
 `test-nic-multi NETWORK_OWNERS=16 NIC_TEST_CPUS=16 IOMMU_TEST_VENDOR=amd` runs
 functional multithread coverage; the runner rejects missing, duplicate or invalid
-placement records for the initial and restarted service. Protected modern virtio
+worker startup records for the initial and restarted service. Protected modern virtio
 adds up to sixteen pairs per NIC; `test-nic-mq` exercises those pairs, with
 software steering to logical socket owners. See [network measurements](network-benchmark.md)
 for host placement, workload balance and the two-vCPU limits.
@@ -185,7 +189,12 @@ backend retains its single RX/TX group.
 
 `test-network-owner-ids` covers all layouts and concurrent ownership transfer on
 every active lane under ASan/UBSan. `test-network-placement-runner` rejects
-incomplete functional placement evidence. These tests do not qualify throughput.
+incomplete functional startup evidence or fixed-placement records in ordinary
+fixtures. The scheduler-managed follow-up passed sixteen socket owners on four
+vCPUs through the eight BIOS/UEFI, Intel/AMD, single/multiple-engine NIC profiles,
+including service replacement. Required MWAITX, AUTO and masked service execution
+also passed, including the live thread-affinity/migration tests. These functional
+tests do not qualify throughput.
 
 
 ## Runtime wake and timer contract

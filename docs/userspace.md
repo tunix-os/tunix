@@ -223,15 +223,16 @@ vfork and namespaces remain deferred. Sessions and terminal job control use a
 signed userspace line-processing service with [direct terminal transport](terminal-direct.md)
 and mediated fallback; see [job control](job-control.md) for authority and qualification.
 
-User task creator references transfer to CPU-local retirement queues only after
-execution leaves the active stack and root. Each CPU has an ordinary pinned worker;
-it drains bounded batches and parks on an event without a polling timer. Indexed
+User task creator references transfer to retirement shards only after execution
+leaves the active stack and root. The exit CPU selects a shard; its ordinary
+worker can migrate, drains bounded batches and parks without a polling timer. Indexed
 TID lookup pins delay reclamation until their last release requeues the task.
 No registry-wide scan is needed to discover exit work.
 
 The last reclaimed task owns process finalization. VM, file and semaphore-undo
-cleanup runs on that worker; a queued BSP phase retires IRQ ownership before exit
-status is published on the originating worker. Status publication rechecks the
+cleanup runs on that worker. A queued controller phase uses scoped BSP execution
+to retire IRQ ownership, then returns to the originating shard for exit-status
+publication. Queue identity remains stable even when its consumer migrates. Status publication rechecks the
 parent's auto-reap disposition to close concurrent SIGCHLD updates. Reparenting
 also checks already-zombie children. Waiters claim status before copyout; EFAULT
 releases the claim without consuming it. Process pins and creation incarnations

@@ -116,7 +116,7 @@ authority is introduced.
 Common interrupt initialization pauses SCI delivery, retires disposable test
 routes, installs remapping and resumes SCI. AMD route preparation remains
 sleepable; commit masks interrupts briefly. Per-unit fault IRQs mask their source
-and wake an ordinary pinned worker. Bound engines use device-runtime fault intake
+and wake an ordinary scheduler-managed worker. Bound engines use device-runtime fault intake
 and its attributed retirement/containment policy; storage-only engines use the
 platform consumer with the same kernel-owner attribution. Engines without an
 admitted driver retain fatal handling for unexpected traffic. Translation, ownership and backing remain intact on uncertain faults. Failures after selecting takeover stop boot; there is no partial hardware
@@ -899,7 +899,7 @@ physical ownership. AUTO can continue after unsupported/partial discovery; expli
 profiles require complete discovery. Foundational ACPI errors remain fatal.
 
 Runtime allocation charging is atomic and copied-table mapping uses a sleeping
-lock. GPE and notification callbacks use separate BSP workers and preallocated,
+lock. GPE and notification callbacks use separate scheduler-managed workers and preallocated,
 IRQ-safe submissions. Callbacks may requeue/free themselves; drains include
 transitive work. There is no live interpreter reset API. Failed unpublished
 restricted initialization retires workers and interpreter state.
@@ -1006,7 +1006,7 @@ The EDU VT-d laboratory now exercises this protocol with live ACPI enabled.
 A root Notify handler is installed before namespace initialization, and runtime
 GPE handlers are finalized after root/resource discovery. Notify reports events
 without rebinding devices or changing ownership. GPE work executes on ordinary
-BSP workers; hardware fixed-event acknowledgment remains in the bounded IRQ path.
+scheduler-managed workers; hardware fixed-event acknowledgment remains in the bounded IRQ path.
 A per-source budget permits 4,096 interrupts per 100 ms. Excess delivery masks
 that source, emits a diagnostic, sends fatal NMIs to peers and halts locally while
 retaining firmware state. This is interrupt/CPU containment, not proof of device
@@ -1377,14 +1377,17 @@ IQH/IQT evidence are retained under `build/device-queue/results`.
 
 Device idle/sanitization and IRQ retirement waits also hold only the affected
 grant's transition mutex. Each eligible
-device has a preallocated BSP cleanup worker; a separate BSP worker drains unit
-faults under an independent fault mutex. The engine's irreversible uncertainty
+device has a preallocated scheduler-managed cleanup worker; a separate migratable
+worker drains unit faults under an independent fault mutex. The engine's irreversible uncertainty
 latch is atomic so fault intake can run during a command wait.
 STATUS reads a short event-lock-protected phase/charge snapshot on the caller's
 CPU. ARM uses that same lock to serialize MSI masking/rearming with interrupt
 publication, activation and the revoke latch; it cannot enable a revoked source.
 REVOKE closes admission without taking the transition mutex. CLAIM also stays
-on the caller's CPU; hardware setup/activation and cleanup remain BSP-affine.
+on the caller's CPU; hardware setup/activation and cleanup remain migratable.
+Only message-route creation/retirement uses scoped BSP execution. Short shared
+register locks serialize bus mastering against unit-fault containment; fault
+attribution epochs prevent a stale drain from clearing a newer notification.
 No unit mutex is held across command completion or per-device waits. No locks are held while
 waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
 and retirement retain D0 Pending enrollment until their operations settle.
@@ -1402,7 +1405,7 @@ CPU retirement, independently of hardware drain.
 
 The IRQ handler disables MSI, coalesces a bounded event and wakes pollers. ARM
 rechecks sticky status after enabling MSI. Unit faults mask their interrupt and
-wake the ordinary BSP worker; the worker attributes records before retiring or
+wake the ordinary scheduler-managed worker; the worker attributes records before retiring or
 reusing a requester. Runtime primary-log overflow contains the whole unit as
 described above; uncertain invalidation stops the platform with backing retained.
 The basic cleanup waits for EDU idle, wipes its

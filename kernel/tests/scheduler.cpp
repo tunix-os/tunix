@@ -430,10 +430,46 @@ void timer_population_test() {
     KLOG(info, "scheduler", "160 simultaneous CPU-local timed sleepers passed");
 }
 
+void bsp_control_test(unsigned cpus) {
+    struct Probe {
+        Completion entered, release;
+        CpuMask requested;
+    } probe{{}, {}, 1ull << (cpus > 1 ? 1u : 0u)};
+    auto* task = create(
+        [](void* pointer) {
+            auto& probe = *static_cast<Probe*>(pointer);
+            {
+                BspControlScope outer;
+                {
+                    BspControlScope inner;
+                    probe.entered.signal();
+                    check(probe.release.wait(clock::now() + 2000000000) == WaitResult::ready);
+                    check(!x86::current_cpu().id.value && affinity(*current()) == 1);
+                }
+                check(affinity(*current()) == 1);
+                check(requested_affinity(*current()) == probe.requested);
+            }
+            for (unsigned n = 0; !(probe.requested & (1ull << x86::current_cpu().id.value)) &&
+                                 n < 1000; ++n)
+                yield();
+            check(affinity(*current()) == probe.requested &&
+                  (probe.requested & (1ull << x86::current_cpu().id.value)));
+        }, &probe);
+    check(task && probe.entered.wait(clock::now() + 2000000000) == WaitResult::ready);
+    // A sibling's SET cannot move an in-flight control operation or be lost
+    // when the scope restores the mask. This is the real scheduler handoff.
+    check(set_affinity(*task, probe.requested));
+    check(affinity(*task) == 1 && requested_affinity(*task) == probe.requested);
+    probe.release.signal();
+    check(join(*task, clock::now() + 2000000000) == WaitResult::ready && reap(*task));
+    KLOG(info, "scheduler", "nested BSP control and concurrent affinity restoration passed");
+}
+
 void orchestrate(void*) {
     Test test;
     Thread* tasks[x86::max_cpus]{};
     const auto cpus = smp::online_count();
+    bsp_control_test(cpus);
     for (unsigned i = 0; i < cpus; ++i) {
         tasks[i] = create(stress, &test, {i});
         check(tasks[i]);

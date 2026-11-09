@@ -437,9 +437,10 @@ class Runtime {
         }
 
         void run() {
-            // Placement is an optimization, not part of endpoint identity. The
-            // startup mask is stable while these workers are created. Later
-            // supervisor placement may migrate a worker without moving sockets.
+            unsigned low, high, cpu;
+#if TUNIX_NETWORK_BENCHMARK
+            // Logical socket ownership is independent of CPU identity. Only
+            // controlled benchmarks narrow affinity; normal workers migrate.
             unsigned ordinal = index % unsigned(CPU_COUNT(&runtime.allowed_));
             unsigned selected = 0;
             for (; selected < CPU_SETSIZE; ++selected) {
@@ -453,7 +454,6 @@ class Runtime {
             CPU_SET(selected, &mask);
             if (pthread_setaffinity_np(pthread_self(), sizeof(mask), &mask))
                 fatal();
-            unsigned low, high, cpu;
             for (unsigned attempt = 0;; ++attempt) {
                 asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
                 if (cpu == selected)
@@ -462,9 +462,15 @@ class Runtime {
                     fatal();
                 sched_yield();
             }
+            const char* placement = "placement verified";
+#else
+            // Snapshot for startup diagnostics; subsequent migration is normal.
+            asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
+            const char* placement = "scheduler-managed";
+#endif
             dprintf(2,
-                    "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u placement verified\n",
-                    index, cpu, runtime.layout_.count(), runtime.count_);
+                    "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u %s\n",
+                    index, cpu, runtime.layout_.count(), runtime.count_, placement);
             for (unsigned device = 0; device < runtime.count_; ++device) {
                 if (index >= runtime.groups_[device])
                     continue;

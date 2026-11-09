@@ -236,7 +236,7 @@ leaves input unavailable without an unbounded boot wait. The unused auxiliary
 port is disabled; a future mouse driver must coordinate shared controller access.
 
 The hard handler drains available bytes into a preallocated 256-byte queue and
-wakes a BSP kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
+wakes a scheduler-managed kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
 code, allocation, decoding, logging, terminal echo or blocking occurs in the
 hard handler. The worker decodes scan codes and appends bytes to the kernel
 broker's bounded raw-input queue under a short spinlock. The userspace service

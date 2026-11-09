@@ -6,6 +6,7 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/irq.hpp>
+#include <kernel/iommu_fault_intake.hpp>
 
 namespace kernel::iommu {
 // Initial laboratory control plane: externally serialized table/queue owner.
@@ -59,23 +60,15 @@ public:
     // Caller proved the old device generation quiescent and CPU/IRQ/DMA retirement.
     bool prepare(Domain&, Completion* = nullptr);
     bool configure_fault_interrupt(uint8_t vector, uint32_t destination);
-    void mask_fault_interrupt(); // Constant MMIO only; permitted from its hard IRQ.
+    void mask_fault_interrupt(); // Short IRQ-safe register transaction; never sleeps.
     bool unmask_fault_interrupt();
     bool fault_pending() const;
 
     // One unit consumer brackets log removal through ownership attribution.
-    // Completion workers must not mistake a cleared hardware log for a resolved fault.
-    void begin_fault_intake() {
-        __atomic_store_n(&fault_intake_, true, __ATOMIC_RELEASE);
-    }
-
-    void end_fault_intake() {
-        __atomic_store_n(&fault_intake_, false, __ATOMIC_RELEASE);
-    }
-
-    bool fault_intake_active() const {
-        return __atomic_load_n(&fault_intake_, __ATOMIC_ACQUIRE);
-    }
+    // A newer IRQ epoch prevents an older drain from clearing the active latch.
+    uint64_t begin_fault_intake();
+    bool end_fault_intake(uint64_t observed);
+    bool fault_intake_active() const { return fault_intake_.active(); }
 
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
              Completion* = nullptr);
@@ -169,7 +162,9 @@ private:
     uint64_t intel_root(const Domain& domain) const {
         return domain.tables + (intel_aw_ == 2 ? (2 + domain.leaf_pages) * 4096 : 0);
     }
-    bool ready_ = false, uncertain_ = false, fault_intake_ = false;
+    bool ready_ = false, uncertain_ = false;
+    SpinLock fault_control_; ///< Short mask/rearm MMIO and attribution-epoch exclusion.
+    FaultIntake fault_intake_;
     uint32_t read32(unsigned) const;
     uint64_t read64(unsigned) const;
     void write32(unsigned, uint32_t);

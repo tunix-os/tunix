@@ -292,7 +292,8 @@ def run(args):
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
                                       network='user' if args.httpget else 'isolated',
-                                      size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4)))
+                                      size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4),
+                                                  args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -633,6 +634,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
+    parser.add_argument('--httpget-size-mib', type=int, default=8, choices=range(1, 257))
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
@@ -671,6 +673,7 @@ if __name__ == '__main__':
         if not (args.nic and args.shell and args.shell_kind == "busybox"):
             parser.error("--httpget requires --nic --shell --shell-kind busybox")
         import httpget_fixture
+        httpget_fixture.PAYLOAD = bytes(range(256)) * (args.httpget_size_mib * 4096)
         with httpget_fixture.server() as args.http_port:
             run(args)
     else:

@@ -33,6 +33,7 @@ struct Grant;
 struct Controller {
     iommu::Engine* engine = nullptr;
     thread::Mutex faults;
+    SpinLock hardware; // Unit-failure latch versus bus-master enable; no waits/RPCs.
     bool failed = false, work_pending = false, faults_pending = false;
     thread::WaitQueue work_queue;
     irq::Message fault_message;
@@ -56,7 +57,7 @@ struct Device {
     MessageRegisters message_registers;
     irq::Message message;
     Grant* grant = nullptr;  // Membership owns a reference under catalog_lock.
-    Grant* routed = nullptr; // BSP IRQ exclusion; lives until message retirement.
+    Grant* routed = nullptr; // Release/acquire publication; retained through message retirement.
     bool cleanup_pending = false;
     thread::WaitQueue cleanup_queue;
 };
@@ -146,25 +147,7 @@ private:
     thread::Mutex& mutex_;
 };
 
-class Bsp {
-public:
-    Bsp() : thread_(*thread::current()), affinity_(thread::affinity(thread_)) {
-        if (!thread::set_affinity(thread_, 1)) {
-            debug::panic("device", "BSP affinity failed");
-        }
-        while (x86::current_cpu().id.value) {
-            thread::yield();
-        }
-    }
-
-    ~Bsp() {
-        thread::set_affinity(thread_, affinity_);
-    }
-
-private:
-    thread::Thread& thread_;
-    uint64_t affinity_;
-};
+using Bsp = thread::BspControlScope;
 
 void wake_worker(Controller& c) {
     __atomic_store_n(&c.work_pending, true, __ATOMIC_RELEASE);
@@ -356,10 +339,11 @@ void mask(Device& d) {
 }
 
 bool master(Device& d, bool enable) {
-    // All BME transitions run on the BSP. Exclude its fault worker between
-    // checking the unit latch and enabling. Realtek can reach own-device config
-    // indirectly; mapping withdrawal and IOMMU blocking bound its retirement.
-    x86::IrqGuard irq;
+    // Serialize the failed-latch check with fault containment on any CPU.
+    // No device wait or remapper RPC is allowed under this short register lock.
+    // Realtek's indirect own-device writes remain bounded by mapping withdrawal
+    // and completed IOMMU blocking during retirement.
+    LockedIrq irq(d.controller->hardware);
     if (enable && __atomic_load_n(&d.controller->failed, __ATOMIC_ACQUIRE)) {
         return false;
     }
@@ -374,7 +358,10 @@ bool master(Device& d, bool enable) {
     block::contain();
     // No backing is released after an unacknowledged translation transaction.
     for (unsigned i = 0; i < controller_count; ++i) {
-        __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
+        {
+            LockedIrq hardware(controllers[i].hardware);
+            __atomic_store_n(&controllers[i].failed, true, __ATOMIC_RELEASE);
+        }
         controllers[i].engine->mask_fault_interrupt();
     }
     for (auto& d : devices) {
@@ -421,7 +408,7 @@ unsigned arena_pages(const Device& d) {
 void interrupt(void* context) {
     auto& d = *static_cast<Device*>(context);
     d.provider->ack(regs(d));
-    if (auto* g = d.routed) {
+    if (auto* g = __atomic_load_n(&d.routed, __ATOMIC_ACQUIRE)) {
         {
             LockedIrq guard(g->event_lock);
             mask(d);
@@ -468,7 +455,7 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
 }
 
 void drain_faults(Controller& c) { // c.faults held; membership still identifies the old generation.
-    c.engine->begin_fault_intake();
+    const auto intake = c.engine->begin_fault_intake();
     iommu::Fault records[16];
     size_t count = 0;
     bool overflow = false;
@@ -495,7 +482,10 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
         }
         if (overflow) {
             block::contain(c.engine);
-            first = !__atomic_exchange_n(&c.failed, true, __ATOMIC_ACQ_REL);
+            {
+                LockedIrq hardware(c.hardware);
+                first = !__atomic_exchange_n(&c.failed, true, __ATOMIC_ACQ_REL);
+            }
             // Keep translation/remapping enabled: other requesters remain blocked
             // by whole-unit handoff. Lost records cannot identify innocent grants.
             for (auto& d : devices) {
@@ -511,7 +501,7 @@ void drain_faults(Controller& c) { // c.faults held; membership still identifies
             c.engine->mask_fault_interrupt();
         }
     }
-    c.engine->end_fault_intake();
+    c.engine->end_fault_intake(intake);
     if (first) {
         console::printf(
             "device: fault-log overflow contained to unit; grants closed, translation retained\n");
@@ -578,6 +568,7 @@ void cleanup(Grant& g) {
         }
     }
     if (g.routed) {
+        Bsp control_cpu; // Vector retirement only; DMA waits above remain migratable.
         const auto deadline = clock::now() + 1000000000;
         while (!irq::retire_message(d.message)) {
             if (clock::now() >= deadline) {
@@ -585,7 +576,7 @@ void cleanup(Grant& g) {
             }
             thread::sleep_until(clock::now() + 1000000);
         }
-        d.routed = nullptr;
+        __atomic_store_n(&d.routed, static_cast<Grant*>(nullptr), __ATOMIC_RELEASE);
         g.routed = false;
     }
     if (g.lifecycle.hardware_published()) {
@@ -658,6 +649,7 @@ void cleanup(Grant& g) {
 }
 
 void worker(void* context) {
+    thread::verify_migratable_worker("device-fault");
     auto& c = *static_cast<Controller*>(context);
     for (;;) {
         c.work_queue.wait(
@@ -676,7 +668,8 @@ void worker(void* context) {
             }
             // AMD event interrupts need not retrigger on unmask. Recheck the
             // producer after rearming to close the drain/unmask race.
-            if (!__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) && c.engine->fault_pending()) {
+            if (!__atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) &&
+                (c.engine->fault_pending() || c.engine->fault_intake_active())) {
                 fault_interrupt(&c);
             }
         }
@@ -695,6 +688,7 @@ void worker(void* context) {
 }
 
 void device_worker(void* context) {
+    thread::verify_migratable_worker("device-cleanup");
     auto& d = *static_cast<Device*>(context);
     for (;;) {
         d.cleanup_queue.wait(
@@ -1105,9 +1099,12 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     g.arena = user::reserve_device(*g.space, g.physical, driver_bytes(d), memory::Cache::write_back,
                                    &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
-    if (g.mmio && g.arena && irq::create_message(d.message, interrupt, &d)) {
-        d.routed = &g;
-        g.routed = true;
+    if (g.mmio && g.arena) {
+        Bsp control_cpu;
+        if (irq::create_message(d.message, interrupt, &d)) {
+            __atomic_store_n(&d.routed, &g, __ATOMIC_RELEASE);
+            g.routed = true;
+        }
     }
     Publication pub(p);
     long result = -TU_ENOMEM;
@@ -1130,10 +1127,11 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     }
     if (result) {
         if (g.routed) {
+            Bsp control_cpu;
             if (!irq::retire_message(d.message)) {
                 debug::panic("device", "inactive route rollback failed");
             }
-            d.routed = nullptr;
+            __atomic_store_n(&d.routed, static_cast<Grant*>(nullptr), __ATOMIC_RELEASE);
             g.routed = false;
         }
         if ((g.mmio && !user::revoke_device(*g.space, g.mmio, &g)) ||
@@ -1322,7 +1320,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             }
             if (space == iommu::QueueSpace::ready) {
                 if (!c.engine->interrupt(g.device, d.domain->requester,
-                                         x86::current_cpu().apic_id.value, d.message.vector,
+                                         x86::cpu_at(d.message.cpu).apic_id.value, d.message.vector,
                                          &completion)) {
                     uncertain();
                 }
@@ -1485,12 +1483,10 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 }
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_PREPARE) {
-                Bsp bsp;
                 Lock control(g.control);
                 return prepare(g, p, request, transfer, file);
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_ACTIVATE) {
-                Bsp bsp;
                 Lock control(g.control);
                 return activate(g, p, file);
             }
@@ -1510,7 +1506,6 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                                                                                     : -TU_EFAULT;
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_START_IO) {
-                Bsp bsp;
                 Lock control(g.control);
                 auto& d = devices[g.device];
                 if (!admission(g) || g.lifecycle.phase() != Phase::active) {
@@ -1668,12 +1663,12 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         if (!irq::create_message(c.fault_message, fault_interrupt, &c) ||
             !c.engine->configure_fault_interrupt(c.fault_message.vector,
                                                  x86::current_cpu().apic_id.value) ||
-            !thread::create(worker, &c, {0})) {
+            !thread::create(worker, &c)) {
             return false;
         }
     }
     for (auto& d : devices) {
-        if (!thread::create(device_worker, &d, {0})) {
+        if (!thread::create(device_worker, &d)) {
             return false;
         }
     }

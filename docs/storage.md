@@ -29,7 +29,7 @@ immutable block devices after activation succeeds. Initialization failure retain
 claims/backing and stops the selected boot path.
 
 Only one controller with at most six ports is supported. Each populated port has
-one kernel worker pinned to the BSP and one active, non-NCQ command. Multiple
+one scheduler-managed kernel worker and one active, non-NCQ command. Multiple
 kernel threads, including other CPUs, can submit concurrently. Completion uses
 ACPI `_PRT` routing and remapped shared INTx. The hard handler only acknowledges
 status and signals sticky completions; it does not allocate, copy data or wait.

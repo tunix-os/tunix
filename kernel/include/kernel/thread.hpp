@@ -27,7 +27,8 @@ bool cancel(Thread& thread); // Consume an unpublished creator reference.
 void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifetime.
 [[noreturn]] void exit_current();
 // Asynchronous: pending waits finish timer cleanup on their previous CPU.
-// Workers reject affinity changes. Callers must own a live reference.
+// CPU-local deferred workers reject affinity changes. Other driver/background
+// threads use the ordinary affinity rules. Callers must own a live reference.
 bool set_affinity(Thread& thread, CpuMask mask);
 // Caller owns the thread lifetime. Sleepable context, no locks held. The slow
 // path pins placement only while the target is running, then samples via RPC.
@@ -35,10 +36,36 @@ bool usage_times(Thread&, account::Usage&, bool force_rpc = false);
 /// Current-thread diagnostic sample only: no RPC, allocation, or scheduler lock.
 /// Caller must be in thread context; context points to that thread's scope stack.
 bool profile_sample(uint64_t& wall, uint64_t& cpu, void**& context);
-CpuMask affinity(const Thread& thread);
+CpuMask affinity(const Thread& thread); // Effective kernel execution mask.
+/// Requested mask, including updates deferred until BSP control returns.
+CpuMask requested_affinity(Thread& thread);
+
+/** Temporary sleepable BSP execution for IRQ/control operations.
+ * Nested scopes retain CPU 0 until the outermost scope ends. Concurrent affinity
+ * SET updates the requested mask without moving a control operation off its CPU;
+ * GET reports that request. Exit applies the latest request, never a stale saved
+ * mask. Do not use for data workers or hold spinlocks across construction.
+ * @see [Thread affinity and kernel control](thread-affinity.md)
+ */
+class BspControlScope {
+public:
+    BspControlScope();
+    ~BspControlScope();
+    BspControlScope(const BspControlScope&) = delete;
+    BspControlScope& operator=(const BspControlScope&) = delete;
+
+private:
+    Thread* thread_; ///< Borrowed caller; this stack scope cannot outlive its thread.
+};
 x86::CpuId assigned_cpu(Thread& thread);
 void reschedule();           // Scheduler checkpoint, including preemptible deferred workers.
 void reschedule_if_needed(); // Reevaluate fair policy for an involuntary checkpoint.
+#if TUNIX_WORKER_MIGRATION_TEST
+/// Diagnostic entry probe for ordinary workers; never call for CPU-local consumers.
+void verify_migratable_worker(const char* role);
+#else
+inline void verify_migratable_worker(const char*) {}
+#endif
 bool start_workers();
 void wake_worker(); // Current CPU, IRQ-safe.
 bool is_worker();

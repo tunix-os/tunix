@@ -25,7 +25,9 @@ each filesystem's exclusive I/O lease, flushes through the normal block path,
 and retains all leases. Final filesystem destruction serializes its last writes
 with the same control mutex, so a disappearing mount cannot evade the flush.
 
-ACPI operations run on the BSP with runtime evaluation admission retained. Reboot
+S5 preparation and the final firmware transition run in scoped BSP context with
+runtime evaluation admission retained. Filesystem and controller work keeps
+scheduler-managed placement. Reboot
 checks the FADT reset interface before freezing disks. Shutdown uses uACPI's S5
 preparation, including firmware methods, before clean-state records are committed.
 Preparation/flush errors release the acquired filesystem leases and return an

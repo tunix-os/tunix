@@ -2321,7 +2321,7 @@ $(BUILD_DIR)/tests/httpget: userspace/tools/httpget.cpp
 
 .PHONY: test-httpget-live test-httpget-live-uefi
 test-httpget-live test-httpget-live-uefi: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget-results"
 
@@ -2483,3 +2483,11 @@ test-rtl8169-service-policy: $(BUILD_DIR)/tests/rtl8169_service_policy_test
 $(BUILD_DIR)/tests/rtl8169_service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/nic_policy.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -DTUNIX_N100_NIC=1 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
+
+.PHONY: test-iommu-fault-intake
+test: test-iommu-fault-intake
+test-iommu-fault-intake: $(BUILD_DIR)/tests/iommu_fault_intake_test
+	$<
+$(BUILD_DIR)/tests/iommu_fault_intake_test: tests/iommu_fault_intake_test.cpp kernel/include/kernel/iommu_fault_intake.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

@@ -82,6 +82,7 @@ bool empty(void*) {
 }
 
 void run(void* context) {
+    thread::verify_migratable_worker("acpi-work");
     auto& q = *static_cast<Queue*>(context);
     for (;;) {
         if (q.wake.wait(available, &q) != thread::WaitResult::ready) {
@@ -154,7 +155,7 @@ bool start_runtime_work() {
     }
     for (auto& q : queues) {
         q.stop = false;
-        q.worker = thread::create(run, &q, x86::CpuId{0});
+        q.worker = thread::create(run, &q);
         if (!q.worker) {
             stop_runtime_work();
             return false;

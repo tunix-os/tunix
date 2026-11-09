@@ -385,7 +385,10 @@ bool Engine::configure_fault_interrupt(uint8_t vector, uint32_t destination) {
             return false;
         }
         write64(0x170, (uint64_t(vector) << 32) | (uint64_t(destination) << 8));
-        write64(0x18, read64(0x18) | (1ull << 51));
+        {
+            LockedIrq guard(fault_control_);
+            write64(0x18, read64(0x18) | (1ull << 51));
+        }
         return unmask_fault_interrupt();
     }
     mask_fault_interrupt();
@@ -395,7 +398,21 @@ bool Engine::configure_fault_interrupt(uint8_t vector, uint32_t destination) {
     return unmask_fault_interrupt();
 }
 
+uint64_t Engine::begin_fault_intake() {
+    LockedIrq guard(fault_control_);
+    const auto epoch = fault_intake_.begin();
+    if (!epoch)
+        __atomic_store_n(&uncertain_, true, __ATOMIC_RELEASE);
+    return epoch;
+}
+
+bool Engine::end_fault_intake(uint64_t observed) {
+    LockedIrq guard(fault_control_);
+    return fault_intake_.finish(observed);
+}
+
 void Engine::mask_fault_interrupt() {
+    LockedIrq guard(fault_control_);
     if (scope_.vendor == Vendor::amd) {
         write64(0x18, read64(0x18) & ~(1ull << 3));
         (void)read64(0x18);
@@ -406,6 +423,8 @@ void Engine::mask_fault_interrupt() {
 }
 
 bool Engine::unmask_fault_interrupt() {
+    // IRQ masking and a remote worker's rearm must not lose AMD control bits.
+    LockedIrq guard(fault_control_);
     if (!healthy()) {
         return false;
     }
@@ -423,7 +442,7 @@ bool Engine::fault_pending() const {
     if (scope_.vendor == Vendor::intel) {
         return read32(0x34) & 0x7f; // Pending records, overflow or command/log errors.
     }
-    return (read64(0x2020) & 1) || read64(0x2018) != event_head_;
+    return (read64(0x2020) & 1) || read64(0x2018) != __atomic_load_n(&event_head_, __ATOMIC_ACQUIRE);
 }
 
 bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write,
@@ -527,20 +546,22 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflo
         if (tail >= 4096 || (tail & 15)) {
             return fail();
         }
-        while (event_head_ != tail) {
+        auto head = __atomic_load_n(&event_head_, __ATOMIC_ACQUIRE);
+        while (head != tail) {
             if (count == capacity) {
                 break; // Bounded intake; the worker rechecks the producer tail.
             }
-            auto* entry = reinterpret_cast<volatile uint64_t*>(words(events_) + event_head_ / 8);
+            auto* entry = reinterpret_cast<volatile uint64_t*>(words(events_) + head / 8);
             const auto low = entry[0], high = entry[1];
             console::printf("iommu: AMD-Vi event low=%x high=%x\n", low, high);
             if ((low >> 60) != 2) {
                 return fail();
             }
             output[count++] = {high, static_cast<uint16_t>(low), 2, bool(low & (1ull << 53))};
-            event_head_ = (event_head_ + 16) & 4095;
+            head = (head + 16) & 4095;
         }
-        write64(0x2010, event_head_);
+        write64(0x2010, head);
+        __atomic_store_n(&event_head_, head, __ATOMIC_RELEASE);
         write64(0x2020, 2);
     }
     return true;

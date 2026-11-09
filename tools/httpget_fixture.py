@@ -106,10 +106,20 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     command('ip link show', 'en525400123456: UP')
     command('ip route show', '0.0.0.0/0 via 10.0.2.2 dev en525400123456')
     if profile:
+        # Same payload/peer as the guest; keep host transfers outside guest timing.
+        import subprocess, json
+        samples = []
+        for _ in range(3):
+            samples.append(subprocess.check_output([
+                'curl', '--noproxy', '*', '--max-time', '30', '-fsS', '-o', '/dev/null', '-w',
+                '%{size_download} %{time_total} %{speed_download}',
+                f'http://127.0.0.1:{port}/image.iso'], text=True))
+        (serial.parent / 'httpget-linux-baseline.json').write_text(
+            json.dumps({'bytes': len(PAYLOAD), 'curl_samples': samples}, indent=2) + '\n')
         for _ in range(2):
-            command(f'httpget --stats --discard http://10.0.2.2:{port}/image.iso', 'discarded 8388608 bytes')
+            command(f'httpget --stats --discard http://10.0.2.2:{port}/image.iso', f'discarded {len(PAYLOAD)} bytes')
             for size in (0, 65536):
-                command(f'httpget --stats --write-buffer {size} -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', 'saved 8388608 bytes')
+                command(f'httpget --stats --write-buffer {size} -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
