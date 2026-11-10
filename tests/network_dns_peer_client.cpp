@@ -2,6 +2,7 @@
 // This is qualification infrastructure, not the network-srv socket implementation.
 #include "userspace/services/network/resolver/transaction.hpp"
 #include "userspace/services/network/resolver/answer.hpp"
+#include "userspace/services/network/resolver/pending.hpp"
 #include "userspace/services/network/resolver/tcp_frame.hpp"
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -47,6 +48,8 @@ struct Io {
     std::optional<TcpFrame> frame;
     AnswerWorkspace workspace;
     Selection selection;
+    Pending<4, 8>* registry{};
+    uint64_t group{};
 
     Submission start(Attempt attempt, Transport mode, const Server& target, View query) {
         assert(fd == -1 && query.size <= 282);
@@ -116,6 +119,8 @@ struct Io {
             }
         } else
             assert(!response);
+        if (registry)
+            assert(registry->finish(group, outcome, response ? &selection.answer : nullptr, now()));
     }
 
     void turn(Transaction& transaction) {
@@ -190,6 +195,109 @@ struct Io {
         }
     }
 };
+
+struct SharedCallbacks {
+    Resolution results[5]{};
+    unsigned replies{}, discards{}, stops{};
+    uint64_t stop_group{};
+
+    void reply(uint64_t client, uint64_t request, Resolution result, const Answer* value) {
+        assert(client >= 1 && client <= 4 && request == 1);
+        results[client] = result;
+        ++replies;
+        if (result == Resolution::answer)
+            assert(value && value->addresses[0][3] == 42);
+        else
+            assert(!value);
+    }
+
+    void discard(uint64_t client, uint64_t request) {
+        assert(client == 4 && request == 1);
+        ++discards;
+    }
+
+    void stop(uint64_t group) {
+        ++stops;
+        stop_group = group;
+    }
+};
+
+void shared_lookup(const Server* servers) {
+    Pending<4, 8> pending;
+    SharedCallbacks callbacks;
+    LookupKey lookup{{1, 2, 3}, {}, Type::a, 1};
+    assert(Name::parse("shared.example", 14, lookup.name));
+    const auto begin = now();
+    const auto first = pending.join(lookup, {1, 1, begin + 20000000}, begin);
+    assert(first.status == Admission::created);
+    for (uint64_t client = 2; client <= 4; ++client) {
+        const auto joined = pending.join(lookup, {client, 1, begin + 3000000000}, begin);
+        assert(joined.status == Admission::joined && joined.group == first.group);
+    }
+    assert(pending.cancel(3, 1, begin) && pending.detach(4) == 1);
+    Transaction tx;
+    Io io;
+    Random random;
+    io.registry = &pending;
+    io.group = first.group;
+    RetryPolicy policy;
+    policy.retry_ns = 500000000;
+    policy.retry_cap_ns = 1000000000;
+    policy.timeout_ns = 3000000000;
+    assert(tx.begin(100, lookup.name, lookup.type, servers, 2, policy, begin));
+    bool retired = false;
+    while (pending.groups()) {
+        assert(now() - begin < 5000000000);
+        tx.drive(now(), io, random);
+        io.turn(tx);
+        const auto progress = pending.poll(now(), callbacks);
+        assert(progress.replied <= 16 && !callbacks.stops);
+        if (tx.done() && !retired) {
+            assert(pending.wire_retired(first.group));
+            retired = true;
+        }
+    }
+    assert(retired && io.starts == 1 && io.stops == 1 && !pending.waiters());
+    assert(callbacks.replies == 3 && callbacks.discards == 1);
+    assert(callbacks.results[1] == Resolution::timeout &&
+           callbacks.results[2] == Resolution::answer &&
+           callbacks.results[3] == Resolution::cancelled);
+    puts("DNS peers: four waiters, one wire lookup, independent timeout/cancel/detach passed");
+}
+
+void abandoned_lookup(const Server* servers) {
+    Pending<4, 8> pending(100);
+    SharedCallbacks callbacks;
+    LookupKey lookup{{1, 2, 3}, {}, Type::a, 1};
+    assert(Name::parse("abandon.example", 15, lookup.name));
+    const auto begin = now();
+    const auto first = pending.join(lookup, {1, 1, begin + 3000000000}, begin);
+    assert(first.status == Admission::created &&
+           pending.join(lookup, {2, 1, begin + 3000000000}, begin).status == Admission::joined);
+    Transaction tx;
+    Io io;
+    Random random;
+    io.registry = &pending;
+    io.group = first.group;
+    assert(tx.begin(101, lookup.name, lookup.type, servers, 2, RetryPolicy{}, begin));
+    tx.drive(now(), io, random);
+    io.turn(tx);
+    assert(io.tx_at == io.tx_size);
+    assert(pending.cancel(1, 1, now()) && pending.cancel(2, 1, now()));
+    while (!callbacks.stops) {
+        assert(now() - begin < 1000000000);
+        pending.poll(now(), callbacks);
+    }
+    assert(callbacks.stop_group == first.group && pending.groups() == 1);
+    // Consume queued control after poll returns, never recursively in stop().
+    assert(tx.cancel(io));
+    assert(pending.wire_retired(first.group));
+    while (pending.waiters())
+        pending.poll(now(), callbacks);
+    assert(!pending.groups() && callbacks.replies == 2 && io.starts == 1 && io.stops == 1);
+    puts("DNS peers: last-waiter cancellation and acknowledged producer retirement passed");
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -228,4 +336,6 @@ int main(int argc, char** argv) {
         assert(io.rcode == (!strcmp(text, "nx.example") ? 3u : 0u));
         printf("DNS peer: %s attempts=%u retired=%u passed\n", text, io.starts, io.stops);
     }
+    shared_lookup(servers);
+    abandoned_lookup(servers);
 }

@@ -54,6 +54,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS wire: canonical names, compression, matched envelopes, EDNS and hostile bounds passed' \
 	  --require 'network DNS transactions: identity, retries, EDNS, TCP fallback, pressure and cancellation passed' \
 	  --require 'network DNS answers/cache: alias ownership, negative proofs, view isolation, TTL and eviction passed' \
+	  --require 'network DNS pending: coalescing, waiter deadlines, cancellation, quotas and producer retirement passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2592,5 +2593,13 @@ test: test-network-dns-answers
 test-network-dns-answers: $(BUILD_DIR)/tests/network_dns_answer_test
 	$<
 $(BUILD_DIR)/tests/network_dns_answer_test: tests/network_dns_answer_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-pending
+test: test-network-dns-pending
+test-network-dns-pending: $(BUILD_DIR)/tests/network_dns_pending_test
+	$<
+$(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

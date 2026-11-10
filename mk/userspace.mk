@@ -20,7 +20,11 @@ $(BUILD_DIR)/kernel/fs/vfs.o: CPPFLAGS += -I$(BUILD_DIR)/generated
 endif
 $(BUILD_DIR)/generated/busybox_applets.inc: ports/busybox/applets tools/busybox_manifest.py
 	$(PYTHON) tools/busybox_manifest.py --header "$@"
-USER_FLAGS := -m64 -march=x86-64-v3 -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
+# Keep native C/C++, libc, services and port wrappers on the same ISA policy.
+# Hardware waits still use runtime qualification; these flags do not select them.
+USER_ISA_FLAGS := -march=x86-64-v3 -maes -madx -mxsavec -mxsaves -mclflushopt \
+  -mxsaveopt -mpclmul -msha -mclwb -mshstk
+USER_FLAGS := -m64 $(USER_ISA_FLAGS) -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fstack-clash-protection -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
 USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
@@ -96,7 +100,7 @@ ifeq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/diagnostic/main.o $(BUILD_DIR)/userspace/diagnostic/wait.o
 else
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/tuning.o $(BUILD_DIR)/userspace/tests/mount_namespaces.o $(BUILD_DIR)/userspace/tests/process_accounting.o $(BUILD_DIR)/userspace/tests/device_queue.o $(BUILD_DIR)/userspace/tests/device_retirement.o $(BUILD_DIR)/userspace/tests/device.o $(BUILD_DIR)/userspace/init/main.o \
-  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/network_runtime.o $(BUILD_DIR)/userspace/tests/network_nic_queue.o $(BUILD_DIR)/userspace/tests/network_internet.o $(BUILD_DIR)/userspace/tests/network_udp.o $(BUILD_DIR)/userspace/tests/network_tcp.o $(BUILD_DIR)/userspace/tests/network_dns_wire.o $(BUILD_DIR)/userspace/tests/network_dns_transaction.o $(BUILD_DIR)/userspace/tests/network_dns_answer.o $(BUILD_DIR)/userspace/tests/libc_network.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_random_spawn.o $(BUILD_DIR)/userspace/tests/libc_io.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
+  $(BUILD_DIR)/userspace/tests/libc_port.o $(BUILD_DIR)/userspace/tests/network_runtime.o $(BUILD_DIR)/userspace/tests/network_nic_queue.o $(BUILD_DIR)/userspace/tests/network_internet.o $(BUILD_DIR)/userspace/tests/network_udp.o $(BUILD_DIR)/userspace/tests/network_tcp.o $(BUILD_DIR)/userspace/tests/network_dns_wire.o $(BUILD_DIR)/userspace/tests/network_dns_transaction.o $(BUILD_DIR)/userspace/tests/network_dns_answer.o $(BUILD_DIR)/userspace/tests/network_dns_pending.o $(BUILD_DIR)/userspace/tests/libc_network.o $(BUILD_DIR)/userspace/tests/state.o $(BUILD_DIR)/userspace/tests/libc_random_spawn.o $(BUILD_DIR)/userspace/tests/libc_io.o $(BUILD_DIR)/userspace/tests/libc_expansion.o $(BUILD_DIR)/userspace/tests/libc_strings.o $(BUILD_DIR)/userspace/tests/libc_alloc.o $(BUILD_DIR)/userspace/tests/libc_stdio.o $(BUILD_DIR)/userspace/tests/libc_format.o $(BUILD_DIR)/userspace/tests/bash.o $(BUILD_DIR)/userspace/tests/libc_time.o $(BUILD_DIR)/userspace/tests/libc_posix.o $(BUILD_DIR)/userspace/tests/libc_sort.o $(BUILD_DIR)/userspace/tests/libc_jump.o $(BUILD_DIR)/userspace/tests/libc_scan.o $(BUILD_DIR)/userspace/tests/libc_environment.o $(BUILD_DIR)/userspace/tests/pthread.o \
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/event_wait.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/stacks.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/checked_copy_x86.o $(BUILD_DIR)/userspace/tests/checked_copy.o $(BUILD_DIR)/userspace/tests/fast_clock.o $(BUILD_DIR)/userspace/tests/terminal_direct.o $(BUILD_DIR)/userspace/tests/terminal_control.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o
 endif
 $(BUILD_DIR)/userspace/init.elf: $(USER_COMMON) userspace/linker.ld mk/userspace.mk $(BUILD_DIR)/userspace/flags
@@ -472,3 +476,8 @@ $(BUILD_DIR)/userspace/tests/network_dns_answer.o: tests/network_dns_answer_test
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/tests/network_dns_answer.d
+
+$(BUILD_DIR)/userspace/tests/network_dns_pending.o: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(BUILD_DIR)/userspace/flags
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
+-include $(BUILD_DIR)/userspace/tests/network_dns_pending.d

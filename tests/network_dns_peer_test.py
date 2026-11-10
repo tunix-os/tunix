@@ -32,7 +32,9 @@ def answer(query, index, tcp):
     question = query[12:end]
     def header(code=0, count=0, truncate=False):
         return struct.pack('!6H', identity, 0x8180 | code | (0x200 if truncate else 0), 1, count, 0, 0) + question
-    if name == 'drop.example':
+    if name == 'shared.example':
+        time.sleep(.08)
+    if name in ('drop.example', 'abandon.example'):
         return None
     if name == 'edns.example' and ar:
         return struct.pack('!6H', identity, 0x8001, 0, 0, 0, 0)
@@ -115,6 +117,8 @@ try:
     assert ('referral.example', 1, False, 1) in queries
     assert ('poison.example', 1, False, 1) in queries
     assert sum(name == 'drop.example' for name, *_ in queries) == 4
+    assert sum(name == 'shared.example' for name, *_ in queries) == 1
+    assert sum(name == 'abandon.example' for name, *_ in queries) == 1
     print('DNS peers: real nonblocking UDP/TCP, independent replies, EDNS, failover and partial EOF passed')
 finally:
     for server in servers:

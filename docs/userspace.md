@@ -22,6 +22,24 @@ make test-userspace USER_TEST_CPUS=16
 `/bin/keytest`, `/bin/service-demo`, `/lib/ld-tunix.so`, and `/lib/libtest.so`. The default also builds
 and embeds BusyBox with `/bin/sh` and the reviewed applet aliases; see
 [the native command suite](busybox-port.md). `BASH=1` selects optional Bash.
+
+Native C/C++, libc, services, drivers and port builds share `USER_ISA_FLAGS` in
+`mk/userspace.mk`: `-march=x86-64-v3` plus `-maes -madx -mxsavec -mxsaves
+-mclflushopt -mxsaveopt -mpclmul -msha -mclwb -mshstk`. BusyBox and Bash inherit
+these through `tools/native-cc.py`; flag changes invalidate their build inputs.
+These enable compiler/intrinsic options, not permission to execute privileged
+instructions: XSAVES remains privileged, and explicit optional hardware paths
+must still check their capabilities. Kernel compilation retains its separate
+GPR-only policy. `-fcf-protection=return` and ELF SHSTK properties accompany the
+existing kernel/loader shadow-stack enforcement; `-mshstk` also enables intrinsics.
+
+Services link Tunix's own pthread, synchronization and wait implementation through
+`USER_COMMON` (native ports use `libc.a`), without host pthread/CRT libraries.
+Bounded waits use qualified MWAITX/WAITPKG helpers when available, then park as
+needed; unavailable hardware retains the documented fallback. ISA flags neither
+bypass common-TSC/CPL3 qualification nor force one wait backend on every CPU.
+See [synchronization](synchronization.md) for runtime selection and validation.
+
 The kernel embeds their ELF bytes in read-only storage. GRUB loads the kernel and embedded
 payloads from the raw-sector BIOS image
 or the UEFI image's FAT32 ESP. Image creation needs no mount or host disk
@@ -37,7 +55,8 @@ Init receives a kernel-authorized service role tied to its authenticated static
 image and process incarnation. `<tunix/service.h>` exposes self-role lookup and
 controlled start of compiled entries, including restricted EDU and 82574L NIC hardware grants
 and private instance-bound endpoints in qualified VT-d fixtures. The
-[NIC service](nic.md) exposes raw Ethernet only; no networking layers are present.
+[NIC service](nic.md) transports raw Ethernet; the separate
+[network service](network-internet.md) supplies IPv4 ARP/ICMP/UDP/TCP.
 Ordinary exec and fork never acquire a role. Active role holders
 cannot use CLONE_VM/CLONE_FILES to share state with a separate process; pthreads
 within the same process remain supported. Hardware roles cannot fork at all,

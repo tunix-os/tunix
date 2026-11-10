@@ -170,6 +170,34 @@ lookup failure. Read-only statistics count hits/misses, expiry, eviction,
 invalidation, uncacheable replies and insertion pressure. No stale-serving policy,
 packet pointer, global cache lock or learned cache entry grants authority.
 
+## Pending lookups and cancellation
+
+`Pending<Groups, PerGroup>` is an owner-local, prepaid registry. Exact keys combine
+canonical name/type, provider incarnation, resolver view/configuration generation
+and an execution-policy epoch. Matching requests share a producer while retaining
+independent client/request identities and deadlines. Client identity comes from
+trusted admission, not a caller-supplied UID. The outer peer layer prevents replay
+of completed requests and reuse of detached client identities.
+
+A timeout or cancellation affects one waiter. Only loss of the last interested
+waiter queues producer cancellation. Peer loss discards results and completion
+credits without sending to a replacement peer. A terminal result owns its data;
+its event timestamp determines whether each waiter met its deadline, even when
+bounded delivery runs later. Stop/reply/discard callbacks are nonblocking and
+nonreentrant; replies consume the borrowed answer pointer before returning.
+Process queued stops after polling returns, then acknowledge logical producer
+retirement after its completion/cancellation method returns. Groups remain charged
+until both their waiters and producer registration have retired. This acknowledgement
+is not a DMA fence or permission to release independently retained transport backing.
+
+Group, per-group and per-client quotas bound admission. Full matching groups reject
+additional waiters rather than bypassing their bound with duplicate queries. Limit
+reductions affect new admissions; accepted work drains. Nonzero scan/completion/stop
+budgets and a persistent cursor bound each owner turn. Nonrecycled group identities
+make delayed callbacks inert. Empty retained groups wait for retirement events
+rather than spinning. Policy and owner-local statistics remain private until the
+native service adapter publishes scoped controls.
+
 ## Source and qualification
 
 The layer adapts selected FreeBSD stable/15 libc nameser/resolver routines at the
@@ -190,18 +218,24 @@ and deadline saturation. The same test source runs in native userspace.
 filtering, PTR/AAAA, negative proofs, cross-packet TTL/loop handling, owned-result
 lifetime, cache isolation, expiry, wildcard/type-specific negatives and pressure.
 
+`make test-network-dns-pending` covers coalescing, independent deadlines,
+cancellation, peer loss, policy isolation, quotas, bounded delivery and producer
+retirement; the same source runs in native userspace.
+
 `make test-network-dns-peer` uses a host-only nonblocking socket adapter against
 independent loopback UDP/TCP peers. It checks ordinary answers, EDNS downgrade,
 truncation/TCP framing, old IDs, malformed packets, partial TCP EOF, failover,
 NXDOMAIN, semantic referral/conflict failover and retry exhaustion with exact
-accepted-attempt retirement. Its completions use the production answer selector. This is
+accepted-attempt retirement. Shared-lookup cases verify one wire query with four
+independent waiters and last-waiter cancellation with producer acknowledgement.
+Its completions use the production answer selector. This is
 real host I/O, not Tunix driver/transport or Internet DNS qualification. No external
 DNS server or LAN configuration is used.
 
 Native `test-userspace`, host ASan/UBSan, source auditing and Doxygen pass for
 these foundations, including required-MWAITX/AUTO/masked execution after this
 change. Hostname downloads, native DNS interoperability, service
-configuration, request coalescing and libc integration remain pending. Numeric libc behavior
+configuration, native coalescing integration and libc integration remain pending. Numeric libc behavior
 is unchanged.
 
 

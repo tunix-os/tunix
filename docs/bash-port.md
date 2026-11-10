@@ -162,3 +162,8 @@ ELF inspection must retain native TLS, SHSTK and the static-PIE/IFUNC contract.
 
 The upstream build environment strips inherited MAKEFLAGS/MAKEOVERRIDES so
 Tunix's BUILD_DIR cannot override Bash's unrelated recursive-build variable.
+
+The native patch set explicitly selects `builtins/getopt.h` for generated
+`getopts` source, preventing libc's public header from shadowing Bash's private
+parser declarations in out-of-tree builds. CPU options come from the common
+[userspace ISA policy](userspace.md#build-and-boot), including native port rebuilds.

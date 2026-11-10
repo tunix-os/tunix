@@ -1,0 +1,6 @@
+--- a/builtins/getopts.def
++++ b/builtins/getopts.def
+@@ -83 +83,2 @@
+-#include "getopt.h"
++/* This generated source needs Bash's parser, not libc's public getopt API. */
++#include "builtins/getopt.h"

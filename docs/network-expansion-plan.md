@@ -4,9 +4,10 @@ Approved implementation direction. Runtime extraction, shared cross-owner turn
 budgets, direct-request rotation, scoped work sysctls and optional boot tuning
 are implemented; their contracts are in network-runtime.md and runtime-tuning.md.
 DNS checked wire/name, TCP framing and owner-local retry/cancellation foundations
-are implemented, along with owned answer selection, continuation and a private
-result cache; contracts live in network-dns.md. Native transports, configuration,
-coalescing/application integration and DHCP/IPv6 remain pending.
+are implemented, along with owned answer selection, continuation, a private
+result cache and bounded pending-request coalescing with independent waiters;
+contracts live in network-dns.md. Native transports, configuration, client/producer
+integration and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -113,7 +114,9 @@ lease timers must not invoke the whole-service administrative rendezvous.
    Register RetryPolicy parameters through scoped configuration/sysctls when
    introducing service admission. AAAA queries may use IPv4.
 4. Integrate the qualified owning selector/continuation/cache with native resolver
-   jobs. Add request coalescing, per-waiter cancellation/deadlines and per-link
+   jobs. The bounded pending registry now implements scoped coalescing and independent
+   waiter cancellation/deadlines, with host UDP and native state tests. Wire it to
+   admitted clients and producer retirement; add per-link
    DNS/search/route-only policy. Static policy takes precedence over learned
    contributions; preserve exact view/configuration keys. Expose SelectionPolicy
    and CachePolicy parameters through scoped controls at service admission.
