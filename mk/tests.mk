@@ -2521,3 +2521,25 @@ test-netcat: $(BUILD_DIR)/tests/netcat
 $(BUILD_DIR)/tests/netcat: userspace/tools/netcat.cpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DNETCAT_STANDALONE -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tcp-receive-pool
+test: test-network-tcp-receive-pool
+test-network-tcp-receive-pool: $(BUILD_DIR)/tests/network_tcp_receive_pool_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_receive_pool_test: tests/network_tcp_receive_pool_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tcp-receive-pool-tsan
+test-network-tcp-receive-pool-tsan:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=thread -fno-pie -no-pie tests/network_tcp_receive_pool_test.cpp -o "$(BUILD_DIR)/tests/network_tcp_receive_pool_tsan"
+	"$(BUILD_DIR)/tests/network_tcp_receive_pool_tsan"
+
+.PHONY: test-network-tcp-autotune
+test: test-network-tcp-autotune
+test-network-tcp-autotune: $(BUILD_DIR)/tests/network_tcp_autotune_test
+	$<
+$(BUILD_DIR)/tests/network_tcp_autotune_test: tests/network_tcp_autotune_test.cpp userspace/services/network/tcp/receive_autotune.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

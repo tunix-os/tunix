@@ -1,5 +1,6 @@
 #pragma once
 #include "wire.hpp"
+#include "receive_storage.hpp"
 #include "../internet/wire.hpp"
 #include <string.h>
 
@@ -93,67 +94,42 @@ public:
     }
 };
 
-/** Fixed-window reassembly with prepaid byte/bitmap storage. First accepted
- * bytes win overlaps. Holes, duplicate fragments and arbitrary sequence values
- * cannot allocate. The advertised right edge advances only with application
- * consumption, not out-of-order arrival. FIN is retained until holes close. */
-template <unsigned Capacity = 32768> class ReceiveBuffer {
-    static_assert(Capacity >= 8 && !(Capacity & (Capacity - 1)) && Capacity <= 65536);
-    uint8_t bytes_[Capacity]{}, present_[Capacity / 8]{};
-    uint32_t base_{}, next_{}, fin_{};
+/** Owner-confined reassembly over funded storage. First accepted bytes win
+ * overlaps; arbitrary sequence values cannot allocate. Grow first reserves all
+ * backing, then publishes the larger receive extent. Copy/consume remain split
+ * for transactional read offers; neither growth nor consumption moves payload. */
+template <unsigned Capacity = 32768, class Storage = InlineReceiveStorage<Capacity>>
+class ReceiveBuffer {
+    static_assert(Capacity >= 8 && !(Capacity & (Capacity - 1)) && Capacity < half_space);
+    static_assert(Storage::initial_capacity <= Capacity);
+    Storage storage_;
+    uint32_t base_{}, next_{}, fin_{}, extent_{};
     bool have_fin_{}, eof_{};
     uint32_t recent_{};
-    unsigned stored_{}, limit_ = Capacity;
-
-    bool present(uint32_t sequence) const {
-        const auto slot = sequence & (Capacity - 1);
-        return present_[slot / 8] & (1u << (slot % 8));
-    }
-
-    // Update a contiguous physical portion of the bitmap. Preserve the bits
-    // beside partial bytes; neighbouring out-of-order bytes may still occupy them.
-    void presence_span(unsigned slot, unsigned count, bool set) {
-        if (slot % 8 && count) {
-            const unsigned head = count < 8 - slot % 8 ? count : 8 - slot % 8;
-            const unsigned mask = ((1u << head) - 1) << (slot % 8);
-            if (set)
-                present_[slot / 8] |= mask;
-            else
-                present_[slot / 8] &= ~mask;
-            slot += head;
-            count -= head;
-        }
-        const unsigned whole = count / 8;
-        if (whole)
-            memset(present_ + slot / 8, set ? 0xff : 0, whole);
-        slot += whole * 8;
-        count %= 8;
-        if (count) {
-            const unsigned mask = (1u << count) - 1;
-            if (set)
-                present_[slot / 8] |= mask;
-            else
-                present_[slot / 8] &= ~mask;
-        }
-    }
+    unsigned stored_{}, limit_ = Storage::initial_capacity;
 
     void presence_range(uint32_t sequence, unsigned count, bool set) {
-        const unsigned slot = sequence & (Capacity - 1);
-        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
-        presence_span(slot, first, set);
-        presence_span(0, count - first, set);
+        storage_.mark(uint32_t(sequence - base_), count, set);
     }
 
 public:
     static constexpr unsigned capacity = Capacity;
+    static constexpr unsigned funding_chunks(unsigned bytes) {
+        return Storage::funding_chunks(bytes);
+    }
+    ReceiveBuffer() = default;
+    explicit ReceiveBuffer(ReceivePool& pool) : storage_(pool) {}
+    explicit ReceiveBuffer(ReceivePool* pool) : storage_(pool) {}
+    ReceiveBuffer(const ReceiveBuffer&) = delete;
+    ReceiveBuffer& operator=(const ReceiveBuffer&) = delete;
 
     bool reassembling() const {
         return stored_ != size() || (have_fin_ && !eof_);
     }
 
     void reset(uint32_t sequence) {
-        memset(present_, 0, sizeof(present_));
-        base_ = next_ = sequence;
+        storage_.reset();
+        base_ = next_ = extent_ = sequence;
         have_fin_ = eof_ = false;
         stored_ = 0;
     }
@@ -166,14 +142,37 @@ public:
         return uint32_t(next_ - base_);
     }
 
+    unsigned occupied() const { return stored_; }
+
     unsigned window() const { return eof_ ? 0 : limit_ - size(); }
 
     /// Connection setup only; never shrink a live peer's advertised right edge.
     bool window_limit(unsigned bytes) {
         if (!bytes || bytes > Capacity || stored_ || have_fin_) return false;
+        if (!storage_.reserve(bytes)) return false;
         limit_ = bytes;
         return true;
     }
+
+    /// Fund before publishing; retained OOO bytes and read offers stay in place.
+    bool grow(unsigned bytes) {
+        if (bytes < limit_ || bytes > Capacity || !storage_.reserve(bytes)) return false;
+        limit_ = bytes;
+        return true;
+    }
+
+    /// Shrink only when both the caller's old wire credit and every queued
+    /// out-of-order byte fit. Copy-based read offers remain stable across trim.
+    bool shrink(unsigned bytes) {
+        if (!bytes || bytes > limit_ || size() > bytes) return false;
+        const auto extent = uint32_t(extent_ - base_);
+        if (stored_ != size() && bytes < extent && storage_.find(bytes, extent, true) < extent)
+            return false;
+        limit_ = bytes;
+        storage_.trim(bytes);
+        return true;
+    }
+
     unsigned window_limit() const { return limit_; }
 
     bool eof() const {
@@ -185,35 +184,42 @@ public:
             return false;
         bool changed = false;
         // The common ordered stream has no overlapping/out-of-order bytes.
-        // Move its payload in at most two libc copies and mark bitmap ranges,
-        // retaining the first-arrival byte path for overlap/reassembly cases.
+        // Copy bounded physical spans and mark bitmap ranges. Overlaps use
+        // word scans to copy only missing spans, retaining first-arrival bytes.
         const bool ordered = input.size && sequence == next_ && stored_ == size() &&
                              input.size <= window() &&
                              (!have_fin_ || before_equal(sequence + uint32_t(input.size), fin_));
         if (ordered) {
-            const unsigned slot = sequence & (Capacity - 1);
             const unsigned count = unsigned(input.size);
-            const unsigned first = count < Capacity - slot ? count : Capacity - slot;
-            memcpy(bytes_ + slot, input.data, first);
-            if (count > first)
-                memcpy(bytes_, input.data + first, count - first);
+            storage_.write(uint32_t(sequence - base_), input);
             presence_range(sequence, count, true);
             stored_ += count;
             next_ += count;
+            extent_ = next_;
             recent_ = next_ - 1;
             changed = true;
         }
-        for (size_t i = 0; !ordered && i < input.size; ++i) {
-            const uint32_t pos = sequence + uint32_t(i);
-            if (!in_window(pos, base_, limit_) || (have_fin_ && !before(pos, fin_)))
-                continue;
-            const auto slot = pos & (Capacity - 1);
-            if (!present(pos)) {
-                bytes_[slot] = input.data[i];
-                present_[slot / 8] |= 1u << (slot % 8);
-                changed = true;
-                recent_ = pos;
-                ++stored_;
+        if (!ordered && input.size) {
+            size_t skip = before(sequence, base_) ? uint32_t(base_ - sequence) : 0;
+            unsigned offset = skip ? 0 : uint32_t(sequence - base_);
+            unsigned bound = have_fin_ ? uint32_t(fin_ - base_) : limit_;
+            if (skip < input.size && offset < bound) {
+                const auto length = input.size - skip < bound - offset
+                                        ? unsigned(input.size - skip) : bound - offset;
+                const unsigned end = offset + length;
+                while (offset < end) {
+                    const auto first = storage_.find(offset, end, false);
+                    const auto last = storage_.find(first, end, true);
+                    if (first == end) break;
+                    storage_.write(first, {input.data + skip + first - offset, last - first});
+                    storage_.mark(first, last - first, true);
+                    stored_ += last - first;
+                    recent_ = base_ + last - 1;
+                    if (after(base_ + last, extent_)) extent_ = base_ + last;
+                    changed = true;
+                    skip += last - offset;
+                    offset = last;
+                }
             }
         }
         const uint32_t end = sequence + uint32_t(input.size);
@@ -222,18 +228,15 @@ public:
             fin_ = end;
             // A later-arriving FIN can cut off previously queued out-of-order
             // data. Discard that suffix; it must never appear in SACK reports.
-            for (uint32_t i = end - base_; i < limit_; ++i) {
-                const auto slot = (base_ + i) & (Capacity - 1);
-                if (present(base_ + i)) {
-                    present_[slot / 8] &= ~(1u << (slot % 8));
-                    --stored_;
-                }
+            if (before(end, extent_)) {
+                stored_ -= storage_.count(uint32_t(end - base_), uint32_t(extent_ - base_));
+                presence_range(end, uint32_t(extent_ - end), false);
+                extent_ = end;
             }
             changed = true;
         }
-        while (uint32_t(next_ - base_) < limit_ && present(next_) &&
-               (!have_fin_ || next_ != fin_))
-            ++next_;
+        const auto bound = have_fin_ ? uint32_t(fin_ - base_) : uint32_t(extent_ - base_);
+        next_ = base_ + storage_.find(size(), bound, false);
         if (have_fin_ && next_ == fin_)
             eof_ = true;
         return changed;
@@ -245,15 +248,12 @@ public:
         if (eof_ || stored_ == size())
             return 0;
         unsigned count = 0;
-        for (uint32_t offset = size(); offset < limit_;) {
-            if (!present(base_ + offset)) {
-                ++offset;
-                continue;
-            }
+        const unsigned extent = uint32_t(extent_ - base_);
+        for (unsigned offset = size(); offset < extent;) {
+            offset = storage_.find(offset, extent, true);
+            if (offset == extent) break;
             const uint32_t first = base_ + offset;
-            do {
-                ++offset;
-            } while (offset < limit_ && present(base_ + offset));
+            offset = storage_.find(offset, extent, false);
             const Sack block{first, base_ + offset};
             if (in_window(recent_, first, block.last - first)) {
                 if (capacity) {
@@ -270,12 +270,8 @@ public:
 
     unsigned copy(uint8_t* output, unsigned capacity) const {
         const auto count = size() < capacity ? size() : capacity;
-        const unsigned slot = base_ & (Capacity - 1);
-        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
-        if (first)
-            memcpy(output, bytes_ + slot, first);
-        if (count > first)
-            memcpy(output + first, bytes_, count - first);
+        if (count)
+            storage_.copy(0, output, count);
         return count;
     }
 
@@ -283,8 +279,10 @@ public:
         if (count > size())
             return false;
         presence_range(base_, count, false);
+        storage_.advance(count);
         base_ += count;
         stored_ -= count;
+        if (!stored_) extent_ = base_;
         return true;
     }
 };

@@ -1,6 +1,43 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2001 McAfee, Inc.
+ * Copyright (c) 2006,2013 Andre Oppermann, Internet Business Solutions AG
+ * All rights reserved.
+ *
+ * This software was developed for the FreeBSD Project by Jonathan Lemon
+ * and McAfee Research, the Security Research Division of McAfee, Inc. under
+ * DARPA/SPAWAR contract N66001-01-C-8035 ("CBOSS"), as part of the
+ * DARPA CHATS research program. [2001 McAfee, Inc.]
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+// Native SYN-cache window-policy snapshot; reference paths are in TCP-PORT.md.
 #pragma once
 #include "wire.hpp"
 #include "recovery.hpp"
+#include "receive_policy.hpp"
+#include "receive_pool.hpp"
 #include "tuple.hpp"
 
 namespace network::tcp {
@@ -20,11 +57,13 @@ public:
     struct Entry {
         Tuple tuple;
         Ticket ticket;
-        uint64_t listener{}, expires{}, retry{};
+        uint64_t listener{}, expires{}, retry{}, sent_at{};
         uint32_t iss{}, irs{}, timestamp{};
         uint16_t mss{}, window{};
+        ReceivePolicy receive; // Frozen local SYN credit and growth ceiling.
+        ReceivePool::Reservation funding; // Optional owner-private SYN credit.
         uint8_t scale{}, attempts{};
-        bool used{}, timestamps{}, scaling{}, sack{};
+        bool used{}, timestamps{}, scaling{}, sack{}, sent{}, retransmitted{};
 
         Segment syn_segment() const {
             Segment s;
@@ -44,16 +83,20 @@ private:
     Entry entries_[Capacity]{};
 
     template <class Output> bool emit(Entry& e, uint64_t now, Output& output) {
-        Header h{e.tuple.local_port, e.tuple.peer_port, e.iss, e.irs + 1, 32768, 0, syn | ack};
+        Header h{e.tuple.local_port, e.tuple.peer_port, e.iss, e.irs + 1, uint16_t(e.receive.initial), 0, syn | ack};
         Options o;
         o.has_mss = true;
         o.mss = 1460;
         o.has_scale = e.scaling;
+        o.scale = e.receive.scale();
         o.has_timestamp = e.timestamps;
         o.timestamp = uint32_t(now / 1000000);
         o.echo = e.timestamp;
         o.sack_permitted = e.sack;
-        return output.emit(e.tuple.local, e.tuple.peer, h, o, {});
+        if (!output.emit(e.tuple.local, e.tuple.peer, h, o, {})) return false;
+        if (!e.sent) { e.sent = true; e.sent_at = now; }
+        else e.retransmitted = true;
+        return true;
     }
 
 public:
@@ -84,8 +127,9 @@ public:
 
     template <class Output>
     bool insert(uint64_t listener, unsigned limit, const Tuple& tuple, const Segment& s,
-                uint32_t iss, uint64_t now, Output& output, Ticket ticket = {}) {
-        if (!listener || !tuple.local_port || !tuple.peer_port || !(s.header.flags & syn) ||
+                uint32_t iss, uint64_t now, Output& output, Ticket ticket = {},
+                ReceivePolicy receive = {}, ReceivePool* pool = nullptr) {
+        if (!receive.valid() || !listener || !tuple.local_port || !tuple.peer_port || !(s.header.flags & syn) ||
             (s.header.flags & (ack | rst | fin)))
             return false;
         if (auto* existing = find(tuple)) {
@@ -101,13 +145,22 @@ public:
             return false;
         for (auto& e : entries_)
             if (!e.used) {
+                ReceivePool::Reservation funding;
+                if (pool) {
+                    const auto chunks = (receive.initial + ReceiveChunk::bytes - 1) /
+                                            ReceiveChunk::bytes + 1;
+                    funding = ReceivePool::Reservation(*pool, chunks);
+                    if (!funding) return false; // Do not advertise unbacked SYN credit.
+                }
                 e = {};
+                e.funding = static_cast<ReceivePool::Reservation&&>(funding);
                 e.ticket = static_cast<Ticket&&>(ticket);
                 e.tuple = tuple;
                 e.listener = listener;
                 e.iss = iss;
                 e.irs = s.header.sequence;
                 e.window = s.header.window;
+                e.receive = receive;
                 e.mss = s.options.has_mss && s.options.mss ? s.options.mss : 536;
                 e.scaling = s.options.has_scale;
                 e.scale = e.scaling ? s.options.scale : 0;
@@ -126,6 +179,12 @@ public:
 
     void erase(Entry& e) {
         e = {};
+    }
+
+    /// Quiescent owner shutdown, including entries for remote listeners.
+    void clear() {
+        for (auto& e : entries_)
+            if (e.used) erase(e);
     }
 
     void release(uint64_t listener) {

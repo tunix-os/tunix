@@ -83,6 +83,170 @@ void receive_credit() {
     assert(!sparse.window_limit(32768)); // Cannot shrink retained out-of-order data.
 }
 
+// Large receive storage negotiates from its ceiling, not its initial funding.
+void scaled_receive_credit() {
+    using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    using LargeConn = Connection<Output, LargeReceive>;
+    ReceiveBudget budget(100 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    pool.request(5); // Initial 64-KiB credit plus alignment slack.
+    pool.service();
+    pool.collect();
+    Output out;
+    LargeConn c(out, 1, 2, 1000, 2000, 100, 0, 65535, &pool, 1048576);
+    c.active_open();
+    auto initial = out.pop();
+    assert(initial.options.has_scale && initial.options.scale == 5);
+    assert(initial.header.window == 65535); // SYN is never shifted.
+    // Retransmission keeps scale and initial credit frozen.
+    c.tick(second);
+    auto retry = out.pop();
+    assert(retry.options.scale == 5 && retry.header.window == 65535);
+    auto sa = incoming(UINT32_MAX - 1000, 101, syn | ack, 100);
+    sa.options.has_scale = true;
+    sa.options.scale = 7;
+    c.input(sa, second + 1);
+    assert(c.state() == State::established);
+    auto final = out.pop();
+    assert(!final.options.has_scale && final.header.window == (65535 >> 5));
+    // The peer's SYN window of 100 bytes was not shifted by its scale of seven.
+    std::vector<uint8_t> tx(1000, 0x3c);
+    assert(c.append({tx.data(), tx.size()}) == long(tx.size()));
+    assert(out.pop().bytes.size() == 100);
+    assert(!c.grow_receive(1048576)); // No backing, no publication.
+    assert(out.packets.empty() && c.receive_limit() == 65535);
+    pool.service();
+    pool.collect();
+    assert(c.grow_receive(1048576));
+    auto expanded = out.pop();
+    assert(expanded.header.window == 32768 && c.receive_limit() == 1048576);
+    const auto first = c.receive_next();
+    std::vector<uint8_t> payload(1048576, 0x5a), copy(payload.size());
+    c.input(incoming(first, 101, ack, 0, {payload.data(), payload.size()}), second + 2);
+    assert(c.readable() == payload.size() && c.receive_occupied() == payload.size());
+    assert(pool.zero_windows() == 1);
+    assert(!out.pop().header.window);
+    assert(c.copy(copy.data(), copy.size()) == copy.size() && copy == payload);
+    assert(c.consume(copy.size()));
+    assert(out.pop().header.window == 32768);
+    assert(!c.grow_receive(1048577));
+    // Lowering a target cannot reclaim previously advertised backing. Drain the
+    // old promise before trim, while preserving byte contents and window wrap.
+    assert(c.configure_receive(32768, false));
+    assert(c.receive_target() == 32768 && c.receive_limit() == 1048576);
+    out.packets.clear();
+    const unsigned drain = 1048576 - 32768;
+    c.input(incoming(c.receive_next(), 101, ack, 0, {payload.data(), drain}), second + 3);
+    assert(c.readable() == drain);
+    assert(c.consume(drain));
+    assert(c.receive_limit() == 32768 && pool.borrowed() == 3);
+    out.packets.clear();
+
+
+    ReceivePool fallback_pool(budget);
+    fallback_pool.request(5);
+    fallback_pool.service();
+    fallback_pool.collect();
+    Output fallback_out;
+    LargeConn fallback(fallback_out, 1, 2, 1000, 2000, 100, 0, 65535,
+                       &fallback_pool, 1048576);
+    fallback.active_open();
+    (void)fallback_out.pop();
+    fallback.input(incoming(200, 101, syn | ack, 32768), 1);
+    assert(fallback_out.pop().header.window == 65535);
+    assert(!fallback.grow_receive(65536)); // Peer omitted WS: both directions unscaled.
+    // Passive and simultaneous opens must emit the frozen local option rather
+    // than mirroring the peer's exponent. Each direction has its own scale.
+    ReceivePool passive_pool(budget), simultaneous_pool(budget);
+    passive_pool.request(5);
+    simultaneous_pool.request(5);
+    passive_pool.service();
+    simultaneous_pool.service();
+    passive_pool.collect();
+    simultaneous_pool.collect();
+    Output po, so;
+    LargeConn passive(po, 1, 2, 1000, 2000, 100, 0, 65535, &passive_pool, 1048576);
+    auto peer_syn = incoming(200, 0, syn, 123);
+    peer_syn.options.has_scale = true;
+    peer_syn.options.scale = 3;
+    passive.passive_open(peer_syn);
+    auto synack = po.pop();
+    assert(synack.header.window == 65535 && synack.options.scale == 5);
+    passive.input(peer_syn, second);
+    auto duplicate = po.pop();
+    assert(duplicate.options.scale == 5 && duplicate.header.window == 65535);
+    passive.input(incoming(201, 101, ack, 100), second + 1);
+    assert(passive.state() == State::established);
+
+    LargeConn simultaneous(so, 1, 2, 1000, 2000, 100, 0, 65535,
+                           &simultaneous_pool, 262144);
+    simultaneous.active_open();
+    assert(so.pop().options.scale == 3);
+    simultaneous.input(peer_syn, 1);
+    synack = so.pop();
+    assert(synack.options.scale == 3 && synack.header.window == 65535);
+    peer_syn.header.flags |= ack;
+    peer_syn.header.acknowledgement = 101;
+    simultaneous.input(peer_syn, 2);
+    assert(simultaneous.state() == State::established);
+    assert(so.pop().header.window == (65535 >> 3));
+
+}
+
+void receive_autosizing(bool passive) {
+    using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    ReceiveBudget budget(65 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    pool.request(65); pool.service(); pool.collect();
+    Output out;
+    Connection<Output, LargeReceive> c(out, 1, 2, 1000, 2000, 100, 0, 65535, &pool, 1048576);
+    assert(c.configure_receive(65535, true));
+    if (passive) {
+        auto peer = incoming(200, 0, syn, 65535);
+        peer.options.has_scale = true; peer.options.scale = 5;
+        c.passive_open(peer);
+        c.input(incoming(201, 101, ack, 65535), 1000000); // No local payload to sample.
+    } else {
+        c.active_open(); (void)out.pop();
+        auto sa = incoming(200, 101, syn | ack, 65535);
+        sa.options.has_scale = true; sa.options.scale = 5;
+        c.input(sa, 1000000);
+    }
+    out.packets.clear();
+    std::vector<uint8_t> data(30000, 0x2a);
+    c.input(incoming(c.receive_next(), 101, ack, 65535, {data.data(), data.size()}), 1000001);
+    assert(c.consume(30000)); // Start a fresh interval after the initial handshake.
+    c.input(incoming(c.receive_next(), 101, ack, 65535, {data.data(), data.size()}), 1000002);
+    assert(c.consume(30000));
+    c.input(incoming(c.receive_next(), 101, ack, 65535, {data.data(), 1000}), 2000000);
+    assert(c.receive_target() == 98302);
+    c.tick(2000000);
+    assert(c.receive_limit() == 98302 && pool.growth());
+}
+
+// Rounded windows may retain an older credit anchor, but PAWS must still use
+// the latest ACK actually emitted when choosing a timestamp to echo.
+void rounded_ack_history() {
+    Output out;
+    Conn c(out, 1, 2, 1000, 2000, 100, 0, 65535, nullptr, 65536);
+    c.active_open(); out.packets.clear();
+    auto peer = incoming(200, 101, syn | ack, 32768);
+    peer.options.has_scale = true; peer.options.scale = 1;
+    peer.options.has_timestamp = true; peer.options.timestamp = 1000;
+    c.input(peer, 1); out.packets.clear();
+    std::vector<uint8_t> bytes(32767, 0x42);
+    for (unsigned i = 0; i < 2; ++i) {
+        peer = incoming(c.receive_next(), 101, ack, 32768, {bytes.data(), bytes.size()});
+        peer.options.has_timestamp = true; peer.options.timestamp = 1001 + i;
+        c.input(peer, 2 + i);
+        assert(out.pop().options.echo == 1001 + i);
+    }
+    peer = incoming(c.receive_next(), 101, ack, 32768, {bytes.data(), 1});
+    peer.options.has_timestamp = true; peer.options.timestamp = 1003;
+    c.input(peer, 4);
+    assert(c.readable() == 65535 && out.pop().options.echo == 1003);
+}
+
 void buffers() {
     SendBuffer<16> send;
     send.reset(0xfffffffc);
@@ -633,6 +797,49 @@ void path_mtu() {
     assert(output.pop().bytes.size() == 28);
 }
 
+void scaled_cache() {
+    for (unsigned ceiling : {65535u, 65536u, 262144u, 1048576u, 65535u << 14}) {
+        ReceivePolicy policy{65535, ceiling};
+        assert(policy.valid());
+        assert((65535u << policy.scale()) >= ceiling);
+        assert(!policy.scale() || (65535u << (policy.scale() - 1)) < ceiling);
+    }
+    assert((!ReceivePolicy{65536, 1048576}.valid()));
+    assert((!ReceivePolicy{32768, 1000}.valid()));
+    assert((!ReceivePolicy{32768, 1u << 30}.valid()));
+    SynCache<1> cache;
+    Output output;
+    Tuple tuple{1, 2, 1000, 2000};
+    auto peer = incoming(200, 0, syn, 123);
+    peer.options.has_scale = true;
+    peer.options.scale = 7;
+    assert(cache.insert(1, 1, tuple, peer, 100, 0, output, {}, {65535, 1048576}));
+    auto synack = output.pop();
+    assert(synack.header.window == 65535 && synack.options.scale == 5);
+    // Configuration and peer options changing during retry cannot renegotiate.
+    peer.options.scale = 2;
+    assert(cache.insert(1, 1, tuple, peer, 999, second, output, {}, {32768, 65535}));
+    synack = output.pop();
+    assert(synack.header.window == 65535 && synack.options.scale == 5);
+    auto final = incoming(201, 101, ack, 100);
+    auto* entry = cache.acknowledged(tuple, final);
+    assert(entry && entry->scale == 7 && entry->receive.ceiling == 1048576);
+    ReceiveBudget budget(5 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    pool.request(5);
+    pool.service();
+    pool.collect();
+    using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    Connection<Output, LargeReceive> c(output, 1, 2, 1000, 2000, entry->iss, second,
+                                     entry->receive.initial, &pool, entry->receive.ceiling);
+    c.established(entry->syn_segment(), final);
+    cache.erase(*entry);
+    uint8_t data[1000]{};
+    assert(c.append({data, sizeof(data)}) == 1000);
+    // The final ACK window is scaled by the original peer offer, not the retry.
+    assert(output.pop().bytes.size() == 1000);
+}
+
 void cache_and_lifetime() {
     SynCache<2> cache;
     Output output;
@@ -725,6 +932,10 @@ void simultaneous() {
 
 int main() {
     receive_credit();
+    scaled_receive_credit();
+    receive_autosizing(false);
+    receive_autosizing(true);
+    rounded_ack_history();
     buffers();
     ordered_receive_ranges();
     ack_policy();
@@ -736,6 +947,7 @@ int main() {
     simultaneous();
     negotiation();
     selective_ack();
+    scaled_cache();
     cache_and_lifetime();
     path_mtu();
     timeout_flight_recovery();

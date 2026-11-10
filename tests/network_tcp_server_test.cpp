@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <vector>
 #include <memory>
+#include <type_traits>
 
 namespace {
 using namespace network;
@@ -47,12 +48,19 @@ socket::Message request(socket::Operation operation, uint64_t endpoint = 0, uint
 }
 }
 
-void scenario(bool distributed, unsigned abandon = 0) {
+template <bool Pooled = false, bool Manual = false> void scenario(bool distributed, unsigned abandon = 0) {
     Directory<> directory(1);
     socket::Tokens tokens;
     Transport transport;
-    auto server = std::make_unique<Server<Transport, 4>>(1, directory, transport, tokens);
-    auto peer = std::make_unique<Server<Transport, 4>>(0, directory, transport, tokens);
+    ReceiveBudget budget(40 * sizeof(ReceiveChunk));
+    ReceivePool first_pool(budget), second_pool(budget);
+    using Receiver = std::conditional_t<Pooled, ReceiveBuffer<1048576, PooledReceiveStorage<>>,
+                                        ReceiveBuffer<65536>>;
+    using Streams = Server<Transport, 4, Receiver>;
+    auto server = std::make_unique<Streams>(1, directory, transport, tokens,
+                                           Pooled ? &first_pool : nullptr);
+    auto peer = std::make_unique<Streams>(0, directory, transport, tokens,
+                                         Pooled ? &second_pool : nullptr);
     auto* flow = distributed ? peer.get() : server.get();
     flow->receive_window(65535);
     using Op = socket::Operation;
@@ -74,6 +82,35 @@ void scenario(bool distributed, unsigned abandon = 0) {
     bind.request.payload_bytes = sizeof(a);
     server->request(bind, 0);
     assert(!bind.reply.error);
+    if constexpr (Manual) {
+        assert(server->receive_policy({65535, 1048576}));
+        auto set = request(Op::set_option, id);
+        set.request.argument[0] = 2;
+        set.request.payload_bytes = 8;
+        uint64_t value = 0;
+        memcpy(set.data, &value, 8);
+        server->request(set, 0);
+        assert(set.reply.error == EINVAL);
+        set = request(Op::set_option, id);
+        set.request.argument[0] = 2;
+        set.request.payload_bytes = 8;
+        value = 1;
+        memcpy(set.data, &value, 8);
+        server->request(set, 0);
+        assert(!set.reply.error);
+        auto get = request(Op::get_option, id);
+        get.request.argument[0] = 2;
+        server->request(get, 0);
+        memcpy(&value, get.data, 8);
+        assert(!get.reply.error && value == 256); // Minimum includes scale quantum.
+        set = request(Op::set_option, id);
+        set.request.argument[0] = 2;
+        set.request.payload_bytes = 8;
+        value = 98304;
+        memcpy(set.data, &value, 8);
+        server->request(set, 0);
+        assert(!set.reply.error);
+    }
     auto listen = request(Op::listen, id);
     listen.request.argument[0] = 2;
     server->request(listen, 0);
@@ -83,6 +120,16 @@ void scenario(bool distributed, unsigned abandon = 0) {
     assert(directory.lookup(tuple, found) && found.endpoint == id && found.owner == 1);
     Segment syn_packet;
     syn_packet.header = {2000, 12345, 200, 0, 32768, 0, syn};
+    if constexpr (Pooled) {
+        auto& pool = distributed ? second_pool : first_pool;
+        assert(flow->receive_policy({65535, 1048576}));
+        // No SYN credit without funding. The requested refill goes only to this
+        // owner's cache; a duplicate SYN can retry once it has arrived.
+        flow->input(id, tuple, syn_packet, 1);
+        assert(transport.packets.empty());
+        pool.service();
+        pool.collect();
+    }
     flow->input(id, tuple, syn_packet, 1);
     assert(transport.packets.size() == 1 && transport.packets[0].flags == (syn | ack));
     assert(flow->configuration_allowed([](uint32_t) { return true; }));
@@ -95,10 +142,17 @@ void scenario(bool distributed, unsigned abandon = 0) {
         assert(!directory.lookup(tuple, found));
         assert(flow->next_deadline() == UINT64_MAX);
     };
+    if (abandon == 3) {
+        flow->clear(); // Includes half-open reservations owned for remote listeners.
+        if constexpr (Pooled)
+            assert(!(distributed ? second_pool : first_pool).borrowed());
+        return;
+    }
     if (abandon == 1) {
         close_unaccepted();
         return;
     }
+    flow->receive_window(32768); // Cached handshake retains its original credit.
     Segment final;
     final.header = {2000, 12345, 201, 101, 32768, 0, ack};
     uint8_t bytes[]{1, 2, 3};
@@ -190,7 +244,7 @@ void scenario(bool distributed, unsigned abandon = 0) {
     flow->request(rcv, 12);
     uint64_t size = 0;
     memcpy(&size, rcv.data, sizeof(size));
-    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == 65535);
+    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == (Manual ? 98304 : 65535));
     auto snd = request(Op::get_option, child, 88);
     snd.request.argument[0] = 3;
     flow->request(snd, 12);
@@ -201,12 +255,53 @@ void scenario(bool distributed, unsigned abandon = 0) {
     assert(!directory.lookup(tuple, found));
 }
 
+void cold_connect() {
+    Directory<> directory(1);
+    socket::Tokens tokens;
+    Transport transport;
+    ReceiveBudget budget(5 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    using Receiver = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    auto server = std::make_unique<Server<Transport, 4, Receiver>>(0, directory, transport, tokens, &pool);
+    using Op = socket::Operation;
+    auto create = request(Op::create); create.request.argument[0] = 1;
+    server->request(create, 0);
+    const auto id = create.reply.result;
+    auto commit = request(Op::acknowledge, id);
+    commit.request.argument[0] = create.reply.request;
+    commit.request.argument[1] = create.reply.token;
+    server->request(commit, 0);
+    socket::Address address{};
+    write32(address.address, 0x7f000002); write16(address.port, 9000);
+    auto connect = request(Op::connect, id);
+    connect.request.payload_bytes = sizeof(address);
+    memcpy(connect.data, &address, sizeof(address));
+    server->request(connect, 1);
+    assert(connect.reply.error == ENOBUFS && transport.packets.empty());
+    auto name = request(Op::local_name, id); server->request(name, 1);
+    socket::Address unbound{}; memcpy(&unbound, name.data, sizeof(unbound));
+    assert(!name.reply.error && !read16(unbound.port)); // Failure did not bind a port.
+    pool.service(); pool.collect();
+    connect = request(Op::connect, id); connect.request.payload_bytes = sizeof(address);
+    memcpy(connect.data, &address, sizeof(address)); server->request(connect, 2);
+    assert(connect.reply.error == EINPROGRESS && transport.packets.size() == 1);
+    server->clear();
+    assert(!pool.borrowed());
+}
+
 int main() {
+    cold_connect();
     scenario(false);
     scenario(true);
-    for (unsigned phase = 1; phase <= 2; ++phase) {
+    scenario<true>(false);
+    scenario<true>(true);
+    scenario<true, true>(false);
+    scenario<true, true>(true);
+    for (unsigned phase = 1; phase <= 3; ++phase) {
         scenario(false, phase);
         scenario(true, phase);
+        scenario<true>(false, phase);
+        scenario<true>(true, phase);
     }
     puts(
         "network TCP server: local/distributed listener, transactional accept/read and owner identity passed");

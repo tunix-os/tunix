@@ -39,7 +39,26 @@ class Runtime {
     static constexpr unsigned windows_key = delay_key + 1;
     static constexpr unsigned rx_key = windows_key + 1, tx_key = rx_key + 1;
     static constexpr unsigned receive_key = tx_key + 1;
-    static constexpr unsigned tuning_keys = receive_key + 1;
+    static constexpr unsigned receive_max_key = receive_key + 1, receive_auto_key = receive_max_key + 1,
+                              receive_pool_key = receive_auto_key + 1;
+    static constexpr unsigned receive_charged_key = receive_pool_key + 1,
+                              receive_cached_key = receive_charged_key + 1,
+                              receive_borrowed_key = receive_cached_key + 1,
+                              receive_growth_key = receive_borrowed_key + 1,
+                              receive_denied_key = receive_growth_key + 1,
+                              receive_budget_denied_key = receive_denied_key + 1;
+    static constexpr unsigned receive_queued_key = receive_budget_denied_key + 1,
+                              receive_zero_key = receive_queued_key + 1,
+                              receive_refill_work_key = receive_zero_key + 1,
+                              receive_refill_delay_key = receive_refill_work_key + 1,
+                              receive_reclaimed_key = receive_refill_delay_key + 1;
+    static constexpr unsigned tuning_keys = receive_reclaimed_key + 1;
+    static constexpr const char* receive_names[]{
+        "net.tcp.recv_window_max", "net.tcp.recv_autotune", "net.tcp.rx_pool_bytes",
+        "net.tcp.rx_pool_charged", "net.tcp.rx_pool_cached", "net.tcp.rx_pool_borrowed",
+        "net.tcp.recv_growth", "net.tcp.recv_growth_denied", "net.tcp.rx_budget_denied",
+        "net.tcp.recv_queued", "net.tcp.zero_windows", "net.tcp.rx_refill_work_ns",
+        "net.tcp.rx_refill_max_delay_ns", "net.tcp.rx_pool_reclaimed"};
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -81,7 +100,9 @@ class Runtime {
         internet::IdHistory<128> ids;
         bool recovery_fenced{};
         Server<Pool, Worker> server;
-        tcp::Server<Worker> streams;
+        tcp::ReceivePool receive_pool;
+        using Receive = tcp::ReceiveBuffer<1048576, tcp::PooledReceiveStorage<>>;
+        tcp::Server<Worker, 64, Receive> streams;
         direct::Owner direct;
         pthread_t thread{};
         bool ready{}, failed{};
@@ -105,7 +126,10 @@ class Runtime {
                   i + 1, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
               routes(r.configuration_.routes), loopback(r.configuration_.loopback),
               server(i, r.bindings_, *this, r.tokens_),
-              streams(i, r.tcp_directory_, *this, r.tokens_) {
+              receive_pool(r.receive_budget_, [](void* p) {
+                  static_cast<Worker*>(p)->runtime.notify_refiller();
+              }, this, [](void*) { return nic::Client::now(); }),
+              streams(i, r.tcp_directory_, *this, r.tokens_, &receive_pool) {
             if (!ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
                 fatal();
@@ -526,7 +550,22 @@ class Runtime {
                     recovery_fenced = true;
                 }
                 configuration_boundary(pending);
-                streams.receive_window(__atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE));
+                receive_pool.collect();
+                // These cache operations cannot allocate or wait. Growth/fresh
+                // handshakes take only backing already prefaulted by refiller.
+                unsigned cache_target = unsigned(runtime.receive_budget_.limit() /
+                    (2 * runtime.worker_count_ * sizeof(tcp::ReceiveChunk)));
+                cache_target = cache_target < 5 ? 5 : cache_target > 16 ? 16 : cache_target;
+                if (receive_pool.cached() < cache_target / 2)
+                    receive_pool.request(cache_target - receive_pool.cached());
+                else if (receive_pool.cached() > 65 ||
+                         (runtime.receive_budget_.charged() > runtime.receive_budget_.limit() &&
+                          receive_pool.cached() > cache_target))
+                    receive_pool.trim(cache_target);
+                const auto target = __atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE);
+                if (!streams.receive_policy({target < 65535 ? target : 65535,
+                        __atomic_load_n(&runtime.receive_max_, __ATOMIC_ACQUIRE), target,
+                        __atomic_load_n(&runtime.receive_auto_, __ATOMIC_ACQUIRE)})) fatal();
                 const auto delay = __atomic_load_n(&runtime.ack_delay_us_, __ATOMIC_ACQUIRE);
                 const auto windows = __atomic_load_n(&runtime.coalesce_windows_, __ATOMIC_ACQUIRE);
                 if (delay != ack_delay_applied || windows != windows_applied) {
@@ -900,7 +939,8 @@ class Runtime {
     bool coalesce_windows_ = true;
     bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned rx_credits_ = 8, tx_credits_ = 4;
-    unsigned receive_window_ = 65535;
+    unsigned receive_window_ = 65535, receive_max_ = 1048576;
+    bool receive_auto_ = true; // Qualified fixed-window/automatic N100 comparison.
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
@@ -911,13 +951,47 @@ class Runtime {
     runtime::OwnerMatrix<Output, 32> output_;
     runtime::OwnerMatrix<FrameInput, 32> frames_;
     runtime::OwnerMatrix<Error, 32> errors_;
+    tcp::ReceiveBudget receive_budget_{64ull * 1024 * 1024};
     Worker* workers_[16]{};
+    pthread_t refiller_{};
+    bool refiller_stop_{};
+    tunix::service::CompletionNotification refiller_event_;
     pthread_t dispatcher_{};
     tunix::service::CompletionNotification dispatcher_event_;
 
     void notify_all() {
         for (unsigned i = 0; i < worker_count_; ++i)
             workers_[i]->notify();
+    }
+
+    uint64_t pool_minimum() const {
+        const auto baseline = uint64_t(worker_count_) * 5 * sizeof(tcp::ReceiveChunk);
+        return baseline > 1048576 ? baseline : 1048576;
+    }
+
+    void notify_refiller() {
+        bool saturated;
+        if (refiller_event_.publish(saturated)) workers_[0]->fatal();
+    }
+
+    static void* refill(void* pointer) {
+        auto& r = *static_cast<Runtime*>(pointer);
+        for (;;) {
+            // Capture before scanning every pool. An allocation request racing
+            // this scan must change the event before the helper can park.
+            if (r.refiller_event_.prepare_scan()) r.workers_[0]->fatal();
+            bool changed = false;
+            for (unsigned i = 0; i < r.worker_count_; ++i)
+                changed |= r.workers_[i]->receive_pool.service();
+            // No wake on denied growth: exhausted budgets must not create a
+            // self-sustaining owner/refiller wake loop. Reclaim wakes all owners
+            // so another shard can retry funding from the shared budget.
+            if (changed) r.notify_all();
+            if (__atomic_load_n(&r.refiller_stop_, __ATOMIC_ACQUIRE)) return nullptr;
+            bool ready;
+            if (r.refiller_event_.wait(nullptr, 0, UINT64_MAX, ready) < 0 && errno != EINTR)
+                r.workers_[0]->fatal();
+        }
     }
 
     void notify_dispatcher() {
@@ -1023,6 +1097,8 @@ class Runtime {
             else if (!strcmp(t.name, "net.tcp.recv_window"))
                 key = receive_key;
             else if (strcmp(t.name, "net.worker_batch")) {
+                for (unsigned i = 0; i < sizeof(receive_names) / sizeof(*receive_names); ++i)
+                    if (!strcmp(t.name, receive_names[i])) key = receive_max_key + i;
                 for (unsigned i = 0; i < profile::count; ++i)
                     if (!strcmp(t.name, profile::names[i]))
                         key = i + 2;
@@ -1045,7 +1121,7 @@ class Runtime {
                     result.error = EAGAIN;
                     return;
                 }
-                if (key >= 2 && key < delay_key) {
+                if ((key >= 2 && key < delay_key) || key >= receive_charged_key) {
                     result.error = EROFS;
                     return;
                 }
@@ -1053,7 +1129,11 @@ class Runtime {
                     ((key == 1 || key == windows_key) && t.value > 1) ||
                     (key == delay_key && t.value > 200000) ||
                     ((key == rx_key || key == tx_key) && (!t.value || t.value > 16)) ||
-                    (key == receive_key && (t.value < 32768 || t.value > 65535))) {
+                    (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
+                    (key == receive_max_key && (t.value < receive_window_ || t.value > 1048576)) ||
+                    (key == receive_auto_key && t.value > 1) ||
+                    (key == receive_pool_key &&
+                     (t.value < pool_minimum() || t.value > 1073741824))) {
                     result.error = ERANGE;
                     return;
                 }
@@ -1070,6 +1150,12 @@ class Runtime {
                     __atomic_store_n(&coalesce_windows_, bool(t.value), __ATOMIC_RELEASE);
                 else if (key == receive_key)
                     __atomic_store_n(&receive_window_, unsigned(t.value), __ATOMIC_RELEASE);
+                else if (key == receive_max_key)
+                    __atomic_store_n(&receive_max_, unsigned(t.value), __ATOMIC_RELEASE);
+                else if (key == receive_auto_key)
+                    __atomic_store_n(&receive_auto_, bool(t.value), __ATOMIC_RELEASE);
+                else if (key == receive_pool_key)
+                    receive_budget_.limit(t.value);
                 else if (key == rx_key || key == tx_key)
                     __atomic_store_n(key == rx_key ? &rx_credits_ : &tx_credits_,
                                      unsigned(t.value), __ATOMIC_RELEASE);
@@ -1082,7 +1168,8 @@ class Runtime {
             t.version = TUNIX_SYSCTL_VERSION;
             t.bytes = sizeof(t);
             t.operation = operation;
-            t.flags = key < 2 || key >= delay_key ? TU_SYSCTL_WRITABLE : 0;
+            t.flags = key < 2 || (key >= delay_key && key < receive_charged_key)
+                          ? TU_SYSCTL_WRITABLE : 0;
             t.cursor = operation == TU_SYSCTL_NEXT ? key + 1 : 0;
             t.generation = configuration_generation_;
             t.value = worker_batch_;
@@ -1120,10 +1207,48 @@ class Runtime {
                 strcpy(t.unit, "buffers");
             }
             if (key == receive_key) {
-                t.minimum = 32768; t.initial = t.maximum = 65535;
+                t.minimum = 32768; t.initial = 65535; t.maximum = receive_max_;
                 t.value = receive_window_;
                 strcpy(t.name, "net.tcp.recv_window");
                 strcpy(t.unit, "bytes");
+            }
+            if (key >= receive_max_key) {
+                strcpy(t.name, receive_names[key - receive_max_key]);
+                strcpy(t.unit, key == receive_auto_key ? "bool" :
+                    key == receive_refill_work_key || key == receive_refill_delay_key ? "ns" :
+                    key == receive_queued_key || key < receive_growth_key ? "bytes" :
+                    key == receive_reclaimed_key ? "chunks" : "events");
+                t.minimum = 0; t.maximum = UINT64_MAX; t.initial = t.value = 0;
+                if (key == receive_max_key) {
+                    t.minimum = receive_window_; t.maximum = t.initial = 1048576;
+                    t.value = receive_max_;
+                } else if (key == receive_auto_key) {
+                    t.maximum = t.initial = 1; t.value = receive_auto_;
+                } else if (key == receive_pool_key) {
+                    t.minimum = pool_minimum(); t.maximum = 1073741824; t.initial = 67108864;
+                    t.value = receive_budget_.limit();
+                } else if (key == receive_charged_key) t.value = receive_budget_.charged();
+                else if (key == receive_budget_denied_key) t.value = receive_budget_.denied();
+                else {
+                    // Management-only quiescence: private accounting stays off
+                    // shared cache lines in packet processing and pool checkout.
+                    configuration_phase(1);
+                    for (unsigned i = 0; i < worker_count_; ++i) {
+                        const auto& pool = workers_[i]->receive_pool;
+                        if (key == receive_cached_key) t.value += pool.cached() * sizeof(tcp::ReceiveChunk);
+                        else if (key == receive_borrowed_key) t.value += pool.borrowed() * sizeof(tcp::ReceiveChunk);
+                        else if (key == receive_growth_key) t.value += pool.growth();
+                        else if (key == receive_denied_key) t.value += pool.growth_denied();
+                        else if (key == receive_queued_key) t.value += workers_[i]->streams.receive_occupied();
+                        else if (key == receive_zero_key) t.value += pool.zero_windows();
+                        else if (key == receive_refill_work_key) t.value += pool.refill_work_ns();
+                        else if (key == receive_refill_delay_key) {
+                            const auto delay = pool.refill_max_delay_ns();
+                            if (delay > t.value) t.value = delay;
+                        } else t.value += pool.reclaimed();
+                    }
+                    configuration_phase(0);
+                }
             }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);
@@ -1304,7 +1429,7 @@ public:
             !CPU_COUNT(&allowed_) || !input_.initialize(worker_count_) ||
             !tcp_input_.initialize(worker_count_) || !output_.initialize(worker_count_) ||
             !errors_.initialize(worker_count_) || !frames_.initialize(worker_count_) ||
-            dispatcher_event_.initialize(true))
+            dispatcher_event_.initialize(true) || refiller_event_.initialize(true))
             _exit(1);
         // Snapshot real negotiated hardware groups before workers become visible.
         // This temporary connection is retired completely before group zero is
@@ -1381,7 +1506,14 @@ public:
             workers_[i] = allocate<Worker>(*this, i);
             if (!workers_[i] || workers_[i]->event.initialize(true))
                 _exit(1);
+            // Bootstrap is single-threaded and may allocate. Handshake paths
+            // later receive the same backing through the refill mailbox.
+            workers_[i]->receive_pool.request(16);
+            workers_[i]->receive_pool.service();
+            workers_[i]->receive_pool.collect();
+            if (workers_[i]->receive_pool.cached() != 16) _exit(1);
         }
+        if (pthread_create(&refiller_, nullptr, refill, this)) _exit(1);
         // All notification targets exist before any producer can publish.
         for (unsigned i = 0; i < worker_count_; ++i) {
             if (pthread_create(
@@ -1469,7 +1601,13 @@ public:
             auto* w = workers_[i];
             w->server.clear();
             w->streams.clear();
+            w->receive_pool.close();
         }
+        __atomic_store_n(&refiller_stop_, true, __ATOMIC_RELEASE);
+        notify_refiller();
+        pthread_join(refiller_, nullptr);
+        // A final in-flight refill can publish after close. Pool destruction
+        // collects it only after the helper is joined; no socket can retain it.
         for (unsigned i = 0; i < worker_count_; ++i) {
             auto*& w = workers_[i];
             w->pool.close();

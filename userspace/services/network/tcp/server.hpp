@@ -10,9 +10,11 @@ namespace network::tcp {
 /** Owner-confined stream socket broker. Transport supplies bounded copying emit,
  * local/select, random ISS and fatal(). A receive/accept offer reserves state
  * until the kernel confirms checked copyout and FD publication. All connection
- * buffers are prepaid in this owner's fixed table; SYNs use the smaller cache. */
-template <class Transport, unsigned Capacity = 64> class Server {
-    using Conn = Connection<Transport>;
+ * buffers are embedded by default; pooled receivers borrow prefunded chunks.
+ * SYNs retain small cache entries and reserve credit before advertising it. */
+template <class Transport, unsigned Capacity = 64, class Receiver = ReceiveBuffer<65536>>
+class Server {
+    using Conn = Connection<Transport, Receiver>;
 
     struct Socket {
         Binding binding;
@@ -22,7 +24,7 @@ template <class Transport, unsigned Capacity = 64> class Server {
         Listener::Ticket admission;
         Listener::Offer accepted;
         uint64_t accept_cookie{};
-        unsigned count{}, backlog{}, last_ready{}, offered_error{};
+        unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
         bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{};
         alignas(Conn) uint8_t storage[sizeof(Conn)];
@@ -39,6 +41,9 @@ template <class Transport, unsigned Capacity = 64> class Server {
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
     unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
+    unsigned receive_ceiling_ = 65535;
+    bool receive_autotune_{};
+    ReceivePool* receive_pool_{};
     SynCache<64, Listener::Ticket> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
@@ -103,11 +108,32 @@ template <class Transport, unsigned Capacity = 64> class Server {
         return nullptr;
     }
 
-    void connection(Socket& s, uint32_t iss) {
+    ReceivePolicy receive_policy_for(unsigned override) const {
+        const auto target = override ? override : receive_window_;
+        // An explicit socket setting admitted earlier survives a later reduction
+        // of the default ceiling. The service hard maximum remains unchanged.
+        const auto ceiling = target > receive_ceiling_ ? target : receive_ceiling_;
+        return {target < 65535 ? target : 65535, ceiling, target,
+                !override && receive_autotune_, override != 0};
+    }
+
+    bool funded(unsigned initial) {
+        const auto chunks = Receiver::funding_chunks(initial);
+        if (!chunks) return true;
+        if (!receive_pool_) return false;
+        if (receive_pool_->cached() >= chunks) return true;
+        receive_pool_->request(chunks - receive_pool_->cached());
+        return false;
+    }
+
+    void connection(Socket& s, uint32_t iss, ReceivePolicy policy) {
+        if (!funded(policy.initial)) transport_.fatal(); // Preparation must precede publication.
         const auto& t = s.binding.tuple;
         new (s.storage) Conn(transport_, t.local, t.peer, t.local_port, t.peer_port, iss, now_,
-                              receive_window_);
+                              policy.initial, receive_pool_, policy.ceiling);
         s.connection = true;
+        if (!s.tcp().configure_receive(policy.target ? policy.target : policy.initial,
+                                       policy.automatic)) transport_.fatal();
         s.tcp().ack_policy(ack_delay_ns_, coalesce_windows_, now_);
         s.tcp().keepalive(s.keepalive);
         s.tcp().nodelay(s.nodelay);
@@ -237,12 +263,22 @@ public:
         uint64_t expanded, remote_listener, stale_hints;
     };
 
+    uint64_t receive_occupied() const {
+        uint64_t bytes = 0;
+        for (const auto& s : sockets_)
+            if (s.used && s.connection)
+                bytes += reinterpret_cast<const Conn*>(s.storage)->receive_occupied();
+        return bytes;
+    }
+
     Counts counts() const {
         return {expanded_, remote_listener_, stale_hints_};
     }
 
-    Server(unsigned owner, Directory<>& directory, Transport& transport, socket::Tokens& tokens)
-        : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner) {}
+    Server(unsigned owner, Directory<>& directory, Transport& transport, socket::Tokens& tokens,
+           ReceivePool* pool = nullptr)
+        : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner),
+          receive_pool_(pool) {}
 
     ~Server() {
         clear();
@@ -252,6 +288,7 @@ public:
         // Service/transport retirement has already joined packet producers.
         // Do not manufacture fresh output leases while draining socket backing.
         clearing_ = true;
+        cache_.clear();
         for (auto& s : sockets_)
             if (s.used)
                 destroy(s);
@@ -361,6 +398,8 @@ public:
                     unsigned route = 0;
                     if (!transport_.select(ip, s->binding.tuple.local, source, route))
                         error = ENETUNREACH;
+                    if (!error && !funded(receive_policy_for(s->receive_override).initial))
+                        error = ENOBUFS;
                     if (!error && !s->binding.tuple.local_port)
                         error = bind(*s, 0, 0, true);
                     if (!error) {
@@ -369,7 +408,7 @@ public:
                         error = directory_.update(value);
                         if (!error) {
                             s->binding = value;
-                            connection(*s, transport_.random());
+                            connection(*s, transport_.random(), receive_policy_for(s->receive_override));
                             s->tcp().active_open();
                             error = EINPROGRESS;
                         }
@@ -397,7 +436,7 @@ public:
                                          : r.argument[0] > 32 ? 32
                                                               : r.argument[0];
                             s->listener->configure(s->backlog, s->keepalive, s->nodelay,
-                                                   s->binding.reuse);
+                                                   s->binding.reuse, s->receive_override);
                         }
                     }
                 }
@@ -491,11 +530,22 @@ public:
                 error = EINVAL;
             else if (r.operation == Op::set_option) {
                 unsigned value = 0;
-                if (r.payload_bytes != 4)
+                if (r.payload_bytes != (option == 2 || option == 3 ? 8u : 4u))
                     error = EINVAL;
                 else {
-                    memcpy(&value, m.data, 4);
-                    if (option == 6 && !s->binding.tuple.local_port)
+                    uint64_t requested = 0;
+                    memcpy(&requested, m.data, r.payload_bytes);
+                    value = unsigned(requested);
+                    if (option == 2) {
+                        // Like other UNIX stacks, clamp tiny socket requests.
+                        // This also keeps every advertised window above the
+                        // largest quantum of our 1-MiB handshake ceiling.
+                        if (value && value < 256) value = 256;
+                        if (!requested || requested > receive_ceiling_ ||
+                            (s->connection && !s->tcp().configure_receive(value, false)))
+                            error = EINVAL;
+                        else s->receive_override = value;
+                    } else if (option == 6 && !s->binding.tuple.local_port)
                         s->binding.reuse = value != 0;
                     else if (option == 4) {
                         s->keepalive = value != 0;
@@ -509,7 +559,7 @@ public:
                         error = ENOPROTOOPT;
                     if (!error && s->listener)
                         s->listener->configure(s->backlog, s->keepalive, s->nodelay,
-                                               s->binding.reuse);
+                                               s->binding.reuse, s->receive_override);
                 }
             } else if (r.payload_bytes)
                 error = EINVAL;
@@ -518,7 +568,8 @@ public:
                 if (option == 1)
                     value = s->connection ? s->tcp().error() : 0;
                 else if (option == 2) // SO_RCVBUF in the native socket protocol.
-                    value = s->connection ? s->tcp().receive_limit() : receive_window_;
+                    value = s->receive_override ? s->receive_override :
+                            s->connection ? s->tcp().receive_limit() : receive_window_;
                 else if (option == 3) // SO_SNDBUF.
                     value = 32768;
                 else if (option == 6)
@@ -591,6 +642,7 @@ public:
                 child->keepalive = policy & (1u << 8);
                 child->nodelay = policy & (1u << 9);
                 child->binding.reuse = policy & (1u << 10);
+                child->receive_override = entry->receive.manual ? entry->receive.target : 0;
                 if (directory_.child(endpoint, child->binding)) {
                     destroy(*child);
                     return;
@@ -601,8 +653,14 @@ public:
                     destroy(*child);
                     return;
                 }
-                connection(*child, entry->iss);
-                child->tcp().established(entry->syn_segment(), segment);
+                // Same owner: release the half-open reservation directly into
+                // the receive ring, with no allocation or intervening callback.
+                entry->funding.reset();
+                connection(*child, entry->iss, entry->receive);
+                const auto elapsed = now >= entry->sent_at ? now - entry->sent_at : 0;
+                const auto rtt = entry->sent && !entry->retransmitted && now >= entry->sent_at
+                                     ? (elapsed ? elapsed : 1) : 0;
+                child->tcp().established(entry->syn_segment(), segment, rtt);
                 child->admission = static_cast<Listener::Ticket&&>(entry->ticket);
                 cache_.erase(*entry);
                 child->tcp().input(segment, now);
@@ -619,9 +677,12 @@ public:
                     cache_.insert(endpoint, 64, tuple, segment, 0, now, transport_);
                 else {
                     auto ticket = Listener::reserve(listener);
-                    if (ticket)
+                    if (ticket) {
+                        const auto receive = receive_policy_for(ticket.policy() >> 11);
                         cache_.insert(endpoint, 64, tuple, segment, transport_.random(), now,
-                                      transport_, static_cast<Listener::Ticket&&>(ticket));
+                                      transport_, static_cast<Listener::Ticket&&>(ticket),
+                                      receive, receive_pool_);
+                    }
                 }
             } else if ((segment.header.flags & ack) && !(segment.header.flags & rst)) {
                 if (now - reset_epoch_ >= second) {
@@ -668,10 +729,19 @@ public:
         return s && bool(s->listener);
     }
 
-    /// Future active opens and promoted SYNs only; existing connection credit
-    /// is immutable. The SYN cache advertises 32768, no more than this policy.
+    /// Future handshakes only; cached SYNs and live connections retain their
+    /// initial credit and scale policy across runtime default changes.
     /// @pre The caller validated 32768 <= bytes <= 65535.
     void receive_window(unsigned bytes) { receive_window_ = bytes; }
+
+    /// Future handshakes only; live/cache policies are immutable snapshots.
+    bool receive_policy(ReceivePolicy policy) {
+        if (!policy.valid() || policy.ceiling > Receiver::capacity) return false;
+        receive_window_ = policy.target ? policy.target : policy.initial;
+        receive_ceiling_ = policy.ceiling;
+        receive_autotune_ = policy.automatic;
+        return true;
+    }
 
     /// Called at the runtime owner boundary; no foreign connection state escapes.
     void ack_policy(uint64_t delay_ns, bool windows, uint64_t now) {

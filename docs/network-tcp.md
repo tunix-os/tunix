@@ -59,11 +59,13 @@ the endpoint to the application without migrating its protocol state. Common
 service endpoint IDs encode that ownership independently of kernel FD cookies
 and NIC selection. UDP uses the same endpoint allocator.
 
-Each connection prepays 32 KiB send and receive windows plus bounded bitmaps.
+Each deployed connection retains a 32-KiB embedded send ring and borrows receive
+chunks from an owner-local pool. Runtime policy limits receive credit to 65535
+bytes; chunk alignment slack and presence bitmaps are charged separately.
 Application write acceptance retains bytes in the send buffer. Wire submission
 and NIC completion never release them: only a validated cumulative ACK does.
-Ordered receive data uses up to two libc copies across ring wrap and bulk bitmap
-updates; overlap/out-of-order data retains the first-arrival byte path. Copyout
+Ordered receive data uses bounded libc copies across chunk boundaries and bulk
+bitmap updates; overlap/out-of-order data retains the first-arrival byte path. Copyout
 and prefix consumption also use bounded ranges. Receive reassembly keeps
 first-accepted bytes across overlaps and holds FIN until
 preceding holes close. Application copyout is an offer; commit consumes its prefix,
@@ -72,8 +74,9 @@ while cancellation and MSG_PEEK preserve it.
 SACK hints are restricted to transmitted, retained bytes above the cumulative ACK.
 They guide retransmission without freeing data; RTO clears hints for receiver
 reneging. The receiver reports up to four blocks (three with timestamps), most
-recent first. Scaling is negotiated with local scale zero for the prepaid window;
-peer windows use the peer's scale except on SYN. Timestamp PAWS precedes ACK/window
+recent first. Each direction negotiates its own receive scale from its frozen
+growth ceiling; SYN windows remain unscaled. Peer omission disables scaling in
+both directions. Timestamp PAWS precedes ACK/window
 changes, expires after 24 days, and does not replace exact-sequence RST validation.
 Missing timestamp options remain tolerated, matching the reference's input policy.
 
@@ -88,7 +91,10 @@ a live reader is not expired merely because it finished writing.
 
 ## Listener and socket admission
 
-Each owner has 64 prepaid socket slots and 64 small SYN-cache entries. A listener
+Each owner has 64 socket slots and 64 small SYN-cache entries. Receive backing
+is borrowed when needed rather than embedded in every unused slot. SYN-cache
+entries reserve their advertised initial credit before emitting a SYN-ACK and
+transfer that reservation to the full connection on promotion. A listener
 has a bounded backlog (1–32); half-open and completed children share that budget.
 Full cache/backlog drops SYNs rather than allocating unbounded connection state.
 Duplicate SYNs retain the original ISS/options/expiry. Only a checked final ACK
@@ -139,8 +145,10 @@ SO_ERROR clearing commits after copyout. Send/write raises SIGPIPE on EPIPE unle
 MSG_NOSIGNAL suppresses it. Accepted FDs take only accept4's CLOEXEC/NONBLOCK flags.
 
 SO_REUSEADDR, SO_KEEPALIVE and TCP_NODELAY are supported; accepted children inherit
-protocol options. Buffer getters report the fixed 32 KiB capacities; setters are
-not implemented. Timeouts are kernel-local. Nagle is the default; TCP_NODELAY
+protocol options. `SO_RCVBUF` selects a receive target and disables autosizing;
+accepted children inherit explicit listener settings. Automatic getters report
+the funded extent; explicit getters report the configured target. `SO_SNDBUF`
+reports the fixed 32-KiB send capacity; its setter remains unsupported. Timeouts are kernel-local. Nagle is the default; TCP_NODELAY
 flushes held small writes, and shutdown flushes a pending tail. OOB/urgent APIs,
 MSG_WAITALL, MSG_TRUNC on streams, linger configuration, ECN, Fast Open, DSACK and
 the full FreeBSD SACK pipe/loss estimator are not implemented. No rapid TIME_WAIT
@@ -225,18 +233,108 @@ suite runs local and remote-owner accepts, including listener closure during SYN
 before accept and immediately after commit. Live worker counters distinguish
 expanded connections from those expanded away from their listener owner.
 
-## Receive-credit policy
+## Receive credit and autosizing
 
-`net.tcp.recv_window` selects receive credit for future connections (32768–65535
-bytes; default 65535). Owners snapshot it at connection construction; changing it never shrinks
-an existing peer's credit. Each prepaid receive ring now has 65536 bytes, with
-an independently selected logical limit; out-of-order storage and advertised
-right edges obey that limit. `SO_RCVBUF` reports the selected connection limit,
-while `SO_SNDBUF` retains its independent send-buffer size. The extra prepaid
-storage is about 36 KiB per connection slot, or 2.25 MiB per 64-slot socket owner.
+The default is a 65535-byte initial target, autosizing enabled, a 1-MiB growth
+ceiling and a 64-MiB service-wide receive-pool budget. Scale selection follows
+the pinned FreeBSD `tcp_usrreq.c` loop and is frozen before the SYN. Initial raw
+SYN credit is at most 65535 bytes; subsequent growth needs no renegotiation.
+SYN-cache entries retain their original local policy, peer options and funded
+initial credit through retries and promotion. Retransmitted handshakes cannot
+supply RTT samples; successful unambiguous active/passive handshakes can.
 
-The wire profile still offers a zero receive-window scale and caps credit at
-65535 bytes, avoiding 16-bit wrap. The SYN cache advertises 32768 bytes; promotion
-may expand it to the selected limit. Negotiating a larger receive scale and
-buffer autotuning remain separate work. These limits do not change NIC/DMA
-ownership, application mapping rights, or transactional receive consumption.
+Autosizing adapts FreeBSD `tcp_autorcvbuf`: an ordered stream using more than
+3/8 of its funded extent over half a measured SRTT recommends 1.5x growth,
+clamped to the handshake ceiling. Tunix additionally requires application read
+progress during that interval. Unknown RTT, duplicate/reordered bytes and a
+reader making no progress do not manufacture growth. Explicit `SO_RCVBUF`
+disables automatic recommendations. Growth is admitted only after backing is
+available; transient cache shortage retains existing credit and requests refill.
+
+`SO_RCVBUF` accepts positive targets up to the permitted ceiling and clamps tiny
+requests to 256 bytes, keeping the buffer above the scale quantum. Listener
+settings are inherited at SYN admission. A setter cannot change an established
+scale or exceed its ceiling. Lower targets take effect gradually: queued bytes,
+out-of-order data, outstanding read offers and the highest previously advertised
+right edge must all fit before backing is trimmed. Default-ceiling changes do not
+invalidate previously admitted explicit listener targets.
+
+Configured target, funded extent, queued bytes and advertised credit are distinct.
+An explicit getter reports its clamped target even while growth or reclaim is
+pending; an automatic getter reports its current funded extent. A peer omitting
+window scaling retains the 65535-byte effective-credit limit, including when a
+larger target was configured before negotiation. Existing kernel descriptor,
+credential, capability and provider-incarnation checks remain authoritative.
+
+Internal windows use byte counts. Only the wire encoder shifts to 16-bit units;
+SYN/SYNACK fields are never shifted. Unlike the reference's upward rounding,
+Tunix rounds down within funded credit and retains older promises across the
+sub-quantum retraction allowed by [RFC 7323 section 2.4](https://www.rfc-editor.org/rfc/rfc7323.html#section-2.4).
+FIN and sequence wrap retain the ordinary modular range rules.
+
+## Pooled receive storage
+
+Deployment uses private owner-local `PooledReceiveStorage`; small standalone
+fixtures may use embedded storage. Each chunk contains 16 KiB of payload and a
+presence bitmap. Growing rearranges a bounded pointer table without moving queued
+payload. One extra chunk covers every consumed-prefix alignment, so consuming
+application data cannot need an allocation to reopen existing credit. Word scans
+skip empty/full bitmap ranges for reassembly, SACK, overlap and FIN retirement;
+missing spans are copied in batches while preserving first-arrival bytes.
+
+One scheduler-managed refill worker per network service allocates, prefaults and
+frees chunks outside packet owners. List-transfer mailboxes publish backing to
+owner caches; no asynchronous message contains a connection pointer. Late refill
+cannot target a retired socket. Owners normally cache 16 chunks, refill below
+eight and allow up to 65 cached chunks to fund a full-size pending growth. Surplus
+and budget pressure trim cached backing; active promised credit is retained.
+The cache reserve adjusts downward with smaller budgets. Admission can refuse an
+active open with ENOBUFS or drop a SYN until cached funding is available.
+
+The pool budget charges requested chunk allocations, including bitmaps and chunk
+metadata; it is not total process RSS and excludes allocator rounding, code,
+send buffers and thread stacks. Lowering the budget does not cancel existing or
+in-flight charges. New funding is denied until reclaim creates room. Copied and
+direct read offers keep their existing copy/commit semantics; no mutable chunk
+pointer crosses the service boundary or enters NIC DMA mappings.
+
+Shutdown joins packet owners, clears connection/SYN reservations, closes pools,
+then joins the refiller before collecting late publications and destroying pools.
+No new service or driver CPU affinity is introduced.
+
+## Runtime controls and observation
+
+All controls belong to the selected provider incarnation and use the existing
+management CONFIGURE authority; ordinary socket options retain socket authority.
+Default changes affect future handshakes; existing scales/ceilings stay frozen.
+
+| Control | Default | Meaning |
+| --- | --- | --- |
+| `net.tcp.recv_window` | 65535 | Initial target; fixed target when autosizing is off; 32768 through current maximum |
+| `net.tcp.recv_window_max` | 1048576 | Future handshake ceiling, at least the initial target and at most 1 MiB |
+| `net.tcp.recv_autotune` | 1 | Enable automatic growth for future sockets without explicit receive settings |
+| `net.tcp.rx_pool_bytes` | 67108864 | Shared chunk budget; dynamic minimum covers owner reserves; maximum 1 GiB |
+
+Read-only counters expose charged/cached/borrowed allocation bytes
+(`rx_pool_charged`, `rx_pool_cached`, `rx_pool_borrowed`), queued payload bytes
+(`recv_queued`), admitted growth and cache/funding denials (`recv_growth`,
+`recv_growth_denied`), refiller byte-budget denials (`rx_budget_denied`), advertised zero
+window episodes (`zero_windows`) and reclaimed chunks (`rx_pool_reclaimed`).
+All names have the `net.tcp.` prefix. Borrowed backing includes SYN reservations
+and alignment slack. A growth denial may mean a pending refill, not allocator OOM.
+
+`rx_refill_work_ns` sums helper wall time, including preemption;
+`rx_refill_max_delay_ns` reports the maximum observed request-to-helper queue delay.
+Clock reads occur on refill/admission paths, not on steady-state data packets. Counters are
+independent observations. Management briefly quiesces owners when inspecting
+private state, keeping publication atomics off packet paths; inspect outside timed
+intervals when benchmarking.
+
+`make test-network-tcp-receive-pool` covers funding, injected allocation failure,
+budget sharing, growth/trim with retained data, wire wrap, repeated ring rotation,
+word-scan bounds, an independent byte oracle and concurrent refill/retirement under
+ASan/UBSan. `test-network-tcp-receive-pool-tsan` checks mailbox concurrency.
+`test-network-tcp-autotune` checks RTT intervals, reader progress and growth bounds;
+connection/server tests add negotiation, minimum sizing, frozen SYN policy,
+read-offer cancellation and active/passive autosizing. Native management/socket
+tests exercise public options and read-only/configuration authority.

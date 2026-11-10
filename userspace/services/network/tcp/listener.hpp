@@ -173,11 +173,15 @@ public:
         return __atomic_load_n(&policy_, __ATOMIC_ACQUIRE);
     }
 
-    void configure(unsigned backlog, bool keepalive, bool nodelay, bool reuse = false) {
+    void configure(unsigned backlog, bool keepalive, bool nodelay, bool reuse = false,
+                   unsigned receive_target = 0) {
+        // Bits 11..31 hold the optional 21-bit receive target (up to 1 MiB).
+        // One publication keeps cross-owner listener inheritance coherent.
+        if (receive_target > 1048576) __builtin_trap();
         const unsigned limit = backlog < 1 ? 1 : backlog > 32 ? 32 : backlog;
         __atomic_store_n(&policy_,
                          limit | (unsigned(keepalive) << 8) | (unsigned(nodelay) << 9) |
-                             (unsigned(reuse) << 10),
+                             (unsigned(reuse) << 10) | (receive_target << 11),
                          __ATOMIC_RELEASE);
     }
 

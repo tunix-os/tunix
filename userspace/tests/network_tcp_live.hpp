@@ -9,6 +9,9 @@ static void tcp_live(unsigned interfaces) {
     const int listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
     const int client = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     check(listener >= 0 && client >= 0, "TCP socket descriptions");
+    int receive_target = 98304;
+    check(!setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &receive_target, sizeof(receive_target)),
+          "TCP listener receive target");
     int enabled = 1;
     check(!setsockopt(listener, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) &&
               !setsockopt(listener, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled)),
@@ -71,6 +74,11 @@ static void tcp_live(unsigned interfaces) {
     check(!getsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &option, &size) && option == 1 &&
               !getsockopt(accepted, SOL_SOCKET, SO_KEEPALIVE, &option, &size) && option == 1,
           "TCP accepted options");
+    int receive_actual = 0;
+    size = sizeof(receive_actual);
+    check(!getsockopt(accepted, SOL_SOCKET, SO_RCVBUF, &receive_actual, &size) &&
+              receive_actual == receive_target,
+          "TCP inherited explicit receive target");
     char bytes[32]{};
     auto* direct_control = network_enroll(client);
     auto* direct_response =

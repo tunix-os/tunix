@@ -94,17 +94,52 @@ static void network_management_live(int scope) {
         strcpy(tune.tuning.name, name);
         check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
     }
-    const unsigned receive_values[]{32767, 65536, 32768, 65535};
+    const unsigned receive_values[]{32767, 1048577, 32768, 65536, 262144, 65535};
     for (auto value : receive_values) {
         prepare_tune(TU_SYSCTL_WRITE, value);
         strcpy(tune.tuning.name, "net.tcp.recv_window");
-        if (value < 32768 || value > 65535)
+        if (value < 32768 || value > 1048576)
             check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
                   "TCP receive credit range");
         else
             check(!tunix_network_management(writer, &tune) && tune.tuning.value == value,
                   "TCP receive credit checkpoint");
     }
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, "net.tcp.recv_autotune");
+    check(!tunix_network_management(reader, &tune) && tune.tuning.maximum == 1,
+          "TCP autosizing metadata");
+    const auto original_auto = tune.tuning.value;
+    const uint64_t auto_values[]{1 - original_auto, original_auto};
+    for (auto value : auto_values) {
+        prepare_tune(TU_SYSCTL_WRITE, value);
+        strcpy(tune.tuning.name, "net.tcp.recv_autotune");
+        check(!tunix_network_management(writer, &tune), "TCP autosizing publication");
+    }
+    const char* pool_stats[]{"net.tcp.rx_pool_charged", "net.tcp.rx_pool_cached",
+                             "net.tcp.rx_pool_borrowed", "net.tcp.recv_growth",
+                             "net.tcp.recv_growth_denied", "net.tcp.rx_budget_denied",
+                             "net.tcp.recv_queued", "net.tcp.zero_windows",
+                             "net.tcp.rx_refill_work_ns", "net.tcp.rx_refill_max_delay_ns",
+                             "net.tcp.rx_pool_reclaimed"};
+    for (const auto* name : pool_stats) {
+        prepare_tune(TU_SYSCTL_READ);
+        strcpy(tune.tuning.name, name);
+        check(!tunix_network_management(reader, &tune) && !(tune.tuning.flags & TU_SYSCTL_WRITABLE),
+              "TCP pool accounting observation");
+        prepare_tune(TU_SYSCTL_WRITE, 1);
+        strcpy(tune.tuning.name, name);
+        check(tunix_network_management(writer, &tune) == -1 && errno == EROFS,
+              "TCP pool accounting immutable");
+    }
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, "net.tcp.rx_pool_bytes");
+    check(!tunix_network_management(reader, &tune) && tune.tuning.value == 67108864,
+          "TCP service pool budget");
+    prepare_tune(TU_SYSCTL_WRITE, 1);
+    strcpy(tune.tuning.name, "net.tcp.rx_pool_bytes");
+    check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
+          "TCP service pool budget minimum");
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

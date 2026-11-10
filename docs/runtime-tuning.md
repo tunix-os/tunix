@@ -42,7 +42,11 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
-| `net.tcp.recv_window` | 65535; 32768–65535 bytes | New connections only, at the owner checkpoint; existing peer credit remains unchanged |
+| `net.tcp.recv_window` | 65535; 32768 through current ceiling | Future handshake target; fixed when autosizing is off |
+| `net.tcp.recv_window_max` | 1048576 bytes | Future handshake growth ceiling; existing scales/ceilings stay frozen |
+| `net.tcp.recv_autotune` | 1; 0–1 | FreeBSD-derived automatic receive growth for future sockets without explicit sizing |
+| `net.tcp.rx_pool_bytes` | 67108864; dynamic minimum through 1 GiB | Shared receive allocation budget; reduction retains existing/in-flight credit |
+| `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
 | `net.nic.rx_credits` | 8; 1–16 buffers | Per-interface RX posting ceiling; lower values retire higher slots through real completions |

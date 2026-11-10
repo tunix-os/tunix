@@ -139,6 +139,8 @@ public:
             ++shift_;
     }
 
+    uint64_t smoothed() const { return srtt_; }
+
     uint64_t interval() const {
         const auto value = base_ << shift_;
         return value < 64 * second ? value : 64 * second;

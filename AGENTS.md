@@ -432,11 +432,18 @@ role retirement. Read leases permit opposite-direction writes; copied controls
 wait for a newer owner sequence only after an explicit no-effect rejection.
 Run test-network-direct and the direct live marker on both
 service lifetimes. Refresh owner clocks before assigning packet/read-lease deadlines.
-`net.tcp.recv_window` selects 32768–65535 bytes for new connections (default
-65535); existing connections retain their admitted credit. Owners use prepaid
-64-KiB receive rings, and the current local wire scale remains zero. Preserve
-SYN-cache credit, buffer/sequence wrap and SO_RCVBUF/SO_SNDBUF distinctions.
-See docs/rtl8169.md for native paired comparisons and remaining scaled-window work.
+TCP receive storage uses owner-local prefunded 16-KiB chunks and one unpinned
+refiller per service. Defaults are a 65535-byte initial target, 1-MiB ceiling,
+FreeBSD-derived autosizing and a 64-MiB shared allocation budget. Preserve frozen
+SYN policy/reservations, funded credit, highest advertised right edge, separate
+actual-ACK history for PAWS, read offers and wrap-safe pointer-only growth/trim.
+Explicit SO_RCVBUF disables autosizing and is inherited by accepted children;
+minimum sizing must exceed the selected scale quantum. Join owners, clear socket
+and SYN reservations, close pools, then join refiller before destroying backing.
+Read docs/network-tcp.md for controls, stats and fallback. Run host connection,
+server, receive-pool/TSan and autotune targets, real OS peers, the eight-profile
+NIC matrix and required/AUTO/masked execution after changes. Read
+`docs/rtl8169.md` for physical scaled-window measurements.
 Static fixture addressing
 and functional KVM evidence do not qualify normal deployment or performance.
 

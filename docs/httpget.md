@@ -174,8 +174,8 @@ batching; application write calls fell from 2342 to 128. This motivates the
 At the time of that investigation, the VFS also issued a duplicate ext2 sync
 after each mutation. That historical synchronous implementation has since been
 replaced by buffered writes, writeback and explicit synchronization; see
-[VM and storage cache](vm-cache.md) for the current contracts. TCP retains a 32-KiB receive buffer and no local window scaling. QEMU NAT
-terminates the guest TCP connection, so the remote mirror RTT alone cannot be
+[VM and storage cache](vm-cache.md) for the current contracts. TCP now uses [pooled receive storage, window scaling and autosizing](network-tcp.md#receive-credit-and-autosizing).
+QEMU NAT terminates the guest TCP connection, so the remote mirror RTT alone cannot be
 used to calculate the guest window limit in this setup.
 
 A single bounded 8-MiB range fetch from the reported Debian mirror on Linux took

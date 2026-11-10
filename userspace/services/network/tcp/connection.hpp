@@ -5,6 +5,7 @@
  *	The Regents of the University of California.  All rights reserved.
  * Copyright (c) 2007-2008,2010
  *	Swinburne University of Technology, Melbourne, Australia.
+ * Copyright (c) 2006-2007 Robert N. M. Watson
  * Copyright (c) 2009-2010 Lawrence Stewart <lstewart@freebsd.org>
  * Copyright (c) 2010 The FreeBSD Foundation
  * Copyright (c) 2010-2011 Juniper Networks, Inc.
@@ -52,6 +53,8 @@
 #pragma once
 #include "buffer.hpp"
 #include "recovery.hpp"
+#include "receive_policy.hpp"
+#include "receive_autotune.hpp"
 #include "wire.hpp"
 #include <errno.h>
 
@@ -74,32 +77,45 @@ enum class State : uint8_t {
  * allocates, takes a foreign lock or exposes receive/retransmit pointers.
  * A socket offer must pin this object until commit/cancel. Tuple and timers stay
  * charged after FD release through protocol retirement (including TIME_WAIT). */
-template <class Output> class Connection {
+template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection {
     Output& output_;
     uint32_t source_, destination_;
     uint16_t source_port_, destination_port_;
     State state_ = State::closed;
     SendBuffer<> send_;
-    ReceiveBuffer<65536> receive_;
+    Receiver receive_;
+    unsigned receive_max_, receive_target_;
+    ReceivePool* receive_pool_{};
+    ReceiveAutotune receive_auto_;
+    bool receive_automatic_{}, zero_advertised_{};
+    uint64_t received_consumed_{};
     NewReno congestion_;
     Rto rto_;
     uint32_t iss_, irs_{}, una_, next_, maximum_, window_sequence_{}, window_ack_{};
     uint32_t peer_window_ = 65535;
     uint16_t mss_ = 536;
-    uint8_t peer_scale_{};
+    uint8_t peer_scale_{}, local_scale_{};
     bool timestamps_{}, scaling_{}, sack_permitted_{};
-    uint32_t recent_timestamp_{}, last_ack_sent_{};
-    uint16_t last_window_sent_ = ReceiveBuffer<>::capacity;
+    uint32_t recent_timestamp_{}, last_ack_sent_{}; // Actual ACK history for timestamp updates.
+    // Highest promised edge, distinct from the latest rounded wire window.
+    uint32_t advertised_ack_{}, advertised_bytes_ = ReceiveBuffer<>::capacity;
     uint64_t ack_delay_ns_{}, delayed_ack_at_{};
     bool coalesce_windows_{};
     uint64_t timestamp_age_{};
     uint64_t now_{}, retransmit_at_{}, persist_at_{}, expire_at_{}, last_input_{}, keep_at_{};
-    uint64_t sample_at_{}, challenge_epoch_{};
+    uint64_t sample_at_{}, challenge_epoch_{}, handshake_at_{};
+    bool handshake_sent_{}, handshake_valid_{};
     uint32_t sample_end_{};
     unsigned error_{}, retransmits_{}, persist_shift_{}, probes_{}, challenges_{};
     bool sample_{}, need_ack_{}, need_syn_{}, retry_{}, write_closed_{}, read_closed_{};
     bool fin_sent_{}, fin_acked_{}, keepalive_{}, orphaned_{}, nodelay_{}, connected_once_{};
     uint32_t fin_sequence_{};
+
+    void handshake_rtt() {
+        if (handshake_valid_ && now_ >= handshake_at_)
+            rto_.sample(now_ - handshake_at_);
+        handshake_valid_ = false;
+    }
 
     bool synchronized() const {
         return state_ >= State::established && state_ != State::closed;
@@ -121,26 +137,36 @@ template <class Output> class Connection {
     }
 
     unsigned advertised_remaining() const {
-        const auto advanced = uint32_t(receive_.next() - last_ack_sent_);
-        return advanced < last_window_sent_ ? last_window_sent_ - advanced : 0;
+        const auto advanced = uint32_t(receive_.next() - advertised_ack_);
+        return advanced < advertised_bytes_ ? advertised_bytes_ - advanced : 0;
     }
 
     // FreeBSD tcp_output: suppress tiny window openings and never move a live
     // advertised right edge backward. FIN permanently closes the receive side.
-    uint16_t advertised_window(uint8_t flags) const {
+    uint32_t advertised_window(uint8_t flags) const {
         unsigned space = receive_.window();
-        if (!coalesce_windows_)
-            return uint16_t(space);
+        const unsigned target_space = receive_.size() < receive_target_
+                                          ? receive_target_ - receive_.size() : 0;
+        if (space > target_space) space = target_space;
         if ((flags & rst) || receive_.eof())
             return 0;
-        if (space < receive_.window_limit() / 4 && space < mss_)
+        if (coalesce_windows_ && space < receive_.window_limit() / 4 && space < mss_)
             space = 0;
         const auto remaining = advertised_remaining();
-        return uint16_t(space < remaining ? remaining : space);
+        return space < remaining ? remaining : space;
+    }
+
+    /// Quantize downward so encoding never publishes unfunded alignment bytes.
+    /// RFC 7323 permits sub-quantum edge retraction; the anchor below retains the
+    /// highest old promise until received bytes exhaust it (also across wrap).
+    uint16_t wire_window(uint8_t flags) const {
+        const unsigned shift = (flags & syn) || !scaling_ ? 0 : local_scale_;
+        const auto encoded = advertised_window(flags) >> shift;
+        return uint16_t(encoded > 65535 ? 65535 : encoded);
     }
 
     bool window_update_due() const {
-        const auto available = advertised_window(ack);
+        const auto available = uint32_t(wire_window(ack)) << (scaling_ ? local_scale_ : 0);
         const auto remaining = advertised_remaining();
         if (!available || available <= remaining)
             return false;
@@ -162,7 +188,7 @@ template <class Output> class Connection {
                       destination_port_,
                       sequence,
                       flags & ack ? receive_.next() : 0,
-                      advertised_window(flags),
+                      wire_window(flags),
                       0,
                       flags};
         Options options;
@@ -171,7 +197,7 @@ template <class Output> class Connection {
             options.mss = 1460;
             options.has_scale = state_ == State::syn_sent || scaling_;
             options.sack_permitted = state_ == State::syn_sent || sack_permitted_;
-            options.scale = 0; // The initial prepaid receive window fits in 16 bits.
+            options.scale = local_scale_; // Frozen from the growth ceiling before SYN.
         }
         if (!(flags & rst) && (state_ == State::syn_sent || timestamps_)) {
             options.has_timestamp = true;
@@ -187,9 +213,24 @@ template <class Output> class Connection {
         }
         if (!output_.emit(source_, destination_, header, options, bytes))
             return false;
+        if (flags & syn) {
+            if (!handshake_sent_) {
+                handshake_sent_ = handshake_valid_ = true;
+                handshake_at_ = now_;
+            } else handshake_valid_ = false; // Karn: a repeated SYN/SYNACK is ambiguous.
+        }
         if (flags & ack) {
+            if (!(flags & (syn | rst)) && !receive_.eof() && !header.window &&
+                !zero_advertised_ && receive_pool_) receive_pool_->zero_window();
+            zero_advertised_ = !header.window;
+            const unsigned shift = (flags & syn) || !scaling_ ? 0 : local_scale_;
+            const uint32_t credit = uint32_t(header.window) << shift;
+            if (credit >= advertised_remaining()) {
+                advertised_ack_ = header.acknowledgement;
+                advertised_bytes_ = credit;
+            }
             last_ack_sent_ = header.acknowledgement;
-            last_window_sent_ = header.window;
+            if (receive_automatic_) receive_auto_.output(now_, received_consumed_);
             need_ack_ = false;
             delayed_ack_at_ = 0; // A successful data/FIN ACK also retires a delayed pure ACK.
         }
@@ -216,7 +257,7 @@ template <class Output> class Connection {
         congestion_.initialize(mss_);
         sack_permitted_ = s.options.sack_permitted;
         scaling_ = s.options.has_scale;
-        peer_scale_ = scaling_ ? s.options.scale : 0;
+        peer_scale_ = scaling_ ? (s.options.scale < 14 ? s.options.scale : 14) : 0;
         timestamps_ = s.options.has_timestamp;
         recent_timestamp_ = timestamps_ ? s.options.timestamp : 0;
         timestamp_age_ = now_;
@@ -224,6 +265,8 @@ template <class Output> class Connection {
         peer_window_ = s.header.window;
         window_sequence_ = s.header.sequence;
         window_ack_ = s.header.acknowledgement;
+        last_ack_sent_ = advertised_ack_ = receive_.next();
+        advertised_bytes_ = receive_.window_limit() > 65535 ? 65535 : receive_.window_limit();
     }
 
     void acknowledged(uint32_t value) {
@@ -299,6 +342,18 @@ template <class Output> class Connection {
         const auto previous = receive_.next();
         const bool reassembling = receive_.reassembling();
         const bool changed = receive_.insert(sequence, segment.payload, segment.header.flags & fin);
+        if (receive_automatic_ && segment.payload.size && !read_closed_) {
+            const bool ordered = changed && !reassembling && !receive_.reassembling() &&
+                                 sequence == previous &&
+                                 receive_.next() == previous + uint32_t(segment.payload.size);
+            if (ordered) {
+                const auto maximum = scaling_ ? receive_max_ : 65535;
+                const auto target = receive_auto_.input(now_, rto_.smoothed(),
+                    unsigned(segment.payload.size), receive_.window_limit(), maximum,
+                    received_consumed_);
+                if (target > receive_target_) receive_target_ = target;
+            } else receive_auto_.reset();
+        }
         if (read_closed_)
             receive_.consume(receive_.size());
         if (segment.payload.size || (segment.header.flags & fin)) {
@@ -311,7 +366,7 @@ template <class Output> class Connection {
                 (segment.payload.size >= segment_limit() || !(segment.header.flags & push)) &&
                 !(segment.header.flags & fin) &&
                 !receive_.eof() && receive_.window();
-            if (need_ack_ || !ack_delay_ns_ || !regular || !last_window_sent_ || delayed_ack_at_) {
+            if (need_ack_ || !ack_delay_ns_ || !regular || zero_advertised_ || delayed_ack_at_) {
                 need_ack_ = true;
                 delayed_ack_at_ = 0; // ACK at least every second ordinary segment.
             } else {
@@ -333,17 +388,23 @@ template <class Output> class Connection {
 
 public:
     Connection(Output& output, uint32_t source, uint32_t destination, uint16_t source_port,
-               uint16_t destination_port, uint32_t iss, uint64_t now, unsigned receive_window = 32768)
+               uint16_t destination_port, uint32_t iss, uint64_t now, unsigned receive_window = 32768,
+               ReceivePool* pool = nullptr, unsigned receive_max = 65535)
         : output_(output), source_(source), destination_(destination), source_port_(source_port),
-          destination_port_(destination_port), iss_(iss), una_(iss), next_(iss), maximum_(iss),
+          destination_port_(destination_port), receive_(pool), receive_max_(receive_max),
+          receive_target_(receive_window), receive_pool_(pool), iss_(iss), una_(iss), next_(iss), maximum_(iss),
           now_(now), last_input_(now) {
         send_.reset(iss + 1);
         receive_.reset(0);
-        // The current wire profile advertises an unscaled window. Keep its
-        // maximum below 65536, even though the ring itself is a power of two.
-        if (!receive_.window_limit(receive_window > 65535 ? 65535 : receive_window))
+        // FreeBSD tcp_usrreq: select the smallest scale covering the configured
+        // ceiling, independently of initial funding. SYN credit stays unscaled.
+        const ReceivePolicy policy{receive_window, receive_max_};
+        if (!policy.valid() || receive_max_ > Receiver::capacity)
             __builtin_trap();
-        last_window_sent_ = uint16_t(receive_.window_limit());
+        local_scale_ = policy.scale();
+        if (!receive_.window_limit(receive_window))
+            __builtin_trap();
+        advertised_bytes_ = receive_.window_limit();
         congestion_.initialize(mss_);
     }
 
@@ -371,7 +432,53 @@ public:
         return send_.size();
     }
 
+    unsigned receive_occupied() const { return receive_.occupied(); }
+
     unsigned receive_limit() const { return receive_.window_limit(); }
+
+    /// Owner checkpoint only. Reserve all backing before sending new credit.
+    /// Failure does not affect queued bytes, read offers or the advertised edge.
+    bool grow_receive(unsigned bytes) {
+        if (!synchronized() || receive_.eof() || bytes > receive_max_ ||
+            (!scaling_ && bytes > 65535)) return false;
+        const auto old = receive_.window_limit();
+        if (!receive_.grow(bytes)) {
+            if (receive_pool_) receive_pool_->growth(false);
+            return false;
+        }
+        if (receive_pool_ && bytes > old) receive_pool_->growth(true);
+        receive_target_ = bytes;
+        need_ack_ = true;
+        flush();
+        return true;
+    }
+
+    unsigned receive_target() const { return receive_target_; }
+
+    /// Configuration changes never revoke old credit. Allocation may complete
+    /// later through the pool cache; the advertised extent remains fully backed.
+    bool configure_receive(unsigned target, bool automatic) {
+        if (target < (1u << local_scale_) || target > receive_max_ ||
+            (synchronized() && !scaling_ && target > 65535)) return false;
+        receive_target_ = target;
+        receive_automatic_ = automatic;
+        receive_auto_.reset();
+        maintain_receive();
+        return true;
+    }
+
+    void maintain_receive() {
+        if (!synchronized()) return;
+        const unsigned target = !scaling_ && receive_target_ > 65535 ? 65535 : receive_target_;
+        if (target > receive_.window_limit()) {
+            (void)grow_receive(target);
+        } else if (target < receive_.window_limit() &&
+                   (receive_.eof() || receive_.size() + advertised_remaining() <= target) &&
+                   receive_.shrink(target)) {
+            need_ack_ = true;
+            flush();
+        }
+    }
 
     unsigned readable() const {
         return receive_.size();
@@ -446,10 +553,11 @@ public:
 
     /** Expand validated SYN-cache state. Final ACK payload/FIN is still handled
      * by input(), after the caller has published the connection's full tuple. */
-    void established(const Segment& original_syn, const Segment& final_ack) {
+    void established(const Segment& original_syn, const Segment& final_ack, uint64_t handshake_rtt = 0) {
         irs_ = original_syn.header.sequence;
         receive_.reset(irs_ + 1);
         negotiated(original_syn);
+        if (handshake_rtt) rto_.sample(handshake_rtt);
         una_ = next_ = maximum_ = iss_ + 1;
         last_ack_sent_ = receive_.next();
         peer_window_ = uint32_t(final_ack.header.window) << peer_scale_;
@@ -476,6 +584,8 @@ public:
     bool consume(unsigned count) {
         if (!receive_.consume(count))
             return false;
+        received_consumed_ += count;
+        maintain_receive();
         if (count && !receive_.eof()) {
             // After FIN the receive window is permanently closed. Redundant
             // window-update ACKs can reach a peer that has already retired its
@@ -597,6 +707,7 @@ public:
             if (valid_ack) {
                 una_ = iss_ + 1;
                 state_ = State::established;
+                handshake_rtt();
                 connected_once_ = true;
                 retransmit_at_ = expire_at_ = 0;
                 need_ack_ = true;
@@ -638,6 +749,7 @@ public:
             if (h.acknowledgement == iss_ + 1) {
                 una_ = iss_ + 1;
                 state_ = State::established;
+                handshake_rtt();
                 connected_once_ = true;
                 retransmit_at_ = expire_at_ = 0;
                 need_syn_ = retry_ = false;
@@ -689,6 +801,7 @@ public:
             }
             una_ = iss_ + 1;
             state_ = State::established;
+            handshake_rtt();
             connected_once_ = true;
             retransmit_at_ = expire_at_ = 0;
             need_syn_ = retry_ = false;
@@ -825,6 +938,7 @@ public:
         if (now < now_ || state_ == State::closed)
             return;
         now_ = now;
+        maintain_receive();
         if (delayed_ack_at_ && now >= delayed_ack_at_) {
             delayed_ack_at_ = 0;
             need_ack_ = true; // Output pressure keeps this pending, without a timer busy loop.
