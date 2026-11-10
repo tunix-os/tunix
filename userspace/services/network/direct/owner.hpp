@@ -19,6 +19,7 @@ class Owner {
 
     service::OwnerStorage<Binding, 32, 512> bindings_;
 
+    unsigned poll_cursor_{}; // Round-robin requests; expiry still visits every binding.
     uint64_t next_request_ = uint64_t(1) << 63;
     socket::Message message_;
     Request snapshot_;
@@ -259,9 +260,13 @@ public:
     /** At most one batch per binding per turn. Malformed peers can poison only
      * their own binding; they cannot force unbounded work or select another socket. */
     template <class Run, class Clock, class Publish>
-    bool poll(Clock clock, Run& run, Publish publish) {
+    bool poll(Clock clock, Run& run, Publish publish, unsigned maximum = 512) {
         bool progress = false;
-        for (auto& b : bindings_) {
+        unsigned serviced = 0;
+        const auto size = bindings_.size(), start = poll_cursor_ % size;
+        auto slot = start;
+        for (unsigned scanned = 0; scanned < size; ++scanned, slot = slot + 1 == size ? 0 : slot + 1) {
+            auto& b = bindings_[slot];
             if (!b.used)
                 continue;
             if (b.offer && clock() >= b.expires) {
@@ -270,7 +275,8 @@ public:
                 b.poisoned = true;
             }
             auto* control = reinterpret_cast<const tunix_service_control_page*>(b.mapping.control);
-            if (b.poisoned || !__atomic_load_n(&control->open, __ATOMIC_ACQUIRE))
+            if (serviced >= maximum || b.poisoned ||
+                !__atomic_load_n(&control->open, __ATOMIC_ACQUIRE))
                 continue;
             auto* request = reinterpret_cast<const Request*>(b.mapping.request);
             const auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_ACQUIRE);
@@ -301,6 +307,8 @@ public:
                    sizeof(response_) - sizeof(uint32_t));
             __atomic_store_n(&response->sequence, sequence, __ATOMIC_RELEASE);
             progress = true;
+            ++serviced;
+            poll_cursor_ = slot + 1;
         }
         return progress;
     }

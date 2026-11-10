@@ -1,6 +1,7 @@
 #pragma once
 #include "../../benchmark_wait.hpp"
-#include "server.hpp"
+#include "../udp/server.hpp"
+#include "work_schedule.hpp"
 #include "../management/configuration.hpp"
 #include "../owner_matrix.hpp"
 #include "../tcp/server.hpp"
@@ -12,7 +13,16 @@
 #include <stdio.h>
 #include <time.h>
 
-namespace network::udp {
+namespace network {
+// Integration owns both transports; protocol implementations retain their namespaces.
+using udp::Input;
+using udp::Binding;
+using udp::Bindings;
+using udp::Datagram;
+using udp::Delivery;
+using udp::Server;
+using udp::Tokens;
+
 // Freestanding services do not link the C++ allocation runtime.
 template <class T, class... Args> T* allocate(Args&&... args) {
     void* memory = nullptr;
@@ -39,7 +49,8 @@ class Runtime {
     static constexpr unsigned windows_key = delay_key + 1;
     static constexpr unsigned rx_key = windows_key + 1, tx_key = rx_key + 1;
     static constexpr unsigned receive_key = tx_key + 1;
-    static constexpr unsigned receive_max_key = receive_key + 1, receive_auto_key = receive_max_key + 1,
+    static constexpr unsigned receive_max_key = receive_key + 1,
+                              receive_auto_key = receive_max_key + 1,
                               receive_pool_key = receive_auto_key + 1;
     static constexpr unsigned receive_charged_key = receive_pool_key + 1,
                               receive_cached_key = receive_charged_key + 1,
@@ -52,13 +63,22 @@ class Runtime {
                               receive_refill_work_key = receive_zero_key + 1,
                               receive_refill_delay_key = receive_refill_work_key + 1,
                               receive_reclaimed_key = receive_refill_delay_key + 1;
-    static constexpr unsigned tuning_keys = receive_reclaimed_key + 1;
-    static constexpr const char* receive_names[]{
-        "net.tcp.recv_window_max", "net.tcp.recv_autotune", "net.tcp.rx_pool_bytes",
-        "net.tcp.rx_pool_charged", "net.tcp.rx_pool_cached", "net.tcp.rx_pool_borrowed",
-        "net.tcp.recv_growth", "net.tcp.recv_growth_denied", "net.tcp.rx_budget_denied",
-        "net.tcp.recv_queued", "net.tcp.zero_windows", "net.tcp.rx_refill_work_ns",
-        "net.tcp.rx_refill_max_delay_ns", "net.tcp.rx_pool_reclaimed"};
+    static constexpr unsigned work_key = receive_reclaimed_key + 1;
+    static constexpr unsigned tuning_keys = work_key + runtime::WorkSettings::count;
+    static constexpr const char* receive_names[]{"net.tcp.recv_window_max",
+                                                 "net.tcp.recv_autotune",
+                                                 "net.tcp.rx_pool_bytes",
+                                                 "net.tcp.rx_pool_charged",
+                                                 "net.tcp.rx_pool_cached",
+                                                 "net.tcp.rx_pool_borrowed",
+                                                 "net.tcp.recv_growth",
+                                                 "net.tcp.recv_growth_denied",
+                                                 "net.tcp.rx_budget_denied",
+                                                 "net.tcp.recv_queued",
+                                                 "net.tcp.zero_windows",
+                                                 "net.tcp.rx_refill_work_ns",
+                                                 "net.tcp.rx_refill_max_delay_ns",
+                                                 "net.tcp.rx_pool_reclaimed"};
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -117,6 +137,7 @@ class Runtime {
 
         uint64_t frame_handoffs{}, frame_drops{};
         profile::Counters profile_local, profile_published;
+        runtime::WorkSchedule cross_schedule;
         unsigned ack_delay_applied{};
         bool windows_applied{};
 
@@ -126,9 +147,10 @@ class Runtime {
                   i + 1, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
               routes(r.configuration_.routes), loopback(r.configuration_.loopback),
               server(i, r.bindings_, *this, r.tokens_),
-              receive_pool(r.receive_budget_, [](void* p) {
-                  static_cast<Worker*>(p)->runtime.notify_refiller();
-              }, this, [](void*) { return nic::Client::now(); }),
+              receive_pool(
+                  r.receive_budget_,
+                  [](void* p) { static_cast<Worker*>(p)->runtime.notify_refiller(); }, this,
+                  [](void*) { return nic::Client::now(); }),
               streams(i, r.tcp_directory_, *this, r.tokens_, &receive_pool) {
             if (!ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
@@ -194,7 +216,7 @@ class Runtime {
         int send(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
                  uint16_t destination_port, internet::Bytes bytes) {
             uint8_t packet[8192];
-            const auto size = encode(source, destination, source_port, destination_port, bytes,
+            const auto size = udp::encode(source, destination, source_port, destination_port, bytes,
                                      packet, sizeof(packet));
             if (!size)
                 return EMSGSIZE;
@@ -468,6 +490,145 @@ class Runtime {
             }
         }
 
+        /// One owner-confined callback; no queue pop loses a retained packet.
+        bool cross_step(unsigned kind, unsigned from, Output* pending) {
+            switch (kind) {
+            case 0: {
+                Delivery<Pool> input;
+                if (!runtime.input_[from][index].pop(input))
+                    return false;
+                socket::Message message;
+                server.input(input, message);
+                publish(message);
+
+                return true;
+            }
+            case 1: {
+                TcpInput stream;
+                if (!runtime.tcp_input_[from][index].pop(stream))
+                    return false;
+                internet::IPv4 ip;
+                ip.source = stream.tuple.peer;
+                ip.destination = stream.tuple.local;
+                ip.protocol = 6;
+                ip.payload = {stream.packet.data(), stream.packet.size()};
+                tcp::Segment segment;
+                if (tcp::decode(ip, segment) == internet::Decode::okay)
+                    streams.input(stream.endpoint, stream.tuple, segment, nic::Client::now());
+                const unsigned origin = runtime.layout_.owner(stream.endpoint);
+                if (origin != index && origin < runtime.layout_.count())
+                    runtime.workers_[origin]->notify();
+                stream.packet.reset();
+
+                return true;
+            }
+            case 2: {
+                Error error;
+                if (!runtime.errors_[from][index].pop(error))
+                    return false;
+                socket::Message message;
+                if (error.protocol == 6)
+                    streams.error(error.endpoint,
+                                  {error.source, error.peer, error.local_port, error.port},
+                                  error.sequence, error.code, error.mtu);
+                else {
+                    server.error(error.endpoint, error.code, message, error.peer, error.port);
+                    publish(message);
+                }
+
+                return true;
+            }
+            case 3: {
+                FrameInput frame;
+                if (!runtime.frames_[from][index].pop(frame))
+                    return false;
+                if (frame.interface >= runtime.count_ || !links[frame.interface].internet)
+                    fatal();
+                auto* internet = links[frame.interface].internet;
+                internet->tick(nic::Client::now());
+                if (frame.datagram)
+                    internet->receive_reassembled_error({frame.packet.data(), frame.packet.size()});
+                else
+                    internet->receive({frame.packet.data(), frame.packet.size()}, frame.passive);
+                frame.packet.reset();
+
+                return true;
+            }
+            case 4: {
+                auto& out = pending[from];
+                bool work = false;
+                if (!out.packet && runtime.output_[from][index].pop(out)) {
+                    runtime.workers_[from]->notify();
+                    work = true;
+                }
+                if (out.packet && local(out.destination)) {
+                    internet::IPv4 packet{};
+                    packet.source = out.source;
+                    packet.destination = out.destination;
+                    packet.protocol = out.protocol;
+                    packet.payload = {out.packet.data(), out.packet.size()};
+                    if (packet.protocol == 6)
+                        tcp_input(this, packet);
+                    else if (!Worker::input(this, packet) && packet.payload.size >= 8) {
+                        Binding binding;
+                        const auto source_port = internet::read16(packet.payload.data);
+                        const auto destination_port = internet::read16(packet.payload.data + 2);
+                        if (runtime.bindings_.lookup(1, packet.source, source_port,
+                                                     packet.destination, destination_port,
+                                                     binding)) {
+                            Error error{binding.endpoint, ECONNREFUSED, packet.destination,
+                                        destination_port};
+                            (void)runtime.push(runtime.errors_[index][binding.owner], error,
+                                               binding.owner);
+                        }
+                    }
+                    out.packet.reset();
+                    work = true;
+                }
+                if (out.packet) {
+                    if (out.interface >= runtime.count_ || !links[out.interface].internet)
+                        fatal();
+                    auto* internet = links[out.interface].internet;
+                    // A descheduled owner may have an old timer snapshot.
+                    // Age prior work before assigning a new packet deadline.
+                    internet->tick(nic::Client::now());
+                    const auto result = internet->send(out.destination, out.protocol,
+                                                       {out.packet.data(), out.packet.size()},
+                                                       out.protocol == 6, {}, out.source);
+                    if (result != internet::Owner::Send::full) {
+                        if (result != internet::Owner::Send::accepted) {
+                            if (out.protocol != 6 || result != internet::Owner::Send::too_large)
+                                fatal();
+                            tcp::Binding binding;
+                            const tcp::Tuple tuple{out.source, out.destination,
+                                                   internet::read16(out.packet.data()),
+                                                   internet::read16(out.packet.data() + 2)};
+                            if (runtime.tcp_directory_.lookup(tuple, binding)) {
+                                Error notification{binding.endpoint,
+                                                   EMSGSIZE,
+                                                   tuple.peer,
+                                                   tuple.peer_port,
+                                                   tuple.local,
+                                                   internet::read32(out.packet.data() + 4),
+                                                   tuple.local_port,
+                                                   internet->mtu(tuple.peer),
+                                                   6};
+                                (void)runtime.push(runtime.errors_[index][binding.owner],
+                                                   notification, binding.owner);
+                            }
+                        }
+                        out.packet.reset();
+                        work = true;
+                    }
+                }
+
+                return work;
+            }
+            default:
+                return false;
+            }
+        }
+
         void run() {
             unsigned low, high, cpu;
 #if TUNIX_NETWORK_BENCHMARK
@@ -500,9 +661,8 @@ class Runtime {
             asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
             const char* placement = "scheduler-managed";
 #endif
-            dprintf(2,
-                    "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u %s\n",
-                    index, cpu, runtime.layout_.count(), runtime.count_, placement);
+            dprintf(2, "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u %s\n", index, cpu,
+                    runtime.layout_.count(), runtime.count_, placement);
             for (unsigned device = 0; device < runtime.count_; ++device) {
                 if (index >= runtime.groups_[device])
                     continue;
@@ -553,8 +713,9 @@ class Runtime {
                 receive_pool.collect();
                 // These cache operations cannot allocate or wait. Growth/fresh
                 // handshakes take only backing already prefaulted by refiller.
-                unsigned cache_target = unsigned(runtime.receive_budget_.limit() /
-                    (2 * runtime.worker_count_ * sizeof(tcp::ReceiveChunk)));
+                unsigned cache_target =
+                    unsigned(runtime.receive_budget_.limit() /
+                             (2 * runtime.worker_count_ * sizeof(tcp::ReceiveChunk)));
                 cache_target = cache_target < 5 ? 5 : cache_target > 16 ? 16 : cache_target;
                 if (receive_pool.cached() < cache_target / 2)
                     receive_pool.request(cache_target - receive_pool.cached());
@@ -563,9 +724,11 @@ class Runtime {
                           receive_pool.cached() > cache_target))
                     receive_pool.trim(cache_target);
                 const auto target = __atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE);
-                if (!streams.receive_policy({target < 65535 ? target : 65535,
-                        __atomic_load_n(&runtime.receive_max_, __ATOMIC_ACQUIRE), target,
-                        __atomic_load_n(&runtime.receive_auto_, __ATOMIC_ACQUIRE)})) fatal();
+                if (!streams.receive_policy(
+                        {target < 65535 ? target : 65535,
+                         __atomic_load_n(&runtime.receive_max_, __ATOMIC_ACQUIRE), target,
+                         __atomic_load_n(&runtime.receive_auto_, __ATOMIC_ACQUIRE)}))
+                    fatal();
                 const auto delay = __atomic_load_n(&runtime.ack_delay_us_, __ATOMIC_ACQUIRE);
                 const auto windows = __atomic_load_n(&runtime.coalesce_windows_, __ATOMIC_ACQUIRE);
                 if (delay != ack_delay_applied || windows != windows_applied) {
@@ -612,132 +775,23 @@ class Runtime {
                     runtime.notify_dispatcher();
                     work = true;
                 }
-                for (unsigned from = 0; from < runtime.worker_count_; ++from) {
-                    Delivery<Pool> input;
-                    for (unsigned budget = 0;
-                         budget < worker_batch && runtime.input_[from][index].pop(input);
-                         ++budget) {
-                        socket::Message message;
-                        server.input(input, message);
-                        publish(message);
-                        work = true;
-                    }
-                    TcpInput stream;
-                    for (unsigned budget = 0;
-                         budget < worker_batch && runtime.tcp_input_[from][index].pop(stream);
-                         ++budget) {
-                        internet::IPv4 ip;
-                        ip.source = stream.tuple.peer;
-                        ip.destination = stream.tuple.local;
-                        ip.protocol = 6;
-                        ip.payload = {stream.packet.data(), stream.packet.size()};
-                        tcp::Segment segment;
-                        if (tcp::decode(ip, segment) == internet::Decode::okay)
-                            streams.input(stream.endpoint, stream.tuple, segment,
-                                          nic::Client::now());
-                        const unsigned origin = runtime.layout_.owner(stream.endpoint);
-                        if (origin != index && origin < runtime.layout_.count())
-                            runtime.workers_[origin]->notify();
-                        stream.packet.reset();
-                        work = true;
-                    }
-                    Error error;
-                    for (unsigned budget = 0;
-                         budget < worker_batch && runtime.errors_[from][index].pop(error);
-                         ++budget) {
-                        socket::Message message;
-                        if (error.protocol == 6)
-                            streams.error(error.endpoint,
-                                          {error.source, error.peer, error.local_port, error.port},
-                                          error.sequence, error.code, error.mtu);
-                        else {
-                            server.error(error.endpoint, error.code, message, error.peer,
-                                         error.port);
-                            publish(message);
-                        }
-                        work = true;
-                    }
-                    FrameInput frame;
-                    for (unsigned budget = 0;
-                         budget < worker_batch && runtime.frames_[from][index].pop(frame);
-                         ++budget) {
-                        if (frame.interface >= runtime.count_ || !links[frame.interface].internet)
-                            fatal();
-                        auto* internet = links[frame.interface].internet;
-                        internet->tick(nic::Client::now());
-                        if (frame.datagram)
-                            internet->receive_reassembled_error(
-                                {frame.packet.data(), frame.packet.size()});
-                        else
-                            internet->receive({frame.packet.data(), frame.packet.size()},
-                                              frame.passive);
-                        frame.packet.reset();
-                        work = true;
-                    }
-                    auto& out = pending[from];
-                    if (!out.packet && runtime.output_[from][index].pop(out))
-                        runtime.workers_[from]->notify();
-                    if (out.packet && local(out.destination)) {
-                        internet::IPv4 packet{};
-                        packet.source = out.source;
-                        packet.destination = out.destination;
-                        packet.protocol = out.protocol;
-                        packet.payload = {out.packet.data(), out.packet.size()};
-                        if (packet.protocol == 6)
-                            tcp_input(this, packet);
-                        else if (!Worker::input(this, packet) && packet.payload.size >= 8) {
-                            Binding binding;
-                            const auto source_port = internet::read16(packet.payload.data);
-                            const auto destination_port = internet::read16(packet.payload.data + 2);
-                            if (runtime.bindings_.lookup(1, packet.source, source_port,
-                                                         packet.destination, destination_port,
-                                                         binding)) {
-                                Error error{binding.endpoint, ECONNREFUSED, packet.destination,
-                                            destination_port};
-                                (void)runtime.push(runtime.errors_[index][binding.owner], error,
-                                                   binding.owner);
-                            }
-                        }
-                        out.packet.reset();
-                        work = true;
-                    }
-                    if (out.packet) {
-                        if (out.interface >= runtime.count_ || !links[out.interface].internet)
-                            fatal();
-                        auto* internet = links[out.interface].internet;
-                        // A descheduled owner may have an old timer snapshot.
-                        // Age prior work before assigning a new packet deadline.
-                        internet->tick(nic::Client::now());
-                        const auto result = internet->send(out.destination, out.protocol,
-                                                           {out.packet.data(), out.packet.size()},
-                                                           out.protocol == 6, {}, out.source);
-                        if (result != internet::Owner::Send::full) {
-                            if (result != internet::Owner::Send::accepted) {
-                                if (out.protocol != 6 || result != internet::Owner::Send::too_large)
-                                    fatal();
-                                tcp::Binding binding;
-                                const tcp::Tuple tuple{out.source, out.destination,
-                                                       internet::read16(out.packet.data()),
-                                                       internet::read16(out.packet.data() + 2)};
-                                if (runtime.tcp_directory_.lookup(tuple, binding)) {
-                                    Error notification{binding.endpoint,
-                                                       EMSGSIZE,
-                                                       tuple.peer,
-                                                       tuple.peer_port,
-                                                       tuple.local,
-                                                       internet::read32(out.packet.data() + 4),
-                                                       tuple.local_port,
-                                                       internet->mtu(tuple.peer),
-                                                       6};
-                                    (void)runtime.push(runtime.errors_[index][binding.owner],
-                                                       notification, binding.owner);
-                                }
-                            }
-                            out.packet.reset();
-                            work = true;
-                        }
-                    }
-                }
+                const auto cross_start = nic::Client::now();
+                const auto cross_ns =
+                    uint64_t(runtime.work_settings_.load(runtime::WorkSettings::cross_us)) * 1000;
+                const auto cross = cross_schedule.run(
+                    runtime.worker_count_ * 5,
+                    runtime.work_settings_.load(runtime::WorkSettings::cross_items),
+                    runtime.work_settings_.load(runtime::WorkSettings::timer_items),
+                    [&](unsigned lane) { return cross_step(lane % 5, lane / 5, pending); },
+                    [&] {
+                        const auto now = nic::Client::now();
+                        streams.tick(now, [&](socket::Message& m) { publish(m); });
+                        for (auto& link : links)
+                            if (link.internet)
+                                link.internet->tick(now);
+                        return now >= cross_start && now - cross_start >= cross_ns;
+                    });
+                work |= cross.items != 0 || cross.limited;
                 measurement.phase(profile::transport_ticks);
                 for (auto& link : links) {
                     if (!link.internet)
@@ -790,7 +844,10 @@ class Runtime {
                                            binding.owner);
                     }
                     // Hints are advisory; drain them without blocking timer work.
-                    for (unsigned budget = 0; !client.notification().active() && budget < 32; ++budget) {
+                    for (unsigned budget = 0;
+                         !client.notification().active() &&
+                         budget < runtime.work_settings_.load(runtime::WorkSettings::hint_batch);
+                         ++budget) {
                         char hint[2];
                         const auto got = recv(client.fd, hint, sizeof(hint), MSG_DONTWAIT);
                         if (got < 0 && errno == EAGAIN)
@@ -819,7 +876,8 @@ class Runtime {
                 }
                 auto run = [&](socket::Message& m) { socket_request(m); };
                 if (direct.poll([] { return nic::Client::now(); }, run,
-                                [&](socket::Message& m) { publish(m); })) {
+                                [&](socket::Message& m) { publish(m); },
+                                runtime.work_settings_.load(runtime::WorkSettings::direct_batch))) {
                     work = true;
                     if (control(socket::Control::wake) < 0)
                         fatal();
@@ -837,7 +895,8 @@ class Runtime {
                     for (unsigned i = 0; i < 2; ++i)
                         control[i] = {links[i].internet ? links[i].client.fd : -1, POLLIN, 0};
                     const int inspected = poll(control, 2, 0);
-                    if (inspected < 0 && errno != EINTR) fatal();
+                    if (inspected < 0 && errno != EINTR)
+                        fatal();
                     if (inspected >= 0)
                         for (unsigned i = 0; i < 2; ++i)
                             if ((control[i].revents & (POLLERR | POLLHUP | POLLNVAL)) ||
@@ -883,7 +942,9 @@ class Runtime {
                     for (auto& link : links)
                         if (link.internet && link.client.notification().active())
                             peers[peer_count++] = &link.client.notification();
-                    if (event.wait_many(peers, peer_count, descriptors, 2, deadline, ready, true) < 0 && errno != EINTR)
+                    if (event.wait_many(peers, peer_count, descriptors, 2, deadline, ready, true) <
+                            0 &&
+                        errno != EINTR)
                         fatal();
                     for (unsigned i = 0; i < 2; ++i)
                         if (links[i].internet && links[i].client.notification().active() &&
@@ -937,10 +998,11 @@ class Runtime {
     uint64_t configuration_generation_ = 1, recovery_fence_{};
     unsigned ack_delay_us_ = 20000;
     bool coalesce_windows_ = true;
-    bool profile_enabled_{};     // Opt-in measurement; ordinary packet paths do not read TSC.
+    bool profile_enabled_{}; // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned rx_credits_ = 8, tx_credits_ = 4;
     unsigned receive_window_ = 65535, receive_max_ = 1048576;
     bool receive_auto_ = true; // Qualified fixed-window/automatic N100 comparison.
+    runtime::WorkSettings work_settings_;
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
@@ -971,7 +1033,8 @@ class Runtime {
 
     void notify_refiller() {
         bool saturated;
-        if (refiller_event_.publish(saturated)) workers_[0]->fatal();
+        if (refiller_event_.publish(saturated))
+            workers_[0]->fatal();
     }
 
     static void* refill(void* pointer) {
@@ -979,15 +1042,18 @@ class Runtime {
         for (;;) {
             // Capture before scanning every pool. An allocation request racing
             // this scan must change the event before the helper can park.
-            if (r.refiller_event_.prepare_scan()) r.workers_[0]->fatal();
+            if (r.refiller_event_.prepare_scan())
+                r.workers_[0]->fatal();
             bool changed = false;
             for (unsigned i = 0; i < r.worker_count_; ++i)
                 changed |= r.workers_[i]->receive_pool.service();
             // No wake on denied growth: exhausted budgets must not create a
             // self-sustaining owner/refiller wake loop. Reclaim wakes all owners
             // so another shard can retry funding from the shared budget.
-            if (changed) r.notify_all();
-            if (__atomic_load_n(&r.refiller_stop_, __ATOMIC_ACQUIRE)) return nullptr;
+            if (changed)
+                r.notify_all();
+            if (__atomic_load_n(&r.refiller_stop_, __ATOMIC_ACQUIRE))
+                return nullptr;
             bool ready;
             if (r.refiller_event_.wait(nullptr, 0, UINT64_MAX, ready) < 0 && errno != EINTR)
                 r.workers_[0]->fatal();
@@ -1097,8 +1163,12 @@ class Runtime {
             else if (!strcmp(t.name, "net.tcp.recv_window"))
                 key = receive_key;
             else if (strcmp(t.name, "net.worker_batch")) {
+                for (unsigned i = 0; i < runtime::WorkSettings::count; ++i)
+                    if (!strcmp(t.name, runtime::WorkSettings::descriptions[i].name))
+                        key = work_key + i;
                 for (unsigned i = 0; i < sizeof(receive_names) / sizeof(*receive_names); ++i)
-                    if (!strcmp(t.name, receive_names[i])) key = receive_max_key + i;
+                    if (!strcmp(t.name, receive_names[i]))
+                        key = receive_max_key + i;
                 for (unsigned i = 0; i < profile::count; ++i)
                     if (!strcmp(t.name, profile::names[i]))
                         key = i + 2;
@@ -1121,8 +1191,15 @@ class Runtime {
                     result.error = EAGAIN;
                     return;
                 }
-                if ((key >= 2 && key < delay_key) || key >= receive_charged_key) {
+                if ((key >= 2 && key < delay_key) ||
+                    (key >= receive_charged_key && key < work_key)) {
                     result.error = EROFS;
+                    return;
+                }
+                if (key >= work_key &&
+                    (t.value < runtime::WorkSettings::descriptions[key - work_key].minimum ||
+                     t.value > runtime::WorkSettings::descriptions[key - work_key].maximum)) {
+                    result.error = ERANGE;
                     return;
                 }
                 if ((!key && (!t.value || t.value > 64)) ||
@@ -1142,7 +1219,9 @@ class Runtime {
                     return;
                 }
                 configuration_phase(1);
-                if (key == 1)
+                if (key >= work_key)
+                    (void)work_settings_.set(key - work_key, t.value);
+                else if (key == 1)
                     __atomic_store_n(&profile_enabled_, bool(t.value), __ATOMIC_RELEASE);
                 else if (key == delay_key)
                     __atomic_store_n(&ack_delay_us_, unsigned(t.value), __ATOMIC_RELEASE);
@@ -1157,8 +1236,8 @@ class Runtime {
                 else if (key == receive_pool_key)
                     receive_budget_.limit(t.value);
                 else if (key == rx_key || key == tx_key)
-                    __atomic_store_n(key == rx_key ? &rx_credits_ : &tx_credits_,
-                                     unsigned(t.value), __ATOMIC_RELEASE);
+                    __atomic_store_n(key == rx_key ? &rx_credits_ : &tx_credits_, unsigned(t.value),
+                                     __ATOMIC_RELEASE);
                 else
                     __atomic_store_n(&worker_batch_, unsigned(t.value), __ATOMIC_RELEASE);
                 ++configuration_generation_;
@@ -1168,8 +1247,8 @@ class Runtime {
             t.version = TUNIX_SYSCTL_VERSION;
             t.bytes = sizeof(t);
             t.operation = operation;
-            t.flags = key < 2 || (key >= delay_key && key < receive_charged_key)
-                          ? TU_SYSCTL_WRITABLE : 0;
+            t.flags =
+                key < 2 || (key >= delay_key && key < receive_charged_key) ? TU_SYSCTL_WRITABLE : 0;
             t.cursor = operation == TU_SYSCTL_NEXT ? key + 1 : 0;
             t.generation = configuration_generation_;
             t.value = worker_batch_;
@@ -1200,55 +1279,88 @@ class Runtime {
                 strcpy(t.unit, key == delay_key ? "us" : "bool");
             }
             if (key == rx_key || key == tx_key) {
-                t.minimum = 1; t.maximum = 16;
+                t.minimum = 1;
+                t.maximum = 16;
                 t.initial = key == rx_key ? 8 : 4;
                 t.value = key == rx_key ? rx_credits_ : tx_credits_;
                 strcpy(t.name, key == rx_key ? "net.nic.rx_credits" : "net.nic.tx_credits");
                 strcpy(t.unit, "buffers");
             }
             if (key == receive_key) {
-                t.minimum = 32768; t.initial = 65535; t.maximum = receive_max_;
+                t.minimum = 32768;
+                t.initial = 65535;
+                t.maximum = receive_max_;
                 t.value = receive_window_;
                 strcpy(t.name, "net.tcp.recv_window");
                 strcpy(t.unit, "bytes");
             }
-            if (key >= receive_max_key) {
+            if (key >= receive_max_key && key < work_key) {
                 strcpy(t.name, receive_names[key - receive_max_key]);
-                strcpy(t.unit, key == receive_auto_key ? "bool" :
-                    key == receive_refill_work_key || key == receive_refill_delay_key ? "ns" :
-                    key == receive_queued_key || key < receive_growth_key ? "bytes" :
-                    key == receive_reclaimed_key ? "chunks" : "events");
-                t.minimum = 0; t.maximum = UINT64_MAX; t.initial = t.value = 0;
+                strcpy(t.unit, key == receive_auto_key ? "bool"
+                               : key == receive_refill_work_key || key == receive_refill_delay_key
+                                   ? "ns"
+                               : key == receive_queued_key || key < receive_growth_key ? "bytes"
+                               : key == receive_reclaimed_key                          ? "chunks"
+                                                                                       : "events");
+                t.minimum = 0;
+                t.maximum = UINT64_MAX;
+                t.initial = t.value = 0;
                 if (key == receive_max_key) {
-                    t.minimum = receive_window_; t.maximum = t.initial = 1048576;
+                    t.minimum = receive_window_;
+                    t.maximum = t.initial = 1048576;
                     t.value = receive_max_;
                 } else if (key == receive_auto_key) {
-                    t.maximum = t.initial = 1; t.value = receive_auto_;
+                    t.maximum = t.initial = 1;
+                    t.value = receive_auto_;
                 } else if (key == receive_pool_key) {
-                    t.minimum = pool_minimum(); t.maximum = 1073741824; t.initial = 67108864;
+                    t.minimum = pool_minimum();
+                    t.maximum = 1073741824;
+                    t.initial = 67108864;
                     t.value = receive_budget_.limit();
-                } else if (key == receive_charged_key) t.value = receive_budget_.charged();
-                else if (key == receive_budget_denied_key) t.value = receive_budget_.denied();
+                } else if (key == receive_charged_key)
+                    t.value = receive_budget_.charged();
+                else if (key == receive_budget_denied_key)
+                    t.value = receive_budget_.denied();
                 else {
                     // Management-only quiescence: private accounting stays off
                     // shared cache lines in packet processing and pool checkout.
                     configuration_phase(1);
                     for (unsigned i = 0; i < worker_count_; ++i) {
                         const auto& pool = workers_[i]->receive_pool;
-                        if (key == receive_cached_key) t.value += pool.cached() * sizeof(tcp::ReceiveChunk);
-                        else if (key == receive_borrowed_key) t.value += pool.borrowed() * sizeof(tcp::ReceiveChunk);
-                        else if (key == receive_growth_key) t.value += pool.growth();
-                        else if (key == receive_denied_key) t.value += pool.growth_denied();
-                        else if (key == receive_queued_key) t.value += workers_[i]->streams.receive_occupied();
-                        else if (key == receive_zero_key) t.value += pool.zero_windows();
-                        else if (key == receive_refill_work_key) t.value += pool.refill_work_ns();
+                        if (key == receive_cached_key)
+                            t.value += pool.cached() * sizeof(tcp::ReceiveChunk);
+                        else if (key == receive_borrowed_key)
+                            t.value += pool.borrowed() * sizeof(tcp::ReceiveChunk);
+                        else if (key == receive_growth_key)
+                            t.value += pool.growth();
+                        else if (key == receive_denied_key)
+                            t.value += pool.growth_denied();
+                        else if (key == receive_queued_key)
+                            t.value += workers_[i]->streams.receive_occupied();
+                        else if (key == receive_zero_key)
+                            t.value += pool.zero_windows();
+                        else if (key == receive_refill_work_key)
+                            t.value += pool.refill_work_ns();
                         else if (key == receive_refill_delay_key) {
                             const auto delay = pool.refill_max_delay_ns();
-                            if (delay > t.value) t.value = delay;
-                        } else t.value += pool.reclaimed();
+                            if (delay > t.value)
+                                t.value = delay;
+                        } else
+                            t.value += pool.reclaimed();
                     }
                     configuration_phase(0);
                 }
+            }
+            if (key >= work_key) {
+                const auto i = key - work_key;
+                const auto& d = runtime::WorkSettings::descriptions[i];
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = work_settings_.load(i);
+                t.minimum = d.minimum;
+                t.maximum = d.maximum;
+                t.initial = d.initial;
+                strcpy(t.name, d.name);
+                strcpy(t.unit, d.unit);
             }
             m.generation = configuration_generation_;
             result.payload_bytes = sizeof(m);
@@ -1511,9 +1623,11 @@ public:
             workers_[i]->receive_pool.request(16);
             workers_[i]->receive_pool.service();
             workers_[i]->receive_pool.collect();
-            if (workers_[i]->receive_pool.cached() != 16) _exit(1);
+            if (workers_[i]->receive_pool.cached() != 16)
+                _exit(1);
         }
-        if (pthread_create(&refiller_, nullptr, refill, this)) _exit(1);
+        if (pthread_create(&refiller_, nullptr, refill, this))
+            _exit(1);
         // All notification targets exist before any producer can publish.
         for (unsigned i = 0; i < worker_count_; ++i) {
             if (pthread_create(

@@ -2543,3 +2543,19 @@ test-network-tcp-autotune: $(BUILD_DIR)/tests/network_tcp_autotune_test
 $(BUILD_DIR)/tests/network_tcp_autotune_test: tests/network_tcp_autotune_test.cpp userspace/services/network/tcp/receive_autotune.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-work-schedule
+test: test-network-work-schedule
+test-network-work-schedule: $(BUILD_DIR)/tests/network_work_schedule_test
+	$<
+$(BUILD_DIR)/tests/network_work_schedule_test: tests/network_work_schedule_test.cpp userspace/services/network/runtime/work_schedule.hpp userspace/services/network/configuration/tuning_file.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-tuning-tool
+test: test-network-tuning-tool
+test-network-tuning-tool: $(BUILD_DIR)/tests/network_tuning_tool_test
+	$<
+$(BUILD_DIR)/tests/network_tuning_tool_test: tests/network_tuning_tool_test.cpp userspace/tools/sysctl.cpp userspace/services/network/configuration/tuning_file.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

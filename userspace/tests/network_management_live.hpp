@@ -94,6 +94,32 @@ static void network_management_live(int scope) {
         strcpy(tune.tuning.name, name);
         check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
     }
+    // Real provider controls: range rejection leaves generation/state intact;
+    // the one-item profile also runs under continuing application traffic.
+    const char* work_names[]{"net.work.cross_items", "net.work.cross_us", "net.work.timer_items",
+                             "net.work.direct_batch", "net.work.hint_batch"};
+    for (const auto* name : work_names) {
+        prepare_tune(TU_SYSCTL_READ, 0);
+        strcpy(tune.tuning.name, name);
+        check(!tunix_network_management(writer, &tune), "owner budget inspect");
+        const auto initial = tune.tuning.initial;
+        const auto maximum = tune.tuning.maximum;
+        prepare_tune(TU_SYSCTL_WRITE, 0);
+        strcpy(tune.tuning.name, name);
+        check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
+              "owner budget zero refused");
+        prepare_tune(TU_SYSCTL_WRITE, maximum + 1);
+        strcpy(tune.tuning.name, name);
+        check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
+              "owner budget overflow refused");
+        const uint64_t values[]{1, initial};
+        for (auto value : values) {
+            prepare_tune(TU_SYSCTL_WRITE, value);
+            strcpy(tune.tuning.name, name);
+            check(!tunix_network_management(writer, &tune) && tune.tuning.value == value,
+                  "owner budget live update and restore");
+        }
+    }
     const unsigned receive_values[]{32767, 1048577, 32768, 65536, 262144, 65535};
     for (auto value : receive_values) {
         prepare_tune(TU_SYSCTL_WRITE, value);

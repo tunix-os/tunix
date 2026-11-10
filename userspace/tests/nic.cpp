@@ -208,6 +208,23 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
         network_management_live(service.scope);
+        if (count == 2) {
+            const int tune_fd = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
+            check(tune_fd >= 0, "fairness tuning capability");
+            const char* work_names[]{"net.work.cross_items", "net.work.timer_items", "net.work.direct_batch"};
+            for (const auto* name : work_names) {
+                tunix_net_message m{};
+                m.version = TUNIX_NET_VERSION; m.size = sizeof(m); m.operation = TU_NET_TUNING;
+                m.tuning.version = TUNIX_SYSCTL_VERSION; m.tuning.bytes = sizeof(m.tuning);
+                m.tuning.operation = TU_SYSCTL_READ; strcpy(m.tuning.name, name);
+                check(!tunix_network_management(tune_fd, &m), "fairness tuning generation");
+                m.tuning.operation = TU_SYSCTL_WRITE; m.tuning.value = 1;
+                m.tuning.flags = 0; m.tuning.minimum = m.tuning.maximum = m.tuning.initial = 0;
+                m.tuning.unit[0] = 0;
+                check(!tunix_network_management(tune_fd, &m), "single-item live fairness profile");
+            }
+            close(tune_fd);
+        }
         const int old_management = tunix_network_management_open(TUNIX_NET_INSPECT);
         check(old_management >= 0, "retain administrative incarnation");
         network_direct_live(service.scope, service.pid);

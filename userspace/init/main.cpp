@@ -1815,6 +1815,21 @@ extern "C" int main(int argc, char** argv, char**) {
             print("init: network startup failed; no automatic restart\n");
         } else {
             bool configured = true;
+            // Apply optional provider tuning before interface/autoconfiguration work.
+            // This helper owns filesystem I/O; packet workers never read config files.
+            if (!access("/etc/network/network-srv.conf", R_OK)) {
+                const auto tuner = fork();
+                if (!tuner) {
+                    char command[] = "sysctl", load[] = "-p";
+                    char* arguments[]{command, load, nullptr};
+                    execve("/recovery/bin/sysctl", arguments, nullptr);
+                    _exit(127);
+                }
+                int status = 0;
+                if (tuner <= 0 || waitpid(tuner, &status, 0) != tuner ||
+                    !WIFEXITED(status) || WEXITSTATUS(status))
+                    print("init: network tuning failed; defaults/partial values retained\n");
+            }
             const bool has_policy = !access("/etc/network/interfaces", R_OK);
             if (has_policy) {
                 const auto configure = fork();

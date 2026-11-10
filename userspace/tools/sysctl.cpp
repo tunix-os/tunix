@@ -1,10 +1,15 @@
 #include <unistd.h>
+#ifndef NETWORK_TUNING_HOST_TEST
 #include <tunix.h>
+#else
+#include <errno.h>
+#endif
 #include <tunix/sysctl.h>
 #include <tunix/network_management.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../services/network/configuration/tuning_file.hpp"
 
 namespace {
 int query(tunix_sysctl_request& r) {
@@ -38,6 +43,61 @@ int query(tunix_sysctl_request& r) {
     return 0;
 }
 
+/** Validate the entire file and provider metadata before writing any setting.
+ * One retained capability targets one incarnation. A later service/range failure
+ * may leave a prefix applied; report it rather than silently retrying/rolling back.
+ */
+int load_network_file(const char* path) {
+    using network::configuration::TuningFile;
+    auto* file = fopen(path, "r");
+    if (!file) { perror(path); return 1; }
+    char bytes[TuningFile::maximum_bytes + 1];
+    const auto length = fread(bytes, 1, sizeof(bytes), file);
+    const bool failed = ferror(file);
+    fclose(file);
+    TuningFile parsed;
+    if (failed || !TuningFile::parse(bytes, length, parsed)) {
+        fprintf(stderr, "sysctl: invalid network tuning file %s; no settings applied\n", path);
+        return 1;
+    }
+    const int fd = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
+    if (fd < 0) { perror("sysctl: network tuning capability"); return 1; }
+    tunix_net_message m{};
+    auto prepare = [&](unsigned operation, const TuningFile::Entry& e) {
+        m = {};
+        m.version = TUNIX_NET_VERSION; m.size = sizeof(m); m.operation = TU_NET_TUNING;
+        m.tuning.version = TUNIX_SYSCTL_VERSION; m.tuning.bytes = sizeof(m.tuning);
+        m.tuning.operation = operation; strcpy(m.tuning.name, e.name);
+        m.tuning.value = e.value;
+    };
+    bool okay = true;
+    for (unsigned i = 0; i < parsed.count; ++i) {
+        prepare(TU_SYSCTL_READ, parsed.entries[i]);
+        if (tunix_network_management(fd, &m) || !(m.tuning.flags & TU_SYSCTL_WRITABLE) ||
+            parsed.entries[i].value < m.tuning.minimum || parsed.entries[i].value > m.tuning.maximum) {
+            fprintf(stderr, "sysctl: preflight failed for %s; no settings applied\n", parsed.entries[i].name);
+            okay = false; break;
+        }
+    }
+    unsigned applied = 0;
+    while (okay && applied < parsed.count) {
+        const auto& e = parsed.entries[applied];
+        prepare(TU_SYSCTL_READ, e);
+        if (tunix_network_management(fd, &m)) { okay = false; break; }
+        const auto generation = m.generation;
+        prepare(TU_SYSCTL_WRITE, e); m.generation = generation;
+        if (tunix_network_management(fd, &m)) { okay = false; break; }
+        ++applied;
+    }
+    close(fd);
+    if (!okay) {
+        fprintf(stderr, "sysctl: network tuning stopped after %u acknowledged writes; inspect current values\n", applied);
+        return 1;
+    }
+    printf("sysctl: applied %u network settings from %s\n", applied, path);
+    return 0;
+}
+
 void print(const tunix_sysctl_request& r, bool numeric, bool describe) {
     if (numeric)
         printf("%llu\n", (unsigned long long)r.value);
@@ -52,6 +112,10 @@ void print(const tunix_sysctl_request& r, bool numeric, bool describe) {
 }
 
 int sysctl_main(int argc, char** argv) {
+    if (argc >= 2 && !strcmp(argv[1], "-p")) {
+        if (argc > 3) { fputs("usage: sysctl -p [NETWORK_FILE]\n", stderr); return 2; }
+        return load_network_file(argc == 3 ? argv[2] : "/etc/network/network-srv.conf");
+    }
     bool numeric = false, describe = false;
     int index = 1;
     for (; index < argc && argv[index][0] == '-'; ++index) {

@@ -1,6 +1,6 @@
 #include "../benchmark_wait.hpp"
 #include "control.hpp"
-#include "udp/runtime.hpp"
+#include "runtime/service.hpp"
 #include "nic_client.hpp"
 #include "qualification.hpp"
 #include "internet/qualification.hpp"
@@ -17,7 +17,7 @@
 #include <time.h>
 
 namespace {
-network::udp::Runtime* udp_runtime{};
+network::Runtime* network_runtime{};
 void check(bool okay, const char* why) {
     if (!okay) {
         dprintf(2, "network-srv: FAILED %s errno=%d\n", why, errno);
@@ -85,7 +85,7 @@ void* control_worker(void* argument) {
               request.version == 1 && !request.reserved && request.descriptor >= 0,
           "supervisor request");
     if (request.operation == 4) {
-        udp_runtime->stop();
+        network_runtime->stop();
     } else if (request.operation == 1) {
         probe(request.descriptor);
         if (request.descriptor != 6 && request.descriptor != 7)
@@ -222,10 +222,10 @@ extern "C" int main(int argc, char** argv, char** env) {
     close(excess[0]); close(excess[1]);
     dprintf(2, "network-srv: 96-transport quota, refusal and recovery passed\n");
 #endif
-    dprintf(2, "network-srv: %u delegated NIC probes passed; starting UDP owners\n", count);
-    udp_runtime = network::udp::allocate<network::udp::Runtime>(count, TUNIX_NETWORK_OWNERS);
-    check(udp_runtime != nullptr, "UDP runtime allocation");
-    udp_runtime->start();
+    dprintf(2, "network-srv: %u delegated NIC probes passed; starting protocol owners\n", count);
+    network_runtime = network::allocate<network::Runtime>(count, TUNIX_NETWORK_OWNERS);
+    check(network_runtime != nullptr, "network runtime allocation");
+    network_runtime->start();
     const char ready = 1;
     check(write(5, &ready, 1) == 1, "ready publication");
     close(5);
@@ -248,7 +248,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             for (auto& worker : controls)
                 if (worker.fd >= 0)
                     pthread_join(worker.thread, nullptr);
-            network::udp::dispose(udp_runtime);
+            network::dispose(network_runtime);
             return 0;
         }
         if (events[2].revents) {

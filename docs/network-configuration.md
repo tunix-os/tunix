@@ -1,7 +1,8 @@
 # Network configuration and administration
 
 Normal init starts `network-srv` after optional NIC admission, selects its process-bound
-socket context, and applies `/etc/network/interfaces` with `ifup -a` before launching
+socket context, optionally loads `/etc/network/network-srv.conf` through
+`sysctl -p`, and applies `/etc/network/interfaces` with `ifup -a` before launching
 the shell. Children inherit socket use; this does not grant configuration authority.
 Without NICs the service provides loopback. The initial provider admits up to two
 NICs; init currently delegates its one optional NIC. No DHCP, DNS, IPv6, forwarding,

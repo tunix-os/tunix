@@ -38,6 +38,15 @@ public:
         return segment;
     }
 
+    /// Owner-only indexed traversal; references stay stable through segment growth.
+    unsigned size() const {
+        return size_;
+    }
+
+    T& operator[](unsigned i) {
+        return segments_[i / Chunk][i % Chunk];
+    }
+
     struct Iterator {
         OwnerStorage* owner;
         unsigned index;

@@ -3,8 +3,9 @@
 `sysctl` reads and changes bounded native controls without rebuilding Tunix.
 `sysctl -d -a` lists the kernel catalog with units, bounds, boot defaults and
 current generation. `sysctl -n NAME` prints only the value; `sysctl NAME=VALUE`
-changes it and prints readback. Values are unsigned decimal. Settings are volatile:
-reboot restores kernel defaults and provider restart restores service defaults.
+changes it and prints readback. Values are unsigned decimal. Live settings are volatile: reboot restores defaults unless the optional network
+tuning file is applied; provider restart restores service defaults until an
+authorized caller explicitly reapplies policy.
 
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
@@ -51,7 +52,12 @@ reboot restores kernel defaults and provider restart restores service defaults.
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
 | `net.nic.rx_credits` | 8; 1–16 buffers | Per-interface RX posting ceiling; lower values retire higher slots through real completions |
 | `net.nic.tx_credits` | 4; 1–16 buffers | Per-interface TX posting ceiling; accepted TX remains owned until completion |
-| `net.worker_batch` | 16; 1–64 items | Network owner checkpoint barrier, then next worker iteration |
+| `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
+| `net.work.cross_items` | 96; 1–4096 items | Total cross-owner callbacks per turn, shared across all sources/classes |
+| `net.work.cross_us` | 1000; 1–100000 us | Cross-owner time target, checked at timer checkpoints; no callback preemption |
+| `net.work.timer_items` | 32; 1–256 callbacks | Maximum successful cross-owner callbacks between additional timer/time checks |
+| `net.work.direct_batch` | 16; 1–512 requests | Direct request allowance per owner turn; expiry still visits all bindings |
+| `net.work.hint_batch` | 32; 1–256 messages | Advisory copied NIC hint allowance per attached link/turn |
 
 Residency is a policy ceiling, not a memory reservation. Pinned pages, dirty-state
 retirement and the global cache budget can prevent immediate admission. Lowering a
@@ -88,6 +94,54 @@ The native interface does not implement Linux numeric sysctl or BSD sysctlbyname
 Single-key legacy read queries can still use BusyBox's file-based applet in an
 opted-in compatibility namespace. Native writes never fall back to compatibility
 files. See [compatibility views](observation-compatibility.md).
+
+## Network work budgets and persistent policy
+
+The common owner loop rotates source/work classes under one shared cross-owner
+allowance; adding sources does not multiply that allowance. Commands, direct
+requests and NIC progress retain separate opportunities, and protocol timers
+progress every turn even with a saturated cross-owner queue. The controls above
+are independent validated parameters, sampled at turn/batch boundaries after
+configuration publication. They affect callback execution, not immutable queue
+capacity or worker topology. A large timer interval can overshoot the requested
+time target; expensive individual callbacks are not preempted by these settings.
+
+```sh
+sysctl -d net.work.cross_items
+sysctl net.work.cross_items=128 net.work.timer_items=16
+sysctl -p /etc/network/network-srv.conf
+```
+
+`sysctl -p [FILE]` loads network settings only; its default is
+`/etc/network/network-srv.conf`. Init applies that optional file before `ifup -a`.
+Example contents:
+
+```text
+# Decimal values; comments and whitespace are allowed.
+net.worker_batch = 16
+net.work.cross_items = 96
+net.work.cross_us = 1000
+net.work.timer_items = 32
+net.work.direct_batch = 16
+net.work.hint_batch = 32
+```
+
+The file is limited to 8 KiB/32 unique `net.*` assignments. It supports no shell
+hooks, environment expansion or includes. The tool validates the whole syntax
+and all names/writability/current ranges before the first write. One retained
+CONFIGURE capability addresses one exact provider incarnation. It then applies
+settings in file order with generation checks. This is not an atomic multi-key
+transaction: a concurrent change, dependent range change, provider failure or
+failed reply may leave settings applied. Errors report how many writes were
+acknowledged and require inspection; the tool does not automatically retry or
+roll back. Related controls may need separate ordered invocations when their
+current validation ranges depend on each other.
+
+The optional file is not created automatically. It survives only on a persistent
+root; fresh `make demo` roots are recreated. Reapplying it after provider restart
+requires a new authorized capability. Packet workers perform no configuration
+file I/O. Boot reports tuning failure and continues with defaults or the applied
+prefix, preserving a usable shell for inspection.
 
 ## Benchmarking
 

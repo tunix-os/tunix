@@ -79,7 +79,41 @@ static void multiplexed_memberships() {
     assert(poll() && calls == 3 && selected == 611 && responses[1].identity == 512);
 }
 
+static void bounded_round_robin() {
+    direct::Owner owner;
+    tunix_service_control_page controls[3]{};
+    direct::Request requests[3]{};
+    direct::Response responses[3]{};
+    auto run = [](socket::Message& m) {
+        m.reply = {};
+        m.reply.outcome = socket::Outcome::completed;
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        controls[i].open = 1; controls[i].rights = TU_RIGHT_WRITE;
+        socket::Message m;
+        m.request.operation = socket::Operation::attach_direct;
+        m.request.incarnation = 44; m.request.endpoint = 100 + i; m.request.cookie = 200 + i;
+        m.request.payload_bytes = sizeof(direct::Attachment);
+        direct::Attachment a{uintptr_t(&controls[i]), uintptr_t(&requests[i]),
+                             uintptr_t(&responses[i]), i + 1, 2, 0};
+        memcpy(m.data, &a, sizeof(a));
+        assert(owner.control(m, run) && !m.reply.error);
+        requests[i].identity = i + 1;
+        requests[i].operation = direct::Operation::send; requests[i].count = 1;
+        requests[i].sequence = 1;
+    }
+    for (unsigned turn = 0; turn < 30; ++turn) {
+        assert(owner.poll([] { return uint64_t(1); }, run, [](socket::Message&) {}, 1));
+        const unsigned selected = turn % 3;
+        assert(responses[selected].sequence == turn / 3 + 1);
+        requests[selected].sequence = responses[selected].sequence + 1;
+        for (unsigned i = 0; i < 3; ++i)
+            assert(responses[i].sequence <= turn / 3 + 1);
+    }
+}
+
 int main() {
+    bounded_round_robin();
     multiplexed_memberships();
     direct::Owner owner;
     tunix_service_control_page control{};

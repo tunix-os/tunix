@@ -1,5 +1,8 @@
 # Native FreeBSD-derived network service implementation plan
 
+The next runtime/DNS/DHCP/IPv6 work is tracked in
+[network-expansion-plan.md](network-expansion-plan.md).
+
 Status: N0–N8 are implemented within their documented bounded profiles.
 N8 administration and deployment contracts live in `docs/network-configuration.md`.
 N7 contracts and measurements live in `docs/network-runtime.md`,

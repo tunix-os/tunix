@@ -281,8 +281,8 @@ def run(args):
                                 (args.output / (label + '.placement.json')).write_text(
                                     json.dumps(placement, indent=2) + '\n')
                             required += ['service-image: Ed25519/SHA-512 verified network-srv; identity only',
-                                         'network-srv: 2 delegated NIC probes passed; starting UDP owners',
-                                         'network-srv: 1 delegated NIC probes passed; starting UDP owners',
+                                         'network-srv: 2 delegated NIC probes passed; starting protocol owners',
+                                         'network-srv: 1 delegated NIC probes passed; starting protocol owners',
                                          'nic-test: process-bound delegation, UID forgery and launch rollback passed',
                                          'network-srv: foreign NIC queue enrollment refused',
                                          'network-srv: 64-lane admission, refusal and recovery passed',

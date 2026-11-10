@@ -432,6 +432,15 @@ role retirement. Read leases permit opposite-direction writes; copied controls
 wait for a newer owner sequence only after an explicit no-effect rejection.
 Run test-network-direct and the direct live marker on both
 service lifetimes. Refresh owner clocks before assigning packet/read-lease deadlines.
+Shared network orchestration lives in `userspace/services/network/runtime/service.hpp`;
+keep new protocol logic in its own modules. Cross-owner callbacks share one total
+turn budget with rotating source/class selection. Preserve timer checkpoints,
+separate command/NIC/direct progress and rescan-on-budget-exhaustion semantics.
+`net.work.*` controls and optional `/etc/network/network-srv.conf` are documented in
+runtime-tuning.md. `sysctl -p` preflights the whole file but applies writes in order;
+a later failure may leave a prefix applied and must not trigger blind replay.
+Run test-network-work-schedule, test-network-tuning-tool, test-network-direct,
+the live one-item NIC matrix and required/AUTO/masked service profiles after changes.
 TCP receive storage uses owner-local prefunded 16-KiB chunks and one unpinned
 refiller per service. Defaults are a 65535-byte initial target, 1-MiB ceiling,
 FreeBSD-derived autosizing and a 64-MiB shared allocation budget. Preserve frozen

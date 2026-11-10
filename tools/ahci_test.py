@@ -616,7 +616,7 @@ if __name__ == '__main__':
     parser.add_argument('--network-recovery', action='store_true')
     def runtime_setting(value):
         import re
-        if not re.fullmatch(r'(?:vm|kern[.]sched|net)[.][a-z_]+=[0-9]+', value):
+        if not re.fullmatch(r'(?:vm|kern[.]sched|net)[.][a-z_][a-z0-9_]*(?:[.][a-z_][a-z0-9_]*)*=[0-9]+', value):
             raise argparse.ArgumentTypeError('expected native setting=unsigned-decimal')
         return value
     parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])

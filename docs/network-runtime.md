@@ -3,13 +3,61 @@
 See [Internet layer](network-internet.md) for N3 protocol owners, routing and
 protected NIC integration.
 
-N1 supplies internal building blocks under `userspace/services/network/`. It does
-not itself start a network service, expose Internet sockets, or process NIC traffic.
-N2 adds a separate controlled startup probe, documented in [NIC services](nic.md);
-that probe exercises protected transport; N3 adds private protocol owners with
-bounded packet storage to the same qualification.
-These objects live inside one trusted service process. They are not the shared
-NIC wire ABI and must not be mapped writable by an untrusted peer.
+The shared orchestrator is `userspace/services/network/runtime/service.hpp`.
+It integrates the UDP/TCP protocol modules, direct application I/O, protected NIC
+transport, configuration and receive-buffer refill. `main.cpp` owns startup and
+the external supervisor; the runtime owns its dispatcher, packet owners and one
+receive-pool refiller. All ordinary threads are scheduler managed. Startup fixes
+1/2/4/8/16 logical socket owners; this is functional support, not proof of linear
+throughput scaling or support for live worker-count changes.
+
+The lower-level N1 primitives below live inside one trusted service process.
+They are not the shared NIC wire ABI and must not be mapped writable by an
+untrusted peer. See [UDP](network-udp.md), [TCP](network-tcp.md),
+[direct I/O](network-direct.md) and [configuration](network-configuration.md) for
+their production integration contracts.
+
+## Owner turns and fairness
+
+`runtime::WorkSchedule` rotates across source/work-class pairs with one total
+cross-owner credit budget, independent of source count. Its persistent cursor
+prevents a perpetually busy early lane from starving later sources/classes,
+even with a one-item budget. Work classes are UDP delivery, TCP delivery,
+transport errors, forwarded frames and outgoing packets. One step executes one
+owner-confined callback to completion. Empty lanes do not consume item credits;
+an empty pass ends the scan. Exhausting item/time credit forces another turn
+without parking for a new notification edge.
+
+Copied commands have the separate `net.worker_batch` allowance. NIC progress,
+returned credits, direct-I/O expiry and end-of-turn protocol timers remain outside
+the cross-owner allowance. Additional timer checkpoints run after a configurable
+number of successful cross-owner callbacks. The elapsed-time ceiling is checked
+there, not on each packet; it is a target between callbacks, not hard preemption.
+A callback or bounded protocol-table scan may exceed it. The policy does not
+claim a hard wall-time bound for every operation in the complete owner turn.
+
+Direct requests have a separate maximum per turn and rotate admitted bindings;
+expiry still inspects all retained bindings regardless of request allowance.
+An executed request makes the owner rescan, so budgeted requests left queued
+cannot require another application wake. NIC posting limits remain independent
+of callback budgets. Advisory copied NIC hints also have a bounded drain.
+
+The per-provider controls and optional persistent file are documented in
+[runtime tuning](runtime-tuning.md#network-work-budgets-and-persistent-policy).
+They do not resize queue backing, change the worker count or bypass authority.
+New owner settings publish through the existing configuration checkpoint; packet
+callbacks take no global configuration lock. Administrative inspection/publication
+still uses the existing whole-owner rendezvous. Replacing that for suitable
+control events and adding detailed per-worker queue-age telemetry remain future
+expansion work, not guarantees of this extraction.
+
+`make test-network-work-schedule` covers full queues at 1/2/4/8/16 owners,
+one-item fairness, timer checkpoints, empty passes and remaining-work rescan.
+`test-network-direct` covers bounded round-robin direct request execution.
+`test-network-tuning-tool` checks whole-file preflight and partial-failure reporting.
+The live NIC fixture runs its first provider with one-item cross-owner/direct
+budgets, and its replacement with defaults. Run the full NIC matrix and required/
+AUTO/masked service execution after loop/lifetime changes.
 
 ## Queues and completion credits
 
