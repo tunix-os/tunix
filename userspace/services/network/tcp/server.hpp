@@ -26,7 +26,7 @@ class Server {
         uint64_t accept_cookie{};
         unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
-        bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{};
+        bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{}, internal{};
         alignas(Conn) uint8_t storage[sizeof(Conn)];
 
         Conn& tcp() {
@@ -299,7 +299,8 @@ public:
         return find(endpoint) != nullptr;
     }
 
-    void request(socket::Message& m, uint64_t now) {
+    /** Only trusted local adapters select internal; no wire field selects a realm. */
+    void request(socket::Message& m, uint64_t now, bool internal = false) {
         now_ = now;
         using Op = socket::Operation;
         const auto r = m.request;
@@ -318,11 +319,11 @@ public:
         auto* s = find(r.endpoint);
         if (s && !synchronize(*s))
             s = nullptr;
-        if (s && s->connection && s->cookie == r.cookie)
+        if (s && s->connection && s->cookie == r.cookie && s->internal == internal)
             s->tcp().observe_time(now);
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
-                if (existing.used && existing.cookie == r.cookie)
+                if (existing.used && existing.cookie == r.cookie && existing.internal == internal)
                     s = &existing;
         int error = 0;
         bool lease_busy = false;
@@ -338,6 +339,7 @@ public:
                     error = ENOBUFS;
                 else {
                     s->cookie = r.cookie;
+                    s->internal = internal;
                     if (!offer(*s, m)) {
                         destroy(*s);
                         s = nullptr;
@@ -346,7 +348,7 @@ public:
                         m.reply.result = s->binding.endpoint;
                 }
             }
-        } else if (!s || s->cookie != r.cookie || s->orphan)
+        } else if (!s || s->cookie != r.cookie || s->internal != internal || s->orphan)
             error = EBADF;
         else if (r.operation == Op::release) {
             if (s->connection && s->tcp().state() != State::closed) {

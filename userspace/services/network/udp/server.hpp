@@ -22,7 +22,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         socket::Operation offered{}, last_finish{};
         uint64_t error_generation{}, offered_error_generation{};
         unsigned last_ready{}, error{}, receive_buffer = 65536, send_buffer = 65536;
-        bool active{}, published{};
+        bool active{}, published{}, internal{}; // Trusted owner-local endpoint realm.
     } sockets_[Capacity];
 
     Bindings<>& bindings_;
@@ -145,8 +145,11 @@ public:
     }
 
     /** Caller owns Message exclusively until reply publication. It contains a
-     * copied kernel request, not a shared client-controlled envelope. */
-    void request(socket::Message& m) {
+     * copied kernel request or a trusted owner-local operation, never a shared
+     * client-controlled envelope. internal comes only from in-process adapters.
+     * Separate cookie realms prevent kernel FD cookies colliding with local jobs.
+     */
+    void request(socket::Message& m, bool internal = false) {
         using Op = socket::Operation;
         using Outcome = socket::Outcome;
         const auto r = m.request;
@@ -165,7 +168,7 @@ public:
         auto* s = find(r.endpoint);
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
-                if (existing.active && existing.cookie == r.cookie)
+                if (existing.active && existing.cookie == r.cookie && existing.internal == internal)
                     s = &existing;
         int error = 0;
         bool lease_busy = false;
@@ -186,6 +189,7 @@ public:
                 else {
                     s->active = true;
                     s->cookie = r.cookie;
+                    s->internal = internal;
                     s->binding = {1, tokens_.endpoint(owner_), owner_};
                     if (!s->binding.endpoint || !offer(*s, m, Op::create)) {
                         destroy(*s);
@@ -195,7 +199,7 @@ public:
                         m.reply.result = s->binding.endpoint;
                 }
             }
-        } else if (!s || r.cookie != s->cookie) {
+        } else if (!s || r.cookie != s->cookie || s->internal != internal) {
             error = EBADF;
         } else if (r.operation == Op::release) {
             destroy(*s);

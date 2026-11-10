@@ -2,9 +2,10 @@
 
 DNS is being added to `network-srv`; hostname resolution through libc is not yet
 implemented. The current code includes wire parsing, owner-local transactions, owning answer
-selection, cross-packet alias continuation and private caching under
-`userspace/services/network/resolver/`. Tunix UDP/TCP transport adapters, coalescing,
-configuration and application IPC are the next integration stages. See the private implementation plan for pending work.
+selection, cross-packet alias continuation, private caching, pending lookup
+coalescing and a native socket-engine adapter under
+`userspace/services/network/resolver/`. Normal worker/admission wiring,
+configuration and application IPC remain integration work. See the private implementation plan for pending work.
 
 ## Names and packet views
 
@@ -170,6 +171,44 @@ lookup failure. Read-only statistics count hits/misses, expiry, eviction,
 invalidation, uncacheable replies and insertion pressure. No stale-serving policy,
 packet pointer, global cache lock or learned cache entry grants authority.
 
+## Native socket transport
+
+`SocketTransport` translates transaction attempts into direct calls on the existing
+owner-local UDP/TCP server classes. It does not create kernel FDs, call libc socket
+functions or synchronously RPC to `network-srv` itself. The enclosing backend must
+revalidate the selected server's exact link/generation against current routing and
+supply the bound local address. These numeric labels do not grant lookup authority;
+that comes from the separately admitted client/network context.
+
+Admission copies the query, reserves an internal endpoint and binds a CSPRNG-chosen
+port in 49152–65535, with up to eight collision attempts. Each attempt uses a fresh
+connected endpoint. Internal jobs and kernel-backed descriptions have separate
+cookie realms inside the socket engines; only a trusted in-process argument selects
+the internal realm. No wire flag or public ABI selects it. Endpoint IDs still share
+the service's nonrecycled allocator, and cross-realm operations fail with EBADF.
+Internal readiness is intercepted by endpoint before kernel broker publication.
+
+Create/read offers use the existing reserve/copy/acknowledge protocol. Completion
+is deferred: start and socket callbacks never invoke a transaction recursively.
+Poll returns a value-identified event with borrowed packet storage, consumed before
+the next poll/stop. Round-robin slot and receive budgets bound each turn. Socket
+backpressure parks behind readiness/credit notifications with a one-millisecond
+retry fallback, rather than continuously rescanning an unavailable sender.
+
+The adapter prepays four slots by default. Each has a 512-byte query limit, a
+4096-byte receive chunk and storage for a complete 65535-byte TCP DNS message.
+TCP handles partial writes, split length prefixes/bodies, multiple coalesced frames,
+connection failure and EOF. Buffered suffixes request another owner turn without
+waiting for a new readiness edge. Oversized/truncated UDP input fails explicitly;
+it cannot become a successful partial DNS answer. Ordinary EDNS policy advertises
+at most 4096 bytes. Stop releases local endpoint registration; the native TCP engine
+retains orphan connections and retransmit bytes until protocol retirement. Slot
+reuse cannot reclaim those buffers or any NIC/DMA backing.
+
+The backend must stop all admitted attempts before destroying the adapter and
+socket engines. Its quota/policy integration and normal owner-loop wiring are still
+pending; a compiled adapter is not a functioning public hostname resolver.
+
 ## Pending lookups and cancellation
 
 `Pending<Groups, PerGroup>` is an owner-local, prepaid registry. Exact keys combine
@@ -221,6 +260,17 @@ lifetime, cache isolation, expiry, wildcard/type-specific negatives and pressure
 `make test-network-dns-pending` covers coalescing, independent deadlines,
 cancellation, peer loss, policy isolation, quotas, bounded delivery and producer
 retirement; the same source runs in native userspace.
+
+`make test-network-dns-sockets` runs the actual Tunix UDP/TCP server classes
+through an explicit-clock packet boundary under ASan/UBSan, and the same source
+runs in native userspace. It covers source/peer selection, internal/application
+cookie coexistence, offer commits, backpressure, stale endpoints, TCP split and
+coalesced frames, truncated UDP/EOF and a transaction's UDP-to-TCP fallback.
+This qualifies the internal adapter without host sockets; it is not live NIC or
+external DNS qualification.
+The socket-engine change also passes the eight Intel/AMD BIOS/UEFI single-/multi-unit
+NIC profiles and Linux/FreeBSD TCP peers. Those regressions exercise ordinary
+application sockets, not DNS interoperability.
 
 `make test-network-dns-peer` uses a host-only nonblocking socket adapter against
 independent loopback UDP/TCP peers. It checks ordinary answers, EDNS downgrade,

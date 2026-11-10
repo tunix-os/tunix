@@ -446,9 +446,15 @@ before extending them. They do not yet supply live DNS or libc hostname lookup.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
-`test-network-dns-pending`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
+`test-network-dns-pending`, `test-network-dns-sockets`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
 Transaction backends copy query bytes, reserve completion capacity, consume replies
 before RX retirement and use value-only attempt keys. No synchronous self-RPC.
+The native DNS socket adapter invokes owner-local engines directly, never libc
+sockets/self-RPC. Only trusted calls select its internal cookie realm; no wire
+field selects it. Intercept internal endpoint readiness before FD publication,
+consume returned event views before the next poll/stop and retain TCP orphan
+backing independently of adapter slot retirement. Normal resolver job/owner wiring
+is not yet implemented. Run the adapter test in host and native profiles.
 Pending lookups preserve independent waiter deadlines and cancellation; queue
 producer stops outside poll callbacks and retain group quotas until logical
 producer retirement is acknowledged. This is not a DMA retirement fence.

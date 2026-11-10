@@ -6,8 +6,9 @@ are implemented; their contracts are in network-runtime.md and runtime-tuning.md
 DNS checked wire/name, TCP framing and owner-local retry/cancellation foundations
 are implemented, along with owned answer selection, continuation, a private
 result cache and bounded pending-request coalescing with independent waiters;
-contracts live in network-dns.md. Native transports, configuration, client/producer
-integration and DHCP/IPv6 remain pending.
+contracts live in network-dns.md. The native UDP/TCP engine adapter is implemented
+and tested with controlled packets. Normal owner-loop wiring, configuration,
+client/producer integration and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -107,10 +108,11 @@ lease timers must not invoke the whole-service administrative rendezvous.
    Existing copied administrative RPC also has a five-second bound; return an
    admitted asynchronous lookup/result handle rather than blocking an owner or
    retaining a broker command through the entire DNS retry interval.
-3. Implement the Tunix transport adapter for the qualified transaction engine,
-   including internal UDP/TCP submission and reply routing. Wire codecs, retry,
-   failover, questionless FORMERR/EDNS fallback and TCP framing are implemented.
-   Host UDP/TCP peers pass; native transport/Internet qualification remains pending.
+3. Wire the qualified native socket-engine adapter into normal owner loops,
+   including admitted job submission, readiness interception and event routing.
+   Wire codecs, retry, failover, questionless FORMERR/EDNS fallback and TCP framing
+   are implemented. Host UDP/TCP peers and native engine state tests pass; live
+   transport/Internet qualification remains pending.
    Register RetryPolicy parameters through scoped configuration/sysctls when
    introducing service admission. AAAA queries may use IPv4.
 4. Integrate the qualified owning selector/continuation/cache with native resolver
