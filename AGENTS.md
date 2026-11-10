@@ -472,6 +472,11 @@ Route publication advances DNS cache views; scoped servers bind sources from
 their exact admitted attachment. Coupled A/AAAA shares one candidate and scope;
 advance only on two negative answers and reject conflicting positive canonical
 names. Require the live scope and coupled markers in the NIC matrix.
+DHCPv4 wire and lease validation live under `network/autoconf/`. Read
+docs/network-configuration.md before connecting them to an owner. The caller
+must validate ingress attachment and UDP/IP framing and perform conflict and
+policy checks before publication. Lease deadlines use the first transmitted
+REQUEST timestamp. Run test-network-dhcp4 and test-userspace after changes.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,

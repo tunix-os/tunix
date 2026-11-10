@@ -9,7 +9,8 @@ result cache and bounded pending-request coalescing with independent waiters;
 contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
 coordinator, normal owner-loop wiring, asynchronous resolver descriptors and scoped
 static policy, libc lookup, native tools and boot-policy integration are
-implemented. Per-link routing/search are integrated; learned policy and DHCP/IPv6 remain pending.
+implemented. Per-link routing/search are integrated. The DHCPv4 wire codec and
+lease validation are implemented. Live DHCP, learned policy and IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -137,10 +138,12 @@ external and scaling qualification.
 
 ## DHCP after DNS
 
-Implement DHCPv4 bootstrap traffic without weakening ordinary socket admission,
-then discovery/request/renew/rebind/expiry, conflict detection and release. Use
-RFC 2131 and pinned dhcpcd code as references. Install lease-owned address, route,
-MTU and DNS contributions atomically; preserve static/other-link policy.
+Use the wire codec and lease rules in network-configuration.md to implement an
+owner-local client state machine and interface-bound bootstrap traffic. Keep
+ordinary socket admission intact. Connect discovery, request, renewal, rebinding,
+expiry, conflict detection and release to link and timer events. Install
+lease-owned address, route, MTU and DNS contributions atomically while preserving
+static policy and contributions from other links.
 
 Add dynamic address retirement: the existing EBUSY rule for bound addresses
 cannot prevent lease expiry. Stop new use and withdraw expired state while

@@ -59,6 +59,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed' \
 	  --require 'network DNS service: descriptor offers, policy and native transport passed' \
 	  --require 'network DNS domains: label-aware routes and bounded immutable search candidates passed' \
+	  --require 'network DHCPv4: wire framing, identity, route options and lease deadlines passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2659,5 +2660,13 @@ test: test-network-dns-domains
 test-network-dns-domains: $(BUILD_DIR)/tests/network_dns_domains_test
 	$<
 $(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp userspace/services/network/resolver/domains.hpp userspace/services/network/resolver/name.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dhcp4
+test: test-network-dhcp4
+test-network-dhcp4: $(BUILD_DIR)/tests/network_dhcp4_test
+	$<
+$(BUILD_DIR)/tests/network_dhcp4_test: tests/network_dhcp4_test.cpp $(wildcard userspace/services/network/autoconf/dhcp4_*.hpp) userspace/services/network/internet/wire.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

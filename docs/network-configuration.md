@@ -1,15 +1,50 @@
 # Network configuration and administration
 
-Normal init starts `network-srv` after optional NIC admission, selects its process-bound
-socket context, optionally loads `/etc/network/network-srv.conf` through
-`sysctl -p`, and applies `/etc/network/interfaces` with `ifup -a` before launching
-the shell. Children inherit socket use; this does not grant configuration authority.
-Without NICs the service provides loopback. The initial provider admits up to two
-NICs; init currently delegates its one optional NIC. No DHCP, DNS, IPv6, forwarding,
-firewall, automatic service restart or Linux netlink compatibility is implemented.
+Normal init starts `network-srv` after optional NIC admission and selects its
+process-bound socket context. It loads optional `/etc/network/network-srv.conf`
+tuning and [static DNS policy](network-dns.md), then applies
+`/etc/network/interfaces` with `ifup -a` before launching the shell. Children
+inherit socket use. Configuration authority requires a separate grant.
+Without NICs the service provides loopback. The initial provider admits up to
+two NICs. Init delegates its one optional NIC. Live interface configuration
+supports static IPv4.
 
 See [plain HTTP downloads](httpget.md) for the native `httpget` utility and opt-in
 QEMU NAT configuration.
+
+## DHCPv4 wire and lease foundation
+
+`network/autoconf/dhcp4_wire.hpp` encodes Ethernet DHCPDISCOVER, DHCPREQUEST
+(selection, renewal and rebinding), DHCPDECLINE and DHCPRELEASE. It decodes
+OFFER, ACK and NAK into owning values. The caller supplies a transaction ID and
+client MAC and must check the ingress attachment and UDP/IP framing. The decoder
+checks echoed client identity, option lengths and END markers. It accepts up
+to 1472 payload bytes and concatenates recognized options across the main
+options, overloaded boot-file and overloaded server-name fields in that order.
+Each reply can carry up to eight routers, eight DNS servers and eight classless
+routes. Classless routes take precedence over the legacy Router option. The
+caller checks the reply against the selected server and admits any routes.
+
+`dhcp4_lease.hpp` checks a matched ACK against the requested address and a
+contiguous subnet mask. Initial ACKs must carry the requested address. Renewals
+may omit it for the already bound address. The lease clock starts at the first
+transmitted REQUEST in the exchange. Missing T1/T2 default to half and seven
+eighths of the lease duration. Invalid timer ordering uses both defaults.
+Expired replies fail and an infinite lifetime has no automatic timer. DNS,
+route and MTU values still require configuration admission before publication.
+
+The codec and lease rules are exercised by `make test-network-dhcp4` and the
+native userspace suite. The client state machine, attachment transport, address
+conflict detection and live lease publication are tracked in
+`docs/network-expansion-plan.md`.
+
+The implementation follows [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131),
+[RFC 2132](https://www.rfc-editor.org/rfc/rfc2132),
+[RFC 3396](https://www.rfc-editor.org/rfc/rfc3396) and
+[RFC 3442](https://www.rfc-editor.org/rfc/rfc3442). The
+[dhcpcd 10.3.0 DHCP client](https://github.com/NetworkConfiguration/dhcpcd/blob/385ff246cbdbd1627582999f7705bf9ef2ad0d7d/src/dhcp.c)
+served as a reference for option concatenation, classless routes and lease
+timers. The code is written for Tunix.
 
 ## Persistent policy and commands
 
