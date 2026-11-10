@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/freebsd/freebsd-src",
   "revision": "646a485c3b2f08906b3a75da656da3466438e758",
-  "purpose": "N0 reference subset; not a buildable dependency closure",
+  "purpose": "Pinned network and resolver reference subset; not a buildable dependency closure",
   "files": [
     {
       "path": "sys/net/netisr.c",
@@ -134,6 +134,30 @@
       "sha256": "c2326913cb0a2f78ef37b1135d5de16b1fbedfbc81ac57521c6fd1e81d0654cd",
       "license": "BSD-3-Clause",
       "license_basis": "upstream SPDX"
+    },
+    {
+      "path": "lib/libc/nameser/ns_name.c",
+      "sha256": "e5c4fe57b025f4eec2053b900c71a9a68a3fa5a739fa2a0019f87250a03c4b71",
+      "license": "ISC",
+      "license_basis": "upstream SPDX; full per-file notices retained"
+    },
+    {
+      "path": "lib/libc/nameser/ns_parse.c",
+      "sha256": "9793849e060c1a391e65f848427554b647600afc3fdf94160a8b6542ea3bc848",
+      "license": "ISC",
+      "license_basis": "upstream SPDX; full per-file notices retained"
+    },
+    {
+      "path": "lib/libc/resolv/res_mkquery.c",
+      "sha256": "da861cd3e495b544ddbdf0dfd486e021e00a755e71ab9b64343c1846eb97ae27",
+      "license": "(ISC AND BSD-3-Clause)",
+      "license_basis": "upstream SPDX; full per-file notices retained"
+    },
+    {
+      "path": "lib/libc/resolv/res_send.c",
+      "sha256": "576fcce43a5fd18cefd04a2555f5d0eb8118fe19d861ff70e92714731fd89c7d",
+      "license": "(ISC AND BSD-3-Clause)",
+      "license_basis": "upstream SPDX; full per-file notices retained"
     }
   ]
 }

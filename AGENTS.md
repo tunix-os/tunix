@@ -441,6 +441,11 @@ runtime-tuning.md. `sysctl -p` preflights the whole file but applies writes in o
 a later failure may leave a prefix applied and must not trigger blind replay.
 Run test-network-work-schedule, test-network-tuning-tool, test-network-direct,
 the live one-item NIC matrix and required/AUTO/masked service profiles after changes.
+DNS wire foundations live under `network/resolver/`; read docs/network-dns.md
+before extending them. They do not yet supply live DNS or libc hostname lookup.
+Preserve canonical wire-label identity, checked compression/record extents, borrowed
+packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
+`test-network-dns-wire`, source audit and native userspace after decoder changes.
 TCP receive storage uses owner-local prefunded 16-KiB chunks and one unpinned
 refiller per service. Defaults are a 65535-byte initial target, 1-MiB ceiling,
 FreeBSD-derived autosizing and a 64-MiB shared allocation budget. Preserve frozen

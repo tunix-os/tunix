@@ -51,6 +51,7 @@ test-userspace test-user-irqs:
 	  --require 'network internet primitives: passed' \
 	  --require 'network UDP: wire, bind shards and receive offers passed' \
 	  --require 'network TCP: sequence arithmetic, checked wire and options passed' \
+	  --require 'network DNS wire: canonical names, compression, matched envelopes, EDNS and hostile bounds passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2559,3 +2560,11 @@ test-network-tuning-tool: $(BUILD_DIR)/tests/network_tuning_tool_test
 $(BUILD_DIR)/tests/network_tuning_tool_test: tests/network_tuning_tool_test.cpp userspace/tools/sysctl.cpp userspace/services/network/configuration/tuning_file.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-wire
+test: test-network-dns-wire
+test-network-dns-wire: $(BUILD_DIR)/tests/network_dns_wire_test
+	$<
+$(BUILD_DIR)/tests/network_dns_wire_test: tests/network_dns_wire_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

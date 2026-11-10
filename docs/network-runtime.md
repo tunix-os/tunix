@@ -14,7 +14,8 @@ throughput scaling or support for live worker-count changes.
 The lower-level N1 primitives below live inside one trusted service process.
 They are not the shared NIC wire ABI and must not be mapped writable by an
 untrusted peer. See [UDP](network-udp.md), [TCP](network-tcp.md),
-[direct I/O](network-direct.md) and [configuration](network-configuration.md) for
+[direct I/O](network-direct.md), [DNS foundations](network-dns.md) and
+[configuration](network-configuration.md) for
 their production integration contracts.
 
 ## Owner turns and fairness

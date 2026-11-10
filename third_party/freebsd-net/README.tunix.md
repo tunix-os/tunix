@@ -32,3 +32,6 @@ UPSTREAM-REVIEW.md. `make test-network-contracts` also validates the internal wi
 record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime and N2
 NIC transport are implemented; N3 qualification covers the Internet layer.
 The N4 UDP/socket integration is documented in `docs/network-udp.md`; TCP remains N5.
+
+DNS nameser/resolver references and native wire adaptations are recorded in
+[DNS-PORT.md](DNS-PORT.md). Live resolver integration is still pending.

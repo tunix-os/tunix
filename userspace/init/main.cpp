@@ -54,6 +54,7 @@ extern "C" int tunix_network_nic_queue_test();
 extern "C" int tunix_network_internet_test();
 extern "C" int tunix_network_udp_test();
 extern "C" int tunix_network_tcp_test();
+extern "C" int tunix_network_dns_wire_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1682,6 +1683,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(!tunix_network_internet_test(), "network Internet primitives");
         check(!tunix_network_udp_test(), "network UDP foundations");
         check(!tunix_network_tcp_test(), "network TCP foundations");
+        check(!tunix_network_dns_wire_test(), "network DNS wire foundations");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();
