@@ -6270,6 +6270,8 @@ static uacpi_status exec_op(struct execution_context *ctx)
                         "parent opregion gone", field_path
                     );
                     uacpi_free_absolute_path(field_path);
+                    /* Failed reads do not initialize type; propagate the error. */
+                    return ret;
                 }
 
                 switch (type) {

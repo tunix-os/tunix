@@ -35,7 +35,7 @@ GPR_OBJS += $(MONOCYPHER_OBJS)
 $(BUILD_DIR)/kernel/security/service_verify.o: CPPFLAGS += -Ithird_party/monocypher
 $(BUILD_DIR)/third_party/monocypher/%.o: third_party/monocypher/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
 # Discovery-only builds have no hardware event ownership. Full ACPI runtime
 # is the default; ACPI_RUNTIME=0 retains the restricted discovery profile.
 UACPI_FLAGS := -Ithird_party/uacpi/include \
@@ -55,7 +55,21 @@ $(BUILD_DIR)/third_party/uacpi/source/default_handlers.o: CPPFLAGS += -Duacpi_in
 $(BUILD_DIR)/third_party/uacpi/source/io.o: CPPFLAGS += -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+
+# Resolve all GPR-only IR together, then audit actual generated machine code.
+# The relocatable boundary retains externally referenced assembly/linker symbols.
+ifeq ($(KERNEL_LTO_ENABLED),1)
+KERNEL_LTO_INPUTS := $(filter-out $(BUILD_DIR)/kernel/arch/x86_64/cpu_policy.o,$(GPR_OBJS))
+KERNEL_LTO_OBJECT := $(BUILD_DIR)/kernel/lto.o
+KERNEL_LINK_OBJS := $(filter-out $(KERNEL_LTO_INPUTS),$(KERNEL_OBJS)) $(KERNEL_LTO_OBJECT)
+GPR_OBJS := $(filter-out $(KERNEL_LTO_INPUTS),$(GPR_OBJS)) $(KERNEL_LTO_OBJECT)
+$(KERNEL_LTO_OBJECT): $(KERNEL_LTO_INPUTS) $(BUILD_DIR)/kernel/flags
+	+$(CXX) $(CXXFLAGS) $(MODERN_GPR_FLAGS) -mgeneral-regs-only -nostdlib -no-pie \
+	  -flto=jobserver -flinker-output=nolto-rel -r -o "$@" $(KERNEL_LTO_INPUTS)
+else
+KERNEL_LINK_OBJS := $(KERNEL_OBJS)
+endif
 
 .PHONY: check-gpr
 check-gpr: $(GPR_OBJS)
@@ -67,24 +81,27 @@ check-gpr: $(GPR_OBJS)
 # when they changed. Switching build controls then invalidates dependent objects.
 $(BUILD_DIR)/kernel/flags: force-kernel-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS) $(MODERN_GPR_FLAGS) $(ASFLAGS)' > "$@.tmp"
+	@printf '%s\n' '$(CPPFLAGS) $(CXXFLAGS) $(MODERN_GPR_FLAGS) $(ASFLAGS) KERNEL_LTO=$(KERNEL_LTO_ENABLED)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 kernel: $(KERNEL_ELF)
 
 # The linker script fixes physical/high-half addresses and rejects constructors.
 # Validate the ELF handoff before any raw image can include this kernel.
-$(KERNEL_ELF): $(KERNEL_OBJS) kernel/arch/$(ARCH)/linker.ld
+$(KERNEL_ELF): $(KERNEL_LINK_OBJS) kernel/arch/$(ARCH)/linker.ld tools/check_gpr.py
 	@mkdir -p "$(@D)"
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/arch/$(ARCH)/linker.ld \
-	  -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@" $(KERNEL_OBJS)
+	  -Map "$(BUILD_DIR)/kernel/tunix.map" -o "$@" $(KERNEL_LINK_OBJS)
 	$(GRUB_FILE) --is-x86-multiboot2 "$@"
+ifeq ($(KERNEL_LTO_ENABLED),1)
+	$(PYTHON) tools/check_gpr.py --objdump "$(OBJDUMP)" $(GPR_OBJS)
+endif
 
 # Production C++ and its entire hard-IRQ call chain never implicitly use SIMD.
 # Explicit state tests are isolated SIMD code; their IRQ handlers opt in.
 # Crypto SIMD is isolated behind random.cpp's bounded full-xstate preservation scope.
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter $@,$(KERNEL_LTO_INPUTS)),$(LTO_FLAGS),-fno-lto) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
 
 $(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"

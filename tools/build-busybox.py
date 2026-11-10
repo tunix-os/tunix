@@ -12,7 +12,7 @@ import shlex
 import subprocess
 
 
-def fingerprint(root, source, build, cc, host_cc):
+def fingerprint(root, source, build, cc, host_cc, ar, ranlib):
     digest = hashlib.sha256()
     paths = [root / 'tools/build-busybox.py', root / 'tools/native-cc.py',
              root / 'ports/busybox/config', root / 'ports/busybox/applets',
@@ -26,7 +26,7 @@ def fingerprint(root, source, build, cc, host_cc):
         digest.update(str(path).encode() + b'\0')
         digest.update(path.read_bytes() if path.is_file() else b'<deleted>')
     digest.update(subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD']))
-    for tool in (cc, host_cc, 'ld', 'ar', 'readelf', 'nm'):
+    for tool in (cc, host_cc, 'ld', ar, ranlib, 'readelf', 'nm'):
         digest.update(tool.encode() + subprocess.check_output(shlex.split(tool) + ['--version']))
     return digest.hexdigest()
 
@@ -36,6 +36,8 @@ def main():
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--cc', default='gcc')
     parser.add_argument('--host-cc', default='gcc')
+    parser.add_argument('--ar', default='gcc-ar')
+    parser.add_argument('--ranlib', default='gcc-ranlib')
     parser.add_argument('--source-only', action='store_true')
     parser.add_argument('--jobs', type=int, default=2)
     args = parser.parse_args()
@@ -61,7 +63,7 @@ def main():
         if args.source_only:
             print(source)
             return
-        input_hash = fingerprint(root, source, build, args.cc, args.host_cc)
+        input_hash = fingerprint(root, source, build, args.cc, args.host_cc, args.ar, args.ranlib)
         output = ports / 'busybox-native-build'
         destination = build / 'userspace/busybox.elf'
         record = output / 'tunix-build.json'
@@ -81,7 +83,8 @@ def main():
         output = ports / 'busybox-native-build'
         output.mkdir(exist_ok=True)
         command = ['make', '-C', str(source), 'O=' + str(output), 'CC=' + wrapper,
-                   'HOSTCC=' + args.host_cc, 'CROSS_COMPILE=']
+                   'HOSTCC=' + args.host_cc, 'CROSS_COMPILE=',
+                   'AR=' + args.ar, 'RANLIB=' + args.ranlib]
         # Start from an explicit minimal configuration, never a Linux defconfig.
         subprocess.run(command + ['clean'], env=environment, check=True)
         subprocess.run(command + ['allnoconfig'], env=environment, check=True)

@@ -39,6 +39,8 @@ of musl FILE operations. The format parser and integer/floating arithmetic are
 retained. The final entry point performs the upstream positional-argument pass
 and emits through a callback; Tunix handles stream locking and buffer ownership.
 The hex-digit table includes its unused terminating NUL for GCC 15 diagnostics.
+The exponent cursor starts at its empty end position to avoid a GCC LTO
+maybe-uninitialized diagnostic; exponent-producing branches still set it normally.
 Private `format_impl.h` supplies C-locale wide encoding and compiler floating
 classification; unsupported wide characters fail with EILSEQ. The rule suppresses
 the intentional upstream switch-fallthrough warning for these objects.

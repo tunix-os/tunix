@@ -9,6 +9,10 @@ not a mission-critical OS. VFS, filesystems, page cache and block drivers remain
 in kernelspace. See [project priorities](docs/design.md#project-priorities) for
 tradeoffs and the implemented Linux-style buffered-I/O policy.
 
+GCC full LTO defaults on for `make demo` and non-debug performance profiles;
+development builds default off. Independent `USER_LTO` and `KERNEL_LTO` controls
+are described in [build optimization](docs/build-lto.md).
+
 It boots through BIOS or UEFI GRUB, prints to VGA text or an RGB framebuffer
 and serial, and runs
 preemptible SMP kernel/user threads with protected memory and APIC timers.

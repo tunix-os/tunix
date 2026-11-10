@@ -213,7 +213,8 @@ def main():
     source_hashes = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                      for name in source_paths if name and (ROOT/name).is_file()}
     qemu = ROOT/'build/tools/qemu-build/qemu-system-x86_64'
-    data['metadata'] = dict(command=command, image_sha256=image_hash, affinity=affinity,
+    from build_profile import capture
+    data['metadata'] = dict(command=command, build_profile=capture(args.disk), image_sha256=image_hash, affinity=affinity,
                             source_sha256=source_hashes, host=platform.uname()._asdict(),
                             host_cpu=cpuinfo.split('\n\n', 1)[0],
                             revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),

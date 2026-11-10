@@ -288,7 +288,7 @@ void clock_reference_tests() {
             _exit(0);
         }
         close(gate[0]);
-        clockid_t child_clock;
+        clockid_t child_clock{};
         check(!clock_getcpuclockid(child, &child_clock) && !clock_gettime(child_clock, &value),
               "live foreign process clock");
         check(write(gate[1], "x", 1) == 1, "release clock child");

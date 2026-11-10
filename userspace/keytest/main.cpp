@@ -221,8 +221,8 @@ extern "C" int main(int, char**, char**) {
           "static PIE initial TLS relocation");
     static_tls_pointer = nullptr;
 #if TUNIX_SELF_TESTS
-    pthread_t thread;
-    void* result;
+    pthread_t thread{};
+    void* result{};
     check(!pthread_create(&thread, nullptr, static_pie_thread, nullptr) &&
               !pthread_join(thread, &result) && uintptr_t(result) == 91 && static_tls_probe == 74,
           "static PIE pthread TLS isolation");

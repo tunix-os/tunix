@@ -27,6 +27,9 @@ USER_ISA_FLAGS := -march=x86-64-v3 -maes -madx -mxsavec -mxsaves -mclflushopt \
 USER_FLAGS := -m64 $(USER_ISA_FLAGS) -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE \
   -fno-stack-protector -fstack-clash-protection -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+USER_FLAGS += $(if $(filter 1,$(USER_LTO_ENABLED)),$(LTO_FLAGS),-fno-lto)
+# Bootstrap and runtime ISA dispatch retain machine-code boundaries.
+$(addprefix $(BUILD_DIR)/userspace/,libc/early.o libc/memory.o libc/memory_bootstrap.o ldso/main.o): private USER_FLAGS += -fno-lto
 USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
   $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/socket_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/fast_clock.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
@@ -104,25 +107,25 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/tuning.o $(BUILD_D
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/event_wait.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/stacks.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/checked_copy_x86.o $(BUILD_DIR)/userspace/tests/checked_copy.o $(BUILD_DIR)/userspace/tests/fast_clock.o $(BUILD_DIR)/userspace/tests/terminal_direct.o $(BUILD_DIR)/userspace/tests/terminal_control.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o
 endif
 $(BUILD_DIR)/userspace/init.elf: $(USER_COMMON) userspace/linker.ld mk/userspace.mk $(BUILD_DIR)/userspace/flags
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libtest.so: $(BUILD_DIR)/userspace/tests/shared.o
-	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtest.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/ld.so: $(BUILD_DIR)/userspace/ldso/main.o $(BUILD_DIR)/userspace/ldso/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o $(BUILD_DIR)/userspace/libc/memory_bootstrap.o
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/child.elf: $(BUILD_DIR)/userspace/tests/compat.o $(BUILD_DIR)/userspace/tests/loader.o $(BUILD_DIR)/userspace/tests/child.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
-	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
+	+$(USER_LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 $(BUILD_DIR)/userspace/keytest.elf: $(BUILD_DIR)/userspace/keytest/main.o $(USER_COMMON) userspace/linker.ld
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tests/device_retirement.d
 -include $(BUILD_DIR)/userspace/tests/device_queue.d
 -include $(BUILD_DIR)/userspace/services/edu/main.d $(BUILD_DIR)/userspace/tests/device.d
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
 SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record)
 .PHONY: force-service-signing
@@ -168,7 +171,7 @@ $(BUILD_DIR)/userspace/libc/jump.o: include/tunix/jump.h
 # Native static link probes and ports share the exact bundled libc objects.
 $(BUILD_DIR)/userspace/libc.a: $(filter-out $(BUILD_DIR)/userspace/libc/entry.o,$(USER_COMMON))
 	@rm -f "$@"
-	$(AR) rcs "$@" $^
+	$(USER_AR) rcs "$@" $^
 .PHONY: native-libc
 native-libc: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o
 
@@ -176,9 +179,9 @@ native-libc: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o
 
 .PHONY: bash-configure bash-build
 bash-configure: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --configure-only
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" --configure-only
 bash-build: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 
 -include $(BUILD_DIR)/userspace/tests/libc_posix.d
 
@@ -198,13 +201,13 @@ $(USER_TIME_OBJECTS): USER_CFLAGS += -Wno-implicit-fallthrough
 -include $(BUILD_DIR)/userspace/tests/libc_time.d
 
 $(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o tools/build-bash.py tools/native-cc.py tools/prepare-bash.py ports/bash/upstream.json ports/bash/config.site $(wildcard ports/bash/patches/*.patch) userspace/linker.ld
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 	$(CROSS)objcopy --strip-debug "$(BUILD_DIR)/ports/bash-native-build/bash" "$@"
 
 -include $(BUILD_DIR)/userspace/tests/bash.d
 
 $(BUILD_DIR)/userspace/nic-drv.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/nic/main.d
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
@@ -213,21 +216,21 @@ endif
 -include $(BUILD_DIR)/userspace/tests/nic.d $(BUILD_DIR)/userspace/tests/network_benchmark.d
 
 $(BUILD_DIR)/userspace/nic-info.elf: $(BUILD_DIR)/userspace/tools/nic_info.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/nic_info.d
 
 # Disk fixtures are deliberately absent from USER_ELFS and the embedded root.
 .PHONY: disk-exec-programs
 disk-exec-programs: $(BUILD_DIR)/userspace/disk-static.elf $(BUILD_DIR)/userspace/disk-dynamic.elf $(BUILD_DIR)/userspace/libdisk.so $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libtest.so
 $(BUILD_DIR)/userspace/disk-static.elf: $(BUILD_DIR)/userspace/tests/disk_static.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/disk_shared.o: userspace/tests/disk_shared.cpp $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libdisk.so: $(BUILD_DIR)/userspace/tests/disk_shared.o
-	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libdisk.so -o "$@" "$<"
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libdisk.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/disk-dynamic.elf: $(BUILD_DIR)/userspace/tests/disk_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libdisk.so
-	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk
+	+$(USER_LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/filesystem.o
@@ -237,26 +240,26 @@ endif
 USER_ELFS += $(BUILD_DIR)/userspace/getfacl.elf $(BUILD_DIR)/userspace/setfacl.elf
 userspace: $(BUILD_DIR)/userspace/getfacl.elf $(BUILD_DIR)/userspace/setfacl.elf
 $(BUILD_DIR)/userspace/getfacl.elf: $(BUILD_DIR)/userspace/tools/getfacl.o $(USER_COMMON) userspace/linker.ld
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/setfacl.elf: $(BUILD_DIR)/userspace/tools/setfacl.o $(USER_COMMON) userspace/linker.ld
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/getfacl.d $(BUILD_DIR)/userspace/tools/setfacl.d
 
 .PHONY: privileged-programs
 privileged-programs: $(BUILD_DIR)/userspace/privileged-static.elf $(BUILD_DIR)/userspace/privileged-dynamic.elf
 $(BUILD_DIR)/userspace/privileged-static.elf: $(BUILD_DIR)/userspace/tests/privileged.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $^
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/privileged_dynamic.o: userspace/tests/privileged.cpp $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -DPRIVILEGED_DYNAMIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/privileged-dynamic.elf: $(BUILD_DIR)/userspace/tests/privileged_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libtest.so
-	$(LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-priv.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
+	+$(USER_LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-priv.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ltest
 -include $(BUILD_DIR)/userspace/tests/privileged.d $(BUILD_DIR)/userspace/tests/privileged_dynamic.d
 
 .PHONY: root-programs
 root-programs: userspace $(BUILD_DIR)/userspace/root-demo.elf
 $(BUILD_DIR)/userspace/root-demo.elf: $(BUILD_DIR)/userspace/tools/root_demo.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 
 # Native BusyBox build, installation manifest and disposable guest qualification.
 .PHONY: busybox-source busybox-build
@@ -267,7 +270,7 @@ busybox-source:
 .PHONY: force-busybox
 busybox-build: $(BUILD_DIR)/userspace/busybox.elf
 $(BUILD_DIR)/userspace/busybox.elf: native-libc force-busybox
-	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)"
+	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 
 .PHONY: test-libc-endian
 test-libc-endian: native-libc
@@ -308,7 +311,7 @@ test-busybox: busybox-build check-qemu
 	$(PYTHON) tools/busybox_guest_test.py --build-dir "$(BUILD_DIR)/busybox-guest" --busybox "$(BUILD_DIR)/userspace/busybox.elf" --vendor "$(IOMMU_TEST_VENDOR)"
 
 $(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(addprefix $(BUILD_DIR)/userspace/services/terminal/,main.d discipline.d transactions.d)
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
@@ -326,15 +329,15 @@ $(BUILD_DIR)/userspace/tests/busybox.o: USER_EXTRA_CPPFLAGS := -I$(BUILD_DIR)/ge
 endif
 
 $(BUILD_DIR)/userspace/input-srv.elf: $(addprefix $(BUILD_DIR)/userspace/services/input/,main.o layout.o hid/keyboard.o) $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(addprefix $(BUILD_DIR)/userspace/services/input/,main.d layout.d hid/keyboard.d)
 
 $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
 -include $(BUILD_DIR)/userspace/tools/sysctl.d $(BUILD_DIR)/userspace/tools/fsbench.d $(BUILD_DIR)/userspace/tools/httpget.d $(BUILD_DIR)/userspace/tools/netcat.d $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d
 
@@ -344,7 +347,7 @@ $(BUILD_DIR)/userspace/tests/loader_shared.o: userspace/tests/loader_shared.cpp 
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libloader.so: $(BUILD_DIR)/userspace/tests/loader_shared.o $(BUILD_DIR)/userspace/libtest.so
-	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libloader.so -o "$@" "$<" -L$(BUILD_DIR)/userspace -ltest
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libloader.so -o "$@" "$<" -L$(BUILD_DIR)/userspace -ltest
 -include $(BUILD_DIR)/userspace/tests/loader.d $(BUILD_DIR)/userspace/tests/loader_shared.d
 
 # Source-port adapters remain separate from libc. Applications may opt into the
@@ -355,9 +358,9 @@ $(BUILD_DIR)/userspace/compat/observe.o: userspace/compat/observe.cpp $(BUILD_DI
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/compat/include -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libtunix-observe.so: $(BUILD_DIR)/userspace/compat/observe.o
-	$(LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtunix-observe.so -o "$@" "$<"
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtunix-observe.so -o "$@" "$<"
 $(BUILD_DIR)/userspace/libtunix-observe.a: $(BUILD_DIR)/userspace/compat/observe.o
-	$(AR) rcs "$@" "$<"
+	$(USER_AR) rcs "$@" "$<"
 -include $(BUILD_DIR)/userspace/compat/observe.d
 
 -include $(BUILD_DIR)/userspace/tests/compat.d
@@ -365,16 +368,16 @@ $(BUILD_DIR)/userspace/libtunix-observe.a: $(BUILD_DIR)/userspace/compat/observe
 -include $(BUILD_DIR)/userspace/tests/mount_namespaces.d
 
 $(BUILD_DIR)/userspace/compat-srv.elf: $(BUILD_DIR)/userspace/services/compat/main.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/compat-run.elf: $(BUILD_DIR)/userspace/compat/run.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/compat/main.d $(BUILD_DIR)/userspace/compat/run.d
 
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/compatibility_service.o
 -include $(BUILD_DIR)/userspace/tests/compatibility_service.d
 
 $(BUILD_DIR)/userspace/stream-srv.elf: $(BUILD_DIR)/userspace/services/stream/main.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_stream.o
 -include $(BUILD_DIR)/userspace/services/stream/main.d $(BUILD_DIR)/userspace/tests/service_stream.d
 
@@ -389,10 +392,10 @@ $(BUILD_DIR)/userspace/services/demo/main.o: $(BUILD_DIR)/userspace/dependency-f
 $(BUILD_DIR)/userspace/services/demo/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_DEPENDENCY_WARM=$(DEPENDENCY_WARM)
 
 # Early relocation must not recursively use dispatched libc primitives.
-$(BUILD_DIR)/userspace/libc/early.o: USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
+$(BUILD_DIR)/userspace/libc/early.o: private USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
 
-$(BUILD_DIR)/userspace/libc/memory.o: USER_FLAGS += -mno-avx -mno-avx2 -fno-tree-vectorize -fno-tree-loop-distribute-patterns
-$(BUILD_DIR)/userspace/libc/memory_bootstrap.o: USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
+$(BUILD_DIR)/userspace/libc/memory.o: private USER_FLAGS += -mno-avx -mno-avx2 -fno-tree-vectorize -fno-tree-loop-distribute-patterns
+$(BUILD_DIR)/userspace/libc/memory_bootstrap.o: private USER_FLAGS += -mgeneral-regs-only -fno-tree-loop-distribute-patterns
 
 .PHONY: test-libc-network
 test-libc-network: native-libc
@@ -435,7 +438,7 @@ $(BUILD_DIR)/userspace/tests/network_nic_queue.o: tests/network_nic_queue_test.c
 -include $(BUILD_DIR)/userspace/tests/network_nic_queue.d
 
 $(BUILD_DIR)/userspace/network-srv.elf: $(BUILD_DIR)/userspace/services/network/main.o $(USER_COMMON)
-	$(LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/network/main.d
 
 $(BUILD_DIR)/userspace/tests/network_internet.o: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp) $(BUILD_DIR)/userspace/flags
@@ -491,3 +494,6 @@ $(BUILD_DIR)/userspace/tests/network_dns_owner.o: tests/network_dns_owner_test.c
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/tests/network_dns_owner.d
+
+# Relink when the implementation of compiler-managed links changes.
+$(USER_ELFS) $(addprefix $(BUILD_DIR)/userspace/,disk-static.elf disk-dynamic.elf libdisk.so getfacl.elf setfacl.elf privileged-static.elf privileged-dynamic.elf root-demo.elf): mk/lto.mk tools/lto_link.py

@@ -179,7 +179,8 @@ def run(args):
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if not select.select([peer.stdout], [], [], 10)[0] or peer.stdout.readline().strip() != 'network-bench-peer: ready':
                 raise RuntimeError('Linux peer failed to become ready')
-            metadata = dict(command=command, topology=topology, host=platform.uname()._asdict(),
+            from build_profile import capture
+            metadata = dict(command=command, build_profile=capture(args.disk), topology=topology, host=platform.uname()._asdict(),
                             source_sha256=source_hashes(), qemu_sha256=hashlib.sha256(LOCAL_QEMU.read_bytes()).hexdigest(),
                             image_sha256=hashlib.sha256(args.disk.read_bytes()).hexdigest(),
                             revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),

@@ -63,6 +63,26 @@ locks and before FD publication. Retained old directories cannot reconnect to a
 replacement mount. Read `docs/userspace.md` for the
 implemented subset and limits; do not claim full POSIX or Linux compatibility.
 
+## GCC full LTO
+
+Read docs/build-lto.md before changing link/compiler boundaries. USER_LTO and
+KERNEL_LTO independently accept auto/0/1. Development/debug profiles default off;
+demo sets LTO_DEFAULT=1, and PERF_TESTS=1 with SELF_TESTS=0/SCHED_DEBUG=0 defaults
+on. Storage/shared-resize benchmarks also opt in without the general PERF_TESTS
+payload. Explicit switches permit LTO qualification under self-tests and retain a
+non-LTO comparison. Keep -g for symbols in either mode.
+Kernel GPR C/C++ IR is resolved by GCC into kernel/lto.o with
+-flinker-output=nolto-rel before raw final placement. Audit this native object,
+not source IR; check_gpr.py deliberately rejects unresolved LTO sections.
+Keep generic cpu_policy.cpp, assembly and explicit SIMD/state test objects
+outside that optimization domain. Userspace bootstrap, loader entry and IFUNC
+memory primitives also retain native boundaries. Keep shared-library PIC,
+CET/TLS/export properties, native-only linking and GCC-aware archives intact.
+Run test-lto-toolchain, native userspace, required/AUTO/masked service profiles,
+BIOS/UEFI shell/root and device regressions after changing these boundaries.
+Performance comparisons need identical LTO settings and verified placement;
+GNU Make jobserver coordination bounds simultaneous link workers.
+
 ## Development hosts (2026-10-29)
 
 Development alternates between the Intel N100 and AMD Ryzen 9 9950X. Expect

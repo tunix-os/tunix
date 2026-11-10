@@ -1871,7 +1871,7 @@ SHARED_RESIZE_BENCH_VCPU_CPUS ?= 1,2
 SHARED_RESIZE_BENCH_HELPER_CPUS ?= 0,8,16,24
 .PHONY: benchmark-shared-resize
 benchmark-shared-resize: check-qemu
-	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SHARED_RESIZE_TEST=$(SHARED_RESIZE_BENCH_MODE)
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 LTO_DEFAULT=1 SHARED_RESIZE_TEST=$(SHARED_RESIZE_BENCH_MODE)
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-benchmark/images/tunix.img" \
 	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory 512M --timeout 120 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
@@ -2346,6 +2346,8 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DFSBENCH_STANDALONE -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: benchmark-storage
+# Storage/resize benchmarks deliberately omit the general PERF_TESTS payload.
+benchmark-storage: export LTO_DEFAULT = 1
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_BENCH_STREAMS),--fsbench-streams "$(STORAGE_BENCH_STREAMS)") $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
@@ -2621,3 +2623,8 @@ test-network-dns-owner: $(BUILD_DIR)/tests/network_dns_owner_test
 $(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-lto-toolchain
+test: test-lto-toolchain
+test-lto-toolchain:
+	$(PYTHON) tests/lto_test.py

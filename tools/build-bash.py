@@ -25,6 +25,8 @@ def main():
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--cc', default='gcc')
     parser.add_argument('--host-cc', default='gcc')
+    parser.add_argument('--ar', default='gcc-ar')
+    parser.add_argument('--ranlib', default='gcc-ranlib')
     parser.add_argument('--configure-only', action='store_true')
     parser.add_argument('--jobs', type=int, default=8)
     args = parser.parse_args()
@@ -62,7 +64,8 @@ def main():
                   root / 'tools/native-cc.py', Path(__file__).resolve()]
         inputs += sorted((root / 'userspace/include').rglob('*.h'))
         inputs += sorted((root / 'include/tunix').glob('*.h'))
-        fingerprint = hashlib.sha256(identity.encode() + args.cc.encode())
+        fingerprint = hashlib.sha256(identity.encode() + args.cc.encode() +
+                                     args.ar.encode() + args.ranlib.encode())
         for path in inputs:
             fingerprint.update(path.read_bytes())
         build_identity = fingerprint.hexdigest()
@@ -75,8 +78,10 @@ def main():
         environment = os.environ.copy()
         environment['CC'] = shlex.join(['python3', str(root / 'tools/native-cc.py'),
                                        '--build-dir', str(build), '--cc', args.cc])
-        # The build utilities must use the same C dialect as target configuration,
-        # but host headers/runtime; Bash's cross mode generates target signames at runtime.
+        environment['AR'] = args.ar
+        environment['RANLIB'] = args.ranlib
+        # Build utilities use the target's C dialect, with host headers/runtime.
+        # Bash's cross mode generates target signames at runtime.
         environment['CC_FOR_BUILD'] = args.host_cc + ' -std=gnu11'
         environment['CONFIG_SITE'] = str(root / 'ports/bash/config.site')
         triplet = subprocess.check_output(shlex.split(args.host_cc) + ['-dumpmachine'],

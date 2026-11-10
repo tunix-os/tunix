@@ -149,7 +149,8 @@ def main():
     source_paths = subprocess.check_output(
         ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT
     ).decode().split('\0')
-    metadata = dict(command=command, host=platform.uname()._asdict(),
+    from build_profile import capture
+    metadata = dict(command=command, build_profile=capture(args.disk), host=platform.uname()._asdict(),
                     host_cpu=Path('/proc/cpuinfo').read_text().split('\n\n', 1)[0],
                     source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                                    for name in source_paths if name and (ROOT/name).is_file()},

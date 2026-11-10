@@ -2,6 +2,7 @@
 .DELETE_ON_ERROR:
 
 include mk/config.mk
+include mk/lto.mk
 include mk/userspace.mk
 include mk/kernel.mk
 include mk/images.mk
@@ -19,6 +20,7 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
+	  'make lto-info         Show effective USER_LTO/KERNEL_LTO settings (auto/0/1)' \
 	  'make busybox-build    Build the native default sh and reviewed applets' \
 	  'make test-busybox-default  Check default sh, installed aliases and PS/2 jobs' \
 	  'make run BASH=1       Select optional Bash (BUSYBOX=0 selects keytest)' \

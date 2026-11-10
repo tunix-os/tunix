@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile/link native Tunix C using the built libc, never host libc headers/CRT."""
 import argparse
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -62,7 +63,10 @@ def main():
         command += ['-nostdlib', '-static-pie',
                     '-Wl,-z,shstk,-z,now,-z,relro,--gc-sections',
                     str(build / 'userspace/libc.a'), '-lgcc']
-    return subprocess.call(command)
+    if linking and '-flto' in flags:
+        command += ['-flto=jobserver' if '--jobserver-auth=' in os.environ.get('MAKEFLAGS', '')
+                    else '-flto=1']
+    os.execvp(command[0], command)
 
 
 if __name__ == '__main__':

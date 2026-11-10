@@ -123,7 +123,9 @@ def main():
     data = summarize(result.stdout)
     usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
     xstate = re.search(r"xstate: save=(\S+) bytes=(\d+) mask=(0x[0-9a-fA-F]+)", result.stdout)
+    from build_profile import capture
     data["environment"] = {
+        "build_profile": capture(args.disk),
         "xstate": ({"backend": xstate[1], "bytes": int(xstate[2]), "mask": xstate[3]}
                    if xstate else None),
         "host_child_cpu_seconds": (usage_after.ru_utime + usage_after.ru_stime -

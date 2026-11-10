@@ -97,6 +97,8 @@ def main():
             f'TASK_MEMORY_MIB={args.memory_gib * 1024}'])
         disk = build / 'images/tunix.img'
         digest = hashlib.sha256(disk.read_bytes()).hexdigest()
+        from build_profile import capture
+        manifest.setdefault("build_profiles", {})[str(population)] = capture(disk)
         for repeat in range(args.repeats):
             for placement_name, placement in (placements if repeat % 2 == 0 else reversed(placements)):
                 if memory_state()['MemAvailable'] < (args.memory_gib + 4) * 1024**3:

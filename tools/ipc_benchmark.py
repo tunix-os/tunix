@@ -87,7 +87,8 @@ def main():
     source_hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
                      for name in source_paths if name and (ROOT / name).is_file()}
     cpuinfo = Path('/proc/cpuinfo').read_text().split('\n\n', 1)[0]
-    metadata = dict(command=command, host=platform.uname()._asdict(),
+    from build_profile import capture
+    metadata = dict(command=command, build_profile=capture(args.disk), host=platform.uname()._asdict(),
                     host_cpu=cpuinfo, source_sha256=source_hashes,
                     revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                     diff=subprocess.check_output(['git', 'diff'], cwd=ROOT, text=True),

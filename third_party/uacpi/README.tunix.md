@@ -99,6 +99,10 @@ Local patches, to review explicitly when updating upstream:
   Invalid/unmappable advertised registers fail initialization; there is no silent
   lazy retry in interrupt context. Discovery-only builds retain upstream behavior.
 
+- `source/interpreter.c` returns the field-read error after reporting a vanished
+  parent operation region. It must not switch on the uninitialized output type;
+  GCC full LTO exposed this error path.
+
 `make test-uacpi-registers` compiles those production implementations into an
 ASan/UBSan host harness, checking memory/I/O PM1 splitting, mapping outside locks,
 allocation-free runtime lookup, absent registers, error propagation and cleanup.

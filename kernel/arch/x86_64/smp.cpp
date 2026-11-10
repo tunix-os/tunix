@@ -294,10 +294,13 @@ bool self_test() {
     for (uint32_t i = 1; i < cpus; ++i) {
         const auto limit = clock::now() + 200000000;
         x86::enable_interrupts();
-        while (!thread::finished(*workers[i]) && clock::now() < limit)
+        const auto* worker = workers[i];
+        if (!worker)
+            return false; // Production profiles do not create the self-test workers.
+        while (!thread::finished(*worker) && clock::now() < limit)
             x86::pause();
         x86::disable_interrupts();
-        if (!thread::finished(*workers[i]) || !worker_ok[i] || worker_steps[i] != 4 ||
+        if (!thread::finished(*worker) || !worker_ok[i] || worker_steps[i] != 4 ||
             !thread::reap(*workers[i]))
             return false;
         uint32_t id = UINT32_MAX;
