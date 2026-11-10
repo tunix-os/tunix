@@ -441,14 +441,18 @@ runtime-tuning.md. `sysctl -p` preflights the whole file but applies writes in o
 a later failure may leave a prefix applied and must not trigger blind replay.
 Run test-network-work-schedule, test-network-tuning-tool, test-network-direct,
 the live one-item NIC matrix and required/AUTO/masked service profiles after changes.
-DNS wire/transaction foundations live under `network/resolver/`; read docs/network-dns.md
+DNS wire/transaction/answer/cache foundations live under `network/resolver/`; read docs/network-dns.md
 before extending them. They do not yet supply live DNS or libc hostname lookup.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
-`test-network-dns-wire`, `test-network-dns-transactions`, the independent host
+`test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
+the independent host
 `test-network-dns-peer`, source audit and native userspace after resolver changes.
 Transaction backends copy query bytes, reserve completion capacity, consume replies
 before RX retirement and use value-only attempt keys. No synchronous self-RPC.
+Only owned semantic results enter the view/generation-keyed cache; keep SOA-backed
+negative lifetimes, type-specific NODATA, alias-aware NXDOMAIN and absolute
+cross-packet CNAME expiry. Cache-pressure misses never fail an otherwise valid lookup.
 TCP receive storage uses owner-local prefunded 16-KiB chunks and one unpinned
 refiller per service. Defaults are a 65535-byte initial target, 1-MiB ceiling,
 FreeBSD-derived autosizing and a 64-MiB shared allocation budget. Preserve frozen

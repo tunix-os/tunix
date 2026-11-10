@@ -58,6 +58,21 @@ public:
         return !(*this == other);
     }
 
+    /// Label-aware suffix test: example. encloses a.example., never notexample.
+    bool encloses(const Name& child) const {
+        if (size_ > child.size_)
+            return false;
+        const unsigned suffix = child.size_ - size_;
+        unsigned at = 0;
+        while (at < suffix) {
+            const auto count = child.bytes_[at];
+            if (!count)
+                return false;
+            at += count + 1;
+        }
+        return at == suffix && !memcmp(bytes_, child.bytes_ + at, size_);
+    }
+
     /** Parse a host-style ASCII presentation, allowing one trailing dot.
      * No locale conversion, escaped labels, Unicode conversion or search suffixes.
      * The caller supplies an explicit extent; embedded NUL is never accepted.

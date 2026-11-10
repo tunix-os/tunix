@@ -94,6 +94,7 @@ enum class Transport { udp, tcp };
 enum class Submission { accepted, blocked, failed };
 enum class Resolution { answer, timeout, server_failure, capacity, cancelled, stopped };
 enum class Input { ignored, malformed, advanced, completed };
+enum class Acceptance { accept, next_server, capacity };
 
 /** Private owner-routed value identity. The enclosing shard supplies a nonzero,
  * nonrecycled request ID; attempt numbers never wrap. Backends route by owning
@@ -137,6 +138,8 @@ struct RetryPolicy {
  * gets exactly one Io::stop(Attempt), which cancels logically but does not prove
  * socket/DMA retirement. Late events contain value identities only and are ignored.
  *
+ * Io::classify(Response) consumes semantic input before terminal publication and
+ * returns accept, next_server or capacity. It must not retain packet views.
  * Io::complete(request, Resolution, const Response*) consumes borrowed answer
  * views synchronously, with prepaid completion capacity. It must not retain them
  * or reenter/destroy this object before the calling method returns. The owner supplies a CSPRNG-compatible uint32_t random()
@@ -384,6 +387,17 @@ public:
         if (response.rcode && response.rcode != 3) {
             advance(Resolution::server_failure, io);
             return done() ? Input::completed : Input::advanced;
+        }
+        // Semantic selection runs while the packet/transport remain retained.
+        // A valid envelope can still contain an unusable alias graph/referral.
+        const auto decision = io.classify(response);
+        if (decision == Acceptance::next_server) {
+            advance(Resolution::server_failure, io);
+            return done() ? Input::completed : Input::advanced;
+        }
+        if (decision == Acceptance::capacity) {
+            finish(Resolution::capacity, io);
+            return Input::completed;
         }
         finish(Resolution::answer, io, &response);
         return Input::completed;

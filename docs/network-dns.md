@@ -1,9 +1,10 @@
 # DNS resolver foundations
 
 DNS is being added to `network-srv`; hostname resolution through libc is not yet
-implemented. The current code is the allocation-free wire layer and owner-local transaction
-engine in `userspace/services/network/resolver/`. Tunix UDP/TCP transport adapters,
-cache selection, configuration and application IPC are the next integration stages. See the private implementation plan for pending work.
+implemented. The current code includes wire parsing, owner-local transactions, owning answer
+selection, cross-packet alias continuation and private caching under
+`userspace/services/network/resolver/`. Tunix UDP/TCP transport adapters, coalescing,
+configuration and application IPC are the next integration stages. See the private implementation plan for pending work.
 
 ## Names and packet views
 
@@ -38,8 +39,7 @@ Do not share mutable packet backing with another owner.
 
 Known IN A/AAAA lengths, CNAME/PTR name extents, SOA layout and EDNS option extents
 are checked. `soa_ttl` computes the negative-TTL bound, including the received-TTL
-high-bit rule. Selecting an applicable SOA/alias chain or deciding whether a result
-is positive, NODATA or NXDOMAIN belongs to the future semantic/cache layer.
+high-bit rule. Answer selection below determines the applicable alias chain/SOA.
 Raw record presence, AA and AD flags confer no authority or validation status.
 Transport must independently match the upstream server/source port; parser
 question/ID matching is not cryptographic authentication.
@@ -70,7 +70,9 @@ The backend independently reserves source ports and validates actual endpoints;
 private callback identity cannot substitute for checking received packets.
 
 Retries visit servers in order, then repeat with capped exponential delay and
-randomized jitter. A valid UDP TC response retries TCP on the same server; TC on
+randomized jitter. `Io::classify` performs semantic selection before completion:
+invalid graphs/referrals can fail over, and capacity failures stay distinct.
+A valid UDP TC response retries TCP on the same server; TC on
 TCP fails over rather than looping. Matched FORMERR/BADVERS or unsupported EDNS
 version retries without EDNS once per upstream. A strict questionless FORMERR may
 trigger that downgrade after endpoint/ID matching; it never yields cacheable data.
@@ -103,12 +105,77 @@ The caller must stop/cancel before destroying an active object. Future coalescin
 must cancel the wire transaction only when its final interested waiter leaves;
 one client's cancellation must not cancel other clients' shared lookup.
 
+## Owning answers and continuation
+
+`select_answer` consumes a validated response bound to its exact question. It
+uses one reusable owner-private `AnswerWorkspace`, decoding each RR owner once.
+`Selection` owns every name/address and survives packet destruction. Only
+answer-section IN records at the original name or an explicitly connected CNAME
+target can supply results. Additional addresses, unrelated aliases and foreign
+classes cannot populate a result. Record order does not determine alias traversal.
+Conflicting CNAME targets, cycles, CNAME/data coexistence and NXDOMAIN/data
+contradictions fail without publishing partial results. DNSSEC metadata is ignored,
+not authenticated. Unsynthesized DNAME is unsupported rather than cached as NODATA.
+
+Private `SelectionPolicy` bounds are eight aliases, 32 unique addresses and eight
+PTR targets; duplicate data contributes the minimum TTL without consuming another
+result slot. Explicit CNAME queries return their direct target. Exceeding a bound
+returns capacity, never a silently truncated address list. These parameters are
+not public ABI array limits or live controls yet.
+
+NOERROR/no-data and NXDOMAIN are distinct. Negative cache lifetime requires an
+authority SOA enclosing the final canonical name; the closest applicable zone
+wins, bounded by SOA TTL, MINIMUM and the CNAME chain. A more-specific delegation
+prevents using a parent SOA as negative proof. Unrelated SOAs contribute nothing.
+Negatives without SOA remain usable uncached replies. A CNAME-only response
+without negative proof requests a further query; a referral is not NODATA.
+
+`Continuation` carries visited names and absolute CNAME expiry across those
+queries. It rejects cross-packet loops, mismatched questions and total-depth
+exhaustion without changing its path/output. Final results retain the original
+question as their cache key. Slow followups cannot restart a prior alias TTL;
+zero-TTL aliases remain usable for the current lookup but prevent combined caching.
+The coordinator must retain the original resolver view and lookup deadline too.
+
+## Private result cache
+
+`Cache` is owner-confined and four-way set associative. The caller supplies
+value-initialized prepaid sets and owns their lifetime; no allocation or IPC occurs
+on lookup/insertion. Keys include provider incarnation, resolver view, configuration
+generation, canonical query and type. Classes are IN only. Hashing distributes
+keys but does not authenticate them; lookup probes at most four entries.
+
+Positive results and SOA-backed negatives expire without extending received TTLs.
+NXDOMAIN without an alias path can satisfy another query type for the same name;
+NODATA remains type-specific. Aliased NXDOMAIN stays type-specific so it cannot
+hide the CNAME itself. There is no descendant NXDOMAIN inference. TTLs returned
+from hits are rounded down from remaining absolute lifetime. A result copy remains
+valid through eviction, policy changes and cache clearing.
+
+`CachePolicy` parameters cover active entries/charged bytes, positive/negative
+TTL caps and bounded global reclamation steps. Defaults are 256 entries, 4 MiB,
+86400/900 seconds and 16 reclaim probes; entry count is clamped to supplied backing.
+Zero entry/byte admission disables caching. TTL caps affect new insertions;
+`clear` discards existing values. Zero TTL is never raised to a minimum.
+Reducing admission limits evicts cached values at an owner boundary. It does not
+free caller-owned backing; `charged_bytes` and `backing_bytes` report different
+quantities; neither includes allocator rounding, workspaces or full service RSS.
+These private controls will become scoped sysctls at service integration.
+
+Collision eviction uses local second chance with at most eight probes. A soft
+quota below allocated capacity can require bounded global reclamation; if its
+probe budget is exhausted, insertion may be skipped after making partial clock
+progress. The current DNS result still goes to clients: cache pressure is not a
+lookup failure. Read-only statistics count hits/misses, expiry, eviction,
+invalidation, uncacheable replies and insertion pressure. No stale-serving policy,
+packet pointer, global cache lock or learned cache entry grants authority.
+
 ## Source and qualification
 
 The layer adapts selected FreeBSD stable/15 libc nameser/resolver routines at the
 same exact revision as the existing TCP/IP references. Original notices remain
 in native files; `third_party/freebsd-net/DNS-PORT.md` records boundaries and
-changes. Source auditing covers all four new references.
+changes. Source auditing covers the pinned nameser/resolver/getaddrinfo references.
 
 `make test-network-dns-wire` runs ASan/UBSan against the production headers with
 independently encoded messages, name/record limits, compressed CNAME/SOA records,
@@ -119,15 +186,24 @@ The same source is compiled freestanding and executed by `make test-userspace`.
 explicit clocks, admission failure, frozen policy, ID collisions, stale/wrong
 callbacks, server order, EDNS error variants, TCP failure, pressure, cancellation
 and deadline saturation. The same test source runs in native userspace.
+`make test-network-dns-answers` covers order-independent aliases, owner/section
+filtering, PTR/AAAA, negative proofs, cross-packet TTL/loop handling, owned-result
+lifetime, cache isolation, expiry, wildcard/type-specific negatives and pressure.
 
 `make test-network-dns-peer` uses a host-only nonblocking socket adapter against
 independent loopback UDP/TCP peers. It checks ordinary answers, EDNS downgrade,
 truncation/TCP framing, old IDs, malformed packets, partial TCP EOF, failover,
-NXDOMAIN and retry exhaustion with exact accepted-attempt retirement. This is
+NXDOMAIN, semantic referral/conflict failover and retry exhaustion with exact
+accepted-attempt retirement. Its completions use the production answer selector. This is
 real host I/O, not Tunix driver/transport or Internet DNS qualification. No external
 DNS server or LAN configuration is used.
 
 Native `test-userspace`, host ASan/UBSan, source auditing and Doxygen pass for
-these foundations. Hostname downloads, native DNS interoperability, service
-configuration, caching and libc integration remain pending. Numeric libc behavior
+these foundations, including required-MWAITX/AUTO/masked execution after this
+change. Hostname downloads, native DNS interoperability, service
+configuration, request coalescing and libc integration remain pending. Numeric libc behavior
 is unchanged.
+
+
+Protocol references: [negative caching](https://www.rfc-editor.org/rfc/rfc2308)
+and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).

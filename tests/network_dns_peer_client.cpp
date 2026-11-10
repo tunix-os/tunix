@@ -1,6 +1,7 @@
 // Host-only nonblocking transport adapter for the production transaction engine.
 // This is qualification infrastructure, not the network-srv socket implementation.
 #include "userspace/services/network/resolver/transaction.hpp"
+#include "userspace/services/network/resolver/answer.hpp"
 #include "userspace/services/network/resolver/tcp_frame.hpp"
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -44,6 +45,8 @@ struct Io {
     size_t tx_size{}, tx_at{};
     uint8_t message[65535]{};
     std::optional<TcpFrame> frame;
+    AnswerWorkspace workspace;
+    Selection selection;
 
     Submission start(Attempt attempt, Transport mode, const Server& target, View query) {
         assert(fd == -1 && query.size <= 282);
@@ -90,6 +93,13 @@ struct Io {
         frame.reset();
     }
 
+    Acceptance classify(const Response& response) {
+        const auto result = select_answer(response, workspace, selection);
+        if (result == SelectionStatus::capacity)
+            return Acceptance::capacity;
+        return result == SelectionStatus::okay ? Acceptance::accept : Acceptance::next_server;
+    }
+
     void complete(uint64_t request, Resolution outcome, const Response* response) {
         assert(request && !completed);
         completed = true;
@@ -97,16 +107,13 @@ struct Io {
         if (outcome == Resolution::answer) {
             assert(response);
             rcode = response->rcode;
-            auto records = response->records();
-            Record r;
-            bool address = false;
-            while (records.next(r))
-                if (r.section == 0 && r.type == Type::a && r.klass == 1 && r.data.size == 4) {
-                    const uint8_t expected[]{192, 0, 2, 42};
-                    assert(!memcmp(r.data.data, expected, 4));
-                    address = true;
-                }
-            assert(rcode == 3 || address);
+            const auto& result = selection.answer;
+            assert(result.kind == AnswerKind::nxdomain ||
+                   (result.kind == AnswerKind::positive && result.count == 1));
+            if (result.kind == AnswerKind::positive) {
+                const uint8_t expected[]{192, 0, 2, 42};
+                assert(!memcmp(result.addresses[0], expected, 4));
+            }
         } else
             assert(!response);
     }
@@ -189,8 +196,9 @@ int main(int argc, char** argv) {
     assert(argc == 3);
     const Server servers[]{{0x7f000001, uint16_t(atoi(argv[1])), 0, 0},
                            {0x7f000001, uint16_t(atoi(argv[2])), 0, 0}};
-    const char* cases[]{"plain.example",     "tc.example",  "edns.example", "failover.example",
-                        "malformed.example", "eof.example", "nx.example",   "drop.example"};
+    const char* cases[]{"plain.example",     "tc.example",    "edns.example", "failover.example",
+                        "malformed.example", "eof.example",   "nx.example",   "referral.example",
+                        "poison.example",    "alias.example", "drop.example"};
     uint64_t request = 1;
     for (const auto* text : cases) {
         Name name;

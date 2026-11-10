@@ -158,6 +158,12 @@
       "sha256": "576fcce43a5fd18cefd04a2555f5d0eb8118fe19d861ff70e92714731fd89c7d",
       "license": "(ISC AND BSD-3-Clause)",
       "license_basis": "upstream SPDX; full per-file notices retained"
+    },
+    {
+      "path": "lib/libc/net/getaddrinfo.c",
+      "sha256": "2f3a70b0db7cea43a7eee4349d79a219e685836e4394a8cf643d1dd4b484087d",
+      "license": "BSD-3-Clause",
+      "license_basis": "upstream SPDX; full per-file notices retained"
     }
   ]
 }

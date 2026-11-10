@@ -1,0 +1,259 @@
+/*	$KAME: getaddrinfo.c,v 1.15 2000/07/09 04:37:24 itojun Exp $	*/
+
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the project nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+
+#pragma once
+#include "wire.hpp"
+
+namespace network::resolver {
+enum class AnswerKind { positive, nodata, nxdomain, followup };
+enum class SelectionStatus { okay, invalid, capacity, unsupported, referral };
+
+/** Owned result; no field points into a received DNS message or cache entry.
+ * ttl is the minimum remaining lifetime across the relevant alias path/RRset.
+ * A negative result is cacheable only with an applicable SOA proof and nonzero TTL.
+ * Bounds are private profiles, not fixed public resolver ABI limits.
+ */
+struct Answer {
+    static constexpr unsigned maximum_addresses = 32, maximum_targets = 8, maximum_aliases = 8;
+    AnswerKind kind = AnswerKind::nodata;
+    Name queried, canonical;
+    Type type = Type::a;
+    uint32_t ttl{};
+    unsigned aliases{}, count{};
+    uint8_t addresses[maximum_addresses][16]{}; ///< A uses first four bytes; AAAA all sixteen.
+    Name targets[maximum_targets];              ///< PTR or explicitly queried CNAME targets.
+    bool negative_proof{};
+};
+
+/** Retained only when a CNAME-only response needs a further network question.
+ * A coordinator must combine paths and enforce the same bound across messages;
+ * resetting this history at each packet would permit cross-packet alias loops.
+ */
+struct AliasPath {
+    Name visited[Answer::maximum_aliases + 1];
+    unsigned count{};
+    uint32_t ttl = UINT32_MAX;
+};
+
+struct Selection {
+    Answer answer;
+    AliasPath path;
+};
+
+struct SelectionPolicy {
+    unsigned aliases = Answer::maximum_aliases;
+    unsigned addresses = Answer::maximum_addresses;
+    unsigned targets = Answer::maximum_targets;
+
+    bool valid() const {
+        return aliases && aliases <= Answer::maximum_aliases && addresses &&
+               addresses <= Answer::maximum_addresses && targets &&
+               targets <= Answer::maximum_targets;
+    }
+};
+
+/** One reusable owner-private workspace. Decode each RR once rather than
+ * repeating compressed-name walks for every alias hop. Records borrow input
+ * only during selection; the resulting Selection is entirely owning.
+ */
+struct AnswerWorkspace {
+    Record records[Response::maximum_records];
+    unsigned count{};
+
+    bool load(const Response& response) {
+        count = 0;
+        auto it = response.records();
+        while (!it.done()) {
+            if (count == Response::maximum_records || !it.next(records[count])) {
+                count = 0;
+                return false;
+            }
+            ++count;
+        }
+        return it.offset() == response.packet.size;
+    }
+};
+
+inline uint32_t received_ttl(uint32_t ttl) {
+    return ttl & 0x80000000u ? 0 : ttl;
+}
+
+inline uint32_t lesser(uint32_t a, uint32_t b) {
+    return a < b ? a : b;
+}
+
+/** Select only answer-section IN data at the exact requested owner or an
+ * explicitly connected CNAME target. This adapts getanswer's canonical-owner
+ * filtering; native graph traversal is order independent and validates every
+ * followed alias owner. Authority/additional data never supplies addresses.
+ * Failed selection preserves output; workspace is scratch and may change.
+ */
+inline SelectionStatus select_answer(const Response& response, AnswerWorkspace& workspace,
+                                     Selection& result, const SelectionPolicy& policy = {}) {
+    if (!policy.valid() || !workspace.load(response))
+        return SelectionStatus::invalid;
+    if (response.rcode != 0 && response.rcode != 3)
+        return SelectionStatus::unsupported;
+    const auto type = response.question.type;
+    if (type != Type::a && type != Type::aaaa && type != Type::ptr && type != Type::cname)
+        return SelectionStatus::unsupported;
+    Selection prepared;
+    auto& answer = prepared.answer;
+    answer.queried = answer.canonical = response.question.name;
+    answer.type = type;
+    prepared.path.visited[prepared.path.count++] = answer.queried;
+    for (;;) {
+        bool alias = false, data = false;
+        Name target;
+        uint32_t alias_ttl = UINT32_MAX;
+        for (unsigned i = 0; i < workspace.count; ++i) {
+            const auto& r = workspace.records[i];
+            if (r.section || r.klass != 1 || r.owner != answer.canonical)
+                continue;
+            if (r.type == Type::cname) {
+                Name next;
+                if (!response.name_data(r, next) || (alias && next != target))
+                    return SelectionStatus::invalid;
+                target = next;
+                alias = true;
+                alias_ttl = lesser(alias_ttl, received_ttl(r.ttl));
+            } else if (unsigned(r.type) != 24 && unsigned(r.type) != 25 && unsigned(r.type) != 30 &&
+                       unsigned(r.type) != 46 && unsigned(r.type) != 47)
+                data = true; // DNSSEC metadata may accompany CNAME; ordinary data may not.
+        }
+        if (alias && data)
+            return SelectionStatus::invalid;
+        if (!alias || type == Type::cname)
+            break;
+        for (unsigned i = 0; i < prepared.path.count; ++i)
+            if (prepared.path.visited[i] == target)
+                return SelectionStatus::invalid;
+        if (answer.aliases == policy.aliases)
+            return SelectionStatus::capacity;
+        ++answer.aliases;
+        prepared.path.visited[prepared.path.count++] = target;
+        prepared.path.ttl = lesser(prepared.path.ttl, alias_ttl);
+        answer.canonical = target;
+    }
+    uint32_t ttl = prepared.path.ttl;
+    for (unsigned i = 0; i < workspace.count; ++i) {
+        const auto& r = workspace.records[i];
+        if (r.section || r.klass != 1 || r.type != type || r.owner != answer.canonical)
+            continue;
+        ttl = lesser(ttl, received_ttl(r.ttl));
+        bool duplicate = false;
+        if (type == Type::a || type == Type::aaaa) {
+            const unsigned size = type == Type::a ? 4 : 16;
+            if (r.data.size != size)
+                return SelectionStatus::invalid;
+            for (unsigned j = 0; j < answer.count; ++j)
+                duplicate |= !memcmp(answer.addresses[j], r.data.data, size);
+            if (!duplicate) {
+                if (answer.count == policy.addresses)
+                    return SelectionStatus::capacity;
+                memcpy(answer.addresses[answer.count++], r.data.data, size);
+            }
+        } else {
+            Name target;
+            if (!response.name_data(r, target))
+                return SelectionStatus::invalid;
+            for (unsigned j = 0; j < answer.count; ++j)
+                duplicate |= answer.targets[j] == target;
+            if (!duplicate) {
+                if (answer.count == policy.targets)
+                    return SelectionStatus::capacity;
+                answer.targets[answer.count++] = target;
+            }
+        }
+    }
+    if (answer.count) {
+        if (response.rcode)
+            return SelectionStatus::invalid;
+        answer.kind = AnswerKind::positive;
+        answer.ttl = ttl;
+        result = prepared;
+        return SelectionStatus::okay;
+    }
+
+    // Most-specific enclosing authority SOA proves negative lifetime. A same-
+    // sized duplicate can only shorten it; an unrelated SOA contributes nothing.
+    unsigned closest = 0;
+    uint32_t negative_ttl = 0;
+    unsigned referral = 0;
+    bool dname = false;
+    for (unsigned i = 0; i < workspace.count; ++i) {
+        const auto& r = workspace.records[i];
+        if (r.klass != 1)
+            continue;
+        if (!r.section && unsigned(r.type) == 39 && r.owner != answer.canonical &&
+            r.owner.encloses(answer.canonical))
+            dname = true;
+        if (r.section != 1 || !r.owner.encloses(answer.canonical))
+            continue;
+        if (unsigned(r.type) == 2 && r.owner.size() > referral)
+            referral = r.owner.size();
+        if (r.type != Type::soa)
+            continue;
+        uint32_t bound;
+        if (!response.soa_ttl(r, bound))
+            return SelectionStatus::invalid;
+        const auto specificity = r.owner.size();
+        if (specificity > closest) {
+            closest = specificity;
+            negative_ttl = bound;
+        } else if (specificity == closest)
+            negative_ttl = lesser(negative_ttl, bound);
+    }
+    if (closest && referral > closest)
+        return SelectionStatus::referral;
+    if (closest) {
+        answer.negative_proof = true;
+        answer.ttl = lesser(prepared.path.ttl, negative_ttl);
+    }
+    if (response.rcode == 3)
+        answer.kind = AnswerKind::nxdomain;
+    else if (closest)
+        answer.kind = AnswerKind::nodata;
+    else if (dname)
+        return SelectionStatus::unsupported; // Require synthesized CNAME for DNAME.
+    else if (answer.aliases) {
+        answer.kind = AnswerKind::followup;
+        answer.ttl = prepared.path.ttl;
+    } else if (referral)
+        return SelectionStatus::referral;
+    else
+        answer.kind = AnswerKind::nodata; // Empty NOERROR without SOA is usable but never cached.
+    result = prepared;
+    return SelectionStatus::okay;
+}
+}

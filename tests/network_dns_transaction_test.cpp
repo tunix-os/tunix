@@ -27,6 +27,7 @@ struct Io {
 
     unsigned count{}, starts{}, stops{}, completions{};
     Submission submission = Submission::accepted;
+    Acceptance decision = Acceptance::accept;
     Resolution resolution{};
     uint64_t completed_request{};
     Attempt offered;
@@ -66,6 +67,10 @@ struct Io {
                 return;
             }
         assert(false);
+    }
+
+    Acceptance classify(const Response&) {
+        return decision;
     }
 
     void complete(uint64_t request, Resolution result, const Response* reply) {
@@ -302,6 +307,21 @@ void edns_error_variants() {
     assert(io.deliver(collision, 102) == Input::completed);
 }
 
+void semantic_feedback() {
+    Transaction tx;
+    Io io;
+    Random random;
+    assert(tx.begin(21, name(), Type::a, servers, 2, policy(), 100));
+    tx.drive(100, io, random);
+    io.decision = Acceptance::next_server;
+    assert(io.deliver(tx, 101) == Input::advanced && io.stops == 1 && !io.completions);
+    tx.drive(101, io, random);
+    assert(io.last().server == servers[1]);
+    io.decision = Acceptance::capacity;
+    assert(io.deliver(tx, 102) == Input::completed && io.resolution == Resolution::capacity);
+    assert(io.stops == 2 && io.completions == 1);
+}
+
 void pressure_and_deadlines() {
     Transaction tx;
     Io io;
@@ -360,6 +380,7 @@ extern "C" int tunix_network_dns_transaction_test() {
     failover_and_retry();
     edns_and_tcp();
     edns_error_variants();
+    semantic_feedback();
     pressure_and_deadlines();
     puts(
         "network DNS transactions: identity, retries, EDNS, TCP fallback, pressure and cancellation passed");

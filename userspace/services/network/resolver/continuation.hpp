@@ -1,0 +1,97 @@
+#pragma once
+#include "answer.hpp"
+
+namespace network::resolver {
+enum class ContinuationStatus { followup, complete, invalid, capacity };
+
+/** One owner-local lookup path spanning multiple wire transactions.
+ * Preserve the original resolver view and client/wire deadline outside this
+ * object. Received selections must come from that lookup's matched transactions.
+ * Alias expiry is absolute: a slow follow-up cannot reset an earlier CNAME TTL.
+ */
+class Continuation {
+    Name visited_[Answer::maximum_aliases + 1];
+    unsigned count_{}, maximum_{};
+    Type type_{};
+    uint64_t alias_expiry_ = UINT64_MAX, received_{};
+    bool done_{};
+
+public:
+    bool begin(const Name& name, Type type, uint64_t now,
+               unsigned maximum = Answer::maximum_aliases) {
+        if (count_ || !maximum || maximum > Answer::maximum_aliases || now == UINT64_MAX ||
+            (type != Type::a && type != Type::aaaa && type != Type::ptr && type != Type::cname))
+            return false;
+        visited_[0] = name;
+        count_ = 1;
+        maximum_ = maximum;
+        type_ = type;
+        received_ = now;
+        return true;
+    }
+
+    const Name& next_name() const {
+        return visited_[count_ ? count_ - 1 : 0];
+    }
+
+    bool done() const {
+        return done_;
+    }
+
+    /** Failed steps preserve this path and output. A followup changes only the
+     * path; complete publishes an owning result keyed by the original question.
+     * Zero-TTL aliases remain usable for this lookup but prevent combined caching.
+     */
+    ContinuationStatus consume(const Selection& selection, uint64_t received, Answer& result) {
+        const auto& local = selection.answer;
+        const auto& path = selection.path;
+        if (!count_ || done_ || received < received_ || received == UINT64_MAX ||
+            local.type != type_ || local.queried != next_name() ||
+            path.count != local.aliases + 1 || path.count > Answer::maximum_aliases + 1 ||
+            !path.count || path.visited[0] != local.queried ||
+            path.visited[path.count - 1] != local.canonical)
+            return ContinuationStatus::invalid;
+        if (local.aliases > maximum_ - (count_ - 1))
+            return ContinuationStatus::capacity;
+        for (unsigned i = 1; i < path.count; ++i) {
+            for (unsigned j = 0; j < count_; ++j)
+                if (path.visited[i] == visited_[j])
+                    return ContinuationStatus::invalid;
+            for (unsigned j = 1; j < i; ++j)
+                if (path.visited[i] == path.visited[j])
+                    return ContinuationStatus::invalid;
+        }
+        const bool follow = local.kind == AnswerKind::followup;
+        if (follow && (!local.aliases || local.count || local.negative_proof))
+            return ContinuationStatus::invalid;
+        if (!follow && local.kind != AnswerKind::positive && local.kind != AnswerKind::nodata &&
+            local.kind != AnswerKind::nxdomain)
+            return ContinuationStatus::invalid;
+        uint64_t expiry = alias_expiry_;
+        if (local.aliases) {
+            const auto duration = uint64_t(received_ttl(path.ttl)) * 1000000000ull;
+            const auto until =
+                duration >= UINT64_MAX - received ? UINT64_MAX - 1 : received + duration;
+            if (until < expiry)
+                expiry = until;
+        }
+        // No fallible operations remain after this publication boundary.
+        for (unsigned i = 1; i < path.count; ++i)
+            visited_[count_++] = path.visited[i];
+        alias_expiry_ = expiry;
+        received_ = received;
+        if (follow)
+            return ContinuationStatus::followup;
+        Answer completed = local;
+        completed.queried = visited_[0];
+        completed.aliases = count_ - 1;
+        if (completed.aliases) {
+            const auto seconds = expiry <= received ? 0 : (expiry - received) / 1000000000ull;
+            completed.ttl = lesser(completed.ttl, uint32_t(seconds));
+        }
+        done_ = true;
+        result = completed;
+        return ContinuationStatus::complete;
+    }
+};
+}

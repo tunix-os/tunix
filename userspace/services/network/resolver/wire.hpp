@@ -201,6 +201,7 @@ struct Response {
     size_t answer_offset{};
     unsigned answers{}, authority{}, additional{}, rcode{};
     bool authoritative{}, authenticated_bit{};
+    Question question; ///< Exact canonical question bound during successful parsing.
 
     Records records() const {
         return {packet, answer_offset, answers, authority, additional};
@@ -263,7 +264,8 @@ struct Response {
                           read16(p + 10),
                           unsigned(flags & 15),
                           bool(flags & 0x0400),
-                          bool(flags & 0x0020)};
+                          bool(flags & 0x0020),
+                          question};
         if (prepared.answers + prepared.authority + prepared.additional > maximum_records)
             return Match::capacity;
         auto records = prepared.records();

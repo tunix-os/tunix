@@ -40,6 +40,15 @@ def answer(query, index, tcp):
         return header(5)
     if name in ('tc.example', 'eof.example') and not tcp and index == 0:
         return header(truncate=True)
+    if name == 'referral.example' and index == 0:
+        rr = b'\xc0\x0c' + struct.pack('!HHIH', 2, 1, 30, 12) + b'\x02ns\x07example\0'
+        return struct.pack('!6H', identity, 0x8180, 1, 0, 1, 0) + question + rr
+    if name in ('poison.example', 'alias.example') and (index == 0 or name == 'alias.example'):
+        target = b'\x03cdn\x05other\0'
+        alias = b'\xc0\x0c' + struct.pack('!HHIH', 5, 1, 5, len(target)) + target
+        owner = b'\xc0\x0c' if name == 'poison.example' else target
+        address = owner + struct.pack('!HHIH', 1, 1, 60, 4) + bytes((192, 0, 2, 42))
+        return header(count=2) + address + alias
     if name == 'nx.example':
         return header(3)
     return header(count=1) + b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 5, 4) + bytes((192, 0, 2, 42))
@@ -103,6 +112,8 @@ try:
     assert ('edns.example', 0, False, 0) in queries
     assert ('failover.example', 1, False, 1) in queries
     assert ('eof.example', 1, False, 1) in queries
+    assert ('referral.example', 1, False, 1) in queries
+    assert ('poison.example', 1, False, 1) in queries
     assert sum(name == 'drop.example' for name, *_ in queries) == 4
     print('DNS peers: real nonblocking UDP/TCP, independent replies, EDNS, failover and partial EOF passed')
 finally:

@@ -2,7 +2,7 @@
 
 Reference revision: FreeBSD stable/15
 `646a485c3b2f08906b3a75da656da3466438e758`, matching the existing network source pin.
-`sources.json` records exact bytes/hashes of four additional unmodified files.
+`sources.json` records exact bytes/hashes of the unmodified nameser/resolver/getaddrinfo files.
 They are reference material, not a foreign resolver linked into Tunix.
 
 | Upstream file | Native use |
@@ -10,6 +10,7 @@ They are reference material, not a foreign resolver linked into Tunix.
 | `lib/libc/nameser/ns_name.c` | `resolver/name.hpp` adapts compressed-name traversal and ASCII canonicalization from `ns_name_unpack2` / `ns_name_ntol` |
 | `lib/libc/nameser/ns_parse.c` | `resolver/wire.hpp` adapts section walking, RR field extents and whole-message validation from `ns_initparse` / `ns_parserr` |
 | `lib/libc/resolv/res_mkquery.c` | `resolver/wire.hpp` adapts ordinary recursive IN question/header construction; native builder emits one optional version-zero OPT record |
+| `lib/libc/net/getaddrinfo.c` | `resolver/answer.hpp` adapts getanswer canonical-owner filtering into order-independent, owning selection; no NSS/RPC/foreign libc globals are imported |
 | `lib/libc/resolv/res_send.c` | `resolver/transaction.hpp` adapts server/retry iteration, EDNS rejection and UDP truncation fallback; blocking socket/eventlib execution is replaced by explicit owner turns |
 
 Native name/parsing/transaction headers retain the applicable ISC, BSD and DEC notices.
@@ -61,3 +62,14 @@ IDs/jitter, bounded pressure retry and value-only stale callback rejection repla
 foreign resolver globals and blocking waits. Host and native transaction tests
 exercise those contracts; an independent host UDP/TCP fixture qualifies actual
 nonblocking transport behavior without claiming native Tunix DNS integration.
+
+
+Owning selection follows only connected answer-section aliases and exact canonical
+owners. Native differences include order-independent traversal, explicit conflicting
+alias/coexistence errors, bounded deduplication, closest-zone SOA negative lifetime,
+referral rejection and absolute cross-packet alias expiry. `Io::classify` now permits
+semantic failover before transaction completion. Native result-cache/continuation
+code uses those owning values; no received packet views survive into cache entries.
+The cache follows RFC 2308/RFC 2181 lifetime/key distinctions with explicit private
+resource bounds, without importing a foreign cache implementation. FreeBSD NSS,
+RPC/YP, nscache and libc namespace machinery remain excluded/reference-only.
