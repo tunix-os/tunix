@@ -1971,7 +1971,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_NETWORK_SOCKET) {
         // Validate before narrowing: oversized context commands must not bypass
         // the image gate used to serialize selection against task creation.
-        if (target > unsigned(::network::socket::Control::management_request))
+        if (target > unsigned(::network::socket::Control::resolver_start))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
         if (target == 0 || target == 4 ||

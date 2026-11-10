@@ -433,6 +433,25 @@ long write(vfs::File& f, vfs::Transfer& t, size_t n) {
     return transfer(f, t, n, 0, true);
 }
 
+long resolver_read(vfs::File& f, vfs::Transfer& t, size_t n) {
+    if (n < sizeof(tunix_resolve_result))
+        return -TU_EMSGSIZE;
+    return transfer(f, t, sizeof(tunix_resolve_result), 0, false);
+}
+
+const vfs::Operations resolver_operations{
+    .read = resolver_read,
+    .write = nullptr,
+    .ioctl = nullptr,
+    .release = release,
+    .ready = ready,
+    .source = [](vfs::File& f) { return &static_cast<Endpoint*>(f.context)->poll; },
+    .transferable = true,
+    .close_last = close_last,
+    .mandatory_cloexec = true};
+
+long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* query = nullptr);
+
 const vfs::Operations operations{
     .read = read,
     .write = write,
@@ -683,11 +702,12 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_TUNING)
+        input->operation > TU_NET_RESOLVER)
         return -TU_EINVAL;
     const bool mutation =
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
-        (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE);
+        (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE) ||
+        (input->operation == TU_NET_RESOLVER && input->resolver.operation != 0);
     vfs::File* file = nullptr;
     auto result =
         vfs::get(*process.files, descriptor, TU_RIGHT_READ | (mutation ? TU_RIGHT_WRITE : 0), file);
@@ -777,6 +797,34 @@ void retire(user::Process& process) {
 
 long control(unsigned command, uintptr_t address, uint64_t scope) {
     auto& process = *user::current_task()->process;
+    if (command == unsigned(wire::Control::resolver_start)) {
+        if (scope)
+            return -TU_EINVAL;
+        tunix_resolve_query q{};
+        if (!user::copy_from(*process.space, &q, address, sizeof(q)))
+            return -TU_EFAULT;
+        if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
+            (q.flags & ~TUNIX_RESOLVE_NONBLOCK) || !q.name_bytes || q.name_bytes > 255 ||
+            (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28) ||
+            q.deadline_ns == UINT64_MAX)
+            return -TU_EINVAL;
+        unsigned at = 0;
+        bool terminated = false;
+        while (at < q.name_bytes) {
+            const unsigned n = q.name[at++];
+            if (n > 63 || n > q.name_bytes - at)
+                return -TU_EINVAL;
+            if (!n) {
+                terminated = true;
+                break;
+            }
+            at += n;
+        }
+        if (!terminated || at != q.name_bytes)
+            return -TU_EINVAL;
+        return create_endpoint(
+            3, TU_O_CLOEXEC | ((q.flags & TUNIX_RESOLVE_NONBLOCK) ? TU_O_NONBLOCK : 0), &q);
+    }
     if (command == unsigned(wire::Control::management_open)) {
         if (address || scope > UINT32_MAX) return -TU_EINVAL;
         return open_management(unsigned(scope));
@@ -1022,6 +1070,11 @@ long create(int domain, int type, int protocol) {
     const auto kind = unsigned(type) & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC);
     if ((kind != 1 && kind != 2) || (protocol && protocol != (kind == 1 ? 6 : 17)))
         return -TU_EPROTONOSUPPORT;
+    return create_endpoint(kind, unsigned(type), nullptr);
+}
+
+namespace {
+long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* query) {
     auto& p = *user::current_task()->process;
     const auto context = __atomic_load_n(&p.network_context, __ATOMIC_ACQUIRE);
     const auto uid = user::credentials(p).user.real;
@@ -1038,13 +1091,17 @@ long create(int domain, int type, int protocol) {
         return -TU_ENOMEM;
     }
     auto* file = new (memory_file) vfs::File;
-    file->operations = &operations;
+    file->operations = query ? &resolver_operations : &operations;
     file->context = e;
-    file->flags = TU_O_RDWR | (type & TU_O_NONBLOCK);
+    file->flags = (query ? TU_O_RDONLY : TU_O_RDWR) | (flags & TU_O_NONBLOCK);
     auto& m = *storage.message;
     m.uid = user::credentials(p).user.effective;
     m.request.operation = wire::Operation::create;
     m.request.argument[0] = kind;
+    if (query) {
+        x86::copy_ram(m.data, query, sizeof(*query));
+        m.request.payload_bytes = sizeof(*query);
+    }
     // A sibling may discover/transfer the installed FD before socket() returns.
     // Keep its operations behind the CREATE acknowledgement publication fence.
     e->operation.lock();
@@ -1062,7 +1119,7 @@ long create(int domain, int type, int protocol) {
                 e->remote = m.reply.result;
         }
         if (!result)
-            result = vfs::install_reference(*p.files, *file, type & TU_O_CLOEXEC);
+            result = vfs::install_reference(*p.files, *file, flags & TU_O_CLOEXEC);
         const auto ack = finish(*e, m, result >= 0);
         if (result < 0) {
             if (ack)
@@ -1081,6 +1138,7 @@ long create(int domain, int type, int protocol) {
     vfs::put(file);
     return result;
 }
+} // namespace
 
 long listen(int descriptor, int backlog) {
     Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);

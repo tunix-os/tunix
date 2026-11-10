@@ -1,11 +1,10 @@
-# DNS resolver foundations
+# DNS resolver
 
-DNS is being added to `network-srv`; hostname resolution through libc is not yet
-implemented. The current code includes wire parsing, owner-local transactions, owning answer
-selection, cross-packet alias continuation, private caching, pending lookup
-coalescing, a native socket-engine adapter and an owner coordinator under
-`userspace/services/network/resolver/`. Normal worker/admission wiring,
-configuration and application IPC remain integration work. See the private implementation plan for pending work.
+`network-srv` provides a native asynchronous resolver on its existing socket owners.
+Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
+are integrated with ordinary UDP/TCP engines. The application API and typed
+policy controls are described below. Libc hostname resolution, boot policy-file
+loading, search/route-only domains and learned DHCP policy remain pending.
 
 ## Names and packet views
 
@@ -206,8 +205,8 @@ retains orphan connections and retransmit bytes until protocol retirement. Slot
 reuse cannot reclaim those buffers or any NIC/DMA backing.
 
 The backend must stop all admitted attempts before destroying the adapter and
-socket engines. Its quota/policy integration and normal owner-loop wiring are still
-pending; a compiled adapter is not a functioning public hostname resolver.
+socket engines. `resolver::Service` supplies admission and the normal worker loop
+drives the adapter without a separate resolver thread or self-RPC.
 
 ## Owner coordinator
 
@@ -250,9 +249,8 @@ completion/stop budgets. Persistent cursors rotate work; queued frames and ready
 results keep the owner runnable. `WorkPolicy` is live per-turn configuration;
 zero job/event budgets are invalid. Pending limits affect new admissions, and
 cache limits follow the existing shrink rules. Retry/selection policies stay
-frozen per job. These are typed private parameters, not registered sysctls yet.
-Normal worker enrollment, scoped controls and the client-facing resolver API
-remain pending; the coordinator alone does not enable application DNS.
+frozen per job. The native policy snapshot/replacement below publishes these
+parameters without the whole-service route-configuration rendezvous.
 
 ## Pending lookups and cancellation
 
@@ -333,11 +331,94 @@ Its completions use the production answer selector. This is
 real host I/O, not Tunix driver/transport or Internet DNS qualification. No external
 DNS server or LAN configuration is used.
 
-Native `test-userspace`, host ASan/UBSan, source auditing and Doxygen pass for
-these foundations, including required-MWAITX/AUTO/masked execution after this
-change. Hostname downloads, native DNS interoperability, service
-configuration, native coalescing integration and libc integration remain pending. Numeric libc behavior
-is unchanged.
+`test-network-dns-service` runs the descriptor adapter against real native socket
+engines under ASan/UBSan; the same source runs in `test-userspace`. It covers
+CREATE publication, result offer cancellation/retry, EOF, policy generations,
+coalescing and cancellation of one waiter. The NIC multi-device fixture adds a
+real UDP/TCP loopback responder and requires `network-dns-live: PASS` on both provider
+incarnations. It checks scoped policy rights, mandatory CLOEXEC, poll, failed
+copyout, forced UDP-to-TCP fallback, capability-mode lookup and retained handle
+failure after provider retirement. These controlled tests do not qualify external
+DNS servers, hostname downloads or physical NIC DNS interoperability.
+
+
+The November 10, 2026 integration run passed the eight BIOS/UEFI × Intel/AMD ×
+single/multiple-remapping-unit NIC profiles on Ryzen KVM, plus a separate BIOS/AMD
+profile with both GCC LTO switches enabled. Native userspace and required-MWAITX,
+AUTO and masked-fallback service execution passed; Doxygen emitted no warnings.
+These are functional emulator results, not physical DNS or throughput measurements.
+
+## Native request descriptors
+
+`<tunix/resolver.h>` defines `tunix_resolve_start(query)`. The process's selected
+network context chooses an exact provider incarnation; lookup works in capability
+mode and grants no administration/NIC authority. No context or a retired context
+fails admission. A handle never reconnects to a replacement provider.
+
+New CREATEs hash the canonical name onto a logical owner; equivalent names share
+cache/pending work across applications. Type is omitted for NXDOMAIN reuse. Later
+commands route by the resulting endpoint identity. This does not pin any thread
+to a CPU or bypass view/generation keys.
+
+V1 accepts one IN A, AAAA, CNAME or PTR question, an uncompressed wire-label name,
+an optional absolute monotonic deadline and NONBLOCK. The label representation
+preserves opaque dots/NULs and rejects compression. AAAA lookup over an IPv4 DNS
+transport does not imply IPv6 connectivity. The returned read-only FD is always
+CLOEXEC and uses ordinary FD transfer/rights and endpoint quotas. Each owner has
+64 prepaid handles; upstream jobs/cache/waiters retain their separate bounds.
+
+CREATE reserves a handle; only the kernel's publication ACK starts the lookup.
+Lack of configured upstreams completes with UNAVAILABLE, not a hardcoded public
+resolver. Resource exhaustion after publication is an asynchronous RESOURCE
+result. `poll` reports completion. `read` requires space for the complete fixed
+result and returns exactly one owning result, followed by EOF. The result carries
+status, answer kind, minimum remaining TTL, canonical name and bounded address or
+target RRset. Unused output bytes are zero. A failed copyout cancels the read offer
+and preserves the result; TTL ages while it remains unread. EOF stays readable.
+
+Final close detaches that waiter; coalesced peers continue. Detached endpoint IDs
+never recycle, so late completions cannot reach a new handle. Jobs remain charged
+until producer registration retires, and TCP orphans/DMA have independent lifetime
+rules. Shutdown drains resolver producers before destroying native socket engines.
+The descriptor is distinct from a socket: socket-specific operations and direct
+socket enrollment cannot accidentally accept it. POSIX getaddrinfo/getnameinfo
+integration will wrap this API; it is not claimed yet.
+
+## Scoped DNS policy
+
+Use `TU_NET_RESOLVER` on an existing network management FD. `resolver.operation=0`
+snapshots `tunix_dns_config`; operation 1 replaces at its exact generation and
+requires CONFIGURE plus FD write rights. Outer cursor/count/generation are zero.
+Stale generations return EAGAIN and never partially apply. A successful replacement
+returns the new snapshot. Provider incarnation comes from the management FD, not
+from an application-supplied identity. Normal lookup never opens this descriptor.
+
+The initial policy has no upstreams. Up to eight static IPv4 address/port pairs
+may be configured; an optional interface/attachment pair restricts attempt
+admission to that current route. Zero pairs use ordinary routing. Upstream identity
+is not an additional capability. Per-link search and route-only policy and DHCP
+contributions need a later version/extension; this profile does not approximate
+them with one global search list.
+
+Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
+cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, 32 addresses,
+eight targets; eight groups, 32 waiters/group; four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 64 cache entries, 4-MiB logical
+cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
+The header names units explicitly. Snapshot before editing; retry/selection limits
+use their existing validation. Hard owner maxima are 8 groups, 32 waiters/group,
+8 jobs/turn and 4 wire events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
+TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
+zero cache entries/bytes disables cache insertion. Reductions do not revoke live
+jobs. Each descriptor supplies one pending-client identity and one request; active handles use the broker's existing per-UID quota
+in addition to owner capacity. There is no redundant per-client tuning field.
+
+Cold policy publication uses a short mutex only to copy values and a nonrecycled
+revision. Active owners refresh at turn boundaries; idle owners refresh on new
+admission. Inactive DNS adds no clock reads or waiter/session scans to ordinary
+packet turns. Retry/selection and upstreams remain frozen for active jobs; each revision uses a distinct cache and
+coalescing key. Per-turn budgets apply on refresh, and queued completions continue
+progressing even when admission is disabled. No packet-path global rendezvous,
+dedicated worker pin or filesystem read is introduced.
 
 
 Protocol references: [negative caching](https://www.rfc-editor.org/rfc/rfc2308)

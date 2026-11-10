@@ -6,6 +6,7 @@
 #include "../owner_matrix.hpp"
 #include "../tcp/server.hpp"
 #include "../direct/owner.hpp"
+#include "../resolver/service.hpp"
 #include "../internet/transport.hpp"
 #include "../../completion_notification.hpp"
 #include <tunix/service.h>
@@ -123,6 +124,7 @@ class Runtime {
         tcp::ReceivePool receive_pool;
         using Receive = tcp::ReceiveBuffer<1048576, tcp::PooledReceiveStorage<>>;
         tcp::Server<Worker, 64, Receive> streams;
+        resolver::Service<Worker> resolver;
         direct::Owner direct;
         pthread_t thread{};
         bool ready{}, failed{};
@@ -151,7 +153,8 @@ class Runtime {
                   r.receive_budget_,
                   [](void* p) { static_cast<Worker*>(p)->runtime.notify_refiller(); }, this,
                   [](void*) { return nic::Client::now(); }),
-              streams(i, r.tcp_directory_, *this, r.tokens_, &receive_pool) {
+              streams(i, r.tcp_directory_, *this, r.tokens_, &receive_pool),
+              resolver(*this, r.resolver_policy_) {
             if (!ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
                 fatal();
@@ -202,6 +205,34 @@ class Runtime {
                 }
             }
             return false;
+        }
+
+        uint64_t token() {
+            return runtime.tokens_.take();
+        }
+
+        uint64_t endpoint() {
+            return runtime.tokens_.endpoint(index);
+        }
+
+        bool admit(const resolver::Server& server, uint32_t& source) {
+            unsigned route = 0;
+            if (!select(server.address, 0, source, route))
+                return false;
+            if (!server.link)
+                return true;
+            if (server.address >> 24 == 127)
+                return server.link == 1 && server.generation == 1;
+            const auto& attachment = runtime.attachments_[route];
+            return attachment.interface == server.link &&
+                   attachment.generation == server.generation;
+        }
+
+        void request(resolver::Transport transport, socket::Message& m, uint64_t now) {
+            if (transport == resolver::Transport::udp)
+                server.request(m, true);
+            else
+                streams.request(m, now, true);
         }
 
         bool writable() {
@@ -404,7 +435,7 @@ class Runtime {
         }
 
         void publish(socket::Message& m) {
-            if (!m.state_sequence)
+            if (!m.state_sequence || resolver.observe(m))
                 return;
             const auto result = control(socket::Control::readiness, &m);
             if (result < 0 && errno != ENOENT)
@@ -413,8 +444,12 @@ class Runtime {
 
         void socket_request(socket::Message& m) {
             const bool listener = streams.is_listener(m.request.endpoint);
-            if ((m.request.operation == socket::Operation::create && m.request.argument[0] == 1) ||
-                streams.contains(m.request.endpoint))
+            if ((m.request.operation == socket::Operation::create && m.request.argument[0] == 3) ||
+                resolver.contains(m.request.endpoint))
+                resolver.request(m, nic::Client::now());
+            else if ((m.request.operation == socket::Operation::create &&
+                      m.request.argument[0] == 1) ||
+                     streams.contains(m.request.endpoint))
                 streams.request(m, nic::Client::now());
             else
                 server.request(m);
@@ -883,6 +918,13 @@ class Runtime {
                         fatal();
                 }
                 measurement.phase(profile::maintenance_ticks);
+                if (__atomic_load_n(&runtime.stop_, __ATOMIC_ACQUIRE))
+                    resolver.shutdown(nic::Client::now());
+                // Idle protocol modules add no clock reads or ledger scans to
+                // ordinary packet traffic. New admission refreshes cold policy.
+                if (!resolver.drained())
+                    work |=
+                        resolver.turn(nic::Client::now(), [&](socket::Message& m) { publish(m); });
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
                 streams.tick(nic::Client::now(), [&](socket::Message& m) { publish(m); });
@@ -905,10 +947,12 @@ class Runtime {
                                 fatal();
                 }
                 if (__atomic_load_n(&runtime.stop_, __ATOMIC_ACQUIRE) &&
-                    runtime.commands_[index].drained())
+                    runtime.commands_[index].drained() && resolver.drained())
                     break;
                 if (!work) {
                     uint64_t deadline = streams.next_deadline();
+                    if (resolver.next_deadline() < deadline)
+                        deadline = resolver.next_deadline();
                     for (const auto& out : pending)
                         if (out.packet && out.protocol != 6) {
                             const auto retry =
@@ -985,6 +1029,7 @@ class Runtime {
         }
     };
 
+    resolver::Policy resolver_policy_;
     Bindings<> bindings_;
     tcp::Directory<> tcp_directory_;
     Tokens tokens_;
@@ -1130,6 +1175,22 @@ class Runtime {
         if (m.version != TUNIX_NET_VERSION || m.size != sizeof(m) || m.flags || m.reserved ||
             m.count > 64 || m.provider != request.incarnation) {
             result.error = EINVAL;
+            return;
+        }
+        if (m.operation == TU_NET_RESOLVER) {
+            if (m.count || m.cursor || m.generation || m.quiet_remaining_ns ||
+                m.resolver.operation > 1)
+                result.error = EINVAL;
+            else if (m.resolver.operation == 1 && !(request.argument[0] & TUNIX_NET_CONFIGURE))
+                result.error = EPERM;
+            else if (m.resolver.operation == 1) {
+                result.error = resolver_policy_.replace(m.resolver);
+                if (!result.error)
+                    notify_all();
+            } else
+                resolver_policy_.snapshot(m.resolver);
+            if (!result.error)
+                result.payload_bytes = sizeof(m);
             return;
         }
         if (m.operation == TU_NET_TUNING) {
@@ -1508,10 +1569,17 @@ class Runtime {
             }
             // Copied calls and prepaid releases use independently bounded broker storage.
             // Wait for this exact owner's lane, never replay or drop a command.
-            const unsigned owner =
-                message->request.endpoint
-                    ? r.layout_.owner(message->request.endpoint)
-                    : unsigned(message->request.cookie & (r.layout_.count() - 1));
+            unsigned owner = message->request.endpoint
+                                 ? r.layout_.owner(message->request.endpoint)
+                                 : unsigned(message->request.cookie & (r.layout_.count() - 1));
+            if (!message->request.endpoint &&
+                message->request.operation == socket::Operation::create &&
+                message->request.argument[0] == 3 &&
+                message->request.payload_bytes == sizeof(tunix_resolve_query)) {
+                const auto& query = *reinterpret_cast<const tunix_resolve_query*>(message->data);
+                owner = unsigned(resolver::Service<Worker>::placement(query, r.fragment_seed_) &
+                                 (r.layout_.count() - 1));
+            }
             if (owner >= r.layout_.count())
                 r.workers_[0]->fatal();
             auto& lane = r.commands_[owner];

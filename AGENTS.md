@@ -462,11 +462,13 @@ a later failure may leave a prefix applied and must not trigger blind replay.
 Run test-network-work-schedule, test-network-tuning-tool, test-network-direct,
 the live one-item NIC matrix and required/AUTO/masked service profiles after changes.
 DNS wire/transaction/answer/cache/pending foundations live under `network/resolver/`; read docs/network-dns.md
-before extending them. They do not yet supply live DNS or libc hostname lookup.
+before extending them. Native asynchronous lookup FDs and scoped static policy
+are integrated; libc hostname lookup and boot policy loading remain pending.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
-`test-network-dns-pending`, `test-network-dns-sockets`, `test-network-dns-owner`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
+`test-network-dns-pending`, `test-network-dns-sockets`, `test-network-dns-owner`,
+`test-network-dns-service`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
 Transaction backends copy query bytes, reserve completion capacity, consume replies
 before RX retirement and use value-only attempt keys. No synchronous self-RPC.
 The native DNS socket adapter invokes owner-local engines directly, never libc
@@ -474,8 +476,11 @@ sockets/self-RPC. Only trusted calls select its internal cookie realm; no wire
 field selects it. Intercept internal endpoint readiness before FD publication,
 consume returned event views before the next poll/stop and retain TCP orphan
 backing independently of adapter slot retirement. The resolver Owner coordinator
-composes jobs/cache/pending state on a logical owner; normal service admission and
-owner-loop wiring remain pending. Keep a single alias-chain deadline and fresh
+composes jobs/cache/pending state on a logical owner. Service request descriptors
+reuse broker quotas and offers, with lookup starting only after CREATE ACK. DNS
+policy replacement uses the scoped management FD and a distinct generation, not
+the global route rendezvous. Require the live DNS marker in the NIC matrix;
+lookup must remain usable in capability mode. Keep a single alias-chain deadline and fresh
 wire identity for each followup; reset transactions and acknowledge producer
 retirement only after callbacks return. Deferred answers age TTL from the original
 completion timestamp. Run adapter/coordinator tests in host and native profiles.

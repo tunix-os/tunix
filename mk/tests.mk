@@ -57,6 +57,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS pending: coalescing, waiter deadlines, cancellation, quotas and producer retirement passed' \
 	  --require 'network DNS sockets: native UDP/TCP, scoped endpoints, offers, backpressure and framing passed' \
 	  --require 'network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed' \
+	  --require 'network DNS service: descriptor offers, policy and native transport passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2628,3 +2629,11 @@ $(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp test
 test: test-lto-toolchain
 test-lto-toolchain:
 	$(PYTHON) tests/lto_test.py
+
+.PHONY: test-network-dns-service
+test: test-network-dns-service
+test-network-dns-service: $(BUILD_DIR)/tests/network_dns_service_test
+	$<
+$(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -pthread -o "$@"

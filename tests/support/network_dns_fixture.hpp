@@ -47,6 +47,8 @@ struct Fixture {
         abort();
     }
 
+    uint64_t endpoint() { return tokens.endpoint(0); }
+
     uint64_t token() {
         return tokens.take();
     }

@@ -307,6 +307,8 @@ def run(args):
                         if args.multi and shared_counts != [96, 64]:
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
                         if args.multi:
+                            if text.count('network-dns-live: PASS') != 2:
+                                raise RuntimeError('missing live resolver descriptor qualification')
                             if [peer.datagrams for peer in udp] != [6, 3]:
                                 raise RuntimeError('missing independent UDP traffic on both NICs')
                             if text.count('nic-test: UDP lifecycle, timeouts, rights, quota and exec passed') != 2:

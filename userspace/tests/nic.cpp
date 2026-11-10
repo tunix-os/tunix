@@ -50,6 +50,7 @@ void check(bool okay, const char* why) {
 #include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
 #include "network_management_live.hpp"
+#include "network_resolver_live.hpp"
 #endif
 
 struct Client {
@@ -208,6 +209,7 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         }
         check(polled == 1 && got == 1 && byte == 1, "network delegated startup ready");
         network_management_live(service.scope);
+        const int old_resolver = network_resolver_live();
         if (count == 2) {
             const int tune_fd = tunix_network_management_open(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE);
             check(tune_fd >= 0, "fairness tuning capability");
@@ -289,6 +291,12 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
                   !WEXITSTATUS(status),
               "network probe service retirement");
         check(!retired_control->open, "provider loss closes exact socket mappings");
+        tunix_resolve_result old_result{};
+        pollfd resolver_lost{old_resolver, POLLIN, 0};
+        check(poll(&resolver_lost, 1, 0) == 1 && (resolver_lost.revents & POLLERR) &&
+                  read(old_resolver, &old_result, sizeof(old_result)) == -1 && errno == EIO,
+              "DNS retired handle cannot reconnect");
+        close(old_resolver);
         pollfd old{old_socket, POLLIN | POLLOUT, 0};
         check(poll(&old, 1, 0) == 1 && (old.revents & POLLERR) &&
                   send(old_socket, "x", 1, 0) == -1 && errno == EIO,

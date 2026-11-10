@@ -1,6 +1,7 @@
 #include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
 #include <tunix/network_context.h>
+#include <tunix/resolver.h>
 #include <tunix/network_management.h>
 #include <tunix/event.h>
 #include <tunix/network_service.h>
@@ -630,6 +631,10 @@ int tunix_network_management_open(unsigned rights) {
 
 int tunix_network_management(int descriptor, tunix_net_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 10, pointer(message), descriptor);
+}
+
+int tunix_resolve_start(const tunix_resolve_query* query) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 11, pointer(query), 0);
 }
 
 int socket(int domain, int type, int protocol) {

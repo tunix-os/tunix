@@ -7,8 +7,9 @@ DNS checked wire/name, TCP framing and owner-local retry/cancellation foundation
 are implemented, along with owned answer selection, continuation, a private
 result cache and bounded pending-request coalescing with independent waiters;
 contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
-coordinator are implemented and tested together with controlled packets. Normal owner-loop wiring, configuration,
-client/producer integration and DHCP/IPv6 remain pending.
+coordinator, normal owner-loop wiring, asynchronous resolver descriptors and scoped
+static policy are implemented with controlled native UDP qualification. Libc and
+boot-policy integration, per-link/search/learned policy and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -100,27 +101,17 @@ lease timers must not invoke the whole-service administrative rendezvous.
 1. Finish runtime qualification and telemetry/scaling measurements. The initial
    extraction, work-budget fairness tests and persistent tuning integration are
    implemented; detailed queue-age telemetry and scoped rendezvous remain pending.
-2. Add versioned resolver request/completion contracts and internal asynchronous
-   UDP/TCP submission. Preserve process network context and scoped lookup rights.
-   Do not reuse administrative admission for ordinary lookup: open_management
-   currently denies capability-mode callers. Lookup must work through an already
-   selected/delegated network context without granting configuration rights.
-   Existing copied administrative RPC also has a five-second bound; return an
-   admitted asynchronous lookup/result handle rather than blocking an owner or
-   retaining a broker command through the entire DNS retry interval.
-3. Wire the qualified native socket-engine adapter into normal owner loops,
-   including admitted job submission, readiness interception and event routing.
-   Wire codecs, retry, failover, questionless FORMERR/EDNS fallback and TCP framing
-   are implemented. Host UDP/TCP peers and native engine state tests pass; live
-   transport/Internet qualification remains pending.
-   Register RetryPolicy parameters through scoped configuration/sysctls when
-   introducing service admission. AAAA queries may use IPv4.
-4. Connect the qualified resolver owner coordinator to admitted client/completion
-   paths, then add per-link DNS/search/route-only policy. Shared lookups, independent
-   waiters, alias continuation, cache integration and producer retirement now run
-   together in the coordinator. Static policy takes precedence over learned
-   contributions; preserve exact view/configuration keys. Expose pending/cache/
-   retry/selection/work parameters through scoped controls at service admission.
+2. Native request FDs, internal UDP/TCP submission and scoped static controls are
+   implemented; contracts live in network-dns.md. Add boot-file/CLI policy plumbing
+   and broader external/physical qualification without changing lookup authority.
+3. Native UDP/TCP engines now run from normal owner loops with readiness
+   interception, bounded turns and producer retirement. Host and controlled native
+   UDP-to-TCP fallback pass. Extend external/physical transport qualification and
+   detailed fairness/telemetry coverage; AAAA questions may use IPv4 transport.
+4. Admission, completion, cache/coalescing and typed retry/selection/pending/cache/
+   work controls are integrated. Add per-link DNS/search/route-only policy and
+   static-versus-learned contribution precedence. Preserve exact view/configuration
+   keys and frozen live-job snapshots.
 5. Extend getaddrinfo/getnameinfo and add resolve diagnostics; keep numeric and
    localhost paths available without networking. Read hosts in the caller's
    filesystem namespace. Native DNS policy is canonical; resolv.conf gets explicit

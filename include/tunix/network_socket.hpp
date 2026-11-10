@@ -101,7 +101,8 @@ enum class Control : unsigned {
     capture_event,   ///< Signed provider captures advisory broker generation before scanning.
     wait_event,      ///< Park if scope still equals captured generation; address must be zero.
     management_open,
-    management_request
+    management_request,
+    resolver_start ///< Unprivileged lookup handle through the selected network context.
 };
 
 struct Message {
