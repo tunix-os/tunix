@@ -1,0 +1,229 @@
+#include <netdb.h>
+#include <tunix/resolver.h>
+#include <tunix/dns_text.hpp>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+namespace {
+const char *hosts = "", *services = "";
+
+struct File {
+    const char* text{};
+    size_t at{};
+    bool used{};
+} files[8];
+
+struct Wire {
+    tunix_resolve_result reply{};
+    bool used{};
+} wires[8];
+
+unsigned queries{}, opens{};
+bool provider = true;
+unsigned a_status{}, aaaa_status{}, ptr_status{}, aaaa_kind = TU_RESOLVE_POSITIVE;
+char last_question[NI_MAXHOST];
+#define CHECK(c)                                                                                   \
+    do {                                                                                           \
+        if (!(c)) {                                                                                \
+            printf("netdb lookup: failure at %d\n", __LINE__);                                     \
+            abort();                                                                               \
+        }                                                                                          \
+    } while (0)
+
+void reset() {
+    for (const auto& f : files)
+        CHECK(!f.used);
+    for (const auto& w : wires)
+        CHECK(!w.used);
+    hosts = services = "";
+    queries = opens = 0;
+    provider = true;
+    a_status = aaaa_status = ptr_status = 0;
+    aaaa_kind = TU_RESOLVE_POSITIVE;
+}
+
+unsigned length(addrinfo* p) {
+    unsigned n = 0;
+    for (; p; p = p->ai_next)
+        ++n;
+    return n;
+}
+}
+
+extern "C" int open(const char* path, int, ...) {
+    ++opens;
+    const char* data = !strcmp(path, "/etc/hosts")      ? hosts
+                       : !strcmp(path, "/etc/services") ? services
+                                                        : nullptr;
+    if (!data) {
+        errno = ENOENT;
+        return -1;
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        if (!files[i].used) {
+            files[i] = {data, 0, true};
+            return int(10 + i);
+        }
+    abort();
+}
+
+extern "C" int close(int fd) {
+    if (fd >= 100 && fd < 108) {
+        CHECK(wires[fd - 100].used);
+        wires[fd - 100].used = false;
+        return 0;
+    }
+    CHECK(fd >= 10 && fd < 18 && files[fd - 10].used);
+    files[fd - 10].used = false;
+    return 0;
+}
+
+extern "C" ssize_t read(int fd, void* out, size_t count) {
+    if (fd >= 100 && fd < 108) {
+        CHECK(wires[fd - 100].used && count >= sizeof(tunix_resolve_result));
+        memcpy(out, &wires[fd - 100].reply, sizeof(tunix_resolve_result));
+        return sizeof(tunix_resolve_result);
+    }
+    CHECK(fd >= 10 && fd < 18 && files[fd - 10].used);
+    auto& f = files[fd - 10];
+    size_t n = strlen(f.text + f.at);
+    if (n > count)
+        n = count;
+    memcpy(out, f.text + f.at, n);
+    f.at += n;
+    return ssize_t(n);
+}
+
+extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
+    ++queries;
+    CHECK(tunix::dns::decode(q->name, q->name_bytes, last_question, sizeof(last_question)));
+    if (!provider) {
+        errno = ENETUNREACH;
+        return -1;
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        if (!wires[i].used) {
+            wires[i] = {};
+            wires[i].used = true;
+            auto& r = wires[i].reply;
+            r.version = 1;
+            r.size = sizeof(r);
+            r.type = q->type;
+            r.kind = TU_RESOLVE_POSITIVE;
+            r.status = q->type == 1 ? a_status : q->type == 28 ? aaaa_status : ptr_status;
+            CHECK(tunix::dns::encode("canonical.example", r.canonical, r.canonical_bytes));
+            if (q->type == TU_RESOLVE_PTR) {
+                uint32_t n;
+                CHECK(tunix::dns::encode("reverse.example", r.targets[0], n));
+                r.targets_bytes[0] = uint16_t(n);
+                r.targets_count = 1;
+            } else {
+                r.addresses_count = 1;
+                CHECK(inet_pton(q->type == 1 ? AF_INET : AF_INET6,
+                                q->type == 1 ? "192.0.2.42" : "2001:db8::42", r.addresses[0]) == 1);
+                if (q->type == 28 && aaaa_kind != TU_RESOLVE_POSITIVE) {
+                    r.kind = aaaa_kind;
+                    r.addresses_count = 0;
+                }
+            }
+            return int(100 + i);
+        }
+    abort();
+}
+
+int main() {
+    reset();
+    hosts = "192.0.2.1 real.example Alias\n2001:db8::1 real.example alias\n";
+    services = "http 80/tcp www\nhttp 81/udp www\n";
+    addrinfo h{};
+    h.ai_flags = AI_CANONNAME;
+    addrinfo* list;
+    CHECK(!getaddrinfo("ALIAS.", "www", &h, &list) && length(list) == 4 && !queries);
+    CHECK(!strcmp(list->ai_canonname, "real.example"));
+    CHECK(ntohs(reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_port) == 80);
+    CHECK(ntohs(reinterpret_cast<sockaddr_in*>(list->ai_next->ai_addr)->sin_port) == 81);
+    freeaddrinfo(list);
+    reset();
+    h = {};
+    h.ai_flags = AI_CANONNAME;
+    CHECK(!getaddrinfo("native.example", "80", &h, &list) && length(list) == 4 && queries == 2);
+    CHECK(!strcmp(list->ai_canonname, "canonical.example"));
+    freeaddrinfo(list);
+    reset();
+    h.ai_family = AF_INET6;
+    h.ai_flags = AI_V4MAPPED;
+    aaaa_kind = TU_RESOLVE_NODATA;
+    CHECK(!getaddrinfo("native.example", "80", &h, &list) && length(list) == 2 &&
+          IN6_IS_ADDR_V4MAPPED(&reinterpret_cast<sockaddr_in6*>(list->ai_addr)->sin6_addr));
+    freeaddrinfo(list);
+    reset();
+    h.ai_flags = AI_V4MAPPED | AI_ALL;
+    CHECK(!getaddrinfo("native.example", "80", &h, &list) && length(list) == 4);
+    freeaddrinfo(list);
+    reset();
+    h = {};
+    h.ai_family = AF_INET;
+    a_status = TU_RESOLVE_TIMEOUT;
+    CHECK(getaddrinfo("native.example", nullptr, &h, &list) == EAI_AGAIN && !list);
+    reset();
+    provider = false;
+    CHECK(getaddrinfo("native.example", nullptr, &h, &list) == EAI_SYSTEM && errno == ENETUNREACH &&
+          !list);
+    CHECK(!getaddrinfo("LOCALHOST.", "80", &h, &list));
+    freeaddrinfo(list);
+    CHECK(!getaddrinfo("192.0.2.1", "80", &h, &list));
+    char host[NI_MAXHOST] = "untouched", service[NI_MAXSERV] = "untouched";
+    CHECK(getnameinfo(list->ai_addr, list->ai_addrlen, host, sizeof(host), nullptr, 0,
+                      NI_NAMEREQD) == EAI_SYSTEM &&
+          errno == ENETUNREACH);
+    provider = true;
+    CHECK(
+        !getnameinfo(list->ai_addr, list->ai_addrlen, host, sizeof(host), nullptr, 0, NI_NAMEREQD));
+    CHECK(!strcmp(host, "reverse.example") && !strcmp(last_question, "1.2.0.192.in-addr.arpa"));
+    strcpy(host, "untouched");
+    CHECK(getnameinfo(list->ai_addr, list->ai_addrlen, host, 2, service, sizeof(service), 0) ==
+              EAI_OVERFLOW &&
+          !strcmp(host, "untouched") && !strcmp(service, "untouched"));
+    hosts = "192.0.2.1 local.example local\n";
+    services = "http 80/tcp\n";
+    CHECK(!getnameinfo(list->ai_addr, list->ai_addrlen, host, sizeof(host), service,
+                       sizeof(service), 0) &&
+          !strcmp(host, "local.example") && !strcmp(service, "http"));
+    freeaddrinfo(list);
+    reset();
+    h = {};
+    h.ai_family = AF_INET;
+    h.ai_socktype = SOCK_STREAM;
+    hosts = "192.0.2.10 local.example\n";
+    CHECK(!getaddrinfo("local.example", nullptr, &h, &list));
+    CHECK(reinterpret_cast<unsigned char*>(
+              &reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_addr)[3] == 10);
+    freeaddrinfo(list);
+    hosts = "192.0.2.11 local.example\n";
+    CHECK(!getaddrinfo("local.example", nullptr, &h, &list));
+    CHECK(reinterpret_cast<unsigned char*>(
+              &reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_addr)[3] == 11);
+    freeaddrinfo(list); // No global cache survives a caller filesystem-view change.
+    char oversized[5000];
+    memset(oversized, 'x', sizeof(oversized));
+    oversized[sizeof(oversized) - 1] = 0;
+    memcpy(oversized, "192.0.2.11 local.example\n", 25);
+    hosts = oversized;
+    CHECK(getaddrinfo("local.example", nullptr, &h, &list) == EAI_SYSTEM && errno == EOVERFLOW &&
+          !list);
+    reset();
+    uint8_t wire[256];
+    uint32_t bytes;
+    char text[NI_MAXHOST];
+    CHECK(tunix::dns::encode("a\\046b.\\000x.example.", wire, bytes) &&
+          tunix::dns::decode(wire, bytes, text, sizeof(text)) &&
+          !strcmp(text, "a\\046b.\\000x.example"));
+    CHECK(!tunix::dns::encode("a..b", wire, bytes) && !tunix::dns::encode("a\\999", wire, bytes));
+    CHECK(!tunix::dns::encode("a\\0", wire, bytes));
+    puts("PASS: libc hostname/service lookup, mapped families, PTR, error and label boundaries");
+}

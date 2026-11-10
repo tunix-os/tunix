@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
+#include "netdb_lookup.hpp"
 
 namespace {
 constexpr int ai_known = AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST | AI_NUMERICSERV | AI_V4MAPPED |
@@ -11,14 +12,9 @@ constexpr int ni_known = NI_NUMERICHOST | NI_NUMERICSERV | NI_NOFQDN | NI_NAMERE
 struct Result {
     addrinfo info{}; // First field: freeaddrinfo releases exactly this allocation.
     sockaddr_storage address{};
-    char canonical[INET6_ADDRSTRLEN + 11]{};
 };
 
-struct Address {
-    int family;
-    uint8_t bytes[16]{};
-    uint32_t scope = 0;
-};
+using netdb::Address;
 
 bool number(const char* text, uint32_t maximum, uint32_t& value) {
     if (!*text)
@@ -117,10 +113,22 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
     if (hint.ai_flags & AI_ADDRCONFIG)
         return no_provider();
     uint32_t port = 0;
-    if (service && !number(service, 65535, port))
-        return (hint.ai_flags & AI_NUMERICSERV) ? EAI_NONAME : EAI_SERVICE;
-    Address addresses[2]{};
-    unsigned count = 0;
+    uint16_t ports[2]{};
+    bool protocols[2]{true, true};
+    if (service && !number(service, 65535, port)) {
+        if (hint.ai_flags & AI_NUMERICSERV)
+            return EAI_NONAME;
+        protocols[0] = protocols[1] = false;
+        const int error = netdb::services(service, 0, hint.ai_protocol, ports, protocols);
+        if (error)
+            return error;
+        if (!protocols[0] && !protocols[1])
+            return EAI_SERVICE;
+    } else
+        ports[0] = ports[1] = uint16_t(port);
+    netdb::Addresses resolved;
+    Address* addresses = resolved.values;
+    unsigned& count = resolved.count;
     if (!node) {
         if (hint.ai_family != AF_INET) {
             auto& address = addresses[count++];
@@ -138,28 +146,52 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
         }
     } else {
         auto& address = addresses[0];
-        if (parse(node, address))
-            return (hint.ai_flags & AI_NUMERICHOST) ? EAI_NONAME : no_provider();
-        count = 1;
-        if (hint.ai_family == AF_INET6 && address.family == AF_INET &&
-            (hint.ai_flags & AI_V4MAPPED)) {
-            memmove(address.bytes + 12, address.bytes, 4);
-            memset(address.bytes, 0, 10);
-            address.bytes[10] = address.bytes[11] = 255;
-            address.family = AF_INET6;
-        }
-        if (hint.ai_family != AF_UNSPEC && hint.ai_family != address.family)
-            return EAI_NONAME;
+        if (parse(node, address)) {
+            if (hint.ai_flags & AI_NUMERICHOST)
+                return EAI_NONAME;
+            const auto error = netdb::forward(node, hint.ai_family, hint.ai_flags, resolved);
+            if (error)
+                return error;
+        } else
+            count = 1;
     }
+    // Mapping is a family-selection rule, never an IPv6 connectivity claim.
+    bool have_v6 = false;
+    for (unsigned i = 0; i < count; ++i)
+        have_v6 |= addresses[i].family == AF_INET6;
+    unsigned selected = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        auto a = addresses[i];
+        if (hint.ai_family == AF_INET6 && a.family == AF_INET) {
+            if (!(hint.ai_flags & AI_V4MAPPED) || (have_v6 && !(hint.ai_flags & AI_ALL)))
+                continue;
+            memmove(a.bytes + 12, a.bytes, 4);
+            memset(a.bytes, 0, 10);
+            a.bytes[10] = a.bytes[11] = 255;
+            a.family = AF_INET6;
+        }
+        if (hint.ai_family != AF_UNSPEC && hint.ai_family != a.family)
+            continue;
+        addresses[selected++] = a;
+    }
+    count = selected;
+    if (!count)
+        return EAI_NONAME;
+    if (node && (hint.ai_flags & AI_CANONNAME) && !*resolved.canonical)
+        format(addresses[0], resolved.canonical, sizeof(resolved.canonical));
     addrinfo* first = nullptr;
     addrinfo** tail = &first;
     for (unsigned i = 0; i < count; ++i)
         for (int type = SOCK_STREAM; type <= SOCK_DGRAM; ++type) {
             const int protocol = type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
-            if ((hint.ai_socktype && hint.ai_socktype != type) ||
+            if (!protocols[type == SOCK_STREAM ? 0 : 1] ||
+                (hint.ai_socktype && hint.ai_socktype != type) ||
                 (hint.ai_protocol && hint.ai_protocol != protocol))
                 continue;
-            auto* entry = static_cast<Result*>(calloc(1, sizeof(Result)));
+            const auto canonical_bytes = !first && node && (hint.ai_flags & AI_CANONNAME)
+                                             ? strlen(resolved.canonical) + 1
+                                             : 0;
+            auto* entry = static_cast<Result*>(calloc(1, sizeof(Result) + canonical_bytes));
             if (!entry) {
                 freeaddrinfo(first);
                 return EAI_MEMORY;
@@ -172,26 +204,28 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
             if (addresses[i].family == AF_INET) {
                 sockaddr_in value{};
                 value.sin_family = AF_INET;
-                value.sin_port = htons(uint16_t(port));
+                value.sin_port = htons(ports[type == SOCK_STREAM ? 0 : 1]);
                 memcpy(&value.sin_addr, addresses[i].bytes, 4);
                 memcpy(&entry->address, &value, sizeof(value));
                 entry->info.ai_addrlen = sizeof(value);
             } else {
                 sockaddr_in6 value{};
                 value.sin6_family = AF_INET6;
-                value.sin6_port = htons(uint16_t(port));
+                value.sin6_port = htons(ports[type == SOCK_STREAM ? 0 : 1]);
                 memcpy(&value.sin6_addr, addresses[i].bytes, 16);
                 value.sin6_scope_id = addresses[i].scope;
                 memcpy(&entry->address, &value, sizeof(value));
                 entry->info.ai_addrlen = sizeof(value);
             }
-            if (!first && node && (hint.ai_flags & AI_CANONNAME)) {
-                format(addresses[i], entry->canonical, sizeof(entry->canonical));
-                entry->info.ai_canonname = entry->canonical;
+            if (canonical_bytes) {
+                entry->info.ai_canonname = reinterpret_cast<char*>(entry + 1);
+                memcpy(entry->info.ai_canonname, resolved.canonical, canonical_bytes);
             }
             *tail = &entry->info;
             tail = &entry->info.ai_next;
         }
+    if (!first)
+        return EAI_SERVICE;
     *result = first;
     return 0;
 }
@@ -223,12 +257,30 @@ int getnameinfo(const sockaddr* address, socklen_t length, char* host, socklen_t
     const bool want_host = host && host_size, want_service = service && service_size;
     if (!want_host && !want_service)
         return EAI_NONAME;
-    // Explicit numeric output bypasses reverse lookup, including NI_NAMEREQD.
-    if (want_host && (flags & NI_NAMEREQD) && !(flags & NI_NUMERICHOST))
-        return no_provider();
-    char numeric_host[INET6_ADDRSTRLEN + 11], numeric_service[11];
+    char numeric_host[NI_MAXHOST], numeric_service[NI_MAXSERV];
     format(value, numeric_host, sizeof(numeric_host));
     decimal(numeric_service, port);
+    if (want_host && !(flags & NI_NUMERICHOST)) {
+        char named[NI_MAXHOST];
+        const int error = netdb::reverse(value, named);
+        if (!error)
+            strcpy(numeric_host, named);
+        else if (flags & NI_NAMEREQD)
+            return error;
+        // NI_NOFQDN does not shorten remote names. Tunix has no configured local
+        // DNS domain yet; builtin localhost is already a short local name.
+    }
+    if (want_service && !(flags & NI_NUMERICSERV)) {
+        uint16_t ports[2]{};
+        bool found[2]{};
+        char named[NI_MAXSERV]{};
+        const int error = netdb::services(
+            nullptr, port, (flags & NI_DGRAM) ? IPPROTO_UDP : IPPROTO_TCP, ports, found, named);
+        if (error)
+            return error;
+        if (*named)
+            strcpy(numeric_service, named);
+    }
     if ((want_host && strlen(numeric_host) + 1 > host_size) ||
         (want_service && strlen(numeric_service) + 1 > service_size))
         return EAI_OVERFLOW;

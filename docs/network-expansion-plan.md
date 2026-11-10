@@ -8,8 +8,8 @@ are implemented, along with owned answer selection, continuation, a private
 result cache and bounded pending-request coalescing with independent waiters;
 contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
 coordinator, normal owner-loop wiring, asynchronous resolver descriptors and scoped
-static policy are implemented with controlled native UDP qualification. Libc and
-boot-policy integration, per-link/search/learned policy and DHCP/IPv6 remain pending.
+static policy, libc lookup, native tools and boot-policy integration are
+implemented. Per-link/search/learned policy and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -102,8 +102,8 @@ lease timers must not invoke the whole-service administrative rendezvous.
    extraction, work-budget fairness tests and persistent tuning integration are
    implemented; detailed queue-age telemetry and scoped rendezvous remain pending.
 2. Native request FDs, internal UDP/TCP submission and scoped static controls are
-   implemented; contracts live in network-dns.md. Add boot-file/CLI policy plumbing
-   and broader external/physical qualification without changing lookup authority.
+   implemented; contracts live in network-dns.md. Boot-file/CLI policy plumbing
+   is integrated; extend external/physical qualification without changing lookup authority.
 3. Native UDP/TCP engines now run from normal owner loops with readiness
    interception, bounded turns and producer retirement. Host and controlled native
    UDP-to-TCP fallback pass. Extend external/physical transport qualification and
@@ -112,11 +112,10 @@ lease timers must not invoke the whole-service administrative rendezvous.
    work controls are integrated. Add per-link DNS/search/route-only policy and
    static-versus-learned contribution precedence. Preserve exact view/configuration
    keys and frozen live-job snapshots.
-5. Extend getaddrinfo/getnameinfo and add resolve diagnostics; keep numeric and
-   localhost paths available without networking. Read hosts in the caller's
-   filesystem namespace. Native DNS policy is canonical; resolv.conf gets explicit
-   compatibility import/export, not competing writers. Update httpget to resolve
-   hostnames while preserving numeric overrides.
+5. Libc hosts/services, forward/reverse DNS, resolve and httpget integration are
+   implemented; contracts are in network-addresses.md. Add AI_ADDRCONFIG without
+   administrative admission, source-aware address sorting and local-domain policy.
+   Native config is canonical; compatibility import/export remains explicit.
 6. Qualify fairness, scaling, restart and actual hostname downloads. No initial
    DNSSEC validation, encrypted DNS, mDNS, LLMNR or public DNS server.
 

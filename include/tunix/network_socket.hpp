@@ -73,6 +73,11 @@ struct Address {
 /** UDP receive payload prefix; original length allows MSG_TRUNC reporting even
  * when the API returns only the copied byte count. flags bit0 means truncated.
  */
+/** Trusted owner-local UDP send hint. Public broker sends cannot select it.
+ * Atomic DF datagrams use no fragment-ID lease and fail if the path is too small.
+ */
+inline constexpr uint64_t internal_atomic_datagram = 4;
+
 struct Datagram {
     Address peer;
     uint32_t original_length;

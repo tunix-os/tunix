@@ -140,7 +140,7 @@ void answer_and_cancel() {
     assert(!s.finish(a, a).reply.error && !s.finish(b, b).reply.error);
     for (unsigned i = 0; i < 4; ++i)
         s.turn();
-    assert(s.f->sends == 1); // Two live request FDs coalesce on this owner.
+    assert(s.f->sends == 1 && s.f->atomic_sends); // Two live request FDs coalesce on this owner.
     assert(!s.operation(a, socket::Operation::release).reply.error);
     uint8_t response[1024];
     const auto size = s.f->output_size;

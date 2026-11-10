@@ -463,7 +463,8 @@ Run test-network-work-schedule, test-network-tuning-tool, test-network-direct,
 the live one-item NIC matrix and required/AUTO/masked service profiles after changes.
 DNS wire/transaction/answer/cache/pending foundations live under `network/resolver/`; read docs/network-dns.md
 before extending them. Native asynchronous lookup FDs and scoped static policy
-are integrated; libc hostname lookup and boot policy loading remain pending.
+are integrated, along with libc hostname/PTR lookup, caller-namespace hosts/services
+and native boot-file/tool policy. Search/route-only and learned policy remain pending.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
@@ -2217,11 +2218,12 @@ superblock; verify state explicitly before native writable admission.
 
 ## Randomness and spawn
 
-Internet address and numeric resolver APIs are documented in docs/network-addresses.md.
-Run test-libc-network and test-userspace after changing their parsing or ownership.
-Headers do not imply working Internet sockets. Stage 6 stack selection and proposed
-service integration are recorded in docs/network-service-plan.md; it supersedes
-the initial lwIP recommendation with a proposed scalable native FreeBSD port.
+Internet address/resolver APIs are documented in docs/network-addresses.md.
+Run test-libc-network, test-netdb-lookup, test-network-dns-tool and test-userspace
+after parsing/ownership changes; run the NIC matrix for libc/provider integration.
+Caller namespace files are never cached globally. DNS admission must not require
+management rights. Init uses ip dns load for optional native policy; resolv.conf
+is explicit import/export only. Keep numeric/localhost lookup independent of DNS.
 
 Read docs/random.md and docs/spawn.md before changing these APIs. Crypto lives
 in kernel/crypto; preserve the FreeBSD notice/provenance and consult LibreSSL

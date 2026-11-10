@@ -2334,7 +2334,7 @@ $(BUILD_DIR)/tests/httpget: userspace/tools/httpget.cpp
 
 .PHONY: test-httpget-live test-httpget-live-uefi
 test-httpget-live test-httpget-live-uefi: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(filter 1,$(HTTPGET_OWNER_PROFILE)),--httpget-owner-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(filter 1,$(HTTPGET_CAPTURE)),--httpget-capture) $(if $(filter 1,$(HTTPGET_OWNER_PROFILE)),--httpget-owner-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget-results"
 
@@ -2637,3 +2637,18 @@ test-network-dns-service: $(BUILD_DIR)/tests/network_dns_service_test
 $(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -pthread -o "$@"
+
+.PHONY: test-netdb-lookup
+test: test-netdb-lookup
+test-netdb-lookup:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CXX) $(NETWORK_HOST_FLAGS) -no-pie -Dopen=tunix_test_open -Dclose=tunix_test_close -Dread=tunix_test_read tests/netdb_lookup_test.cpp userspace/libc/inet.cpp userspace/libc/netdb.cpp -o "$(BUILD_DIR)/tests/netdb_lookup_test"
+	"$(BUILD_DIR)/tests/netdb_lookup_test"
+
+.PHONY: test-network-dns-tool
+test: test-network-dns-tool
+test-network-dns-tool: $(BUILD_DIR)/tests/network_dns_tool_test
+	$<
+$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp include/tunix/resolver.h include/tunix/dns_text.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

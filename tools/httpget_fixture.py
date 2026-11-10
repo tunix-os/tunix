@@ -2,6 +2,8 @@
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+import socket
+import struct
 import time
 from iommu_test import qmp_commands
 from smoke import SGR
@@ -48,6 +50,50 @@ def server():
         instance.shutdown()
         instance.server_close()
         thread.join()
+
+@contextlib.contextmanager
+def dns_server():
+    """Controlled DNS over the actual guest NIC/NAT path, with no external DNS."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(('127.0.0.1', 0))
+    sock.settimeout(.1)
+    stop = threading.Event()
+    queries = []
+    errors = []
+    def serve():
+        while not stop.is_set():
+            try:
+                packet, peer = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            try:
+                at, labels = 12, []
+                while packet[at]:
+                    size = packet[at]
+                    assert size <= 63
+                    labels.append(packet[at + 1:at + 1 + size])
+                    at += size + 1
+                at += 1
+                kind, klass = struct.unpack_from('!HH', packet, at)
+                at += 4
+                assert b'.'.join(labels) == b'tunix-http.test' and klass == 1 and kind == 1
+                queries.append(kind)
+                answer = bytes.fromhex('c00c000100010000001e0004') + bytes([10, 0, 2, 2])
+                response = packet[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + packet[12:at] + answer
+                sock.sendto(response, peer)
+            except Exception as error:
+                errors.append(error)
+                return
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield sock.getsockname()[1], queries
+    finally:
+        stop.set()
+        thread.join(2)
+        sock.close()
+        print(f'DNS fixture: received={len(queries)} errors={errors}', flush=True)
+        assert not thread.is_alive() and not errors, errors
 
 def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False):
     def command(line, expected=None):
@@ -129,6 +175,15 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
                      "migrations", "rx_frames", "tx_frames", "kicks"):
             command("sysctl net.profile_" + name, "net.profile_" + name + " =")
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
+    command('ip dns show', 'nameserver 10.0.2.3:53')
+    with dns_server() as (dns_port, queries):
+        command(f'ip dns set 10.0.2.2:{dns_port}')
+        command('ip dns show', f'nameserver 10.0.2.2:{dns_port}')
+        command('resolve -4 tunix-http.test', '10.0.2.2')
+        command(f'httpget -o /home/fetched.iso http://tunix-http.test:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
+        assert queries, 'missing actual NIC DNS exchange'
+    command('ip dns set 10.0.2.3')
+    command('ip dns show', 'nameserver 10.0.2.3:53')
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
     command('sync')

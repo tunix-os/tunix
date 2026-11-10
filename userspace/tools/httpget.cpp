@@ -1,6 +1,7 @@
 // Small streaming HTTP/1.x client. Framing follows RFC 9112 sections 6 and 7;
 // unsupported encodings, ambiguous lengths and incomplete bodies fail closed.
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <fcntl.h>
@@ -59,7 +60,7 @@ bool equal(const char* a, const char* b) {
     return *a == *b;
 }
 
-/** Bounded URL parser: no credentials, fragments, IPv6, escaping or DNS lookup.
+/** Bounded URL parser: no credentials, fragments, IPv6 or URL escaping.
  * Keep the original authority (including port) for the HTTP Host field. */
 struct Url {
     char authority[256]{}, host[256]{}, target[4096]{};
@@ -443,14 +444,29 @@ int httpget_main(int argc, char** argv) {
         fputs("httpget: expected an ASCII http://HOST[:PORT]/PATH URL\n", stderr);
         return 2;
     }
-    sockaddr_in peer{};
-    peer.sin_family = AF_INET;
-    peer.sin_port = htons(uint16_t(url.port));
-    if (inet_pton(AF_INET, address ? address : url.host, &peer.sin_addr) != 1) {
-        fputs(
-            "httpget: DNS is not implemented; supply --address IPv4 (URL hostname is retained in Host)\n",
-            stderr);
-        return 2;
+
+    struct Resolution {
+        addrinfo* list{};
+
+        ~Resolution() {
+            freeaddrinfo(list);
+        }
+    } resolved;
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICSERV | (address ? AI_NUMERICHOST : 0);
+    char port_text[6];
+    snprintf(port_text, sizeof(port_text), "%u", url.port);
+    const int lookup = getaddrinfo(address ? address : url.host, port_text, &hints, &resolved.list);
+    if (lookup) {
+        if (lookup == EAI_SYSTEM)
+            perror("httpget: lookup");
+        else
+            fprintf(stderr, "httpget: %s: %s\n", address ? address : url.host,
+                    gai_strerror(lookup));
+        return 1;
     }
     char filename[4096];
     if (!output) {
@@ -479,22 +495,30 @@ int httpget_main(int argc, char** argv) {
     uint64_t total = 0;
     const auto started = stamp();
     do {
-        socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd < 0) {
-            error = "socket creation";
-            break;
-        }
         const timeval interval{time_t(timeout), 0};
-        if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &interval, sizeof(interval)) ||
-            setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &interval, sizeof(interval))) {
-            error = "socket timeout setup";
-            break;
-        }
-        fprintf(stderr, "httpget: connecting to %s:%u\n", address ? address : url.host, url.port);
-        if (connect(socket_fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer))) {
+        for (auto* peer = resolved.list; peer; peer = peer->ai_next) {
+            socket_fd = socket(peer->ai_family, peer->ai_socktype, peer->ai_protocol);
+            if (socket_fd < 0) {
+                error = "socket creation";
+                break;
+            }
+            if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &interval, sizeof(interval)) ||
+                setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &interval, sizeof(interval))) {
+                error = "socket timeout setup";
+                break;
+            }
+            fprintf(stderr, "httpget: connecting to %s:%u\n", address ? address : url.host,
+                    url.port);
+            if (!connect(socket_fd, peer->ai_addr, peer->ai_addrlen)) {
+                error = nullptr;
+                break;
+            }
             error = "connect";
-            break;
+            close(socket_fd);
+            socket_fd = -1;
         }
+        if (socket_fd < 0 || error)
+            break;
         char request[4608];
         const int count = snprintf(
             request, sizeof(request),

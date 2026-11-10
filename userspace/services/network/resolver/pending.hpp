@@ -74,7 +74,8 @@ template <unsigned Groups = 64, unsigned PerGroup = 32> class Pending {
 public:
     /** Quotas affect new admissions; reductions never revoke accepted work.
      * Scan/reply/stop budgets remain nonzero so existing work always progresses.
-     * These are private parameters until registered by the native service adapter.
+     * The native adapter exposes bounded controls; its one-request handles use
+     * per-client=1 plus the broker's per-UID endpoint quota.
      */
     struct Policy {
         unsigned groups = Groups, waiters = PerGroup;

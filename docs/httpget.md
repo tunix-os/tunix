@@ -15,9 +15,11 @@ Without `-o`, the last URL path component is used in the current directory, or
 30); it is not a whole-download deadline. The client reports completion bytes
 and progress every 16 MiB. SIGINT/SIGTERM abort and remove its temporary output.
 
-DNS is not implemented yet. Use a numeric IPv4 URL, or supply `--address` with an
-IPv4 address resolved on the host. The original URL hostname and port remain in
-the HTTP `Host` field, allowing name-based virtual hosting:
+Hostnames use libc and the selected `network-srv` DNS policy; QEMU NAT roots load
+`10.0.2.3` automatically. `ip dns show` inspects the current policy and `ip dns load`
+applies `/etc/network/resolver.conf`. Numeric URLs bypass DNS, and `--address`
+provides an explicit numeric override. The original URL hostname and port remain
+in the HTTP Host header. For example:
 
 ```sh
 httpget --address SERVER_IPV4 -o /home/image.iso http://MIRROR_HOST/path/image.iso

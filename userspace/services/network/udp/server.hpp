@@ -30,7 +30,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
     unsigned owner_;
     Tokens& tokens_;
 
-    static bool fields(const socket::Request& r) {
+    static bool fields(const socket::Request& r, bool internal) {
         using Op = socket::Operation;
         switch (r.operation) {
         case Op::create:
@@ -41,7 +41,9 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
             return r.argument[0] <= 1 && !r.argument[1] &&
                    r.payload_bytes == sizeof(socket::Address);
         case Op::send:
-            return !(r.argument[0] & ~uint64_t(3)) && r.argument[1] <= 1 &&
+            return !(r.argument[0] &
+                     ~(uint64_t(3) | (internal ? socket::internal_atomic_datagram : 0))) &&
+                   r.argument[1] <= 1 &&
                    (!r.argument[1] || r.payload_bytes >= sizeof(socket::Address));
         case Op::receive:
             return r.argument[0] <= 8164 && !(r.argument[1] & ~uint64_t(7)) && !r.payload_bytes;
@@ -173,7 +175,7 @@ public:
         int error = 0;
         bool lease_busy = false;
         if (r.abi_version != socket::version || r.reserved || r.flags || !r.request || !r.cookie ||
-            r.payload_bytes > socket::maximum_payload || !fields(r)) {
+            r.payload_bytes > socket::maximum_payload || !fields(r, internal)) {
             error = EINVAL;
         } else if (r.operation == Op::create) {
             if (s || r.endpoint || r.argument[0] != 2 || r.argument[1] || r.payload_bytes)
@@ -314,8 +316,19 @@ public:
                 s->error = 0;
             }
             if (!error) {
-                error = transport_.send(route, source, destination, s->binding.port, port,
-                                        {m.data + prefix, r.payload_bytes - prefix});
+                const internet::Bytes payload{m.data + prefix, r.payload_bytes - prefix};
+                if (internal && (r.argument[0] & socket::internal_atomic_datagram)) {
+                    if constexpr (requires {
+                                      transport_.send_atomic(route, source, destination,
+                                                             s->binding.port, port, payload);
+                                  })
+                        error = transport_.send_atomic(route, source, destination, s->binding.port,
+                                                       port, payload);
+                    else
+                        error = ENOTSUP;
+                } else
+                    error =
+                        transport_.send(route, source, destination, s->binding.port, port, payload);
                 if (!error)
                     m.reply.result = r.payload_bytes - prefix;
             }

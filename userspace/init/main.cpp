@@ -1844,6 +1844,19 @@ extern "C" int main(int argc, char** argv, char**) {
                     !WIFEXITED(status) || WEXITSTATUS(status))
                     print("init: network tuning failed; defaults/partial values retained\n");
             }
+            if (!access("/etc/network/resolver.conf", R_OK)) {
+                const auto loader = fork();
+                if (!loader) {
+                    char name[] = "ip", dns[] = "dns", load[] = "load";
+                    char* arguments[]{name, dns, load, nullptr};
+                    execve("/recovery/bin/ip", arguments, nullptr);
+                    _exit(127);
+                }
+                int status = 0;
+                if (loader <= 0 || waitpid(loader, &status, 0) != loader || !WIFEXITED(status) ||
+                    WEXITSTATUS(status))
+                    print("init: DNS policy failed; previous snapshot retained\n");
+            }
             const bool has_policy = !access("/etc/network/interfaces", R_OK);
             if (has_policy) {
                 const auto configure = fork();

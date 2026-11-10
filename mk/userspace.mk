@@ -336,10 +336,10 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
-$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
--include $(BUILD_DIR)/userspace/tools/sysctl.d $(BUILD_DIR)/userspace/tools/fsbench.d $(BUILD_DIR)/userspace/tools/httpget.d $(BUILD_DIR)/userspace/tools/netcat.d $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d
+-include $(BUILD_DIR)/userspace/tools/sysctl.d $(BUILD_DIR)/userspace/tools/fsbench.d $(BUILD_DIR)/userspace/tools/httpget.d $(BUILD_DIR)/userspace/tools/netcat.d $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d $(BUILD_DIR)/userspace/tools/network_dns.d
 
 -include $(BUILD_DIR)/userspace/libc/loader.d
 
@@ -401,7 +401,7 @@ $(BUILD_DIR)/userspace/libc/memory_bootstrap.o: private USER_FLAGS += -mgeneral-
 test-libc-network: native-libc
 	@mkdir -p "$(BUILD_DIR)/tests"
 	$(HOST_CC) -std=c11 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -nostdinc -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude -c tests/libc_network_test.c -o "$(BUILD_DIR)/tests/libc_network_test.o"
-	$(HOST_CXX) -std=c++20 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude userspace/libc/inet.cpp userspace/libc/netdb.cpp "$(BUILD_DIR)/tests/libc_network_test.o" -o "$(BUILD_DIR)/tests/libc_network_test"
+	$(HOST_CXX) -std=c++20 -ffreestanding -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -nostdinc -isystem "$(shell $(HOST_CXX) -print-file-name=include)" -Iuserspace/include -Iinclude userspace/libc/inet.cpp userspace/libc/netdb.cpp tests/support/netdb_no_provider.cpp "$(BUILD_DIR)/tests/libc_network_test.o" -o "$(BUILD_DIR)/tests/libc_network_test"
 	"$(BUILD_DIR)/tests/libc_network_test"
 
 $(BUILD_DIR)/userspace/tests/libc_network.o: tests/libc_network_test.c $(BUILD_DIR)/userspace/flags tools/native-cc.py
@@ -424,7 +424,7 @@ $(BUILD_DIR)/tests/inet_differential_test: tests/inet_differential_test.cpp $(BU
 .PHONY: test-netdb-allocation
 test-netdb-allocation:
 	@mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CXX) $(NETWORK_HOST_FLAGS) -no-pie tests/netdb_allocation_test.cpp userspace/libc/inet.cpp userspace/libc/netdb.cpp -Wl,--wrap=calloc,--wrap=free -o "$(BUILD_DIR)/tests/netdb_allocation_test"
+	$(HOST_CXX) $(NETWORK_HOST_FLAGS) -no-pie tests/netdb_allocation_test.cpp userspace/libc/inet.cpp userspace/libc/netdb.cpp tests/support/netdb_no_provider.cpp -Wl,--wrap=calloc,--wrap=free -o "$(BUILD_DIR)/tests/netdb_allocation_test"
 	"$(BUILD_DIR)/tests/netdb_allocation_test"
 
 $(BUILD_DIR)/userspace/tests/network_runtime.o: tests/network_runtime_test.cpp $(wildcard userspace/services/network/*.hpp) $(BUILD_DIR)/userspace/flags

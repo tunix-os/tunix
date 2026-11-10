@@ -3,8 +3,8 @@
 `network-srv` provides a native asynchronous resolver on its existing socket owners.
 Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
 are integrated with ordinary UDP/TCP engines. The application API and typed
-policy controls are described below. Libc hostname resolution, boot policy-file
-loading, search/route-only domains and learned DHCP policy remain pending.
+policy controls are described below. Libc hostname/reverse lookup, native configuration tools and boot-file loading
+are integrated. Search/route-only domains and learned DHCP policy remain pending.
 
 ## Names and packet views
 
@@ -200,7 +200,12 @@ TCP handles partial writes, split length prefixes/bodies, multiple coalesced fra
 connection failure and EOF. Buffered suffixes request another owner turn without
 waiting for a new readiness edge. Oversized/truncated UDP input fails explicitly;
 it cannot become a successful partial DNS answer. Ordinary EDNS policy advertises
-at most 4096 bytes. Stop releases local endpoint registration; the native TCP engine
+at most 4096 bytes. DNS queries use a trusted owner-local atomic-DF hint:
+queries are bounded to 512 bytes, avoid fragment-ID leases and do not wait for
+the provider-restart quiet period used by fragmentable UDP. Oversized paths
+report EMSGSIZE through the owner error lane. Public socket requests cannot
+select this internal hint; ordinary fragmentable UDP keeps its existing gates.
+Stop releases local endpoint registration; the native TCP engine
 retains orphan connections and retransmit bytes until protocol retirement. Slot
 reuse cannot reclaim those buffers or any NIC/DMA backing.
 
@@ -381,8 +386,8 @@ never recycle, so late completions cannot reach a new handle. Jobs remain charge
 until producer registration retires, and TCP orphans/DMA have independent lifetime
 rules. Shutdown drains resolver producers before destroying native socket engines.
 The descriptor is distinct from a socket: socket-specific operations and direct
-socket enrollment cannot accidentally accept it. POSIX getaddrinfo/getnameinfo
-integration will wrap this API; it is not claimed yet.
+socket enrollment cannot accidentally accept it. Libc getaddrinfo/getnameinfo wrap this API; their supported subset is documented
+in [Internet address APIs](network-addresses.md).
 
 ## Scoped DNS policy
 
@@ -423,3 +428,48 @@ dedicated worker pin or filesystem read is introduced.
 
 Protocol references: [negative caching](https://www.rfc-editor.org/rfc/rfc2308)
 and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).
+
+## Configuration files and tools
+
+`ip dns show` inspects this exact provider. `set IPv4[:PORT]...` replaces its
+upstream list, `clear` removes upstreams, and `option NAME VALUE` changes one
+`tunix_dns_config` parameter. Names match header fields, including `_ns` units;
+related limits are validated atomically by the provider. Existing scoped entries
+can be inspected; the initial CLI creates unscoped entries only.
+
+`ip dns load [FILE]` defaults to `/etc/network/resolver.conf`. It preflights the
+whole file, then replaces one exact-generation snapshot. Supported lines are
+`nameserver IPv4[:PORT]` and `option NAME VALUE`, with whitespace/# comments.
+The file caps at 64 KiB and lines at 4095 bytes. Unknown directives, malformed
+values or provider validation errors leave the previous policy unchanged. A load
+replaces all servers and retains snapshot options unless explicitly overridden.
+It is not a live file watcher. Init loads the optional file after selecting the
+provider and before interface setup; service restart requires reapplication.
+
+`ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4 policy from
+`/etc/resolv.conf`; unsupported search/domain/options/IPv6 directives fail.
+`ip dns export-resolv` prints nameserver lines to stdout and refuses scoped or
+nonstandard-port entries that resolv.conf cannot represent. Compatibility files
+never become an independent policy writer.
+
+Fresh QEMU NAT roots configure `nameserver 10.0.2.3`, the QEMU DNS forwarder.
+Other fresh roots contain a commented empty policy. Existing disk roots are not
+silently rewritten. `resolve [-4|-6] NAME` prints addresses; `resolve -r ADDRESS`
+uses PTR lookup. `httpget` now resolves IPv4 hostnames and tries returned addresses;
+`--address` remains a numeric override and preserves the URL Host header.
+
+The hostname integration tests caught a cold-start interaction: fragmentable DNS
+queries could wait behind the normal two-minute IPv4 ID-recovery gate, while
+atomic TCP downloads already worked. The internal DF query path fixes this
+without lowering the fragmentable-traffic gate. A cold BIOS/AMD NIC/NAT capture
+verified a checksummed DF UDP query/reply and an 8-MiB hostname download before
+that gate expired (the last pre-lookup snapshot reported 53.493 seconds remaining).
+Captures are
+functional packet evidence, not a network throughput comparison.
+
+The November 10 libc/tool follow-up passed host sanitizer/peer tests, the eight
+NIC profiles, a full kernel/user LTO NIC run, native userspace, required-MWAITX,
+AUTO and masked execution, and BIOS/AMD plus UEFI/Intel NIC/NAT hostname downloads
+with persisted-byte and clean-e2fsck checks. Doxygen emitted no warnings. External
+DNS servers, physical N100 DNS, scaling/fairness measurement and the remaining
+per-link/search/learned policy are still separate qualification/implementation work.

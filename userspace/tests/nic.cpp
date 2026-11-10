@@ -18,6 +18,8 @@
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
 #include <tunix/network_management.h>
+#include <netdb.h>
+#include <tunix/dns_text.hpp>
 #include <tunix/network_direct.hpp>
 #include <tunix/service.h>
 #include <tunix/capability.h>

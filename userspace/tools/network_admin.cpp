@@ -237,6 +237,8 @@ int interface_command(int argc, char** argv, bool up) {
 }
 }
 
+int network_dns_main(int, char**);
+
 int network_admin_main(int argc, char** argv) {
     const char* executable = strrchr(argv[0], '/');
     executable = executable ? executable + 1 : argv[0];
@@ -254,9 +256,13 @@ int network_admin_main(int argc, char** argv) {
         puts("       ip addr add|del ADDRESS/PREFIX dev NAME");
         puts("       ip route add|del PREFIX|default [via GATEWAY] dev NAME [metric N]");
         puts("       ip neigh flush  (all admitted interfaces)");
+        puts("       ip dns show|set IPv4[:PORT]...|clear|option NAME VALUE|load [FILE]");
+        puts("       ip dns import-resolv [FILE]|export-resolv");
         return 0;
     }
     const char* object = argv[at++];
+    if (!strcmp(object, "dns"))
+        return json ? 2 : network_dns_main(argc - at + 1, argv + at - 1);
     const unsigned kind = !strcmp(object, "link")    ? TU_NET_LINK
                           : !strcmp(object, "addr")  ? TU_NET_ADDRESS
                           : !strcmp(object, "route") ? TU_NET_ROUTE

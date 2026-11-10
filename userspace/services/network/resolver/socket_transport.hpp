@@ -146,6 +146,8 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
         }
         if (s.sent < s.size) {
             prepare(s, m, socket::Operation::send);
+            if (s.transport == Transport::udp)
+                m.request.argument[0] = socket::internal_atomic_datagram;
             m.request.payload_bytes = s.size - s.sent;
             memcpy(m.data, s.query + s.sent, m.request.payload_bytes);
             invoke(s, m, now);

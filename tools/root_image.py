@@ -64,6 +64,12 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
                    '#     address 192.168.1.10/24\n#     gateway 192.168.1.1\n')
     (tree / 'etc/network/interfaces').write_text(policy)
     (tree / 'etc/network/interfaces').chmod(0o644)
+    (tree / 'etc/network/resolver.conf').write_text(
+        'nameserver 10.0.2.3\n' if network == 'user' else '# Static DNS policy; use ip dns load after editing.\n')
+    (tree / 'etc/hosts').write_text('127.0.0.1 localhost\n::1 localhost\n')
+    (tree / 'etc/services').write_text('http 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
+    for path in ('etc/network/resolver.conf', 'etc/hosts', 'etc/services'):
+        (tree / path).chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     return inventory
@@ -188,7 +194,7 @@ def update_tools(path, programs):
             shutil.copyfileobj(disk, out)
         commands = []
         binaries = {name: 'process.elf' for name in
-                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl')}
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name

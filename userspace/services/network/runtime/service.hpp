@@ -87,6 +87,7 @@ class Runtime {
         typename Pool::Pin packet;
         uint8_t protocol = 17;
         unsigned interface{};
+        bool atomic{}; ///< Trusted small datagrams may use DF without fragment IDs.
     };
 
     struct FrameInput {
@@ -245,7 +246,7 @@ class Runtime {
         }
 
         int send(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
-                 uint16_t destination_port, internet::Bytes bytes) {
+                 uint16_t destination_port, internet::Bytes bytes, bool atomic = false) {
             uint8_t packet[8192];
             const auto size = udp::encode(source, destination, source_port, destination_port, bytes,
                                      packet, sizeof(packet));
@@ -254,9 +255,14 @@ class Runtime {
             auto pin = pool.create(packet, size);
             if (!pin)
                 return EAGAIN;
-            Output output{source, destination, static_cast<Pool::Pin&&>(pin), 17, route};
+            Output output{source, destination, static_cast<Pool::Pin&&>(pin), 17, route, atomic};
             const auto owner = index % runtime.groups_[route];
             return runtime.push(runtime.output_[index][owner], output, owner) ? 0 : EAGAIN;
+        }
+
+        int send_atomic(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
+                        uint16_t destination_port, internet::Bytes bytes) {
+            return send(route, source, destination, source_port, destination_port, bytes, true);
         }
 
         uint32_t random() {
@@ -627,18 +633,19 @@ class Runtime {
                     // A descheduled owner may have an old timer snapshot.
                     // Age prior work before assigning a new packet deadline.
                     internet->tick(nic::Client::now());
-                    const auto result = internet->send(out.destination, out.protocol,
-                                                       {out.packet.data(), out.packet.size()},
-                                                       out.protocol == 6, {}, out.source);
+                    const auto result = internet->send(
+                        out.destination, out.protocol, {out.packet.data(), out.packet.size()},
+                        out.protocol == 6 || out.atomic, {}, out.source);
                     if (result != internet::Owner::Send::full) {
                         if (result != internet::Owner::Send::accepted) {
-                            if (out.protocol != 6 || result != internet::Owner::Send::too_large)
+                            if (result != internet::Owner::Send::too_large)
                                 fatal();
                             tcp::Binding binding;
                             const tcp::Tuple tuple{out.source, out.destination,
                                                    internet::read16(out.packet.data()),
                                                    internet::read16(out.packet.data() + 2)};
-                            if (runtime.tcp_directory_.lookup(tuple, binding)) {
+                            if (out.protocol == 6 &&
+                                runtime.tcp_directory_.lookup(tuple, binding)) {
                                 Error notification{binding.endpoint,
                                                    EMSGSIZE,
                                                    tuple.peer,
@@ -650,6 +657,17 @@ class Runtime {
                                                    6};
                                 (void)runtime.push(runtime.errors_[index][binding.owner],
                                                    notification, binding.owner);
+                            } else if (out.protocol == 17) {
+                                Binding datagram;
+                                if (runtime.bindings_.lookup(1, tuple.local, tuple.local_port,
+                                                             tuple.peer, tuple.peer_port,
+                                                             datagram)) {
+                                    Error notification{datagram.endpoint, EMSGSIZE,    tuple.peer,
+                                                       tuple.peer_port,   tuple.local, 0,
+                                                       tuple.local_port};
+                                    (void)runtime.push(runtime.errors_[index][datagram.owner],
+                                                       notification, datagram.owner);
+                                }
                             }
                         }
                         out.packet.reset();
@@ -954,7 +972,7 @@ class Runtime {
                     if (resolver.next_deadline() < deadline)
                         deadline = resolver.next_deadline();
                     for (const auto& out : pending)
-                        if (out.packet && out.protocol != 6) {
+                        if (out.packet && out.protocol != 6 && !out.atomic) {
                             const auto retry =
                                 ids.retry_deadline(1, out.source, nic::Client::now());
                             if (retry < deadline)

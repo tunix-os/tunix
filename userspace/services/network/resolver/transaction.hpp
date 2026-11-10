@@ -110,8 +110,8 @@ struct Attempt {
 };
 
 /** Snapshotted per-transaction policy; nanosecond intervals use monotonic time.
- * These are private defaults, not yet registered sysctls. Runtime admission will
- * validate/configure them without changing already admitted transaction policy.
+ * Native policy snapshots expose these defaults. Admission validates complete
+ * replacements without changing already admitted transaction policy.
  */
 struct RetryPolicy {
     uint64_t timeout_ns = 5000000000ull;

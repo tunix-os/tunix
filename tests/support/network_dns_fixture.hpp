@@ -24,7 +24,7 @@ struct Fixture {
     bool room = true, admitted = true;
     uint32_t entropy = 4321;
     uint64_t udp_id{}, tcp_id{}, last_cookie{};
-    unsigned sends{}, releases{}, requests{}, rng_calls{};
+    unsigned sends{}, releases{}, requests{}, rng_calls{}, atomic_sends{};
     void* observer{};
     bool (*observe_state)(void*, const socket::Message&){};
 
@@ -91,6 +91,12 @@ struct Fixture {
         output_size = bytes.size;
         ++sends;
         return 0;
+    }
+
+    int send_atomic(unsigned route, uint32_t source, uint32_t dest, uint16_t port,
+                    uint16_t peer_port, internet::Bytes bytes) {
+        ++atomic_sends;
+        return send(route, source, dest, port, peer_port, bytes);
     }
 
     bool emit(uint32_t, uint32_t, tcp::Header h, tcp::Options, internet::Bytes bytes) {

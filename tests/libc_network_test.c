@@ -80,7 +80,7 @@ int main(void) {
     CHECK(!getnameinfo(list->ai_addr, list->ai_addrlen, text, sizeof(text), NULL, 0,
                        NI_NUMERICHOST | NI_NAMEREQD) && !strcmp(text, "2001:db8::5"));
     CHECK(getnameinfo(list->ai_addr, list->ai_addrlen, text, sizeof(text), NULL, 0,
-                      NI_NAMEREQD) == EAI_SYSTEM && errno == ENOSYS);
+                      NI_NAMEREQD) == EAI_SYSTEM && errno == ENETUNREACH);
     char host[NI_MAXHOST], service[NI_MAXSERV];
     CHECK(!getnameinfo(list->ai_addr, list->ai_addrlen, host, sizeof(host), service,
                        sizeof(service), NI_NUMERICHOST | NI_NUMERICSERV));
@@ -122,7 +122,7 @@ int main(void) {
     hints.ai_flags = AI_NUMERICHOST;
     CHECK(getaddrinfo("example.invalid", "80", &hints, &list) == EAI_NONAME && !list);
     hints.ai_flags = 0;
-    CHECK(getaddrinfo("example.invalid", "80", &hints, &list) == EAI_SYSTEM && errno == ENOSYS &&
+    CHECK(getaddrinfo("example.invalid", "80", &hints, &list) == EAI_SYSTEM && errno == ENETUNREACH &&
           !list);
     hints.ai_flags = AI_ADDRCONFIG;
     CHECK(getaddrinfo("127.0.0.1", "80", &hints, &list) == EAI_SYSTEM && errno == ENOSYS);

@@ -36,14 +36,17 @@ struct addrinfo {
 #ifdef __cplusplus
 extern "C" {
 #endif
-/** Numeric-only until a resolver provider is installed. Each result list is owned.
- * Hostnames without AI_NUMERICHOST and AI_ADDRCONFIG return EAI_SYSTEM/ENOSYS.
- * @see network-addresses.md
+/** Caller-namespace hosts/services, builtin localhost and selected-context DNS.
+ * Lists are independently owned; freeaddrinfo releases all results. Numeric
+ * flags bypass the corresponding lookup. AI_ADDRCONFIG and interface-name
+ * zone IDs remain unsupported; see network-addresses.md and network-dns.md.
  */
 int getaddrinfo(const char*, const char*, const struct addrinfo*, struct addrinfo**);
 void freeaddrinfo(struct addrinfo*);
 const char* gai_strerror(int);
-/** Numeric fallback; NI_NAMEREQD cannot succeed without a name provider. */
+/** Hosts/PTR reverse lookup with numeric fallback, or NI_NAMEREQD errors.
+ * Both output capacities are checked before either result is copied.
+ */
 int getnameinfo(const struct sockaddr*, socklen_t, char*, socklen_t, char*, socklen_t, int);
 #ifdef __cplusplus
 }

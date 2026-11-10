@@ -49,6 +49,13 @@ void pressure_and_realm() {
     ack.request.argument[1] = external.reply.token;
     f->datagrams.request(ack);
     assert(!ack.reply.error);
+    auto forbidden = ack;
+    forbidden.request.operation = socket::Operation::send;
+    forbidden.request.request = f->token();
+    forbidden.request.argument[0] = socket::internal_atomic_datagram;
+    forbidden.request.argument[1] = 0;
+    f->datagrams.request(forbidden);
+    assert(forbidden.reply.error == EINVAL); // Trusted transport hint is not a public wire flag.
     ack.request.operation = socket::Operation::release;
     ack.request.request = f->token();
     ack.request.argument[0] = ack.request.argument[1] = 0;

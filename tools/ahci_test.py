@@ -324,7 +324,7 @@ def run(args):
         if args.httpget:
             command[-1] += ',netdev=httpwire'
             command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
-            if args.httpget_profile:
+            if args.httpget_profile or args.httpget_capture:
                 command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
             command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
@@ -640,6 +640,7 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--httpget-size-mib', type=int, default=8, choices=range(1, 257))
     parser.add_argument('--httpget-owner-profile', action='store_true', help='Collect opt-in network owner counters')
+    parser.add_argument('--httpget-capture', action='store_true', help='Capture NIC packets without performance profiling')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')

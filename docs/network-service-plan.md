@@ -43,7 +43,9 @@ Initial functional scope:
 
 Excluded initially: IPv6 packets, PF/IPFW, NAT, IPsec, tunnels, multicast routing,
 IGMP, bridging, DHCP, DNS, dynamic routing, general raw sockets and TCP offload.
-DNS remains later work for the original libc/network plan. Protocol-required
+DNS was excluded from this initial transport stage; its implemented interfaces
+and remaining expansion work are in network-dns.md and network-expansion-plan.md.
+Protocol-required
 input validation and bounded abuse resistance are not optional firewall features.
 Unsupported IP options need an explicit standards-based reject/ignore policy;
 compiling out an extension must never bypass validation or required errors.

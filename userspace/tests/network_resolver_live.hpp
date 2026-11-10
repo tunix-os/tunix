@@ -1,5 +1,3 @@
-#include <tunix/resolver.h>
-
 /** Real broker/owner/UDP loopback execution. This responder supplies controlled
  * bytes through ordinary socket FDs, not a private resolver test hook. */
 static int network_resolver_live() {
@@ -102,10 +100,40 @@ static int network_resolver_live() {
                       packet[6] = 0;
                       packet[7] = 1;
                       packet[8] = packet[9] = packet[10] = packet[11] = 0;
-                      const uint8_t answer[]{0xc0, 12, 0, 1, 0,   1, 0, 0,
-                                             0,    30, 0, 4, 192, 0, 2, 42};
-                      memcpy(packet + at, answer, sizeof(answer));
-                      at += sizeof(answer);
+                      const auto question_end = at;
+                      const unsigned type = (unsigned(packet[at - 4]) << 8) | packet[at - 3];
+                      packet[at++] = 0xc0;
+                      packet[at++] = 12;
+                      packet[at++] = 0;
+                      packet[at++] = uint8_t(type);
+                      packet[at++] = 0;
+                      packet[at++] = 1;
+                      packet[at++] = 0;
+                      packet[at++] = 0;
+                      packet[at++] = 0;
+                      packet[at++] = 30;
+                      uint8_t data[256]{};
+                      uint32_t length = 0;
+                      if (type == TU_RESOLVE_A) {
+                          data[0] = 192;
+                          data[2] = 2;
+                          data[3] = 42;
+                          length = 4;
+                      } else if (type == TU_RESOLVE_AAAA) {
+                          data[0] = 0x20;
+                          data[1] = 1;
+                          data[2] = 0xd;
+                          data[3] = 0xb8;
+                          data[15] = 42;
+                          length = 16;
+                      } else
+                          check(type == TU_RESOLVE_PTR &&
+                                    tunix::dns::encode("native.example", data, length),
+                                "DNS PTR fixture type");
+                      packet[at++] = uint8_t(length >> 8);
+                      packet[at++] = uint8_t(length);
+                      memcpy(packet + at, data, length);
+                      at += length;
                       if (tcp) {
                           uint8_t framed[1026];
                           framed[0] = uint8_t(at >> 8);
@@ -123,7 +151,7 @@ static int network_resolver_live() {
                           // adapter hook or a host-side TCP implementation.
                           packet[2] |= 2;
                           packet[7] = 0;
-                          at -= sizeof(answer);
+                          at = question_end;
                           check(sendto(s.fd, packet, at, 0, reinterpret_cast<sockaddr*>(&peer),
                                        size) == ssize_t(at),
                                 "DNS truncated UDP answer");
@@ -163,6 +191,20 @@ static int network_resolver_live() {
           "DNS result retained after failed copyout");
     check(read(fd, &result, sizeof(result)) == 0, "DNS one-result EOF");
     close(fd);
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_CANONNAME;
+    addrinfo* list = nullptr;
+    check(!getaddrinfo("native.example", "80", &hints, &list) && list && list->ai_next &&
+              !list->ai_next->ai_next && !strcmp(list->ai_canonname, "native.example"),
+          "DNS libc dual-family lookup");
+    char reverse_name[NI_MAXHOST];
+    for (auto* p = list; p; p = p->ai_next)
+        check(!getnameinfo(p->ai_addr, p->ai_addrlen, reverse_name, sizeof(reverse_name), nullptr,
+                           0, NI_NAMEREQD) &&
+                  !strcmp(reverse_name, "native.example"),
+              "DNS libc IPv4/IPv6 PTR lookup");
+    freeaddrinfo(list);
     // Capability mode retains selected-context lookup but grants no management.
     const auto child = fork();
     check(child >= 0, "DNS confined child");
@@ -175,6 +217,9 @@ static int network_resolver_live() {
                   result.status == TU_RESOLVE_SUCCESS,
               "DNS confined completion");
         close(request);
+        hints.ai_family = AF_INET;
+        check(!getaddrinfo("native.example", "80", &hints, &list), "DNS libc confined lookup");
+        freeaddrinfo(list);
         _exit(0);
     }
     int status;

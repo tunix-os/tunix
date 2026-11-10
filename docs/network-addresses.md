@@ -1,11 +1,12 @@
-# Internet address and numeric resolver APIs
+# Internet addresses and libc name resolution
 
 Libc supplies `<netinet/in.h>`, `<arpa/inet.h>` and `<netdb.h>` with IPv4/IPv6
 address types, byte-order conversions, `inet_pton`/`inet_ntop`, legacy
-`inet_aton`/`inet_addr`/`inet_ntoa`, and numeric `getaddrinfo`/`getnameinfo`.
+`inet_aton`/`inet_addr`/`inet_ntoa`, and `getaddrinfo`/`getnameinfo`.
 These source interfaces do not establish Linux/BSD binary ABI compatibility.
 The separate [UDP socket layer](network-udp.md) supplies IPv4 datagram I/O through
-an explicitly selected provider; TCP, IPv6 packet I/O and DNS remain separate work.
+an explicitly selected provider. [TCP](network-tcp.md) and the
+[DNS resolver](network-dns.md) are integrated; IPv6 packet I/O remains pending.
 
 ## Conversion contracts
 
@@ -22,33 +23,67 @@ thread-local buffer overwritten by that thread's next call; prefer `inet_ntop`.
 Short variable-length parsing is scalar; byte swaps use compiler intrinsics.
 There is no useful bulk SIMD workload here to justify a separate dispatch path.
 
-## Numeric resolution and ownership
+## Name resolution and ownership
 
 `getaddrinfo` returns independently owned lists released with `freeaddrinfo`.
 The result pointer is cleared before validation and remains null on failure;
-partial allocations are reclaimed. Results are bounded to four entries: IPv6
-and IPv4, each with TCP stream and UDP datagram variants unless hints narrow them.
+partial allocations are reclaimed. Numeric inputs bypass DNS and hosts-file I/O.
 Null node selects loopback, or wildcard addresses with AI_PASSIVE. Numeric ports
-are bounded to 65535. AI_V4MAPPED and numeric IPv6 `%scope-id` are supported;
-AI_CANONNAME supplies a normalized numeric name on the first result only.
+are bounded to 65535. IPv6 numeric `%scope-id` accepts numeric scope IDs only.
+AI_CANONNAME supplies the first result's canonical name; its variable-length
+storage belongs to that allocation, rather than being repeated in every node.
 
-No DNS, hosts/services database or interface-name lookup is implemented yet.
-Names requiring a provider, AI_ADDRCONFIG, and required reverse lookup return
-EAI_SYSTEM with ENOSYS. AI_NUMERICHOST rejects nonnumeric input with EAI_NONAME;
-nonnumeric services return EAI_SERVICE, or EAI_NONAME with AI_NUMERICSERV.
-`getnameinfo` otherwise returns numeric host/service text, checking both output
-capacities before copying. These explicit limits will be replaced by scoped
-network-service operations, not ambient access to a global resolver.
-Explicit NI_NUMERICHOST bypasses reverse lookup even with NI_NAMEREQD.
+Hostname lookup reads `/etc/hosts` in the calling process's current filesystem
+view, matches aliases case-insensitively with DNS label-aware identity, then uses
+native asynchronous DNS request FDs through its selected network context.
+`localhost` remains available without a provider or readable hosts file. There
+is no global libc hosts cache, ambient provider selection or NSS plugin loading.
+Missing/inaccessible hosts files permit DNS; malformed/oversized inputs and I/O
+errors are reported rather than publishing partial matches. Text files cap at
+1 MiB, lines at 4095 bytes, and unique addresses at 64. A single DNS family admits
+up to 32 addresses. Result lists can include TCP and UDP variants for each address.
+
+A/AAAA requests for AF_UNSPEC start before either is awaited. Successful addresses
+remain usable when the other family fails; IPv6 results precede IPv4. AF_INET6
+with AI_V4MAPPED returns mapped IPv4 when AAAA has no usable answer, or with
+AI_ALL includes both. This is not full RFC 6724 sorting or IPv6 connectivity.
+AI_ADDRCONFIG still returns EAI_SYSTEM/ENOSYS until source-family inspection can
+use lookup authority without requiring a management FD. IDNA, search domains and
+interface-name zone IDs remain unimplemented. DNS presentation escapes preserve
+literal dots/NULs in labels; raw Unicode input is rejected without IDNA conversion.
+
+Named services use the caller's `/etc/services`, respecting TCP/UDP aliases and
+ports independently. Missing names return EAI_SERVICE; AI_NUMERICSERV rejects
+nonnumeric service strings with EAI_NONAME. No built-in service database competes
+with the file; fresh disk roots include small http/https/domain entries.
+
+`getnameinfo` uses hosts then IPv4/IPv6 PTR lookup, including IPv4-mapped IPv6
+addresses. Missing names fall back to numeric text unless NI_NAMEREQD is set.
+Named services use `/etc/services` unless NI_NUMERICSERV is set. Both output
+capacities are checked before either output is copied. NI_NOFQDN does not shorten
+remote names; no local DNS-domain setting exists yet. Existing explicit
+NI_NUMERICHOST behavior bypasses reverse lookup even with NI_NAMEREQD.
+
+Native timeouts/unavailable/resource results map to EAI_AGAIN, negative DNS
+answers to EAI_NONAME, invalid replies to EAI_FAIL and syscall failures to
+EAI_SYSTEM with retained errno. Interrupted reads close their request descriptors
+and return EAI_SYSTEM/EINTR. There is no legacy gethostbyname/gethostbyaddr API yet.
 
 ## Validation and references
 
 `make test-libc-network` runs production code under ASan/UBSan, API boundary
 tests, and 50,000 deterministic differential rounds against host libc with
 guard-page checks. `test-userspace` runs the same API cases inside Tunix.
-This validates address conversion and numeric resolution, not packet processing.
+`test-netdb-lookup` adds controlled production-libc hosts/services, DNS/PTR,
+mapping and error tests under ASan/UBSan. The NIC matrix exercises actual dual-family
+lookup, PTR and capability-mode libc calls through network-srv. The HTTP fixture
+adds NIC/NAT hostname downloads. These are functional tests, not DNS scaling evidence.
 
 Implementations were written for Tunix after reviewing
 [musl network code](https://git.musl-libc.org/cgit/musl/tree/src/network),
 [FreeBSD inet_pton](https://github.com/freebsd/freebsd-src/blob/main/lib/libc/inet/inet_pton.c)
 and [glibc getaddrinfo](https://github.com/bminor/glibc/blob/master/nss/getaddrinfo.c).
+
+Hostname integration is original Tunix code with the pinned
+[FreeBSD KAME getnameinfo](https://github.com/freebsd/freebsd-src/blob/646a485c3b2f08906b3a75da656da3466438e758/lib/libc/net/getnameinfo.c)
+as a semantic reference; no additional upstream implementation was copied.
