@@ -10,9 +10,9 @@ They are reference material, not a foreign resolver linked into Tunix.
 | `lib/libc/nameser/ns_name.c` | `resolver/name.hpp` adapts compressed-name traversal and ASCII canonicalization from `ns_name_unpack2` / `ns_name_ntol` |
 | `lib/libc/nameser/ns_parse.c` | `resolver/wire.hpp` adapts section walking, RR field extents and whole-message validation from `ns_initparse` / `ns_parserr` |
 | `lib/libc/resolv/res_mkquery.c` | `resolver/wire.hpp` adapts ordinary recursive IN question/header construction; native builder emits one optional version-zero OPT record |
-| `lib/libc/resolv/res_send.c` | Reviewed response-ID/question matching, transport and retry workflows; execution/retry code is not imported yet |
+| `lib/libc/resolv/res_send.c` | `resolver/transaction.hpp` adapts server/retry iteration, EDNS rejection and UDP truncation fallback; blocking socket/eventlib execution is replaced by explicit owner turns |
 
-Native name/parsing headers retain the applicable ISC, BSD and DEC notices.
+Native name/parsing/transaction headers retain the applicable ISC, BSD and DEC notices.
 `dependencies.json` classifies additional direct includes. None of the libc
 namespace/build wrappers, eventlib, kqueue, legacy STREAMS or resolver-global
 state is implemented through no-op compatibility aliases. Networking remains
@@ -33,7 +33,8 @@ Deliberate changes:
 - The first envelope profile requires one matching IN question. UDP TC is honored
   only after identity matching; incomplete truncated RRs are not consumed as an
   answer. Matching the upstream endpoint/source port remains a transport duty.
-  Questionless error replies/fallback policy remain transaction-layer work.
+  The transaction layer accepts strict endpoint/ID-matched questionless FORMERR
+  only as an EDNS rejection/failover hint, never as a cacheable answer.
 - Record iterators borrow immutable message backing. Framing validation is
   separate from CNAME/negative-answer/cache semantics; merely appearing in an
   additional section does not make an address eligible for caching.
@@ -49,3 +50,14 @@ Deliberate changes:
 bytes, compression/cycle/extent cases and inaccessible-page boundaries. The same
 test entry runs under `test-userspace`; it is not evidence of live DNS transport,
 cache policy, libc hostname resolution or interoperability yet.
+
+
+The transaction backend is a native asynchronous contract: query bytes are copied
+before accepted publication, accepted attempts receive one logical stop, and
+completion consumes borrowed response views before backend RX retirement. Packet
+and socket/DMA cleanup remains with the transport owner; a stop is not a physical
+retirement proof. Scoped server snapshots, explicit monotonic deadlines, CSPRNG
+IDs/jitter, bounded pressure retry and value-only stale callback rejection replace
+foreign resolver globals and blocking waits. Host and native transaction tests
+exercise those contracts; an independent host UDP/TCP fixture qualifies actual
+nonblocking transport behavior without claiming native Tunix DNS integration.

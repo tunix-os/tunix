@@ -3,8 +3,9 @@
 Approved implementation direction. Runtime extraction, shared cross-owner turn
 budgets, direct-request rotation, scoped work sysctls and optional boot tuning
 are implemented; their contracts are in network-runtime.md and runtime-tuning.md.
-DNS checked wire/name foundations are implemented and documented in network-dns.md.
-DNS transactions/transports/cache/application integration and DHCP/IPv6 remain pending.
+DNS checked wire/name, TCP framing and owner-local retry/cancellation foundations
+are implemented and documented in network-dns.md. Native transports, configuration,
+cache/application integration and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -104,9 +105,12 @@ lease timers must not invoke the whole-service administrative rendezvous.
    Existing copied administrative RPC also has a five-second bound; return an
    admitted asynchronous lookup/result handle rather than blocking an owner or
    retaining a broker command through the entire DNS retry interval.
-3. Connect the implemented name/wire/EDNS codecs and TCP framing to owner-local
-   transactions, retries/server failover and actual TCP truncation fallback.
-   AAAA queries may use IPv4. Add questionless error/EDNS fallback handling.
+3. Implement the Tunix transport adapter for the qualified transaction engine,
+   including internal UDP/TCP submission and reply routing. Wire codecs, retry,
+   failover, questionless FORMERR/EDNS fallback and TCP framing are implemented.
+   Host UDP/TCP peers pass; native transport/Internet qualification remains pending.
+   Register RetryPolicy parameters through scoped configuration/sysctls when
+   introducing service admission. AAAA queries may use IPv4.
 4. Add owner-sharded expiry-aware positive/negative caches, request coalescing,
    cancellation and per-link DNS/search/route-only policy. Use explicit static
    precedence over learned contributions; separate views in cache keys.

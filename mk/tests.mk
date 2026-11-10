@@ -52,6 +52,7 @@ test-userspace test-user-irqs:
 	  --require 'network UDP: wire, bind shards and receive offers passed' \
 	  --require 'network TCP: sequence arithmetic, checked wire and options passed' \
 	  --require 'network DNS wire: canonical names, compression, matched envelopes, EDNS and hostile bounds passed' \
+	  --require 'network DNS transactions: identity, retries, EDNS, TCP fallback, pressure and cancellation passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2568,3 +2569,19 @@ test-network-dns-wire: $(BUILD_DIR)/tests/network_dns_wire_test
 $(BUILD_DIR)/tests/network_dns_wire_test: tests/network_dns_wire_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-transactions
+test: test-network-dns-transactions
+test-network-dns-transactions: $(BUILD_DIR)/tests/network_dns_transaction_test
+	$<
+$(BUILD_DIR)/tests/network_dns_transaction_test: tests/network_dns_transaction_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-peer
+test: test-network-dns-peer
+test-network-dns-peer: $(BUILD_DIR)/tests/network_dns_peer_client
+	$(PYTHON) tests/network_dns_peer_test.py "$<"
+$(BUILD_DIR)/tests/network_dns_peer_client: tests/network_dns_peer_client.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
