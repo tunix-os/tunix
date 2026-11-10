@@ -6,8 +6,8 @@ are implemented; their contracts are in network-runtime.md and runtime-tuning.md
 DNS checked wire/name, TCP framing and owner-local retry/cancellation foundations
 are implemented, along with owned answer selection, continuation, a private
 result cache and bounded pending-request coalescing with independent waiters;
-contracts live in network-dns.md. The native UDP/TCP engine adapter is implemented
-and tested with controlled packets. Normal owner-loop wiring, configuration,
+contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
+coordinator are implemented and tested together with controlled packets. Normal owner-loop wiring, configuration,
 client/producer integration and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
@@ -115,13 +115,12 @@ lease timers must not invoke the whole-service administrative rendezvous.
    transport/Internet qualification remains pending.
    Register RetryPolicy parameters through scoped configuration/sysctls when
    introducing service admission. AAAA queries may use IPv4.
-4. Integrate the qualified owning selector/continuation/cache with native resolver
-   jobs. The bounded pending registry now implements scoped coalescing and independent
-   waiter cancellation/deadlines, with host UDP and native state tests. Wire it to
-   admitted clients and producer retirement; add per-link
-   DNS/search/route-only policy. Static policy takes precedence over learned
-   contributions; preserve exact view/configuration keys. Expose SelectionPolicy
-   and CachePolicy parameters through scoped controls at service admission.
+4. Connect the qualified resolver owner coordinator to admitted client/completion
+   paths, then add per-link DNS/search/route-only policy. Shared lookups, independent
+   waiters, alias continuation, cache integration and producer retirement now run
+   together in the coordinator. Static policy takes precedence over learned
+   contributions; preserve exact view/configuration keys. Expose pending/cache/
+   retry/selection/work parameters through scoped controls at service admission.
 5. Extend getaddrinfo/getnameinfo and add resolve diagnostics; keep numeric and
    localhost paths available without networking. Read hosts in the caller's
    filesystem namespace. Native DNS policy is canonical; resolv.conf gets explicit

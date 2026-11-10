@@ -59,6 +59,7 @@ extern "C" int tunix_network_dns_transaction_test();
 extern "C" int tunix_network_dns_answer_test();
 extern "C" int tunix_network_dns_pending_test();
 extern "C" int tunix_network_dns_socket_test();
+extern "C" int tunix_network_dns_owner_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1692,6 +1693,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(!tunix_network_dns_answer_test(), "network DNS answer ownership and cache");
         check(!tunix_network_dns_pending_test(), "network DNS pending lookups");
         check(!tunix_network_dns_socket_test(), "network DNS native socket adapter");
+        check(!tunix_network_dns_owner_test(), "network DNS owner coordinator");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();

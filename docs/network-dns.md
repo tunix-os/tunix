@@ -3,7 +3,7 @@
 DNS is being added to `network-srv`; hostname resolution through libc is not yet
 implemented. The current code includes wire parsing, owner-local transactions, owning answer
 selection, cross-packet alias continuation, private caching, pending lookup
-coalescing and a native socket-engine adapter under
+coalescing, a native socket-engine adapter and an owner coordinator under
 `userspace/services/network/resolver/`. Normal worker/admission wiring,
 configuration and application IPC remain integration work. See the private implementation plan for pending work.
 
@@ -209,6 +209,51 @@ The backend must stop all admitted attempts before destroying the adapter and
 socket engines. Its quota/policy integration and normal owner-loop wiring are still
 pending; a compiled adapter is not a functioning public hostname resolver.
 
+## Owner coordinator
+
+`resolver::Owner` composes the native transport, transactions, answer workspace,
+alias continuation, result cache and pending registry on an existing logical
+socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Storage
+is prepaid outside packet processing. Trusted `Lookup` snapshots carry the exact
+resolver view/epoch, upstreams, retry and result-selection policy. Equal keys with
+conflicting live snapshots are rejected. Neither view numbers nor upstream
+addresses replace network-context admission. Group IDs are shard-local; routing
+must retain the owning shard and provider incarnation.
+
+Every accepted waiter first enters the pending ledger, including cache hits.
+Cache replies therefore preserve duplicate detection, completion credits, quotas
+and peer-loss behavior. A cached RRset that exceeds a new selection bound cannot
+bypass that bound; it is queried again under the new policy. Cache admission
+pressure never fails an otherwise valid result. Proven negative answers use the
+same typed/wildcard cache rules as positive results.
+
+Alias followups preserve one absolute producer deadline and accumulated TTL/loop
+history. Each followup gets a fresh nonrecycled wire identity, so an old attempt
+cannot match a restarted transaction with a reset attempt counter. Selection and
+continuation finish before borrowed packet backing retires. Followup transaction
+replacement and producer-retirement acknowledgement happen only after the calling
+transaction method returns. A completed transaction is never reconstructed from
+inside its own callback.
+
+Clients retain independent deadlines and cancellation. Producers with no interested
+unexpired waiter stop before another submission, even if bounded waiter scanning
+has not yet emitted their timeout callbacks. Completed answers remain owning
+snapshots; TTLs age from their completion timestamp while queued for delivery,
+without compounding age across different waiters. Shutdown rejects new admission,
+queues producer cancellation and drains existing completion/discard credits.
+Destroy the coordinator and socket engines only after `drained()`.
+
+The private default profile prepays eight groups with 32 waiters each, four wire
+slots and 16 four-way cache sets (64 entries). Per turn it visits up to four job
+slots, returns four wire events, and uses the pending registry's bounded scanning/
+completion/stop budgets. Persistent cursors rotate work; queued frames and ready
+results keep the owner runnable. `WorkPolicy` is live per-turn configuration;
+zero job/event budgets are invalid. Pending limits affect new admissions, and
+cache limits follow the existing shrink rules. Retry/selection policies stay
+frozen per job. These are typed private parameters, not registered sysctls yet.
+Normal worker enrollment, scoped controls and the client-facing resolver API
+remain pending; the coordinator alone does not enable application DNS.
+
 ## Pending lookups and cancellation
 
 `Pending<Groups, PerGroup>` is an owner-local, prepaid registry. Exact keys combine
@@ -271,6 +316,12 @@ external DNS qualification.
 The socket-engine change also passes the eight Intel/AMD BIOS/UEFI single-/multi-unit
 NIC profiles and Linux/FreeBSD TCP peers. Those regressions exercise ordinary
 application sockets, not DNS interoperability.
+
+`make test-network-dns-owner` composes the production coordinator with the real
+native socket engines. Host sanitizer and native userspace cases cover shared
+queries, deferred cache replies and TTL aging, provider isolation, absolute alias
+deadlines/loops, UDP-to-TCP fallback, SOA-backed negative caching, disabled-cache
+success, result limits, cancellation, peer loss, shutdown and one-item budgets.
 
 `make test-network-dns-peer` uses a host-only nonblocking socket adapter against
 independent loopback UDP/TCP peers. It checks ordinary answers, EDNS downgrade,

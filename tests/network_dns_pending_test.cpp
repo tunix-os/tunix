@@ -33,6 +33,7 @@ struct Callbacks {
         bool discarded{};
         Name queried;
         uint8_t address{};
+        uint32_t ttl{};
     } replies[128];
 
     uint64_t stops[64]{};
@@ -50,6 +51,7 @@ struct Callbacks {
         if (result) {
             r.queried = result->queried;
             r.address = result->addresses[0][3];
+            r.ttl = result->ttl;
         }
     }
 
@@ -229,9 +231,35 @@ void isolated_keys_and_budgets() {
         assert(pending.wire_retired(id));
     assert(!pending.groups() && !pending.waiters());
 }
+
+void delivery_lifetime() {
+    Pending<1, 2> pending;
+    Callbacks callbacks;
+    auto policy = Pending<1, 2>::Policy{};
+    policy.completions = 1;
+    assert(pending.configure(policy));
+    const auto a = pending.join(key(), {1, 1, UINT64_MAX}, 0);
+    assert(pending.join(key(), {2, 1, UINT64_MAX}, 0).status == Admission::joined);
+    assert(pending.wanted(a.group, 0));
+    auto value = answer(key());
+    assert(pending.finish(a.group, Resolution::answer, &value, 0));
+    pending.poll(2500000000ull, callbacks);
+    assert(callbacks.count == 1 && callbacks.replies[0].ttl == 58);
+    pending.poll(5000000000ull, callbacks);
+    assert(callbacks.count == 2 && callbacks.replies[1].ttl == 55);
+    assert(pending.wire_retired(a.group) && pending.groups() == 0);
+    const auto b = pending.join(key(), {3, 1, 6000000000ull}, 5000000000ull);
+    assert(b.status == Admission::created);
+    assert(pending.wanted(b.group, 5999999999ull));
+    assert(!pending.wanted(b.group, 6000000000ull)); // Expired but not yet scanned.
+    drain(pending, 6000000000ull, callbacks);
+    assert(pending.wire_retired(b.group) && !pending.groups());
+}
+
 }
 
 extern "C" int tunix_network_dns_pending_test() {
+    delivery_lifetime();
     sharing_and_retirement();
     independent_deadlines();
     cancel_detach_and_ack();

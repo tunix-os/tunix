@@ -68,6 +68,7 @@ template <unsigned Groups = 64, unsigned PerGroup = 32> class Pending {
         uint64_t available_at{};
         Resolution outcome = Resolution::server_failure;
         Answer answer;
+        uint32_t answer_ttl{}; // Original TTL at available_at, before delivery aging.
     } groups_[Groups];
 
 public:
@@ -157,6 +158,18 @@ public:
 
     unsigned groups() const {
         return live_groups_;
+    }
+
+    /** Whether a producer still has an interested waiter; owner-local only. */
+    bool wanted(uint64_t group, uint64_t now) const {
+        for (const auto& g : groups_)
+            if (g.id == group && group) {
+                for (const auto& w : g.members)
+                    if (w.request && w.state == State::waiting && w.deadline > now)
+                        return true;
+                return false;
+            }
+        return false;
     }
 
     unsigned waiters() const {
@@ -258,8 +271,10 @@ public:
         g->outcome = outcome;
         g->available_at = available_at;
         g->stop_pending = false; // Producer completed; no unissued cancellation is needed.
-        if (outcome == Resolution::answer && g->interested)
+        if (outcome == Resolution::answer && g->interested) {
             g->answer = *answer;
+            g->answer_ttl = answer->ttl;
+        }
         return true;
     }
 
@@ -408,6 +423,10 @@ public:
                 callbacks.discard(client, request);
             } else {
                 ++statistics_.replied;
+                if (outcome == Resolution::answer) {
+                    const auto age = now > g.available_at ? (now - g.available_at) / 1000000000 : 0;
+                    g.answer.ttl = age >= g.answer_ttl ? 0 : g.answer_ttl - uint32_t(age);
+                }
                 callbacks.reply(client, request, outcome,
                                 outcome == Resolution::answer ? &g.answer : nullptr);
             }

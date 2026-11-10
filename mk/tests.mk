@@ -56,6 +56,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS answers/cache: alias ownership, negative proofs, view isolation, TTL and eviction passed' \
 	  --require 'network DNS pending: coalescing, waiter deadlines, cancellation, quotas and producer retirement passed' \
 	  --require 'network DNS sockets: native UDP/TCP, scoped endpoints, offers, backpressure and framing passed' \
+	  --require 'network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2609,6 +2610,14 @@ $(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp 
 test: test-network-dns-sockets
 test-network-dns-sockets: $(BUILD_DIR)/tests/network_dns_socket_test
 	$<
-$(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+$(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-owner
+test: test-network-dns-owner
+test-network-dns-owner: $(BUILD_DIR)/tests/network_dns_owner_test
+	$<
+$(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
