@@ -434,9 +434,12 @@ long write(vfs::File& f, vfs::Transfer& t, size_t n) {
 }
 
 long resolver_read(vfs::File& f, vfs::Transfer& t, size_t n) {
-    if (n < sizeof(tunix_resolve_result))
+    const auto& e = *static_cast<Endpoint*>(f.context);
+    const auto bytes =
+        e.type == 4 ? sizeof(tunix_resolve_addresses_result) : sizeof(tunix_resolve_result);
+    if (n < bytes)
         return -TU_EMSGSIZE;
-    return transfer(f, t, sizeof(tunix_resolve_result), 0, false);
+    return transfer(f, t, bytes, 0, false);
 }
 
 const vfs::Operations resolver_operations{
@@ -804,8 +807,10 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (!user::copy_from(*process.space, &q, address, sizeof(q)))
             return -TU_EFAULT;
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
-            (q.flags & ~TUNIX_RESOLVE_NONBLOCK) || !q.name_bytes || q.name_bytes > 255 ||
-            (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28) ||
+            (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH)) || !q.name_bytes ||
+            q.name_bytes > 255 ||
+            (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
+             q.type != TU_RESOLVE_ADDRESSES) ||
             q.deadline_ns == UINT64_MAX)
             return -TU_EINVAL;
         unsigned at = 0;
@@ -823,7 +828,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (!terminated || at != q.name_bytes)
             return -TU_EINVAL;
         return create_endpoint(
-            3, TU_O_CLOEXEC | ((q.flags & TUNIX_RESOLVE_NONBLOCK) ? TU_O_NONBLOCK : 0), &q);
+            q.type == TU_RESOLVE_ADDRESSES ? 4 : 3,
+            TU_O_CLOEXEC | ((q.flags & TUNIX_RESOLVE_NONBLOCK) ? TU_O_NONBLOCK : 0), &q);
     }
     if (command == unsigned(wire::Control::management_open)) {
         if (address || scope > UINT32_MAX) return -TU_EINVAL;

@@ -217,16 +217,30 @@ class Runtime {
         }
 
         bool admit(const resolver::Server& server, uint32_t& source) {
-            unsigned route = 0;
-            if (!select(server.address, 0, source, route))
-                return false;
-            if (!server.link)
+            if (!server.link) {
+                unsigned route = 0;
+                return select(server.address, 0, source, route);
+            }
+            if (server.address >> 24 == 127) {
+                if (!loopback || server.link != 1 || server.generation != 1)
+                    return false;
+                source = 0x7f000001;
                 return true;
-            if (server.address >> 24 == 127)
-                return server.link == 1 && server.generation == 1;
-            const auto& attachment = runtime.attachments_[route];
-            return attachment.interface == server.link &&
-                   attachment.generation == server.generation;
+            }
+            for (const auto& attachment : runtime.attachments_) {
+                if (attachment.interface != server.link ||
+                    attachment.generation != server.generation)
+                    continue;
+                internet::SelectedRoute selected;
+                if (!routes.local(1, server.address, 0, selected, &attachment) &&
+                    !routes.select(1, server.address, 0, selected, &attachment))
+                    return false;
+                // Addresses are unique across attachments. Binding this source
+                // retains the scoped route for both UDP and TCP engine output.
+                source = selected.source;
+                return true;
+            }
+            return false;
         }
 
         void request(resolver::Transport transport, socket::Message& m, uint64_t now) {
@@ -450,7 +464,8 @@ class Runtime {
 
         void socket_request(socket::Message& m) {
             const bool listener = streams.is_listener(m.request.endpoint);
-            if ((m.request.operation == socket::Operation::create && m.request.argument[0] == 3) ||
+            if ((m.request.operation == socket::Operation::create &&
+                 (m.request.argument[0] == 3 || m.request.argument[0] == 4)) ||
                 resolver.contains(m.request.endpoint))
                 resolver.request(m, nic::Client::now());
             else if ((m.request.operation == socket::Operation::create &&
@@ -518,6 +533,7 @@ class Runtime {
                         }
                         ids.quiescent(nic::Client::now());
                         routes = runtime.configuration_.routes;
+                        resolver.route_changed();
                         loopback = runtime.configuration_.loopback;
                         for (auto& link : links)
                             if (link.internet)
@@ -1474,9 +1490,14 @@ class Runtime {
         configuration_phase(1);
         if (replace) {
             auto local = [&](uint32_t address) {
-                internet::SelectedRoute selected;
-                return (address >> 24) == 127 ? prepared.loopback
-                                              : prepared.routes.local(1, address, 0, selected);
+                if (address >> 24 == 127)
+                    return prepared.loopback;
+                // A bound address pins its attachment as well as its value.
+                // Moving it could reroute an already admitted scoped DNS
+                // attempt or a TCP retransmission to a different link.
+                internet::SelectedRoute current, next;
+                return configuration_.routes.local(1, address, 0, current) &&
+                       prepared.routes.local(1, address, 0, next, &current.attachment);
             };
             for (unsigned i = 0; i < worker_count_; ++i)
                 if (!workers_[i]->server.configuration_allowed(local) ||
@@ -1592,7 +1613,7 @@ class Runtime {
                                  : unsigned(message->request.cookie & (r.layout_.count() - 1));
             if (!message->request.endpoint &&
                 message->request.operation == socket::Operation::create &&
-                message->request.argument[0] == 3 &&
+                (message->request.argument[0] == 3 || message->request.argument[0] == 4) &&
                 message->request.payload_bytes == sizeof(tunix_resolve_query)) {
                 const auto& query = *reinterpret_cast<const tunix_resolve_query*>(message->data);
                 owner = unsigned(resolver::Service<Worker>::placement(query, r.fragment_seed_) &

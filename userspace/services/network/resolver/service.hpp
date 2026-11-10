@@ -16,6 +16,24 @@ template <class Backend, unsigned Capacity = 64> class Service {
         socket::Operation offered{}, last_finish{};
         tunix_resolve_query query{};
         tunix_resolve_result result{};
+        tunix_resolve_addresses_result addresses{};
+
+        struct Leg {
+            bool done{};
+            Resolution reason = Resolution::server_failure;
+            AnswerKind kind = AnswerKind::nodata;
+            Name canonical;
+            unsigned count{};
+            uint8_t bytes[32][16]{};
+        } legs[2];
+
+        // Frozen request policy, not references into the mutable publication.
+        SearchCandidates<6> candidates;
+        uint64_t masks[7]{}, deadline{};
+        unsigned candidate{}, next_candidate{};
+        bool scoped[7]{}, used_scope{};
+        bool advance{};
+        Lookup frozen;
     } sessions_[Capacity];
 
     Backend& backend_;
@@ -23,7 +41,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
     Owner<Backend> owner_;
     tunix_dns_config config_{};
     bool stopped_{};
-    uint64_t now_{};
+    uint64_t now_{}, route_epoch_ = 1;
 
     Session* find(uint64_t id) {
         for (auto& s : sessions_)
@@ -34,8 +52,10 @@ template <class Backend, unsigned Capacity = 64> class Service {
 
     static bool name(const tunix_resolve_query& q, Name& out) {
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
-            (q.flags & ~TUNIX_RESOLVE_NONBLOCK) || !q.name_bytes || q.name_bytes > 255 ||
-            (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28) ||
+            (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH)) || !q.name_bytes ||
+            q.name_bytes > 255 ||
+            (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
+             q.type != TU_RESOLVE_ADDRESSES) ||
             q.deadline_ns == UINT64_MAX)
             return false;
         // Public names are uncompressed. Checking label boundaries separately
@@ -63,13 +83,22 @@ template <class Backend, unsigned Capacity = 64> class Service {
         const auto& c = config_;
         if (!owner_.configure_work({c.jobs_per_turn, c.events_per_turn}) ||
             !owner_.configure_pending(
-                {c.groups, c.waiters, 1, c.scan_steps, c.completions, c.stops}) ||
+                {c.groups, c.waiters, 2, c.scan_steps, c.completions, c.stops}) ||
             !owner_.configure_cache(
                 {c.cache_entries, c.reclaim_steps, c.cache_bytes, c.positive_ttl, c.negative_ttl}))
             backend_.fatal();
     }
 
     void result(Session& s, unsigned status, const Answer* a = nullptr) {
+        if (s.query.type == TU_RESOLVE_ADDRESSES) {
+            s.addresses = {};
+            s.addresses.version = TUNIX_RESOLVE_VERSION;
+            s.addresses.size = sizeof(s.addresses);
+            s.addresses.status = status;
+            s.completed_at = now_;
+            s.complete = s.dirty = true;
+            return;
+        }
         auto& r = s.result;
         r = {};
         r.version = TUNIX_RESOLVE_VERSION;
@@ -100,18 +129,74 @@ template <class Backend, unsigned Capacity = 64> class Service {
         s.complete = s.dirty = true;
     }
 
-    void begin(Session& s, uint64_t now) {
-        refresh();
+    void submit(Session& s, uint64_t now) {
         if (stopped_) {
             result(s, TU_RESOLVE_STOPPED);
             return;
         }
-        Lookup l;
-        if (!name(s.query, l.key.name)) {
-            backend_.fatal();
+        if (now >= s.deadline) {
+            result(s, TU_RESOLVE_TIMEOUT);
+            return;
         }
+        Lookup l = s.frozen;
+        l.key.name = *s.candidates.candidate(s.candidate);
+        s.used_scope |= s.scoped[s.candidate];
+        const auto mask = s.masks[s.candidate];
+        l.count = 0;
+        for (unsigned i = 0; i < s.frozen.count; ++i)
+            if (mask & (uint64_t(1) << i))
+                l.servers[l.count++] = s.frozen.servers[i];
+        if (!l.count) {
+            result(s, TU_RESOLVE_UNAVAILABLE);
+            return;
+        }
+        if (s.query.type != TU_RESOLVE_ADDRESSES) {
+            const auto admitted = owner_.admit(l, {s.endpoint, s.candidate + 1, s.deadline}, now);
+            if (admitted.status == Admission::expired)
+                result(s, TU_RESOLVE_TIMEOUT);
+            else if (admitted.status != Admission::created && admitted.status != Admission::joined)
+                result(s, TU_RESOLVE_RESOURCE);
+            return;
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            s.legs[i] = {};
+            l.key.type = i ? Type::a : Type::aaaa;
+            const auto admitted =
+                owner_.admit(l, {s.endpoint, s.candidate * 2 + i + 1, s.deadline}, now);
+            if (admitted.status != Admission::created && admitted.status != Admission::joined) {
+                s.legs[i].done = true;
+                s.legs[i].reason = admitted.status == Admission::expired ? Resolution::timeout
+                                                                         : Resolution::capacity;
+            }
+        }
+        if (s.legs[0].done && s.legs[1].done)
+            complete_addresses(s);
+    }
+
+    void begin(Session& s, uint64_t now) {
+        refresh();
+        Name original;
+        if (!name(s.query, original))
+            backend_.fatal();
         const auto& c = config_;
-        l.key.view = {s.provider, 1, c.generation};
+        Name suffixes[6];
+        unsigned count = 0;
+        for (unsigned i = 0; i < c.domain_count; ++i)
+            if (c.domains[i].flags & TUNIX_DNS_DOMAIN_SEARCH) {
+                size_t at = 0;
+                if (count == 6 || !Name::decode(c.domains[i].name, c.domains[i].name_bytes, at,
+                                                suffixes[count++]))
+                    backend_.fatal();
+            }
+        if (!s.candidates.prepare(original, suffixes, count, c.ndots,
+                                  s.query.flags & TUNIX_RESOLVE_SEARCH))
+            backend_.fatal();
+        s.candidate = 0;
+        s.advance = false;
+        for (unsigned i = 0; i < s.candidates.count(); ++i)
+            s.masks[i] = Policy::select(c, *s.candidates.candidate(i), &s.scoped[i]);
+        auto& l = s.frozen;
+        l.key.view = {s.provider, route_epoch_, c.generation};
         l.key.policy = c.generation;
         l.key.type = Type(s.query.type);
         l.count = c.count;
@@ -122,16 +207,78 @@ template <class Backend, unsigned Capacity = 64> class Service {
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};
         l.selection = {c.aliases, c.addresses, c.targets};
-        if (!c.count) {
-            result(s, TU_RESOLVE_UNAVAILABLE);
+        s.deadline = c.timeout_ns >= UINT64_MAX - now ? UINT64_MAX - 1 : now + c.timeout_ns;
+        if (s.query.deadline_ns && s.query.deadline_ns < s.deadline)
+            s.deadline = s.query.deadline_ns;
+        submit(s, now);
+    }
+
+    bool advance_negative(Session& s) {
+        auto next = s.candidate + 1;
+        while (next < s.candidates.count() && s.used_scope && !s.scoped[next])
+            ++next;
+        if (next == s.candidates.count())
+            return false;
+        s.next_candidate = next;
+        s.advance = true;
+        return true;
+    }
+
+    static unsigned failure(Resolution reason) {
+        return reason == Resolution::timeout     ? TU_RESOLVE_TIMEOUT
+               : reason == Resolution::capacity  ? TU_RESOLVE_RESOURCE
+               : reason == Resolution::cancelled ? TU_RESOLVE_CANCELLED
+               : reason == Resolution::stopped   ? TU_RESOLVE_STOPPED
+                                                 : TU_RESOLVE_FAILURE;
+    }
+
+    void complete_addresses(Session& s) {
+        const bool positive[2]{s.legs[0].reason == Resolution::answer &&
+                                   s.legs[0].kind == AnswerKind::positive && s.legs[0].count,
+                               s.legs[1].reason == Resolution::answer &&
+                                   s.legs[1].kind == AnswerKind::positive && s.legs[1].count};
+        if (!positive[0] && !positive[1]) {
+            for (const auto& leg : s.legs)
+                if (leg.reason != Resolution::answer) {
+                    result(s, failure(leg.reason));
+                    return;
+                }
+            if (advance_negative(s))
+                return;
+        }
+        if (positive[0] && positive[1] && s.legs[0].canonical != s.legs[1].canonical) {
+            result(s, TU_RESOLVE_FAILURE);
             return;
         }
-        const auto admitted = owner_.admit(
-            l, {s.endpoint, 1, s.query.deadline_ns ? s.query.deadline_ns : UINT64_MAX}, now);
-        if (admitted.status == Admission::expired)
-            result(s, TU_RESOLVE_TIMEOUT);
-        else if (admitted.status != Admission::created && admitted.status != Admission::joined)
-            result(s, TU_RESOLVE_RESOURCE);
+        auto& r = s.addresses;
+        r = {};
+        r.version = TUNIX_RESOLVE_VERSION;
+        r.size = sizeof(r);
+        r.status = TU_RESOLVE_SUCCESS;
+        r.kind = positive[0] || positive[1] ? TU_RESOLVE_POSITIVE
+                                            : (s.legs[0].kind == AnswerKind::nxdomain &&
+                                                       s.legs[1].kind == AnswerKind::nxdomain
+                                                   ? TU_RESOLVE_NXDOMAIN
+                                                   : TU_RESOLVE_NODATA);
+        const auto& queried = *s.candidates.candidate(s.candidate);
+        r.queried_bytes = queried.size();
+        memcpy(r.queried, queried.data(), queried.size());
+        const auto& canonical = positive[0]   ? s.legs[0].canonical
+                                : positive[1] ? s.legs[1].canonical
+                                              : queried;
+        r.canonical_bytes = canonical.size();
+        memcpy(r.canonical, canonical.data(), canonical.size());
+        for (unsigned family = 0; family < 2; ++family)
+            if (positive[family]) {
+                const auto& leg = s.legs[family];
+                for (unsigned i = 0; i < leg.count; ++i) {
+                    if (!family)
+                        r.ipv6 |= uint64_t(1) << r.count;
+                    memcpy(r.addresses[r.count++], leg.bytes[i], family ? 4 : 16);
+                }
+            }
+        s.completed_at = now_;
+        s.complete = s.dirty = true;
     }
 
     bool offer(Session& s, socket::Message& m, socket::Operation op) {
@@ -209,12 +356,13 @@ public:
         else if (r.operation == Op::create) {
             tunix_resolve_query query{};
             Name parsed;
-            if (r.endpoint || r.argument[0] != 3 || r.argument[1] ||
+            if (r.endpoint || (r.argument[0] != 3 && r.argument[0] != 4) || r.argument[1] ||
                 r.payload_bytes != sizeof(query))
                 error = EINVAL;
             else {
                 memcpy(&query, m.data, sizeof(query));
-                if (!name(query, parsed))
+                if (!name(query, parsed) ||
+                    ((query.type == TU_RESOLVE_ADDRESSES) != (r.argument[0] == 4)))
                     error = EINVAL;
                 for (const auto& old : sessions_)
                     if (old.used && old.cookie == r.cookie && old.provider == r.incarnation)
@@ -280,7 +428,9 @@ public:
         } else if (!s->published)
             error = EAGAIN;
         else if (r.operation == Op::receive) {
-            if (r.payload_bytes || r.argument[1] != 1 || r.argument[0] < sizeof(s->result) ||
+            if (r.payload_bytes || r.argument[1] != 1 ||
+                r.argument[0] < (s->query.type == TU_RESOLVE_ADDRESSES ? sizeof(s->addresses)
+                                                                       : sizeof(s->result)) ||
                 r.argument[0] > 8164)
                 error = EINVAL;
             else if (!s->complete)
@@ -289,15 +439,25 @@ public:
                 if (!offer(*s, m, Op::receive))
                     error = EBUSY;
                 else {
-                    const socket::Datagram d{{}, sizeof(s->result), 0};
+                    const bool coupled = s->query.type == TU_RESOLVE_ADDRESSES;
+                    const auto size = coupled ? sizeof(s->addresses) : sizeof(s->result);
+                    const socket::Datagram d{{}, uint32_t(size), 0};
                     memcpy(m.data, &d, sizeof(d));
-                    memcpy(m.data + sizeof(d), &s->result, sizeof(s->result));
-                    auto& returned = *reinterpret_cast<tunix_resolve_result*>(m.data + sizeof(d));
-                    const auto elapsed =
-                        now >= s->completed_at ? (now - s->completed_at) / 1000000000 : UINT64_MAX;
-                    returned.ttl = elapsed < returned.ttl ? returned.ttl - uint32_t(elapsed) : 0;
-                    m.reply.result = sizeof(s->result);
-                    m.reply.payload_bytes = sizeof(d) + sizeof(s->result);
+                    memcpy(m.data + sizeof(d),
+                           coupled ? static_cast<const void*>(&s->addresses)
+                                   : static_cast<const void*>(&s->result),
+                           size);
+                    if (!coupled) {
+                        auto& returned =
+                            *reinterpret_cast<tunix_resolve_result*>(m.data + sizeof(d));
+                        const auto elapsed = now >= s->completed_at
+                                                 ? (now - s->completed_at) / 1000000000
+                                                 : UINT64_MAX;
+                        returned.ttl =
+                            elapsed < returned.ttl ? returned.ttl - uint32_t(elapsed) : 0;
+                    }
+                    m.reply.result = size;
+                    m.reply.payload_bytes = sizeof(d) + size;
                 }
             }
         } else
@@ -307,10 +467,40 @@ public:
             state(*s, m);
     }
 
-    void reply(uint64_t client, uint64_t, Resolution reason, const Answer* answer) {
+    void reply(uint64_t client, uint64_t request, Resolution reason, const Answer* answer) {
         auto* s = find(client);
         if (!s)
-            return; // Detached ID never aliases a replacement session.
+            return;
+        if (s->query.type == TU_RESOLVE_ADDRESSES) {
+            const auto base = s->candidate * 2 + 1;
+            if (request < base || request > base + 1)
+                return;
+            auto& leg = s->legs[request - base];
+            if (leg.done)
+                backend_.fatal();
+            leg.done = true;
+            leg.reason = reason;
+            if (answer) {
+                leg.kind = answer->kind;
+                leg.canonical = answer->canonical;
+                leg.count = answer->count;
+                if (leg.kind == AnswerKind::positive) {
+                    if (leg.count > 32 || answer->type != (request == base ? Type::aaaa : Type::a))
+                        backend_.fatal();
+                    for (unsigned i = 0; i < leg.count; ++i)
+                        memcpy(leg.bytes[i], answer->addresses[i],
+                               answer->type == Type::a ? 4 : 16);
+                }
+            }
+            if (s->legs[0].done && s->legs[1].done)
+                complete_addresses(*s);
+            return;
+        }
+        if (request != s->candidate + 1)
+            return;
+        if (reason == Resolution::answer && answer && answer->kind != AnswerKind::positive &&
+            advance_negative(*s))
+            return;
         const unsigned status = reason == Resolution::answer      ? TU_RESOLVE_SUCCESS
                                 : reason == Resolution::timeout   ? TU_RESOLVE_TIMEOUT
                                 : reason == Resolution::capacity  ? TU_RESOLVE_RESOURCE
@@ -334,12 +524,18 @@ public:
         // Completion publication is bounded by prepaid session capacity. No
         // result payload is copied here; only the kernel's readiness changes.
         for (auto& s : sessions_)
+            if (s.used && s.advance) {
+                s.advance = false;
+                s.candidate = s.next_candidate;
+                submit(s, now);
+            }
+        for (auto& s : sessions_)
             if (s.used && s.published && s.dirty) {
                 socket::Message m;
                 state(s, m);
                 publish(m);
             }
-        return p.runnable;
+        return p.runnable || (!owner_.drained() && owner_.next_deadline() == 0);
     }
 
     uint64_t next_deadline() const {
@@ -351,6 +547,16 @@ public:
             stopped_ = true;
             owner_.shutdown(now);
         }
+    }
+
+    /** Called after a trusted route/attachment publication. Old jobs keep their
+     * own view; late answers cannot populate the new routing view's cache.
+     */
+    void route_changed() {
+        if (route_epoch_ == UINT64_MAX)
+            backend_.fatal();
+        ++route_epoch_;
+        owner_.clear_cache();
     }
 
     bool drained() const {

@@ -3,6 +3,18 @@
 #include <stdint.h>
 
 namespace tunix::dns {
+/** A final unescaped dot is an explicit absolute-name request. An escaped dot
+ * belongs to a label and must not accidentally disable configured searching.
+ */
+inline bool absolute(const char* text, size_t length) {
+    if (!text || !length || text[length - 1] != '.')
+        return false;
+    unsigned escapes = 0;
+    for (size_t at = length - 1; at && text[at - 1] == '\\'; --at)
+        ++escapes;
+    return !(escapes & 1);
+}
+
 /** DNS presentation/wire conversion shared by libc and native tools. This is
  * syntax only, never policy or authority. No IDNA/locale conversion. Escaped
  * octets preserve opaque label boundaries; expanded wire names cap at 255 bytes.

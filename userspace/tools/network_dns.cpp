@@ -17,14 +17,17 @@ struct Option {
 };
 
 #define FIELD(name, wide) {#name, offsetof(tunix_dns_config, name), wide}
-constexpr Option options[]{
-    FIELD(timeout_ns, true),       FIELD(retry_ns, true),       FIELD(retry_cap_ns, true),
-    FIELD(backpressure_ns, true),  FIELD(rounds, false),        FIELD(udp_payload, false),
-    FIELD(aliases, false),         FIELD(addresses, false),     FIELD(targets, false),
-    FIELD(groups, false),          FIELD(waiters, false),       FIELD(jobs_per_turn, false),
-    FIELD(events_per_turn, false), FIELD(scan_steps, false),    FIELD(completions, false),
-    FIELD(stops, false),           FIELD(cache_entries, false), FIELD(reclaim_steps, false),
-    FIELD(positive_ttl, false),    FIELD(negative_ttl, false),  FIELD(cache_bytes, true)};
+constexpr Option options[]{FIELD(timeout_ns, true),       FIELD(retry_ns, true),
+                           FIELD(retry_cap_ns, true),     FIELD(backpressure_ns, true),
+                           FIELD(rounds, false),          FIELD(udp_payload, false),
+                           FIELD(aliases, false),         FIELD(addresses, false),
+                           FIELD(targets, false),         FIELD(groups, false),
+                           FIELD(waiters, false),         FIELD(jobs_per_turn, false),
+                           FIELD(events_per_turn, false), FIELD(scan_steps, false),
+                           FIELD(completions, false),     FIELD(stops, false),
+                           FIELD(cache_entries, false),   FIELD(reclaim_steps, false),
+                           FIELD(positive_ttl, false),    FIELD(negative_ttl, false),
+                           FIELD(cache_bytes, true),      FIELD(ndots, false)};
 #undef FIELD
 
 bool option(tunix_dns_config& c, const char* name, const char* value) {
@@ -88,14 +91,51 @@ char* word(char*& at) {
     return start;
 }
 
+bool domain(tunix_dns_config& c, const char* text, char* first, char*& rest, bool search = false) {
+    if (c.domain_count == 16 || !text)
+        return false;
+    tunix_dns_domain d{};
+    d.flags = search ? TUNIX_DNS_DOMAIN_SEARCH : 0;
+    if (!tunix::dns::encode(text, d.name, d.name_bytes))
+        return false;
+    for (char* index = first; index; index = word(rest)) {
+        if (index[0] < '0' || index[0] > '7' || index[1])
+            return false;
+        d.servers |= uint64_t(1) << unsigned(index[0] - '0');
+    }
+    c.domains[c.domain_count++] = d;
+    return true;
+}
+
+bool scope(int fd, tunix_dns_server& s, const char* device) {
+    tunix_net_message m{};
+    m.version = TUNIX_NET_VERSION;
+    m.size = sizeof(m);
+    m.operation = TU_NET_SNAPSHOT;
+    if (tunix_network_management(fd, &m))
+        return false;
+    for (unsigned i = 0; i < m.count; ++i) {
+        const auto& link = m.records[i];
+        if (link.kind == TU_NET_LINK && !strncmp(link.name, device, sizeof(link.name)) &&
+            strlen(device) < sizeof(link.name)) {
+            s.interface_id = link.interface_id;
+            s.attachment = link.attachment;
+            return true;
+        }
+    }
+    errno = ENODEV;
+    return false;
+}
+
 /** Preflight the whole file into a snapshot; only one later management request
  * can mutate the provider. Unknown compatibility directives fail explicitly. */
-bool load(tunix_dns_config& c, const char* path, bool compatibility) {
+bool load(int fd, tunix_dns_config& c, const char* path, bool compatibility) {
     FILE* f = fopen(path, "r");
     if (!f)
         return false;
-    c.count = 0;
+    c.count = c.domain_count = 0;
     memset(c.servers, 0, sizeof(c.servers));
+    memset(c.domains, 0, sizeof(c.domains));
     char line[4096];
     size_t count = 0;
     unsigned n = 0;
@@ -113,8 +153,15 @@ bool load(tunix_dns_config& c, const char* path, bool compatibility) {
             if (kind) {
                 char* key = word(at);
                 char* value = word(at);
-                if (!strcmp(kind, "nameserver"))
-                    ok = key && !value && server(c, key);
+                if (!strcmp(kind, "nameserver")) {
+                    ok = key && server(c, key);
+                    if (ok && value) {
+                        char* device = word(at);
+                        ok = !compatibility && !strcmp(value, "dev") && device && !word(at) &&
+                             scope(fd, c.servers[c.count - 1], device);
+                    }
+                } else if (!compatibility && (!strcmp(kind, "route") || !strcmp(kind, "search")))
+                    ok = domain(c, key, value, at, !strcmp(kind, "search"));
                 else if (!compatibility && !strcmp(kind, "option"))
                     ok = key && value && !word(at) && option(c, key, value);
                 else
@@ -166,6 +213,11 @@ int network_dns_main(int argc, char** argv) {
     auto& c = m.resolver;
     int result = 0;
     if ((show || export_file) && argc <= 2) {
+        if (export_file && c.domain_count) {
+            fputs("ip dns: resolv.conf cannot represent domain routing\n", stderr);
+            close(fd);
+            return 1;
+        }
         if (export_file)
             for (unsigned i = 0; i < c.count; ++i)
                 if (c.servers[i].port != 53 || c.servers[i].interface_id) {
@@ -186,6 +238,20 @@ int network_dns_main(int argc, char** argv) {
             putchar('\n');
         }
         if (show)
+            for (unsigned i = 0; i < c.domain_count; ++i) {
+                char text[NI_MAXHOST];
+                const auto& r = c.domains[i];
+                if (!tunix::dns::decode(r.name, r.name_bytes, text, sizeof(text))) {
+                    close(fd);
+                    return 1;
+                }
+                printf("%s %s", (r.flags & TUNIX_DNS_DOMAIN_SEARCH) ? "search" : "route", text);
+                for (unsigned n = 0; n < c.count; ++n)
+                    if (r.servers & (uint64_t(1) << n))
+                        printf(" %u", n);
+                putchar('\n');
+            }
+        if (show)
             for (const auto& o : options) {
                 uint64_t number = 0;
                 memcpy(&number, reinterpret_cast<const unsigned char*>(&c) + o.offset,
@@ -195,15 +261,40 @@ int network_dns_main(int argc, char** argv) {
     } else {
         bool ok = false;
         if ((!strcmp(action, "set") && argc >= 3) || (!strcmp(action, "clear") && argc == 2)) {
-            c.count = 0;
+            c.count = c.domain_count = 0;
             memset(c.servers, 0, sizeof(c.servers));
+            memset(c.domains, 0, sizeof(c.domains));
             ok = true;
             for (int i = 2; ok && i < argc; ++i)
                 ok = server(c, argv[i]);
+        } else if ((!strcmp(action, "route") || !strcmp(action, "search")) && argc >= 3) {
+            char indices[32]{};
+            unsigned used = 0;
+            ok = true;
+            for (int i = 3; i < argc; ++i) {
+                if (strlen(argv[i]) != 1 || used + 2 >= sizeof(indices)) {
+                    ok = false;
+                    break;
+                }
+                indices[used++] = argv[i][0];
+                indices[used++] = ' ';
+            }
+            char* rest = indices;
+            char* first = word(rest);
+            if (ok)
+                ok = domain(c, argv[2], first, rest, !strcmp(action, "search"));
+        } else if (!strcmp(action, "bind") && argc == 5 && !strcmp(argv[3], "dev") &&
+                   strlen(argv[2]) == 1 && argv[2][0] >= '0' && argv[2][0] <= '7' &&
+                   unsigned(argv[2][0] - '0') < c.count) {
+            ok = scope(fd, c.servers[unsigned(argv[2][0] - '0')], argv[4]);
+        } else if (!strcmp(action, "routes-clear") && argc == 2) {
+            c.domain_count = 0;
+            memset(c.domains, 0, sizeof(c.domains));
+            ok = true;
         } else if (!strcmp(action, "option") && argc == 4)
             ok = option(c, argv[2], argv[3]);
         else if ((!strcmp(action, "load") || !strcmp(action, "import-resolv")) && argc <= 3)
-            ok = load(c,
+            ok = load(fd, c,
                       argc == 3                 ? argv[2]
                       : !strcmp(action, "load") ? "/etc/network/resolver.conf"
                                                 : "/etc/resolv.conf",

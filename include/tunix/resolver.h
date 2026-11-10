@@ -9,6 +9,8 @@
  */
 #define TUNIX_RESOLVE_VERSION 1u
 #define TUNIX_RESOLVE_NONBLOCK 1u
+#define TUNIX_RESOLVE_SEARCH 2u
+#define TUNIX_DNS_DOMAIN_SEARCH 1u
 #define TUNIX_RESOLVE_NAME_BYTES 256u
 #define TUNIX_RESOLVE_ADDRESSES 32u
 #define TUNIX_RESOLVE_TARGETS 8u
@@ -17,7 +19,8 @@ enum tunix_resolve_type {
     TU_RESOLVE_A = 1,
     TU_RESOLVE_CNAME = 5,
     TU_RESOLVE_PTR = 12,
-    TU_RESOLVE_AAAA = 28
+    TU_RESOLVE_AAAA = 28,
+    TU_RESOLVE_ADDRESSES = 256 ///< Native coupled A/AAAA operation, never a DNS wire type.
 };
 
 enum tunix_resolve_status {
@@ -33,7 +36,7 @@ enum tunix_resolve_status {
 enum tunix_resolve_kind { TU_RESOLVE_POSITIVE = 1, TU_RESOLVE_NODATA = 2, TU_RESOLVE_NXDOMAIN = 3 };
 
 /** One immutable question; size/version are mandatory and name_bytes includes
- * the root octet. flags accepts only TUNIX_RESOLVE_NONBLOCK.
+ * the root octet. flags accepts NONBLOCK and explicit SEARCH.
  */
 struct tunix_resolve_query {
     uint32_t version, size;
@@ -57,11 +60,38 @@ struct tunix_resolve_result {
     uint8_t targets[TUNIX_RESOLVE_TARGETS][TUNIX_RESOLVE_NAME_BYTES];
 };
 
+/** Coupled address lookup result, selected by query.type=TU_RESOLVE_ADDRESSES.
+ * A/AAAA share one search candidate/scope and deadline. IPv6 bit i identifies
+ * addresses[i]; IPv4 occupies its first four bytes. queried is the selected
+ * absolute question, distinct from a CNAME canonical target. Unused bytes zero.
+ * One positive family may succeed when the other fails; contradictory canonical
+ * identities fail rather than combine addresses for different hosts.
+ */
+struct tunix_resolve_addresses_result {
+    uint32_t version, size, status, kind;
+    uint32_t count, canonical_bytes, queried_bytes, reserved;
+    uint64_t ipv6;
+    uint8_t canonical[TUNIX_RESOLVE_NAME_BYTES], queried[TUNIX_RESOLVE_NAME_BYTES];
+    uint8_t addresses[64][16];
+};
+
 /** Scoped upstream identity; interface/attachment both zero selects ordinary routing. */
 struct tunix_dns_server {
     uint32_t address;
     uint16_t port, reserved;
     uint64_t interface_id, attachment;
+};
+
+/** An explicit DNS routing suffix. servers selects bits 0..7 of the policy's
+ * server array. Zero deliberately makes a suffix unavailable. Matching failure
+ * never falls through to less-specific/general servers. SEARCH also contributes
+ * this suffix to the ordered search list; zero flags makes it route-only.
+ * Names are uncompressed wire labels.
+ */
+struct tunix_dns_domain {
+    uint64_t servers;
+    uint32_t name_bytes, flags;
+    uint8_t name[TUNIX_RESOLVE_NAME_BYTES];
 };
 
 /** Native DNS policy carried by TU_NET_RESOLVER on the existing management FD.
@@ -80,6 +110,8 @@ struct tunix_dns_config {
     uint32_t positive_ttl, negative_ttl, reserved;
     uint64_t cache_bytes;
     struct tunix_dns_server servers[8];
+    uint32_t domain_count, ndots; ///< Up to 16 routes, six SEARCH suffixes; ndots 0..15.
+    struct tunix_dns_domain domains[16];
 };
 
 #ifdef __cplusplus
@@ -87,8 +119,9 @@ extern "C" {
 #endif
 /** Return a mandatory-CLOEXEC request FD, or -1/errno. Start reserves a handle;
  * DNS completion (including asynchronous resource/upstream failure) comes from
- * read. poll/select report readiness. read requires sizeof(result), consumes one
- * whole result transactionally, then returns EOF. Failed copyout preserves it.
+ * read. poll/select report readiness. Read one complete tunix_resolve_result,
+ * or tunix_resolve_addresses_result for TU_RESOLVE_ADDRESSES. A successful read
+ * consumes the result; later reads return EOF. Failed copyout preserves it.
  * Final close cancels this waiter without cancelling other shared lookups.
  * Provider loss fails the handle; it never selects a replacement service.
  */
@@ -97,4 +130,5 @@ int tunix_resolve_start(const struct tunix_resolve_query* query);
 }
 static_assert(sizeof(tunix_resolve_query) == 280);
 static_assert(sizeof(tunix_resolve_result) == 2872);
+static_assert(sizeof(tunix_resolve_addresses_result) == 1576);
 #endif

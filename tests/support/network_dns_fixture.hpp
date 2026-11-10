@@ -24,7 +24,8 @@ struct Fixture {
     bool room = true, admitted = true;
     uint32_t entropy = 4321;
     uint64_t udp_id{}, tcp_id{}, last_cookie{};
-    unsigned sends{}, releases{}, requests{}, rng_calls{}, atomic_sends{};
+    unsigned sends{}, releases{}, requests{}, rng_calls{}, atomic_sends{}, admissions{};
+    uint32_t last_admission{};
     void* observer{};
     bool (*observe_state)(void*, const socket::Message&){};
 
@@ -34,6 +35,13 @@ struct Fixture {
 
     uint16_t local_port{};
     tcp::Header emitted;
+
+    struct Sent {
+        uint64_t endpoint{};
+        uint16_t port{};
+        size_t size{};
+        uint8_t bytes[512]{};
+    } sent[64];
     uint8_t output[4096];
     size_t output_size{};
     uint32_t acknowledged{};
@@ -75,6 +83,8 @@ struct Fixture {
     }
 
     bool admit(const resolver::Server& server, uint32_t& source) {
+        ++admissions;
+        last_admission = server.address;
         if (!admitted || server.link != 2 || server.generation != 3)
             return false;
         unsigned route;
@@ -89,6 +99,15 @@ struct Fixture {
         local_port = source;
         memcpy(output, bytes.data, bytes.size);
         output_size = bytes.size;
+        if (sends < 64 && bytes.size <= 512) {
+            udp::Binding binding;
+            assert(bindings.lookup(1, 0x7f000001, source, 0x7f000002, destination, binding));
+            auto& record = sent[sends];
+            record.endpoint = binding.endpoint;
+            record.port = source;
+            record.size = bytes.size;
+            memcpy(record.bytes, bytes.data, bytes.size);
+        }
         ++sends;
         return 0;
     }
@@ -128,14 +147,15 @@ struct Fixture {
         }
     }
 
-    void udp_input(internet::Bytes bytes, uint32_t source = 0x7f000002, uint16_t port = 53) {
+    void udp_input(internet::Bytes bytes, uint32_t source = 0x7f000002, uint16_t port = 53,
+                   uint64_t endpoint = 0, uint16_t local = 0) {
         udp::Delivery<Pool> delivery;
-        delivery.endpoint = udp_id;
+        delivery.endpoint = endpoint ? endpoint : udp_id;
         delivery.domain = 1;
         delivery.source = source;
         delivery.source_port = port;
         delivery.destination = 0x7f000001;
-        delivery.destination_port = local_port;
+        delivery.destination_port = local ? local : local_port;
         delivery.payload = pool.create(bytes.data, bytes.size);
         assert(delivery.payload);
         socket::Message state;

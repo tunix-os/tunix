@@ -230,8 +230,8 @@ public:
     /** Resolve local/loopback before physical routing. The caller queues work
      * to the selected owner; it must not call another thread's Owner directly.
      * Loopback chooses the lowest interface identity deterministically. */
-    bool local(uint64_t domain, uint32_t destination, uint32_t bound_source,
-               SelectedRoute& output) const {
+    bool local(uint64_t domain, uint32_t destination, uint32_t bound_source, SelectedRoute& output,
+               const Attachment* required = nullptr) const {
         if (!sealed_ || !domain)
             return false;
         const bool loopback = (destination >> 24) == 127;
@@ -239,6 +239,7 @@ public:
         for (size_t i = 0; i < interface_count_; ++i) {
             const auto& candidate = interfaces_[i];
             if (candidate.attachment.domain != domain ||
+                (required && !(candidate.attachment == *required)) ||
                 (!loopback && candidate.address != destination))
                 continue;
             if (bound_source && (loopback ? (bound_source >> 24) != 127
@@ -258,9 +259,12 @@ public:
 
     /** Physical egress only. Local/loopback delivery must be resolved by its owner
      * first. Never select across domains; bound_source=0 requests automatic choice.
-     * Failure leaves output untouched. No implicit route or default gateway. */
-    bool select(uint64_t domain, uint32_t destination, uint32_t bound_source,
-                SelectedRoute& output) const {
+     * Failure leaves output untouched. No implicit route or default gateway.
+     * required filters an already-admitted attachment before route ranking; it
+     * grants no authority. This supports scoped DNS without borrowing a better
+     * route or source from another link. */
+    bool select(uint64_t domain, uint32_t destination, uint32_t bound_source, SelectedRoute& output,
+                const Attachment* required = nullptr) const {
         if (!sealed_ || !domain || !physical_unicast(destination))
             return false;
         // A less-specific/default route must not turn a local subnet broadcast
@@ -268,7 +272,8 @@ public:
         for (size_t i = 0; i < interface_count_; ++i) {
             const auto& interface = interfaces_[i];
             const auto mask = prefix_mask(interface.prefix);
-            if (interface.attachment.domain == domain && interface.prefix < 31 &&
+            if (interface.attachment.domain == domain &&
+                (!required || interface.attachment == *required) && interface.prefix < 31 &&
                 (destination & mask) == (interface.address & mask) &&
                 !on_link(interface, destination))
                 return false;
@@ -277,6 +282,7 @@ public:
         for (size_t i = 0; i < route_count_; ++i) {
             const auto& candidate = routes_[i];
             if (candidate.attachment.domain != domain ||
+                (required && !(candidate.attachment == *required)) ||
                 (destination & prefix_mask(candidate.prefix)) != candidate.network)
                 continue;
             const auto* interface =

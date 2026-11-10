@@ -206,6 +206,30 @@ static void network_management_live(int scope) {
     removal.generation = snapshot.generation;
     check(tunix_network_management(writer, &removal) == -1 && errno == EBUSY,
           "bound address removal requires closing socket");
+    tunix_net_message move{};
+    move.version = TUNIX_NET_VERSION;
+    move.size = sizeof(move);
+    move.operation = TU_NET_SNAPSHOT;
+    check(!tunix_network_management(reader, &move), "snapshot before address move");
+    move.operation = TU_NET_REPLACE;
+    for (unsigned i = 0; i < move.count; ++i) {
+        const auto& link = move.records[i];
+        if (link.kind != TU_NET_LINK || link.interface_id != 3)
+            continue;
+        bool moved = false;
+        for (unsigned n = 0; n < move.count; ++n) {
+            auto& record = move.records[n];
+            if (record.kind == TU_NET_ADDRESS && record.address == 0x0a000b09) {
+                record.interface_id = link.interface_id;
+                record.attachment = link.attachment;
+                moved = true;
+                break;
+            }
+        }
+        check(moved && tunix_network_management(writer, &move) == -1 && errno == EBUSY,
+              "bound address cannot move to another attachment");
+        break;
+    }
     close(socket_fd);
     // Prepaid socket release is serviced fairly alongside administrative calls.
     int result = -1;

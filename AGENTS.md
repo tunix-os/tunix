@@ -464,12 +464,19 @@ the live one-item NIC matrix and required/AUTO/masked service profiles after cha
 DNS wire/transaction/answer/cache/pending foundations live under `network/resolver/`; read docs/network-dns.md
 before extending them. Native asynchronous lookup FDs and scoped static policy
 are integrated, along with libc hostname/PTR lookup, caller-namespace hosts/services
-and native boot-file/tool policy. Search/route-only and learned policy remain pending.
+and native boot-file/tool policy. Per-link routing/search are integrated; learned
+policy remains pending. Matched-scope failure never falls through to general
+DNS. Freeze candidates/upstreams/view and one deadline across search steps; stage
+continuations after callbacks return and never cache under an unexpanded alias.
+Route publication advances DNS cache views; scoped servers bind sources from
+their exact admitted attachment. Coupled A/AAAA shares one candidate and scope;
+advance only on two negative answers and reject conflicting positive canonical
+names. Require the live scope and coupled markers in the NIC matrix.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
 `test-network-dns-pending`, `test-network-dns-sockets`, `test-network-dns-owner`,
-`test-network-dns-service`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
+`test-network-dns-service`, `test-network-dns-domains`, the independent host `test-network-dns-peer`, source audit and native userspace after resolver changes.
 Transaction backends copy query bytes, reserve completion capacity, consume replies
 before RX retirement and use value-only attempt keys. No synchronous self-RPC.
 The native DNS socket adapter invokes owner-local engines directly, never libc

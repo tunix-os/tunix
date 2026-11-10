@@ -77,7 +77,8 @@ The initial envelope holds 64 records and replacement must fit one envelope; exc
 capacity fails without partial publication. This transport bound is not an address quota.
 
 Owners pause only at callback boundaries. The dispatcher checks bound UDP/TCP sockets
-and pending TCP handshakes: disabling their local address returns EBUSY. Wildcard
+and pending TCP handshakes: disabling their local address or moving it to another
+attachment returns EBUSY. Wildcard
 listeners alone do not pin every address. Close sockets or allow handshakes to retire
 before retrying. Wildcard sockets and existing direct mappings otherwise survive
 configuration changes; route loss produces normal no-route/backpressure behavior.

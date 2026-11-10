@@ -258,6 +258,8 @@ int network_admin_main(int argc, char** argv) {
         puts("       ip neigh flush  (all admitted interfaces)");
         puts("       ip dns show|set IPv4[:PORT]...|clear|option NAME VALUE|load [FILE]");
         puts("       ip dns import-resolv [FILE]|export-resolv");
+        puts("       ip dns route|search DOMAIN [SERVER_INDEX...]|routes-clear");
+        puts("       ip dns bind SERVER_INDEX dev INTERFACE");
         return 0;
     }
     const char* object = argv[at++];

@@ -9,7 +9,7 @@ result cache and bounded pending-request coalescing with independent waiters;
 contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
 coordinator, normal owner-loop wiring, asynchronous resolver descriptors and scoped
 static policy, libc lookup, native tools and boot-policy integration are
-implemented. Per-link/search/learned policy and DHCP/IPv6 remain pending.
+implemented. Per-link routing/search are integrated; learned policy and DHCP/IPv6 remain pending.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -109,20 +109,31 @@ lease timers must not invoke the whole-service administrative rendezvous.
    UDP-to-TCP fallback pass. Extend external/physical transport qualification and
    detailed fairness/telemetry coverage; AAAA questions may use IPv4 transport.
 4. Admission, completion, cache/coalescing and typed retry/selection/pending/cache/
-   work controls are integrated. Add per-link DNS/search/route-only policy and
-   static-versus-learned contribution precedence. Preserve exact view/configuration
+   work controls, per-link routing and search are integrated. Add static-versus-
+   learned contribution precedence with DHCP. Preserve exact view/configuration
    keys and frozen live-job snapshots.
-5. Libc hosts/services, forward/reverse DNS, resolve and httpget integration are
+5. Libc hosts/services, coupled A/AAAA search, reverse DNS, resolve and httpget are
    implemented; contracts are in network-addresses.md. Add AI_ADDRCONFIG without
    administrative admission, source-aware address sorting and local-domain policy.
    Native config is canonical; compatibility import/export remains explicit.
-6. Qualify fairness, scaling, restart and actual hostname downloads. No initial
-   DNSSEC validation, encrypted DNS, mDNS, LLMNR or public DNS server.
+6. Controlled hostname downloads and provider restart are covered. Measure
+   fairness and scaling, and extend qualification to external servers and
+   physical links. DNSSEC, encrypted DNS, mDNS, LLMNR and server mode are
+   outside the initial scope.
 
 Adapt FreeBSD libc resolver algorithms and systemd-resolved's native/per-link
 policy concepts, not their full execution environments. Existing source pin is
 FreeBSD stable/15 `646a485c3b2f08906b3a75da656da3466438e758`; add exact source hashes,
 licenses and adaptation ledgers before copying additional code.
+
+## DNS policy decision
+
+Matched-scope failure is definitive, as approved by the user: no automatic fallback
+to general/less-specific servers. Implemented contracts and tests are documented
+in network-dns.md; search negatives may advance explicit candidates, while scoped
+searches never append an unmatched general tail. Remaining DNS work is source-family
+inspection/address sorting, learned contribution precedence and broader physical,
+external and scaling qualification.
 
 ## DHCP after DNS
 

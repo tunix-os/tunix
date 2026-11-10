@@ -14,7 +14,17 @@ extern "C" int tunix_network_management_open(unsigned) {
 }
 
 extern "C" int tunix_network_management(int fd, tunix_net_message* m) {
-    assert(fd == retained && m->operation == TU_NET_RESOLVER);
+    assert(fd == retained);
+    if (m->operation == TU_NET_SNAPSHOT) {
+        m->count = 1;
+        m->records[0] = {};
+        m->records[0].kind = TU_NET_LINK;
+        m->records[0].interface_id = 2;
+        m->records[0].attachment = 7;
+        strcpy(m->records[0].name, "wan0");
+        return 0;
+    }
+    assert(m->operation == TU_NET_RESOLVER);
     if (m->resolver.operation == 1) {
         assert(m->resolver.generation == current.generation);
         ++writes;
@@ -52,6 +62,15 @@ int main() {
     exercise("nameserver 192.0.2.1\nsearch local.test\n", false, true);
     exercise("nameserver 192.0.2.1\n", true, true);
     exercise("option timeout_ns 1\n", false, true);
+    exercise(
+        "nameserver 192.0.2.1 dev wan0\nsearch corp.example 0\nroute blocked.example\noption ndots 2\n",
+        true);
+    assert(current.servers[0].interface_id == 2 && current.servers[0].attachment == 7 &&
+           current.domain_count == 2 && current.domains[0].flags == TUNIX_DNS_DOMAIN_SEARCH &&
+           current.domains[0].servers == 1 && current.domains[1].servers == 0 &&
+           current.ndots == 2);
+    exercise("nameserver 192.0.2.1 dev missing\n", false);
+    exercise("nameserver 192.0.2.1\nsearch corp.example 0\n", false, true);
     exercise("# empty policy\n", true);
     assert(!current.count);
     unlink(path);

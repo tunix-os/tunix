@@ -43,13 +43,14 @@ errors are reported rather than publishing partial matches. Text files cap at
 1 MiB, lines at 4095 bytes, and unique addresses at 64. A single DNS family admits
 up to 32 addresses. Result lists can include TCP and UDP variants for each address.
 
-A/AAAA requests for AF_UNSPEC start before either is awaited. Successful addresses
-remain usable when the other family fails; IPv6 results precede IPv4. AF_INET6
+When both families are needed, libc uses one coupled A/AAAA request. Both
+questions use the same candidate and DNS scope; a positive answer remains usable
+when the other family fails. IPv6 results precede IPv4. AF_INET6
 with AI_V4MAPPED returns mapped IPv4 when AAAA has no usable answer, or with
 AI_ALL includes both. This is not full RFC 6724 sorting or IPv6 connectivity.
-AI_ADDRCONFIG still returns EAI_SYSTEM/ENOSYS until source-family inspection can
-use lookup authority without requiring a management FD. IDNA, search domains and
-interface-name zone IDs remain unimplemented. DNS presentation escapes preserve
+Search uses the provider's scoped domain policy and one request-wide deadline;
+terminal-dot inputs remain absolute. AI_ADDRCONFIG still returns EAI_SYSTEM/ENOSYS until source-family inspection can
+use lookup authority without requiring a management FD. IDNA and interface-name zone IDs remain unimplemented. DNS presentation escapes preserve
 literal dots/NULs in labels; raw Unicode input is rejected without IDNA conversion.
 
 Named services use the caller's `/etc/services`, respecting TCP/UDP aliases and

@@ -4,7 +4,7 @@
 Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
 are integrated with ordinary UDP/TCP engines. The application API and typed
 policy controls are described below. Libc hostname/reverse lookup, native configuration tools and boot-file loading
-are integrated. Search/route-only domains and learned DHCP policy remain pending.
+are integrated. Scoped routing and search domains are integrated; learned DHCP policy remains pending.
 
 ## Names and packet views
 
@@ -160,7 +160,7 @@ Zero entry/byte admission disables caching. TTL caps affect new insertions;
 Reducing admission limits evicts cached values at an owner boundary. It does not
 free caller-owned backing; `charged_bytes` and `backing_bytes` report different
 quantities; neither includes allocator rounding, workspaces or full service RSS.
-These private controls will become scoped sysctls at service integration.
+The service exposes these controls through scoped DNS policy.
 
 Collision eviction uses local second chance with at most eight probes. A soft
 quota below allocated capacity can require bounded global reclamation; if its
@@ -365,8 +365,10 @@ cache/pending work across applications. Type is omitted for NXDOMAIN reuse. Late
 commands route by the resulting endpoint identity. This does not pin any thread
 to a CPU or bypass view/generation keys.
 
-V1 accepts one IN A, AAAA, CNAME or PTR question, an uncompressed wire-label name,
-an optional absolute monotonic deadline and NONBLOCK. The label representation
+V1 accepts one IN A, AAAA, CNAME or PTR question or a native TU_RESOLVE_ADDRESSES
+operation, an uncompressed wire-label name,
+an optional absolute monotonic deadline, NONBLOCK and explicit SEARCH. Without
+SEARCH the native question remains absolute. The label representation
 preserves opaque dots/NULs and rejects compression. AAAA lookup over an IPv4 DNS
 transport does not imply IPv6 connectivity. The returned read-only FD is always
 CLOEXEC and uses ordinary FD transfer/rights and endpoint quotas. Each owner has
@@ -380,6 +382,11 @@ result and returns exactly one owning result, followed by EOF. The result carrie
 status, answer kind, minimum remaining TTL, canonical name and bounded address or
 target RRset. Unused output bytes are zero. A failed copyout cancels the read offer
 and preserves the result; TTL ages while it remains unread. EOF stays readable.
+
+Single-question requests retain the 2872-byte V1 result. TU_RESOLVE_ADDRESSES
+uses a 1576-byte result identifying both the selected absolute candidate and
+its canonical name. It carries up to 64 addresses, with a bit per IPv6 entry.
+The native operation submits ordinary A and AAAA wire queries.
 
 Final close detaches that waiter; coalesced peers continue. Detached endpoint IDs
 never recycle, so late completions cannot reach a new handle. Jobs remain charged
@@ -401,9 +408,11 @@ from an application-supplied identity. Normal lookup never opens this descriptor
 The initial policy has no upstreams. Up to eight static IPv4 address/port pairs
 may be configured; an optional interface/attachment pair restricts attempt
 admission to that current route. Zero pairs use ordinary routing. Upstream identity
-is not an additional capability. Per-link search and route-only policy and DHCP
-contributions need a later version/extension; this profile does not approximate
-them with one global search list.
+is not an additional capability. Scoped servers bind an eligible source on their exact interface/attachment,
+including when a globally preferred route uses another link. Stale/down or
+unroutable scopes fail instead of borrowing another link. Network configuration
+cannot move a bound source to another attachment while its socket remains live.
+DHCP contributions remain future work.
 
 Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
 cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, 32 addresses,
@@ -414,7 +423,8 @@ use their existing validation. Hard owner maxima are 8 groups, 32 waiters/group,
 8 jobs/turn and 4 wire events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
 TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
-jobs. Each descriptor supplies one pending-client identity and one request; active handles use the broker's existing per-UID quota
+jobs. Each descriptor supplies one pending-client identity and at most two
+simultaneous questions. Active handles use the broker's existing per-UID quota
 in addition to owner capacity. There is no redundant per-client tuning field.
 
 Cold policy publication uses a short mutex only to copy values and a nonrecycled
@@ -432,24 +442,27 @@ and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).
 ## Configuration files and tools
 
 `ip dns show` inspects this exact provider. `set IPv4[:PORT]...` replaces its
-upstream list, `clear` removes upstreams, and `option NAME VALUE` changes one
-`tunix_dns_config` parameter. Names match header fields, including `_ns` units;
-related limits are validated atomically by the provider. Existing scoped entries
-can be inspected; the initial CLI creates unscoped entries only.
+upstream list and clears domain rules; `clear` removes upstreams and rules.
+`option NAME VALUE` changes one `tunix_dns_config` parameter. Names match header
+fields, including `_ns` units; the provider validates related limits atomically.
+`set` creates unscoped entries; use `bind` or `load` to configure their links.
 
 `ip dns load [FILE]` defaults to `/etc/network/resolver.conf`. It preflights the
 whole file, then replaces one exact-generation snapshot. Supported lines are
-`nameserver IPv4[:PORT]` and `option NAME VALUE`, with whitespace/# comments.
+`nameserver IPv4[:PORT] [dev INTERFACE]`, `route DOMAIN [SERVER_INDEX...]`,
+`search DOMAIN [SERVER_INDEX...]` and `option NAME VALUE`, with whitespace/#
+comments. Server indices are zero-based nameserver declaration order. A scoped
+interface name is resolved through the same retained management FD.
 The file caps at 64 KiB and lines at 4095 bytes. Unknown directives, malformed
 values or provider validation errors leave the previous policy unchanged. A load
-replaces all servers and retains snapshot options unless explicitly overridden.
+replaces all servers/domain rules and retains snapshot options unless overridden.
 It is not a live file watcher. Init loads the optional file after selecting the
 provider and before interface setup; service restart requires reapplication.
 
 `ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4 policy from
 `/etc/resolv.conf`; unsupported search/domain/options/IPv6 directives fail.
 `ip dns export-resolv` prints nameserver lines to stdout and refuses scoped or
-nonstandard-port entries that resolv.conf cannot represent. Compatibility files
+nonstandard-port entries or domain rules that resolv.conf cannot represent. Compatibility files
 never become an independent policy writer.
 
 Fresh QEMU NAT roots configure `nameserver 10.0.2.3`, the QEMU DNS forwarder.
@@ -472,4 +485,82 @@ NIC profiles, a full kernel/user LTO NIC run, native userspace, required-MWAITX,
 AUTO and masked execution, and BIOS/AMD plus UEFI/Intel NIC/NAT hostname downloads
 with persisted-byte and clean-e2fsck checks. Doxygen emitted no warnings. External
 DNS servers, physical N100 DNS, scaling/fairness measurement and the remaining
-per-link/search/learned policy are still separate qualification/implementation work.
+learned policy are still separate qualification/implementation work.
+
+## Scoped routing and search execution
+
+The selected, equally longest label-aware suffix determines the complete upstream
+set. A failed/unavailable matched scope never falls through to less-specific or
+general servers. An empty server mask deliberately makes a suffix unavailable.
+Rule masks select bits 0..7 of the eight-entry server pool; duplicate canonical
+suffix rules are rejected, so put equal-scope servers in one mask. There are up
+to 16 rules, six of which may be SEARCH rules. SEARCH includes routing as well as
+suffix expansion; zero flags makes a rule route-only.
+
+Unreferenced servers form the general pool when no rule matches. A `.` rule is
+an explicit default and is recommended when defaults should remain independent
+of changes to other domain rules. For example:
+
+```text
+nameserver 192.0.2.53 dev wan0
+nameserver 10.0.0.53 dev lan0
+route . 0
+search corp.example 1
+route restricted.example
+option ndots 1
+```
+
+Here private queries use server 1 only; `restricted.example` is unavailable,
+and other absolute names use server 0. `ip dns route|search DOMAIN [INDEX...]`
+adds a rule; `ip dns routes-clear` removes them.
+`ip dns bind INDEX dev INTERFACE` scopes an existing upstream through the same
+retained management FD. `ip dns show` prints the ordered
+rules. Compatibility import clears native domain rules; export refuses to lose
+this policy silently. Static/learned contribution precedence is not implemented
+until DHCP supplies learned contributions.
+
+`resolver/domains.hpp` selects scopes without granting authority and prepares
+owning search candidates. Terminal-dot libc inputs suppress SEARCH, including
+correct handling of escaped literal dots. ndots defaults to 1 and is configurable
+from 0 through 15. ndots chooses exact-first versus suffix-first order. Candidates
+are deduplicated; overlong expansions are omitted without truncation. Route-only
+suffixes never enter the search list.
+
+A request freezes its candidates, upstream sets, policy/view identity and one
+overall deadline at publication ACK. Each expanded absolute name has a separate
+cache/coalescing key; an expanded negative answer is never cached under the
+unqualified input. Coalescing remains owner-local: absolute and search requests
+with different original names can occupy different owners. Negative DNS answers
+may advance to another explicitly configured candidate; upstream failures,
+resource errors and timeouts are final. After a scoped candidate, an unmatched
+unqualified absolute tail is suppressed, so it cannot leak into the general pool.
+An unavailable/empty matching scope is final too.
+
+For coupled address lookup, both families use the same candidate, upstream set
+and deadline. A positive family can succeed alone; two positive answers must
+agree on the canonical name. Search advances only when both families return
+valid negatives, so a later suffix cannot supply an address for a different host.
+
+Continuation admission is staged until the owner callback returns; no recursive
+pending-registry mutation occurs. Search steps never reset the caller deadline.
+Policy edits affect new requests while live requests keep their frozen snapshot.
+Work budgets and admission quotas apply live; a continuation can report RESOURCE.
+Interface/route publication advances the owner's cache-view identity and clears
+its cache; late old-view answers cannot seed new lookups.
+
+`test-network-dns-domains` checks pure matching/candidate boundaries under
+ASan/UBSan and natively. `test-network-dns-service` additionally checks strict
+failure, empty routes, frozen search policy, overall timeout, no general tail,
+validation limits and cache-view changes. The live NIC test requires the scope
+marker on both provider incarnations and checks an unavailable private resolver
+against a working general responder, libc search and absolute input behavior.
+Host and live tests also check that an AAAA success paired with A NODATA keeps
+both families on the selected candidate. The host fixture rejects two positive
+answers with different CNAME targets.
+
+Scoped routing and coupled lookup passed the eight BIOS/UEFI NIC profiles
+with emulated AMD/Intel IOMMUs and single/multiple units, plus a full kernel/user
+LTO run on Ryzen KVM. Native userspace and required-MWAITX, AUTO and masked
+service execution passed. The UEFI/Intel NIC/NAT fixture bound its DNS peer to
+the Ethernet attachment, fetched 8 MiB by hostname, and verified the stored
+bytes and clean ext2 check. These tests do not qualify physical DNS or scaling.

@@ -20,10 +20,11 @@ struct File {
 
 struct Wire {
     tunix_resolve_result reply{};
-    bool used{};
+    tunix_resolve_addresses_result addresses{};
+    bool coupled{}, used{};
 } wires[8];
 
-unsigned queries{}, opens{};
+unsigned queries{}, opens{}, last_flags{};
 bool provider = true;
 unsigned a_status{}, aaaa_status{}, ptr_status{}, aaaa_kind = TU_RESOLVE_POSITIVE;
 char last_question[NI_MAXHOST];
@@ -85,9 +86,14 @@ extern "C" int close(int fd) {
 
 extern "C" ssize_t read(int fd, void* out, size_t count) {
     if (fd >= 100 && fd < 108) {
-        CHECK(wires[fd - 100].used && count >= sizeof(tunix_resolve_result));
-        memcpy(out, &wires[fd - 100].reply, sizeof(tunix_resolve_result));
-        return sizeof(tunix_resolve_result);
+        const auto& w = wires[fd - 100];
+        const auto size = w.coupled ? sizeof(w.addresses) : sizeof(w.reply);
+        CHECK(w.used && count >= size);
+        memcpy(out,
+               w.coupled ? static_cast<const void*>(&w.addresses)
+                         : static_cast<const void*>(&w.reply),
+               size);
+        return ssize_t(size);
     }
     CHECK(fd >= 10 && fd < 18 && files[fd - 10].used);
     auto& f = files[fd - 10];
@@ -101,6 +107,7 @@ extern "C" ssize_t read(int fd, void* out, size_t count) {
 
 extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
     ++queries;
+    last_flags = q->flags;
     CHECK(tunix::dns::decode(q->name, q->name_bytes, last_question, sizeof(last_question)));
     if (!provider) {
         errno = ENETUNREACH;
@@ -110,6 +117,25 @@ extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
         if (!wires[i].used) {
             wires[i] = {};
             wires[i].used = true;
+            if (q->type == TU_RESOLVE_ADDRESSES) {
+                wires[i].coupled = true;
+                auto& r = wires[i].addresses;
+                r.version = 1;
+                r.size = sizeof(r);
+                r.kind = TU_RESOLVE_POSITIVE;
+                r.queried_bytes = q->name_bytes;
+                memcpy(r.queried, q->name, q->name_bytes);
+                CHECK(tunix::dns::encode("canonical.example", r.canonical, r.canonical_bytes));
+                if (!aaaa_status && aaaa_kind == TU_RESOLVE_POSITIVE) {
+                    r.ipv6 |= uint64_t(1) << r.count;
+                    CHECK(inet_pton(AF_INET6, "2001:db8::42", r.addresses[r.count++]) == 1);
+                }
+                if (!a_status)
+                    CHECK(inet_pton(AF_INET, "192.0.2.42", r.addresses[r.count++]) == 1);
+                if (!r.count)
+                    r.status = a_status ? a_status : aaaa_status;
+                return int(100 + i);
+            }
             auto& r = wires[i].reply;
             r.version = 1;
             r.size = sizeof(r);
@@ -151,7 +177,7 @@ int main() {
     reset();
     h = {};
     h.ai_flags = AI_CANONNAME;
-    CHECK(!getaddrinfo("native.example", "80", &h, &list) && length(list) == 4 && queries == 2);
+    CHECK(!getaddrinfo("native.example", "80", &h, &list) && length(list) == 4 && queries == 1);
     CHECK(!strcmp(list->ai_canonname, "canonical.example"));
     freeaddrinfo(list);
     reset();
@@ -225,5 +251,18 @@ int main() {
           !strcmp(text, "a\\046b.\\000x.example"));
     CHECK(!tunix::dns::encode("a..b", wire, bytes) && !tunix::dns::encode("a\\999", wire, bytes));
     CHECK(!tunix::dns::encode("a\\0", wire, bytes));
+    CHECK(tunix::dns::absolute("host.", 5));
+    CHECK(!tunix::dns::absolute("host\\.", 6));
+    CHECK(tunix::dns::absolute("host\\\\.", 7));
+    reset();
+    h = {};
+    h.ai_family = AF_INET;
+    h.ai_socktype = SOCK_STREAM;
+    CHECK(!getaddrinfo("native.example", nullptr, &h, &list) &&
+          (last_flags & TUNIX_RESOLVE_SEARCH));
+    freeaddrinfo(list);
+    CHECK(!getaddrinfo("native.example.", nullptr, &h, &list) &&
+          !(last_flags & TUNIX_RESOLVE_SEARCH));
+    freeaddrinfo(list);
     puts("PASS: libc hostname/service lookup, mapped families, PTR, error and label boundaries");
 }

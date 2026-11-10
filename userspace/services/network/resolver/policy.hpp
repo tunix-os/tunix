@@ -1,5 +1,6 @@
 #pragma once
 #include "owner.hpp"
+#include "domains.hpp"
 #include <tunix/resolver.h>
 #include <pthread.h>
 #include <errno.h>
@@ -18,6 +19,7 @@ public:
     Policy() {
         auto& c = config_;
         c.generation = 1;
+        c.ndots = 1;
         c.timeout_ns = 5000000000ull;
         c.retry_ns = 500000000;
         c.retry_cap_ns = 2000000000;
@@ -81,7 +83,75 @@ public:
                     return false;
             }
         }
+        DomainRoutes<16> routes;
+        if (c.domain_count > 16 || c.ndots > 15)
+            return false;
+        unsigned searches = 0;
+        for (unsigned i = 0; i < 16; ++i) {
+            const auto& r = c.domains[i];
+            if (i >= c.domain_count) {
+                if (r.servers || r.name_bytes || r.flags)
+                    return false;
+                for (auto byte : r.name)
+                    if (byte)
+                        return false;
+                continue;
+            }
+            if ((r.flags & ~TUNIX_DNS_DOMAIN_SEARCH) ||
+                ((r.flags & TUNIX_DNS_DOMAIN_SEARCH) && ++searches > 6) || !r.name_bytes ||
+                r.name_bytes > 255 || r.servers & ~((uint64_t(1) << c.count) - 1))
+                return false;
+            Name name;
+            size_t at = 0;
+            // Uncompressed names only; a pointer must not create a route alias.
+            while (at < r.name_bytes) {
+                const auto n = r.name[at++];
+                if (n > 63 || n > r.name_bytes - at)
+                    return false;
+                if (!n)
+                    break;
+                at += n;
+            }
+            if (at != r.name_bytes || r.name[at - 1])
+                return false;
+            at = 0;
+            if (!Name::decode(r.name, r.name_bytes, at, name) || at != r.name_bytes ||
+                !routes.add(name, 1))
+                return false;
+        }
         return true;
+    }
+
+    /** Routing returns only the equally most-specific server set. Unreferenced
+     * servers form the general pool. A root rule explicitly selects a default.
+     * Availability is checked by the native transport, never by relaxing a match.
+     */
+    static uint64_t select(const tunix_dns_config& c, const Name& question,
+                           bool* scoped = nullptr) {
+        if (scoped)
+            *scoped = false;
+        if (!c.domain_count)
+            return (uint64_t(1) << c.count) - 1;
+        DomainRoutes<16> routes;
+        uint64_t referenced = 0;
+        for (unsigned i = 0; i < c.domain_count; ++i) {
+            const auto& r = c.domains[i];
+            Name n;
+            size_t at = 0;
+            if (!Name::decode(r.name, r.name_bytes, at, n) || !routes.add(n, i + 1))
+                return 0;
+            referenced |= r.servers;
+        }
+        const auto selected = routes.select(question);
+        if (scoped)
+            *scoped = selected.matched();
+        if (!selected.matched())
+            return ((uint64_t(1) << c.count) - 1) & ~referenced;
+        uint64_t servers = 0;
+        for (unsigned i = 0; i < c.domain_count; ++i)
+            if (selected.rules & (uint64_t(1) << i))
+                servers |= c.domains[i].servers;
+        return servers;
     }
 
     int replace(tunix_dns_config& c) {

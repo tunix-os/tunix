@@ -37,18 +37,20 @@ struct Setup {
         });
     }
 
-    socket::Message create(const char* text = "native.example") {
+    socket::Message create(const char* text = "native.example", unsigned flags = 0,
+                           unsigned type = 1) {
         socket::Message m;
         m.request.abi_version = socket::version;
         m.request.operation = socket::Operation::create;
         m.request.incarnation = 19;
         m.request.cookie = request;
         m.request.request = request++;
-        m.request.argument[0] = 3;
+        m.request.argument[0] = type == TU_RESOLVE_ADDRESSES ? 4 : 3;
         tunix_resolve_query q{};
         q.version = TUNIX_RESOLVE_VERSION;
         q.size = sizeof(q);
-        q.type = 1;
+        q.type = uint16_t(type);
+        q.flags = uint16_t(flags);
         Name name;
         assert(Name::parse(text, strlen(text), name));
         q.name_bytes = name.size();
@@ -231,12 +233,322 @@ void admission_and_deadline() {
     assert(!s.operation(timeout, socket::Operation::release, 0, 0, 2).reply.error);
 }
 
+void route(tunix_dns_config& c, unsigned index, const char* text, uint64_t mask,
+           bool search = false) {
+    Name n;
+    assert(Name::parse(text, strlen(text), n));
+    auto& d = c.domains[index];
+    d = {};
+    d.name_bytes = n.size();
+    d.servers = mask;
+    d.flags = search ? TUNIX_DNS_DOMAIN_SEARCH : 0;
+    memcpy(d.name, n.data(), n.size());
+    if (c.domain_count <= index)
+        c.domain_count = index + 1;
+}
+
+void answer(Setup& s, bool positive) {
+    uint8_t response[1024];
+    const auto size = s.f->output_size;
+    memcpy(response, s.f->output, size);
+    response[2] = 0x81;
+    response[3] = 0x80;
+    write16(response + 6, positive ? 1 : 0);
+    write16(response + 8, 0);
+    write16(response + 10, 0);
+    size_t at = 12;
+    Name n;
+    assert(Name::decode(response, size, at, n));
+    at += 4;
+    if (positive) {
+        const uint8_t rr[]{0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 10, 0, 0, 42};
+        memcpy(response + at, rr, sizeof(rr));
+        at += sizeof(rr);
+    }
+    s.f->udp_input({response, at});
+}
+
+Name question(const Setup& s) {
+    size_t at = 12;
+    Name n;
+    assert(Name::decode(s.f->output, s.f->output_size, at, n));
+    return n;
+}
+
+Name named(const char* text) {
+    Name n;
+    assert(Name::parse(text, strlen(text), n));
+    return n;
+}
+
+void domain_validation() {
+    Setup s;
+    tunix_dns_config c;
+    s.policy.snapshot(c);
+    c.count = 2;
+    c.servers[0] = {peer.address, peer.port, 0, 2, 3};
+    c.servers[1] = {0x7f000003, 53, 0, 2, 3};
+    route(c, 0, "corp.example", 1);
+    route(c, 1, "dept.corp.example", 2);
+    assert(Policy::valid(c));
+    assert(Policy::select(c, named("db.corp.example")) == 1);
+    assert(Policy::select(c, named("db.dept.corp.example")) == 2);
+    assert(Policy::select(c, named("external.example")) == 0); // Both are dedicated pools.
+    route(c, 2, ".", 2);
+    assert(Policy::select(c, named("external.example")) == 2);
+    auto bad = c;
+    bad.domains[0].servers = 4;
+    assert(!Policy::valid(bad));
+    bad = c;
+    bad.domains[0].flags = 2;
+    assert(!Policy::valid(bad));
+    bad = c;
+    bad.ndots = 16;
+    assert(!Policy::valid(bad));
+    bad = c;
+    route(bad, 2, "CORP.EXAMPLE", 2);
+    assert(!Policy::valid(bad));
+    bad = c;
+    bad.domains[0].name[0] = 0xc0;
+    assert(!Policy::valid(bad));
+    bad = c;
+    bad.domains[3].name[0] = 1;
+    assert(!Policy::valid(bad));
+    for (unsigned i = 0; i < 7; ++i) {
+        char name[]{char('a' + i), '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0};
+        route(c, i, name, 1, true);
+    }
+    assert(!Policy::valid(c));
+}
+
+void scoped_failure() {
+    Setup s;
+    tunix_dns_config c;
+    s.policy.snapshot(c);
+    c.operation = 1;
+    c.count = 2;
+    c.rounds = 1;
+    c.servers[0] = {0x7f000003, 53, 0, 2, 3};
+    c.servers[1] = {peer.address, peer.port, 0, 2, 3};
+    route(c, 0, "corp.example", 2);
+    assert(!s.policy.replace(c));
+    s.f->admitted = false;
+    auto req = s.create("db.corp.example");
+    assert(!s.finish(req, req).reply.error);
+    for (unsigned i = 0; i < 16; ++i)
+        s.turn(1 + i * 10000000);
+    assert(s.f->admissions == 1 && s.f->last_admission == peer.address && !s.f->sends);
+    auto read =
+        s.operation(req, socket::Operation::receive, sizeof(tunix_resolve_result), 1, 160000001);
+    tunix_resolve_result r;
+    memcpy(&r, read.data + sizeof(socket::Datagram), sizeof(r));
+    assert(!read.reply.error && r.status == TU_RESOLVE_FAILURE);
+    assert(!s.operation(req, socket::Operation::release).reply.error);
+    // Explicitly empty routes do not turn into general fallback either.
+    c.operation = 1;
+    c.domains[0].servers = 0;
+    assert(!s.policy.replace(c));
+    auto blocked = s.create("db.corp.example");
+    assert(!s.finish(blocked, blocked).reply.error);
+    read = s.operation(blocked, socket::Operation::receive, sizeof(r), 1);
+    memcpy(&r, read.data + sizeof(socket::Datagram), sizeof(r));
+    assert(!read.reply.error && r.status == TU_RESOLVE_UNAVAILABLE && s.f->admissions == 1);
+}
+
+void search_scope(bool expire) {
+    Setup s;
+    tunix_dns_config c;
+    s.policy.snapshot(c);
+    c.operation = 1;
+    c.count = 2;
+    c.servers[0] = {peer.address, peer.port, 0, 2, 3};
+    c.servers[1] = {0x7f000003, 53, 0, 2, 3};
+    c.timeout_ns = 100000000;
+    c.retry_ns = 80000000;
+    c.retry_cap_ns = 80000000;
+    c.backpressure_ns = 1000000;
+    route(c, 0, "corp.example", 1, true);
+    route(c, 1, "lab.example", 1, true);
+    assert(!s.policy.replace(c));
+    auto req = s.create("host", TUNIX_RESOLVE_SEARCH);
+    assert(!s.finish(req, req).reply.error);
+    for (unsigned i = 0; i < 4; ++i)
+        s.turn();
+    assert(question(s) == named("host.corp.example"));
+    // Replacing current policy cannot redirect an already enrolled search.
+    c.operation = 1;
+    c.domains[1].servers = 0;
+    assert(!s.policy.replace(c));
+    answer(s, false);
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn(60000000);
+    assert(question(s) == named("host.lab.example") && s.f->sends == 2);
+    answer(s, expire); // Negative in ordinary case; positive after expiry in deadline case.
+    const auto now = expire ? 110000000ull : 70000000ull;
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn(now);
+    auto read = s.operation(req, socket::Operation::receive, sizeof(tunix_resolve_result), 1, now);
+    tunix_resolve_result r;
+    memcpy(&r, read.data + sizeof(socket::Datagram), sizeof(r));
+    assert(!read.reply.error && r.status == (expire ? TU_RESOLVE_TIMEOUT : TU_RESOLVE_SUCCESS));
+    assert(expire || r.kind == TU_RESOLVE_NODATA);
+    assert(s.f->admissions == 2 &&
+           s.f->last_admission == peer.address); // No general absolute tail.
+}
+
+void route_cache_epoch() {
+    Setup s;
+    s.upstream();
+    auto req = s.create();
+    assert(!s.finish(req, req).reply.error);
+    for (unsigned i = 0; i < 4; ++i)
+        s.turn();
+    answer(s, true);
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn();
+    auto cached = s.create();
+    assert(!s.finish(cached, cached).reply.error);
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn();
+    assert(s.f->sends == 1);
+    s.service->route_changed();
+    auto fresh = s.create();
+    assert(!s.finish(fresh, fresh).reply.error);
+    for (unsigned i = 0; i < 4; ++i)
+        s.turn();
+    assert(s.f->sends == 2);
+}
+
+void respond_leg(Setup& s, unsigned index, bool positive, const char* alias = nullptr) {
+    const auto& sent = s.f->sent[index];
+    assert(sent.size);
+    uint8_t response[1024];
+    memcpy(response, sent.bytes, sent.size);
+    response[2] = 0x81;
+    response[3] = 0x80;
+    write16(response + 6, positive ? (alias ? 2 : 1) : 0);
+    write16(response + 8, 0);
+    write16(response + 10, 0);
+    size_t at = 12;
+    Name n;
+    assert(Name::decode(response, sent.size, at, n));
+    const auto type = read16(response + at);
+    at += 4;
+    if (positive) {
+        unsigned owner = 12;
+        if (alias) {
+            const auto target = named(alias);
+            response[at++] = 0xc0;
+            response[at++] = 12;
+            write16(response + at, uint16_t(Type::cname));
+            write16(response + at + 2, 1);
+            internet::write32(response + at + 4, 30);
+            write16(response + at + 8, target.size());
+            at += 10;
+            owner = at;
+            memcpy(response + at, target.data(), target.size());
+            at += target.size();
+        }
+        response[at++] = 0xc0 | (owner >> 8);
+        response[at++] = owner & 0xff;
+        write16(response + at, type);
+        at += 2;
+        write16(response + at, 1);
+        at += 2;
+        internet::write32(response + at, 30);
+        at += 4;
+        const unsigned length = type == 28 ? 16 : 4;
+        write16(response + at, length);
+        at += 2;
+        memset(response + at, 0, length);
+        if (type == 28) {
+            response[at] = 0x20;
+            response[at + 1] = 1;
+        } else
+            response[at] = 10;
+        response[at + length - 1] = 42;
+        at += length;
+    }
+    s.f->udp_input({response, at}, peer.address, peer.port, sent.endpoint, sent.port);
+}
+
+void coupled_search(bool first_positive) {
+    Setup s;
+    tunix_dns_config c;
+    s.policy.snapshot(c);
+    c.operation = 1;
+    c.count = 1;
+    c.servers[0] = {peer.address, peer.port, 0, 2, 3};
+    route(c, 0, "corp.example", 1, true);
+    route(c, 1, "lab.example", 1, true);
+    assert(!s.policy.replace(c));
+    auto req = s.create("host", TUNIX_RESOLVE_SEARCH, TU_RESOLVE_ADDRESSES);
+    assert(!req.reply.error && !s.finish(req, req).reply.error);
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn();
+    assert(s.f->sends == 2);
+    respond_leg(s, 0, first_positive);
+    respond_leg(s, 1, false);
+    for (unsigned i = 0; i < 12; ++i)
+        s.turn();
+    if (!first_positive) {
+        assert(s.f->sends == 4);
+        respond_leg(s, 2, true);
+        respond_leg(s, 3, true);
+        for (unsigned i = 0; i < 12; ++i)
+            s.turn();
+    } else
+        assert(s.f->sends == 2); // Positive AAAA prevents A from searching another host.
+    auto read =
+        s.operation(req, socket::Operation::receive, sizeof(tunix_resolve_addresses_result), 1);
+    tunix_resolve_addresses_result r{};
+    memcpy(&r, read.data + sizeof(socket::Datagram), sizeof(r));
+    assert(!read.reply.error && r.status == TU_RESOLVE_SUCCESS && r.kind == TU_RESOLVE_POSITIVE);
+    assert(r.count == (first_positive ? 1u : 2u) && r.ipv6 == 1);
+    Name queried;
+    size_t at = 0;
+    assert(Name::decode(r.queried, r.queried_bytes, at, queried));
+    assert(queried == named(first_positive ? "host.corp.example" : "host.lab.example"));
+    assert(!s.finish(req, read, false).reply.error);
+    auto retry = s.operation(req, socket::Operation::receive, sizeof(r), 1);
+    assert(!retry.reply.error && !memcmp(read.data, retry.data, read.reply.payload_bytes));
+    assert(!s.finish(req, retry).reply.error);
+}
+
+void coupled_conflict() {
+    Setup s;
+    s.upstream();
+    auto req = s.create("host", 0, TU_RESOLVE_ADDRESSES);
+    assert(!req.reply.error && !s.finish(req, req).reply.error);
+    for (unsigned i = 0; i < 8; ++i)
+        s.turn();
+    assert(s.f->sends == 2);
+    respond_leg(s, 0, true, "v6.example");
+    respond_leg(s, 1, true, "v4.example");
+    for (unsigned i = 0; i < 12; ++i)
+        s.turn();
+    tunix_resolve_addresses_result result{};
+    auto read = s.operation(req, socket::Operation::receive, sizeof(result), 1);
+    assert(!read.reply.error);
+    memcpy(&result, read.data + sizeof(socket::Datagram), sizeof(result));
+    assert(result.status == TU_RESOLVE_FAILURE && !result.count);
+    assert(!s.finish(req, read).reply.error);
+}
+
 }
 
 extern "C" int tunix_network_dns_service_test() {
     lifecycle();
     answer_and_cancel();
     admission_and_deadline();
+    domain_validation();
+    scoped_failure();
+    search_scope(false);
+    search_scope(true);
+    route_cache_epoch();
+    coupled_search(true);
+    coupled_search(false);
+    coupled_conflict();
     puts("network DNS service: descriptor offers, policy and native transport passed");
     return 0;
 }

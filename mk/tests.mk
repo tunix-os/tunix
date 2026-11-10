@@ -58,6 +58,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS sockets: native UDP/TCP, scoped endpoints, offers, backpressure and framing passed' \
 	  --require 'network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed' \
 	  --require 'network DNS service: descriptor offers, policy and native transport passed' \
+	  --require 'network DNS domains: label-aware routes and bounded immutable search candidates passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -2652,3 +2653,11 @@ test-network-dns-tool: $(BUILD_DIR)/tests/network_dns_tool_test
 $(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp include/tunix/resolver.h include/tunix/dns_text.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dns-domains
+test: test-network-dns-domains
+test-network-dns-domains: $(BUILD_DIR)/tests/network_dns_domains_test
+	$<
+$(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp userspace/services/network/resolver/domains.hpp userspace/services/network/resolver/name.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"

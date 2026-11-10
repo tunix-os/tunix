@@ -178,6 +178,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     command('ip dns show', 'nameserver 10.0.2.3:53')
     with dns_server() as (dns_port, queries):
         command(f'ip dns set 10.0.2.2:{dns_port}')
+        command('ip dns bind 0 dev en525400123456')
         command('ip dns show', f'nameserver 10.0.2.2:{dns_port}')
         command('resolve -4 tunix-http.test', '10.0.2.2')
         command(f'httpget -o /home/fetched.iso http://tunix-http.test:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')

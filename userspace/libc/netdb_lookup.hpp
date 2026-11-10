@@ -251,6 +251,9 @@ struct Request {
             error = EAI_NONAME;
             return;
         }
+        const auto length = strlen(name);
+        if (kind != TU_RESOLVE_PTR && !tunix::dns::absolute(name, length))
+            q.flags |= TUNIX_RESOLVE_SEARCH;
         fd = tunix_resolve_start(&q);
         if (fd < 0) {
             error = EAI_SYSTEM;
@@ -279,6 +282,26 @@ struct Request {
             return EAI_FAIL;
         return 0;
     }
+
+    int finish(tunix_resolve_addresses_result& r) {
+        if (error) {
+            if (error == EAI_SYSTEM)
+                errno = system_error;
+            return error;
+        }
+        const auto n = read(fd, &r, sizeof(r));
+        if (n < 0)
+            return EAI_SYSTEM;
+        if (n != sizeof(r) || r.version != TUNIX_RESOLVE_VERSION || r.size != sizeof(r) ||
+            r.reserved || r.count > 64 || (r.count < 64 && (r.ipv6 >> r.count)))
+            return EAI_FAIL;
+        const int error = status(r.status);
+        if (error)
+            return error;
+        if (r.kind == TU_RESOLVE_NXDOMAIN || r.kind == TU_RESOLVE_NODATA)
+            return EAI_NONAME;
+        return r.kind == TU_RESOLVE_POSITIVE && r.count ? 0 : EAI_FAIL;
+    }
 };
 
 inline int forward(const char* name, int family, int flags, Addresses& out) {
@@ -306,52 +329,46 @@ inline int forward(const char* name, int family, int flags, Addresses& out) {
         strcpy(out.canonical, "localhost");
         return 0;
     }
-    Request a, aaaa;
     const bool v4 = family != AF_INET6 || (flags & AI_V4MAPPED), v6 = family != AF_INET;
-    if (v4)
-        a.start(name, TU_RESOLVE_A);
-    if (v6)
-        aaaa.start(name, TU_RESOLVE_AAAA);
-    int errors[2]{EAI_NONAME, EAI_NONAME}, saved[2]{};
-    Request* requests[]{&aaaa, &a};
-    for (unsigned i = 0; i < 2; ++i) {
-        if (!(i ? v4 : v6))
-            continue;
-        if (i && family == AF_INET6 && out.count && !(flags & AI_ALL))
-            continue;
-        tunix_resolve_result r{};
-        errors[i] = requests[i]->finish(r);
-        saved[i] = errno;
-        if (errors[i])
-            continue;
-        char canonical[NI_MAXHOST];
-        if (!r.addresses_count || r.targets_count ||
-            !tunix::dns::decode(r.canonical, r.canonical_bytes, canonical, sizeof(canonical)))
+    if (v4 && v6) {
+        Request coupled;
+        coupled.start(name, TU_RESOLVE_ADDRESSES);
+        tunix_resolve_addresses_result r{};
+        const int error = coupled.finish(r);
+        if (error)
+            return error;
+        char queried[NI_MAXHOST];
+        if (!tunix::dns::decode(r.canonical, r.canonical_bytes, out.canonical,
+                                sizeof(out.canonical)) ||
+            !tunix::dns::decode(r.queried, r.queried_bytes, queried, sizeof(queried)))
             return EAI_FAIL;
-        if (!out.count)
-            strcpy(out.canonical, canonical);
-        for (unsigned n = 0; n < r.addresses_count; ++n) {
-            Address value;
-            value.family = i ? AF_INET : AF_INET6;
-            memcpy(value.bytes, r.addresses[n], i ? 4 : 16);
-            if (!out.add(value))
+        for (unsigned i = 0; i < r.count; ++i) {
+            Address a;
+            a.family = (r.ipv6 & (uint64_t(1) << i)) ? AF_INET6 : AF_INET;
+            memcpy(a.bytes, r.addresses[i], a.family == AF_INET ? 4 : 16);
+            if (!out.add(a))
                 return EAI_OVERFLOW;
         }
-    }
-    if (out.count)
         return 0;
-    for (unsigned i = 0; i < 2; ++i)
-        if (errors[i] == EAI_SYSTEM) {
-            errno = saved[i];
-            return EAI_SYSTEM;
-        }
-    for (int e : errors)
-        if (e == EAI_AGAIN)
-            return EAI_AGAIN;
-    for (int e : errors)
-        if (e != EAI_NONAME)
-            return e;
-    return EAI_NONAME;
+    }
+    Request request;
+    request.start(name, v4 ? TU_RESOLVE_A : TU_RESOLVE_AAAA);
+    tunix_resolve_result r{};
+    error = request.finish(r);
+    if (error)
+        return error;
+    if (!r.addresses_count || r.targets_count ||
+        !tunix::dns::decode(r.canonical, r.canonical_bytes, out.canonical,
+                            sizeof(out.canonical)))
+        return EAI_FAIL;
+    for (unsigned i = 0; i < r.addresses_count; ++i) {
+        Address value;
+        value.family = v4 ? AF_INET : AF_INET6;
+        memcpy(value.bytes, r.addresses[i], v4 ? 4 : 16);
+        if (!out.add(value))
+            return EAI_OVERFLOW;
+    }
+    return 0;
 }
 
 inline int reverse(const Address& value, char (&host)[NI_MAXHOST]) {

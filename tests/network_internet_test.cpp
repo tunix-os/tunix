@@ -190,6 +190,14 @@ static void routes() {
     table.seal();
     assert(!table.add_route({one, 0x0a000002, 0, 0, 32}));
     assert(table.select(1, 0x08080808, 0, selected) && selected.attachment == one);
+    assert(table.select(1, 0x08080808, 0, selected, &two) && selected.attachment == two &&
+           selected.source == 0xc0a80101);
+    const auto kept = selected;
+    const Attachment stale{two.domain, two.interface, two.generation + 1};
+    assert(!table.select(1, 0x08080808, 0, selected, &stale) &&
+           selected.attachment == kept.attachment);
+    assert(!table.select(1, 0x08080808, 0x0a000001, selected, &two));
+    assert(!table.local(1, 0x0a000001, 0, selected, &two));
     assert(table.select(1, 0x08080808, 0xc0a80101, selected) && selected.attachment == two);
     assert(table.select(1, 0x0a000005, 0, selected) && selected.next_hop == 0x0a000005);
     assert(table.select(2, 0x08080808, 0, selected) && selected.next_hop == 0x0a000003);

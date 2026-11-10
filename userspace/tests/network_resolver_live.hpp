@@ -21,7 +21,7 @@ static int network_resolver_live() {
     struct Responder {
         int fd;
         int tcp = -1;
-        unsigned udp_queries{}, tcp_queries{};
+        unsigned udp_queries{}, tcp_queries{}, crossed_search{};
         bool stop{};
     } responder{socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
 
@@ -80,11 +80,11 @@ static int network_resolver_live() {
                               close(stream);
                               continue;
                           }
-                          ++s.tcp_queries;
+                          __atomic_add_fetch(&s.tcp_queries, 1, __ATOMIC_RELAXED);
                       } else {
                           n = recvfrom(s.fd, packet, sizeof(packet), MSG_DONTWAIT,
                                        reinterpret_cast<sockaddr*>(&peer), &size);
-                          ++s.udp_queries;
+                          __atomic_add_fetch(&s.udp_queries, 1, __ATOMIC_RELAXED);
                       }
                       if (n < 12)
                           continue;
@@ -101,6 +101,12 @@ static int network_resolver_live() {
                       packet[7] = 1;
                       packet[8] = packet[9] = packet[10] = packet[11] = 0;
                       const auto question_end = at;
+                      char question_name[NI_MAXHOST];
+                      check(tunix::dns::decode(packet + 12, question_end - 16, question_name,
+                                               sizeof(question_name)),
+                            "DNS fixture question identity");
+                      if (!strcmp(question_name, "dual.lab.example"))
+                          __atomic_add_fetch(&s.crossed_search, 1, __ATOMIC_RELAXED);
                       const unsigned type = (unsigned(packet[at - 4]) << 8) | packet[at - 3];
                       packet[at++] = 0xc0;
                       packet[at++] = 12;
@@ -134,6 +140,10 @@ static int network_resolver_live() {
                       packet[at++] = uint8_t(length);
                       memcpy(packet + at, data, length);
                       at += length;
+                      if (type == TU_RESOLVE_A && !strcmp(question_name, "dual.corp.example")) {
+                          packet[7] = 0;
+                          at = question_end; // AAAA-only host in the first search domain.
+                      }
                       if (tcp) {
                           uint8_t framed[1026];
                           framed[0] = uint8_t(at >> 8);
@@ -205,6 +215,67 @@ static int network_resolver_live() {
                   !strcmp(reverse_name, "native.example"),
               "DNS libc IPv4/IPv6 PTR lookup");
     freeaddrinfo(list);
+    auto domain_rule = [&](unsigned index, const char* name, uint64_t mask, bool search) {
+        auto& d = policy.resolver.domains[index];
+        d = {};
+        d.servers = mask;
+        d.flags = search ? TUNIX_DNS_DOMAIN_SEARCH : 0;
+        check(tunix::dns::encode(name, d.name, d.name_bytes), "DNS route name");
+    };
+    // A private route's failed endpoint must never reach the working default peer.
+    policy.resolver.operation = 1;
+    policy.resolver.count = 2;
+    policy.resolver.rounds = 1;
+    policy.resolver.servers[1] = {0x7f000001, 5354, 0, 1, 1};
+    policy.resolver.domain_count = 1;
+    domain_rule(0, "corp.example", 2, false);
+    check(!tunix_network_management(admin, &policy), "DNS private route publication");
+    const auto before = __atomic_load_n(&responder.udp_queries, __ATOMIC_RELAXED);
+    tunix_resolve_query private_query{};
+    private_query.version = 1;
+    private_query.size = sizeof(private_query);
+    private_query.type = TU_RESOLVE_A;
+    check(tunix::dns::encode("private.corp.example", private_query.name, private_query.name_bytes),
+          "DNS private question");
+    const int private_fd = tunix_resolve_start(&private_query);
+    check(private_fd >= 0 && read(private_fd, &result, sizeof(result)) == sizeof(result) &&
+              result.status == TU_RESOLVE_FAILURE,
+          "DNS matched scope failure is final");
+    close(private_fd);
+    check(__atomic_load_n(&responder.udp_queries, __ATOMIC_RELAXED) == before,
+          "DNS private failure did not reach general resolver");
+    policy.resolver.operation = 1;
+    policy.resolver.count = 1;
+    policy.resolver.rounds = saved.rounds;
+    policy.resolver.servers[1] = {};
+    policy.resolver.domain_count = 3;
+    domain_rule(0, "corp.example", 1, true);
+    domain_rule(1, "lab.example", 1, true);
+    domain_rule(2, ".", 1, false);
+    check(!tunix_network_management(admin, &policy), "DNS search route publication");
+    hints.ai_family = AF_INET;
+    check(!getaddrinfo("native", "80", &hints, &list) &&
+              !strcmp(list->ai_canonname, "native.corp.example"),
+          "DNS live search expansion");
+    freeaddrinfo(list);
+    check(!getaddrinfo("native.", "80", &hints, &list) && !strcmp(list->ai_canonname, "native"),
+          "DNS absolute input suppresses search");
+    freeaddrinfo(list);
+    hints.ai_family = AF_UNSPEC;
+    const int dual = getaddrinfo("dual", "80", &hints, &list);
+    const bool coupled = !dual && list && !list->ai_next && list->ai_family == AF_INET6 &&
+                         !strcmp(list->ai_canonname, "dual.corp.example");
+    if (!coupled)
+        fprintf(stderr, "DNS coupled fixture: gai=%d family=%d extra=%d canonical=%s\n", dual,
+                list ? list->ai_family : 0, int(list && list->ai_next),
+                list && list->ai_canonname ? list->ai_canonname : "-");
+    check(coupled, "DNS coupled families select one search candidate");
+    freeaddrinfo(list);
+    check(!__atomic_load_n(&responder.crossed_search, __ATOMIC_RELAXED),
+          "DNS no cross-candidate family mixing");
+    hints.ai_family = AF_INET;
+    puts("network-dns-coupled: consistent candidate and partial-family result passed");
+    puts("network-dns-scopes: strict failure and libc search/absolute lookup passed");
     // Capability mode retains selected-context lookup but grants no management.
     const auto child = fork();
     check(child >= 0, "DNS confined child");

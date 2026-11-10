@@ -307,6 +307,10 @@ def run(args):
                         if args.multi and shared_counts != [96, 64]:
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
                         if args.multi:
+                            if text.count('network-dns-coupled: consistent candidate and partial-family result passed') != 2:
+                                raise RuntimeError('missing coupled DNS qualification')
+                            if text.count('network-dns-scopes: strict failure and libc search/absolute lookup passed') != 2:
+                                raise RuntimeError('missing scoped DNS qualification')
                             if text.count('network-dns-live: PASS') != 2:
                                 raise RuntimeError('missing live resolver descriptor qualification')
                             if [peer.datagrams for peer in udp] != [6, 3]:
