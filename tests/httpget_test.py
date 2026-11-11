@@ -13,7 +13,8 @@ payload = bytes(range(256)) * 8192
 
 with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
     output = Path(tmp) / 'download.iso'
-    def run(response, good=True, expected=b'', options=(), stall=False, occupied=False):
+    def run(response, good=True, expected=b'', options=(), stall=False, occupied=False,
+            hostname='example.test', override=True):
         output.write_bytes(b'previous file')
         partial = Path(str(output) + '.part')
         if occupied:
@@ -42,8 +43,9 @@ with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
             server.close()
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
-        result = subprocess.run([binary, '-o', str(output), '--address', '127.0.0.1',
-                                 '--timeout', '2', *options, f'http://example.test:{port}/image.iso?q=1'],
+        address = ['--address', '127.0.0.1'] if override else []
+        result = subprocess.run([binary, '-o', str(output), *address,
+                                 '--timeout', '2', *options, f'http://{hostname}:{port}/image.iso?q=1'],
                                 capture_output=True, timeout=10)
         thread.join(3)
         assert not thread.is_alive()
@@ -58,9 +60,11 @@ with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
             partial.unlink()
         else:
             assert not partial.exists()
-        assert f'Host: example.test:{port}\r\n'.encode() in received[0]
+        assert f'Host: {hostname}:{port}\r\n'.encode() in received[0]
         assert received[0].startswith(b'GET /image.iso?q=1 HTTP/1.1\r\n')
     run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload, True, payload)
+    run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload,
+        True, payload, hostname='localhost', override=False)
     for size in ['1', '4096', '65536', '1048576']:
         run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload,
             True, payload, options=('--stats', '--write-buffer', size))

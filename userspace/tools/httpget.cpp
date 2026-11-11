@@ -413,7 +413,8 @@ int httpget_main(int argc, char** argv) {
             puts(
                 "usage: httpget [-o FILE] [--address IPv4] [--timeout SECONDS] http://HOST[:PORT]/PATH");
             puts("Diagnostics: --stats --discard --write-buffer BYTES (0..1048576; default 65536)");
-            puts("Plain HTTP only. No DNS, redirects, resume, authentication or decompression.");
+            puts("Hostnames resolve automatically. --address overrides DNS with a numeric IPv4 address.");
+            puts("Plain HTTP only. No redirects, resume, authentication or decompression.");
             return 0;
         }
         if ((!strcmp(argv[i], "-o") || !strcmp(argv[i], "--address") ||

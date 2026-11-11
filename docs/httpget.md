@@ -23,6 +23,13 @@ provides an explicit numeric override. The original URL hostname and port remain
 in the HTTP Host header. For example:
 
 ```sh
+httpget -o /home/image.iso http://MIRROR_HOST/path/image.iso
+```
+
+Replace the hostname and path with the intended download URL. To override DNS
+for a particular request:
+
+```sh
 httpget --address SERVER_IPV4 -o /home/image.iso http://MIRROR_HOST/path/image.iso
 ```
 
@@ -35,8 +42,8 @@ proxy, authentication, IPv6, decompression or wget/curl compatibility promise.
 ## QEMU Internet access
 
 `make demo` defaults to QEMU user-mode networking (NAT, with no host
-interface/route changes). Its fresh root includes the matching static address
-and gateway, applied by init before the shell starts. The fresh ext2 root defaults
+interface/route changes). Its fresh root enables DHCP to acquire the address,
+gateway and DNS servers. The fresh ext2 root defaults
 to 16 GiB, providing room for ISO downloads:
 
 ```sh
