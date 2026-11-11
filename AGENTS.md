@@ -478,6 +478,9 @@ PMTU and output state, refreshed from value-only configuration snapshots. IPv6
 UDP/TCP share the family-parameterized socket engines, with kinds 5/6 and scoped
 24-byte addresses; preserve existing IPv4 layouts and direct page offsets.
 IPV6_V6ONLY is fixed true; mapped endpoints and forwarding are unsupported.
+The November 11 N100 run qualifies real-LAN SLAAC/RA DNS and physical UDP/TCP,
+plus DUID-restricted DHCPv6 acquisition/rebind/release/expiry and persisted IPv6
+downloads; read docs/n100-hardware.md before extending physical claims.
 Run test-network-ipv6, test-network-dhcp6, test-network-ipv6-sockets, native userspace,
 Linux/FreeBSD TCP peers, HTTP IPv6 root tests, NIC/IOMMU and multiqueue matrices,
 and required/AUTO/masked service profiles. benchmark-network accepts

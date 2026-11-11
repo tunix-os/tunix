@@ -263,3 +263,15 @@ CPU/RSS deltas, timer/queue counts, build/source fingerprints, host topology and
 affinity evidence. These are emulator comparisons with a native Linux peer,
 not physical NIC throughput. The multiqueue split removed an initial IPv6
 queue-zero bottleneck; ordinary production owners remain scheduler managed.
+
+## N100 physical IPv4/IPv6 observation
+
+The November 11 [physical run](n100-hardware.md#ipv6-and-dhcpv6-endpoint-qualification-2026-11-11)
+used the Realtek NIC and a Ryzen Linux HTTP peer over the existing consumer
+Ethernet/Wi-Fi LAN. Sequential 64-MiB discard medians were Linux 5.313/5.099 s
+(IPv4/IPv6, three samples each) and Tunix 6.731/7.111 s (six samples each across
+two boots). Tunix used GCC full LTO and scheduler-managed placement. Both boots
+refused local common-TSC qualification and selected ACPI-PM, so these are
+fallback-path observations, not required-WAITPKG throughput qualification.
+The comparison includes Wi-Fi variation and does not isolate the cause of the
+remaining gap. Raw samples and clock evidence are in `build/ipv6-native/`.

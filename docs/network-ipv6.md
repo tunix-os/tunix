@@ -177,3 +177,17 @@ Standards: [IPv6](https://www.rfc-editor.org/rfc/rfc8200),
 [SLAAC](https://www.rfc-editor.org/rfc/rfc4862),
 [RA DNS](https://www.rfc-editor.org/rfc/rfc8106), and
 [DHCPv6](https://www.rfc-editor.org/rfc/rfc9915).
+
+## Physical N100 qualification
+
+The November 11, 2026 [native N100 run](n100-hardware.md#ipv6-and-dhcpv6-endpoint-qualification-2026-11-11)
+passed real-LAN SLAAC/RA DNS, full-MTU ICMPv6, scoped/fragmented UDP, physical
+TCP downloads, and controlled DUID-restricted DHCPv6 information/address,
+renew/rebind/release and expiry tests. Address/DNS withdrawal preserved SLAAC
+connectivity. A saved 64-MiB file passed Linux hash verification and clean ext2
+checks after ACPI reboot. A public IPv6 hostname HTTP fetch also matched Linux
+byte-for-byte. Both native boots used ACPI-PM after common-TSC qualification
+refusal; their timings do not qualify required WAITPKG operation. These results
+extend the emulator evidence to this
+reviewed Realtek/VT-d board; broader server/platform interoperability remains
+separate qualification.

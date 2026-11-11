@@ -16,9 +16,10 @@ stage-by-stage instructions here.
 
 ## Remaining follow-up
 
-- Extend physical IPv6 qualification, including real-router/DHCPv6 lease expiry,
-  link loss, multicast filtering and hostname downloads. Controlled QEMU peers
-  and real Linux/FreeBSD TCP stacks do not substitute for a physical LAN.
+- Extend physical IPv6 qualification beyond the initial N100/Realtek LAN run
+  and DUID-restricted DHCPv6 responder. Exercise production DHCPv6 servers,
+  additional NICs/platforms, link loss and multicast filtering; the N100
+  qualification is documented in n100-hardware.md.
 - Measure scaling at higher logical owner counts before expanding the bounded
   startup topology. The producer/destination mesh grows quadratically; measure
   queue bytes, empty scans, handoffs and timer lateness before selecting sparse

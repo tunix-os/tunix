@@ -1030,3 +1030,67 @@ left at the normal Tunix shell. Compact installation/readback records live in
 `build/rtl8169/worker-*-20261109.json`; temporary captures and transfer payloads
 were removed after transcription. See [thread affinity](thread-affinity.md)
 for retained CPU-local workers and narrow BSP control scopes.
+
+## IPv6 and DHCPv6 endpoint qualification (2026-11-11)
+
+The AZW N100 ran `83c98bb` with GCC full LTO, the reviewed VT-d handoff,
+`rtl8169-drv`, USB input and its NVMe/ext2 root. Payload SHA-256 was
+`73b06ce8e5a076ca778cb364524c0791fd13819d43751fbfd69f97c5cc7d26cb`.
+Linux verified all 89 installed entries and clean offline ext2 checks before
+and after deployment. Linux remained the default GRUB entry; Tunix used one-time
+selection and retained the previous EFI payload for rollback.
+
+The real LAN advertised `fd00::/64` and RDNSS `fd00::1`, with no DHCPv6 M/O flags.
+Tunix completed link-local/SLAAC DAD, installed the advertised prefix/default
+router and resolved public AAAA records through RA-provided DNS. Native tests
+passed 64-byte and 2500-byte UDP echo (including source fragmentation, receive
+reassembly, peek/truncation and source metadata), scoped link-local UDP, and
+three full-MTU ICMPv6 echoes with no loss. Both IPv4 and IPv6 downloaded 64 MiB
+repeatedly through the physical Realtek NIC and native Linux TCP peer.
+
+A temporary Ryzen-host DHCPv6 responder answered only this N100's exact DUID;
+it sent no RA and changed no router or host network policy. Information-request
+DNS/search publication, Advertise/Request IA_NA acquisition, DAD and actual
+leased-source UDP/TCP traffic passed. Suppressed renewals forced a successful
+Rebind. Release completed asynchronously, followed by fresh acquisition. A short
+lease with withheld Renew/Rebind replies became deprecated, expired, withdrew
+its address and learned search/DNS policy, and restarted discovery. SLAAC and
+RA DNS remained usable. The final scripted run reported zero failures; no
+kernel/network source corrections were needed during this qualification.
+
+A 64-MiB HTTP file saved on the leased IPv6 path survived clean ACPI reboot.
+Linux verified SHA-256
+`85fa2ab145e9f14a0b4d71ad280bc71189f85fb02ae7d3156638bb7e2d2e5063`,
+all 89 OS manifest entries and clean `e2fsck -fn`. Protocol counters, native
+transcripts, file readback and build identity are retained under
+`build/ipv6-native/`; transcribed screenshots and obsolete transfer staging are
+removed after verification. This qualifies this board's controlled endpoint
+paths, not arbitrary NICs, a production DHCPv6 server, prefix delegation or
+broad public-Internet interoperability/performance. A small public HTTP check
+is recorded below.
+
+A second clean native boot repeated UDP, RA DNS and six HTTP transfers without
+functional failures. Both boots refused common-TSC qualification (local CPU
+qualification failed on CPUs 1/3, then CPU 3) and selected ACPI-PM reference
+reads. These runs therefore qualify network functionality with clock fallback;
+they do not add required-WAITPKG/common-TSC performance evidence. Do not bypass
+the admission checks to improve a benchmark. Investigating the repeatable local
+clock refusals is separate follow-up.
+
+Sequential 64-MiB discard measurements used the same N100 client and Ryzen Linux
+HTTP peer over the existing Ethernet/Wi-Fi LAN, without CPU pinning or concurrent
+builds. Linux had three samples per family; Tunix had six across the two boots:
+
+| Client | IPv4 median | IPv6 median |
+| --- | ---: | ---: |
+| N100 Linux | 5.313 s | 5.099 s |
+| N100 Tunix, ACPI-PM fallback | 6.731 s | 7.111 s |
+
+These consumer-LAN observations include Wi-Fi variation and the reference-clock
+path; they do not isolate the cause of the remaining gap or measure maximum
+NIC/stack throughput. A public IPv6 hostname HTTP fetch from
+`http://deb.debian.org/debian/README` also passed: 1198 bytes matched an independent
+Linux IPv6 fetch, SHA-256
+`a0c66a1fe046f008b6db9584d05347dd8ded2b78250851b61d3861c213ac361e`.
+Temporary DHCP/DNS/HTTP peers and native test files were removed afterward;
+the installed profile retains ordinary SLAAC/RA DNS and the Linux default boot.
