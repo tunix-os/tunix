@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise isolated AHCI disks; never opens a host block device."""
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import subprocess
@@ -295,7 +296,7 @@ def run(args):
                     path.write_bytes(args.root_source.read_bytes())
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
-                                      network='user' if args.httpget else 'isolated',
+                                      network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget else 'isolated',
                                       size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             data.append(path)
@@ -321,7 +322,7 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget:
+        if args.httpget or args.dhcp_peer:
             command[-1] += ',netdev=httpwire'
             command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
             if args.httpget_profile or args.httpget_capture:
@@ -340,9 +341,20 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if args.httpget_profile:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
-        (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
-        with (args.output / (label + '.stderr')).open('w') as error:
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error, stderr=error)
+        network = contextlib.nullcontext((None, None))
+        if args.dhcp_peer:
+            import dhcp4_fixture
+            network = dhcp4_fixture.link()
+        with (args.output / (label + '.stderr')).open('w') as error, network as (peer, guest):
+            pass_fds = ()
+            if guest:
+                pass_fds = (guest.fileno(),)
+                command[command.index('-netdev') + 1] = f'socket,id=httpwire,fd={guest.fileno()}'
+            (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error,
+                                       stderr=error, pass_fds=pass_fds)
+            if guest:
+                guest.close()
             try:
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
@@ -422,8 +434,9 @@ def run(args):
                             input_done = 'keytest: received: storage' in text
                         if input_done:
                             if args.shell and args.shell_kind == "busybox":
-                                exercise_network_shell(qmp, serial, args.network_recovery)
-                                if args.httpget or args.fsbench:
+                                if not peer:
+                                    exercise_network_shell(qmp, serial, args.network_recovery)
+                                if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
                                     if affinity:
                                         from qemu_affinity import pin_helpers, verify_affinity
@@ -434,7 +447,7 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile)
+                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -637,6 +650,8 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
+    parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')
+    parser.add_argument('--dhcp-peer', action='store_true', help='Isolated short lease, DNS and expiry fixture')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--httpget-size-mib', type=int, default=8, choices=range(1, 257))
     parser.add_argument('--httpget-owner-profile', action='store_true', help='Collect opt-in network owner counters')
@@ -677,6 +692,11 @@ if __name__ == '__main__':
         parser.error('--shell/--one-disk require root profile')
     if args.transport == 'nvme' and args.profile not in ('fat32', 'fat32-write', 'ext2', 'ext2-write', 'exec', 'root', 'root-recovery'):
         parser.error('NVMe reuse is limited to transport-independent filesystem fixtures')
+    if args.dhcp_peer and (args.httpget or not args.nic or not args.shell or
+                           args.shell_kind != 'busybox'):
+        parser.error('--dhcp-peer requires a dedicated --nic --shell --shell-kind busybox run')
+    if args.dhcp and not args.httpget:
+        parser.error('--dhcp requires --httpget')
     if args.httpget:
         if not (args.nic and args.shell and args.shell_kind == "busybox"):
             parser.error("--httpget requires --nic --shell --shell-kind busybox")

@@ -292,7 +292,9 @@ public:
         }
     }
 
-    void release(const Binding& value) {
+    /** Withdraw lookup immediately. A paused owner can defer the close latch
+     * until an already offered accept has finished. */
+    void release(const Binding& value, bool close_listener = true) {
         Listener::Ref retired;
         {
             auto& shard = shards_[value.tuple.local_port % Shards];
@@ -304,7 +306,7 @@ public:
                 if (old.tuple.peer_port)
                     withdraw_connection(old);
                 retired = static_cast<Listener::Ref&&>(old.pin);
-                if (retired)
+                if (retired && close_listener)
                     retired->close();
                 old = Binding{};
                 break;

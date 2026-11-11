@@ -637,6 +637,10 @@ int tunix_resolve_start(const tunix_resolve_query* query) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 11, pointer(query), 0);
 }
 
+int tunix_network_families(void) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 12, 0, 0);
+}
+
 int socket(int domain, int type, int protocol) {
     const auto result = call(TU_SOCKET, domain, type, protocol);
     if (result >= 0)

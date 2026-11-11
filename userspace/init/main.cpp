@@ -1877,7 +1877,7 @@ extern "C" int main(int argc, char** argv, char**) {
                 print("init: no interfaces file; loopback only, physical links unconfigured\n");
             print(
                 configured
-                    ? (has_policy ? "init: network context ready; static policy applied\n"
+                    ? (has_policy ? "init: network context ready; interface policy applied\n"
                                   : "init: network context ready; loopback only\n")
                     : "init: network configuration failed; inspect with ip, no automatic retry\n");
         }

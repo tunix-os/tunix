@@ -3,6 +3,9 @@
 #include "../udp/server.hpp"
 #include "work_schedule.hpp"
 #include "../management/configuration.hpp"
+#include "../management/dhcp_configuration.hpp"
+#include "../autoconf/dhcp4_client.hpp"
+#include "../autoconf/dhcp4_link.hpp"
 #include "../owner_matrix.hpp"
 #include "../tcp/server.hpp"
 #include "../direct/owner.hpp"
@@ -10,11 +13,13 @@
 #include "../internet/transport.hpp"
 #include "../../completion_notification.hpp"
 #include <tunix/service.h>
+#include <tunix/network_context.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 
 namespace network {
+namespace dhcp4 = autoconf::dhcp4;
 // Integration owns both transports; protocol implementations retain their namespaces.
 using udp::Input;
 using udp::Binding;
@@ -94,6 +99,18 @@ class Runtime {
         unsigned interface{};
         bool passive{}, datagram{};
         typename Pool::Pin packet;
+        bool dhcp{};
+    };
+
+    struct LeaseUpdate {
+        uint64_t epoch{};
+        unsigned device{};
+        dhcp4::Lease lease{}; // No address means withdrawal.
+    };
+    struct LeaseCompletion {
+        uint64_t epoch{};
+        unsigned device{};
+        uint64_t accepted{};
     };
 
     struct TcpInput {
@@ -136,6 +153,65 @@ class Runtime {
             nic::Client client;
             internet::Owner* internet{};
             internet::Transport* transport{};
+            dhcp4::Client dhcp;
+            uint64_t dhcp_epoch{};
+            bool dhcp_enabled{};
+
+            uint32_t random() { return worker->random(); }
+
+            bool send(dhcp4::Request request, internet::Mac hop) {
+                uint8_t frame[dhcp4::request_frame_size];
+                if (!dhcp4::request_frame(request, hop, frame))
+                    return false;
+                return send_control({frame, sizeof(frame)});
+            }
+
+            bool arp(uint32_t address, bool announce) {
+                uint8_t frame[dhcp4::arp_frame_size];
+                dhcp4::arp_frame(dhcp.identity().mac, address, announce, frame);
+                return send_control({frame, sizeof(frame)});
+            }
+
+            bool send_control(internet::Bytes bytes) {
+                bool submitted;
+                if (!transport->control_output(bytes, submitted))
+                    worker->fatal();
+                return submitted;
+            }
+
+            bool change(const dhcp4::Lease* lease) {
+                LeaseUpdate change{dhcp_epoch, interface, lease ? *lease : dhcp4::Lease{}};
+                if (!worker->runtime.lease_updates_.push(change))
+                    return false;
+                if (Runtime::control(socket::Control::wake) < 0)
+                    worker->fatal();
+                return true;
+            }
+
+            void receive_control(internet::Bytes bytes, bool is_dhcp) {
+                if (!dhcp_enabled || worker->index ||
+                    (!is_dhcp && (bytes.size < 14 || internet::read16(bytes.data + 12) != 0x0806)))
+                    return;
+                internet::Ethernet eth;
+                if (internet::ethernet(bytes, eth) != internet::Decode::okay)
+                    return;
+                if (is_dhcp) {
+                    internet::IPv4 ip;
+                    udp::Datagram udp;
+                    dhcp4::Reply reply;
+                    if (internet::ipv4(eth.payload, ip) == internet::Decode::okay &&
+                        udp::decode(ip, udp) &&
+                        dhcp4::receive_reply(eth, ip, udp, dhcp.identity(), dhcp.lease().address,
+                                             reply) == dhcp4::Decode::okay)
+                        dhcp.receive(reply, eth.source, nic::Client::now(), random());
+                } else if (eth.type == 0x0806 &&
+                           (eth.destination == dhcp.identity().mac ||
+                            eth.destination == dhcp4::broadcast_mac)) {
+                    internet::Arp packet;
+                    if (internet::arp(eth, packet) == internet::Decode::okay)
+                        dhcp.observe_arp(packet, nic::Client::now());
+                }
+            }
         } links[2];
 
         uint64_t frame_handoffs{}, frame_drops{};
@@ -231,9 +307,18 @@ class Runtime {
                 if (attachment.interface != server.link ||
                     attachment.generation != server.generation)
                     continue;
+                if (server.learned_source) {
+                    const auto& lease = runtime.leases_[attachment.interface - 2];
+                    bool allowed = lease.address == server.learned_source;
+                    bool listed = false;
+                    for (unsigned i = 0; i < lease.dns_count; ++i)
+                        listed |= lease.dns[i] == server.address;
+                    if (!allowed || !listed || lease.phase(nic::Client::now()) == dhcp4::LeasePhase::expired)
+                        return false;
+                }
                 internet::SelectedRoute selected;
-                if (!routes.local(1, server.address, 0, selected, &attachment) &&
-                    !routes.select(1, server.address, 0, selected, &attachment))
+                if (!routes.local(1, server.address, server.learned_source, selected, &attachment) &&
+                    !routes.select(1, server.address, server.learned_source, selected, &attachment))
                     return false;
                 // Addresses are unique across attachments. Binding this source
                 // retains the scoped route for both UDP and TCP engine output.
@@ -373,6 +458,7 @@ class Runtime {
                 return;
             }
             bool broadcast = ethernet.type == 0x0806;
+            bool dhcp = false;
             unsigned owner = 0;
             if (ethernet.type == 0x0800) {
                 internet::IPv4 ip;
@@ -407,7 +493,9 @@ class Runtime {
                         ++w.frame_drops;
                         return;
                     }
-                    if (r.bindings_.lookup(1, ip.destination, datagram.destination, ip.source,
+                    dhcp = link.dhcp_enabled && datagram.source == dhcp4::server_port &&
+                           datagram.destination == dhcp4::client_port;
+                    if (!dhcp && r.bindings_.lookup(1, ip.destination, datagram.destination, ip.source,
                                            datagram.source, binding))
                         owner = binding.owner % groups;
                 } else if (ip.protocol == 1 && ip.payload.size >= 8) {
@@ -419,7 +507,10 @@ class Runtime {
             for (unsigned to = first; to < end; ++to) {
                 const bool passive = ethernet.type == 0x0806 && to != 0;
                 if (to == w.index) {
-                    link.internet->receive(bytes, passive);
+                    if (dhcp || ethernet.type == 0x0806)
+                        link.receive_control(bytes, dhcp);
+                    if (!dhcp)
+                        link.internet->receive(bytes, passive);
                     continue;
                 }
                 auto pin = w.pool.create(bytes.data, bytes.size);
@@ -427,7 +518,7 @@ class Runtime {
                     ++w.frame_drops;
                     continue;
                 }
-                FrameInput frame{link.interface, passive, false, static_cast<Pool::Pin&&>(pin)};
+                FrameInput frame{link.interface, passive, false, static_cast<Pool::Pin&&>(pin), dhcp};
                 if (r.push(r.frames_[w.index][to], frame, to))
                     ++w.frame_handoffs;
                 else
@@ -525,6 +616,17 @@ class Runtime {
                             continue;
                         }
                     } else if (phase == 3) {
+                        const auto& next = runtime.configuration_.routes;
+                        if (runtime.lease_withdrawal_) {
+                            auto local = [&](uint32_t address) {
+                                internet::SelectedRoute current, selected;
+                                return (address >> 24) == 127 ? runtime.configuration_.loopback
+                                     : routes.local(1, address, 0, current) &&
+                                       next.local(1, address, 0, selected, &current.attachment);
+                            };
+                            server.withdraw(local, [&](socket::Message& m) { publish(m); });
+                            streams.withdraw(local, [&](socket::Message& m) { publish(m); });
+                        }
                         for (unsigned n = 0; n < runtime.configuration_.count; ++n) {
                             const auto& record = runtime.configuration_.records[n];
                             if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
@@ -536,9 +638,21 @@ class Runtime {
                         resolver.route_changed();
                         loopback = runtime.configuration_.loopback;
                         for (auto& link : links)
-                            if (link.internet)
+                            if (link.internet) {
                                 link.internet->reconfigure(
                                     runtime.configuration_.primary[link.interface], routes);
+                                const bool enabled =
+                                    management::dhcp_enabled(runtime.configured_, link.interface);
+                                link.dhcp_enabled = enabled;
+                                if (!index && link.dhcp_epoch != runtime.dhcp_epochs_[link.interface]) {
+                                    link.dhcp_epoch = runtime.dhcp_epochs_[link.interface];
+                                    const auto* record = runtime.configured_.link(link.interface + 2);
+                                    internet::Mac mac;
+                                    memcpy(mac.bytes, record->mac, sizeof(mac.bytes));
+                                    link.dhcp.configure(enabled, mac, nic::Client::now(),
+                                                        enabled ? random() : 0);
+                                }
+                            }
                     }
                     __atomic_store_n(&runtime.configuration_ack_[index], stamp, __ATOMIC_RELEASE);
                 }
@@ -603,10 +717,14 @@ class Runtime {
                     fatal();
                 auto* internet = links[frame.interface].internet;
                 internet->tick(nic::Client::now());
+                const network::internet::Bytes bytes{frame.packet.data(), frame.packet.size()};
                 if (frame.datagram)
-                    internet->receive_reassembled_error({frame.packet.data(), frame.packet.size()});
-                else
-                    internet->receive({frame.packet.data(), frame.packet.size()}, frame.passive);
+                    internet->receive_reassembled_error(bytes);
+                else {
+                    links[frame.interface].receive_control(bytes, frame.dhcp);
+                    if (!frame.dhcp)
+                        internet->receive(bytes, frame.passive);
+                }
                 frame.packet.reset();
 
                 return true;
@@ -952,16 +1070,29 @@ class Runtime {
                         fatal();
                 }
                 measurement.phase(profile::maintenance_ticks);
+                const auto maintenance_now = nic::Client::now();
+                if (!index) {
+                    LeaseCompletion completion;
+                    while (runtime.lease_completions_.pop(completion)) {
+                        auto& link = links[completion.device];
+                        if (completion.epoch == link.dhcp_epoch && link.dhcp_enabled &&
+                            !link.dhcp.complete(completion.accepted, maintenance_now))
+                            fatal();
+                    }
+                    for (auto& link : links)
+                        if (link.dhcp_enabled && link.dhcp.deadline() != dhcp4::never)
+                            link.dhcp.tick(link, maintenance_now);
+                }
                 if (__atomic_load_n(&runtime.stop_, __ATOMIC_ACQUIRE))
-                    resolver.shutdown(nic::Client::now());
+                    resolver.shutdown(maintenance_now);
                 // Idle protocol modules add no clock reads or ledger scans to
                 // ordinary packet traffic. New admission refreshes cold policy.
                 if (!resolver.drained())
                     work |=
-                        resolver.turn(nic::Client::now(), [&](socket::Message& m) { publish(m); });
+                        resolver.turn(maintenance_now, [&](socket::Message& m) { publish(m); });
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
-                streams.tick(nic::Client::now(), [&](socket::Message& m) { publish(m); });
+                streams.tick(maintenance_now, [&](socket::Message& m) { publish(m); });
                 // An idle owner observes closure in its combined wait. Under
                 // sustained traffic, bound lifetime checks too: one busy NIC
                 // must not hide another NIC's dead control connection forever.
@@ -999,6 +1130,10 @@ class Runtime {
                     for (const auto& link : links)
                         if (link.internet && link.internet->next_deadline() < deadline)
                             deadline = link.internet->next_deadline();
+                    if (!index)
+                        for (const auto& link : links)
+                            if (link.dhcp_enabled && link.dhcp.deadline() < deadline)
+                                deadline = link.dhcp.deadline();
                     if (!deadline)
                         continue; // Local packet created behind this turn's scan.
                     const auto now = nic::Client::now();
@@ -1074,6 +1209,12 @@ class Runtime {
     internet::Attachment attachments_[2]{};
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
+    management::Configuration configured_;
+    dhcp4::Lease leases_[2]{};
+    uint64_t dhcp_epochs_[2]{};
+    bool lease_withdrawal_{};
+    runtime::OwnerQueue<LeaseUpdate, 4> lease_updates_;
+    runtime::OwnerQueue<LeaseCompletion, 4> lease_completions_;
     uint64_t configuration_generation_ = 1, recovery_fence_{};
     unsigned ack_delay_us_ = 20000;
     bool coalesce_windows_ = true;
@@ -1187,6 +1328,163 @@ class Runtime {
         }
     }
 
+    int publish_configuration(const management::Configuration& base,
+                              const dhcp4::Lease (&leases)[2],
+                              const management::Configuration& prepared, bool withdrawal,
+                              bool keep_paused = false) {
+        if (configuration_generation_ == UINT64_MAX)
+            return EOVERFLOW;
+        configuration_phase(1);
+        int error = 0;
+        const auto preflight_now = nic::Client::now();
+        auto local = [&](uint32_t address) {
+            if (address >> 24 == 127)
+                return prepared.loopback;
+            internet::SelectedRoute current, next;
+            return configuration_.routes.local(1, address, 0, current) &&
+                   prepared.routes.local(1, address, 0, next, &current.attachment);
+        };
+        for (unsigned i = 0; i < worker_count_; ++i) {
+            auto& worker = *workers_[i];
+            if (!withdrawal && (!worker.server.configuration_allowed(local) ||
+                                !worker.streams.configuration_allowed(local)))
+                error = EBUSY;
+            worker.ids.reclaim(preflight_now, [&](uint64_t, uint32_t source) {
+                for (unsigned n = 0; n < configuration_.count; ++n)
+                    if (configuration_.records[n].kind == TU_NET_ADDRESS &&
+                        configuration_.records[n].address == source)
+                        return true;
+                return false;
+            });
+            size_t missing = 0;
+            for (unsigned n = 0; n < prepared.count; ++n) {
+                const auto& record = prepared.records[n];
+                if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
+                    !worker.ids.find(1, record.address))
+                    ++missing;
+            }
+            if (missing > worker.ids.available())
+                error = ENOSPC;
+        }
+        uint64_t now = 0;
+        if (!error) {
+            configuration_phase(2); // Drain real TX completions before changing source addresses.
+            now = nic::Client::now();
+            for (unsigned i = 0; i < count_; ++i)
+                if (leases[i].address && leases[i].expires_at <= now &&
+                    leases[i].expires_at != leases_[i].expires_at)
+                    error = ETIMEDOUT;
+        }
+        if (!error) {
+            resolver::Policy::Learned learned[8]{};
+            unsigned servers = 0;
+            for (unsigned i = 0; i < count_; ++i) {
+                if (management::dhcp_enabled(configured_, i) != management::dhcp_enabled(base, i))
+                    if (++dhcp_epochs_[i] == 0)
+                        workers_[0]->fatal();
+                leases_[i] = leases[i];
+            }
+            // Interleave links while retaining each server's preference order.
+            for (unsigned n = 0; n < 8 && servers < 8; ++n)
+                for (unsigned i = 0; i < count_ && servers < 8; ++i) {
+                    const auto& lease = leases_[i];
+                    if (!lease.address || lease.expires_at <= now || n >= lease.dns_count)
+                        continue;
+                    const auto* link = base.link(i + 2);
+                    learned[servers++] = {{lease.dns[n], 53, 0, link->interface_id,
+                                          link->attachment}, lease.address};
+                }
+            configured_ = base;
+            configuration_ = prepared;
+            resolver_policy_.replace_learned(learned);
+            lease_withdrawal_ = withdrawal;
+            ++configuration_generation_;
+            configuration_phase(3);
+            publish_families();
+            lease_withdrawal_ = false;
+        }
+        if (error || !keep_paused)
+            configuration_phase(0);
+        return error;
+    }
+
+    void publish_families() {
+        const auto mask = configuration_.routes.address_count() ? TUNIX_NET_FAMILY_IPV4 : 0;
+        if (control(socket::Control::publish_families, nullptr, mask) < 0)
+            workers_[0]->fatal();
+    }
+
+    void apply_lease_updates() {
+        LeaseUpdate update;
+        for (unsigned budget = 0; budget < 2 && lease_updates_.pop(update); ++budget) {
+            const unsigned i = update.device;
+            if (i >= count_)
+                workers_[0]->fatal();
+            if (update.epoch != dhcp_epochs_[i] || !management::dhcp_enabled(configured_, i))
+                continue;
+            dhcp4::Lease proposed[2]{leases_[0], leases_[1]};
+            proposed[i] = update.lease;
+            management::Configuration effective;
+            int error = management::with_leases(configured_, proposed, count_, effective);
+            if (!error && update.lease.address && update.lease.expires_at <= nic::Client::now())
+                error = ETIMEDOUT;
+            if (!error && (update.lease.address || leases_[i].address))
+                error = publish_configuration(configured_, proposed, effective, !update.lease.address);
+            if (error && !update.lease.address)
+                workers_[0]->fatal(); // Removing a contribution must fit its admitted base.
+            if (error)
+                dprintf(2, "network-srv: DHCP lease refused interface=%u errno=%d\n", i + 2, error);
+            LeaseCompletion result{update.epoch, i, !error};
+            if (!lease_completions_.push(result))
+                workers_[0]->fatal();
+            workers_[0]->notify();
+        }
+    }
+
+    int manage_dhcp(tunix_net_message& m, bool configure) {
+        auto& d = m.dhcp4;
+        if (m.count || m.cursor || m.quiet_remaining_ns || d.operation > TU_NET_DHCP4_RELEASE ||
+            d.state || d.address || d.server || d.prefix || d.mtu || d.renew_at ||
+            d.rebind_at || d.expires_at || d.dns_count || d.reserved)
+            return EINVAL;
+        for (auto address : d.dns)
+            if (address)
+                return EINVAL;
+        if (d.operation != TU_NET_DHCP4_SHOW && !configure)
+            return EPERM;
+        if (d.interface_id < 2 || d.interface_id > count_ + 1)
+            return ENODEV;
+        if (m.generation && m.generation != configuration_generation_)
+            return EAGAIN;
+        const unsigned i = d.interface_id - 2;
+        if (d.attachment != attachments_[i].generation)
+            return EAGAIN;
+        configuration_phase(1);
+        auto& client = workers_[0]->links[i].dhcp;
+        int error = 0;
+        if (d.operation == TU_NET_DHCP4_RENEW) {
+            if (!client.renew(nic::Client::now(), arc4random()))
+                error = EBUSY;
+        } else if (d.operation == TU_NET_DHCP4_RELEASE) {
+            if (!client.release(nic::Client::now(), arc4random()))
+                error = EBUSY;
+        }
+        d.state = unsigned(client.state());
+        const auto& lease = leases_[i];
+        d.address = lease.address;
+        d.server = lease.server;
+        d.prefix = lease.prefix;
+        d.mtu = lease.mtu;
+        d.renew_at = lease.renew_at;
+        d.rebind_at = lease.rebind_at;
+        d.expires_at = lease.expires_at;
+        d.dns_count = lease.dns_count;
+        memcpy(d.dns, lease.dns, sizeof(d.dns));
+        m.generation = configuration_generation_;
+        configuration_phase(0);
+        return error;
+    }
+
     void manage(socket::Message& message) {
         const auto request = message.request;
         auto& result = message.reply;
@@ -1209,6 +1507,12 @@ class Runtime {
         if (m.version != TUNIX_NET_VERSION || m.size != sizeof(m) || m.flags || m.reserved ||
             m.count > 64 || m.provider != request.incarnation) {
             result.error = EINVAL;
+            return;
+        }
+        if (m.operation == TU_NET_DHCP4) {
+            result.error = manage_dhcp(m, request.argument[0] & TUNIX_NET_CONFIGURE);
+            if (!result.error)
+                result.payload_bytes = sizeof(m);
             return;
         }
         if (m.operation == TU_NET_RESOLVER) {
@@ -1472,55 +1776,28 @@ class Runtime {
             result.error = EPERM;
             return;
         }
-        if (m.operation < TU_NET_SNAPSHOT || m.operation > TU_NET_FLUSH_NEIGHBORS ||
+        if ((m.operation != TU_NET_CONFIG_SNAPSHOT &&
+             (m.operation < TU_NET_SNAPSHOT || m.operation > TU_NET_FLUSH_NEIGHBORS)) ||
             (m.operation != TU_NET_NEIGHBORS && m.cursor)) {
             result.error = EINVAL;
             return;
         }
-        management::Configuration prepared;
         if (replace) {
-            if (configuration_generation_ == UINT64_MAX) {
-                result.error = EOVERFLOW;
-                return;
-            }
-            result.error = management::Configuration::prepare(m, configuration_, count_, prepared);
+            management::Configuration base, prepared;
+            result.error = management::Configuration::prepare(m, configured_, count_, base);
             if (result.error)
                 return;
-        }
-        configuration_phase(1);
-        if (replace) {
-            auto local = [&](uint32_t address) {
-                if (address >> 24 == 127)
-                    return prepared.loopback;
-                // A bound address pins its attachment as well as its value.
-                // Moving it could reroute an already admitted scoped DNS
-                // attempt or a TCP retransmission to a different link.
-                internet::SelectedRoute current, next;
-                return configuration_.routes.local(1, address, 0, current) &&
-                       prepared.routes.local(1, address, 0, next, &current.attachment);
-            };
-            for (unsigned i = 0; i < worker_count_; ++i)
-                if (!workers_[i]->server.configuration_allowed(local) ||
-                    !workers_[i]->streams.configuration_allowed(local))
-                    result.error = EBUSY;
-            for (unsigned i = 0; i < worker_count_; ++i) {
-                size_t missing = 0;
-                for (unsigned n = 0; n < prepared.count; ++n) {
-                    const auto& record = prepared.records[n];
-                    if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
-                        !workers_[i]->ids.find(1, record.address))
-                        ++missing;
-                }
-                if (missing > workers_[i]->ids.available())
-                    result.error = ENOSPC;
-            }
-            if (!result.error) {
-                configuration_phase(2); // Real TX terminal completions, never a timer fence.
-                configuration_ = prepared;
-                ++configuration_generation_;
-                configuration_phase(3);
-            }
-        }
+            dhcp4::Lease proposed[2]{leases_[0], leases_[1]};
+            for (unsigned i = 0; i < count_; ++i)
+                if (!management::dhcp_enabled(base, i))
+                    proposed[i] = {};
+            result.error = management::with_leases(base, proposed, count_, prepared);
+            if (!result.error)
+                result.error = publish_configuration(base, proposed, prepared, false, true);
+            if (result.error)
+                return;
+        } else
+            configuration_phase(1);
         if (!result.error && flush)
             for (unsigned i = 0; i < worker_count_; ++i)
                 for (auto& link : workers_[i]->links)
@@ -1557,8 +1834,9 @@ class Runtime {
                                 memcpy(record.mac, entry.mac.bytes, 6);
                             });
             } else {
-                m.count = configuration_.count;
-                memcpy(m.records, configuration_.records, sizeof(m.records));
+                const auto& view = m.operation == TU_NET_CONFIG_SNAPSHOT ? configured_ : configuration_;
+                m.count = view.count;
+                memcpy(m.records, view.records, sizeof(m.records));
                 for (unsigned n = 0; n < m.count; ++n)
                     if (m.records[n].kind == TU_NET_LINK && m.records[n].interface_id > 1)
                         for (unsigned i = 0; i < worker_count_; ++i) {
@@ -1585,6 +1863,7 @@ class Runtime {
             // predating capture is covered by this scan; a later kick changes
             // the predicate and prevents parking. Waking only after wait would
             // strand a request whose kick arrived before our first capture.
+            r.apply_lease_updates();
             r.notify_all();
             auto* message = allocate<socket::Message>();
             if (!message)
@@ -1720,7 +1999,7 @@ public:
         management::Configuration prepared;
         if (management::Configuration::prepare(initial, configuration_, count_, prepared))
             _exit(1);
-        configuration_ = prepared;
+        configuration_ = configured_ = prepared;
         for (unsigned i = 0; i < worker_count_; ++i) {
             workers_[i] = allocate<Worker>(*this, i);
             if (!workers_[i] || workers_[i]->event.initialize(true))
@@ -1756,8 +2035,10 @@ public:
         // quarantined group cannot reach this point. Fence the whole collection.
         __atomic_store_n(&recovery_fence_, nic::Client::now(), __ATOMIC_RELEASE);
         notify_all();
-        if (control(socket::Control::bind_provider, nullptr, layout_.count()) < 0 ||
-            pthread_create(&dispatcher_, nullptr, dispatch, this))
+        if (control(socket::Control::bind_provider, nullptr, layout_.count()) < 0)
+            _exit(1);
+        publish_families();
+        if (pthread_create(&dispatcher_, nullptr, dispatch, this))
             _exit(1);
     }
 

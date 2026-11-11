@@ -206,6 +206,24 @@ int main() {
         ++changes;
     });
     assert(changes == 2);
+    input.payload = pool.create("leased", 6);
+    server.input(input, state);
+    receive = request(Op::receive);
+    receive.request.argument[0] = 2;
+    server.request(receive);
+    assert(receive.reply.outcome == socket::Outcome::offered);
+    server.withdraw([](uint32_t) { return false; }, [&](socket::Message& m) {
+        assert(m.state_endpoint == endpoints[1] && (m.readiness & (POLLERR | POLLHUP)));
+    });
+    udp::Binding retired;
+    assert(!bindings.lookup(1, 0x7f000001, 12345, 0x7f000001, 50000, retired));
+    commit = request(Op::acknowledge);
+    commit.request.argument[0] = receive.reply.request;
+    commit.request.argument[1] = receive.reply.token;
+    server.request(commit);
+    assert(!commit.reply.error);
+    server.request(during_read);
+    assert(during_read.reply.error == EADDRNOTAVAIL);
     auto release = request(Op::release);
     server.request(release);
     assert(!release.reply.error);

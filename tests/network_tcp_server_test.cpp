@@ -77,6 +77,8 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     assert(!commit.reply.error);
     auto bind = request(Op::bind, id);
     socket::Address a{};
+    if (abandon == 5)
+        write32(a.address, 0x7f000001);
     write16(a.port, 12345);
     memcpy(bind.data, &a, sizeof(a));
     bind.request.payload_bytes = sizeof(a);
@@ -185,6 +187,22 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     auto cancel = request(Op::cancel, id);
     cancel.request.argument[0] = accept.reply.request;
     cancel.request.argument[1] = accept.reply.token;
+    if (abandon >= 4) {
+        auto absent = [](uint32_t) { return false; };
+        auto publish = [](socket::Message&) {};
+        server->withdraw(absent, publish);
+        if (flow != server.get())
+            flow->withdraw(absent, publish);
+        server->request(cancel, 5);
+        assert(!cancel.reply.error && !(cancel.readiness & POLLIN));
+        flow->tick(6, publish);
+        assert(!flow->contains(child));
+        auto next = request(Op::accept, id);
+        next.request.argument[0] = 99;
+        server->request(next, 7);
+        assert(next.reply.error == (abandon == 5 ? EADDRNOTAVAIL : EAGAIN));
+        return;
+    }
     server->request(cancel, 5);
     assert(!cancel.reply.error && (cancel.readiness & POLLIN));
     accept = request(Op::accept, id);
@@ -302,6 +320,10 @@ int main() {
         scenario(true, phase);
         scenario<true>(false, phase);
         scenario<true>(true, phase);
+    }
+    for (unsigned phase = 4; phase <= 5; ++phase) {
+        scenario(false, phase);
+        scenario(true, phase);
     }
     puts(
         "network TCP server: local/distributed listener, transactional accept/read and owner identity passed");

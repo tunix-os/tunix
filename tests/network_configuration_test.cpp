@@ -1,4 +1,4 @@
-#include "userspace/services/network/management/configuration.hpp"
+#include "userspace/services/network/management/dhcp_configuration.hpp"
 #include <assert.h>
 #include <stdio.h>
 using namespace network;
@@ -82,6 +82,28 @@ int main() {
     reject(EINVAL);
     input.records[0].flags = TUNIX_NET_LOOPBACK;
     assert(!management::Configuration::prepare(input, admitted, 1, result) && !result.loopback);
+    input.records[2].flags = TUNIX_NET_UP | TUNIX_NET_DHCP;
+    management::Configuration base;
+    assert(!management::Configuration::prepare(input, admitted, 1, base));
+    autoconf::dhcp4::Lease leases[2]{};
+    leases[0].address = 0x0a000003;
+    leases[0].prefix = 24;
+    leases[0].mtu = 1400;
+    leases[0].routes[0].gateway = 0x0a000002;
+    leases[0].route_count = 1;
+    assert(!management::with_leases(base, leases, 1, result));
+    assert(result.count == base.count + 2 && result.primary[0].address == address.address);
+    assert(result.routes.select(1, 0xc0000201, leases[0].address, selected) &&
+           selected.source == leases[0].address && selected.next_hop == 0x0a000002 &&
+           selected.mtu == 1400);
+    assert(result.records[base.count].flags == TUNIX_NET_LEARNED);
+    leases[0].routes[0].gateway = 0x0b000001;
+    assert(management::with_leases(base, leases, 1, result) == EINVAL);
+    assert(result.count == base.count + 2);
+    leases[0] = {};
+    assert(!management::with_leases(base, leases, 1, result) && result.count == base.count);
+    assert(result.routes.select(1, 0x0a000002, 0, selected) && selected.source == address.address);
+    assert(!result.routes.select(1, 0xc0000201, 0, selected));
     puts(
         "network configuration: whole-snapshot validation, stale identity, immutable inventory and down policy passed");
 }

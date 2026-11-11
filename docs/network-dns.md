@@ -4,7 +4,8 @@
 Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
 are integrated with ordinary UDP/TCP engines. The application API and typed
 policy controls are described below. Libc hostname/reverse lookup, native configuration tools and boot-file loading
-are integrated. Scoped routing and search domains are integrated; learned DHCP policy remains pending.
+are integrated. Static domain routes and DHCPv4-learned upstreams share the
+same scoped resolver policy.
 
 ## Names and packet views
 
@@ -412,7 +413,14 @@ is not an additional capability. Scoped servers bind an eligible source on their
 including when a globally preferred route uses another link. Stale/down or
 unroutable scopes fail instead of borrowing another link. Network configuration
 cannot move a bound source to another attachment while its socket remains live.
-DHCP contributions remain future work.
+DHCPv4 contributes up to eight server addresses across active leases, ordered
+by server preference and interleaved across interfaces. Each entry is tied to the
+lease address and its exact attachment. Static general servers and an explicit
+root rule take precedence over learned servers. Private static domain rules
+keep their original server indices, and their failures remain final. New
+requests use the new resolver view after lease publication or expiry.
+Management snapshots and edits contain static policy. Use `ip dhcp show` to
+inspect each lease's DNS list.
 
 Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
 cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, 32 addresses,
@@ -465,8 +473,8 @@ provider and before interface setup; service restart requires reapplication.
 nonstandard-port entries or domain rules that resolv.conf cannot represent. Compatibility files
 never become an independent policy writer.
 
-Fresh QEMU NAT roots configure `nameserver 10.0.2.3`, the QEMU DNS forwarder.
-Other fresh roots contain a commented empty policy. Existing disk roots are not
+Fresh demo NAT roots learn `10.0.2.3` from DHCPv4. Static NAT roots configure
+that forwarder in the resolver file. Isolated roots contain a commented policy. Existing disk roots are not
 silently rewritten. `resolve [-4|-6] NAME` prints addresses; `resolve -r ADDRESS`
 uses PTR lookup. `httpget` now resolves IPv4 hostnames and tries returned addresses;
 `--address` remains a numeric override and preserves the URL Host header.
@@ -484,8 +492,8 @@ The November 10 libc/tool follow-up passed host sanitizer/peer tests, the eight
 NIC profiles, a full kernel/user LTO NIC run, native userspace, required-MWAITX,
 AUTO and masked execution, and BIOS/AMD plus UEFI/Intel NIC/NAT hostname downloads
 with persisted-byte and clean-e2fsck checks. Doxygen emitted no warnings. External
-DNS servers, physical N100 DNS, scaling/fairness measurement and the remaining
-learned policy are still separate qualification/implementation work.
+DNS servers, physical N100 DNS and scaling/fairness measurements remain
+separate qualification work.
 
 ## Scoped routing and search execution
 
@@ -516,8 +524,8 @@ adds a rule; `ip dns routes-clear` removes them.
 `ip dns bind INDEX dev INTERFACE` scopes an existing upstream through the same
 retained management FD. `ip dns show` prints the ordered
 rules. Compatibility import clears native domain rules; export refuses to lose
-this policy silently. Static/learned contribution precedence is not implemented
-until DHCP supplies learned contributions.
+this policy silently. Learned servers enter the general view only when the
+static policy leaves that view open.
 
 `resolver/domains.hpp` selects scopes without granting authority and prepares
 owning search candidates. Terminal-dot libc inputs suppress SEARCH, including

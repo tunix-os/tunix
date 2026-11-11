@@ -1,5 +1,6 @@
 #include <netdb.h>
 #include <tunix/resolver.h>
+#include <tunix/network_context.h>
 #include <tunix/dns_text.hpp>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -25,6 +26,7 @@ struct Wire {
 } wires[8];
 
 unsigned queries{}, opens{}, last_flags{};
+unsigned families{};
 bool provider = true;
 unsigned a_status{}, aaaa_status{}, ptr_status{}, aaaa_kind = TU_RESOLVE_POSITIVE;
 char last_question[NI_MAXHOST];
@@ -43,6 +45,7 @@ void reset() {
         CHECK(!w.used);
     hosts = services = "";
     queries = opens = 0;
+    families = 0;
     provider = true;
     a_status = aaaa_status = ptr_status = 0;
     aaaa_kind = TU_RESOLVE_POSITIVE;
@@ -54,6 +57,10 @@ unsigned length(addrinfo* p) {
         ++n;
     return n;
 }
+}
+
+extern "C" int tunix_network_families() {
+    return families;
 }
 
 extern "C" int open(const char* path, int, ...) {
@@ -263,6 +270,20 @@ int main() {
     freeaddrinfo(list);
     CHECK(!getaddrinfo("native.example.", nullptr, &h, &list) &&
           !(last_flags & TUNIX_RESOLVE_SEARCH));
+    freeaddrinfo(list);
+    reset();
+    h.ai_family = AF_UNSPEC;
+    h.ai_flags = AI_ADDRCONFIG;
+    CHECK(getaddrinfo("native.example", nullptr, &h, &list) == EAI_NONAME && !queries);
+    families = TUNIX_NET_FAMILY_IPV4;
+    CHECK(!getaddrinfo("native.example", nullptr, &h, &list) && length(list) == 1 &&
+          list->ai_family == AF_INET && queries == 1);
+    freeaddrinfo(list);
+    h.ai_family = AF_INET6;
+    CHECK(getaddrinfo("native.example", nullptr, &h, &list) == EAI_NONAME && queries == 1);
+    h.ai_flags |= AI_V4MAPPED;
+    CHECK(!getaddrinfo("native.example", nullptr, &h, &list) && length(list) == 1 &&
+          IN6_IS_ADDR_V4MAPPED(&reinterpret_cast<sockaddr_in6*>(list->ai_addr)->sin6_addr));
     freeaddrinfo(list);
     puts("PASS: libc hostname/service lookup, mapped families, PTR, error and label boundaries");
 }

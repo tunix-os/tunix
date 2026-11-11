@@ -140,6 +140,24 @@ public:
         return true;
     }
 
+    /** Submit a bounded owner-generated link control frame through the same
+     * TX leases. A full queue leaves the caller's action pending. */
+    bool control_output(Bytes frame, bool& submitted) {
+        submitted = false;
+        if (stopping_ || !frame.data || frame.size < 14 || frame.size > 1514)
+            return false;
+        for (unsigned slot = 0; slot < tx_credits_; ++slot) {
+            if (leases_[0][slot].live)
+                continue;
+            memcpy(data_[0] + slot * 2048, frame.data, frame.size);
+            if (!submit(0, slot, unsigned(frame.size)))
+                return false;
+            submitted = true;
+            return client_.kick();
+        }
+        return true;
+    }
+
     /** Configuration gate has stopped all producers. Consume real CQEs and
      * drop RX while paused; no SQ submission or invented completion is allowed. */
     bool quiesce() {

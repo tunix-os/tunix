@@ -40,6 +40,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
     Policy& policy_;
     Owner<Backend> owner_;
     tunix_dns_config config_{};
+    uint32_t learned_sources_[8]{};
     bool stopped_{};
     uint64_t now_{}, route_epoch_ = 1;
 
@@ -79,7 +80,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
     void refresh() {
         if (config_.generation == policy_.revision())
             return;
-        policy_.snapshot(config_);
+        policy_.effective(config_, learned_sources_);
         const auto& c = config_;
         if (!owner_.configure_work({c.jobs_per_turn, c.events_per_turn}) ||
             !owner_.configure_pending(
@@ -202,7 +203,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
         l.count = c.count;
         for (unsigned i = 0; i < c.count; ++i) {
             const auto& v = c.servers[i];
-            l.servers[i] = {v.address, v.port, v.interface_id, v.attachment};
+            l.servers[i] = {v.address, v.port, v.interface_id, v.attachment, learned_sources_[i]};
         }
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};

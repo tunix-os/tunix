@@ -95,7 +95,7 @@ def dns_server():
         print(f'DNS fixture: received={len(queries)} errors={errors}', flush=True)
         assert not thread.is_alive() and not errors, errors
 
-def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False):
+def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False, dhcp=False, lease_peer=None):
     def command(line, expected=None):
         start = len(serial.read_bytes())
         mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
@@ -147,6 +147,41 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         # Each fsbench synchronizes file contents and its parent directory before
         # reporting verified; BusyBox sync is not in the reviewed applet set.
         return
+    def wait_dhcp(state, address=None):
+        for _ in range(12):
+            text = command('ip dhcp show en525400123456')
+            if f'en525400123456: {state}' in text and (not address or address in text):
+                return text
+        raise RuntimeError(f'DHCP never reached {state}: {text}')
+    if lease_peer:
+        first = wait_dhcp('bound', '10.0.2.15/24')
+        assert 'mtu 1400' in first and 'dns 10.0.2.2' in first, first
+        command('resolve -4 lease.test', '10.0.2.2')
+        # The peer keeps the SYN unanswered. Lease expiry must wake connect
+        # with EADDRNOTAVAIL while the application's descriptor is still open.
+        command('httpget --timeout 45 -o /home/unreachable http://10.0.2.2/test', 'errno=99')
+        result = command('ip addr show')
+        assert '127.0.0.1/8 dev lo' in result and '10.0.2.15' not in result, result
+        assert '0.0.0.0/0' not in command('ip route show')
+        assert lease_peer.error is None, lease_peer.error
+        events = lease_peer.events
+        assert events.count('probe') == 3 and events.count('announcement') == 2, events
+        for expected in ('discover', 'request', 'dns', 'syn', 'renew', 'rebind'):
+            assert expected in events, events
+        print('PASS: DHCP short lease, learned DNS, renew/rebind and bound TCP expiry', flush=True)
+        return
+    if dhcp:
+        command('ifquery en525400123456', 'inet dhcp')
+        first = wait_dhcp('bound', '10.0.2.15/24')
+        assert 'dns 10.0.2.3' in first, first
+        command('ip dhcp renew en525400123456', 'en525400123456:')
+        second = wait_dhcp('bound', '10.0.2.15/24')
+        assert first != second, second
+        command('ip dhcp release en525400123456', 'en525400123456:')
+        wait_dhcp('disabled')
+        assert '10.0.2.15' not in command('ip addr show')
+        command('ip dhcp renew en525400123456', 'en525400123456:')
+        wait_dhcp('bound', '10.0.2.15/24')
     # Init must apply the generated NAT policy; do not repair it in the test.
     command('ip addr show', '10.0.2.15/24 dev en525400123456')
     command('ip link show', 'en525400123456: UP')
@@ -175,7 +210,8 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
                      "migrations", "rx_frames", "tx_frames", "kicks"):
             command("sysctl net.profile_" + name, "net.profile_" + name + " =")
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
-    command('ip dns show', 'nameserver 10.0.2.3:53')
+    if not dhcp:
+        command('ip dns show', 'nameserver 10.0.2.3:53')
     with dns_server() as (dns_port, queries):
         command(f'ip dns set 10.0.2.2:{dns_port}')
         command('ip dns bind 0 dev en525400123456')
@@ -183,8 +219,11 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         command('resolve -4 tunix-http.test', '10.0.2.2')
         command(f'httpget -o /home/fetched.iso http://tunix-http.test:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
         assert queries, 'missing actual NIC DNS exchange'
-    command('ip dns set 10.0.2.3')
-    command('ip dns show', 'nameserver 10.0.2.3:53')
+    if dhcp:
+        command('ip dns clear')
+    else:
+        command('ip dns set 10.0.2.3')
+        command('ip dns show', 'nameserver 10.0.2.3:53')
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
     command('sync')

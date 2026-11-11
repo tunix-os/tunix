@@ -13,7 +13,7 @@ namespace network::tcp {
  * final reclamation is legal only after their pointers have been relinquished.
  */
 class Listener {
-    enum State : unsigned { free, reserved, ready, offered, committed };
+    enum State : unsigned { free, reserved, ready, offered, committed, withdrawn, offered_withdrawn };
 
     struct Slot {
         unsigned state{};
@@ -111,7 +111,20 @@ public:
         }
 
         bool active() const {
-            return owner_ && !owner_->closed();
+            return owner_ && !owner_->closed() &&
+                   __atomic_load_n(&owner_->slots_[slot_].state, __ATOMIC_ACQUIRE) != withdrawn;
+        }
+
+        /** Configuration barrier with the listener owner paused. An existing
+         * accept copyout can still commit or cancel its exact offer. */
+        void withdraw() {
+            if (!owner_)
+                return;
+            auto& state = owner_->slots_[slot_].state;
+            const auto current = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+            if (current == ready || current == offered)
+                __atomic_store_n(&state, unsigned(current == ready ? withdrawn : offered_withdrawn),
+                                 __ATOMIC_RELEASE);
         }
 
         unsigned policy() const {
@@ -244,11 +257,12 @@ public:
         if (closed() || offer.slot >= 32)
             return false;
         auto& slot = slots_[offer.slot];
-        if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != offered ||
-            slot.endpoint != offer.endpoint)
+        const auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
+        if ((state != offered && state != offered_withdrawn) || slot.endpoint != offer.endpoint)
             return false;
         slot.cookie = cookie;
-        __atomic_store_n(&slot.state, unsigned(cookie ? committed : ready), __ATOMIC_RELEASE);
+        const auto next = cookie ? committed : state == offered_withdrawn ? withdrawn : ready;
+        __atomic_store_n(&slot.state, unsigned(next), __ATOMIC_RELEASE);
         return true;
     }
 };

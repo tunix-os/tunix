@@ -125,7 +125,7 @@ int main(void) {
     CHECK(getaddrinfo("example.invalid", "80", &hints, &list) == EAI_SYSTEM && errno == ENETUNREACH &&
           !list);
     hints.ai_flags = AI_ADDRCONFIG;
-    CHECK(getaddrinfo("127.0.0.1", "80", &hints, &list) == EAI_SYSTEM && errno == ENOSYS);
+    CHECK(getaddrinfo("127.0.0.1", "80", &hints, &list) == EAI_NONAME && !list);
     hints.ai_flags = 0;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_UDP;

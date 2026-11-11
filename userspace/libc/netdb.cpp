@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tunix/network_context.h>
 #include "netdb_lookup.hpp"
 
 namespace {
@@ -42,11 +43,6 @@ char* decimal(char* output, uint32_t value) {
         *output++ = reverse[--size];
     *output = 0;
     return output;
-}
-
-int no_provider() {
-    errno = ENOSYS;
-    return EAI_SYSTEM;
 }
 
 int parse(const char* node, Address& address) {
@@ -110,8 +106,25 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
         return EAI_SERVICE;
     if (!node && !service)
         return EAI_NONAME;
-    if (hint.ai_flags & AI_ADDRCONFIG)
-        return no_provider();
+    int lookup_family = hint.ai_family;
+    bool have_configured_v4 = true, have_configured_v6 = true;
+    if (hint.ai_flags & AI_ADDRCONFIG) {
+        const auto families = tunix_network_families();
+        if (families < 0)
+            return EAI_SYSTEM;
+        have_configured_v4 = families & TUNIX_NET_FAMILY_IPV4;
+        have_configured_v6 = families & TUNIX_NET_FAMILY_IPV6;
+        if (hint.ai_family == AF_INET6)
+            have_configured_v4 &= (hint.ai_flags & AI_V4MAPPED) != 0;
+        if (hint.ai_family == AF_INET)
+            have_configured_v6 = false;
+        if (!have_configured_v4 && !have_configured_v6)
+            return EAI_NONAME;
+        if (!have_configured_v6)
+            lookup_family = AF_INET;
+        else if (!have_configured_v4)
+            lookup_family = AF_INET6;
+    }
     uint32_t port = 0;
     uint16_t ports[2]{};
     bool protocols[2]{true, true};
@@ -130,13 +143,13 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
     Address* addresses = resolved.values;
     unsigned& count = resolved.count;
     if (!node) {
-        if (hint.ai_family != AF_INET) {
+        if (lookup_family != AF_INET && have_configured_v6) {
             auto& address = addresses[count++];
             address.family = AF_INET6;
             if (!(hint.ai_flags & AI_PASSIVE))
                 address.bytes[15] = 1;
         }
-        if (hint.ai_family != AF_INET6) {
+        if (lookup_family != AF_INET6 && have_configured_v4) {
             auto& address = addresses[count++];
             address.family = AF_INET;
             if (!(hint.ai_flags & AI_PASSIVE)) {
@@ -149,7 +162,8 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
         if (parse(node, address)) {
             if (hint.ai_flags & AI_NUMERICHOST)
                 return EAI_NONAME;
-            const auto error = netdb::forward(node, hint.ai_family, hint.ai_flags, resolved);
+            const int flags = have_configured_v4 ? hint.ai_flags : hint.ai_flags & ~AI_V4MAPPED;
+            const auto error = netdb::forward(node, lookup_family, flags, resolved);
             if (error)
                 return error;
         } else
@@ -162,6 +176,8 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
     unsigned selected = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto a = addresses[i];
+        if (a.family == AF_INET ? !have_configured_v4 : !have_configured_v6)
+            continue;
         if (hint.ai_family == AF_INET6 && a.family == AF_INET) {
             if (!(hint.ai_flags & AI_V4MAPPED) || (have_v6 && !(hint.ai_flags & AI_ALL)))
                 continue;

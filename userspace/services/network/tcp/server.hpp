@@ -27,6 +27,7 @@ class Server {
         unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
         bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{}, internal{};
+        bool withdrawn{};
         alignas(Conn) uint8_t storage[sizeof(Conn)];
 
         Conn& tcp() {
@@ -142,7 +143,7 @@ class Server {
     void destroy(Socket& s, bool reset = false) {
         const auto id = s.binding.endpoint;
         cache_.release(id);
-        if (s.binding.tuple.local_port)
+        if (s.binding.tuple.local_port && !s.withdrawn)
             directory_.release(s.binding);
         if (s.connection) {
             if (reset && !clearing_)
@@ -173,6 +174,8 @@ class Server {
     unsigned readiness(Socket& s) {
         if (!s.published || s.orphan)
             return 0;
+        if (s.withdrawn)
+            return POLLERR | POLLHUP;
         if (s.binding.listener)
             return s.listener && s.listener->readable() && !s.offer ? POLLIN : 0;
         if (!s.connection)
@@ -248,6 +251,8 @@ class Server {
         } else if (s->offered == Op::accept) {
             if (!s->listener || !s->listener->finish(s->accepted, commit ? s->accept_cookie : 0))
                 transport_.fatal();
+            if (s->withdrawn)
+                s->listener->close();
             s->accepted = {};
             s->accept_cookie = 0;
         } else if (s->offered == Op::get_option && commit && s->connection &&
@@ -364,6 +369,9 @@ public:
                 error = EINVAL;
         } else if (!s->published)
             error = EBUSY;
+        else if (s->withdrawn && r.operation != Op::get_option &&
+                 r.operation != Op::local_name && r.operation != Op::peer_name)
+            error = EADDRNOTAVAIL;
         else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
             // Data can progress in the other direction while a reader copies.
             // Other operations must wait for this lease, not expose internal EBUSY.
@@ -721,9 +729,32 @@ public:
     /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
     template <class Local> bool configuration_allowed(Local local) const {
         for (const auto& socket : sockets_)
-            if (socket.used && socket.binding.tuple.local && !local(socket.binding.tuple.local))
+            if (socket.used && !socket.withdrawn && socket.binding.tuple.local &&
+                !local(socket.binding.tuple.local))
                 return false;
         return cache_.configuration_allowed(local);
+    }
+
+    template <class Local, class Publish> void withdraw(Local local, Publish publish) {
+        cache_.withdraw(local);
+        for (auto& s : sockets_) {
+            if (!s.used || s.withdrawn || !s.binding.tuple.local || local(s.binding.tuple.local))
+                continue;
+            const bool close_listener = !(s.offer && s.offered == socket::Operation::accept);
+            if (s.binding.tuple.local_port)
+                directory_.release(s.binding, close_listener);
+            s.withdrawn = true;
+            s.admission.withdraw();
+            if (s.listener && close_listener)
+                s.listener->close();
+            if (s.connection)
+                s.tcp().abort(EADDRNOTAVAIL);
+            if (s.published && !s.orphan) {
+                socket::Message m;
+                state(s, m);
+                publish(m);
+            }
+        }
     }
 
     bool is_listener(uint64_t endpoint) {

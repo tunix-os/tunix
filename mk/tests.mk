@@ -2315,7 +2315,7 @@ $(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace
 test: test-network-configuration
 test-network-configuration: $(BUILD_DIR)/tests/network_configuration_test
 	$<
-$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp userspace/services/network/management/configuration.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
+$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2670,3 +2670,14 @@ test-network-dhcp4: $(BUILD_DIR)/tests/network_dhcp4_test
 $(BUILD_DIR)/tests/network_dhcp4_test: tests/network_dhcp4_test.cpp $(wildcard userspace/services/network/autoconf/dhcp4_*.hpp) userspace/services/network/internet/wire.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dhcp4-live test-network-dhcp4-live-uefi
+test-network-dhcp4-live test-network-dhcp4-live-uefi: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --dhcp --httpget-capture \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/dhcp-results"
+
+.PHONY: test-network-dhcp4-expiry
+test-network-dhcp4-expiry: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --dhcp-peer \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(BUILD_DIR)/busybox-root/dhcp-expiry-results"

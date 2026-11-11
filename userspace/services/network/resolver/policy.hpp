@@ -11,9 +11,24 @@ namespace network::resolver {
  * retain their immutable snapshots. No global packet-path quiescence is needed.
  */
 class Policy {
+public:
+    struct Learned {
+        tunix_dns_server server{};
+        uint32_t source{};
+    };
+
+private:
     pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
     tunix_dns_config config_{};
     uint64_t revision_ = 1;
+    Learned learned_[8]{};
+
+    void changed() {
+        const auto revision = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
+        if (revision == UINT64_MAX)
+            __builtin_trap();
+        __atomic_store_n(&revision_, revision + 1, __ATOMIC_RELEASE);
+    }
 
 public:
     Policy() {
@@ -52,6 +67,42 @@ public:
     void snapshot(tunix_dns_config& out) {
         pthread_mutex_lock(&mutex_);
         out = config_;
+        pthread_mutex_unlock(&mutex_);
+    }
+
+    /** Static general servers or an explicit root route own the general view.
+     * Otherwise fill spare server slots with current, interface-bound leases.
+     * Static domain masks retain their original indices and cannot select learned
+     * servers. This is an internal snapshot, never accepted as a static edit. */
+    void effective(tunix_dns_config& out, uint32_t (&sources)[8]) {
+        pthread_mutex_lock(&mutex_);
+        out = config_;
+        out.generation = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
+        memset(sources, 0, sizeof(sources));
+        bool explicit_default = false;
+        if (!select(config_, Name{}, &explicit_default) && !explicit_default)
+            for (const auto& item : learned_)
+                if (item.source && out.count < 8) {
+                    sources[out.count] = item.source;
+                    out.servers[out.count++] = item.server;
+                }
+        pthread_mutex_unlock(&mutex_);
+    }
+
+    void replace_learned(const Learned (&learned)[8]) {
+        pthread_mutex_lock(&mutex_);
+        bool different = false;
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto& a = learned_[i];
+            const auto& b = learned[i];
+            different |= a.source != b.source || a.server.address != b.server.address ||
+                         a.server.port != b.server.port ||
+                         a.server.interface_id != b.server.interface_id ||
+                         a.server.attachment != b.server.attachment;
+            learned_[i] = b;
+        }
+        if (different)
+            changed();
         pthread_mutex_unlock(&mutex_);
     }
 
@@ -167,7 +218,7 @@ public:
             config_ = c;
             config_.operation = 0;
             ++config_.generation;
-            __atomic_store_n(&revision_, config_.generation, __ATOMIC_RELEASE);
+            changed();
             c = config_;
         }
         pthread_mutex_unlock(&mutex_);

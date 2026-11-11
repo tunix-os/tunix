@@ -23,6 +23,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         uint64_t error_generation{}, offered_error_generation{};
         unsigned last_ready{}, error{}, receive_buffer = 65536, send_buffer = 65536;
         bool active{}, published{}, internal{}; // Trusted owner-local endpoint realm.
+        bool withdrawn{};
     } sockets_[Capacity];
 
     Bindings<>& bindings_;
@@ -73,7 +74,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
     }
 
     void destroy(Socket& s) {
-        if (s.binding.port)
+        if (s.binding.port && !s.withdrawn)
             bindings_.release(s.binding);
         // Reconstruct owner-confined state only after withdrawing lookup and
         // releasing all queued pins. Other owners retain values, never pointers.
@@ -129,6 +130,8 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) |
                       (s.queue.writable() && transport_.writable() ? POLLOUT : 0) |
                       (s.error ? POLLERR : 0);
+        if (s.withdrawn)
+            m.readiness = POLLERR | POLLHUP;
         s.last_ready = m.readiness;
     }
 
@@ -235,7 +238,10 @@ public:
             }
         } else if (!s->published) {
             error = EBUSY;
-        } else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
+        } else if (s->withdrawn && r.operation != Op::get_option &&
+                   r.operation != Op::local_name && r.operation != Op::peer_name)
+            error = EADDRNOTAVAIL;
+        else if (s->offer && !(s->offered == Op::receive && r.operation == Op::send)) {
             lease_busy = true;
             error = r.operation == Op::receive || r.operation == Op::send ? EAGAIN : EBUSY;
         } else if (r.operation == Op::bind || r.operation == Op::connect) {
@@ -418,16 +424,36 @@ public:
     /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
     template <class Local> bool configuration_allowed(Local local) const {
         for (const auto& socket : sockets_)
-            if (socket.active && socket.binding.address && !local(socket.binding.address))
+            if (socket.active && !socket.withdrawn && socket.binding.address &&
+                !local(socket.binding.address))
                 return false;
         return true;
+    }
+
+    /** Lease withdrawal retires exact bindings but retains descriptor state
+     * and in-flight copyout offers until their ordinary retirement. */
+    template <class Local, class Publish> void withdraw(Local local, Publish publish) {
+        for (auto& s : sockets_) {
+            if (!s.active || s.withdrawn || !s.binding.address || local(s.binding.address))
+                continue;
+            bindings_.release(s.binding);
+            s.withdrawn = true;
+            s.error = EADDRNOTAVAIL;
+            if (++s.error_generation == 0)
+                transport_.fatal();
+            if (s.published) {
+                socket::Message m;
+                state(s, m);
+                publish(m);
+            }
+        }
     }
 
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
         const bool writable = transport_.writable();
         for (auto& s : sockets_)
-            if (s.active && s.published &&
+            if (s.active && s.published && !s.withdrawn &&
                 bool(s.last_ready & POLLOUT) != (s.queue.writable() && writable)) {
                 socket::Message m;
                 state(s, m);
@@ -438,7 +464,7 @@ public:
     /** Cross-owner lookup is advisory; reconnect/close may have invalidated it. */
     void input(Delivery<Pool>& message, socket::Message& state_message) {
         auto* s = find(message.endpoint);
-        if (s && s->published && matches(message, s->binding) &&
+        if (s && s->published && !s->withdrawn && matches(message, s->binding) &&
             s->queue.receive(message.payload, message.source, message.source_port))
             state(*s, state_message);
     }
@@ -446,7 +472,7 @@ public:
     void error(uint64_t endpoint, unsigned value, socket::Message& state_message, uint32_t peer = 0,
                uint16_t port = 0) {
         auto* s = find(endpoint);
-        if (!s || !s->published ||
+        if (!s || !s->published || s->withdrawn ||
             (peer && s->binding.peer_port &&
              (peer != s->binding.peer_address || port != s->binding.peer_port)))
             return;

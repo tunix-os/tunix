@@ -78,9 +78,9 @@ For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox
 on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
-and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT,
-with 10.0.2.15/24 and gateway 10.0.2.2 configured automatically in its fresh
-`/etc/network/interfaces`. `QEMU_NETWORK=isolated` selects the isolated hub.
+and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT and
+acquires its address, gateway and DNS using DHCPv4. `DEMO_DHCP=0` selects the
+static NAT policy. `QEMU_NETWORK=isolated` selects the isolated hub.
 Boot self-tests, scheduler debug
 checks, benchmarks, and the root mutation fixture are disabled; normal info/error
 logs and runtime safety checks remain. Focus the QEMU window to type commands.

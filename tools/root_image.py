@@ -29,7 +29,7 @@ def command(*args):
 
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated"):
     """Populate a fresh OS tree from the shared recovery inventory."""
-    if network not in ("isolated", "user"):
+    if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
     programs, tree = Path(programs), Path(tree)
     for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
@@ -52,12 +52,15 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         (tree / 'bin' / name).chmod(0o755)
     (tree / 'etc/network').mkdir()
     (tree / 'etc/network').chmod(0o755)
-    policy = ('# Tunix static IPv4 policy; use ip link to find stable MAC-derived names.\n'
+    policy = ('# Tunix IPv4 policy; use ip link to find stable MAC-derived names.\n'
               'auto lo\niface lo inet loopback\n')
     if network == 'user':
         policy += ('# QEMU user-mode NAT with the default virtual NIC.\n'
                    'auto en525400123456\niface en525400123456 inet static\n'
                    '    address 10.0.2.15/24\n    gateway 10.0.2.2\n')
+    elif network == 'user-dhcp':
+        policy += ('# QEMU user-mode NAT with DHCP on the default virtual NIC.\n'
+                   'auto en525400123456\niface en525400123456 inet dhcp\n')
     else:
         policy += ('# Example (replace the interface and subnet before enabling):\n'
                    '# auto en525400123456\n# iface en525400123456 inet static\n'
@@ -235,7 +238,7 @@ def main():
     parser.add_argument('--programs',type=Path)
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, default=128)
-    parser.add_argument('--network', choices=('isolated', 'user'), default='isolated')
+    parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)

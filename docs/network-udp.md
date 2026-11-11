@@ -119,8 +119,8 @@ protocol deadlines; see [runtime wake rules](network-runtime.md).
 
 ## Configuration and limits
 
-Init selects an explicit provider context for descendants and applies static
-policy; there is no DHCP or DNS client. The controlled multi-NIC fixture configures
+Init selects an explicit provider context for descendants and applies its
+interface and DNS policy. The controlled multi-NIC fixture configures
 10.0.11.1/24 and 10.0.12.1/24, plus local 127/8 delivery, with no default route.
 See [normal deployment and configuration](network-configuration.md). Multicast/broadcast, UDP-Lite,
 checksum offload, ancillary IP controls and receive error queues are not provided.

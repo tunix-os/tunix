@@ -1,4 +1,6 @@
 #include "userspace/services/network/autoconf/dhcp4_lease.hpp"
+#include "userspace/services/network/autoconf/dhcp4_client.hpp"
+#include "userspace/services/network/autoconf/dhcp4_link.hpp"
 #include <assert.h>
 #include <stdio.h>
 
@@ -218,6 +220,135 @@ void leases() {
     assert(make_lease(reply, address, true, sent, now, lease));
     assert(lease.expires_at == UINT64_MAX && lease.phase(UINT64_MAX - 1) == LeasePhase::bound);
 }
+
+struct Link {
+    bool available = true;
+    unsigned sends{}, probes{}, announcements{}, changes{};
+    Request last{};
+    Lease proposed{};
+    uint32_t random() { return 0x87654321; }
+
+    bool send(Request request, Mac hop) {
+        if (!available)
+            return false;
+        uint8_t frame[request_frame_size];
+        assert(request_frame(request, hop, frame));
+        network::internet::Ethernet ethernet;
+        network::internet::IPv4 ip;
+        network::udp::Datagram datagram;
+        using Wire = network::internet::Decode;
+        assert(network::internet::ethernet({frame, sizeof(frame)}, ethernet) == Wire::okay);
+        assert(network::internet::ipv4(ethernet.payload, ip) == Wire::okay && ip.dont_fragment);
+        assert(network::udp::decode(ip, datagram) && datagram.source == 68 &&
+               datagram.destination == 67);
+        const bool initial = request.exchange == Exchange::discover ||
+                             request.exchange == Exchange::select ||
+                             request.exchange == Exchange::decline;
+        assert(ip.source == (initial ? 0 : address));
+        const bool unicast = request.exchange == Exchange::renew ||
+                             request.exchange == Exchange::release;
+        assert(ip.destination == (unicast ? request.server : broadcast_ip));
+        assert(ethernet.destination == (unicast ? hop : broadcast_mac));
+        last = request;
+        ++sends;
+        return true;
+    }
+
+    bool arp(uint32_t ip, bool announce) {
+        assert(ip == address);
+        uint8_t frame[arp_frame_size];
+        arp_frame(client.mac, ip, announce, frame);
+        network::internet::Ethernet ethernet;
+        network::internet::Arp arp;
+        using Wire = network::internet::Decode;
+        assert(network::internet::ethernet({frame, sizeof(frame)}, ethernet) == Wire::okay);
+        assert(network::internet::arp(ethernet, arp) == Wire::okay);
+        assert(arp.sender_ip == (announce ? address : 0) && arp.target_ip == address);
+        announce ? ++announcements : ++probes;
+        return true;
+    }
+
+    bool change(const Lease* lease) {
+        proposed = lease ? *lease : Lease{};
+        ++changes;
+        return true;
+    }
+};
+
+void client_lifecycle(bool conflict) {
+    Client owner;
+    Link link;
+    const Mac peer{{2, 1, 2, 3, 4, 5}};
+    const uint64_t start = 100 * second;
+    owner.configure(true, client.mac, start, client.xid);
+    link.available = false;
+    owner.tick(link, start);
+    assert(!link.sends);
+    Reply offer{Message::offer, address, server};
+    offer.lifetime = 80;
+    owner.receive(offer, peer, start, 0);
+    assert(owner.state() == State::discovering);
+    link.available = true;
+    owner.tick(link, owner.deadline());
+    assert(link.sends == 1 && link.last.exchange == Exchange::discover);
+    auto now = start + second;
+    owner.receive(offer, peer, now, 0);
+    owner.tick(link, now);
+    assert(link.last.exchange == Exchange::select && link.last.identity.xid == client.xid);
+    auto packet = ack_header();
+    const uint8_t end[]{255};
+    packet.append(end);
+    Reply ack;
+    assert(packet.decode(ack) == Decode::okay);
+    ack.server++;
+    owner.receive(ack, peer, now, 0);
+    assert(owner.state() == State::requesting);
+    ack.server--;
+    owner.receive(ack, peer, now, 0);
+    assert(owner.state() == State::probing);
+    owner.tick(link, now);
+    assert(link.probes == 1 && !link.changes);
+    if (conflict) {
+        owner.observe_arp({1, peer, {}, 0, address}, now);
+        owner.tick(link, now);
+        owner.tick(link, now);
+        assert(owner.state() == State::cooling && link.last.exchange == Exchange::decline);
+        assert(!link.changes && owner.deadline() == now + 10 * second);
+        owner.tick(link, owner.deadline());
+        assert(link.last.exchange == Exchange::discover && link.last.identity.xid != client.xid);
+        return;
+    }
+
+    for (unsigned i = 0; i < 3; ++i)
+        owner.tick(link, owner.deadline());
+    assert(link.probes == 3 && link.changes == 1 && owner.state() == State::publishing);
+    assert(!owner.lease().address && link.proposed.expires_at == now + 80 * second);
+    now = link.proposed.renew_at - 30 * second;
+    assert(owner.complete(true, now));
+    assert(!owner.complete(true, now));
+    owner.tick(link, owner.deadline());
+    owner.tick(link, owner.deadline());
+    assert(link.announcements == 2 && owner.state() == State::bound);
+
+    owner.tick(link, owner.lease().renew_at);
+    assert(owner.state() == State::renewing && link.last.exchange == Exchange::renew);
+    const auto xid = link.last.identity.xid;
+    now = owner.lease().rebind_at;
+    owner.tick(link, now);
+    assert(owner.state() == State::rebinding && link.last.exchange == Exchange::rebind &&
+           link.last.identity.xid == xid);
+    ack.server++;
+    owner.receive(ack, peer, now, 0);
+    owner.tick(link, now);
+    assert(owner.state() == State::publishing && link.proposed.server == server + 1 &&
+           link.changes == 2 && link.probes == 3);
+    assert(owner.complete(true, now));
+    now = owner.lease().expires_at;
+    owner.tick(link, now);
+    assert(owner.state() == State::withdrawing && !link.proposed.address && link.changes == 3);
+    assert(owner.complete(true, now));
+    assert(!owner.lease().address && owner.state() == State::cooling);
+}
 }
 
 extern "C" int tunix_network_dhcp4_test() {
@@ -225,6 +356,8 @@ extern "C" int tunix_network_dhcp4_test() {
     overloaded_reply();
     rejected_replies();
     leases();
+    client_lifecycle(false);
+    client_lifecycle(true);
     puts("network DHCPv4: wire framing, identity, route options and lease deadlines passed");
     return 0;
 }

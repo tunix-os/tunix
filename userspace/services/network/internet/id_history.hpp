@@ -73,6 +73,15 @@ public:
         return result;
     }
 
+    /** Paused configuration boundary. Keep all published sources and any
+     * withdrawn source whose last proved TX fence is still within the lifetime. */
+    template <class Published> void reclaim(uint64_t now, Published published) {
+        for (auto& record : records_)
+            if (record.domain && !published(record.domain, record.source) &&
+                record.ids.forgettable(now))
+                record = {};
+    }
+
     /// Avoid a clock syscall when every allocated ID already has a TX fence.
     bool needs_quiescence() const {
         for (const auto& record : records_)
@@ -103,7 +112,7 @@ public:
 
     /** Stable borrowed record. Removing an address does not remove this entry;
      * re-addition or moving it to another interface resumes its old allocation.
-     * The conservative bound retains tombstones until provider destruction.
+     * A withdrawn record can be reclaimed only after its last TX fence ages.
      */
     DatagramIds* admit(uint64_t domain, uint32_t source) {
         if (!initialized_ || !domain || !source)

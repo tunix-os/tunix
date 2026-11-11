@@ -13,6 +13,8 @@
 #define TUNIX_NET_CONFIGURE 2u
 #define TUNIX_NET_UP 1u
 #define TUNIX_NET_LOOPBACK 2u
+#define TUNIX_NET_DHCP 4u
+#define TUNIX_NET_LEARNED 8u
 
 enum tunix_net_operation {
     TU_NET_SNAPSHOT = 1, ///< Enumerate link/address/route records at one generation.
@@ -20,7 +22,27 @@ enum tunix_net_operation {
     TU_NET_NEIGHBORS = 3,
     TU_NET_FLUSH_NEIGHBORS = 4,
     TU_NET_TUNING = 5,  ///< Scoped typed controls; WRITE requires configure authority.
-    TU_NET_RESOLVER = 6 ///< DNS snapshot/replace; mutation requires configure authority.
+    TU_NET_RESOLVER = 6, ///< DNS snapshot/replace; mutation requires configure authority.
+    TU_NET_CONFIG_SNAPSHOT = 7, ///< Static record set suitable for REPLACE.
+    TU_NET_DHCP4 = 8 ///< DHCP client inspection and asynchronous commands.
+};
+
+enum tunix_net_dhcp4_operation { TU_NET_DHCP4_SHOW, TU_NET_DHCP4_RENEW, TU_NET_DHCP4_RELEASE };
+enum tunix_net_dhcp4_state {
+    TU_NET_DHCP4_DISABLED, TU_NET_DHCP4_DISCOVERING, TU_NET_DHCP4_REQUESTING,
+    TU_NET_DHCP4_PROBING, TU_NET_DHCP4_PUBLISHING, TU_NET_DHCP4_BOUND,
+    TU_NET_DHCP4_RENEWING, TU_NET_DHCP4_REBINDING, TU_NET_DHCP4_DECLINING,
+    TU_NET_DHCP4_RELEASING, TU_NET_DHCP4_WITHDRAWING, TU_NET_DHCP4_COOLING
+};
+
+/** An exact admitted interface. SHOW returns current state and an optional
+ * active lease. Renew/release are asynchronous and require configure authority. */
+struct tunix_net_dhcp4 {
+    uint64_t interface_id, attachment;
+    uint32_t operation, state;
+    uint32_t address, server, prefix, mtu;
+    uint64_t renew_at, rebind_at, expires_at;
+    uint32_t dns_count, dns[8], reserved;
 };
 
 enum tunix_net_kind { TU_NET_LINK = 1, TU_NET_ADDRESS = 2, TU_NET_ROUTE = 3, TU_NET_NEIGHBOR = 4 };
@@ -58,6 +80,7 @@ struct tunix_net_message {
         struct tunix_net_record records[64];
         struct tunix_sysctl_request tuning;
         struct tunix_dns_config resolver;
+        struct tunix_net_dhcp4 dhcp4;
     };
 };
 

@@ -49,8 +49,12 @@ when the other family fails. IPv6 results precede IPv4. AF_INET6
 with AI_V4MAPPED returns mapped IPv4 when AAAA has no usable answer, or with
 AI_ALL includes both. This is not full RFC 6724 sorting or IPv6 connectivity.
 Search uses the provider's scoped domain policy and one request-wide deadline;
-terminal-dot inputs remain absolute. AI_ADDRCONFIG still returns EAI_SYSTEM/ENOSYS until source-family inspection can
-use lookup authority without requiring a management FD. IDNA and interface-name zone IDs remain unimplemented. DNS presentation escapes preserve
+terminal-dot inputs remain absolute. AI_ADDRCONFIG reads configured non-loopback
+families from the selected provider and avoids queries for absent families.
+The query works in capability mode and returns an empty mask when the provider
+is absent or retired. An IPv4-only view can return mapped addresses when
+AI_V4MAPPED is requested. IDNA and interface-name zone IDs remain unimplemented.
+DNS presentation escapes preserve
 literal dots/NULs in labels; raw Unicode input is rejected without IDNA conversion.
 
 Named services use the caller's `/etc/services`, respecting TCP/UDP aliases and

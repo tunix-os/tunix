@@ -281,6 +281,42 @@ Name named(const char* text) {
     return n;
 }
 
+void learned_policy() {
+    Policy policy;
+    tunix_dns_config config{}, effective{};
+    uint32_t sources[8]{};
+    const Policy::Learned learned[8]{{{0x0a000202, 53, 0, 2, 5}, 0x0a00020f}};
+    policy.replace_learned(learned);
+    policy.snapshot(config);
+    policy.effective(effective, sources);
+    assert(!config.count && effective.count == 1 && effective.generation != config.generation);
+    assert(sources[0] == 0x0a00020f && effective.servers[0].attachment == 5);
+
+    config.operation = 1;
+    config.servers[0] = {0x0a000205, 53, 0, 3, 7};
+    config.count = 1;
+    route(config, 0, "corp.example", 1, false);
+    assert(!policy.replace(config));
+    policy.effective(effective, sources);
+    assert(effective.count == 2 && !sources[0] && sources[1] == 0x0a00020f);
+    assert(Policy::select(effective, named("service.corp.example")) == 1);
+    assert(Policy::select(effective, named("public.example")) == 2);
+
+    config.operation = 1;
+    route(config, 1, ".", 0, false);
+    assert(!policy.replace(config));
+    policy.effective(effective, sources);
+    assert(effective.count == 1 && !sources[0]);
+    assert(!Policy::select(effective, named("public.example")));
+
+    config.operation = 1;
+    config.domains[0] = config.domains[1] = {};
+    config.domain_count = 0;
+    assert(!policy.replace(config));
+    policy.effective(effective, sources);
+    assert(effective.count == 1 && !sources[0] && effective.servers[0].address == 0x0a000205);
+}
+
 void domain_validation() {
     Setup s;
     tunix_dns_config c;
@@ -542,6 +578,7 @@ extern "C" int tunix_network_dns_service_test() {
     answer_and_cancel();
     admission_and_deadline();
     domain_validation();
+    learned_policy();
     scoped_failure();
     search_scope(false);
     search_scope(true);

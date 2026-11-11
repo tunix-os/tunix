@@ -7,6 +7,7 @@
 #include <kernel/ram_copy.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/network_management.h>
+#include <tunix/network_context.h>
 #include <tunix/network_direct.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -40,6 +41,7 @@ struct Provider {
     unsigned owners = 2;
     unsigned rpc_cursor = 0, release_cursor = 0;
     bool prefer_release = false; // Bounded alternation against continuous RPC admission.
+    unsigned families = 0;
 } providers[providers_count];
 
 struct Endpoint {
@@ -705,12 +707,13 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_RESOLVER)
+        input->operation > TU_NET_DHCP4)
         return -TU_EINVAL;
     const bool mutation =
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
         (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE) ||
-        (input->operation == TU_NET_RESOLVER && input->resolver.operation != 0);
+        (input->operation == TU_NET_RESOLVER && input->resolver.operation != 0) ||
+        (input->operation == TU_NET_DHCP4 && input->dhcp4.operation != TU_NET_DHCP4_SHOW);
     vfs::File* file = nullptr;
     auto result =
         vfs::get(*process.files, descriptor, TU_RIGHT_READ | (mutation ? TU_RIGHT_WRITE : 0), file);
@@ -839,6 +842,14 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (scope >= vfs::max_descriptors) return -TU_EBADF;
         return management_request(int(scope), address);
     }
+    if (command == unsigned(wire::Control::families)) {
+        if (address || scope)
+            return -TU_EINVAL;
+        const auto context = __atomic_load_n(&process.network_context, __ATOMIC_ACQUIRE);
+        LockedIrq guard(lock);
+        const auto* current = provider(context);
+        return current ? current->families : 0;
+    }
     if (command == unsigned(wire::Control::context)) {
         if (address || scope >= vfs::max_descriptors)
             return -TU_EINVAL;
@@ -866,6 +877,16 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     }
     if (user::active_service_role(process) != service_image::Role::network)
         return -TU_EPERM;
+    if (command == unsigned(wire::Control::publish_families)) {
+        if (address || (scope & ~uint64_t(TUNIX_NET_FAMILY_IPV4)))
+            return -TU_EINVAL;
+        LockedIrq guard(lock);
+        auto* current = provider(process.incarnation);
+        if (!current)
+            return -TU_EIO;
+        current->families = unsigned(scope);
+        return 0;
+    }
     if (command == unsigned(wire::Control::capture_event) ||
         command == unsigned(wire::Control::wait_event)) {
         if (address || (command == unsigned(wire::Control::capture_event) && scope) ||

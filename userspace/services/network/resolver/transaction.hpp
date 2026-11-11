@@ -78,6 +78,7 @@ struct Server {
     uint32_t address{};
     uint16_t port = 53;
     uint64_t link{}, generation{};
+    uint32_t learned_source{}; ///< DHCP servers remain bound to the lease's address.
 
     bool valid() const {
         return address && (address >> 24) && (address >> 24) < 224 && port &&
@@ -86,7 +87,7 @@ struct Server {
 
     bool operator==(const Server& other) const {
         return address == other.address && port == other.port && link == other.link &&
-               generation == other.generation;
+               generation == other.generation && learned_source == other.learned_source;
     }
 };
 

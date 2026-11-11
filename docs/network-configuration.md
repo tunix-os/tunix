@@ -7,12 +7,12 @@ tuning and [static DNS policy](network-dns.md), then applies
 inherit socket use. Configuration authority requires a separate grant.
 Without NICs the service provides loopback. The initial provider admits up to
 two NICs. Init delegates its one optional NIC. Live interface configuration
-supports static IPv4.
+supports static and DHCPv4 address policy.
 
 See [plain HTTP downloads](httpget.md) for the native `httpget` utility and opt-in
 QEMU NAT configuration.
 
-## DHCPv4 wire and lease foundation
+## DHCPv4
 
 `network/autoconf/dhcp4_wire.hpp` encodes Ethernet DHCPDISCOVER, DHCPREQUEST
 (selection, renewal and rebinding), DHCPDECLINE and DHCPRELEASE. It decodes
@@ -28,20 +28,67 @@ caller checks the reply against the selected server and admits any routes.
 `dhcp4_lease.hpp` checks a matched ACK against the requested address and a
 contiguous subnet mask. Initial ACKs must carry the requested address. Renewals
 may omit it for the already bound address. The lease clock starts at the first
-transmitted REQUEST in the exchange. Missing T1/T2 default to half and seven
+REQUEST submitted to the NIC in the exchange. Missing T1/T2 default to half and seven
 eighths of the lease duration. Invalid timer ordering uses both defaults.
 Expired replies fail and an infinite lifetime has no automatic timer. DNS,
 route and MTU values still require configuration admission before publication.
 
-The codec and lease rules are exercised by `make test-network-dhcp4` and the
-native userspace suite. The client state machine, attachment transport, address
-conflict detection and live lease publication are tracked in
-`docs/network-expansion-plan.md`.
+A DHCP stanza enables the client asynchronously. The shell remains usable during
+discovery and when a server is unavailable.
+
+```text
+auto en525400123456
+iface en525400123456 inet dhcp
+```
+
+`ip dhcp show INTERFACE` reports the state, lease address, server, offered MTU,
+monotonic expiry and DNS list. `ip dhcp renew INTERFACE` starts a renewal or a
+fresh discovery. `ip dhcp release INTERFACE` sends a best-effort unicast RELEASE
+and withdraws the lease. Discovery stays disabled after release until a renew
+command or administrative down/up. Mutating commands require configure rights.
+An interfaces-file DHCP stanza takes no address or gateway directives.
+
+NIC queue group zero runs each link's client. Bootstrap broadcasts, renewals
+and releases use its protected NIC TX slots and retain ordinary completion
+accounting. Ingress checks the exact attachment, destination MAC, IPv4 and
+UDP framing, and client transaction identity. Renewal uses the link path
+observed in the last accepted ACK. Rebinding broadcasts when renewal fails.
+Initial ACKs undergo three ARP probes and a quiet interval before publication.
+The owner announces the new address and declines and relinquishes it if it
+detects a conflict. Discovery retries are bounded by backoff, and each lease
+expires independently. Fresh service incarnations discover again using the
+interface MAC as the client identifier. The service keeps lease state in memory.
+
+The dispatcher validates lease addresses, routes and MTU against the admitted
+link, then installs the lease and its DNS contribution at the configuration
+barrier. Static records and other links' leases retain their own lifetimes.
+`TU_NET_SNAPSHOT` displays effective records with `TUNIX_NET_LEARNED` on learned
+addresses and routes. Use `TU_NET_CONFIG_SNAPSHOT` as input to static edits.
+Expiry, release, NAK and conflict can withdraw the lease even while sockets
+hold its address. The barrier retires real NIC TX completions, withdraws bound
+UDP/TCP lookups, and wakes blocked calls with EADDRNOTAVAIL. Already offered
+receives and accepts finish through their usual commit/cancel path. Wildcard
+sockets continue to use available addresses.
+
+The current client learns the subnet mask, routers or classless routes, MTU,
+DNS servers and lease timers. Configure search domains through static DNS policy.
+
+`make test-network-dhcp4` exercises framing, identity, backpressure, conflict
+and deadline handling. `test-network-dhcp4-live` and its UEFI variant run
+acquisition, renewal, release, reacquisition and hostname downloads through QEMU
+NAT. `test-network-dhcp4-expiry` uses a separate Ethernet peer with a short lease
+and withheld ACKs. It checks learned DNS, renewal and rebinding frames,
+withdrawal of the learned route and failure of an in-flight TCP connect.
+The BIOS/AMD and UEFI/Intel NAT runs on Ryzen KVM verified the DHCP exchanges
+in packet captures and an 8 MiB hostname download on ext2. The UEFI run used
+full kernel and userspace LTO. The short-lease fixture verified EADDRNOTAVAIL
+from the blocked TCP connect at expiry.
 
 The implementation follows [RFC 2131](https://www.rfc-editor.org/rfc/rfc2131),
 [RFC 2132](https://www.rfc-editor.org/rfc/rfc2132),
 [RFC 3396](https://www.rfc-editor.org/rfc/rfc3396) and
-[RFC 3442](https://www.rfc-editor.org/rfc/rfc3442). The
+[RFC 3442](https://www.rfc-editor.org/rfc/rfc3442) and the probing
+intervals in [RFC 5227](https://www.rfc-editor.org/rfc/rfc5227). The
 [dhcpcd 10.3.0 DHCP client](https://github.com/NetworkConfiguration/dhcpcd/blob/385ff246cbdbd1627582999f7705bf9ef2ad0d7d/src/dhcp.c)
 served as a reference for option concatenation, classless routes and lease
 timers. The code is written for Tunix.
@@ -49,9 +96,11 @@ timers. The code is written for Tunix.
 ## Persistent policy and commands
 
 Fresh ext2 roots normally contain an automatic loopback stanza and a commented
-static example. `make demo` defaults to QEMU NAT and instead adds the default
-NIC at 10.0.2.15/24 with gateway 10.0.2.2; init applies this before the shell.
-An isolated backend or omitted NIC retains loopback-only policy. Physical links
+static example. `make demo` defaults to QEMU NAT and puts the default NIC in
+DHCP mode. QEMU normally supplies 10.0.2.15/24, gateway 10.0.2.2 and DNS 10.0.2.3.
+`DEMO_DHCP=0` generates the same addresses as static policy. Ordinary NAT
+root builds use static policy unless `ROOT_NETWORK_DHCP=1`. An isolated
+backend or omitted NIC retains loopback-only policy. Physical links
 remain down until selected by configuration. Existing roots retain their
 configuration; live edits never rewrite it. Missing configuration leaves loopback
 available, while parse/application failures are reported before shell startup.
@@ -140,10 +189,12 @@ snapshot. JSON includes the configuration generation and recovery quiet time.
 
 ## IPv4 ID history and recovery
 
-A worker retains 128 domain/source-address ID histories for its entire incarnation.
-Removing/re-adding an address, moving it between NICs, or rebuilding protocol owners
-never resets issuance. Tombstones are not evicted; exhaustion refuses configuration.
-ID partitions use the fixed logical worker count, independent of a NIC's queue count.
+A worker retains up to 128 domain/source-address ID histories. Re-adding an
+address before its retirement interval completes resumes issuance from its old
+history. Configuration may reclaim an unpublished source after proving TX
+retirement and waiting the full fragment lifetime. Capacity exhaustion refuses
+new sources. ID partitions use the fixed logical worker count, independent of
+a NIC's queue count.
 
 Cold boot and provider restart wait 120 seconds before emitting non-atomic physical
 IPv4 datagrams. The interval starts only after all exclusive NIC queue groups have

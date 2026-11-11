@@ -106,12 +106,14 @@ QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)"
 run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
 ROOT_IMAGE_ACTION ?= create
+ROOT_NETWORK_DHCP ?= 0
+ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),$(if $(filter 1,$(ROOT_NETWORK_DHCP)),user-dhcp,user),isolated)
 ROOT_SIZE_MB ?= 16384
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),user,isolated)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),user,isolated)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -166,11 +168,12 @@ test-keyboard-uefi: check-qemu disk-uefi
 # User-facing production example. Rebuild its root from current recovery contents
 # on every launch; ordinary root-image/run still preserve their existing disk.
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
+DEMO_DHCP ?= 1
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
 .PHONY: demo
 demo:
 	$(MAKE) run BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" LTO_DEFAULT=1 \
-	  QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
+	  QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
 	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
 	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto

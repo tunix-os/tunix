@@ -28,7 +28,8 @@ struct Configuration {
      * this provider incarnation. Disabled links retain their configured policy.
      */
     static int prepare(const tunix_net_message& request, const Configuration& admitted,
-                       unsigned devices, Configuration& output) {
+                       unsigned devices, Configuration& output,
+                       const uint16_t* effective_mtu = nullptr) {
         if (request.count > 64 || devices > 2)
             return E2BIG;
         Configuration candidate;
@@ -54,8 +55,8 @@ struct Configuration {
                 valid = *original;
                 valid.received = record.received;
                 valid.transmitted = record.transmitted;
-                valid.flags =
-                    (original->flags & TUNIX_NET_LOOPBACK) | (record.flags & TUNIX_NET_UP);
+                const unsigned allowed = TUNIX_NET_UP | (record.interface_id > 1 ? TUNIX_NET_DHCP : 0);
+                valid.flags = (original->flags & TUNIX_NET_LOOPBACK) | (record.flags & allowed);
                 if (memcmp(&valid, &record, sizeof(record)))
                     return EINVAL;
                 valid.received = valid.transmitted = 0;
@@ -75,7 +76,9 @@ struct Configuration {
                 } else if (!all.add_interface({{1, record.interface_id, record.attachment},
                                                record.address,
                                                uint8_t(record.prefix),
-                                               uint16_t(original->mtu)}))
+                                               effective_mtu && effective_mtu[record.interface_id - 2]
+                                                   ? effective_mtu[record.interface_id - 2]
+                                                   : uint16_t(original->mtu)}))
                     return EINVAL;
             } else if (record.kind == TU_NET_ROUTE) {
                 valid.address = record.address;
@@ -111,7 +114,9 @@ struct Configuration {
             const internet::InterfaceAddress address{{1, record.interface_id, record.attachment},
                                                      record.address,
                                                      uint8_t(record.prefix),
-                                                     uint16_t(link->mtu)};
+                                                     effective_mtu && effective_mtu[record.interface_id - 2]
+                                                         ? effective_mtu[record.interface_id - 2]
+                                                         : uint16_t(link->mtu)};
             if (!candidate.routes.add_interface(address))
                 return EINVAL;
             auto& primary = candidate.primary[record.interface_id - 2];

@@ -289,6 +289,7 @@ static int network_resolver_live() {
               "DNS confined completion");
         close(request);
         hints.ai_family = AF_INET;
+        hints.ai_flags |= AI_ADDRCONFIG;
         check(!getaddrinfo("native.example", "80", &hints, &list), "DNS libc confined lookup");
         freeaddrinfo(list);
         _exit(0);

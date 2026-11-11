@@ -472,11 +472,13 @@ Route publication advances DNS cache views; scoped servers bind sources from
 their exact admitted attachment. Coupled A/AAAA shares one candidate and scope;
 advance only on two negative answers and reject conflicting positive canonical
 names. Require the live scope and coupled markers in the NIC matrix.
-DHCPv4 wire and lease validation live under `network/autoconf/`. Read
-docs/network-configuration.md before connecting them to an owner. The caller
-must validate ingress attachment and UDP/IP framing and perform conflict and
-policy checks before publication. Lease deadlines use the first transmitted
-REQUEST timestamp. Run test-network-dhcp4 and test-userspace after changes.
+DHCPv4 lives under `network/autoconf/`. Read docs/network-configuration.md.
+Group zero owns each client and submits private frames through existing NIC
+credits. The dispatcher composes static and lease contributions, fences TX,
+and atomically publishes routes, DNS and the source family mask. Preserve
+attachment epochs, exact bind withdrawal and pending offer lifetimes. Lease
+deadlines use the first submitted REQUEST timestamp. Run test-network-dhcp4,
+test-network-dhcp4-live[-uefi], test-network-dhcp4-expiry and test-userspace.
 Preserve canonical wire-label identity, checked compression/record extents, borrowed
 packet lifetimes and distinct unrelated/truncated/capacity outcomes. Run
 `test-network-dns-wire`, `test-network-dns-transactions`, `test-network-dns-answers`,
@@ -1617,9 +1619,10 @@ when IOMMU emulation is enabled. The shared tools/run_qemu.py wrapper programs
 and reads back the reviewed root port's ACS before firmware runs, retains
 BUILD_DIR/normal-nic-acs.json, and preserves the GDB stop for debug targets.
 The default NIC uses an isolated virtual hub, with no host network backend.
-QEMU_NETWORK=user selects QEMU NAT. Fresh roots for that backend and the default
-NIC contain static 10.0.2.15/24 and gateway 10.0.2.2, applied by init.
-`make demo` defaults to this backend; ordinary run defaults to isolated. Explicit
+QEMU_NETWORK=user selects QEMU NAT. The demo NAT root uses DHCPv4 by default.
+DEMO_DHCP=0 selects static 10.0.2.15/24 with gateway 10.0.2.2. Ordinary run
+defaults to isolated and uses static policy when NAT is explicitly selected
+unless ROOT_NETWORK_DHCP=1. Explicit
 QEMU_NETWORK=isolated or QEMU_NIC=0 retains loopback-only fresh policy. Read docs/httpget.md for the native streaming
 HTTP client, numeric address override, and test-httpget[-live[-uefi]] coverage.
 QEMU_NIC=0 disables it. `test-nic-boot` and `test-nic-production`, with UEFI

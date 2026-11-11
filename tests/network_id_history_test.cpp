@@ -50,5 +50,15 @@ int main() {
     auto* record = isolated.admit(1, 0x0a000001);
     assert(record && !isolated.acquire(*record, 100, id));
     assert(isolated.recovery_fenced(100) && isolated.acquire(*record, 100, id));
+    auto absent = [](uint64_t, uint32_t) { return false; };
+    isolated.reclaim(100 + DatagramIds::lifetime, absent);
+    assert(!isolated.available()); // Elapsed time alone cannot replace a TX fence.
+    isolated.quiescent(200);
+    isolated.reclaim(200 + DatagramIds::lifetime - 1, absent);
+    assert(!isolated.available());
+    isolated.reclaim(200 + DatagramIds::lifetime, [](uint64_t, uint32_t) { return true; });
+    assert(!isolated.available()); // Still published.
+    isolated.reclaim(200 + DatagramIds::lifetime, absent);
+    assert(isolated.available() == 1 && isolated.admit(1, 0x0a000002));
     puts("network ID history: source retention, recovery fence, exhaustion and bounds passed");
 }

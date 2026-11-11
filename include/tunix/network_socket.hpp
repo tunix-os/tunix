@@ -107,7 +107,9 @@ enum class Control : unsigned {
     wait_event,      ///< Park if scope still equals captured generation; address must be zero.
     management_open,
     management_request,
-    resolver_start ///< Unprivileged lookup handle through the selected network context.
+    resolver_start, ///< Unprivileged lookup handle through the selected network context.
+    families,       ///< Read configured non-loopback families in the selected context.
+    publish_families ///< Exact signed provider publishes its configured family mask.
 };
 
 struct Message {

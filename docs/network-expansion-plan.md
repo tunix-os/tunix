@@ -9,8 +9,8 @@ result cache and bounded pending-request coalescing with independent waiters;
 contracts live in network-dns.md. The native UDP/TCP engine adapter and owner
 coordinator, normal owner-loop wiring, asynchronous resolver descriptors and scoped
 static policy, libc lookup, native tools and boot-policy integration are
-implemented. Per-link routing/search are integrated. The DHCPv4 wire codec and
-lease validation are implemented. Live DHCP, learned policy and IPv6 remain pending.
+implemented. Per-link DNS routing/search, DHCPv4, lease-owned DNS policy and
+AI_ADDRCONFIG are integrated. IPv6 is the next implementation task.
 Current contracts remain in network-runtime.md, network-configuration.md and the
 protocol documents. Move completed-stage contracts there and trim this note as
 work lands. N0–N8 in network-service-plan.md describe the earlier implementation.
@@ -110,13 +110,12 @@ lease timers must not invoke the whole-service administrative rendezvous.
    UDP-to-TCP fallback pass. Extend external/physical transport qualification and
    detailed fairness/telemetry coverage; AAAA questions may use IPv4 transport.
 4. Admission, completion, cache/coalescing and typed retry/selection/pending/cache/
-   work controls, per-link routing and search are integrated. Add static-versus-
-   learned contribution precedence with DHCP. Preserve exact view/configuration
-   keys and frozen live-job snapshots.
+   work controls, per-link routing, search and static-versus-learned policy are
+   integrated. Preserve exact view/configuration keys and frozen live-job snapshots.
 5. Libc hosts/services, coupled A/AAAA search, reverse DNS, resolve and httpget are
-   implemented; contracts are in network-addresses.md. Add AI_ADDRCONFIG without
-   administrative admission, source-aware address sorting and local-domain policy.
-   Native config is canonical; compatibility import/export remains explicit.
+   implemented along with AI_ADDRCONFIG through the selected context. Contracts
+   are in network-addresses.md. Source-aware dual-stack sorting belongs with
+   IPv6 route and source selection.
 6. Controlled hostname downloads and provider restart are covered. Measure
    fairness and scaling, and extend qualification to external servers and
    physical links. DNSSEC, encrypted DNS, mDNS, LLMNR and server mode are
@@ -132,26 +131,13 @@ licenses and adaptation ledgers before copying additional code.
 Matched-scope failure is definitive, as approved by the user: no automatic fallback
 to general/less-specific servers. Implemented contracts and tests are documented
 in network-dns.md; search negatives may advance explicit candidates, while scoped
-searches never append an unmatched general tail. Remaining DNS work is source-family
-inspection/address sorting, learned contribution precedence and broader physical,
-external and scaling qualification.
+searches never append an unmatched general tail. Remaining DNS qualification includes
+physical links, external servers and scaling measurements.
 
-## DHCP after DNS
-
-Use the wire codec and lease rules in network-configuration.md to implement an
-owner-local client state machine and interface-bound bootstrap traffic. Keep
-ordinary socket admission intact. Connect discovery, request, renewal, rebinding,
-expiry, conflict detection and release to link and timer events. Install
-lease-owned address, route, MTU and DNS contributions atomically while preserving
-static policy and contributions from other links.
-
-Add dynamic address retirement: the existing EBUSY rule for bound addresses
-cannot prevent lease expiry. Stop new use and withdraw expired state while
-preserving live object/DMA lifetimes and reporting socket failures. Persist only
-validated lease hints/client identity through ordinary filesystem-facing helpers;
-packet owners never block on disk. Boot must remain responsive without a server.
-Add inet dhcp configuration and inspect/renew/release operations. Switch QEMU demo
-to DHCP only after qualification; retain static configuration.
+DHCPv4 contracts and controls are in network-configuration.md. The current
+Ethernet client acquires and retires live leases, publishes learned DNS, and
+supplies the default QEMU demo configuration. Physical LAN qualification
+remains separate from the emulator fixtures.
 
 ## IPv6 after DHCPv4
 

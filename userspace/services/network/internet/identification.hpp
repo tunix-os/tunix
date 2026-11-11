@@ -39,6 +39,11 @@ public:
         return issued_ && !drained_;
     }
 
+    /** Used only after the source address is no longer admitted. */
+    bool forgettable(uint64_t now) const {
+        return !issued_ || (drained_ && now >= drained_at_ && now - drained_at_ >= lifetime);
+    }
+
     uint64_t retry_deadline() const {
         if (issued_ != capacity_ || !drained_ || drained_at_ > UINT64_MAX - lifetime) return UINT64_MAX;
         return drained_at_ + lifetime;

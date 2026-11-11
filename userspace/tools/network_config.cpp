@@ -105,7 +105,7 @@ int network_config_main(int argc, char** argv) {
         else if (json) {
             printf("%s{\"name\":\"%s\",\"auto\":%s,\"method\":\"%s\",\"addresses\":[",
                    first ? "" : ",", entry.name, entry.automatic ? "true" : "false",
-                   entry.loopback ? "loopback" : "static");
+                   entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : "static");
             for (unsigned n = 0; n < entry.address_count; ++n) {
                 printf("%s\"", n ? "," : "");
                 address(entry.addresses[n].address);
@@ -122,7 +122,8 @@ int network_config_main(int argc, char** argv) {
         } else {
             if (entry.automatic)
                 printf("auto %s\n", entry.name);
-            printf("iface %s inet %s\n", entry.name, entry.loopback ? "loopback" : "static");
+            printf("iface %s inet %s\n", entry.name,
+                   entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : "static");
             if (!entry.loopback) {
                 for (unsigned n = 0; n < entry.address_count; ++n) {
                     printf("    address ");

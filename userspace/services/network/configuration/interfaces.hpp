@@ -19,7 +19,7 @@ struct Interface {
 
     unsigned address_count{};
     uint32_t gateway{};
-    bool automatic{}, loopback{};
+    bool automatic{}, loopback{}, dhcp{};
 };
 
 struct Interfaces {
@@ -117,7 +117,7 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
     Interface* current = nullptr;
     bool have_address = false, have_prefix = false, have_gateway = false;
     auto complete = [&] {
-        if (!current || current->loopback)
+        if (!current || current->loopback || current->dhcp)
             return true;
         if (!have_address || !have_prefix)
             return false;
@@ -196,7 +196,8 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
                 return fail(Error::incomplete, line);
             if (count != 4 || !detail::name(words[1]))
                 return fail(Error::syntax, line);
-            if (!words[2].is("inet") || (!words[3].is("static") && !words[3].is("loopback")))
+            if (!words[2].is("inet") ||
+                (!words[3].is("static") && !words[3].is("loopback") && !words[3].is("dhcp")))
                 return fail(Error::unsupported, line);
             for (size_t i = 0; i < pending.count; ++i)
                 if (words[1].is(pending.entries[i].name))
@@ -207,6 +208,7 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
             for (size_t i = 0; i < words[1].size; ++i)
                 current->name[i] = words[1].data[i];
             current->loopback = words[3].is("loopback");
+            current->dhcp = words[3].is("dhcp");
             if (current->loopback != words[1].is("lo"))
                 return fail(Error::unsupported, line);
             if (current->loopback) {
@@ -216,7 +218,7 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
             have_address = have_prefix = have_gateway = false;
             continue;
         }
-        if (!current || current->loopback || count != 2)
+        if (!current || current->loopback || current->dhcp || count != 2)
             return fail(Error::syntax, line);
         if (words[0].is("address")) {
             if (have_address && !have_prefix)

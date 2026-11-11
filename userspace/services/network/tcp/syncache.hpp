@@ -201,6 +201,12 @@ public:
         return true;
     }
 
+    template <class Local> void withdraw(Local local) {
+        for (auto& entry : entries_)
+            if (entry.used && !local(entry.tuple.local))
+                erase(entry);
+    }
+
     uint64_t next_deadline() const {
         uint64_t result = UINT64_MAX;
         for (const auto& e : entries_)

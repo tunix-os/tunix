@@ -52,7 +52,11 @@ int main() {
     reject("auto missing\n", Error::incomplete);
     reject("auto eth0 eth0\n", Error::duplicate);
     reject("iface lo inet loopback\niface lo inet loopback\n", Error::duplicate);
-    reject("iface eth0 inet dhcp\n", Error::unsupported);
+    result = parse("auto eth0\niface eth0 inet dhcp\n");
+    assert(result.entries[0].automatic && result.entries[0].dhcp &&
+           !result.entries[0].address_count && !result.entries[0].gateway);
+    reject("iface eth0 inet dhcp\naddress 10.0.0.1/24\n", Error::syntax);
+    reject("iface lo inet dhcp\n", Error::unsupported);
     reject("iface eth0 inet6 static\n", Error::unsupported);
     reject("iface eth0 inet loopback\n", Error::unsupported);
     reject("iface lo inet static\n", Error::unsupported);

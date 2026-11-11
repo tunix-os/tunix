@@ -143,6 +143,76 @@ int commit(int fd, tunix_net_message& message) {
     return 1;
 }
 
+int dhcp_command(int argc, char** argv) {
+    if (argc != 2)
+        return 2;
+    unsigned op;
+    if (!strcmp(argv[0], "show"))
+        op = TU_NET_DHCP4_SHOW;
+    else if (!strcmp(argv[0], "renew"))
+        op = TU_NET_DHCP4_RENEW;
+    else if (!strcmp(argv[0], "release"))
+        op = TU_NET_DHCP4_RELEASE;
+    else
+        return 2;
+    const int fd = tunix_network_management_open(
+        TUNIX_NET_INSPECT | (op == TU_NET_DHCP4_SHOW ? 0 : TUNIX_NET_CONFIGURE));
+    if (fd < 0) {
+        perror("ip dhcp");
+        return 1;
+    }
+    tunix_net_message message{};
+    message.version = TUNIX_NET_VERSION;
+    message.size = sizeof(message);
+    message.operation = TU_NET_CONFIG_SNAPSHOT;
+    if (tunix_network_management(fd, &message)) {
+        perror("ip dhcp: snapshot");
+        close(fd);
+        return 1;
+    }
+    const auto* target = link(message, argv[1]);
+    if (!target || target->interface_id <= 1) {
+        fputs("ip dhcp: unknown physical interface\n", stderr);
+        close(fd);
+        return 1;
+    }
+    const auto id = target->interface_id, attachment = target->attachment;
+    message = {};
+    message.version = TUNIX_NET_VERSION;
+    message.size = sizeof(message);
+    message.operation = TU_NET_DHCP4;
+    message.dhcp4.operation = op;
+    message.dhcp4.interface_id = id;
+    message.dhcp4.attachment = attachment;
+    const int result = tunix_network_management(fd, &message);
+    close(fd);
+    if (result) {
+        perror("ip dhcp");
+        return 1;
+    }
+    const auto& d = message.dhcp4;
+    constexpr const char* states[]{"disabled", "discovering", "requesting", "probing",
+                                   "publishing", "bound", "renewing", "rebinding", "declining",
+                                   "releasing", "withdrawing", "cooling"};
+    if (d.state >= sizeof(states) / sizeof(states[0]) || d.dns_count > 8)
+        return 1;
+    printf("%s: %s", argv[1], states[d.state]);
+    if (d.address) {
+        printf(" address ");
+        print_ip(d.address);
+        printf("/%u server ", d.prefix);
+        print_ip(d.server);
+        printf(" mtu %u expires_ns %llu", d.mtu, (unsigned long long)d.expires_at);
+    }
+    putchar('\n');
+    for (unsigned i = 0; i < d.dns_count; ++i) {
+        printf("dns ");
+        print_ip(d.dns[i]);
+        putchar('\n');
+    }
+    return 0;
+}
+
 int interface_command(int argc, char** argv, bool up) {
     const char* path = "/etc/network/interfaces";
     const char* selected = nullptr;
@@ -177,7 +247,7 @@ int interface_command(int argc, char** argv, bool up) {
     tunix_net_message message{};
     message.version = 1;
     message.size = sizeof(message);
-    message.operation = TU_NET_SNAPSHOT;
+    message.operation = TU_NET_CONFIG_SNAPSHOT;
     if (tunix_network_management(fd, &message)) {
         perror("network: snapshot");
         close(fd);
@@ -199,6 +269,7 @@ int interface_command(int argc, char** argv, bool up) {
         target->flags = (target->flags & ~TUNIX_NET_UP) | (up ? TUNIX_NET_UP : 0);
         if (!up || entry.loopback)
             continue;
+        target->flags = (target->flags & ~TUNIX_NET_DHCP) | (entry.dhcp ? TUNIX_NET_DHCP : 0);
         // Replace this interface's persistent policy as one generation, including
         // its default route. Unselected interfaces retain their exact records.
         for (unsigned i = 0; i < message.count;)
@@ -256,6 +327,7 @@ int network_admin_main(int argc, char** argv) {
         puts("       ip addr add|del ADDRESS/PREFIX dev NAME");
         puts("       ip route add|del PREFIX|default [via GATEWAY] dev NAME [metric N]");
         puts("       ip neigh flush  (all admitted interfaces)");
+        puts("       ip dhcp show|renew|release INTERFACE");
         puts("       ip dns show|set IPv4[:PORT]...|clear|option NAME VALUE|load [FILE]");
         puts("       ip dns import-resolv [FILE]|export-resolv");
         puts("       ip dns route|search DOMAIN [SERVER_INDEX...]|routes-clear");
@@ -265,6 +337,8 @@ int network_admin_main(int argc, char** argv) {
     const char* object = argv[at++];
     if (!strcmp(object, "dns"))
         return json ? 2 : network_dns_main(argc - at + 1, argv + at - 1);
+    if (!strcmp(object, "dhcp"))
+        return json ? 2 : dhcp_command(argc - at, argv + at);
     const unsigned kind = !strcmp(object, "link")    ? TU_NET_LINK
                           : !strcmp(object, "addr")  ? TU_NET_ADDRESS
                           : !strcmp(object, "route") ? TU_NET_ROUTE
@@ -285,7 +359,7 @@ int network_admin_main(int argc, char** argv) {
     tunix_net_message message{};
     message.version = 1;
     message.size = sizeof(message);
-    message.operation = TU_NET_SNAPSHOT;
+    message.operation = show ? TU_NET_SNAPSHOT : TU_NET_CONFIG_SNAPSHOT;
     if (tunix_network_management(fd, &message)) {
         perror("ip: snapshot");
         close(fd);
@@ -348,6 +422,8 @@ int network_admin_main(int argc, char** argv) {
                         printf(" state %u owner %u mac %02x:%02x:%02x:%02x:%02x:%02x", record.flags,
                                record.metric, record.mac[0], record.mac[1], record.mac[2],
                                record.mac[3], record.mac[4], record.mac[5]);
+                    if (kind != TU_NET_NEIGHBOR && (record.flags & TUNIX_NET_LEARNED))
+                        printf(" dhcp");
                     putchar('\n');
                 }
                 first = false;

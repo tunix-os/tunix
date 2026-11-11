@@ -15,9 +15,10 @@ Without `-o`, the last URL path component is used in the current directory, or
 30); it is not a whole-download deadline. The client reports completion bytes
 and progress every 16 MiB. SIGINT/SIGTERM abort and remove its temporary output.
 
-Hostnames use libc and the selected `network-srv` DNS policy; QEMU NAT roots load
-`10.0.2.3` automatically. `ip dns show` inspects the current policy and `ip dns load`
-applies `/etc/network/resolver.conf`. Numeric URLs bypass DNS, and `--address`
+Hostnames use libc and the selected `network-srv` DNS policy. Demo learns the QEMU
+forwarder at `10.0.2.3` from DHCP. `ip dhcp show en525400123456` shows the lease
+and its DNS servers. `ip dns show` inspects static policy and `ip dns load` applies
+`/etc/network/resolver.conf`. Numeric URLs bypass DNS, and `--address`
 provides an explicit numeric override. The original URL hostname and port remain
 in the HTTP Host header. For example:
 
