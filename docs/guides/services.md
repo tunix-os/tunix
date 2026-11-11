@@ -5,6 +5,8 @@ with the native service author guide in Start here; these pages provide the
 detailed contracts.
 
 - @subpage md_docs_2network-runtime "Network owner-runtime foundations"
+- @subpage md_userspace_2services_2network_2nic-contract "NIC SQ/CQ v1 private contract"
+- @subpage md_docs_2nic-notifications "NIC directional shared notifications"
 - @subpage md_docs_2network-internet "Internet layer"
 - @subpage md_docs_2network-configuration "Network configuration and administration"
 - @subpage md_docs_2httpget "Plain HTTP downloads"
@@ -14,6 +16,7 @@ detailed contracts.
 - @subpage md_docs_2network-dns "DNS resolver and native requests"
 - @subpage md_docs_2tcp-ack "TCP ACK and receive-window policy"
 - @subpage md_docs_2network-direct "Direct socket I/O"
+- @subpage md_userspace_2services_2network_2socket-contract "Socket broker v1 contract"
 - @subpage md_docs_2ipc "IPC architecture and contracts"
 - @subpage md_docs_2service-identity "Service identity and initial kernel authority"
 - @subpage md_docs_2service-authority-audit "Service dispatch authority audit"
@@ -24,5 +27,3 @@ detailed contracts.
 - @subpage md_docs_2service-dependencies "Bounded asynchronous service dependencies"
 - @subpage md_docs_2service-benchmark "Whole-service baseline"
 - @subpage md_docs_2network-benchmark "Network scaling measurements"
-
-- @subpage md_docs_2nic-notifications "NIC directional shared notifications"
