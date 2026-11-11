@@ -14,10 +14,16 @@ using Tokens = socket::Tokens;
  * can select a pointer. Bindings are shared metadata; queues and offer ledgers
  * remain owner-local. Transport supplies immutable route selection and bounded
  * all-or-nothing output admission, never a synchronous wait on another owner. */
-template <class Pool, class Transport, unsigned Capacity = 64> class Server {
+template <class Pool, class Transport, unsigned Capacity = 64, class Family = IPv4Family> class Server {
+    using Address = typename Family::Address;
+    using Wire = typename Family::Wire;
+    static constexpr size_t maximum_data = socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
+                                             ? socket::maximum_payload - sizeof(typename Family::Datagram) : 8164;
+    using Binding = BasicBinding<Family>;
+    using Table = Bindings<16, 64, Family>;
     struct Socket {
         Binding binding{};
-        Endpoint<Pool> queue;
+        Endpoint<Pool, 16, Address> queue;
         uint64_t cookie{}, sequence{}, offer{}, request{}, last_offer{}, last_request{};
         socket::Operation offered{}, last_finish{};
         uint64_t error_generation{}, offered_error_generation{};
@@ -26,28 +32,29 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         bool withdrawn{};
     } sockets_[Capacity];
 
-    Bindings<>& bindings_;
+    Table& bindings_;
     Transport& transport_;
     unsigned owner_;
+    unsigned occupied_{};
     Tokens& tokens_;
 
     static bool fields(const socket::Request& r, bool internal) {
         using Op = socket::Operation;
         switch (r.operation) {
         case Op::create:
-            return r.argument[0] == 2 && !r.argument[1] && !r.payload_bytes;
+            return r.argument[0] == Family::udp_kind && !r.argument[1] && !r.payload_bytes;
         case Op::bind:
-            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(socket::Address);
+            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(Wire);
         case Op::connect:
             return r.argument[0] <= 1 && !r.argument[1] &&
-                   r.payload_bytes == sizeof(socket::Address);
+                   r.payload_bytes == sizeof(Wire);
         case Op::send:
             return !(r.argument[0] &
                      ~(uint64_t(3) | (internal ? socket::internal_atomic_datagram : 0))) &&
                    r.argument[1] <= 1 &&
-                   (!r.argument[1] || r.payload_bytes >= sizeof(socket::Address));
+                   (!r.argument[1] || r.payload_bytes >= sizeof(Wire));
         case Op::receive:
-            return r.argument[0] <= 8164 && !(r.argument[1] & ~uint64_t(7)) && !r.payload_bytes;
+            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(7)) && !r.payload_bytes;
         case Op::shutdown:
             return r.argument[0] <= 2 && !r.argument[1] && !r.payload_bytes;
         case Op::local_name:
@@ -67,6 +74,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
     }
 
     Socket* find(uint64_t id) {
+        if (!occupied_) return nullptr;
         for (auto& s : sockets_)
             if (s.active && s.binding.endpoint == id)
                 return &s;
@@ -79,6 +87,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         // Reconstruct owner-confined state only after withdrawing lookup and
         // releasing all queued pins. Other owners retain values, never pointers.
         s.~Socket();
+        --occupied_;
         new (&s) Socket;
     }
 
@@ -97,7 +106,7 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         return true;
     }
 
-    int bind(Socket& s, uint32_t address, uint16_t port, bool privileged) {
+    int bind(Socket& s, Address address, uint16_t port, bool privileged) {
         if (s.binding.port)
             return EINVAL;
         if (address && !transport_.local(address))
@@ -111,11 +120,8 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
         return error;
     }
 
-    static socket::Address address(uint32_t ip, uint16_t port) {
-        socket::Address out{};
-        internet::write32(out.address, ip);
-        internet::write16(out.port, port);
-        return out;
+    static Wire address(Address ip, uint16_t port) {
+        return Family::encode(ip, port);
     }
 
     void state(Socket& s, socket::Message& m) {
@@ -136,8 +142,10 @@ template <class Pool, class Transport, unsigned Capacity = 64> class Server {
     }
 
 public:
-    Server(unsigned owner, Bindings<>& bindings, Transport& transport, Tokens& tokens)
+    Server(unsigned owner, Table& bindings, Transport& transport, Tokens& tokens)
         : bindings_(bindings), transport_(transport), owner_(owner), tokens_(tokens) {}
+
+    bool contains(uint64_t endpoint) { return find(endpoint) != nullptr; }
 
     ~Server() {
         clear();
@@ -181,7 +189,7 @@ public:
             r.payload_bytes > socket::maximum_payload || !fields(r, internal)) {
             error = EINVAL;
         } else if (r.operation == Op::create) {
-            if (s || r.endpoint || r.argument[0] != 2 || r.argument[1] || r.payload_bytes)
+            if (s || r.endpoint || r.argument[0] != Family::udp_kind || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
                 for (auto& candidate : sockets_)
@@ -193,6 +201,7 @@ public:
                     error = ENOBUFS;
                 else {
                     s->active = true;
+                    ++occupied_;
                     s->cookie = r.cookie;
                     s->internal = internal;
                     s->binding = {1, tokens_.endpoint(owner_), owner_};
@@ -245,26 +254,26 @@ public:
             lease_busy = true;
             error = r.operation == Op::receive || r.operation == Op::send ? EAGAIN : EBUSY;
         } else if (r.operation == Op::bind || r.operation == Op::connect) {
-            socket::Address a{};
+            Wire a{};
             if (r.payload_bytes != sizeof(a))
                 error = EINVAL;
             else {
                 memcpy(&a, m.data, sizeof(a));
-                const auto ip = internet::read32(a.address);
+                const auto ip = Family::decode(a);
                 const auto port = internet::read16(a.port);
-                if (a.reserved[0] || a.reserved[1])
+                if (!Family::valid(a))
                     error = EINVAL;
                 else if (r.operation == Op::bind)
                     error = bind(*s, ip, port, m.uid == 0);
                 else if ((ip && !port) || (!ip && port))
                     error = EINVAL;
                 else {
-                    uint32_t source = 0;
+                    Address source{};
                     unsigned route = 0;
                     if (ip && !transport_.select(ip, s->binding.address, source, route))
                         error = ENETUNREACH;
                     if (!error && !s->binding.port)
-                        error = bind(*s, 0, 0, true);
+                        error = bind(*s, Address{}, 0, true);
                     if (!error) {
                         if (!bindings_.connect(s->binding, ip, port))
                             transport_.fatal();
@@ -277,10 +286,10 @@ public:
             if (r.operation == Op::peer_name && !s->binding.peer_port)
                 error = ENOTCONN;
             else {
-                uint32_t source = s->binding.address;
+                Address source = s->binding.address;
                 unsigned route = 0;
                 if (!source && s->binding.peer_port)
-                    transport_.select(s->binding.peer_address, 0, source, route);
+                    transport_.select(s->binding.peer_address, Address{}, source, route);
                 const auto a = r.operation == Op::local_name
                                    ? address(source, s->binding.port)
                                    : address(s->binding.peer_address, s->binding.peer_port);
@@ -288,18 +297,18 @@ public:
                 m.reply.payload_bytes = sizeof(a);
             }
         } else if (r.operation == Op::send) {
-            uint32_t destination = s->binding.peer_address;
+            Address destination = s->binding.peer_address;
             uint16_t port = s->binding.peer_port;
             unsigned prefix = 0;
             if (r.argument[1]) {
-                if (r.argument[1] != 1 || r.payload_bytes < sizeof(socket::Address))
+                if (r.argument[1] != 1 || r.payload_bytes < sizeof(Wire))
                     error = EINVAL;
                 else {
-                    socket::Address a;
+                    Wire a;
                     memcpy(&a, m.data, sizeof(a));
-                    if (a.reserved[0] || a.reserved[1])
+                    if (!Family::valid(a))
                         error = EINVAL;
-                    destination = internet::read32(a.address);
+                    destination = Family::decode(a);
                     port = internet::read16(a.port);
                     prefix = sizeof(a);
                 }
@@ -309,13 +318,13 @@ public:
             if (!error && (!destination || !port))
                 error = EDESTADDRREQ;
             if (!error && !s->binding.port)
-                error = bind(*s, 0, 0, true);
-            uint32_t source = 0;
+                error = bind(*s, Address{}, 0, true);
+            Address source{};
             unsigned route = 0;
             if (!error && !transport_.select(destination, s->binding.address, source, route))
                 error = ENETUNREACH;
             if (!error &&
-                (r.payload_bytes - prefix > 8164 || r.payload_bytes - prefix > s->send_buffer))
+                (r.payload_bytes - prefix > maximum_data || r.payload_bytes - prefix > s->send_buffer))
                 error = EMSGSIZE;
             if (!error && s->error) {
                 error = s->error;
@@ -339,11 +348,11 @@ public:
                     m.reply.result = r.payload_bytes - prefix;
             }
         } else if (r.operation == Op::receive) {
-            Offer view;
+            BasicOffer<Address> view;
             if (s->error) {
                 error = s->error;
                 s->error = 0;
-            } else if (r.argument[0] > 8164 || (r.argument[1] & ~uint64_t(7)))
+            } else if (r.argument[0] > maximum_data || (r.argument[1] & ~uint64_t(7)))
                 error = EINVAL;
             else {
                 const auto token = tokens_.take();
@@ -353,7 +362,7 @@ public:
                 if (!error && view.token) {
                     if (!offer(*s, m, Op::receive, token))
                         transport_.fatal();
-                    socket::Datagram data{address(view.address, view.port), uint32_t(view.original),
+                    typename Family::Datagram data{address(view.address, view.port), uint32_t(view.original),
                                           unsigned(view.truncated)};
                     memcpy(m.data, &data, sizeof(data));
                     memcpy(m.data + sizeof(data), view.bytes.data, view.bytes.size);
@@ -451,6 +460,7 @@ public:
 
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
+        if (!occupied_) return;
         const bool writable = transport_.writable();
         for (auto& s : sockets_)
             if (s.active && s.published && !s.withdrawn &&
@@ -462,14 +472,14 @@ public:
     }
 
     /** Cross-owner lookup is advisory; reconnect/close may have invalidated it. */
-    void input(Delivery<Pool>& message, socket::Message& state_message) {
+    void input(Delivery<Pool, Family>& message, socket::Message& state_message) {
         auto* s = find(message.endpoint);
         if (s && s->published && !s->withdrawn && matches(message, s->binding) &&
             s->queue.receive(message.payload, message.source, message.source_port))
             state(*s, state_message);
     }
 
-    void error(uint64_t endpoint, unsigned value, socket::Message& state_message, uint32_t peer = 0,
+    void error(uint64_t endpoint, unsigned value, socket::Message& state_message, Address peer = {},
                uint16_t port = 0) {
         auto* s = find(endpoint);
         if (!s || !s->published || s->withdrawn ||

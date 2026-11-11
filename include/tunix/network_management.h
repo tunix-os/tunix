@@ -24,7 +24,9 @@ enum tunix_net_operation {
     TU_NET_TUNING = 5,  ///< Scoped typed controls; WRITE requires configure authority.
     TU_NET_RESOLVER = 6, ///< DNS snapshot/replace; mutation requires configure authority.
     TU_NET_CONFIG_SNAPSHOT = 7, ///< Static record set suitable for REPLACE.
-    TU_NET_DHCP4 = 8 ///< DHCP client inspection and asynchronous commands.
+    TU_NET_DHCP4 = 8, ///< DHCP client inspection and asynchronous commands.
+    TU_NET_IPV6 = 9, ///< Additive IPv6 configuration, observation and DHCPv6 control.
+    TU_NET_RESOLVER6 = 10 ///< Dual-family DNS policy; existing v1 operation stays intact.
 };
 
 enum tunix_net_dhcp4_operation { TU_NET_DHCP4_SHOW, TU_NET_DHCP4_RENEW, TU_NET_DHCP4_RELEASE };
@@ -43,6 +45,49 @@ struct tunix_net_dhcp4 {
     uint32_t address, server, prefix, mtu;
     uint64_t renew_at, rebind_at, expires_at;
     uint32_t dns_count, dns[8], reserved;
+};
+
+enum tunix_net_ipv6_operation {
+    TU_NET_IPV6_SHOW, TU_NET_IPV6_ADDRESS_ADD, TU_NET_IPV6_ADDRESS_DELETE,
+    TU_NET_IPV6_ROUTE_ADD, TU_NET_IPV6_ROUTE_DELETE, TU_NET_IPV6_DHCP_MODE,
+    TU_NET_IPV6_DHCP_RENEW, TU_NET_IPV6_DHCP_RELEASE,
+    TU_NET_IPV6_REPLACE_MANUAL ///< One preflighted manual address/route set and DHCP mode.
+};
+enum tunix_net_dhcp6_mode { TU_NET_DHCP6_DISABLED, TU_NET_DHCP6_AUTO,
+                           TU_NET_DHCP6_INFORMATION, TU_NET_DHCP6_ADDRESSES };
+
+/** Observable DHCPv6 lifecycle; commands start work asynchronously. */
+enum tunix_net_dhcp6_state {
+    TU_NET_DHCP6_STATE_DISABLED, TU_NET_DHCP6_SOLICITING, TU_NET_DHCP6_SELECTING,
+    TU_NET_DHCP6_REQUESTING, TU_NET_DHCP6_PUBLISHING, TU_NET_DHCP6_BOUND,
+    TU_NET_DHCP6_RENEWING, TU_NET_DHCP6_REBINDING, TU_NET_DHCP6_INFORMING,
+    TU_NET_DHCP6_RELEASING, TU_NET_DHCP6_DECLINING, TU_NET_DHCP6_COOLING
+};
+
+/** IPv6 bytes use network order. Absolute lifetimes use monotonic nanoseconds;
+ * UINT64_MAX means infinity. Address flags: low byte=state (1 tentative,
+ * 2 preferred, 3 deprecated, 4 duplicate); next byte=origin (0 link-local,
+ * 1 manual, 2 SLAAC, 3 DHCPv6). Route flags distinguish learned (8) policy.
+ * Scope is the exact interface identity, not encoded in address bytes. */
+struct tunix_net_ipv6_record {
+    uint64_t interface_id, attachment;
+    uint32_t kind, flags;
+    uint8_t address[16], gateway[16];
+    uint64_t preferred_until, valid_until;
+    uint32_t metric, prefix, mtu, reserved;
+};
+
+/** TU_NET_IPV6 payload. SHOW pages records using the outer cursor/generation.
+ * Mutations require the exact outer generation and admitted attachment stamp.
+ * state is tunix_net_dhcp6_state; mode is tunix_net_dhcp6_mode. Timers are
+ * absolute monotonic nanoseconds (UINT64_MAX disables a timer). REPLACE_MANUAL
+ * replaces this link's manual set, retaining separately owned learned policy.
+ * An uncertain copyout is not permission to replay a mutation; inspect first.
+ */
+struct tunix_net_ipv6 {
+    uint32_t operation, mode, state, count;
+    uint64_t interface_id, attachment, renew_at, rebind_at;
+    struct tunix_net_ipv6_record records[48];
 };
 
 enum tunix_net_kind { TU_NET_LINK = 1, TU_NET_ADDRESS = 2, TU_NET_ROUTE = 3, TU_NET_NEIGHBOR = 4 };
@@ -81,11 +126,14 @@ struct tunix_net_message {
         struct tunix_sysctl_request tuning;
         struct tunix_dns_config resolver;
         struct tunix_net_dhcp4 dhcp4;
+        struct tunix_net_ipv6 ipv6;
+        struct tunix_dns_config6 resolver6;
     };
 };
 
 #ifdef __cplusplus
 static_assert(sizeof(tunix_net_record) == 88);
+static_assert(sizeof(tunix_net_ipv6_record) == 88);
 static_assert(sizeof(tunix_net_message) == 5688);
 extern "C" {
 #endif

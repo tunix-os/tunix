@@ -64,8 +64,9 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         return {};
     if ((sending && (flags & (MSG_PEEK | MSG_TRUNC))) || (!sending && (flags & MSG_NOSIGNAL)))
         return {};
-    const bool stream = control->protocol == 1;
-    if (control->protocol != 1 && control->protocol != 2)
+    const bool stream = control->protocol == 1 || control->protocol == 5;
+    const bool ipv6 = control->protocol == 5 || control->protocol == 6;
+    if (control->protocol != 1 && control->protocol != 2 && !ipv6)
         return unknown(control, __builtin_LINE());
     if (stream && (flags & MSG_TRUNC))
         return {};
@@ -93,16 +94,24 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     if (external_length && !copy(&name_length, external_length, sizeof(name_length)))
         return Result::completed(-EFAULT);
     network::socket::Address peer{};
+    network::socket::Address6 peer6{};
     if (sending && h.msg_name) {
-        sockaddr_in address{};
-        if (name_length < sizeof(address))
-            return {};
-        if (!copy(&address, h.msg_name, sizeof(address)))
-            return Result::completed(-EFAULT);
-        if (address.sin_family != AF_INET)
-            return {};
-        memcpy(peer.address, &address.sin_addr.s_addr, 4);
-        memcpy(peer.port, &address.sin_port, 2);
+        if (ipv6) {
+            sockaddr_in6 address{};
+            if (name_length < sizeof(address)) return {};
+            if (!copy(&address, h.msg_name, sizeof(address))) return Result::completed(-EFAULT);
+            if (address.sin6_family != AF_INET6) return {};
+            memcpy(peer6.address, address.sin6_addr.s6_addr, 16);
+            memcpy(peer6.port, &address.sin6_port, 2);
+            peer6.scope = address.sin6_scope_id;
+        } else {
+            sockaddr_in address{};
+            if (name_length < sizeof(address)) return {};
+            if (!copy(&address, h.msg_name, sizeof(address))) return Result::completed(-EFAULT);
+            if (address.sin_family != AF_INET) return {};
+            memcpy(peer.address, &address.sin_addr.s_addr, 4);
+            memcpy(peer.port, &address.sin_port, 2);
+        }
     }
     auto* request = reinterpret_cast<wire::Request*>(control->request_address);
     auto* response = reinterpret_cast<const wire::Response*>(control->response_address);
@@ -125,6 +134,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     prepared.flags = flags;
     prepared.size = count;
     prepared.peer = peer;
+    prepared.peer6 = peer6;
     prepared.destination = sending && h.msg_name;
     if (sending) {
         prepared.count = stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes : 1;
@@ -179,11 +189,13 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         unlock();
         return Result::completed(0);
     }
-    if (!result.token || result.size > count || result.datagram.flags & ~1u ||
-        result.datagram.peer.reserved[0] || result.datagram.peer.reserved[1] ||
-        result.datagram.original_length > 8164 || result.datagram.original_length < result.size ||
-        result.datagram.flags != unsigned(result.size < result.datagram.original_length) ||
-        result.result != long((flags & MSG_TRUNC) ? result.datagram.original_length : result.size))
+    const auto original = ipv6 ? result.datagram6.original_length : result.datagram.original_length;
+    const auto datagram_flags = ipv6 ? result.datagram6.flags : result.datagram.flags;
+    const auto* reserved = ipv6 ? result.datagram6.peer.reserved : result.datagram.peer.reserved;
+    if (!result.token || result.size > count || datagram_flags & ~1u || reserved[0] || reserved[1] ||
+        original > (ipv6 ? 8160u : 8164u) || original < result.size ||
+        datagram_flags != unsigned(result.size < original) ||
+        result.result != long((flags & MSG_TRUNC) ? original : result.size))
         return unknown(control, __builtin_LINE());
     bool copied = true;
     size_t offset = 0;
@@ -197,17 +209,26 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         offset += bytes;
     }
     if (copied && h.msg_name) {
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        memcpy(&address.sin_addr.s_addr, result.datagram.peer.address, 4);
-        memcpy(&address.sin_port, result.datagram.peer.port, 2);
-        copied = copy(h.msg_name, &address,
-                      name_length < sizeof(address) ? name_length : sizeof(address));
-        h.msg_namelen = sizeof(address);
+        if (ipv6) {
+            sockaddr_in6 address{};
+            address.sin6_family = AF_INET6;
+            memcpy(address.sin6_addr.s6_addr, result.datagram6.peer.address, 16);
+            memcpy(&address.sin6_port, result.datagram6.peer.port, 2);
+            address.sin6_scope_id = result.datagram6.peer.scope;
+            copied = copy(h.msg_name, &address, name_length < sizeof(address) ? name_length : sizeof(address));
+            h.msg_namelen = sizeof(address);
+        } else {
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            memcpy(&address.sin_addr.s_addr, result.datagram.peer.address, 4);
+            memcpy(&address.sin_port, result.datagram.peer.port, 2);
+            copied = copy(h.msg_name, &address, name_length < sizeof(address) ? name_length : sizeof(address));
+            h.msg_namelen = sizeof(address);
+        }
         if (copied && external_length)
             copied = copy(external_length, &h.msg_namelen, sizeof(h.msg_namelen));
     }
-    h.msg_flags = result.datagram.flags & 1 ? MSG_TRUNC : 0;
+    h.msg_flags = datagram_flags & 1 ? MSG_TRUNC : 0;
     h.msg_controllen = 0;
     if (copied)
         copied = copy(header, &h, sizeof(h));

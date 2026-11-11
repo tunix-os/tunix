@@ -1,0 +1,498 @@
+#include "userspace/services/network/ipv6/neighbor.hpp"
+#include "userspace/services/network/ipv6/owner.hpp"
+#include "userspace/services/network/autoconf/router_dns.hpp"
+#include <stdlib.h>
+#include <new>
+#include <assert.h>
+#include <stdio.h>
+
+namespace {
+using namespace network::ipv6;
+using namespace network;
+Address source{{0x20, 1, 0xd, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}};
+Address target{{0x20, 1, 0xd, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2}};
+
+void addresses() {
+    assert(!source.unspecified() && source.unicast() && !source.multicast());
+    assert(source.common_prefix(target) == 126);
+    for (unsigned prefix = 0; prefix <= 128; ++prefix) {
+        const auto network = source.network(prefix);
+        assert(source.matches(network, prefix) && network.network(prefix) == network);
+    }
+    assert(!source.matches(target, 129));
+    const auto solicited = source.solicited_node();
+    assert(solicited.multicast() && solicited.multicast_scope() == 2);
+    const internet::Mac expected{{0x33, 0x33, 0xff, 0, 0, 1}};
+    assert(solicited.ethernet_multicast() == expected);
+    const auto local = link_local({{0x52, 0x54, 0, 0x12, 0x34, 0x56}});
+    assert(local.link_local() && local.bytes[8] == 0x50 && local.bytes[11] == 0xff &&
+           local.bytes[12] == 0xfe && local.bytes[15] == 0x56);
+}
+
+void udp() {
+    uint8_t datagram[32], packet[128];
+    const uint8_t payload[]{1, 2, 3, 4, 5};
+    const auto size =
+        encode_udp(source, target, 546, 547, {payload, 5}, datagram, sizeof(datagram));
+    assert(size == 13);
+    const auto length = encode(source, target, 17, 1, {datagram, size}, packet, sizeof(packet));
+    Packet decoded;
+    assert(decode({packet, length}, decoded) == Decode::okay);
+    Datagram value;
+    assert(decode_udp(decoded, value) && value.source == 546 && value.destination == 547 &&
+           value.payload.size == 5 && !memcmp(value.payload.data, payload, 5));
+    packet[length] = 0xff; // Ethernet padding cannot enter the upper-layer checksum.
+    assert(decode({packet, length + 1}, decoded) == Decode::okay && decode_udp(decoded, value));
+    for (size_t truncated = 0; truncated < length; ++truncated) {
+        Packet intact;
+        intact.hop_limit = 123;
+        assert(decode({packet, truncated}, intact) == Decode::truncated && intact.hop_limit == 123);
+    }
+    const auto checksum = read16(packet + 46);
+    write16(packet + 46, 0);
+    assert(decode({packet, length}, decoded) == Decode::okay && !decode_udp(decoded, value));
+    write16(packet + 46, checksum);
+    packet[length - 1] ^= 1;
+    assert(decode({packet, length}, decoded) == Decode::okay && !decode_udp(decoded, value));
+}
+
+void extensions() {
+    uint8_t packet[128];
+    // Router Alert, followed by a Destination Options header and UDP bytes.
+    uint8_t payload[]{60, 0, 5, 2, 0, 0, 1, 0, 17, 0, 1,    4,
+                      0,  0, 0, 0, 0, 1, 0, 2, 0,  8, 0x12, 0x34};
+    auto length =
+        encode(source, all_nodes, 0, 1, {payload, sizeof(payload)}, packet, sizeof(packet));
+    Packet value;
+    assert(decode({packet, length}, value) == Decode::okay && value.has_router_alert &&
+           value.router_alert == 0 && value.next == 17 && value.payload.size == 8);
+    Problem problem;
+    packet[50] = 0xc2; // Unknown action 11 option on multicast is discarded.
+    assert(decode({packet, length}, value, &problem) == Decode::discard);
+    packet[50] = 0x82;
+    assert(decode({packet, length}, value, &problem) == Decode::parameter && problem.code == 2 &&
+           problem.pointer == 50 && problem.notify_on_multicast);
+    packet[50] = 0x22; // Unknown action 00 is skipped.
+    assert(decode({packet, length}, value) == Decode::okay);
+    packet[48] = 0; // Hop-by-hop is valid only directly after the base header.
+    assert(decode({packet, length}, value, &problem) == Decode::parameter && problem.code == 1);
+
+    uint8_t fragment[]{17, 0, 0, 1, 0x12, 0x34, 0x56, 0x78, 1, 2, 3, 4, 5, 6, 7, 8};
+    length = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
+    assert(decode({packet, length}, value) == Decode::fragment && value.more_fragments &&
+           value.identification == 0x12345678 && value.payload.size == 8);
+    packet[43] = 0;
+    assert(decode({packet, length}, value) == Decode::okay && value.fragmented &&
+           !value.more_fragments && !value.fragment_offset);
+    packet[43] = 3;
+    assert(decode({packet, length}, value) == Decode::malformed);
+    packet[43] = 1;
+    write16(packet + 4, 15);
+    assert(decode({packet, length - 1}, value) == Decode::malformed);
+}
+
+void discovery_messages() {
+    uint8_t message[128], packet[256];
+    const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
+    auto size = encode_discovery({}, source.solicited_node(), 135, source, mac, false, message,
+                                 sizeof(message));
+    assert(size == 24); // DAD has no source link-layer option.
+    auto length =
+        encode({}, source.solicited_node(), 58, 255, {message, size}, packet, sizeof(packet));
+    Packet value;
+    Discovery nd;
+    assert(decode({packet, length}, value) == Decode::okay && discovery(value, nd) &&
+           nd.target == source && !nd.has_mac);
+    value.fragmented = true;
+    assert(!discovery(value, nd));
+    value.fragmented = false;
+    value.hop_limit = 254;
+    assert(!discovery(value, nd));
+    size = encode_discovery(target, source, 136, target, mac, true, message, sizeof(message));
+    length = encode(target, source, 58, 255, {message, size}, packet, sizeof(packet));
+    assert(decode({packet, length}, value) == Decode::okay && discovery(value, nd) && nd.has_mac &&
+           nd.mac == mac && nd.solicited && nd.override_link);
+    packet[length - 1] ^= 1;
+    assert(decode({packet, length}, value) == Decode::okay && !discovery(value, nd));
+    assert(!encode_discovery(target, all_nodes, 136, target, mac, true, message, sizeof(message)));
+}
+
+void neighbor_states() {
+    Neighbors<2> neighbors;
+    unsigned multicast = 0, unicast = 0, failed = 0;
+    auto probe = [&](Address address, bool directed, internet::Mac) {
+        assert(address == source);
+        ++(directed ? unicast : multicast);
+    };
+    auto failure = [&](Address address) {
+        assert(address == source);
+        ++failed;
+    };
+    auto* entry = neighbors.resolve(source, 0);
+    assert(entry && !entry->usable());
+    neighbors.tick(0, probe, failure);
+    assert(multicast == 1);
+    Discovery advertisement;
+    advertisement.type = 136;
+    advertisement.target = source;
+    advertisement.has_mac = true;
+    advertisement.mac = {{0x52, 0x54, 0, 0, 0, 1}};
+    advertisement.solicited = true;
+    assert(neighbors.advertise(advertisement, 1) && entry->usable());
+    neighbors.tick(31 * Neighbors<2>::second, probe, failure);
+    assert(entry->state == Neighbors<2>::State::stale);
+    assert(neighbors.resolve(source, 31 * Neighbors<2>::second) == entry &&
+           entry->state == Neighbors<2>::State::delay);
+    for (unsigned time = 36; time <= 39; ++time)
+        neighbors.tick(time * Neighbors<2>::second, probe, failure);
+    assert(unicast == 3 && failed == 1 && !entry->usable());
+    neighbors.clear();
+    assert(!neighbors.find(source) && neighbors.deadline() == UINT64_MAX);
+}
+
+void configuration() {
+    Configuration config;
+    const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
+    config.initialize(mac, 0, 0);
+    Address selected;
+    assert(!config.source(all_routers, selected));
+    unsigned probes = 0, solicitations = 0, changes = 0;
+    auto probe = [&](Address candidate) {
+        assert(candidate == link_local(mac));
+        ++probes;
+        return true;
+    };
+    auto solicit = [&](Address address) {
+        assert(address.link_local());
+        ++solicitations;
+        return true;
+    };
+    auto changed = [&] { ++changes; };
+    config.tick(0, probe, solicit, changed);
+    assert(probes == 1 && !solicitations);
+    config.tick(Configuration::second, probe, solicit, changed);
+    assert(changes == 1 && solicitations == 1 && config.source(all_routers, selected));
+    Discovery router;
+    router.type = 134;
+    router.router_lifetime = 60;
+    router.prefix_count = 1;
+    router.prefixes[0] = {source.network(64), 10000, 1000, 64, true, true};
+    Address gateway{{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+    assert(config.advertise(gateway, router, Configuration::second));
+    Address global = source.network(64), iid = link_local(mac);
+    memcpy(global.bytes + 8, iid.bytes + 8, 8);
+    assert(config.find(global)->state == Configuration::State::tentative);
+    auto any_probe = [&](Address candidate) {
+        assert(candidate == global);
+        ++probes;
+        return true;
+    };
+    config.tick(Configuration::second, any_probe, solicit, changed);
+    config.tick(2 * Configuration::second, any_probe, solicit, changed);
+    assert(config.source(target, selected) && selected == global);
+    Address next;
+    assert(config.route(target, next, 2 * Configuration::second) && next == target);
+    Address remote{{0x20, 1, 0xd, 0xb8, 0, 2}};
+    assert(config.route(remote, next, 2 * Configuration::second) && next == gateway);
+    router.prefixes[0].valid = router.prefixes[0].preferred = 0;
+    assert(config.advertise(gateway, router, 3 * Configuration::second));
+    assert(config.find(global)->state == Configuration::State::deprecated &&
+           config.find(global)->valid == 7203 * Configuration::second);
+    assert(!config.on_link(target, 3 * Configuration::second));
+    config.tick(64 * Configuration::second, any_probe, solicit, changed);
+    assert(!config.route(remote, next, 64 * Configuration::second));
+    config.tick(7203 * Configuration::second, any_probe, solicit, changed);
+    assert(!config.find(global));
+
+    Configuration duplicate;
+    duplicate.initialize(mac, 0, 0);
+    Discovery conflict;
+    conflict.type = 135;
+    conflict.target = link_local(mac);
+    assert(duplicate.duplicate(conflict) && !duplicate.source(all_routers, selected));
+}
+
+struct LinkOutput {
+    uint8_t bytes[1514]{};
+    size_t length{};
+    unsigned frames{}, changes{}, inputs{}, errors{}, error_code{}, error_mtu{};
+
+    bool frame(internet::Bytes value) {
+        assert(value.size <= sizeof(bytes));
+        memcpy(bytes, value.data, value.size);
+        length = value.size;
+        ++frames;
+        return true;
+    }
+
+    uint32_t random() {
+        return 0;
+    }
+
+    void changed() {
+        ++changes;
+    }
+
+    void advertisement(Address, const Discovery&, uint64_t) {}
+
+    bool input(const Packet&, uint64_t) {
+        ++inputs;
+        return true;
+    }
+
+    void icmp(const Packet&, uint64_t) {}
+
+    void path_error(Address, Address, uint8_t, internet::Bytes, unsigned mtu, unsigned code) {
+        ++errors;
+        error_mtu = mtu;
+        error_code = code;
+    }
+};
+
+void link_engine() {
+    LinkOutput output;
+    using Engine = Owner<LinkOutput>;
+    void* memory = malloc(sizeof(Engine));
+    assert(memory);
+    auto* owner = new (memory) Engine(output);
+    const internet::Mac own{{0x52, 0x54, 0, 0, 0, 1}}, peer{{0x52, 0x54, 0, 0, 0, 2}};
+    owner->initialize(own, 0);
+    owner->tick(0);
+    assert(output.frames == 2); // DAD NS and unsolicited MLD membership.
+    owner->tick(Configuration::second);
+    assert(output.frames == 4 && output.changes == 1); // RS and repeated MLD after DAD.
+    auto& config = owner->configuration();
+    assert(config.add(source, 64, Configuration::Origin::manual, Configuration::never,
+                      Configuration::never, Configuration::second));
+    owner->tick(Configuration::second);
+    owner->tick(2 * Configuration::second);
+    uint8_t datagram[64];
+    const uint8_t payload[]{1, 2, 3};
+    const auto length =
+        encode_udp(source, target, 1000, 2000, {payload, 3}, datagram, sizeof(datagram));
+    assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
+    auto frames = output.frames;
+    owner->tick(2 * Configuration::second);
+    assert(output.frames == frames + 1); // Resolve target while payload remains queued.
+    Packet solicitation;
+    assert(decode({output.bytes + 14, output.length - 14}, solicitation) == Decode::okay);
+    Discovery nd;
+    assert(discovery(solicitation, nd) && nd.type == 135 && nd.target == target);
+    uint8_t na[64], packet[128];
+    const auto na_size = encode_discovery(target, source, 136, target, peer, true, na, sizeof(na));
+    const auto packet_size = encode(target, source, 58, 255, {na, na_size}, packet, sizeof(packet));
+    owner->receive({own, peer, 0x86dd, {packet, packet_size}}, 2 * Configuration::second);
+    owner->tick(2 * Configuration::second);
+    assert(output.frames == frames + 2);
+    Packet sent;
+    Datagram udp;
+    assert(decode({output.bytes + 14, output.length - 14}, sent) == Decode::okay &&
+           decode_udp(sent, udp) && udp.payload.size == 3);
+    // Only an actual emitted tuple may update PMTU. A forged port quote must
+    // not shrink a path or notify the socket owning a different transaction.
+    uint8_t error[80]{2}, error_packet[128];
+    const auto quote_size = output.length - 14;
+    assert(quote_size + 8 <= sizeof(error));
+    memcpy(error + 8, output.bytes + 14, quote_size);
+    write32(error + 4, 1280);
+    error[48] ^= 1;
+    write16(error + 2, checksum(target, source, 58, {error, quote_size + 8}));
+    auto error_size =
+        encode(target, source, 58, 64, {error, quote_size + 8}, error_packet, sizeof(error_packet));
+    owner->receive({own, peer, 0x86dd, {error_packet, error_size}}, 2 * Configuration::second);
+    assert(!output.errors && owner->path_mtu(target, 2 * Configuration::second) == 1500);
+    error[48] ^= 1;
+    write16(error + 2, 0);
+    write16(error + 2, checksum(target, source, 58, {error, quote_size + 8}));
+    error_size =
+        encode(target, source, 58, 64, {error, quote_size + 8}, error_packet, sizeof(error_packet));
+    owner->receive({own, peer, 0x86dd, {error_packet, error_size}}, 2 * Configuration::second);
+    assert(output.errors == 1 && output.error_mtu == 1280 && output.error_code == EMSGSIZE);
+    assert(owner->path_mtu(target, 2 * Configuration::second) == 1280);
+    assert(owner->path_mtu(target, 603 * Configuration::second) == 1500);
+
+    // A normal full-MTU Echo Request must not inherit the smaller diagnostic
+    // error-quote bound. Its complete payload and checksum survive the reply.
+    uint8_t echo[1460]{128}, echo_packet[1500];
+    for (unsigned i = 8; i < sizeof(echo); ++i)
+        echo[i] = uint8_t(i);
+    write16(echo + 2, checksum(target, source, 58, {echo, sizeof(echo)}));
+    const auto echo_size =
+        encode(target, source, 58, 64, {echo, sizeof(echo)}, echo_packet, sizeof(echo_packet));
+    owner->receive({own, peer, 0x86dd, {echo_packet, echo_size}}, 603 * Configuration::second);
+    assert(decode({output.bytes + 14, output.length - 14}, sent) == Decode::okay &&
+           sent.next == 58 && sent.payload.size == sizeof(echo) && sent.payload.data[0] == 129 &&
+           !checksum(sent.source, sent.destination, 58, sent.payload) &&
+           !memcmp(sent.payload.data + 8, echo + 8, sizeof(echo) - 8));
+
+    // A secondary queue does not run DAD/RS/MLD or mutate link configuration.
+    // Fragment ID lanes remain disjoint even when the RNG returns one value.
+    owner->control_owner(false);
+    owner->initialize(own, 0);
+    assert(owner->partition_ids(1, 2) && !owner->partition_ids(2, 2));
+    frames = output.frames;
+    owner->tick(3 * Configuration::second);
+    assert(output.frames == frames);
+    assert(!owner->configuration().find(link_local(own))->usable());
+    owner->~Engine();
+    free(memory);
+}
+
+void fragment_reassembly() {
+    using Fragments = Reassembly<2, 128>;
+    Fragments reassembly;
+    uint8_t fragment[24]{17}, packet[128], output[168];
+    // A two-fragment UDP packet, with its complete eight-byte header in the first.
+    fragment[3] = 1;
+    write32(fragment + 4, 42);
+    write16(fragment + 8, 1000);
+    write16(fragment + 10, 2000);
+    write16(fragment + 12, 24);
+    auto size =
+        encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
+    Packet decoded;
+    assert(decode({packet, size}, decoded) == Decode::fragment);
+    size_t complete = 0;
+    assert(reassembly.insert(decoded, 0, output, sizeof(output), complete) ==
+           Fragments::Result::pending);
+    // Any overlap poisons the identity, including exact duplicate fragments.
+    assert(reassembly.insert(decoded, 1, output, sizeof(output), complete) ==
+           Fragments::Result::rejected);
+    reassembly.tick(60000000000ull);
+    assert(reassembly.insert(decoded, 60000000001ull, output, sizeof(output), complete) ==
+           Fragments::Result::pending);
+    write16(fragment + 2, 16);
+    size = encode(source, target, 44, 64, {fragment, 16}, packet, sizeof(packet));
+    assert(decode({packet, size}, decoded) == Decode::fragment);
+    assert(reassembly.insert(decoded, 60000000002ull, output, sizeof(output), complete) ==
+           Fragments::Result::complete);
+    assert(complete == 64 && output[6] == 17 && read16(output + 4) == 24);
+    // Only a retained first fragment can produce a timeout quote. Replaying an
+    // overlapping fragment poisons the key and suppresses that notification.
+    write16(fragment + 2, 1);
+    write32(fragment + 4, 43);
+    size = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
+    assert(decode({packet, size}, decoded) == Decode::fragment);
+    assert(reassembly.insert(decoded, 120000000000ull, output, sizeof(output), complete) ==
+           Fragments::Result::pending);
+    unsigned notifications = 0;
+    auto expired = [&](Bytes header, Bytes saved_fragment, Bytes payload) {
+        ++notifications;
+        assert(header.size == 40 && saved_fragment.size == 8 && payload.size == 16 &&
+               read32(saved_fragment.data + 4) == 43 && !memcmp(payload.data, fragment + 8, 16));
+    };
+    reassembly.tick(180000000000ull, expired);
+    assert(notifications == 1);
+    write32(fragment + 4, 44);
+    size = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
+    assert(decode({packet, size}, decoded) == Decode::fragment);
+    assert(reassembly.insert(decoded, 180000000001ull, output, sizeof(output), complete) ==
+           Fragments::Result::pending);
+    assert(reassembly.insert(decoded, 180000000002ull, output, sizeof(output), complete) ==
+           Fragments::Result::rejected);
+    reassembly.tick(240000000001ull, expired);
+    assert(notifications == 1);
+}
+
+void router_dns() {
+    uint8_t message[64]{134}, packet[128];
+    message[4] = 64;
+    write16(message + 6, 600);
+    message[16] = 25;
+    message[17] = 3;
+    write32(message + 20, 60);
+    memcpy(message + 24, target.bytes, 16);
+    message[40] = 31;
+    message[41] = 3;
+    write32(message + 44, 60);
+    const uint8_t name[]{3, 'l', 'a', 'b', 7, 'i', 'n', 'v', 'a', 'l', 'i', 'd', 0};
+    memcpy(message + 48, name, sizeof(name));
+    Address router{{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}};
+    write16(message + 2, checksum(router, all_nodes, 58, {message, sizeof(message)}));
+    const auto length =
+        encode(router, all_nodes, 58, 255, {message, sizeof(message)}, packet, sizeof(packet));
+    Packet value;
+    Discovery discovery_value;
+    assert(decode({packet, length}, value) == Decode::okay && discovery(value, discovery_value));
+    assert(discovery_value.dns_count == 1 && discovery_value.search_count == 1);
+    autoconf::RouterDns dns;
+    assert(dns.advertise(router, discovery_value, 0));
+    unsigned servers = 0, searches = 0;
+    dns.servers(0, [&](Address address) {
+        assert(address == target);
+        ++servers;
+    });
+    dns.searches(0, [&](const resolver::Name&) { ++searches; });
+    assert(servers == 1 && searches == 1 && dns.deadline() == 60 * Configuration::second);
+    auto other = router;
+    other.bytes[15] = 3;
+    assert(dns.advertise(other, discovery_value, 0));
+    discovery_value.dns[0].lifetime = discovery_value.searches[0].lifetime = 0;
+    assert(dns.advertise(router, discovery_value, 1));
+    servers = 0;
+    dns.servers(1, [&](Address) { ++servers; });
+    assert(servers == 1); // One router cannot withdraw its peer's identical server.
+    assert(dns.tick(60 * Configuration::second) && dns.deadline() == UINT64_MAX);
+}
+
+void mld_queries() {
+    Configuration config;
+    config.initialize({{0x52, 0x54, 0, 0, 0, 1}}, 0, 0);
+    Multicast groups;
+    groups.synchronize(config, 0, [] { return 0u; });
+    uint8_t report[64];
+    size_t report_size = 0;
+    Address destination;
+    auto send = [&](Address to, internet::Bytes bytes) {
+        destination = to;
+        assert(bytes.size <= sizeof(report));
+        memcpy(report, bytes.data, bytes.size);
+        report_size = bytes.size;
+        return true;
+    };
+    const auto source = link_local({{0x52, 0x54, 0, 0, 0, 1}});
+    groups.tick(source, 0, send);
+    assert(report_size == 36 && report[8] == 143 && report[16] == 4 && destination == mld_routers);
+    assert(!checksum(source, destination, 58, {report + 8, report_size - 8}));
+    groups.tick(source, Configuration::second, send);
+    Packet query;
+    query.source = link_local({{0x52, 0x54, 0, 0, 0, 2}});
+    query.destination = all_nodes;
+    query.hop_limit = 1;
+    query.next = 58;
+    query.has_router_alert = true;
+    uint8_t bytes[28]{130};
+    query.payload = {bytes, sizeof(bytes)};
+    write16(bytes + 2, checksum(query.source, query.destination, 58, query.payload));
+    assert(groups.receive(query, 2 * Configuration::second, 0));
+    groups.tick(source, 2 * Configuration::second, send);
+    assert(report[16] == 2); // Query response is current EXCLUDE(empty) state.
+    query.payload.size = 24;
+    write16(bytes + 2, 0);
+    write16(bytes + 2, checksum(query.source, query.destination, 58, query.payload));
+    assert(groups.receive(query, 3 * Configuration::second, 0));
+    groups.tick(source, 3 * Configuration::second, send);
+    assert(report_size == 32 && report[8] == 131 && destination.multicast());
+}
+
+}
+
+extern "C" int tunix_network_ipv6_test() {
+    addresses();
+    udp();
+    extensions();
+    discovery_messages();
+    neighbor_states();
+    configuration();
+    fragment_reassembly();
+    link_engine();
+    router_dns();
+    mld_queries();
+    puts("network IPv6: addresses, extension bounds, fragments and transport checksums passed");
+    return 0;
+}
+#ifdef NETWORK_HOST_TEST
+int main() {
+    return tunix_network_ipv6_test();
+}
+#endif

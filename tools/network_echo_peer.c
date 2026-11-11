@@ -30,23 +30,33 @@ static void fail(const char *operation) {
     exit(1);
 }
 
-static void serve(unsigned link, unsigned count) {
-    int listener = socket(AF_INET, SOCK_STREAM, 0);
+static void serve(unsigned link, unsigned count, int ipv6) {
+    int listener = socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
     if (listener < 0) fail("socket");
     struct sockaddr_in address;
+    struct sockaddr_in6 address6;
     memset(&address, 0, sizeof(address));
+    memset(&address6, 0, sizeof(address6));
 #ifdef __FreeBSD__
     address.sin_len = sizeof(address);
+    address6.sin6_len = sizeof(address6);
 #endif
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(0x0a000b02 + link * 256);
     address.sin_port = htons(9001);
+    address6.sin6_family = AF_INET6;
+    address6.sin6_port = htons(9001);
+    address6.sin6_addr.s6_addr[0] = 0xfd;
+    address6.sin6_addr.s6_addr[1] = 0x42;
+    address6.sin6_addr.s6_addr[3] = (unsigned char)(link + 1);
+    address6.sin6_addr.s6_addr[15] = 2;
     int reuse = 1;
     if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) ||
-        bind(listener, (struct sockaddr *)&address, sizeof(address)) || listen(listener, 8))
-        fail("listen");
+        (ipv6 && setsockopt(listener, IPPROTO_IPV6, IPV6_V6ONLY, &reuse, sizeof(reuse))) ||
+        bind(listener, ipv6 ? (struct sockaddr *)&address6 : (struct sockaddr *)&address,
+             ipv6 ? sizeof(address6) : sizeof(address)) || listen(listener, 8)) fail("listen");
     char record[128];
-    snprintf(record, sizeof(record), "tcp-os-peer: ready link=%u\n", link);
+    snprintf(record, sizeof(record), "tcp-os-peer: ready link=%u family=%u\n", link, ipv6 ? 6 : 4);
     report(record);
     for (unsigned round = 0; round < count; ++round) {
         int connection = accept(listener, NULL, NULL);
@@ -70,23 +80,27 @@ static void serve(unsigned link, unsigned count) {
             sent += (size_t)size;
         }
         if (shutdown(connection, SHUT_WR) || close(connection)) fail("close");
-        snprintf(record, sizeof(record), "tcp-os-peer: complete link=%u stream=%u bytes=%zu\n", link, round + 1, used);
+        snprintf(record, sizeof(record), "tcp-os-peer: complete link=%u family=%u stream=%u bytes=%zu\n", link, ipv6 ? 6 : 4, round + 1, used);
         report(record);
     }
     close(listener);
 }
 
 int main(void) {
-    pid_t child = fork();
-    if (child < 0) fail("fork");
-    if (!child) {
-        serve(1, 1);
-        return 0;
+    pid_t children[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        children[i] = fork();
+        if (children[i] < 0) fail("fork");
+        if (!children[i]) {
+            const unsigned link = i % 2;
+            serve(link, link ? 1 : 2, i >= 2);
+            return 0;
+        }
     }
-    serve(0, 2);
-    int status;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
-        return 1;
+    for (unsigned i = 0; i < 4; ++i) {
+        int status;
+        if (waitpid(children[i], &status, 0) != children[i] || !WIFEXITED(status) || WEXITSTATUS(status)) return 1;
+    }
     report("tcp-os-peer: all streams passed\n");
     return 0;
 }

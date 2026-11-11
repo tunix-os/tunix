@@ -27,6 +27,7 @@ struct Request {
     uint32_t destination{}, reserved{}; ///< Destination-present boolean; reserved must be zero.
     uint32_t lengths[chunks]{};
     uint8_t data[capacity]{};
+    socket::Address6 peer6{}; ///< Kinds 5/6 only; preserves all IPv4 field offsets.
 };
 
 /** Provider publication; the client snapshots and bounds-checks every field. */
@@ -37,11 +38,12 @@ struct Response {
     socket::Datagram datagram{};
     uint32_t completed{}, reserved{}; ///< Successful send chunks; reserved must be zero.
     uint8_t data[capacity]{};
+    socket::Datagram6 datagram6{}; ///< Kinds 5/6; IPv4 metadata remains unchanged.
 };
 
 /** Copied only through the authenticated kernel control channel. Addresses are
  * provider virtual addresses created by the common pool; identity never recycles.
- * kind is the kernel-stamped SOCK_STREAM/SOCK_DGRAM value, not a client preference.
+ * kind is kernel-stamped: 1/2 are IPv4 stream/datagram, 5/6 IPv6 stream/datagram.
  */
 struct Attachment {
     uint64_t control{}, request{}, response{}, identity{};

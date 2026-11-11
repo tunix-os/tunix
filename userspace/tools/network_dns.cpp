@@ -54,25 +54,59 @@ bool option(tunix_dns_config& c, const char* name, const char* value) {
     return false;
 }
 
-bool server(tunix_dns_config& c, const char* text) {
-    if (c.count == 8 || strlen(text) >= 64)
+bool scope(int fd, tunix_dns_server& server, const char* device);
+
+/** Parse a native DNS endpoint. IPv6 ports require brackets; dev bindings
+ * resolve later through the retained management FD, never pathname state. */
+bool server(int fd, tunix_dns_config6& config, const char* text) {
+    auto& c = config.policy;
+    if (c.count == 8 || strlen(text) >= 80)
         return false;
-    char copy[64];
+    char copy[80];
     strcpy(copy, text);
+    char* address = copy;
+    char* port_text = nullptr;
+    if (*address == '[') {
+        char* end = strchr(++address, ']');
+        if (!end || (end[1] && end[1] != ':'))
+            return false;
+        if (end[1])
+            port_text = end + 2;
+        *end = 0;
+    } else if (char* colon = strchr(address, ':'); colon && !strchr(colon + 1, ':')) {
+        *colon = 0;
+        port_text = colon + 1;
+    }
     unsigned port = 53;
-    if (char* colon = strchr(copy, ':')) {
-        *colon++ = 0;
+    if (port_text) {
         char* end;
         errno = 0;
-        const auto n = strtoul(colon, &end, 10);
-        if (errno || !*colon || *end || !n || n > 65535)
+        const auto n = strtoul(port_text, &end, 10);
+        if (errno || !*port_text || *port_text == '-' || *port_text == '+' || *end || !n ||
+            n > 65535)
             return false;
         port = unsigned(n);
     }
+    char* zone = strchr(address, '%');
+    if (zone) {
+        *zone++ = 0;
+        if (!*zone || strchr(zone, '%'))
+            return false;
+    }
+    const auto at = c.count;
     in_addr ip{};
-    if (inet_pton(AF_INET, copy, &ip) != 1)
+    c.servers[at] = {};
+    if (inet_pton(AF_INET, address, &ip) == 1) {
+        c.servers[at].address = ntohl(ip.s_addr);
+        config.families[at] = AF_INET;
+    } else if (inet_pton(AF_INET6, address, config.addresses6[at]) == 1) {
+        config.families[at] = AF_INET6;
+    } else
         return false;
-    c.servers[c.count++] = {ntohl(ip.s_addr), uint16_t(port), 0, 0, 0};
+    if (zone && (config.families[at] != AF_INET6 || !scope(fd, c.servers[at], zone)))
+        return false;
+    c.servers[at].port = uint16_t(port);
+    ++c.count;
     return true;
 }
 
@@ -114,10 +148,24 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
     m.operation = TU_NET_SNAPSHOT;
     if (tunix_network_management(fd, &m))
         return false;
+    uint64_t id = 0;
+    bool numeric = *device != 0;
+    for (const char* digit = device; *digit; ++digit) {
+        if (*digit < '0' || *digit > '9' || id > (UINT64_MAX - unsigned(*digit - '0')) / 10) {
+            numeric = false;
+            break;
+        }
+        id = id * 10 + unsigned(*digit - '0');
+    }
     for (unsigned i = 0; i < m.count; ++i) {
         const auto& link = m.records[i];
-        if (link.kind == TU_NET_LINK && !strncmp(link.name, device, sizeof(link.name)) &&
-            strlen(device) < sizeof(link.name)) {
+        if (link.kind == TU_NET_LINK && ((numeric && id == link.interface_id) ||
+                                         (!strncmp(link.name, device, sizeof(link.name)) &&
+                                          strlen(device) < sizeof(link.name)))) {
+            if (s.interface_id && s.interface_id != link.interface_id) {
+                errno = EINVAL;
+                return false;
+            }
             s.interface_id = link.interface_id;
             s.attachment = link.attachment;
             return true;
@@ -129,11 +177,14 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
 
 /** Preflight the whole file into a snapshot; only one later management request
  * can mutate the provider. Unknown compatibility directives fail explicitly. */
-bool load(int fd, tunix_dns_config& c, const char* path, bool compatibility) {
+bool load(int fd, tunix_dns_config6& config, const char* path, bool compatibility) {
+    auto& c = config.policy;
     FILE* f = fopen(path, "r");
     if (!f)
         return false;
     c.count = c.domain_count = 0;
+    memset(config.families, 0, sizeof(config.families));
+    memset(config.addresses6, 0, sizeof(config.addresses6));
     memset(c.servers, 0, sizeof(c.servers));
     memset(c.domains, 0, sizeof(c.domains));
     char line[4096];
@@ -154,7 +205,7 @@ bool load(int fd, tunix_dns_config& c, const char* path, bool compatibility) {
                 char* key = word(at);
                 char* value = word(at);
                 if (!strcmp(kind, "nameserver")) {
-                    ok = key && server(c, key);
+                    ok = key && server(fd, config, key);
                     if (ok && value) {
                         char* device = word(at);
                         ok = !compatibility && !strcmp(value, "dev") && device && !word(at) &&
@@ -204,13 +255,16 @@ int network_dns_main(int argc, char** argv) {
     tunix_net_message m{};
     m.version = TUNIX_NET_VERSION;
     m.size = sizeof(m);
-    m.operation = TU_NET_RESOLVER;
+    m.operation = TU_NET_RESOLVER6;
+    m.resolver6.version = 2;
+    m.resolver6.size = sizeof(m.resolver6);
     if (tunix_network_management(fd, &m)) {
         perror("ip dns: snapshot");
         close(fd);
         return 1;
     }
-    auto& c = m.resolver;
+    auto& config = m.resolver6;
+    auto& c = config.policy;
     int result = 0;
     if ((show || export_file) && argc <= 2) {
         if (export_file && c.domain_count) {
@@ -231,7 +285,15 @@ int network_dns_main(int argc, char** argv) {
         for (unsigned i = 0; i < c.count; ++i) {
             const auto& s = c.servers[i];
             printf("nameserver ");
-            address(s.address);
+            if (config.families[i] == AF_INET6) {
+                char text[INET6_ADDRSTRLEN];
+                if (!inet_ntop(AF_INET6, config.addresses6[i], text, sizeof(text))) {
+                    close(fd);
+                    return 1;
+                }
+                printf(show ? "[%s]" : "%s", text);
+            } else
+                address(s.address);
             if (show)
                 printf(":%u interface=%llu attachment=%llu", s.port,
                        (unsigned long long)s.interface_id, (unsigned long long)s.attachment);
@@ -262,11 +324,13 @@ int network_dns_main(int argc, char** argv) {
         bool ok = false;
         if ((!strcmp(action, "set") && argc >= 3) || (!strcmp(action, "clear") && argc == 2)) {
             c.count = c.domain_count = 0;
+            memset(config.families, 0, sizeof(config.families));
+            memset(config.addresses6, 0, sizeof(config.addresses6));
             memset(c.servers, 0, sizeof(c.servers));
             memset(c.domains, 0, sizeof(c.domains));
             ok = true;
             for (int i = 2; ok && i < argc; ++i)
-                ok = server(c, argv[i]);
+                ok = server(fd, config, argv[i]);
         } else if ((!strcmp(action, "route") || !strcmp(action, "search")) && argc >= 3) {
             char indices[32]{};
             unsigned used = 0;
@@ -294,7 +358,7 @@ int network_dns_main(int argc, char** argv) {
         } else if (!strcmp(action, "option") && argc == 4)
             ok = option(c, argv[2], argv[3]);
         else if ((!strcmp(action, "load") || !strcmp(action, "import-resolv")) && argc <= 3)
-            ok = load(fd, c,
+            ok = load(fd, config,
                       argc == 3                 ? argv[2]
                       : !strcmp(action, "load") ? "/etc/network/resolver.conf"
                                                 : "/etc/resolv.conf",

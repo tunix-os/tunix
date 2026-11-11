@@ -150,6 +150,12 @@ extern "C" char* strerror(int error) {
     case ENETUNREACH:
         message = "Network is unreachable";
         break;
+    case EPROTO:
+        message = "Protocol error";
+        break;
+    case EHOSTUNREACH:
+        message = "Host is unreachable";
+        break;
     case ECONNRESET:
         message = "Connection reset by peer";
         break;

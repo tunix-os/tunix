@@ -571,6 +571,54 @@ void coupled_conflict() {
     assert(!s.finish(req, read).reply.error);
 }
 
+void dual_policy() {
+    Policy policy;
+    tunix_dns_config6 six{};
+    policy.snapshot6(six);
+    assert(six.version == 2 && six.size == sizeof(six));
+    six.policy.operation = 1;
+    six.policy.count = 1;
+    six.families[0] = 10;
+    six.addresses6[0][0] = 0xfe;
+    six.addresses6[0][1] = 0x80;
+    six.addresses6[0][15] = 53;
+    six.policy.servers[0] = {0, 53, 0, 2, 9};
+    assert(!policy.replace6(six) && policy.has_ipv6());
+    tunix_dns_config effective;
+    uint32_t sources[8];
+    Server endpoints[8];
+    policy.effective(effective, sources, endpoints);
+    assert(effective.count == 1 && endpoints[0].ipv6 && endpoints[0].valid() && endpoints[0].link == 2);
+    six.policy.operation = 1;
+    six.policy.servers[0].interface_id = six.policy.servers[0].attachment = 0;
+    assert(policy.replace6(six) == EINVAL); // Link-local DNS requires an attachment.
+
+    tunix_dns_config config;
+    policy.snapshot(config);
+    config.operation = 1;
+    config.servers[0] = {0x09090909, 53, 0, 0, 0};
+    config.domain_count = 1;
+    const auto corp = named("corp.example");
+    config.domains[0].servers = 1;
+    config.domains[0].name_bytes = corp.size();
+    memcpy(config.domains[0].name, corp.data(), corp.size());
+    assert(!policy.replace(config) && !policy.has_ipv6());
+    Server learned[8];
+    learned[0].ipv6 = true;
+    learned[0].address6.bytes[0] = 0xfd;
+    learned[0].address6.bytes[15] = 53;
+    learned[0].link = 2;
+    learned[0].generation = 9;
+    Policy::LearnedSuffix suffixes[2]{{2, 9, named("nested.corp.example")}, {2, 9, named("lab.example")}};
+    policy.replace_learned6(learned, suffixes, 2);
+    policy.effective(effective, sources, endpoints);
+    assert(effective.count == 2 && effective.domain_count == 3);
+    assert(Policy::select(effective, named("host.nested.corp.example")) == 1); // Static authority dominates.
+    assert(Policy::select(effective, named("host.lab.example")) == 2);
+    assert(Policy::select(effective, named("outside.example")) == 2); // Learned search preserves a default.
+    assert(effective.domains[1].flags & TUNIX_DNS_DOMAIN_SEARCH);
+}
+
 }
 
 extern "C" int tunix_network_dns_service_test() {
@@ -579,6 +627,7 @@ extern "C" int tunix_network_dns_service_test() {
     admission_and_deadline();
     domain_validation();
     learned_policy();
+    dual_policy();
     scoped_failure();
     search_scope(false);
     search_scope(true);

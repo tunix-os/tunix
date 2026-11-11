@@ -63,6 +63,8 @@ extern "C" int tunix_network_dns_owner_test();
 extern "C" int tunix_network_dns_service_test();
 extern "C" int tunix_network_dns_domains_test();
 extern "C" int tunix_network_dhcp4_test();
+extern "C" int tunix_network_ipv6_test();
+extern "C" int tunix_network_dhcp6_test();
 extern "C" void libc_random_spawn_tests();
 extern "C" void libc_allocation_tests();
 extern "C" void libc_stdio_tests();
@@ -1700,6 +1702,8 @@ extern "C" int main(int argc, char** argv, char**) {
         check(!tunix_network_dns_service_test(), "network DNS service descriptors");
         check(!tunix_network_dns_domains_test(), "network DNS domain policy primitives");
         check(!tunix_network_dhcp4_test(), "network DHCPv4 wire and lease primitives");
+        check(!tunix_network_ipv6_test(), "network IPv6 primitives");
+        check(!tunix_network_dhcp6_test(), "network DHCPv6 primitives");
         libc_random_spawn_tests();
         libc_allocation_tests();
         libc_stdio_tests();

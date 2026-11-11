@@ -67,27 +67,31 @@
  */
 
 #pragma once
+#include "../ip_address.hpp"
 #include "wire.hpp"
 
 namespace network::resolver {
-/** Private IPv4 upstream identity. Addresses use network-significance order;
- * link/generation are routing constraints, not device or configuration authority.
- * IPv6 upstream transport will extend this internal type alongside IPv6 support.
+/** Private upstream identity. IPv4 numbers use network significance; IPv6 uses
+ * wire octets. Link/generation constrain routing, not configuration authority.
  */
 struct Server {
     uint32_t address{};
     uint16_t port = 53;
     uint64_t link{}, generation{};
     uint32_t learned_source{}; ///< DHCP servers remain bound to the lease's address.
+    network::ipv6::Address address6{}, learned_source6{};
+    bool ipv6{};
 
     bool valid() const {
-        return address && (address >> 24) && (address >> 24) < 224 && port &&
-               bool(link) == bool(generation);
+        const bool ip = ipv6 ? !address && address6.unicast() && (!address6.link_local() || link)
+                             : address && (address >> 24) && (address >> 24) < 224;
+        return ip && port && bool(link) == bool(generation) && link <= UINT32_MAX;
     }
 
     bool operator==(const Server& other) const {
         return address == other.address && port == other.port && link == other.link &&
-               generation == other.generation && learned_source == other.learned_source;
+               generation == other.generation && learned_source == other.learned_source &&
+               ipv6 == other.ipv6 && address6 == other.address6 && learned_source6 == other.learned_source6;
     }
 };
 

@@ -56,7 +56,8 @@ image and process incarnation. `<tunix/service.h>` exposes self-role lookup and
 controlled start of compiled entries, including restricted EDU and 82574L NIC hardware grants
 and private instance-bound endpoints in qualified VT-d fixtures. The
 [NIC service](nic.md) transports raw Ethernet; the separate
-[network service](network-internet.md) supplies IPv4 ARP/ICMP/UDP/TCP.
+[network service](network-internet.md) supplies IPv4 ARP/ICMP/UDP/TCP and
+[IPv6](network-ipv6.md) ND/SLAAC/ICMPv6/UDP/TCP with DHCPv4/v6 clients.
 Ordinary exec and fork never acquire a role. Active role holders
 cannot use CLONE_VM/CLONE_FILES to share state with a separate process; pthreads
 within the same process remain supported. Hardware roles cannot fork at all,

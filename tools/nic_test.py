@@ -16,6 +16,7 @@ from iommu_test import qmp_commands
 import pci_group_fixture
 import uefi
 from internet_peer import Peer
+from ipv6_peer import IPv6Peer
 from udp_peer import UdpPeer
 from tcp_peer import TcpPeer
 
@@ -81,6 +82,7 @@ def run(args):
     serial.unlink(missing_ok=True)
     frames = []
     internet = [Peer(0), Peer(1)]
+    ipv6 = [IPv6Peer(0), IPv6Peer(1)]
     udp = [UdpPeer(0), UdpPeer(1)]
     if args.tcp_peer == 'linux':
         from tcp_linux_peer import LinuxPeer
@@ -183,6 +185,11 @@ def run(args):
                                 frames.append({'port': port, 'firmware': True, 'tx': frame.hex()})
                                 continue
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
+                            if args.multi and frame[12:14] == b'\x86\xdd':
+                                selected = tcp[port] if args.tcp_peer != 'scripted' and len(frame) >= 54 and frame[20] == 6 else ipv6[port]
+                                for response in selected.handle(frame):
+                                    host.sendall(struct.pack('!I', len(response)) + response)
+                                continue
                             if args.multi and frame[12:14] in (b'\x08\x00', b'\x08\x06'):
                                 is_udp = udp[port].handles(frame)
                                 is_tcp = is_udp and frame[12:14] == b'\x08\x00' and frame[23] == 6
@@ -307,6 +314,18 @@ def run(args):
                         if args.multi and shared_counts != [96, 64]:
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
                         if args.multi:
+                            ipv6_stats = [{key: getattr(peer, key) for key in
+                                           ('dad', 'solicitations', 'reports', 'datagrams', 'dhcp', 'dns', 'mtu_changes')}
+                                          for peer in ipv6]
+                            (args.output / (label + '.ipv6.json')).write_text(json.dumps(ipv6_stats, indent=2) + '\n')
+                            if [peer.datagrams for peer in ipv6] != [6, 3] or any(peer.dhcp < 2 for peer in ipv6):
+                                raise RuntimeError(f'missing independent IPv6/DHCPv6 wire traffic: {ipv6_stats}')
+                            if text.count('network IPv6: live UDP/TCP, scoped envelopes and failed-copy retirement passed') != 2:
+                                raise RuntimeError('missing live IPv6 descriptor qualification')
+                            for marker in ('network IPv6 DNS: native UDP, TCP fallback and scoped policy passed',
+                                           'network IPv6 management: scoped rights, generations, DAD and bound withdrawal passed'):
+                                if text.count(marker) != 2:
+                                    raise RuntimeError(f'missing IPv6 qualification: {marker}')
                             if text.count('network-dns-coupled: consistent candidate and partial-family result passed') != 2:
                                 raise RuntimeError('missing coupled DNS qualification')
                             if text.count('network-dns-scopes: strict failure and libc search/absolute lookup passed') != 2:
@@ -319,6 +338,10 @@ def run(args):
                                 raise RuntimeError('missing UDP lifecycle qualification')
                             for peer, count in zip(tcp, (2, 1)):
                                 peer.verify(count)
+                            if args.tcp_peer == 'scripted':
+                                if any(peer.mtu_changes < count for peer, count in zip(ipv6, (2, 1))):
+                                    raise RuntimeError('missing live IPv6 MTU reduction')
+                                for peer, count in zip(ipv6, (2, 1)): peer.tcp.verify(count)
                             if text.count('network direct: repeated whole-provider stop/resume passed') != 2:
                                 raise RuntimeError('missing complete provider stop/resume qualification')
                             if text.count('network direct: grouped owner lanes, 40 members and independent revocation passed') != 2:

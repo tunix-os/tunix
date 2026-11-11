@@ -68,7 +68,10 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
     }
 
     void invoke(Slot& s, socket::Message& m, uint64_t now) {
-        backend_.request(s.transport, m, now);
+        if (s.server.ipv6) {
+            if constexpr (requires { backend_.request6(s.transport, m, now); }) backend_.request6(s.transport, m, now);
+            else backend_.fatal();
+        } else backend_.request(s.transport, m, now);
         if (m.state_endpoint == s.endpoint && m.state_sequence > s.sequence) {
             s.sequence = m.state_sequence;
             s.ready = unsigned(m.readiness);
@@ -109,6 +112,15 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
                       uint64_t now) {
         prepare(s, m, op);
         const auto a = address(ip, port);
+        memcpy(m.data, &a, sizeof(a));
+        m.request.payload_bytes = sizeof(a);
+        invoke(s, m, now);
+    }
+
+    void bind_message(Slot& s, socket::Message& m, socket::Operation op, Scoped6 ip,
+                      uint16_t port, uint64_t now) {
+        prepare(s, m, op);
+        const auto a = IPv6Family::encode(ip, port);
         memcpy(m.data, &a, sizeof(a));
         m.request.payload_bytes = sizeof(a);
         invoke(s, m, now);
@@ -174,25 +186,38 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
         }
         if (m.reply.error)
             return s.failed = true;
-        if (m.reply.outcome != socket::Outcome::offered ||
-            m.reply.payload_bytes < sizeof(socket::Datagram) || m.reply.result > 4096 ||
-            m.reply.payload_bytes != sizeof(socket::Datagram) + m.reply.result)
-            backend_.fatal();
-        socket::Datagram meta;
-        memcpy(&meta, m.data, sizeof(meta));
-        const auto expected = address(s.server.address, s.server.port);
-        if (memcmp(&meta.peer, &expected, sizeof(expected)) || meta.flags ||
-            meta.original_length != m.reply.result || !m.reply.result) {
+        const auto prefix = s.server.ipv6 ? sizeof(socket::Datagram6) : sizeof(socket::Datagram);
+        if (m.reply.outcome != socket::Outcome::offered || m.reply.payload_bytes < prefix ||
+            m.reply.result > 4096 || m.reply.payload_bytes != prefix + m.reply.result) backend_.fatal();
+        bool matched;
+        uint32_t flags, original;
+        if (s.server.ipv6) {
+            socket::Datagram6 meta;
+            memcpy(&meta, m.data, sizeof(meta));
+            const auto expected = IPv6Family::encode({s.server.address6,
+                s.server.address6.link_local() ? uint32_t(s.server.link) : 0}, s.server.port);
+            matched = !memcmp(&meta.peer, &expected, sizeof(expected));
+            flags = meta.flags;
+            original = meta.original_length;
+        } else {
+            socket::Datagram meta;
+            memcpy(&meta, m.data, sizeof(meta));
+            const auto expected = address(s.server.address, s.server.port);
+            matched = !memcmp(&meta.peer, &expected, sizeof(expected));
+            flags = meta.flags;
+            original = meta.original_length;
+        }
+        if (!matched || flags || original != m.reply.result || !m.reply.result) {
             commit(s, m, now);
-            return s.failed = true; // Truncated UDP or TCP EOF is not a DNS answer.
+            return s.failed = true;
         }
         if (s.transport == Transport::udp) {
-            memcpy(s.packet, m.data + sizeof(meta), m.reply.result);
+            memcpy(s.packet, m.data + prefix, m.reply.result);
             s.packet_size = m.reply.result;
             commit(s, m, now);
             return true;
         }
-        memcpy(s.incoming, m.data + sizeof(meta), m.reply.result);
+        memcpy(s.incoming, m.data + prefix, m.reply.result);
         s.incoming_at = 0;
         s.incoming_size = m.reply.result;
         commit(s, m, now);
@@ -222,8 +247,12 @@ public:
         if (!slot)
             return Submission::blocked;
         uint32_t source = 0;
-        if (!backend_.admit(server, source) || !source)
-            return Submission::failed;
+        Scoped6 source6;
+        if (server.ipv6) {
+            if constexpr (requires { backend_.admit(server, source6); }) {
+                if (!backend_.admit(server, source6) || !source6) return Submission::failed;
+            } else return Submission::failed;
+        } else if (!backend_.admit(server, source) || !source) return Submission::failed;
         auto& s = *slot;
         s.attempt = attempt;
         s.transport = transport;
@@ -243,7 +272,7 @@ public:
         memcpy(s.query + (transport == Transport::tcp ? 2 : 0), query.data, query.size);
         socket::Message m;
         prepare(s, m, socket::Operation::create);
-        m.request.argument[0] = transport == Transport::tcp ? 1 : 2;
+        m.request.argument[0] = server.ipv6 ? (transport == Transport::tcp ? 5 : 6) : (transport == Transport::tcp ? 1 : 2);
         invoke(s, m, now);
         if (m.reply.error)
             return m.reply.error == ENOBUFS || m.reply.error == ENOMEM || m.reply.error == EAGAIN
@@ -256,8 +285,9 @@ public:
         commit(s, m, now);
         bool bound = false;
         for (unsigned tries = 0; tries < 8; ++tries) {
-            bind_message(s, m, socket::Operation::bind, source,
-                         uint16_t(49152 + (backend_.random() & 16383)), now);
+            const auto port = uint16_t(49152 + (backend_.random() & 16383));
+            if (server.ipv6) bind_message(s, m, socket::Operation::bind, source6, port, now);
+            else bind_message(s, m, socket::Operation::bind, source, port, now);
             if (!m.reply.error) {
                 bound = true;
                 break;
@@ -269,7 +299,10 @@ public:
             release(s, now);
             return m.reply.error == EADDRINUSE ? Submission::blocked : Submission::failed;
         }
-        bind_message(s, m, socket::Operation::connect, server.address, server.port, now);
+        if (server.ipv6)
+            bind_message(s, m, socket::Operation::connect,
+                         Scoped6{server.address6, server.address6.link_local() ? uint32_t(server.link) : 0}, server.port, now);
+        else bind_message(s, m, socket::Operation::connect, server.address, server.port, now);
         if (m.reply.error && m.reply.error != EINPROGRESS) {
             release(s, now);
             return Submission::failed;

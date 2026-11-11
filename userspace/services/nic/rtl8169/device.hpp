@@ -273,7 +273,11 @@ class Device {
         w32(0xe8, 0);
         w32(0xe4, tunix::rtl8169::iova + tunix::rtl8169::rx_ring);
         w32(0x40, (3u << 24) | (7u << 8) | (1u << 7));
-        w32(0x44, (1u << 15) | (1u << 14) | (7u << 8) | (1u << 11) | 0x0a);
+        // Accept multicast without promiscuous unicast. The service filters
+        // memberships; MAR covers IPv6 solicited-node and DHCP groups as well.
+        w32(0x08, UINT32_MAX);
+        w32(0x0c, UINT32_MAX);
+        w32(0x44, (1u << 15) | (1u << 14) | (7u << 8) | (1u << 11) | 0x0e);
         w8(0x50, 0);
         (void)r32(0x40); // Complete posted configuration before START_IO.
     }

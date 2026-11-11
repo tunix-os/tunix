@@ -7,9 +7,9 @@ namespace network::udp {
 /** A borrowed receive view remains valid only until ACK/cancel/release. The
  * broker copies it into private staging before userspace copyout. Tokens come
  * from the session's nonrecycled offer ledger, not a client-chosen value. */
-struct Offer {
+template <class Address = uint32_t> struct BasicOffer {
     uint64_t token{};
-    uint32_t address{};
+    Address address{};
     uint16_t port{};
     internet::Bytes bytes{};
     size_t original{}, result{};
@@ -20,12 +20,15 @@ struct Offer {
  * remote final releases defer recycling to the allocating owner. Socket buffers
  * bound both bytes and records, including zero-byte messages. An outstanding
  * offer reserves the head; failed copies cancel without consuming it. */
-template <class Pool, unsigned Records = 16> class Endpoint {
+using Offer = BasicOffer<>;
+
+template <class Pool, unsigned Records = 16, class Address = uint32_t> class Endpoint {
+    using Offer = BasicOffer<Address>;
     static_assert(Records);
 
     struct Message {
         typename Pool::Pin pin;
-        uint32_t address{};
+        Address address{};
         uint16_t port{};
     } queue_[Records];
 
@@ -60,7 +63,7 @@ public:
     }
 
     /** Failure retains caller ownership. No allocation or synchronization. */
-    bool receive(typename Pool::Pin& pin, uint32_t address, uint16_t port) {
+    bool receive(typename Pool::Pin& pin, Address address, uint16_t port) {
         if (!pin || read_closed_ || count_ == Records || pin.size() > limit_ - bytes_)
             return false;
         auto& message = queue_[(head_ + count_) % Records];

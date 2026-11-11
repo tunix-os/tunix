@@ -75,7 +75,9 @@ bool sanitize(volatile uint32_t* r, uint64_t) {
             r[0x30 / 4] = 0;
             r[0x28 / 4] = 0;
             r[0x2c / 4] = 0;                   // No flow-control frames.
-            r[rctl] = (1u << 15) | (1u << 26); // 2048-byte legacy RX, strip FCS, disabled.
+            // Receive multicast for IPv6 ND/DHCP/MLD. Membership and destination
+            // policy remain in network-srv; this does not enable unicast promiscuity.
+            r[rctl] = (1u << 4) | (1u << 15) | (1u << 26); // MPE, BAM, strip FCS; RX disabled.
             r[tctl] = (1u << 3) | (0xfu << 4) | (63u << 12); // Padding, disabled.
             r[0x410 / 4] = 8 | (2u << 10) | (10u << 20);
             return quiescent(r);

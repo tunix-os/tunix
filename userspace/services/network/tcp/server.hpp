@@ -12,17 +12,26 @@ namespace network::tcp {
  * until the kernel confirms checked copyout and FD publication. All connection
  * buffers are embedded by default; pooled receivers borrow prefunded chunks.
  * SYNs retain small cache entries and reserve credit before advertising it. */
-template <class Transport, unsigned Capacity = 64, class Receiver = ReceiveBuffer<65536>>
+template <class Transport, unsigned Capacity = 64, class Receiver = ReceiveBuffer<65536>,
+          class Family = IPv4Family>
 class Server {
-    using Conn = Connection<Transport, Receiver>;
+    using Address = typename Family::Address;
+    using Wire = typename Family::Wire;
+    static constexpr size_t maximum_data = socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
+                                             ? socket::maximum_payload - sizeof(typename Family::Datagram) : 8164;
+    using Tuple = BasicTuple<Family>;
+    using Binding = BasicBinding<Family>;
+    using Listener = BasicListener<Family>;
+    using Dir = Directory<16, 64, 1024, Family>;
+    using Conn = Connection<Transport, Receiver, Address, Family::ip_header>;
 
     struct Socket {
         Binding binding;
         uint64_t cookie{}, parent{}, order{}, sequence{}, offer{}, request{}, last_offer{},
             last_request{};
-        Listener::Ref listener;
-        Listener::Ticket admission;
-        Listener::Offer accepted;
+        typename Listener::Ref listener;
+        typename Listener::Ticket admission;
+        typename Listener::Offer accepted;
         uint64_t accept_cookie{};
         unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
@@ -35,17 +44,18 @@ class Server {
         }
     } sockets_[Capacity]{};
 
-    Directory<>& directory_;
+    Dir& directory_;
     Transport& transport_;
     socket::Tokens& tokens_;
     unsigned owner_;
+    unsigned occupied_{};
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
     unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
     unsigned receive_ceiling_ = 65535;
     bool receive_autotune_{};
     ReceivePool* receive_pool_{};
-    SynCache<64, Listener::Ticket> cache_;
+    SynCache<64, typename Listener::Ticket, Family> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
     bool clearing_{};
@@ -55,12 +65,12 @@ class Server {
         using Op = socket::Operation;
         switch (r.operation) {
         case Op::create:
-            return r.argument[0] == 1 && !r.argument[1] && !r.payload_bytes;
+            return r.argument[0] == Family::tcp_kind && !r.argument[1] && !r.payload_bytes;
         case Op::bind:
-            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(socket::Address);
+            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(Wire);
         case Op::connect:
             return !r.argument[1] &&
-                   ((!r.argument[0] && r.payload_bytes == sizeof(socket::Address)) ||
+                   ((!r.argument[0] && r.payload_bytes == sizeof(Wire)) ||
                     (r.argument[0] == 1 && !r.payload_bytes));
         case Op::listen:
             return !r.argument[1] && !r.payload_bytes;
@@ -69,7 +79,7 @@ class Server {
         case Op::send:
             return !(r.argument[0] & ~uint64_t(3)) && r.argument[1] <= 1;
         case Op::receive:
-            return r.argument[0] <= 8164 && !(r.argument[1] & ~uint64_t(3)) && !r.payload_bytes;
+            return r.argument[0] <= maximum_data && !(r.argument[1] & ~uint64_t(3)) && !r.payload_bytes;
         case Op::shutdown:
             return r.argument[0] <= 2 && !r.argument[1] && !r.payload_bytes;
         case Op::release:
@@ -89,6 +99,7 @@ class Server {
     }
 
     Socket* find(uint64_t id) {
+        if (!occupied_) return nullptr;
         for (auto& s : sockets_)
             if (s.used && s.binding.endpoint == id)
                 return &s;
@@ -102,6 +113,7 @@ class Server {
                 if (!id)
                     return nullptr;
                 s.used = true;
+                ++occupied_;
                 s.binding.endpoint = id;
                 s.binding.owner = owner_;
                 return &s;
@@ -151,6 +163,7 @@ class Server {
             s.tcp().~Conn();
         }
         s.~Socket();
+        --occupied_;
         new (&s) Socket{};
     }
 
@@ -206,7 +219,7 @@ class Server {
         return true;
     }
 
-    int bind(Socket& s, uint32_t ip, uint16_t port, bool privileged) {
+    int bind(Socket& s, Address ip, uint16_t port, bool privileged) {
         if (s.binding.tuple.local_port)
             return EINVAL;
         if (ip && !transport_.local(ip))
@@ -220,11 +233,8 @@ class Server {
         return result;
     }
 
-    static socket::Address address(uint32_t ip, uint16_t port) {
-        socket::Address a{};
-        write32(a.address, ip);
-        write16(a.port, port);
-        return a;
+    static Wire address(Address ip, uint16_t port) {
+        return Family::encode(ip, port);
     }
 
     bool finish(Socket*& s, const socket::Request& r) {
@@ -280,7 +290,7 @@ public:
         return {expanded_, remote_listener_, stale_hints_};
     }
 
-    Server(unsigned owner, Directory<>& directory, Transport& transport, socket::Tokens& tokens,
+    Server(unsigned owner, Dir& directory, Transport& transport, socket::Tokens& tokens,
            ReceivePool* pool = nullptr)
         : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner),
           receive_pool_(pool) {}
@@ -336,7 +346,7 @@ public:
             r.payload_bytes > socket::maximum_payload || !fields(r))
             error = EINVAL;
         else if (r.operation == Op::create) {
-            if (s || r.endpoint || r.argument[0] != 1 || r.argument[1] || r.payload_bytes)
+            if (s || r.endpoint || r.argument[0] != Family::tcp_kind || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
                 s = allocate();
@@ -386,14 +396,14 @@ public:
                         ? EINPROGRESS
                     : s->tcp().state() == State::closed ? ENOTCONN
                                                         : 0;
-            } else if (r.payload_bytes != sizeof(socket::Address) || r.argument[0] || r.argument[1])
+            } else if (r.payload_bytes != sizeof(Wire) || r.argument[0] || r.argument[1])
                 error = EINVAL;
             else {
-                socket::Address a;
+                Wire a;
                 memcpy(&a, m.data, sizeof(a));
-                const uint32_t ip = read32(a.address);
+                const auto ip = Family::decode(a);
                 const uint16_t port = read16(a.port);
-                if (a.reserved[0] || a.reserved[1])
+                if (!Family::valid(a))
                     error = EINVAL;
                 else if (s->binding.listener)
                     error = EINVAL;
@@ -404,14 +414,14 @@ public:
                 else if (!ip || !port)
                     error = EINVAL;
                 else {
-                    uint32_t source = 0;
+                    Address source{};
                     unsigned route = 0;
                     if (!transport_.select(ip, s->binding.tuple.local, source, route))
                         error = ENETUNREACH;
                     if (!error && !funded(receive_policy_for(s->receive_override).initial))
                         error = ENOBUFS;
                     if (!error && !s->binding.tuple.local_port)
-                        error = bind(*s, 0, 0, true);
+                        error = bind(*s, Address{}, 0, true);
                     if (!error) {
                         auto value = s->binding;
                         value.tuple = {source, ip, s->binding.tuple.local_port, port};
@@ -430,7 +440,7 @@ public:
                 error = EINVAL;
             else {
                 if (!s->binding.tuple.local_port)
-                    error = bind(*s, 0, 0, true);
+                    error = bind(*s, Address{}, 0, true);
                 if (!error) {
                     auto value = s->binding;
                     value.listener = true;
@@ -440,7 +450,7 @@ public:
                     else {
                         error = directory_.update(value, publication);
                         if (!error) {
-                            s->listener = static_cast<Listener::Ref&&>(publication);
+                            s->listener = static_cast<typename Listener::Ref&&>(publication);
                             s->binding = value;
                             s->backlog = r.argument[0] < 1    ? 1
                                          : r.argument[0] > 32 ? 32
@@ -457,7 +467,7 @@ public:
             else if (!r.argument[0] || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
-                Listener::Offer child;
+                typename Listener::Offer child;
                 if (!s->listener || !s->listener->offer(child))
                     error = EAGAIN;
                 else if (!offer(*s, m)) {
@@ -503,7 +513,7 @@ public:
                     m.reply.result = result;
             }
         } else if (r.operation == Op::receive) {
-            if (r.argument[0] > 8164 || r.payload_bytes || (r.argument[1] & ~uint64_t(3)))
+            if (r.argument[0] > maximum_data || r.payload_bytes || (r.argument[1] & ~uint64_t(3)))
                 error = EINVAL;
             else if (!s->connection)
                 error = ENOTCONN;
@@ -511,9 +521,9 @@ public:
                      (!s->tcp().error() && s->tcp().eof())) {
                 // Empty/EOF offers still carry peer metadata. recvmsg must clear
                 // output flags and commit checked address/header copyout too.
-                s->count = s->tcp().copy(m.data + sizeof(socket::Datagram), r.argument[0]);
+                s->count = s->tcp().copy(m.data + sizeof(typename Family::Datagram), r.argument[0]);
                 s->peek = r.argument[1] & 2;
-                socket::Datagram meta{address(s->binding.tuple.peer, s->binding.tuple.peer_port),
+                typename Family::Datagram meta{address(s->binding.tuple.peer, s->binding.tuple.peer_port),
                                       s->count, 0};
                 memcpy(m.data, &meta, sizeof(meta));
                 if (!offer(*s, m))
@@ -671,7 +681,7 @@ public:
                 const auto rtt = entry->sent && !entry->retransmitted && now >= entry->sent_at
                                      ? (elapsed ? elapsed : 1) : 0;
                 child->tcp().established(entry->syn_segment(), segment, rtt);
-                child->admission = static_cast<Listener::Ticket&&>(entry->ticket);
+                child->admission = static_cast<typename Listener::Ticket&&>(entry->ticket);
                 cache_.erase(*entry);
                 child->tcp().input(segment, now);
                 if (!child->admission.complete(child->binding.endpoint, tuple, child->order))
@@ -690,7 +700,7 @@ public:
                     if (ticket) {
                         const auto receive = receive_policy_for(ticket.policy() >> 11);
                         cache_.insert(endpoint, 64, tuple, segment, transport_.random(), now,
-                                      transport_, static_cast<Listener::Ticket&&>(ticket),
+                                      transport_, static_cast<typename Listener::Ticket&&>(ticket),
                                       receive, receive_pool_);
                     }
                 }
@@ -790,6 +800,7 @@ public:
 
     uint64_t next_deadline() {
         uint64_t result = cache_.next_deadline();
+        if (!occupied_) return result;
         for (auto& s : sockets_)
             if (s.used && s.connection && s.tcp().next_deadline() < result)
                 result = s.tcp().next_deadline();
@@ -797,6 +808,7 @@ public:
     }
 
     template <class Publish> void tick(uint64_t now, Publish publish) {
+        if (!occupied_ && !cache_.size()) return;
         now_ = now;
         cache_.tick(now, transport_);
         for (auto& s : sockets_) {

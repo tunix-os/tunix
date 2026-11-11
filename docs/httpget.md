@@ -6,7 +6,7 @@ I/O to `network-srv`, and ordinary kernel-backed filesystem writes. No special
 service role, raw NIC access or configuration authority is required to download.
 
 ```text
-httpget [-o FILE] [--address IPv4] [--timeout SECONDS] http://HOST[:PORT]/PATH
+httpget [-4|-6] [-o FILE] [--address IP] [--timeout SECONDS] http://HOST[:PORT]/PATH
 ```
 
 Without `-o`, the last URL path component is used in the current directory, or
@@ -37,7 +37,13 @@ Replace both placeholders with the intended mirror's address/name. On Linux,
 `getent ahostsv4 MIRROR_HOST` can obtain its current IPv4 addresses. The utility
 accepts only plain `http://` URLs. It reports redirects and their Location but
 does not follow them; use a final HTTP download URL. There is no TLS, resume,
-proxy, authentication, IPv6, decompression or wget/curl compatibility promise.
+proxy, authentication, decompression or wget/curl compatibility promise.
+
+IPv4 and IPv6 are supported. `-4`/`-6` restrict lookup and connection attempts;
+otherwise hostname lookup uses the provider's configured families. IPv6 literal
+URLs require brackets, for example `http://[2001:db8::2]:8080/file`. `--address`
+accepts either family while preserving the original Host header. URL zone IDs
+are not supported; numeric scoped overrides use libc's `%interface-id` syntax.
 
 ## QEMU Internet access
 
@@ -206,6 +212,10 @@ PAUSE fallback; AUTO and explicitly masked PAUSE profiles passed separately.
 These are functional regressions, not further throughput measurements.
 
 ### 64-MiB comparison (2026-11-09)
+
+`make test-httpget-ipv6` and `make test-httpget-ipv6-uefi` exercise the same
+file/framing/persistence contract through IPv6 QEMU NAT, including literal and
+DNS hostname URLs. These functional runs do not qualify physical LAN speed.
 
 Increase the fixture payload with `HTTPGET_SIZE_MIB` (1–256, default 8):
 

@@ -49,7 +49,9 @@ The current file subset supports `auto`, `iface NAME inet loopback`, and
 `iface NAME inet static`, with repeated `address A.B.C.D/PREFIX` directives and
 an optional on-link `gateway`. An explicit `netmask` can replace the CIDR prefix;
 each address needs its own prefix. Order determines the primary address within
-a subnet. Shell hooks, DHCP, DNS, IPv6 and include directives are rejected.
+a subnet. DHCPv4 and separate IPv6 stanzas are also supported; see
+[configuration](network-configuration.md) and [IPv6](network-ipv6.md). DNS policy
+uses its own file; shell hooks and include directives are rejected.
 The parser limits files to 16 KiB and 16 stanzas, and returns no partial policy
 on error. See [network configuration](network-configuration.md) for normal boot
 application and live management.

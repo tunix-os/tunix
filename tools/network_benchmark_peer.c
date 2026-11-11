@@ -3,6 +3,7 @@
  * The runner creates the network namespace and supplies explicit link addresses.
  * CPU accounting includes all Linux socket/worker work in this process. */
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -14,6 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+static int ipv6;
 static _Atomic uint64_t packets, connections, bytes;
 static _Atomic unsigned active, failed;
 struct listener { int fd, churn; };
@@ -21,12 +23,21 @@ struct listener { int fd, churn; };
 static void fail(const char* text) { perror(text); exit(1); }
 
 static int endpoint(unsigned link, unsigned port, int type) {
-    int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0), yes = 1;
+    int fd = socket(ipv6 ? AF_INET6 : AF_INET, type | SOCK_CLOEXEC, 0), yes = 1;
     if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) ||
         setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes))) fail("socket");
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(port),
-                                  .sin_addr = {.s_addr = htonl(0x0a000b02 + link * 256)}};
-    if (bind(fd, (struct sockaddr*)&address, sizeof(address))) fail("bind");
+                                 .sin_addr = {.s_addr = htonl(0x0a000b02 + link * 256)}};
+    struct sockaddr_in6 address6 = {.sin6_family = AF_INET6, .sin6_port = htons(port)};
+    address6.sin6_addr.s6_addr[0] = 0xfe;
+    address6.sin6_addr.s6_addr[1] = 0x80;
+    address6.sin6_addr.s6_addr[15] = 2;
+    char interface[32];
+    snprintf(interface, sizeof(interface), "tunixnic%u", link);
+    address6.sin6_scope_id = if_nametoindex(interface);
+    if ((ipv6 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes))) ||
+        bind(fd, ipv6 ? (struct sockaddr*)&address6 : (struct sockaddr*)&address,
+             ipv6 ? sizeof(address6) : sizeof(address))) fail("bind");
     if (type == SOCK_STREAM && listen(fd, 128)) fail("listen");
     return fd;
 }
@@ -35,7 +46,7 @@ static void* datagrams(void* pointer) {
     int fd = (int)(intptr_t)pointer;
     unsigned char data[2048];
     for (;;) {
-        struct sockaddr_in peer;
+        struct sockaddr_storage peer;
         socklen_t length = sizeof(peer);
         ssize_t n = recvfrom(fd, data, sizeof(data), 0, (struct sockaddr*)&peer, &length);
         if (n < 0 && errno == EINTR) continue;
@@ -97,7 +108,9 @@ static void* acceptor(void* pointer) {
     return NULL;
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--ipv6"))) return 2;
+    ipv6 = argc == 2;
     static struct listener listeners[4];
     for (unsigned link = 0; link < 2; ++link) {
         pthread_t thread;

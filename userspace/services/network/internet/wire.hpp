@@ -141,7 +141,7 @@ inline Decode ethernet(Bytes packet, Ethernet& output) {
     memcpy(next.destination.bytes, packet.data, 6);
     memcpy(next.source.bytes, packet.data + 6, 6);
     next.type = read16(packet.data + 12);
-    if (next.type != 0x0800 && next.type != 0x0806)
+    if (next.type != 0x0800 && next.type != 0x0806 && next.type != 0x86dd)
         return Decode::unsupported;
     next.payload = {packet.data + 14, packet.size - 14};
     output = next;

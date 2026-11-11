@@ -35,6 +35,11 @@ class FreeBSDGroup:
             'ifconfig em1 inet 10.0.12.2/24 up -rxcsum -txcsum -tso -lro',
             'arp -s 10.0.11.1 52:54:00:12:34:56',
             'arp -s 10.0.12.1 52:54:00:12:34:57',
+            'ifconfig em0 inet6 fd42:1::2/64 -ifdisabled',
+            'ifconfig em1 inet6 fd42:2::2/64 -ifdisabled',
+            'ndp -s fd42:1::100 52:54:00:12:34:56',
+            'ndp -s fd42:2::100 52:54:00:12:34:57',
+            'sleep 2',
             '/tmp/network-echo-peer > /dev/ttyu0 2>&1 &',
         ]
         config = {'network': {'version': 2, 'ethernets': {
@@ -99,7 +104,7 @@ class FreeBSDGroup:
                 break
             frame = bytes(data[4:4 + size])
             del data[:4 + size]
-            if frame[12:14] == b'\x08\x00' and len(frame) >= 34 and frame[23] == 6:
+            if (frame[12:14] == b'\x08\x00' and len(frame) >= 34 and frame[23] == 6) or (frame[12:14] == b'\x86\xdd' and len(frame) >= 54 and frame[20] == 6):
                 frames.append(frame.ljust(60, b'\0'))
         return frames
 
@@ -132,7 +137,7 @@ class FreeBSDPeer:
 
     def verify(self, count):
         text = self.group.serial.read_text(errors='replace')
-        if text.count(f'tcp-os-peer: complete link={self.port} ') != count:
+        if any(text.count(f'tcp-os-peer: complete link={self.port} family={family} ') != count for family in (4, 6)):
             raise RuntimeError('FreeBSD TCP peer did not validate the expected streams')
 
     def metadata(self):

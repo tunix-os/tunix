@@ -133,3 +133,11 @@ platform profiles and both OS peers. Results are indexed in
 `build/network-n6-final-validation.log`; network transcripts and peer identities
 are under `build/nic-multi/n6-*`. `build/network-n6-qualification.json` records
 source/image hashes. Doxygen builds with zero warnings.
+
+## IPv6 envelopes
+
+IPv6 stream/datagram kinds 5/6 use the same bindings, owner lanes and lifetime
+protocol as IPv4. Their 24-byte peer and 32-byte datagram envelopes occupy
+previously unused tails of shared pages, preserving all IPv4 field offsets.
+Kernel-stamped kind selects interpretation; client memory cannot change family.
+Link-local scope identifies the admitted interface. See [IPv6](network-ipv6.md).

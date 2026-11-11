@@ -1,5 +1,7 @@
 #pragma once
 #include "../internet/routes.hpp"
+#include "../ipv6/address.hpp"
+#include <arpa/inet.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,6 +22,15 @@ struct Interface {
     unsigned address_count{};
     uint32_t gateway{};
     bool automatic{}, loopback{}, dhcp{};
+    bool ipv6{}, autoconf6{}, information6{};
+
+    struct Address6 {
+        network::ipv6::Address address;
+        uint8_t prefix{};
+    } addresses6[address_capacity]{};
+
+    unsigned address6_count{};
+    network::ipv6::Address gateway6;
 };
 
 struct Interfaces {
@@ -93,6 +104,16 @@ inline bool ipv4(Word word, uint32_t& value) {
     value = result;
     return true;
 }
+
+inline bool ipv6(Word word, network::ipv6::Address& value) {
+    if (!word.size || word.size >= INET6_ADDRSTRLEN)
+        return false;
+    char text[INET6_ADDRSTRLEN]{};
+    for (size_t i = 0; i < word.size; ++i)
+        text[i] = word.data[i];
+    return inet_pton(AF_INET6, text, value.bytes) == 1 && value.unicast() && !value.loopback();
+}
+
 }
 
 /** Parse the complete bounded file before applying any configuration. On error
@@ -117,8 +138,22 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
     Interface* current = nullptr;
     bool have_address = false, have_prefix = false, have_gateway = false;
     auto complete = [&] {
-        if (!current || current->loopback || current->dhcp)
+        if (!current || current->loopback || current->dhcp || current->information6)
             return true;
+        if (current->ipv6) {
+            if (!current->address6_count)
+                return current->autoconf6 && !have_gateway;
+            if (!have_prefix)
+                return false;
+            bool gateway_reachable = !have_gateway || current->gateway6.link_local();
+            for (unsigned i = 0; i < current->address6_count; ++i) {
+                const auto& address = current->addresses6[i];
+                if (have_gateway && address.address == current->gateway6)
+                    return false;
+                gateway_reachable |= current->gateway6.matches(address.address, address.prefix);
+            }
+            return gateway_reachable;
+        }
         if (!have_address || !have_prefix)
             return false;
         bool gateway_reachable = !have_gateway;
@@ -196,30 +231,78 @@ inline bool parse_interfaces(const char* input, size_t bytes, Interfaces& output
                 return fail(Error::incomplete, line);
             if (count != 4 || !detail::name(words[1]))
                 return fail(Error::syntax, line);
-            if (!words[2].is("inet") ||
-                (!words[3].is("static") && !words[3].is("loopback") && !words[3].is("dhcp")))
+            const bool six = words[2].is("inet6");
+            if ((!six && !words[2].is("inet")) ||
+                (!words[3].is("static") && !words[3].is("loopback") && !words[3].is("dhcp") &&
+                 !(six && (words[3].is("auto") || words[3].is("dhcp-info")))))
                 return fail(Error::unsupported, line);
             for (size_t i = 0; i < pending.count; ++i)
-                if (words[1].is(pending.entries[i].name))
+                if (words[1].is(pending.entries[i].name) && pending.entries[i].ipv6 == six)
                     return fail(Error::duplicate, line);
             if (pending.count == Interfaces::capacity)
                 return fail(Error::capacity, line);
             current = &pending.entries[pending.count++];
             for (size_t i = 0; i < words[1].size; ++i)
                 current->name[i] = words[1].data[i];
+            current->ipv6 = six;
+            current->autoconf6 = six && words[3].is("auto");
+            current->information6 = six && words[3].is("dhcp-info");
             current->loopback = words[3].is("loopback");
             current->dhcp = words[3].is("dhcp");
             if (current->loopback != words[1].is("lo"))
                 return fail(Error::unsupported, line);
-            if (current->loopback) {
+            if (current->loopback && !six) {
                 current->addresses[0] = {0x7f000001, 8};
                 current->address_count = 1;
             }
             have_address = have_prefix = have_gateway = false;
             continue;
         }
-        if (!current || current->loopback || current->dhcp || count != 2)
+        if (!current || current->loopback || current->dhcp || current->information6 || count != 2)
             return fail(Error::syntax, line);
+        if (current->ipv6) {
+            if (words[0].is("address")) {
+                if (have_address && !have_prefix)
+                    return fail(Error::incomplete, line);
+                if (current->address6_count == Interface::address_capacity)
+                    return fail(Error::capacity, line);
+                if (have_address)
+                    have_prefix = false;
+                auto& address = current->addresses6[current->address6_count];
+                size_t slash = 0;
+                while (slash < words[1].size && words[1].data[slash] != '/')
+                    ++slash;
+                if (!detail::ipv6({words[1].data, slash}, address.address))
+                    return fail(Error::address, line);
+                for (unsigned i = 0; i < current->address6_count; ++i)
+                    if (current->addresses6[i].address == address.address)
+                        return fail(Error::duplicate, line);
+                if (slash < words[1].size) {
+                    unsigned prefix;
+                    if (have_prefix ||
+                        !detail::number({words[1].data + slash + 1, words[1].size - slash - 1}, 128,
+                                        prefix))
+                        return fail(Error::address, line);
+                    address.prefix = prefix;
+                    have_prefix = true;
+                }
+                ++current->address6_count;
+                have_address = true;
+            } else if (words[0].is("netmask")) {
+                unsigned prefix;
+                if (have_prefix || !detail::number(words[1], 128, prefix))
+                    return fail(Error::address, line);
+                current->addresses6[current->address6_count ? current->address6_count - 1 : 0]
+                    .prefix = prefix;
+                have_prefix = true;
+            } else if (words[0].is("gateway")) {
+                if (have_gateway || !detail::ipv6(words[1], current->gateway6))
+                    return fail(Error::address, line);
+                have_gateway = true;
+            } else
+                return fail(Error::unsupported, line);
+            continue;
+        }
         if (words[0].is("address")) {
             if (have_address && !have_prefix)
                 return fail(Error::incomplete, line);

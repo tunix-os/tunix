@@ -31,9 +31,12 @@ def records(text, prefix):
             for line in text.splitlines(keepends=True) if line.endswith('\n') and line.startswith(prefix)]
 
 
-def parse(text, owners, required):
+def parse(text, owners, required, family=4):
     if 'network-bench: passed' not in text or 'FAILED' in text or '[panic]' in text:
         raise ValueError('incomplete benchmark or guest failure')
+    family_rows = records(text, 'network-bench-family ')
+    if family_rows != [dict(value=str(family))] and not (family == 4 and not family_rows):
+        raise ValueError('benchmark family does not match requested image')
     configs = records(text, 'network-bench-config ')
     clients = max(2, owners)
     if configs != [dict(owners=str(owners), clients=str(clients), iterations='128', warmup='16', samples='5')]:
@@ -165,17 +168,25 @@ def run(args):
                 name = f'tunixnic{port}'
                 queue = Queues(name, args.owners)
                 queues.append(queue)
-                Path(f'/proc/sys/net/ipv6/conf/{name}/disable_ipv6').write_text('1\n')
+                Path(f'/proc/sys/net/ipv6/conf/{name}/disable_ipv6').write_text('0\n' if args.family == 6 else '1\n')
+                if args.family == 6:
+                    # The peer is statically addressed. Avoid implicit host DAD/
+                    # router discovery before the guest's RX lanes are admitted.
+                    Path(f'/proc/sys/net/ipv6/conf/{name}/addr_gen_mode').write_text('1\n')
+                    Path(f'/proc/sys/net/ipv6/conf/{name}/accept_ra').write_text('0\n')
+                    Path(f'/proc/sys/net/ipv6/conf/{name}/router_solicitations').write_text('0\n')
                 for parts in (['link', 'set', name, 'address', '02:00:00:00:00:02'],
                               ['address', 'add', f'10.0.{11+port}.2/24', 'dev', name],
-                              ['link', 'set', name, 'up'],
                               ['neigh', 'replace', f'10.0.{11+port}.1', 'lladdr',
                                f'52:54:00:12:34:{0x56+port:02x}', 'nud', 'permanent', 'dev', name]):
                     subprocess.run(['ip', *parts], check=True, capture_output=True)
+                if args.family == 6:
+                    for parts in (['-6', 'address', 'add', 'fe80::2/64', 'dev', name, 'nodad'],):
+                        subprocess.run(['ip', *parts], check=True, capture_output=True)
                 command += ['-device', f'pcie-root-port,id=rp{port},bus=pcie.0,addr={port+3},chassis={port+1}',
                             '-device', f'virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=on,vectors=2,id=nic{port},bus=rp{port},addr=0,romfile=,mac=52:54:00:12:34:{0x56+port:02x},netdev=wire{port}',
                             '-netdev', f'tap,id=wire{port},fds={":".join(str(fd) for fd in queue.fds)},vhost=off']
-            peer = subprocess.Popen([str(args.peer.resolve())], stdin=subprocess.PIPE,
+            peer = subprocess.Popen([str(args.peer.resolve())] + (['--ipv6'] if args.family == 6 else []), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if not select.select([peer.stdout], [], [], 10)[0] or peer.stdout.readline().strip() != 'network-bench-peer: ready':
                 raise RuntimeError('Linux peer failed to become ready')
@@ -217,6 +228,12 @@ def run(args):
                         paused = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')
                         if records(paused, 'network-bench '):
                             raise RuntimeError('missed pre-measurement affinity gate')
+                        # Both families start host traffic only after all native
+                        # queue enrollments exist; boot-time link chatter is not
+                        # benchmark packet loss. Keep the same gate for IPv4/6.
+                        for port in range(2):
+                            subprocess.run(['ip', 'link', 'set', f'tunixnic{port}', 'up'],
+                                           check=True, capture_output=True)
                         affinity['boot_helpers_moved'] = pin_helpers(process, affinity)
                         affinity['measurement_start'] = verify_affinity(process, affinity)
                         affinity['cpu_start'] = thread_cpu(process, affinity)
@@ -238,7 +255,7 @@ def run(args):
                 affinity['ticks_per_second'] = os.sysconf('SC_CLK_TCK')
                 affinity['verified'] = True
                 (args.output/'affinity.json').write_text(json.dumps(affinity, indent=2)+'\n')
-                result = parse(text, args.owners, args.require_backend)
+                result = parse(text, args.owners, args.require_backend, args.family)
                 peer_output, peer_error = peer.communicate('q', timeout=10)
                 (args.output/'peer.log').write_text(peer_output + peer_error)
                 if peer.returncode:
@@ -262,6 +279,7 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--peer', type=Path, default=Path('build/network-benchmark-peer'))
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--family', type=int, choices=[4, 6], default=4)
     parser.add_argument('--owners', type=int, choices=[1, 2, 4, 8, 16], required=True)
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--vcpu-cpus', default='1,2')

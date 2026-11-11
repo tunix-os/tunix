@@ -228,3 +228,38 @@ remain in `build/nic-multi/freebsd-results`. This closes N7's bounded virtual
 qualification. Normal boot/configuration is documented in
 [network administration](network-configuration.md); physical-NIC deployment remains
 separate work.
+
+## IPv6 comparison (November 11, 2026)
+
+`NETWORK_BENCH_FAMILY=4/6` selects otherwise identical workloads. Two sequential
+9950X KVM runs used two vCPUs (host CPUs 1/2), helpers 0/8/16/24, two logical
+network owners, two application clients, two virtio queue pairs per NIC, AMD-Vi
+and GCC full LTO. Required
+MWAITX/common-TSC/CPL3 checks, verified affinity and all 65 samples passed per
+family. All four NIC queues carried TX/RX with zero drops. Host links start only
+after guest RX enrollment; static IPv6 peers disable implicit address generation
+and router discovery. This excludes pre-enrollment host chatter in both families.
+
+Medians of five samples, operations/second (one payload direction):
+
+| Workload | Dispatch | Bytes/depth | IPv4 | IPv6 | IPv6 change |
+|---|---|---|---:|---:|---:|
+| loopback UDP | copied | 64/1 | 9032 | 8910 | -1.3% |
+| loopback UDP | copied | 1024/8 | 8634 | 8665 | +0.4% |
+| loopback UDP | direct | 64/1 | 12211 | 12262 | +0.4% |
+| loopback UDP | direct | 1024/8 | 11214 | 11957 | +6.6% |
+| wire UDP | copied | 64/1 | 4549 | 4941 | +8.6% |
+| wire UDP | copied | 1024/8 | 5907 | 5926 | +0.3% |
+| wire UDP | direct | 64/1 | 4867 | 5050 | +3.8% |
+| wire UDP | direct | 1024/8 | 7702 | 7921 | +2.8% |
+| wire TCP | copied | 64/1 | 4042 | 3828 | -5.3% |
+| wire TCP | copied | 1024/8 | 5498 | 5461 | -0.7% |
+| wire TCP | direct | 64/1 | 4032 | 4012 | -0.5% |
+| wire TCP | direct | 1024/8 | 7390 | 7281 | -1.5% |
+| TCP churn | copied | 64/1 | 1354 | 1363 | +0.6% |
+
+Artifacts are under `build/ipv6-comparison/{ipv4,ipv6}/`: raw samples, per-process
+CPU/RSS deltas, timer/queue counts, build/source fingerprints, host topology and
+affinity evidence. These are emulator comparisons with a native Linux peer,
+not physical NIC throughput. The multiqueue split removed an initial IPv6
+queue-zero bottleneck; ordinary production owners remain scheduler managed.

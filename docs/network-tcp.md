@@ -14,8 +14,9 @@ and substantial standalone window updates, with runtime controls.
 
 `wire.hpp` adapts fixed-header admission and option decoding from the pinned
 FreeBSD stable/15 `tcp_input.c`; see `third_party/freebsd-net/TCP-PORT.md`.
-The IPv4 owner must first validate IP addresses/length/checksum and complete
-reassembly. TCP checks protocol, minimum header, data offset and the mandatory
+The IPv4 or [IPv6 owner](network-ipv6.md) must first validate IP addresses,
+lengths and applicable checksums and complete reassembly. Family traits share
+the same connection, listener, SYN-cache and offer machinery. TCP checks protocol, minimum header, data offset and the mandatory
 pseudoheader checksum. Failure leaves the destination object unchanged. Input
 is borrowed immutable private storage; decoding never modifies it or owns its pin.
 

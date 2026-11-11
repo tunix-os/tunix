@@ -1,0 +1,331 @@
+#pragma once
+#include "owner.hpp"
+#include "../autoconf/dhcp6_client.hpp"
+#include "../autoconf/router_dns.hpp"
+
+namespace network::ipv6 {
+/** IPv6 link control joins RA/SLAAC and DHCPv6 without treating DHCP as a router
+ * source. All state belongs to one logical link owner. New IA_NA grants undergo
+ * the same DAD as manual/SLAAC addresses before asynchronous client completion.
+ * The adapter supplies protected frame output and value-only publications. */
+template <class Output> class Controller {
+    using Client = autoconf::dhcp6::Client;
+    using Lease = autoconf::dhcp6::Lease;
+    using Mode = autoconf::dhcp6::Mode;
+    Output& output_;
+    Owner<Controller> engine_;
+    Client client_;
+    autoconf::RouterDns router_dns_;
+    autoconf::dhcp6::Duid duid_;
+    uint32_t iaid_{};
+    internet::Mac mac_;
+    bool enabled_ = true;
+    bool control_owner_ = true;
+    unsigned policy_ = 1; // Native AUTO; explicit mode overrides M/O advice.
+    uint64_t now_{}, next_{};
+    bool dirty_ = true;
+    bool staging_{}, refused_{};
+    Lease pending_;
+
+    static bool contains(const Lease& lease, Address address) {
+        for (unsigned i = 0; i < lease.count; ++i)
+            if (lease.addresses[i].address == address)
+                return true;
+        return false;
+    }
+
+    void complete() {
+        if (!staging_)
+            return;
+        auto& config = configuration();
+        uint32_t duplicates = 0;
+        bool ready = true;
+        if (!refused_)
+            for (unsigned i = 0; i < pending_.count; ++i) {
+                const auto& address = pending_.addresses[i];
+                if (now_ >= address.valid_until)
+                    continue;
+                const auto* local = config.find(address.address);
+                if (!local || local->state == Configuration::State::duplicate)
+                    duplicates |= 1u << i;
+                else if (!local->usable())
+                    ready = false;
+            }
+        if (!ready && !duplicates && !refused_)
+            return;
+        const bool accepted = !duplicates && !refused_;
+        Address remove[16];
+        unsigned count = 0;
+        config.visit([&](const Configuration::Local& local) {
+            if (local.origin != Configuration::Origin::dhcp)
+                return;
+            if (accepted ? !contains(pending_, local.address)
+                         : !contains(client_.lease(), local.address))
+                remove[count++] = local.address;
+        });
+        for (unsigned i = 0; i < count; ++i)
+            config.remove(remove[i], Configuration::Origin::dhcp);
+        if (!accepted)
+            for (unsigned i = 0; i < client_.lease().count; ++i) {
+                const auto& old = client_.lease().addresses[i];
+                auto* local = config.find(old.address);
+                if (local && local->usable())
+                    config.add(old.address, 128, Configuration::Origin::dhcp, old.preferred_until,
+                               old.valid_until, now_);
+            }
+        staging_ = false;
+        if (!client_.complete(accepted, duplicates, now_))
+            output_.fatal();
+        changed();
+        if constexpr (requires { output_.lease(client_.lease()); })
+            output_.lease(client_.mode() == Mode::addresses && !client_.lease().count
+                              ? Lease{}
+                              : client_.lease());
+    }
+
+public:
+    explicit Controller(Output& output, bool control_owner = true)
+        : output_(output), engine_(*this), control_owner_(control_owner) {
+        engine_.control_owner(control_owner);
+    }
+
+    void snapshot(const Configuration& configuration) {
+        if (control_owner_)
+            return;
+        engine_.configuration() = configuration;
+        dirty_ = true;
+    }
+
+    void reassembled_error(Bytes bytes) {
+        if constexpr (requires { output_.reassembled_error(bytes); })
+            output_.reassembled_error(bytes);
+    }
+
+    Configuration& configuration() {
+        return engine_.configuration();
+    }
+
+    const Configuration& configuration() const {
+        return engine_.configuration();
+    }
+
+    const Client& client() const {
+        return client_;
+    }
+
+    const autoconf::RouterDns& router_dns() const {
+        return router_dns_;
+    }
+
+    Owner<Controller>& engine() {
+        return engine_;
+    }
+
+    void initialize(internet::Mac mac, uint32_t iaid, autoconf::dhcp6::Duid duid, uint64_t now) {
+        now_ = now;
+        mac_ = mac;
+        iaid_ = iaid;
+        duid_ = duid;
+        engine_.initialize(mac, now);
+    }
+
+    void set_enabled(bool enabled, uint64_t now) {
+        if (enabled == enabled_)
+            return;
+        enabled_ = enabled;
+        client_ = {};
+        router_dns_ = {};
+        if constexpr (requires { output_.lease(Lease{}); })
+            output_.lease(Lease{});
+        staging_ = false;
+        now_ = now;
+        if (enabled) {
+            engine_.initialize(mac_, now);
+            const auto selected = policy_ == 2   ? Mode::information
+                                  : policy_ == 3 ? Mode::addresses
+                                                 : Mode::disabled;
+            client_.configure(selected, duid_, iaid_, now, random());
+        } else
+            engine_.reset();
+        changed();
+    }
+
+    void discard_output() {
+        engine_.discard_output();
+    }
+
+    bool replace_manual(const Configuration& candidate, unsigned mode, uint64_t now) {
+        if (staging_ || mode > 3)
+            return false;
+        configuration() = candidate;
+        if (policy_ != mode)
+            return set_mode(mode, now);
+        changed();
+        return true;
+    }
+
+    unsigned policy() const {
+        return policy_;
+    }
+
+    bool set_mode(unsigned mode, uint64_t now) {
+        if (mode > 3 || staging_)
+            return false;
+        Address remove[16];
+        unsigned count = 0;
+        configuration().visit([&](const Configuration::Local& local) {
+            if (local.origin == Configuration::Origin::dhcp)
+                remove[count++] = local.address;
+        });
+        for (unsigned i = 0; i < count; ++i)
+            configuration().remove(remove[i], Configuration::Origin::dhcp);
+        client_ = {};
+        if constexpr (requires { output_.lease(Lease{}); })
+            output_.lease(Lease{});
+        policy_ = mode;
+        const auto selected = mode == 2   ? Mode::information
+                              : mode == 3 ? Mode::addresses
+                                          : Mode::disabled;
+        if (enabled_)
+            client_.configure(selected, duid_, iaid_, now, random());
+        if (mode == 1)
+            configuration().solicit(now);
+        changed();
+        return true;
+    }
+
+    bool renew(uint64_t now) {
+        dirty_ = true;
+        return !staging_ && client_.renew(now, random());
+    }
+
+    bool release(uint64_t now) {
+        dirty_ = true;
+        return !staging_ && client_.release(now, random());
+    }
+
+    uint32_t random() {
+        return output_.random();
+    }
+
+    bool frame(Bytes bytes) {
+        return output_.frame(bytes);
+    }
+
+    void changed() {
+        dirty_ = true;
+        output_.changed();
+    }
+
+    void advertisement(Address source, const Discovery& message, uint64_t now) {
+        // M/O are advice to start acquisition, not authority to revoke an
+        // already acquired IA_NA when a later router clears its flag.
+        if (policy_ == 1 && !staging_ && client_.mode() != Mode::addresses) {
+            const auto mode = message.managed ? Mode::addresses
+                              : message.other ? Mode::information
+                                              : client_.mode();
+            if (mode != client_.mode())
+                client_.configure(mode, duid_, iaid_, now, random());
+        }
+        if (router_dns_.advertise(source, message, now))
+            if constexpr (requires { output_.router_dns(); })
+                output_.router_dns();
+        output_.advertisement(source, message, now);
+    }
+
+    void icmp(const Packet& packet, uint64_t now) {
+        output_.icmp(packet, now);
+    }
+
+    void path_error(Address source, Address destination, uint8_t protocol, Bytes bytes,
+                    unsigned mtu, unsigned error) {
+        output_.path_error(source, destination, protocol, bytes, mtu, error);
+    }
+
+    bool input(const Packet& packet, uint64_t now) {
+        if (control_owner_ && packet.next == 17) {
+            Datagram datagram;
+            if (decode_udp(packet, datagram) && datagram.source == autoconf::dhcp6::server_port &&
+                datagram.destination == autoconf::dhcp6::client_port) {
+                if (!packet.source.unicast() || packet.destination.multicast())
+                    return true;
+                autoconf::dhcp6::Reply reply;
+                if (autoconf::dhcp6::decode_reply(datagram.payload, client_.identity(), reply) ==
+                    autoconf::dhcp6::Decode::okay)
+                    client_.receive(reply, now, random());
+                return true;
+            }
+        }
+        return output_.input(packet, now);
+    }
+
+    bool send(const autoconf::dhcp6::Request& request) {
+        uint8_t message[autoconf::dhcp6::maximum_message], udp[1240];
+        const auto size = autoconf::dhcp6::encode(request, message, sizeof(message));
+        Address source;
+        if (!size || !configuration().source(dhcp_servers, source, now_))
+            return false;
+        const auto length =
+            encode_udp(source, dhcp_servers, 546, 547, {message, size}, udp, sizeof(udp));
+        return length && !engine_.send(source, dhcp_servers, 17, {udp, length}, now_);
+    }
+
+    bool change(const Lease* lease) {
+        if (staging_)
+            return false;
+        pending_ = lease ? *lease : Lease{};
+        auto candidate = configuration();
+        refused_ = false;
+        for (unsigned i = 0; i < pending_.count; ++i) {
+            const auto& address = pending_.addresses[i];
+            if (now_ >= address.valid_until) {
+                candidate.remove(address.address, Configuration::Origin::dhcp);
+            } else if (!candidate.add(address.address, 128, Configuration::Origin::dhcp,
+                                      address.preferred_until, address.valid_until, now_))
+                refused_ = true;
+        }
+        staging_ = true;
+        if (!refused_)
+            configuration() = candidate;
+        changed();
+        return true;
+    }
+
+    int send(Address source, Address destination, uint8_t protocol, Bytes bytes, uint64_t now) {
+        dirty_ = true;
+        return engine_.send(source, destination, protocol, bytes, now);
+    }
+
+    void receive(const internet::Ethernet& ethernet, uint64_t now) {
+        now_ = now;
+        dirty_ = true;
+        engine_.receive(ethernet, now);
+    }
+
+    void tick(uint64_t now) {
+        if (!dirty_ && now < next_)
+            return;
+        now_ = now;
+        engine_.tick(now);
+        if (control_owner_) {
+            client_.tick(*this, now);
+            // Client entered publishing after change() returned. Complete only now,
+            // never synchronously inside its call to change().
+            complete();
+            if (router_dns_.tick(now))
+                if constexpr (requires { output_.router_dns(); })
+                    output_.router_dns();
+        }
+        const auto engine = engine_.deadline(),
+                   client = control_owner_ ? client_.deadline() : UINT64_MAX;
+        next_ = engine < client ? engine : client;
+        if (router_dns_.deadline() < next_)
+            next_ = router_dns_.deadline();
+        dirty_ = false;
+    }
+
+    uint64_t deadline() const {
+        return dirty_ ? 0 : next_;
+    }
+};
+}

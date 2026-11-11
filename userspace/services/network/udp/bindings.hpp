@@ -1,4 +1,5 @@
 #pragma once
+#include "../ip_address.hpp"
 #include <pthread.h>
 #include <stdint.h>
 #include <errno.h>
@@ -6,9 +7,10 @@
 namespace network::udp {
 /** Value-only lookup result. owner/endpoint is a routing hint, not a pin: the
  * destination owner must recheck the nonrecycled endpoint before admission. */
-struct Binding {
+template <class Family = IPv4Family> struct BasicBinding {
     uint64_t domain{}, endpoint{};
-    uint32_t owner{}, address{}, peer_address{};
+    uint32_t owner{};
+    typename Family::Address address{}, peer_address{};
     uint16_t port{}, peer_port{};
     bool reuse{};
 };
@@ -18,7 +20,12 @@ struct Binding {
  * no allocation, packet copy, IPC, owner wait or callback occurs under a lock.
  * Each endpoint has one owner which serializes its bind/connect/release commands.
  */
-template <unsigned Shards = 16, unsigned PerShard = 64> class Bindings {
+using Binding = BasicBinding<>;
+using Binding6 = BasicBinding<IPv6Family>;
+
+template <unsigned Shards = 16, unsigned PerShard = 64, class Family = IPv4Family> class Bindings {
+    using Address = typename Family::Address;
+    using Binding = BasicBinding<Family>;
     static_assert(Shards && PerShard);
 
     struct Shard {
@@ -54,7 +61,7 @@ template <unsigned Shards = 16, unsigned PerShard = 64> class Bindings {
                 continue;
             if (entry.endpoint == value.endpoint)
                 return EINVAL;
-            if ((!entry.address || !value.address || entry.address == value.address) &&
+            if (Family::overlap(entry.address, value.address) &&
                 (!entry.reuse || !value.reuse))
                 return EADDRINUSE;
         }
@@ -100,7 +107,7 @@ public:
 
     /** Peer association changes atomically with lookup. Source address policy
      * is validated by the owner before this call; port/domain/ID never change. */
-    bool connect(const Binding& identity, uint32_t address, uint16_t port) {
+    bool connect(const Binding& identity, Address address, uint16_t port) {
         auto& shard = shards_[identity.port % Shards];
         Guard guard(shard.mutex);
         for (auto& entry : shard.entries)
@@ -124,7 +131,7 @@ public:
             }
     }
 
-    bool lookup(uint64_t domain, uint32_t address, uint16_t port, uint32_t source,
+    bool lookup(uint64_t domain, Address address, uint16_t port, Address source,
                 uint16_t source_port, Binding& result) {
         auto& shard = shards_[port % Shards];
         Guard guard(shard.mutex);

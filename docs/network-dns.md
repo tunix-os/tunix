@@ -449,7 +449,7 @@ and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).
 
 ## Configuration files and tools
 
-`ip dns show` inspects this exact provider. `set IPv4[:PORT]...` replaces its
+`ip dns show` inspects this exact provider. `set IP_ENDPOINT...` replaces its
 upstream list and clears domain rules; `clear` removes upstreams and rules.
 `option NAME VALUE` changes one `tunix_dns_config` parameter. Names match header
 fields, including `_ns` units; the provider validates related limits atomically.
@@ -457,7 +457,7 @@ fields, including `_ns` units; the provider validates related limits atomically.
 
 `ip dns load [FILE]` defaults to `/etc/network/resolver.conf`. It preflights the
 whole file, then replaces one exact-generation snapshot. Supported lines are
-`nameserver IPv4[:PORT] [dev INTERFACE]`, `route DOMAIN [SERVER_INDEX...]`,
+`nameserver IP_ENDPOINT [dev INTERFACE]`, `route DOMAIN [SERVER_INDEX...]`,
 `search DOMAIN [SERVER_INDEX...]` and `option NAME VALUE`, with whitespace/#
 comments. Server indices are zero-based nameserver declaration order. A scoped
 interface name is resolved through the same retained management FD.
@@ -467,8 +467,13 @@ replaces all servers/domain rules and retains snapshot options unless overridden
 It is not a live file watcher. Init loads the optional file after selecting the
 provider and before interface setup; service restart requires reapplication.
 
-`ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4 policy from
-`/etc/resolv.conf`; unsupported search/domain/options/IPv6 directives fail.
+IPv4 endpoints use `IPv4[:PORT]`; IPv6 uses `IPv6` or `[IPv6]:PORT`.
+Link-local upstreams require `dev INTERFACE` in a file, or a `%INTERFACE`/
+`%interface-id` endpoint zone (inside brackets when a port is present). Both families share one policy
+and scope-selection transaction through the additive version-2 management API.
+
+`ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4/IPv6 policy from
+`/etc/resolv.conf`; unsupported search/domain/options directives fail.
 `ip dns export-resolv` prints nameserver lines to stdout and refuses scoped or
 nonstandard-port entries or domain rules that resolv.conf cannot represent. Compatibility files
 never become an independent policy writer.
@@ -476,7 +481,7 @@ never become an independent policy writer.
 Fresh demo NAT roots learn `10.0.2.3` from DHCPv4. Static NAT roots configure
 that forwarder in the resolver file. Isolated roots contain a commented policy. Existing disk roots are not
 silently rewritten. `resolve [-4|-6] NAME` prints addresses; `resolve -r ADDRESS`
-uses PTR lookup. `httpget` now resolves IPv4 hostnames and tries returned addresses;
+uses PTR lookup. `httpget` resolves IPv4/IPv6 hostnames and tries returned addresses;
 `--address` remains a numeric override and preserves the URL Host header.
 
 The hostname integration tests caught a cold-start interaction: fragmentable DNS

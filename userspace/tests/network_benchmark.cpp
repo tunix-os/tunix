@@ -79,30 +79,47 @@ struct Client {
     uint64_t latencies[iterations]{}, elapsed{}, accepted{}, hardware{}, pauses{}, direct{};
     unsigned actual_cpu{};
 
-    sockaddr_in address() const {
-        sockaddr_in result{};
-        result.sin_family = AF_INET;
-        result.sin_addr.s_addr = htonl(workload == 0 ? INADDR_LOOPBACK :
-                                        0x0a000b02 + (index % 2) * 256);
-        result.sin_port = htons(workload == 2 ? 9001 : workload == 3 ? 9002 : 9000);
+    struct Address {
+        sockaddr_in v4{};
+        sockaddr_in6 v6{};
+        sockaddr* pointer() { return TUNIX_NETWORK_BENCH_FAMILY == 6 ? reinterpret_cast<sockaddr*>(&v6) : reinterpret_cast<sockaddr*>(&v4); }
+        socklen_t size() const { return TUNIX_NETWORK_BENCH_FAMILY == 6 ? sizeof(v6) : sizeof(v4); }
+    };
+
+    Address address() const {
+        Address result;
+        const auto port = htons(workload == 2 ? 9001 : workload == 3 ? 9002 : 9000);
+        result.v4.sin_family = AF_INET;
+        result.v4.sin_addr.s_addr = htonl(workload == 0 ? INADDR_LOOPBACK : 0x0a000b02 + (index % 2) * 256);
+        result.v4.sin_port = port;
+        result.v6.sin6_family = AF_INET6;
+        result.v6.sin6_port = port;
+        if (workload == 0) result.v6.sin6_addr.s6_addr[15] = 1;
+        else {
+            result.v6.sin6_addr.s6_addr[0] = 0xfe;
+            result.v6.sin6_addr.s6_addr[1] = 0x80;
+            result.v6.sin6_addr.s6_addr[15] = 2;
+            result.v6.sin6_scope_id = index % 2 + 2;
+        }
         return result;
     }
 
     int open_socket() const {
         const bool stream = workload >= 2;
-        const int fd = socket(AF_INET, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
+        const int family = TUNIX_NETWORK_BENCH_FAMILY == 6 ? AF_INET6 : AF_INET;
+        const int fd = socket(family, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
         check(fd >= 0, "socket admission");
         const timeval timeout{5, 0};
         check(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) &&
                   !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)), "socket deadline");
         auto remote = address();
         if (workload == 0) {
-            remote.sin_port = 0;
-            check(!bind(fd, reinterpret_cast<sockaddr*>(&remote), sizeof(remote)), "loopback bind");
-            socklen_t size = sizeof(remote);
-            check(!getsockname(fd, reinterpret_cast<sockaddr*>(&remote), &size), "loopback port");
+            remote.v4.sin_port = remote.v6.sin6_port = 0;
+            check(!bind(fd, remote.pointer(), remote.size()), "loopback bind");
+            socklen_t size = remote.size();
+            check(!getsockname(fd, remote.pointer(), &size), "loopback port");
         }
-        check(!connect(fd, reinterpret_cast<sockaddr*>(&remote), sizeof(remote)), "connect");
+        check(!connect(fd, remote.pointer(), remote.size()), "connect");
         if (stream) {
             const int enabled = 1;
             check(!setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)), "nodelay");
@@ -138,7 +155,7 @@ struct Client {
     }
 
     void run() {
-        cpu_set_t allowed, selected;
+        cpu_set_t allowed{}, selected{};
         check(!pthread_getaffinity_np(pthread_self(), sizeof(allowed), &allowed), "client ceiling");
         unsigned wanted = index % 2, found = 0;
         CPU_ZERO(&selected);
@@ -252,10 +269,11 @@ extern "C" void network_benchmarks() {
     // Retain the group while short-lived sample FDs come and go. Otherwise each
     // sample consumes permanently inert VM regions, measuring enrollment quota
     // exhaustion instead of steady-state dispatch. This socket carries no data.
-    const int anchor = socket(AF_INET, SOCK_DGRAM, 0);
+    const int anchor = socket(TUNIX_NETWORK_BENCH_FAMILY == 6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
     check(anchor >= 0, "group anchor");
     tunix_service_binding enrollment{1, sizeof(enrollment), TU_INTERFACE_NETWORK, 0, anchor, 0, 0, 0, 0, 0};
     check(!tunix_service_binding_control(TU_BINDING_ENROLL, &enrollment), "anchor enrollment");
+    printf("network-bench-family value=%u\n", TUNIX_NETWORK_BENCH_FAMILY);
     printf("network-bench-config owners=%u clients=%u iterations=%u warmup=%u samples=%u\n",
            TUNIX_NETWORK_OWNERS, clients, iterations, warmup, samples);
     printf("network-bench-tuning spins=%u nic_batch=%u checksum_avx2=%u\n",

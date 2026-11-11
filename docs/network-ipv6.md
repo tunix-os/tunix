@@ -1,0 +1,179 @@
+# IPv6 and DHCPv6
+
+IPv6 runs in `network-srv` with the existing protected NIC transport. Protocol
+state belongs to logical owners and tolerates CPU migration. ARP/IPv4 remains
+independent; IPv6 does not require an IPv4 address. The implementation is an
+endpoint stack, with no forwarding, NAT66, IPsec or DHCPv6 prefix delegation.
+
+## Protocol and ownership boundaries
+
+`network/ipv6/` contains network-order addresses, checked packet parsing,
+Neighbor Discovery, per-link configuration, multicast reporting, reassembly and
+the link controller. `autoconf/dhcp6_*` contains DHCPv6 framing, leases and the
+client state machine. These modules allocate no memory in packet callbacks.
+The existing shared checksum helper retains its optional AVX2 accumulation.
+
+The parser checks payload extents and traverses at most eight extension headers
+and 256 extension bytes. Unsupported AH/ESP/jumbograms have explicit outcomes.
+UDP requires a checksum. ICMPv6 errors correlate checked quotes with actual emitted headers. PMTU
+reductions clamp to 1280 and expire after ten minutes; TCP adapts its MSS.
+UDP and ICMP can source-fragment within the admitted datagram bound. Echo
+responses retain the full admitted payload; diagnostic quotes stay within the
+minimum-MTU packet bound.
+Incomplete, nonpoisoned reassembly with a retained first fragment emits a
+rate-limited Time Exceeded response after 60 seconds.
+
+Fragment queues include the source, destination and
+32-bit identification within one admitted link; overlaps poison that identity
+until expiry. Reassembly is bounded to eight 8-KiB datagrams per negotiated queue on each link.
+Neighbor Discovery rejects Fragment headers, including atomic fragments.
+
+Each link has one control owner for DAD/RA/SLAAC/DHCP/MLD. Negotiated NIC queues
+have private neighbor, fragment, recent-output and PMTU state with copied link
+configuration. TCP/UDP steer to logical socket owners; fragments converge by
+complete reassembly identity. ND and checked error quotes fan out to queue
+owners, but only the control owner answers ND or publishes policy. Fragment IDs
+are partitioned between queues; wrap imposes a 60-second reuse interval. No
+ordinary service thread is pinned to a CPU.
+
+The control owner performs DAD before an address is usable. Initial interface
+identifiers use EUI-64; privacy and stable opaque identifiers are future policy.
+Neighbor entries distinguish INCOMPLETE, REACHABLE, STALE, DELAY and PROBE.
+STALE entries can transmit while reachability is checked. RA default routers,
+on-link prefixes and address lifetimes are independent. SLAAC uses /64 autonomous
+prefixes and the unauthenticated two-hour valid-lifetime reduction rule.
+Deprecation affects source selection; expiry withdraws the address.
+
+MLDv2 reports publish solicited-node memberships, with MLDv1 querier
+compatibility. The e1000e and reviewed Realtek filters receive multicast without
+unicast promiscuity. The service checks actual destination membership. Hardware
+multicast acceptance does not confer application subscription authority.
+
+## Sockets and dispatch
+
+Native IPv6 stream/datagram kinds are 5/6. Existing IPv4 kinds and their eight-byte
+address envelope remain unchanged. IPv6 has a 24-byte address envelope with
+16 address bytes, network-order port and explicit interface scope. Equal
+link-local bits on different links identify distinct endpoints.
+
+The public API uses `AF_INET6` and `sockaddr_in6`; `sin6_scope_id` names an admitted
+interface for link-local addresses. IPv4-mapped addresses are rejected until a
+separate dual-stack policy is implemented. `IPV6_V6ONLY` reads as one; setting
+it to zero returns ENOTSUP, rather than claiming mapped-address support. TCP shares the existing SYN cache,
+listener/accept ledger, congestion/retransmission machinery, window scaling and
+pooled receive buffers. MSS and path-error overhead account for the IPv6 header.
+
+IPv6 direct I/O uses the same process/provider groups and owner lanes as IPv4.
+Additional IPv6 metadata occupies previously unused space at the ends of the
+request/response pages, preserving IPv4 field offsets. Kernel-stamped kind
+selects the envelope. Fork inheritance, descriptor rights, revocation, checked
+copyout and no-replay rules remain those in [direct sockets](network-direct.md).
+
+## DHCPv6
+
+A provider uses one MAC-derived DUID-LL with a separate stable IAID per admitted
+interface. AUTO starts IA_NA acquisition on an RA managed flag, or an
+Information-request on the other-configuration flag. Clearing an RA flag does
+not revoke an existing lease. Explicit modes override this startup advice.
+
+The client supports Advertise/Request and Rapid Commit, randomized retransmission,
+renewal, rebinding, preferred/valid lifetimes, Information Refresh, Release and
+Decline. IA_NA addresses undergo DAD. Omitted old addresses retain their original
+lifetimes; an explicit zero valid lifetime withdraws an address. DHCPv6 never
+creates an on-link prefix or default router. RFC 9915 is the wire reference;
+the obsolete Server Unicast option is ignored and client exchanges use multicast.
+
+## DNS and persistent configuration
+
+DNS can use IPv4 or IPv6 UDP/TCP upstreams through the same owner-local transport.
+DHCPv6 DNS/search and RA RDNSS/DNSSL contributions have independent lifetimes;
+one router cannot withdraw another's contribution. Static matched scopes win
+and never fall through on failure. Global static upstreams replace learned
+general-purpose upstreams. See [DNS policy](network-dns.md) for mixed-family
+files, options and scope administration.
+
+`/etc/network/interfaces` accepts separate `inet` and `inet6` stanzas for one
+interface. An `auto` directive selects both; IPv4 and IPv6 policy apply in order,
+not as a cross-family transaction. IPv6 manual addresses/routes replace one
+link's set atomically after full preflight; DAD remains asynchronous.
+
+```text
+auto en525400123456
+iface en525400123456 inet dhcp
+iface en525400123456 inet6 auto
+```
+
+IPv6 methods are `auto`, `static`, `dhcp` (IA_NA) and `dhcp-info`. Static uses
+`address PREFIX/LENGTH` (up to eight addresses) and optional `gateway ADDRESS`.
+`ifquery` includes family in text/JSON output. Fresh QEMU NAT roots enable
+`inet6 auto`; physical deployment must use its own reviewed network policy.
+
+## Management
+
+The additive `TU_NET_IPV6` operation fits the existing management envelope without
+changing its size. Inspection is descriptor-scoped. Mutations require configure
+rights, exact provider/attachment identity and the observed IPv6 generation.
+The runtime pauses owners and retires real NIC TX before changing manual policy.
+Address addition starts DAD asynchronously; success is not a claim that DAD has
+already completed. DHCP renew/release commands are asynchronous too.
+
+```
+ip -6 addr show
+ip -6 route show
+ip -6 addr add 2001:db8:1::10/64 dev INTERFACE
+ip -6 route add default via fe80::1 dev INTERFACE
+ip -6 dhcp show INTERFACE
+ip -6 dhcp auto INTERFACE
+ip -6 dhcp renew INTERFACE
+ip -6 dhcp release INTERFACE
+```
+
+`ip -6 dhcp off|info|addresses INTERFACE` selects explicit DHCPv6 policy.
+Inspection can use `-j` for address/route JSON. Address state and origin are
+published separately from permission or assignment authority.
+
+## Validation
+
+`test-network-ipv6`, `test-network-dhcp6` and `test-network-ipv6-sockets` exercise
+packet bounds, checksums, DAD, neighbor transitions, RA/SLAAC lifetime rules,
+fragment overlaps, DHCPv6 correlation/timers and shared TCP/UDP socket code under
+ASan/UBSan. IPv6 and DHCPv6 primitives also run as native userspace tests.
+
+The NIC fixture's independent Python IPv6 peer checks actual Ethernet packets.
+It supplies RA and DHCPv6 responses and echoes link-local/global UDP. Live tests
+cover `::1` UDP/TCP, failed address copyout, direct enrollment, per-link scope,
+DAD and IA_NA socket binding across service replacement. Its `.ipv6.json` evidence
+records actual DAD, RS, MLD, UDP and DHCPv6 exchanges. Hostname tests exercise
+learned RA/DHCP search scopes, IPv6 DNS UDP and truncated-to-TCP fallback.
+`test-httpget-ipv6[-uefi]` checks IPv6 literal/hostname downloads, HTTP framing,
+file hashes and clean ext2 persistence. The Linux and FreeBSD TCP peer targets
+exercise both families with their real TCP stacks. These emulator results do
+not qualify physical IPv6 LAN interoperability or throughput.
+
+The November 11, 2026 Ryzen KVM qualification passed the host sanitizer suite,
+native userspace, all eight BIOS/UEFI × Intel/AMD × one/two-IOMMU NIC profiles,
+virtio/mixed multiqueue profiles, real Linux/FreeBSD dual-family TCP peers,
+required-MWAITX/AUTO/masked fallback, and a full-LTO UEFI NIC profile. BIOS/UEFI
+IPv6 HTTP downloads passed exact file verification and clean ext2 checks.
+The scripted peer reduces RA MTU after SYN admission to exercise local EMSGSIZE,
+MSS reduction and retransmission, alongside its existing loss/reorder scenario.
+Doxygen completed with zero warnings. See [measurements](network-benchmark.md)
+for the separately qualified IPv4/IPv6 comparison.
+
+## Deliberate limits
+
+This is an IPv6 endpoint stack, not a full IPv6 router or complete socket-option
+implementation. Mapped IPv4 endpoints, application multicast subscriptions,
+redirect route caches, AH/ESP, jumbograms and privacy identifiers are unsupported.
+The parser bounds extension traversal; unsupported/malformed extension packets
+may be discarded without a Parameter Problem response. Source selection uses
+scope, deprecation and longest matching prefix, with route prefix/metric ranking
+across admitted links; it does not implement every RFC 6724 policy-table rule.
+DHCPv6 does not implement prefix delegation, a relay/server or authenticated
+Reconfigure. These are separate extensions, not silently emulated capabilities.
+
+Standards: [IPv6](https://www.rfc-editor.org/rfc/rfc8200),
+[Neighbor Discovery](https://www.rfc-editor.org/rfc/rfc4861),
+[SLAAC](https://www.rfc-editor.org/rfc/rfc4862),
+[RA DNS](https://www.rfc-editor.org/rfc/rfc8106), and
+[DHCPv6](https://www.rfc-editor.org/rfc/rfc9915).

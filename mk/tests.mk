@@ -60,6 +60,8 @@ test-userspace test-user-irqs:
 	  --require 'network DNS service: descriptor offers, policy and native transport passed' \
 	  --require 'network DNS domains: label-aware routes and bounded immutable search candidates passed' \
 	  --require 'network DHCPv4: wire framing, identity, route options and lease deadlines passed' \
+	  --require 'network IPv6: addresses, extension bounds, fragments and transport checksums passed' \
+	  --require 'network DHCPv6: message framing, identity, IA_NA, DNS and lease timers passed' \
 	  --require 'libc: Internet address conversion and numeric resolver tests passed' \
 	  --require 'userspace: Fortuna devices, random APIs and spawn lifecycle passed' \
 	  --require 'userspace: vectored I/O and atomic signal-mask waits passed' \
@@ -223,9 +225,9 @@ benchmark:
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/benchmark/images/tunix.img" \
 	  --cpu "$(QEMU_CPU)" --accel "$(QEMU_ACCEL)" --cpus "$(QEMU_CPUS)" --timeout 60
 
-$(BUILD_DIR)/tests/timer_test: tests/timer_test.cpp kernel/irq/timer_queue.cpp kernel/include/kernel/timer.hpp kernel/include/kernel/deferred.hpp kernel/include/kernel/clock.hpp
+$(BUILD_DIR)/tests/timer_test: tests/timer_test.cpp kernel/irq/timer_queue.cpp kernel/include/kernel/timer.hpp kernel/include/kernel/deferred.hpp kernel/include/kernel/clock.hpp include/tunix/clock_page.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/timer_test.cpp kernel/irq/timer_queue.cpp -o "$@"
 
@@ -2261,7 +2263,7 @@ NETWORK_BENCH_VENDOR ?= amd
 NETWORK_BENCH_OUTPUT ?= $(BUILD_DIR)/network-benchmark/results
 .PHONY: benchmark-network
 benchmark-network: network-benchmark-images $(BUILD_DIR)/network-benchmark-peer
-	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/network_benchmark.py --disk "$(BUILD_DIR)/network-benchmark/images/tunix.img" --peer "$(BUILD_DIR)/network-benchmark-peer" --owners "$(NETWORK_OWNERS)" --vcpu-cpus "$(NETWORK_BENCH_VCPU_CPUS)" --helper-cpus "$(NETWORK_BENCH_HELPER_CPUS)" --require-backend "$(NETWORK_BENCH_BACKEND)" --vendor "$(NETWORK_BENCH_VENDOR)" --output "$(NETWORK_BENCH_OUTPUT)"
+	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/network_benchmark.py --disk "$(BUILD_DIR)/network-benchmark/images/tunix.img" --peer "$(BUILD_DIR)/network-benchmark-peer" --owners "$(NETWORK_OWNERS)" --vcpu-cpus "$(NETWORK_BENCH_VCPU_CPUS)" --helper-cpus "$(NETWORK_BENCH_HELPER_CPUS)" --require-backend "$(NETWORK_BENCH_BACKEND)" --family "$(NETWORK_BENCH_FAMILY)" --vendor "$(NETWORK_BENCH_VENDOR)" --output "$(NETWORK_BENCH_OUTPUT)"
 
 $(BUILD_DIR)/network-benchmark-peer: tools/network_benchmark_peer.c
 	@mkdir -p "$(@D)"
@@ -2334,11 +2336,11 @@ $(BUILD_DIR)/tests/httpget: userspace/tools/httpget.cpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DHTTPGET_STANDALONE -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
-.PHONY: test-httpget-live test-httpget-live-uefi
-test-httpget-live test-httpget-live-uefi: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(filter 1,$(HTTPGET_CAPTURE)),--httpget-capture) $(if $(filter 1,$(HTTPGET_OWNER_PROFILE)),--httpget-owner-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
+.PHONY: test-httpget-live test-httpget-live-uefi test-httpget-ipv6 test-httpget-ipv6-uefi
+test-httpget-live test-httpget-live-uefi test-httpget-ipv6 test-httpget-ipv6-uefi: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --httpget $(if $(filter test-httpget-ipv6%,$@),--httpget-ipv6) --httpget-size-mib "$(or $(HTTPGET_SIZE_MIB),8)" $(if $(filter 1,$(HTTPGET_PROFILE)),--httpget-profile) $(if $(filter 1,$(HTTPGET_CAPTURE)),--httpget-capture) $(if $(filter 1,$(HTTPGET_OWNER_PROFILE)),--httpget-owner-profile) $(if $(HTTPGET_NIC),--httpget-nic $(HTTPGET_NIC)) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
-	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget-results"
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/httpget$(if $(filter test-httpget-ipv6%,$@),-ipv6)-results"
 
 .PHONY: test-fsbench
 test: test-fsbench
@@ -2681,3 +2683,29 @@ test-network-dhcp4-live test-network-dhcp4-live-uefi: busybox-root-images
 test-network-dhcp4-expiry: busybox-root-images
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --dhcp-peer \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(BUILD_DIR)/busybox-root/dhcp-expiry-results"
+
+.PHONY: test-network-ipv6
+test: test-network-ipv6
+test-network-ipv6: $(BUILD_DIR)/tests/network_ipv6_test
+	$<
+$(BUILD_DIR)/tests/network_ipv6_test: tests/network_ipv6_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/internet/wire.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+.PHONY: test-network-dhcp6
+test: test-network-dhcp6
+test-network-dhcp6: $(BUILD_DIR)/tests/network_dhcp6_test
+	$<
+
+$(BUILD_DIR)/tests/network_dhcp6_test: tests/network_dhcp6_test.cpp $(wildcard userspace/services/network/autoconf/dhcp6*.hpp) $(wildcard userspace/services/network/ipv6/*.hpp)
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie $< -o $@
+
+.PHONY: test-network-ipv6-sockets
+test: test-network-ipv6-sockets
+test-network-ipv6-sockets: $(BUILD_DIR)/tests/network_ipv6_socket_test
+	$<
+
+$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie $< -pthread -o $@

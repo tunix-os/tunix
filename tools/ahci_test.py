@@ -447,7 +447,10 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
+                                    if args.httpget_ipv6:
+                                        httpget_fixture.exercise6(qmp, serial, args.http_port, args.httpget_profile)
+                                    else:
+                                        httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -650,6 +653,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--httpget', action='store_true')
+    parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')
     parser.add_argument('--dhcp-peer', action='store_true', help='Isolated short lease, DNS and expiry fixture')
     parser.add_argument('--httpget-nic', choices=('e1000e', 'virtio'), default='e1000e')
@@ -697,12 +701,14 @@ if __name__ == '__main__':
         parser.error('--dhcp-peer requires a dedicated --nic --shell --shell-kind busybox run')
     if args.dhcp and not args.httpget:
         parser.error('--dhcp requires --httpget')
+    if args.httpget_ipv6 and not args.httpget:
+        parser.error('--httpget-ipv6 requires --httpget')
     if args.httpget:
         if not (args.nic and args.shell and args.shell_kind == "busybox"):
             parser.error("--httpget requires --nic --shell --shell-kind busybox")
         import httpget_fixture
         httpget_fixture.PAYLOAD = bytes(range(256)) * (args.httpget_size_mib * 4096)
-        with httpget_fixture.server() as args.http_port:
+        with httpget_fixture.server(args.httpget_ipv6) as args.http_port:
             run(args)
     else:
         run(args)

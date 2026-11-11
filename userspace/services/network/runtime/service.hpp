@@ -4,6 +4,7 @@
 #include "work_schedule.hpp"
 #include "../management/configuration.hpp"
 #include "../management/dhcp_configuration.hpp"
+#include "../management/ipv6.hpp"
 #include "../autoconf/dhcp4_client.hpp"
 #include "../autoconf/dhcp4_link.hpp"
 #include "../owner_matrix.hpp"
@@ -11,6 +12,7 @@
 #include "../direct/owner.hpp"
 #include "../resolver/service.hpp"
 #include "../internet/transport.hpp"
+#include "../ipv6/controller.hpp"
 #include "../../completion_notification.hpp"
 #include <tunix/service.h>
 #include <tunix/network_context.h>
@@ -21,11 +23,11 @@
 namespace network {
 namespace dhcp4 = autoconf::dhcp4;
 // Integration owns both transports; protocol implementations retain their namespaces.
-using udp::Input;
 using udp::Binding;
 using udp::Bindings;
 using udp::Datagram;
 using udp::Delivery;
+using udp::Input;
 using udp::Server;
 using udp::Tokens;
 
@@ -85,6 +87,9 @@ class Runtime {
                                                  "net.tcp.rx_refill_work_ns",
                                                  "net.tcp.rx_refill_max_delay_ns",
                                                  "net.tcp.rx_pool_reclaimed"};
+    static_assert(unsigned(autoconf::dhcp6::State::disabled) == TU_NET_DHCP6_STATE_DISABLED &&
+                  unsigned(autoconf::dhcp6::State::bound) == TU_NET_DHCP6_BOUND &&
+                  unsigned(autoconf::dhcp6::State::cooling) == TU_NET_DHCP6_COOLING);
     using Pool = runtime::PacketPool<128, 8192>;
 
     struct Output {
@@ -93,6 +98,8 @@ class Runtime {
         uint8_t protocol = 17;
         unsigned interface{};
         bool atomic{}; ///< Trusted small datagrams may use DF without fragment IDs.
+        Scoped6 source6{}, destination6{};
+        bool ipv6{};
     };
 
     struct FrameInput {
@@ -100,6 +107,7 @@ class Runtime {
         bool passive{}, datagram{};
         typename Pool::Pin packet;
         bool dhcp{};
+        bool ipv6{}; ///< Reassembled ICMPv6 quote, without an Ethernet header.
     };
 
     struct LeaseUpdate {
@@ -107,6 +115,7 @@ class Runtime {
         unsigned device{};
         dhcp4::Lease lease{}; // No address means withdrawal.
     };
+
     struct LeaseCompletion {
         uint64_t epoch{};
         unsigned device{};
@@ -117,6 +126,8 @@ class Runtime {
         uint64_t endpoint{};
         tcp::Tuple tuple;
         typename Pool::Pin packet;
+        tcp::Tuple6 tuple6{};
+        bool ipv6{};
     };
 
     struct Error {
@@ -127,6 +138,8 @@ class Runtime {
         uint32_t source{}, sequence{};
         uint16_t local_port{}, mtu{};
         uint8_t protocol = 17;
+        Scoped6 source6{}, peer6{};
+        bool ipv6{};
     };
 
     struct Worker {
@@ -142,6 +155,11 @@ class Runtime {
         tcp::ReceivePool receive_pool;
         using Receive = tcp::ReceiveBuffer<1048576, tcp::PooledReceiveStorage<>>;
         tcp::Server<Worker, 64, Receive> streams;
+        udp::Server<Pool, Worker, 64, IPv6Family> server6;
+        tcp::Server<Worker, 64, Receive, IPv6Family> streams6;
+        ipv6::Configuration configuration6[2];
+        uint64_t generation6{};
+        bool input6_turn[16]{};
         resolver::Service<Worker> resolver;
         direct::Owner direct;
         pthread_t thread{};
@@ -153,11 +171,115 @@ class Runtime {
             nic::Client client;
             internet::Owner* internet{};
             internet::Transport* transport{};
+            ipv6::Controller<Link>* ipv6{};
             dhcp4::Client dhcp;
             uint64_t dhcp_epoch{};
             bool dhcp_enabled{};
 
-            uint32_t random() { return worker->random(); }
+            uint32_t random() {
+                return worker->random();
+            }
+
+            void fatal() {
+                worker->fatal();
+            }
+
+            bool frame(network::internet::Bytes bytes) {
+                return send_control(bytes);
+            }
+
+            void changed() {
+                if (worker->index)
+                    return; // Only the link control owner publishes configuration.
+                auto& runtime = worker->runtime;
+                pthread_mutex_lock(&runtime.configuration6_lock_);
+                runtime.configuration6_[interface] = ipv6->configuration();
+                if (!__atomic_add_fetch(&runtime.generation6_, 1ull, __ATOMIC_RELEASE))
+                    worker->fatal();
+                pthread_mutex_unlock(&runtime.configuration6_lock_);
+                runtime.notify_all();
+                __atomic_store_n(&runtime.families_dirty_, true, __ATOMIC_RELEASE);
+                if (Runtime::control(socket::Control::wake) < 0)
+                    worker->fatal();
+            }
+
+            void router_dns() {
+                worker->runtime.publish_learned6();
+            }
+
+            void lease(const autoconf::dhcp6::Lease& lease) {
+                worker->runtime.leases6_[interface] = lease;
+                worker->runtime.publish_learned6();
+            }
+
+            void advertisement(network::ipv6::Address, const network::ipv6::Discovery&, uint64_t) {}
+
+            bool input(const network::ipv6::Packet& packet, uint64_t now) {
+                return worker->input6(interface, packet, now);
+            }
+
+            void icmp(const network::ipv6::Packet&, uint64_t) {}
+
+            void path_error(network::ipv6::Address source, network::ipv6::Address destination,
+                            uint8_t protocol, network::internet::Bytes bytes, unsigned mtu,
+                            unsigned code) {
+                if (bytes.size < 8 || (protocol != 6 && protocol != 17))
+                    return;
+                Error error{};
+                error.code = code;
+                error.protocol = protocol;
+                error.source6 = {source, source.link_local() ? interface + 2 : 0};
+                error.peer6 = {destination, destination.link_local() ? interface + 2 : 0};
+                error.local_port = network::internet::read16(bytes.data);
+                error.port = network::internet::read16(bytes.data + 2);
+                error.mtu = mtu;
+                error.ipv6 = true;
+                unsigned owner;
+                if (protocol == 6) {
+                    tcp::Binding6 binding;
+                    if (!worker->runtime.tcp_directory6_.lookup(
+                            {error.source6, error.peer6, error.local_port, error.port}, binding))
+                        return;
+                    error.endpoint = binding.endpoint;
+                    error.sequence = network::internet::read32(bytes.data + 4);
+                    owner = binding.owner;
+                } else {
+                    udp::Binding6 binding;
+                    if (!worker->runtime.bindings6_.lookup(1, error.source6, error.local_port,
+                                                           error.peer6, error.port, binding))
+                        return;
+                    error.endpoint = binding.endpoint;
+                    owner = binding.owner;
+                }
+                (void)worker->runtime.push(worker->runtime.errors_[worker->index][owner], error,
+                                           owner);
+            }
+
+            void reassembled_error(network::internet::Bytes bytes) {
+                auto& w = *worker;
+                for (unsigned to = 0; to < w.runtime.groups_[interface]; ++to) {
+                    if (to == w.index)
+                        continue;
+                    auto pin = w.pool.create(bytes.data, bytes.size);
+                    if (!pin) {
+                        ++w.frame_drops;
+                        continue;
+                    }
+                    FrameInput frame{interface, false, true, static_cast<Pool::Pin&&>(pin),
+                                     false,     true};
+                    if (w.runtime.push(w.runtime.frames_[w.index][to], frame, to))
+                        ++w.frame_handoffs;
+                    else
+                        ++w.frame_drops;
+                }
+            }
+
+            void receive6(network::internet::Bytes bytes) {
+                network::internet::Ethernet ethernet;
+                if (ipv6 &&
+                    network::internet::ethernet(bytes, ethernet) == network::internet::Decode::okay)
+                    ipv6->receive(ethernet, nic::Client::now());
+            }
 
             bool send(dhcp4::Request request, internet::Mac hop) {
                 uint8_t frame[dhcp4::request_frame_size];
@@ -204,9 +326,8 @@ class Runtime {
                         dhcp4::receive_reply(eth, ip, udp, dhcp.identity(), dhcp.lease().address,
                                              reply) == dhcp4::Decode::okay)
                         dhcp.receive(reply, eth.source, nic::Client::now(), random());
-                } else if (eth.type == 0x0806 &&
-                           (eth.destination == dhcp.identity().mac ||
-                            eth.destination == dhcp4::broadcast_mac)) {
+                } else if (eth.type == 0x0806 && (eth.destination == dhcp.identity().mac ||
+                                                  eth.destination == dhcp4::broadcast_mac)) {
                     internet::Arp packet;
                     if (internet::arp(eth, packet) == internet::Decode::okay)
                         dhcp.observe_arp(packet, nic::Client::now());
@@ -231,6 +352,8 @@ class Runtime {
                   [](void* p) { static_cast<Worker*>(p)->runtime.notify_refiller(); }, this,
                   [](void*) { return nic::Client::now(); }),
               streams(i, r.tcp_directory_, *this, r.tokens_, &receive_pool),
+              server6(i, r.bindings6_, *this, r.tokens_),
+              streams6(i, r.tcp_directory6_, *this, r.tokens_, &receive_pool),
               resolver(*this, r.resolver_policy_) {
             if (!ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
@@ -284,6 +407,193 @@ class Runtime {
             return false;
         }
 
+        void refresh6() {
+            if (generation6 == __atomic_load_n(&runtime.generation6_, __ATOMIC_ACQUIRE))
+                return;
+            pthread_mutex_lock(&runtime.configuration6_lock_);
+            for (unsigned i = 0; i < 2; ++i)
+                configuration6[i] = runtime.configuration6_[i];
+            generation6 = __atomic_load_n(&runtime.generation6_, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&runtime.configuration6_lock_);
+            if (index)
+                for (unsigned i = 0; i < runtime.count_; ++i)
+                    if (links[i].ipv6)
+                        links[i].ipv6->snapshot(configuration6[i]);
+            auto owns = [&](Scoped6 address) { return local(address); };
+            server6.withdraw(owns, [&](socket::Message& m) { publish(m); });
+            streams6.withdraw(owns, [&](socket::Message& m) { publish(m); });
+        }
+
+        bool local(Scoped6 address) const {
+            if (address.address.loopback())
+                return loopback && !address.scope;
+            for (unsigned i = 0; i < runtime.count_; ++i) {
+                if (address.scope && address.scope != i + 2)
+                    continue;
+                const auto* local = configuration6[i].find(address.address);
+                if (local && local->usable() && nic::Client::now() < local->valid)
+                    return true;
+            }
+            return false;
+        }
+
+        bool select(Scoped6 destination, Scoped6 bound, Scoped6& source, unsigned& route) const {
+            if (destination.address.loopback()) {
+                if (!loopback || destination.scope || (bound && !bound.address.loopback()))
+                    return false;
+                source = {ipv6::loopback, 0};
+                route = 0;
+                return true;
+            }
+            const auto now = nic::Client::now();
+            bool found = false;
+            unsigned best_prefix = 0, best_metric = UINT32_MAX;
+            for (unsigned i = 0; i < runtime.count_; ++i) {
+                if ((destination.scope && destination.scope != i + 2) ||
+                    (bound.scope && bound.scope != i + 2))
+                    continue;
+                ipv6::Address next, selected;
+                unsigned prefix, metric;
+                if (!configuration6[i].route(destination.address, next, now, &prefix, &metric))
+                    continue;
+                if (bound) {
+                    const auto* local = configuration6[i].find(bound.address);
+                    if (!local || !local->usable() || now >= local->valid)
+                        continue;
+                    selected = bound.address;
+                } else if (!configuration6[i].source(destination.address, selected, now))
+                    continue;
+                if (!found || prefix > best_prefix ||
+                    (prefix == best_prefix && metric < best_metric)) {
+                    source = {selected, selected.link_local() ? i + 2 : 0};
+                    route = i;
+                    best_prefix = prefix;
+                    best_metric = metric;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        int send(unsigned route, Scoped6 source, Scoped6 destination, uint16_t source_port,
+                 uint16_t destination_port, internet::Bytes bytes) {
+            uint8_t packet[8192];
+            const auto size = ipv6::encode_udp(source.address, destination.address, source_port,
+                                               destination_port, bytes, packet, sizeof(packet));
+            if (!size)
+                return EMSGSIZE;
+            auto pin = pool.create(packet, size);
+            if (!pin)
+                return EAGAIN;
+            Output out{};
+            out.packet = static_cast<Pool::Pin&&>(pin);
+            out.protocol = 17;
+            out.interface = route;
+            out.source6 = source;
+            out.destination6 = destination;
+            out.ipv6 = true;
+            const auto owner = local(destination) ? index : index % runtime.groups_[route];
+            return runtime.push(runtime.output_[index][owner], out, owner) ? 0 : EAGAIN;
+        }
+
+        int send_atomic(unsigned route, Scoped6 source, Scoped6 destination, uint16_t source_port,
+                        uint16_t destination_port, internet::Bytes bytes) {
+            if (bytes.size > ipv6::minimum_mtu - 48)
+                return EMSGSIZE;
+            return send(route, source, destination, source_port, destination_port, bytes);
+        }
+
+        bool emit(Scoped6 source, Scoped6 destination, tcp::Header header, tcp::Options options,
+                  internet::Bytes bytes) {
+            Scoped6 selected;
+            unsigned route;
+            if (!select(destination, source, selected, route))
+                return false;
+            // SYN MSS reflects this link's current IPv6 MTU. An established
+            // connection also receives local EMSGSIZE below if RA shrinks it.
+            if (options.has_mss && !local(destination) && route < runtime.count_) {
+                const auto limit = configuration6[route].mtu() - 60;
+                if (options.mss > limit)
+                    options.mss = uint16_t(limit);
+            }
+            uint8_t packet[1460];
+            const auto size = tcp::encode(source.address, destination.address, header, options,
+                                          bytes, packet, sizeof(packet));
+            if (!size)
+                return false;
+            auto pin = pool.create(packet, size);
+            if (!pin)
+                return false;
+            Output out{};
+            out.packet = static_cast<Pool::Pin&&>(pin);
+            out.protocol = 6;
+            out.interface = route;
+            out.source6 = source;
+            out.destination6 = destination;
+            out.ipv6 = true;
+            const auto owner = local(destination) ? index : index % runtime.groups_[route];
+            return runtime.push(runtime.output_[index][owner], out, owner);
+        }
+
+        bool input6(unsigned interface, const ipv6::Packet& packet, uint64_t now) {
+            if (packet.next == 17) {
+                unsigned destination = 0;
+                const auto result = udp::route(
+                    packet, interface + 2, 1, pool, runtime.bindings6_, [&](unsigned to) {
+                        destination = to;
+                        return to < runtime.layout_.count() ? &runtime.input6_[index][to] : nullptr;
+                    });
+                if (result == Input::delivered)
+                    runtime.workers_[destination]->notify();
+                return result != Input::no_port;
+            }
+            tcp::Segment segment;
+            if (packet.next != 6 || tcp::decode(packet, segment) != internet::Decode::okay ||
+                !segment.header.source || !segment.header.destination)
+                return true;
+            tcp::Tuple6 tuple{
+                {packet.destination, packet.destination.link_local() ? interface + 2 : 0},
+                {packet.source, packet.source.link_local() ? interface + 2 : 0},
+                segment.header.destination,
+                segment.header.source};
+            tcp::Binding6 binding;
+            if (!runtime.tcp_directory6_.lookup(tuple, binding)) {
+                if (!(segment.header.flags & tcp::rst)) {
+                    if (now - reset_epoch >= tcp::second) {
+                        resets = 0;
+                        reset_epoch = now;
+                    }
+                    if (resets < 32) {
+                        ++resets;
+                        tcp::Header reset{tuple.local_port, tuple.peer_port, 0, 0, 0, 0, tcp::rst};
+                        if (segment.header.flags & tcp::ack)
+                            reset.sequence = segment.header.acknowledgement;
+                        else {
+                            reset.flags |= tcp::ack;
+                            reset.acknowledgement =
+                                segment.header.sequence + segment.sequence_length();
+                        }
+                        emit(tuple.local, tuple.peer, reset, {}, {});
+                    }
+                }
+                return true;
+            }
+            auto pin = pool.create(packet.payload.data, packet.payload.size);
+            if (!pin)
+                return true;
+            TcpInput delivery{};
+            delivery.endpoint = binding.endpoint;
+            delivery.packet = static_cast<Pool::Pin&&>(pin);
+            delivery.tuple6 = tuple;
+            delivery.ipv6 = true;
+            const auto owner =
+                binding.listener
+                    ? runtime.tcp_directory6_.flow_owner(tuple, runtime.layout_.count())
+                    : binding.owner;
+            (void)runtime.push(runtime.tcp_input_[index][owner], delivery, owner);
+            return true;
+        }
+
         uint64_t token() {
             return runtime.tokens_.take();
         }
@@ -313,11 +623,13 @@ class Runtime {
                     bool listed = false;
                     for (unsigned i = 0; i < lease.dns_count; ++i)
                         listed |= lease.dns[i] == server.address;
-                    if (!allowed || !listed || lease.phase(nic::Client::now()) == dhcp4::LeasePhase::expired)
+                    if (!allowed || !listed ||
+                        lease.phase(nic::Client::now()) == dhcp4::LeasePhase::expired)
                         return false;
                 }
                 internet::SelectedRoute selected;
-                if (!routes.local(1, server.address, server.learned_source, selected, &attachment) &&
+                if (!routes.local(1, server.address, server.learned_source, selected,
+                                  &attachment) &&
                     !routes.select(1, server.address, server.learned_source, selected, &attachment))
                     return false;
                 // Addresses are unique across attachments. Binding this source
@@ -326,6 +638,48 @@ class Runtime {
                 return true;
             }
             return false;
+        }
+
+        bool admit(const resolver::Server& server, Scoped6& source) {
+            if (server.address6.loopback()) {
+                if (!loopback || (server.link && (server.link != 1 || server.generation != 1)))
+                    return false;
+                source = {ipv6::loopback, 0};
+                return true;
+            }
+            const Scoped6 destination{server.address6,
+                                      server.address6.link_local() ? uint32_t(server.link) : 0};
+            if (!server.link) {
+                unsigned route;
+                return select(destination, {}, source, route);
+            }
+            for (unsigned i = 0; i < runtime.count_; ++i) {
+                if (runtime.attachments_[i].interface != server.link ||
+                    runtime.attachments_[i].generation != server.generation)
+                    continue;
+                ipv6::Address next;
+                const auto now = nic::Client::now();
+                if (!configuration6[i].route(server.address6, next, now))
+                    return false;
+                ipv6::Address selected;
+                if (!server.learned_source6.unspecified()) {
+                    const auto* local = configuration6[i].find(server.learned_source6);
+                    if (!local || !local->usable() || now >= local->valid)
+                        return false;
+                    selected = server.learned_source6;
+                } else if (!configuration6[i].source(server.address6, selected, now))
+                    return false;
+                source = {selected, selected.link_local() ? i + 2 : 0};
+                return true;
+            }
+            return false;
+        }
+
+        void request6(resolver::Transport transport, socket::Message& m, uint64_t now) {
+            if (transport == resolver::Transport::udp)
+                server6.request(m, true);
+            else
+                streams6.request(m, now, true);
         }
 
         void request(resolver::Transport transport, socket::Message& m, uint64_t now) {
@@ -348,7 +702,7 @@ class Runtime {
                  uint16_t destination_port, internet::Bytes bytes, bool atomic = false) {
             uint8_t packet[8192];
             const auto size = udp::encode(source, destination, source_port, destination_port, bytes,
-                                     packet, sizeof(packet));
+                                          packet, sizeof(packet));
             if (!size)
                 return EMSGSIZE;
             auto pin = pool.create(packet, size);
@@ -457,6 +811,75 @@ class Runtime {
                 ++w.frame_drops;
                 return;
             }
+            if (ethernet.type == 0x86dd) {
+                ipv6::Packet packet;
+                const auto decoded = ipv6::decode(ethernet.payload, packet);
+                if (decoded != ipv6::Decode::okay && decoded != ipv6::Decode::fragment) {
+                    ++w.frame_drops;
+                    return;
+                }
+                unsigned owner = 0;
+                bool broadcast = false;
+                const auto scope = [&](ipv6::Address address) {
+                    return Scoped6{address, address.link_local() ? link.interface + 2 : 0};
+                };
+                if (decoded == ipv6::Decode::fragment) {
+                    uint32_t hash = r.fragment_seed_ ^ packet.identification;
+                    for (unsigned i = 0; i < 16; i += 4) {
+                        hash = (hash ^ internet::read32(packet.source.bytes + i)) * 0x9e3779b1u;
+                        hash =
+                            (hash ^ internet::read32(packet.destination.bytes + i)) * 0x85ebca6bu;
+                    }
+                    owner = (hash ^ (hash >> 16)) % groups;
+                } else if (packet.next == 6) {
+                    tcp::Segment segment;
+                    if (tcp::decode(packet, segment) != internet::Decode::okay) {
+                        ++w.frame_drops;
+                        return;
+                    }
+                    const tcp::Tuple6 tuple{scope(packet.destination), scope(packet.source),
+                                            segment.header.destination, segment.header.source};
+                    tcp::Binding6 binding;
+                    owner = (r.tcp_directory6_.lookup(tuple, binding) && !binding.listener
+                                 ? binding.owner
+                                 : r.tcp_directory6_.flow_owner(tuple, r.layout_.count())) %
+                            groups;
+                } else if (packet.next == 17) {
+                    ipv6::Datagram datagram;
+                    udp::Binding6 binding;
+                    if (!ipv6::decode_udp(packet, datagram)) {
+                        ++w.frame_drops;
+                        return;
+                    }
+                    if (datagram.destination != autoconf::dhcp6::client_port &&
+                        r.bindings6_.lookup(1, scope(packet.destination), datagram.destination,
+                                            scope(packet.source), datagram.source, binding))
+                        owner = binding.owner % groups;
+                } else if (packet.next == 58 && packet.payload.size >= 8) {
+                    const auto type = packet.payload.data[0];
+                    // Per-queue neighbors and actual-output histories remain
+                    // private. Only queue zero answers ND or changes link policy.
+                    broadcast = type < 128 || (type >= 133 && type <= 136);
+                }
+                const auto first = broadcast ? 0 : owner, end = broadcast ? groups : owner + 1;
+                for (unsigned to = first; to < end; ++to) {
+                    if (to == w.index) {
+                        link.receive6(bytes);
+                        continue;
+                    }
+                    auto pin = w.pool.create(bytes.data, bytes.size);
+                    if (!pin) {
+                        ++w.frame_drops;
+                        continue;
+                    }
+                    FrameInput frame{link.interface, false, false, static_cast<Pool::Pin&&>(pin)};
+                    if (r.push(r.frames_[w.index][to], frame, to))
+                        ++w.frame_handoffs;
+                    else
+                        ++w.frame_drops;
+                }
+                return;
+            }
             bool broadcast = ethernet.type == 0x0806;
             bool dhcp = false;
             unsigned owner = 0;
@@ -495,8 +918,8 @@ class Runtime {
                     }
                     dhcp = link.dhcp_enabled && datagram.source == dhcp4::server_port &&
                            datagram.destination == dhcp4::client_port;
-                    if (!dhcp && r.bindings_.lookup(1, ip.destination, datagram.destination, ip.source,
-                                           datagram.source, binding))
+                    if (!dhcp && r.bindings_.lookup(1, ip.destination, datagram.destination,
+                                                    ip.source, datagram.source, binding))
                         owner = binding.owner % groups;
                 } else if (ip.protocol == 1 && ip.payload.size >= 8) {
                     broadcast = ip.payload.data[0] == 3 || ip.payload.data[0] == 11 ||
@@ -518,7 +941,8 @@ class Runtime {
                     ++w.frame_drops;
                     continue;
                 }
-                FrameInput frame{link.interface, passive, false, static_cast<Pool::Pin&&>(pin), dhcp};
+                FrameInput frame{link.interface, passive, false, static_cast<Pool::Pin&&>(pin),
+                                 dhcp};
                 if (r.push(r.frames_[w.index][to], frame, to))
                     ++w.frame_handoffs;
                 else
@@ -554,7 +978,8 @@ class Runtime {
         }
 
         void socket_request(socket::Message& m) {
-            const bool listener = streams.is_listener(m.request.endpoint);
+            const bool listener =
+                streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
                  (m.request.argument[0] == 3 || m.request.argument[0] == 4)) ||
                 resolver.contains(m.request.endpoint))
@@ -563,6 +988,14 @@ class Runtime {
                       m.request.argument[0] == 1) ||
                      streams.contains(m.request.endpoint))
                 streams.request(m, nic::Client::now());
+            else if ((m.request.operation == socket::Operation::create &&
+                      m.request.argument[0] == 5) ||
+                     streams6.contains(m.request.endpoint))
+                streams6.request(m, nic::Client::now());
+            else if ((m.request.operation == socket::Operation::create &&
+                      m.request.argument[0] == 6) ||
+                     server6.contains(m.request.endpoint))
+                server6.request(m);
             else
                 server.request(m);
             // Accept commit and close change tickets on remote flow owners.
@@ -583,8 +1016,11 @@ class Runtime {
                     stamp) {
                     if (phase == 2) {
                         for (auto& link : links)
-                            if (link.internet)
+                            if (link.internet) {
                                 link.internet->discard_output();
+                                if (link.ipv6)
+                                    link.ipv6->discard_output();
+                            }
                         for (unsigned from = 0; from < runtime.worker_count_; ++from) {
                             pending[from].packet.reset();
                             Output out;
@@ -593,6 +1029,9 @@ class Runtime {
                             Delivery<Pool> input;
                             while (runtime.input_[from][index].pop(input))
                                 input.payload.reset();
+                            udp::Delivery<Pool, IPv6Family> input6;
+                            while (runtime.input6_[from][index].pop(input6))
+                                input6.payload.reset();
                             TcpInput tcp;
                             while (runtime.tcp_input_[from][index].pop(tcp))
                                 tcp.packet.reset();
@@ -620,9 +1059,11 @@ class Runtime {
                         if (runtime.lease_withdrawal_) {
                             auto local = [&](uint32_t address) {
                                 internet::SelectedRoute current, selected;
-                                return (address >> 24) == 127 ? runtime.configuration_.loopback
-                                     : routes.local(1, address, 0, current) &&
-                                       next.local(1, address, 0, selected, &current.attachment);
+                                return (address >> 24) == 127
+                                           ? runtime.configuration_.loopback
+                                           : routes.local(1, address, 0, current) &&
+                                                 next.local(1, address, 0, selected,
+                                                            &current.attachment);
                             };
                             server.withdraw(local, [&](socket::Message& m) { publish(m); });
                             streams.withdraw(local, [&](socket::Message& m) { publish(m); });
@@ -644,13 +1085,21 @@ class Runtime {
                                 const bool enabled =
                                     management::dhcp_enabled(runtime.configured_, link.interface);
                                 link.dhcp_enabled = enabled;
-                                if (!index && link.dhcp_epoch != runtime.dhcp_epochs_[link.interface]) {
+                                if (!index &&
+                                    link.dhcp_epoch != runtime.dhcp_epochs_[link.interface]) {
                                     link.dhcp_epoch = runtime.dhcp_epochs_[link.interface];
-                                    const auto* record = runtime.configured_.link(link.interface + 2);
+                                    const auto* record =
+                                        runtime.configured_.link(link.interface + 2);
                                     internet::Mac mac;
                                     memcpy(mac.bytes, record->mac, sizeof(mac.bytes));
                                     link.dhcp.configure(enabled, mac, nic::Client::now(),
                                                         enabled ? random() : 0);
+                                }
+                                if (link.ipv6 && !index) {
+                                    const auto* record =
+                                        runtime.configured_.link(link.interface + 2);
+                                    link.ipv6->set_enabled(record->flags & TUNIX_NET_UP,
+                                                           nic::Client::now());
                                 }
                             }
                     }
@@ -665,9 +1114,26 @@ class Runtime {
         bool cross_step(unsigned kind, unsigned from, Output* pending) {
             switch (kind) {
             case 0: {
+                const bool first6 = input6_turn[from];
+                input6_turn[from] = !first6;
+                udp::Delivery<Pool, IPv6Family> six;
+                auto deliver6 = [&] {
+                    socket::Message message;
+                    server6.input(six, message);
+                    publish(message);
+                };
+                if (first6 && runtime.input6_[from][index].pop(six)) {
+                    deliver6();
+                    return true;
+                }
                 Delivery<Pool> input;
-                if (!runtime.input_[from][index].pop(input))
+                if (!runtime.input_[from][index].pop(input)) {
+                    if (!first6 && runtime.input6_[from][index].pop(six)) {
+                        deliver6();
+                        return true;
+                    }
                     return false;
+                }
                 socket::Message message;
                 server.input(input, message);
                 publish(message);
@@ -678,6 +1144,21 @@ class Runtime {
                 TcpInput stream;
                 if (!runtime.tcp_input_[from][index].pop(stream))
                     return false;
+                if (stream.ipv6) {
+                    ipv6::Packet packet;
+                    packet.source = stream.tuple6.peer.address;
+                    packet.destination = stream.tuple6.local.address;
+                    packet.next = 6;
+                    packet.payload = {stream.packet.data(), stream.packet.size()};
+                    tcp::Segment segment;
+                    if (tcp::decode(packet, segment) == internet::Decode::okay)
+                        streams6.input(stream.endpoint, stream.tuple6, segment, nic::Client::now());
+                    const auto origin = runtime.layout_.owner(stream.endpoint);
+                    if (origin != index && origin < runtime.layout_.count())
+                        runtime.workers_[origin]->notify();
+                    stream.packet.reset();
+                    return true;
+                }
                 internet::IPv4 ip;
                 ip.source = stream.tuple.peer;
                 ip.destination = stream.tuple.local;
@@ -698,6 +1179,17 @@ class Runtime {
                 if (!runtime.errors_[from][index].pop(error))
                     return false;
                 socket::Message message;
+                if (error.ipv6) {
+                    if (error.protocol == 6)
+                        streams6.error(error.endpoint,
+                                       {error.source6, error.peer6, error.local_port, error.port},
+                                       error.sequence, error.code, error.mtu);
+                    else {
+                        server6.error(error.endpoint, error.code, message, error.peer6, error.port);
+                        publish(message);
+                    }
+                    return true;
+                }
                 if (error.protocol == 6)
                     streams.error(error.endpoint,
                                   {error.source, error.peer, error.local_port, error.port},
@@ -715,9 +1207,20 @@ class Runtime {
                     return false;
                 if (frame.interface >= runtime.count_ || !links[frame.interface].internet)
                     fatal();
+                const network::internet::Bytes bytes{frame.packet.data(), frame.packet.size()};
+                if (frame.datagram && frame.ipv6) {
+                    links[frame.interface].ipv6->engine().receive_reassembled_error(
+                        bytes, nic::Client::now());
+                    frame.packet.reset();
+                    return true;
+                }
+                if (bytes.size >= 14 && network::internet::read16(bytes.data + 12) == 0x86dd) {
+                    links[frame.interface].receive6(bytes);
+                    frame.packet.reset();
+                    return true;
+                }
                 auto* internet = links[frame.interface].internet;
                 internet->tick(nic::Client::now());
-                const network::internet::Bytes bytes{frame.packet.data(), frame.packet.size()};
                 if (frame.datagram)
                     internet->receive_reassembled_error(bytes);
                 else {
@@ -735,6 +1238,37 @@ class Runtime {
                 if (!out.packet && runtime.output_[from][index].pop(out)) {
                     runtime.workers_[from]->notify();
                     work = true;
+                }
+                if (out.packet && out.ipv6) {
+                    const auto now = nic::Client::now();
+                    if (local(out.destination6)) {
+                        ipv6::Packet packet;
+                        packet.source = out.source6.address;
+                        packet.destination = out.destination6.address;
+                        packet.next = out.protocol;
+                        packet.payload = {out.packet.data(), out.packet.size()};
+                        input6(out.interface, packet, now);
+                    } else if (out.interface < runtime.count_ && links[out.interface].ipv6) {
+                        const auto result = links[out.interface].ipv6->send(
+                            out.source6.address, out.destination6.address, out.protocol,
+                            {out.packet.data(), out.packet.size()}, now);
+                        if (result == EAGAIN || result == ENOBUFS)
+                            return work;
+                        if (result) {
+                            // Submission already belongs to the socket engine;
+                            // dropping a local error would strand retransmission
+                            // at its old MSS after an MTU reduction.
+                            auto& link = links[out.interface];
+                            link.path_error(out.source6.address, out.destination6.address,
+                                            out.protocol, {out.packet.data(), out.packet.size()},
+                                            result == EMSGSIZE ? link.ipv6->engine().path_mtu(
+                                                                     out.destination6.address, now)
+                                                               : 0,
+                                            result);
+                        }
+                    }
+                    out.packet.reset();
+                    return true;
                 }
                 if (out.packet && local(out.destination)) {
                     internet::IPv4 packet{};
@@ -868,6 +1402,23 @@ class Runtime {
                     !link.internet->partition_ids(index, runtime.groups_[device]) ||
                     !link.transport->start())
                     fatal();
+                {
+                    link.ipv6 = allocate<ipv6::Controller<Link>>(link, !index);
+                    if (!link.ipv6)
+                        fatal();
+                    internet::Mac first;
+                    for (unsigned n = 0; n < 6; ++n)
+                        first.bytes[n] = uint8_t(runtime.macs_[0] >> (8 * n));
+                    link.ipv6->initialize(mac, device + 2, autoconf::dhcp6::Duid::ethernet(first),
+                                          nic::Client::now());
+                    if (!link.ipv6->engine().partition_ids(index, runtime.groups_[device]))
+                        fatal();
+                    const auto* record = runtime.configured_.link(device + 2);
+                    if (!index)
+                        link.ipv6->set_enabled(record && (record->flags & TUNIX_NET_UP),
+                                               nic::Client::now());
+                    link.changed();
+                }
                 link.internet->id_history(ids);
                 link.internet->udp_input(this, input);
                 link.internet->tcp_input(this, tcp_input);
@@ -897,6 +1448,7 @@ class Runtime {
                     recovery_fenced = true;
                 }
                 configuration_boundary(pending);
+                refresh6();
                 receive_pool.collect();
                 // These cache operations cannot allocate or wait. Growth/fresh
                 // handshakes take only backing already prefaulted by refiller.
@@ -916,10 +1468,16 @@ class Runtime {
                          __atomic_load_n(&runtime.receive_max_, __ATOMIC_ACQUIRE), target,
                          __atomic_load_n(&runtime.receive_auto_, __ATOMIC_ACQUIRE)}))
                     fatal();
+                if (!streams6.receive_policy(
+                        {target < 65535 ? target : 65535,
+                         __atomic_load_n(&runtime.receive_max_, __ATOMIC_ACQUIRE), target,
+                         __atomic_load_n(&runtime.receive_auto_, __ATOMIC_ACQUIRE)}))
+                    fatal();
                 const auto delay = __atomic_load_n(&runtime.ack_delay_us_, __ATOMIC_ACQUIRE);
                 const auto windows = __atomic_load_n(&runtime.coalesce_windows_, __ATOMIC_ACQUIRE);
                 if (delay != ack_delay_applied || windows != windows_applied) {
                     streams.ack_policy(uint64_t(delay) * 1000, windows, nic::Client::now());
+                    streams6.ack_policy(uint64_t(delay) * 1000, windows, nic::Client::now());
                     ack_delay_applied = delay;
                     windows_applied = windows;
                 }
@@ -930,6 +1488,8 @@ class Runtime {
                 // Earliest real protocol deadline at turn entry. Zero means
                 // immediate local work, not a timer, and is excluded.
                 auto due = streams.next_deadline();
+                if (streams6.next_deadline() < due)
+                    due = streams6.next_deadline();
                 for (const auto& link : links)
                     if (link.internet) {
                         const auto next = link.internet->next_deadline();
@@ -973,6 +1533,7 @@ class Runtime {
                     [&] {
                         const auto now = nic::Client::now();
                         streams.tick(now, [&](socket::Message& m) { publish(m); });
+                        streams6.tick(now, [&](socket::Message& m) { publish(m); });
                         for (auto& link : links)
                             if (link.internet)
                                 link.internet->tick(now);
@@ -1088,10 +1649,14 @@ class Runtime {
                 // Idle protocol modules add no clock reads or ledger scans to
                 // ordinary packet traffic. New admission refreshes cold policy.
                 if (!resolver.drained())
-                    work |=
-                        resolver.turn(maintenance_now, [&](socket::Message& m) { publish(m); });
+                    work |= resolver.turn(maintenance_now, [&](socket::Message& m) { publish(m); });
                 pool.collect();
                 server.refresh([&](socket::Message& m) { publish(m); });
+                server6.refresh([&](socket::Message& m) { publish(m); });
+                streams6.tick(maintenance_now, [&](socket::Message& m) { publish(m); });
+                for (auto& link : links)
+                    if (link.ipv6)
+                        link.ipv6->tick(maintenance_now);
                 streams.tick(maintenance_now, [&](socket::Message& m) { publish(m); });
                 // An idle owner observes closure in its combined wait. Under
                 // sustained traffic, bound lifetime checks too: one busy NIC
@@ -1116,10 +1681,15 @@ class Runtime {
                     break;
                 if (!work) {
                     uint64_t deadline = streams.next_deadline();
+                    if (streams6.next_deadline() < deadline)
+                        deadline = streams6.next_deadline();
+                    for (const auto& link : links)
+                        if (link.ipv6 && link.ipv6->deadline() < deadline)
+                            deadline = link.ipv6->deadline();
                     if (resolver.next_deadline() < deadline)
                         deadline = resolver.next_deadline();
                     for (const auto& out : pending)
-                        if (out.packet && out.protocol != 6 && !out.atomic) {
+                        if (out.packet && !out.ipv6 && out.protocol != 6 && !out.atomic) {
                             const auto retry =
                                 ids.retry_deadline(1, out.source, nic::Client::now());
                             if (retry < deadline)
@@ -1190,6 +1760,8 @@ class Runtime {
                 link.internet->shutdown();
                 if (!link.transport->retire() || !link.client.close_clean())
                     fatal();
+                dispose(link.ipv6);
+                link.ipv6 = nullptr;
                 dispose(link.transport);
                 dispose(link.internet);
                 link.transport = nullptr;
@@ -1201,6 +1773,12 @@ class Runtime {
     resolver::Policy resolver_policy_;
     Bindings<> bindings_;
     tcp::Directory<> tcp_directory_;
+    udp::Bindings<16, 64, IPv6Family> bindings6_;
+    tcp::Directory<16, 64, 1024, IPv6Family> tcp_directory6_;
+    pthread_mutex_t configuration6_lock_ = PTHREAD_MUTEX_INITIALIZER;
+    ipv6::Configuration configuration6_[2];
+    uint64_t generation6_ = 1;
+    bool families_dirty_{};
     Tokens tokens_;
     const socket::OwnerLayout layout_;
     const unsigned count_, worker_count_;
@@ -1211,6 +1789,7 @@ class Runtime {
     management::Configuration configuration_;
     management::Configuration configured_;
     dhcp4::Lease leases_[2]{};
+    autoconf::dhcp6::Lease leases6_[2]{};
     uint64_t dhcp_epochs_[2]{};
     bool lease_withdrawal_{};
     runtime::OwnerQueue<LeaseUpdate, 4> lease_updates_;
@@ -1229,6 +1808,7 @@ class Runtime {
     uint64_t macs_[2]{};
     runtime::OwnerQueue<socket::Message*, 32> commands_[16];
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
+    runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
     runtime::OwnerMatrix<Output, 32> output_;
     runtime::OwnerMatrix<FrameInput, 32> frames_;
@@ -1391,8 +1971,8 @@ class Runtime {
                     if (!lease.address || lease.expires_at <= now || n >= lease.dns_count)
                         continue;
                     const auto* link = base.link(i + 2);
-                    learned[servers++] = {{lease.dns[n], 53, 0, link->interface_id,
-                                          link->attachment}, lease.address};
+                    learned[servers++] = {
+                        {lease.dns[n], 53, 0, link->interface_id, link->attachment}, lease.address};
                 }
             configured_ = base;
             configuration_ = prepared;
@@ -1400,6 +1980,8 @@ class Runtime {
             lease_withdrawal_ = withdrawal;
             ++configuration_generation_;
             configuration_phase(3);
+            if (!__atomic_add_fetch(&generation6_, 1ull, __ATOMIC_RELEASE))
+                workers_[0]->fatal();
             publish_families();
             lease_withdrawal_ = false;
         }
@@ -1408,8 +1990,150 @@ class Runtime {
         return error;
     }
 
+    unsigned manage6(tunix_net_message& message, unsigned rights) {
+        auto& request = message.ipv6;
+        if (request.operation > TU_NET_IPV6_REPLACE_MANUAL || request.count > 48 || message.count ||
+            message.flags || message.reserved || request.interface_id > count_ + 1)
+            return EINVAL;
+        const bool mutation = request.operation != TU_NET_IPV6_SHOW;
+        if (mutation &&
+            (!(rights & TUNIX_NET_CONFIGURE) || request.interface_id <= 1 || message.cursor))
+            return EPERM;
+        configuration_phase(1);
+        const auto generation = __atomic_load_n(&generation6_, __ATOMIC_ACQUIRE);
+        unsigned error = 0;
+        if ((mutation || message.cursor || message.generation) && message.generation != generation)
+            error = EAGAIN;
+        const unsigned device = request.interface_id > 1 ? request.interface_id - 2 : 0;
+        if (!error && request.interface_id &&
+            request.attachment != (request.interface_id == 1 ? 1 : attachments_[device].generation))
+            error = EAGAIN;
+        if (!error && mutation) {
+            configuration_phase(2); // Discard unsent work and prove old NIC TX retirement.
+            auto* controller = workers_[0]->links[device].ipv6;
+            if (!controller)
+                error = ENODEV;
+            else {
+                error = management::edit_ipv6(request, *controller, nic::Client::now());
+                if (!error)
+                    controller->changed();
+            }
+        } else if (!error) {
+            const auto begin = message.cursor;
+            uint64_t ordinal = 0;
+            request.count = 0;
+            const auto now = nic::Client::now();
+            if (configuration_.loopback && request.interface_id <= 1) {
+                tunix_net_ipv6_record local{};
+                local.interface_id = local.attachment = 1;
+                local.kind = TU_NET_ADDRESS;
+                local.flags = 2 | 1 << 8; // Preferred, builtin/manual origin.
+                local.address[15] = 1;
+                local.prefix = 128;
+                local.mtu = 65535;
+                local.preferred_until = local.valid_until = UINT64_MAX;
+                if (ordinal++ >= begin)
+                    request.records[request.count++] = local;
+            }
+            for (unsigned i = 0; i < count_; ++i) {
+                if (request.interface_id && request.interface_id != i + 2)
+                    continue;
+                const auto* controller = workers_[0]->links[i].ipv6;
+                if (!controller)
+                    continue;
+                if (request.interface_id) {
+                    request.mode = controller->policy();
+                    request.state = unsigned(controller->client().state());
+                    request.renew_at = controller->client().lease().renew_at;
+                    request.rebind_at = controller->client().lease().rebind_at;
+                }
+                management::inspect_ipv6(controller->configuration(), i + 2,
+                                         attachments_[i].generation, now,
+                                         [&](const tunix_net_ipv6_record& record) {
+                                             if (ordinal++ >= begin && request.count < 48)
+                                                 request.records[request.count++] = record;
+                                         });
+            }
+            message.cursor = begin + request.count < ordinal ? begin + request.count : 0;
+        }
+        message.generation = __atomic_load_n(&generation6_, __ATOMIC_ACQUIRE);
+        configuration_phase(0);
+        return error;
+    }
+
+    // Called only by the IPv6 control owner, or while that owner is paused.
+    void publish_learned6() {
+        resolver::Server learned[8]{};
+        unsigned count = 0;
+        const auto now = nic::Client::now();
+        for (unsigned n = 0; n < 8 && count < 8; ++n)
+            for (unsigned i = 0; i < count_ && count < 8; ++i) {
+                const auto& lease = leases6_[i];
+                if (n >= lease.dns_count)
+                    continue;
+                ipv6::Address source;
+                bool available = lease.count == 0;
+                for (unsigned a = 0; a < lease.count; ++a)
+                    if (now < lease.addresses[a].valid_until) {
+                        source = lease.addresses[a].address;
+                        available = true;
+                        break;
+                    }
+                if (!available)
+                    continue;
+                auto& server = learned[count++];
+                server.address = 0;
+                server.port = 53;
+                server.link = attachments_[i].interface;
+                server.generation = attachments_[i].generation;
+                server.address6 = lease.dns[n];
+                server.learned_source6 = source;
+                server.ipv6 = true;
+            }
+        resolver::Policy::LearnedSuffix suffixes[12];
+        unsigned suffix_count = 0;
+        auto suffix = [&](unsigned i, const resolver::Name& name) {
+            if (suffix_count < 12)
+                suffixes[suffix_count++] = {attachments_[i].interface, attachments_[i].generation,
+                                            name};
+        };
+        for (unsigned i = 0; i < count_; ++i) {
+            const auto& lease = leases6_[i];
+            for (unsigned n = 0; n < lease.search_count; ++n)
+                suffix(i, lease.searches[n]);
+            const auto* controller = workers_[0]->links[i].ipv6;
+            if (!controller)
+                continue;
+            controller->router_dns().servers(now, [&](ipv6::Address address) {
+                if (count == 8)
+                    return;
+                for (unsigned n = 0; n < count; ++n)
+                    if (learned[n].link == attachments_[i].interface &&
+                        learned[n].address6 == address)
+                        return;
+                auto& server = learned[count++];
+                server.port = 53;
+                server.link = attachments_[i].interface;
+                server.generation = attachments_[i].generation;
+                server.address6 = address;
+                server.ipv6 = true;
+            });
+            controller->router_dns().searches(now,
+                                              [&](const resolver::Name& name) { suffix(i, name); });
+        }
+        resolver_policy_.replace_learned6(learned, suffixes, suffix_count);
+        notify_all();
+    }
+
     void publish_families() {
-        const auto mask = configuration_.routes.address_count() ? TUNIX_NET_FAMILY_IPV4 : 0;
+        unsigned mask = configuration_.routes.address_count() ? TUNIX_NET_FAMILY_IPV4 : 0;
+        pthread_mutex_lock(&configuration6_lock_);
+        for (const auto& config : configuration6_)
+            config.visit([&](const ipv6::Configuration::Local& local) {
+                if (local.usable() && !local.address.link_local())
+                    mask |= TUNIX_NET_FAMILY_IPV6;
+            });
+        pthread_mutex_unlock(&configuration6_lock_);
         if (control(socket::Control::publish_families, nullptr, mask) < 0)
             workers_[0]->fatal();
     }
@@ -1429,7 +2153,8 @@ class Runtime {
             if (!error && update.lease.address && update.lease.expires_at <= nic::Client::now())
                 error = ETIMEDOUT;
             if (!error && (update.lease.address || leases_[i].address))
-                error = publish_configuration(configured_, proposed, effective, !update.lease.address);
+                error =
+                    publish_configuration(configured_, proposed, effective, !update.lease.address);
             if (error && !update.lease.address)
                 workers_[0]->fatal(); // Removing a contribution must fit its admitted base.
             if (error)
@@ -1444,8 +2169,8 @@ class Runtime {
     int manage_dhcp(tunix_net_message& m, bool configure) {
         auto& d = m.dhcp4;
         if (m.count || m.cursor || m.quiet_remaining_ns || d.operation > TU_NET_DHCP4_RELEASE ||
-            d.state || d.address || d.server || d.prefix || d.mtu || d.renew_at ||
-            d.rebind_at || d.expires_at || d.dns_count || d.reserved)
+            d.state || d.address || d.server || d.prefix || d.mtu || d.renew_at || d.rebind_at ||
+            d.expires_at || d.dns_count || d.reserved)
             return EINVAL;
         for (auto address : d.dns)
             if (address)
@@ -1509,13 +2234,55 @@ class Runtime {
             result.error = EINVAL;
             return;
         }
+        if (m.operation == TU_NET_IPV6) {
+            result.error = manage6(m, request.argument[0]);
+            if (!result.error)
+                result.payload_bytes = sizeof(m);
+            return;
+        }
         if (m.operation == TU_NET_DHCP4) {
             result.error = manage_dhcp(m, request.argument[0] & TUNIX_NET_CONFIGURE);
             if (!result.error)
                 result.payload_bytes = sizeof(m);
             return;
         }
+        if (m.operation == TU_NET_RESOLVER6) {
+            auto& policy = m.resolver6;
+            if (m.count || m.cursor || m.generation || m.quiet_remaining_ns ||
+                policy.version != 2 || policy.size != sizeof(policy) ||
+                policy.policy.operation > 1) {
+                result.error = EINVAL;
+                return;
+            }
+            if (!policy.policy.operation)
+                resolver_policy_.snapshot6(policy);
+            else if (!(request.argument[0] & TUNIX_NET_CONFIGURE))
+                result.error = EPERM;
+            else {
+                for (unsigned i = 0; i < policy.policy.count && i < 8; ++i) {
+                    const auto& server = policy.policy.servers[i];
+                    if (!server.interface_id)
+                        continue;
+                    const auto* link = configuration_.link(server.interface_id);
+                    if (!link || link->attachment != server.attachment) {
+                        result.error = EAGAIN;
+                        break;
+                    }
+                }
+                if (!result.error)
+                    result.error = resolver_policy_.replace6(policy);
+                if (!result.error)
+                    notify_all();
+            }
+            if (!result.error)
+                result.payload_bytes = sizeof(m);
+            return;
+        }
         if (m.operation == TU_NET_RESOLVER) {
+            if (resolver_policy_.has_ipv6()) {
+                result.error = EAFNOSUPPORT;
+                return;
+            }
             if (m.count || m.cursor || m.generation || m.quiet_remaining_ns ||
                 m.resolver.operation > 1)
                 result.error = EINVAL;
@@ -1735,7 +2502,8 @@ class Runtime {
                         else if (key == receive_denied_key)
                             t.value += pool.growth_denied();
                         else if (key == receive_queued_key)
-                            t.value += workers_[i]->streams.receive_occupied();
+                            t.value += workers_[i]->streams.receive_occupied() +
+                                       workers_[i]->streams6.receive_occupied();
                         else if (key == receive_zero_key)
                             t.value += pool.zero_windows();
                         else if (key == receive_refill_work_key)
@@ -1834,7 +2602,8 @@ class Runtime {
                                 memcpy(record.mac, entry.mac.bytes, 6);
                             });
             } else {
-                const auto& view = m.operation == TU_NET_CONFIG_SNAPSHOT ? configured_ : configuration_;
+                const auto& view =
+                    m.operation == TU_NET_CONFIG_SNAPSHOT ? configured_ : configuration_;
                 m.count = view.count;
                 memcpy(m.records, view.records, sizeof(m.records));
                 for (unsigned n = 0; n < m.count; ++n)
@@ -1864,6 +2633,8 @@ class Runtime {
             // the predicate and prevents parking. Waking only after wait would
             // strand a request whose kick arrived before our first capture.
             r.apply_lease_updates();
+            if (__atomic_exchange_n(&r.families_dirty_, false, __ATOMIC_ACQ_REL))
+                r.publish_families();
             r.notify_all();
             auto* message = allocate<socket::Message>();
             if (!message)
@@ -1918,6 +2689,7 @@ class Runtime {
 public:
     explicit Runtime(unsigned count, unsigned owners = 2)
         : bindings_(arc4random()), tcp_directory_((uint64_t(arc4random()) << 32) | arc4random()),
+          bindings6_(arc4random()), tcp_directory6_((uint64_t(arc4random()) << 32) | arc4random()),
           tokens_(1, owners), layout_(owners), count_(count),
           worker_count_(count > owners ? count : owners) {}
 
@@ -1925,9 +2697,10 @@ public:
         if (!layout_.count() || count_ > 2 ||
             pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) ||
             !CPU_COUNT(&allowed_) || !input_.initialize(worker_count_) ||
-            !tcp_input_.initialize(worker_count_) || !output_.initialize(worker_count_) ||
-            !errors_.initialize(worker_count_) || !frames_.initialize(worker_count_) ||
-            dispatcher_event_.initialize(true) || refiller_event_.initialize(true))
+            !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
+            !output_.initialize(worker_count_) || !errors_.initialize(worker_count_) ||
+            !frames_.initialize(worker_count_) || dispatcher_event_.initialize(true) ||
+            refiller_event_.initialize(true))
             _exit(1);
         // Snapshot real negotiated hardware groups before workers become visible.
         // This temporary connection is retired completely before group zero is
@@ -2088,6 +2861,9 @@ public:
                 Delivery<Pool> in;
                 while (input_[from][to].pop(in)) {
                 }
+                udp::Delivery<Pool, IPv6Family> six;
+                while (input6_[from][to].pop(six)) {
+                }
                 TcpInput stream;
                 while (tcp_input_[from][to].pop(stream)) {
                 }
@@ -2099,10 +2875,13 @@ public:
                 }
             }
         tcp_directory_.close_listeners();
+        tcp_directory6_.close_listeners();
         for (unsigned i = 0; i < worker_count_; ++i) {
             auto* w = workers_[i];
             w->server.clear();
             w->streams.clear();
+            w->server6.clear();
+            w->streams6.clear();
             w->receive_pool.close();
         }
         __atomic_store_n(&refiller_stop_, true, __ATOMIC_RELEASE);

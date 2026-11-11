@@ -52,7 +52,8 @@ struct NoSynTicket {
  * cache or listener budget drops SYNs; there is no unbounded fallback list.
  * The caller supplies unpredictable ISS values and authenticated listener IDs.
  * Output copies synchronously and never calls back into the cache. */
-template <unsigned Capacity = 64, class Ticket = NoSynTicket> class SynCache {
+template <unsigned Capacity = 64, class Ticket = NoSynTicket, class Family = IPv4Family> class SynCache {
+    using Tuple = BasicTuple<Family>;
 public:
     struct Entry {
         Tuple tuple;
@@ -81,12 +82,13 @@ public:
 
 private:
     Entry entries_[Capacity]{};
+    unsigned occupied_{}; // Owner-only; avoids scanning an unused protocol family.
 
     template <class Output> bool emit(Entry& e, uint64_t now, Output& output) {
         Header h{e.tuple.local_port, e.tuple.peer_port, e.iss, e.irs + 1, uint16_t(e.receive.initial), 0, syn | ack};
         Options o;
         o.has_mss = true;
-        o.mss = 1460;
+        o.mss = 1500 - Family::ip_header - 20;
         o.has_scale = e.scaling;
         o.scale = e.receive.scale();
         o.has_timestamp = e.timestamps;
@@ -101,6 +103,7 @@ private:
 
 public:
     unsigned size(uint64_t listener = 0) const {
+        if (!listener) return occupied_;
         unsigned count = 0;
         for (const auto& e : entries_)
             count += e.used && (!listener || e.listener == listener);
@@ -161,13 +164,14 @@ public:
                 e.irs = s.header.sequence;
                 e.window = s.header.window;
                 e.receive = receive;
-                e.mss = s.options.has_mss && s.options.mss ? s.options.mss : 536;
+                e.mss = s.options.has_mss && s.options.mss ? s.options.mss : Family::default_mss;
                 e.scaling = s.options.has_scale;
                 e.scale = e.scaling ? s.options.scale : 0;
                 e.timestamps = s.options.has_timestamp;
                 e.timestamp = e.timestamps ? s.options.timestamp : 0;
                 e.sack = s.options.sack_permitted;
                 e.used = true;
+                ++occupied_;
                 e.expires = deadline(now, 75 * second);
                 e.retry = deadline(now, second);
                 // A full output lane retains a single prepaid cache entry.
@@ -178,6 +182,7 @@ public:
     }
 
     void erase(Entry& e) {
+        if (e.used) --occupied_;
         e = {};
     }
 
@@ -208,6 +213,7 @@ public:
     }
 
     uint64_t next_deadline() const {
+        if (!occupied_) return UINT64_MAX;
         uint64_t result = UINT64_MAX;
         for (const auto& e : entries_)
             if (e.used) {
@@ -220,6 +226,7 @@ public:
     }
 
     template <class Output> void tick(uint64_t now, Output& output) {
+        if (!occupied_) return;
         for (auto& e : entries_) {
             if (!e.used)
                 continue;

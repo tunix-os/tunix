@@ -60,11 +60,12 @@ bool equal(const char* a, const char* b) {
     return *a == *b;
 }
 
-/** Bounded URL parser: no credentials, fragments, IPv6 or URL escaping.
+/** Bounded URL parser: no credentials, fragments or URL escaping.
  * Keep the original authority (including port) for the HTTP Host field. */
 struct Url {
     char authority[256]{}, host[256]{}, target[4096]{};
     unsigned port = 80;
+    bool literal6{};
 
     bool parse(const char* value) {
         if (strncmp(value, "http://", 7))
@@ -74,16 +75,33 @@ struct Url {
         if (!n || n >= sizeof(authority))
             return false;
         memcpy(authority, value, n);
-        memcpy(host, value, n);
-        for (const char* p = authority; *p; ++p)
-            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                  (*p >= '0' && *p <= '9') || *p == '-' || *p == '.' || *p == ':'))
-                return false;
-        if (char* colon = strchr(host, ':')) {
-            *colon++ = 0;
+        const char* port_text = nullptr;
+        if (*value == '[') {
+            const char* close = static_cast<const char*>(memchr(value, ']', n));
+            if (!close || close == value + 1 || (close != value + n - 1 && close[1] != ':')) return false;
+            const auto length = size_t(close - value - 1);
+            memcpy(host, value + 1, length);
+            in6_addr address;
+            if (inet_pton(AF_INET6, host, &address) != 1) return false;
+            literal6 = true;
+            if (close != value + n - 1) port_text = close + 2;
+        } else {
+            memcpy(host, value, n);
+            for (const char* p = authority; *p; ++p)
+                if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                      (*p >= '0' && *p <= '9') || *p == '-' || *p == '.' || *p == ':')) return false;
+            if (char* colon = strchr(host, ':')) {
+                *colon = 0;
+                port_text = value + (colon - host) + 1;
+            }
+        }
+        if (port_text) {
+            char text[6]{};
+            const auto length = size_t(value + n - port_text);
+            if (!length || length >= sizeof(text)) return false;
+            memcpy(text, port_text, length);
             uint64_t parsed;
-            if (!number(colon, parsed) || !parsed || parsed > 65535)
-                return false;
+            if (!number(text, parsed) || !parsed || parsed > 65535) return false;
             port = unsigned(parsed);
         }
         if (!*host)
@@ -395,6 +413,7 @@ bool chunks(Reader& input, Sink& output, uint64_t& total) {
 int httpget_main(int argc, char** argv) {
     const char* output = nullptr;
     const char* address = nullptr;
+    int family = AF_UNSPEC;
     const char* url_text = nullptr;
     // Coalesce small direct-socket receives into aligned filesystem writes.
     uint64_t timeout = 30, write_buffer = 65536;
@@ -411,11 +430,15 @@ int httpget_main(int argc, char** argv) {
         }
         if (!strcmp(argv[i], "--help")) {
             puts(
-                "usage: httpget [-o FILE] [--address IPv4] [--timeout SECONDS] http://HOST[:PORT]/PATH");
+                "usage: httpget [-4|-6] [-o FILE] [--address IP] [--timeout SECONDS] http://HOST[:PORT]/PATH");
             puts("Diagnostics: --stats --discard --write-buffer BYTES (0..1048576; default 65536)");
-            puts("Hostnames resolve automatically. --address overrides DNS with a numeric IPv4 address.");
+            puts("Hostnames resolve automatically. --address overrides DNS with a numeric IPv4/IPv6 address.");
             puts("Plain HTTP only. No redirects, resume, authentication or decompression.");
             return 0;
+        }
+        if (!strcmp(argv[i], "-4") || !strcmp(argv[i], "-6")) {
+            family = argv[i][1] == '4' ? AF_INET : AF_INET6;
+            continue;
         }
         if ((!strcmp(argv[i], "-o") || !strcmp(argv[i], "--address") ||
              !strcmp(argv[i], "--timeout") || !strcmp(argv[i], "--write-buffer")) &&
@@ -455,9 +478,9 @@ int httpget_main(int argc, char** argv) {
     } resolved;
 
     addrinfo hints{};
-    hints.ai_family = AF_INET;
+    hints.ai_family = family;
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags = AI_NUMERICSERV | (address ? AI_NUMERICHOST : 0);
+    hints.ai_flags = AI_NUMERICSERV | (address || url.literal6 ? AI_NUMERICHOST : AI_ADDRCONFIG);
     char port_text[6];
     snprintf(port_text, sizeof(port_text), "%u", url.port);
     const int lookup = getaddrinfo(address ? address : url.host, port_text, &hints, &resolved.list);

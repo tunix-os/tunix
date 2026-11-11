@@ -80,7 +80,8 @@ on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatte
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
 and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT and
 acquires its address, gateway and DNS using DHCPv4. `DEMO_DHCP=0` selects the
-static NAT policy. `QEMU_NETWORK=isolated` selects the isolated hub.
+static IPv4 NAT policy. Fresh NAT roots also enable IPv6 router discovery and
+SLAAC. `QEMU_NETWORK=isolated` selects the isolated hub.
 Boot self-tests, scheduler debug
 checks, benchmarks, and the root mutation fixture are disabled; normal info/error
 logs and runtime safety checks remain. Focus the QEMU window to type commands.
@@ -458,7 +459,9 @@ and EDU grants remain explicit opt-in emulator tests. `test-pci-catalog`, `test-
 The first [userspace NIC driver](docs/nic.md) targets the Intel 82574L interface
 through QEMU e1000e. `make -j2 test-nic` and `test-nic-uefi` exercise raw Ethernet
 TX/RX and service replacement under VT-d. The separate `network-srv` implements
-ARP, IPv4, ICMP, UDP and TCP behind native socket descriptors. Protected physical
+ARP/IPv4 and IPv6 ND/SLAAC/ICMP, UDP and TCP behind native socket descriptors,
+with DNS and DHCPv4/v6 clients. See [IPv6 and DHCPv6](docs/network-ipv6.md) for
+scoped sockets, configuration and the supported endpoint-stack subset. Protected physical
 NIC handoff remains gated.
 
 [Platform adapters and controller protocols](docs/platform-drivers.md) describe

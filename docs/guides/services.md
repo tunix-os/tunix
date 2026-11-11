@@ -10,6 +10,7 @@ detailed contracts.
 - @subpage md_docs_2httpget "Plain HTTP downloads"
 - @subpage md_docs_2network-udp "UDP sockets and network contexts"
 - @subpage md_docs_2network-tcp "TCP adaptation"
+- @subpage md_docs_2network-ipv6 "IPv6, Neighbor Discovery and DHCPv6"
 - @subpage md_docs_2network-dns "DNS resolver and native requests"
 - @subpage md_docs_2tcp-ack "TCP ACK and receive-window policy"
 - @subpage md_docs_2network-direct "Direct socket I/O"

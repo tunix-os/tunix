@@ -4,9 +4,9 @@ Libc supplies `<netinet/in.h>`, `<arpa/inet.h>` and `<netdb.h>` with IPv4/IPv6
 address types, byte-order conversions, `inet_pton`/`inet_ntop`, legacy
 `inet_aton`/`inet_addr`/`inet_ntoa`, and `getaddrinfo`/`getnameinfo`.
 These source interfaces do not establish Linux/BSD binary ABI compatibility.
-The separate [UDP socket layer](network-udp.md) supplies IPv4 datagram I/O through
+The separate [UDP socket layer](network-udp.md) supplies IPv4 and IPv6 datagram I/O through
 an explicitly selected provider. [TCP](network-tcp.md) and the
-[DNS resolver](network-dns.md) are integrated; IPv6 packet I/O remains pending.
+[DNS resolver](network-dns.md) and [IPv6/DHCPv6](network-ipv6.md) are integrated.
 
 ## Conversion contracts
 
@@ -47,7 +47,7 @@ When both families are needed, libc uses one coupled A/AAAA request. Both
 questions use the same candidate and DNS scope; a positive answer remains usable
 when the other family fails. IPv6 results precede IPv4. AF_INET6
 with AI_V4MAPPED returns mapped IPv4 when AAAA has no usable answer, or with
-AI_ALL includes both. This is not full RFC 6724 sorting or IPv6 connectivity.
+AI_ALL includes both. This is not full RFC 6724 sorting. IPv6 connectivity depends on the selected provider's admitted addresses and routes; IPv4-mapped socket endpoints are not supported.
 Search uses the provider's scoped domain policy and one request-wide deadline;
 terminal-dot inputs remain absolute. AI_ADDRCONFIG reads configured non-loopback
 families from the selected provider and avoids queries for absent families.

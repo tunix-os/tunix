@@ -7,7 +7,8 @@ tuning and [static DNS policy](network-dns.md), then applies
 inherit socket use. Configuration authority requires a separate grant.
 Without NICs the service provides loopback. The initial provider admits up to
 two NICs. Init delegates its one optional NIC. Live interface configuration
-supports static and DHCPv4 address policy.
+supports static and DHCPv4 address policy, plus independent
+[IPv6 SLAAC/static/DHCPv6 policy](network-ipv6.md).
 
 See [plain HTTP downloads](httpget.md) for the native `httpget` utility and opt-in
 QEMU NAT configuration.

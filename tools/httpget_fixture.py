@@ -40,8 +40,10 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 @contextlib.contextmanager
-def server():
-    instance = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+def server(ipv6=False):
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
+    instance = Server(('::1' if ipv6 else '127.0.0.1', 0), Handler)
     thread = threading.Thread(target=instance.serve_forever, daemon=True)
     thread.start()
     try:
@@ -52,10 +54,10 @@ def server():
         thread.join()
 
 @contextlib.contextmanager
-def dns_server():
+def dns_server(ipv6=False):
     """Controlled DNS over the actual guest NIC/NAT path, with no external DNS."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(('127.0.0.1', 0))
+    sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(('::1' if ipv6 else '127.0.0.1', 0))
     sock.settimeout(.1)
     stop = threading.Event()
     queries = []
@@ -76,10 +78,20 @@ def dns_server():
                 at += 1
                 kind, klass = struct.unpack_from('!HH', packet, at)
                 at += 4
-                assert b'.'.join(labels) == b'tunix-http.test' and klass == 1 and kind == 1
+                assert b'.'.join(labels) == b'tunix-http.test' and klass == 1 and kind in (1, 28)
                 queries.append(kind)
-                answer = bytes.fromhex('c00c000100010000001e0004') + bytes([10, 0, 2, 2])
-                response = packet[:2] + struct.pack('!HHHHH', 0x8180, 1, 1, 0, 0) + packet[12:at] + answer
+                if kind == 1:
+                    answer = bytes.fromhex('c00c000100010000001e0004') + bytes([10, 0, 2, 2])
+                    counts = (1, 0)
+                elif ipv6:
+                    import ipaddress
+                    answer = bytes.fromhex('c00c001c00010000001e0010') + ipaddress.IPv6Address('fec0::2').packed
+                    counts = (1, 0)
+                else:
+                    soa = b'\x02ns\x04test\0\x0ahostmaster\x04test\0' + struct.pack('!IIIII', 1, 3600, 600, 86400, 30)
+                    answer = b'\x04test\0' + struct.pack('!HHIH', 6, 1, 30, len(soa)) + soa
+                    counts = (0, 1)
+                response = packet[:2] + struct.pack('!HHHHH', 0x8180, 1, *counts, 0) + packet[12:at] + answer
                 sock.sendto(response, peer)
             except Exception as error:
                 errors.append(error)
@@ -95,25 +107,27 @@ def dns_server():
         print(f'DNS fixture: received={len(queries)} errors={errors}', flush=True)
         assert not thread.is_alive() and not errors, errors
 
+def guest_command(qmp, serial, line, expected=None, profile_large=False):
+    start = len(serial.read_bytes())
+    mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus', '[': 'bracket_left', ']': 'bracket_right'}
+    for char in line:
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
+        time.sleep(.025)
+    qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
+    deadline = time.monotonic() + (300 if profile_large else 150)
+    while time.monotonic() < deadline:
+        text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+        if 'tunix$ ' in text:
+            if expected and expected not in text:
+                raise RuntimeError('HTTP guest command failed: ' + text)
+            if '[panic]' in text or 'FAILED' in text:
+                raise RuntimeError('HTTP guest failure: ' + text)
+            return text
+        time.sleep(.025)
+    raise RuntimeError('HTTP guest command timeout: ' + line)
+
 def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, sysctls=(), profile_large=False, streams=0, owner_profile=False, dhcp=False, lease_peer=None):
-    def command(line, expected=None):
-        start = len(serial.read_bytes())
-        mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ':': 'shift-semicolon', '&': 'shift-7', '=': 'equal', '_': 'shift-minus'}
-        for char in line:
-            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + mapping.get(char, char) + ' 10'})])
-            time.sleep(.025)
-        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ret 10'})])
-        deadline = time.monotonic() + (300 if profile_large else 150)
-        while time.monotonic() < deadline:
-            text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-            if 'tunix$ ' in text:
-                if expected and expected not in text:
-                    raise RuntimeError('HTTP guest command failed: ' + text)
-                if '[panic]' in text or 'FAILED' in text:
-                    raise RuntimeError('HTTP guest failure: ' + text)
-                return text
-            time.sleep(.025)
-        raise RuntimeError('HTTP guest command timeout: ' + line)
+    command = lambda line, expected=None: guest_command(qmp, serial, line, expected, profile_large)
     for setting in sysctls:
         name, value = setting.split('=', 1)
         command('sysctl ' + setting, name + ' = ' + str(int(value)))
@@ -226,7 +240,42 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         command('ip dns show', 'nameserver 10.0.2.3:53')
     command(f'httpget -o /home/chunked http://10.0.2.2:{port}/chunked', f'saved {len(CHUNKED)} bytes')
     command(f'httpget -o /home/fetched.iso http://10.0.2.2:{port}/truncated', 'download incomplete')
-    command('sync')
+    # httpget synchronizes each completed file and its containing directory.
+
+
+def exercise6(qmp, serial, port, profile=False):
+    """Production IPv6 HTTP through QEMU NAT, with real persistent root writes."""
+    command = lambda line, expected=None: guest_command(qmp, serial, line, expected)
+    for _ in range(20):
+        configured = command('ip -6 addr show')
+        if 'fec0:' in configured and 'state=2' in configured:
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError('IPv6 SLAAC address never became usable: ' + configured)
+    command('ip -6 route show', 'fec0::/64')
+    url = f'http://[fec0::2]:{port}'
+    samples = []
+    for _ in range(3 if profile else 1):
+        samples.append(command(f'httpget -6 --stats --discard {url}/image.iso', f'discarded {len(PAYLOAD)} bytes'))
+    command(f'httpget -6 --stats -o /home/fetched.iso {url}/image.iso', f'saved {len(PAYLOAD)} bytes')
+    with dns_server(ipv6=True) as (dns_port, queries):
+        command(f'ip -6 dns set [fec0::2]:{dns_port}')
+        command('resolve -6 tunix-http.test', 'fec0::2')
+        command(f'httpget -6 -o /home/fetched.iso http://tunix-http.test:{port}/image.iso', f'saved {len(PAYLOAD)} bytes')
+        assert 28 in queries, 'missing actual IPv6 DNS AAAA exchange'
+    command('ip -6 dns clear')
+    command('ip dns set 10.0.2.3')
+    command(f'httpget -6 -o /home/chunked {url}/chunked', f'saved {len(CHUNKED)} bytes')
+    command(f'httpget -6 -o /home/fetched.iso {url}/truncated', 'download incomplete')
+    # httpget synchronizes each completed file and its containing directory.
+    if profile:
+        import subprocess, json
+        baseline = [subprocess.check_output(['curl', '--noproxy', '*', '-6', '--max-time', '30', '-fsS',
+                    '-o', '/dev/null', '-w', '%{size_download} %{time_total} %{speed_download}',
+                    f'http://[::1]:{port}/image.iso'], text=True) for _ in range(3)]
+        (serial.parent / 'httpget-ipv6-performance.json').write_text(json.dumps(
+            {'bytes': len(PAYLOAD), 'guest': samples, 'linux_ipv6': baseline}, indent=2) + '\n')
 
 
 def verify_storage_pattern(data, alternate=False):

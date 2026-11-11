@@ -4,6 +4,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include "network_ipv6_admin.hpp"
 
 namespace {
 using namespace network::configuration;
@@ -191,9 +192,9 @@ int dhcp_command(int argc, char** argv) {
         return 1;
     }
     const auto& d = message.dhcp4;
-    constexpr const char* states[]{"disabled", "discovering", "requesting", "probing",
-                                   "publishing", "bound", "renewing", "rebinding", "declining",
-                                   "releasing", "withdrawing", "cooling"};
+    constexpr const char* states[]{"disabled",   "discovering", "requesting",  "probing",
+                                   "publishing", "bound",       "renewing",    "rebinding",
+                                   "declining",  "releasing",   "withdrawing", "cooling"};
     if (d.state >= sizeof(states) / sizeof(states[0]) || d.dns_count > 8)
         return 1;
     printf("%s: %s", argv[1], states[d.state]);
@@ -267,7 +268,7 @@ int interface_command(int argc, char** argv, bool up) {
         }
         const auto identity = *target;
         target->flags = (target->flags & ~TUNIX_NET_UP) | (up ? TUNIX_NET_UP : 0);
-        if (!up || entry.loopback)
+        if (!up || entry.loopback || entry.ipv6)
             continue;
         target->flags = (target->flags & ~TUNIX_NET_DHCP) | (entry.dhcp ? TUNIX_NET_DHCP : 0);
         // Replace this interface's persistent policy as one generation, including
@@ -302,7 +303,21 @@ int interface_command(int argc, char** argv, bool up) {
         fputs("network: interface has no configuration stanza\n", stderr);
         okay = false;
     }
-    const int result = okay ? (found ? commit(fd, message) : 0) : 1;
+    int result = okay ? (found ? commit(fd, message) : 0) : 1;
+    if (!result && up)
+        for (size_t n = 0; n < policy.count; ++n) {
+            const auto& entry = policy.entries[n];
+            if (!entry.ipv6 || entry.loopback ||
+                (all ? !entry.automatic : strcmp(entry.name, selected)))
+                continue;
+            const auto* target = link(message, entry.name);
+            if (!target ||
+                !network_admin6::apply(fd, entry, target->interface_id, target->attachment)) {
+                perror("network: IPv6 policy not confirmed; inspect before retrying");
+                result = 1;
+                break;
+            }
+        }
     close(fd);
     return result;
 }
@@ -315,14 +330,26 @@ int network_admin_main(int argc, char** argv) {
     executable = executable ? executable + 1 : argv[0];
     if (!strcmp(executable, "ifup") || !strcmp(executable, "ifdown"))
         return interface_command(argc, argv, !strcmp(executable, "ifup"));
-    bool json = false;
+    bool json = false, ipv6 = false;
     int at = 1;
-    if (at < argc && (!strcmp(argv[at], "-j") || !strcmp(argv[at], "--json"))) {
-        json = true;
+    while (at < argc) {
+        if (!strcmp(argv[at], "-j") || !strcmp(argv[at], "--json"))
+            json = true;
+        else if (!strcmp(argv[at], "-6"))
+            ipv6 = true;
+        else
+            break;
         ++at;
     }
+    if (ipv6 && at < argc && !strcmp(argv[at], "dns") && !json)
+        return network_dns_main(argc - at, argv + at);
+    if (ipv6 && at < argc && strcmp(argv[at], "--help"))
+        return network_admin6::run(argc - at, argv + at, json);
     if (at == argc || !strcmp(argv[at], "--help")) {
-        puts("usage: ip [-j] link|addr|route|neigh [show]");
+        puts("usage: ip [-j] [-6] link|addr|route|neigh [show]");
+        puts("       ip -6 addr|route show [dev INTERFACE]");
+        puts("       ip -6 dhcp show|renew|release|auto|off|info|addresses INTERFACE");
+        puts("       ip -6 dns show|set IPv6|[IPv6%INTERFACE_ID]:PORT...|clear");
         puts("       ip link set NAME up|down");
         puts("       ip addr add|del ADDRESS/PREFIX dev NAME");
         puts("       ip route add|del PREFIX|default [via GATEWAY] dev NAME [metric N]");

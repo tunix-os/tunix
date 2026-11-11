@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='tunix-ifquery-') as directory:
     assert document['source'] == 'persistent'
     assert len(document['interfaces']) == 3
     interface = document['interfaces'][1]
-    assert interface == dict(name='eth0', auto=True, method='static',
+    assert interface == dict(name='eth0', family='inet', auto=True, method='static',
                              addresses=['10.0.0.1/24', '192.168.1.1/24'],
                              gateway='192.168.1.2')
     assert run('--list', '--auto').stdout == 'lo\neth0\n'
@@ -31,6 +31,13 @@ with tempfile.TemporaryDirectory(prefix='tunix-ifquery-') as directory:
     normalized = run().stdout
     path.write_text(normalized)
     assert json.loads(run('--json').stdout) == document
+    path.write_text(normalized + 'iface eth0 inet6 static\n address 2001:db8::1/64\n gateway fe80::2\n')
+    dual = json.loads(run('--json').stdout)
+    assert dual['interfaces'][-1]['family'] == 'inet6'
+    assert dual['interfaces'][-1]['addresses'] == ['2001:db8::1/64']
+    path.write_text(run().stdout)
+    assert json.loads(run('--json').stdout) == dual
+    path.write_text(normalized)
     assert not run('missing', success=False).stdout
     run('--json', '--list', success=False)
     # A filtered query still validates the entire input before emitting bytes.

@@ -24,7 +24,7 @@ socket nor a stale context reconnects to a replacement service. Context membersh
 holds no process pin. Live socket ownership and service role lifetime remain
 separate from credential-based port checks.
 
-The public libc path supports `socket(AF_INET, SOCK_DGRAM, 0/IPPROTO_UDP)`, bind,
+The public libc path supports `socket(AF_INET/AF_INET6, SOCK_DGRAM, 0/IPPROTO_UDP)`, bind,
 connect/disconnect, endpoint names, send/receive and message/vector forms,
 read/write, shutdown, poll/select, dup, fork/exec and ordinary UNIX FD transfer.
 Socket control, read, write, poll and transfer rights are checked independently;
@@ -81,7 +81,8 @@ its notice. IPv4 UDP checksum zero is accepted; nonzero checksums include the
 pseudoheader. Output always generates a checksum, encoding computed zero as
 0xffff. Length must cover the eight-byte header and fit the received IPv4 payload;
 trailing IP padding is trimmed. Destination port zero, truncated input, unreassembled
-fragments and bad checksums fail before delivery. IPv4 reassembly precedes UDP.
+fragments and bad checksums fail before delivery. IPv4 reassembly precedes UDP. IPv6 uses the same endpoint/offer machinery with
+family-specific addresses and mandatory checksums; see [IPv6](network-ipv6.md).
 
 The port-sharded bind table places wildcard/concrete conflicts under the same
 short metadata lock. No payload copy, allocation, IPC or callback holds that lock.

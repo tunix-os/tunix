@@ -83,7 +83,7 @@ class Owner {
             }
             if (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL))
                 return;
-            if (!r.count || r.count > chunks || (b.mapping.kind == 2 && r.count != 1))
+            if (!r.count || r.count > chunks || ((b.mapping.kind == 2 || b.mapping.kind == 6) && r.count != 1))
                 return;
             unsigned total = 0;
             for (unsigned i = 0; i < chunks; ++i) {
@@ -92,7 +92,7 @@ class Owner {
                         return;
                     continue;
                 }
-                if (r.lengths[i] > (b.mapping.kind == 1 ? chunk_bytes : capacity) ||
+                if (r.lengths[i] > ((b.mapping.kind == 1 || b.mapping.kind == 5) ? chunk_bytes : capacity) ||
                     r.lengths[i] > capacity - total)
                     return;
                 total += r.lengths[i];
@@ -105,9 +105,12 @@ class Owner {
                 message_ = {};
                 message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
                 message_.request.argument[1] = r.destination;
-                const unsigned prefix = r.destination ? sizeof(r.peer) : 0;
-                if (prefix)
-                    memcpy(message_.data, &r.peer, prefix);
+                const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
+                const unsigned prefix = r.destination ? (ipv6 ? sizeof(r.peer6) : sizeof(r.peer)) : 0;
+                if (prefix) {
+                    if (ipv6) memcpy(message_.data, &r.peer6, prefix);
+                    else memcpy(message_.data, &r.peer, prefix);
+                }
                 memcpy(message_.data + prefix, r.data + offset, r.lengths[i]);
                 message_.request.payload_bytes = prefix + r.lengths[i];
                 command(b, socket::Operation::send, run);
@@ -136,7 +139,7 @@ class Owner {
             if (r.count || r.destination || r.size > capacity ||
                 (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_PEEK | TU_MSG_TRUNC)))
                 return;
-            if (b.mapping.kind == 1 && (r.flags & TU_MSG_TRUNC)) {
+            if ((b.mapping.kind == 1 || b.mapping.kind == 5) && (r.flags & TU_MSG_TRUNC)) {
                 response_.result = -TU_ENOTSUP;
                 return;
             }
@@ -154,9 +157,11 @@ class Owner {
                 response_.result = 0;
                 return;
             }
+            const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
+            const unsigned prefix = ipv6 ? sizeof(socket::Datagram6) : sizeof(socket::Datagram);
             if (message_.reply.outcome != socket::Outcome::offered || !message_.reply.token ||
-                message_.reply.payload_bytes < sizeof(socket::Datagram) ||
-                message_.reply.payload_bytes > sizeof(socket::Datagram) + r.size) {
+                message_.reply.payload_bytes < prefix ||
+                message_.reply.payload_bytes > prefix + r.size) {
                 b.poisoned = true;
                 response_.result = -TU_EIO;
                 return;
@@ -166,9 +171,10 @@ class Owner {
             b.expires = clock() + 5000000000ull;
             response_.token = b.offer;
             response_.result = message_.reply.result;
-            response_.size = message_.reply.payload_bytes - sizeof(socket::Datagram);
-            memcpy(&response_.datagram, message_.data, sizeof(socket::Datagram));
-            memcpy(response_.data, message_.data + sizeof(socket::Datagram), response_.size);
+            response_.size = message_.reply.payload_bytes - prefix;
+            if (ipv6) memcpy(&response_.datagram6, message_.data, prefix);
+            else memcpy(&response_.datagram, message_.data, prefix);
+            memcpy(response_.data, message_.data + prefix, response_.size);
         }
     }
 
@@ -206,7 +212,7 @@ public:
             }
             memcpy(&a, m.data, sizeof(a));
             if (!a.identity || !a.control || !a.request || !a.response || a.reserved ||
-                (a.kind != 1 && a.kind != 2)) {
+                (a.kind != 1 && a.kind != 2 && a.kind != 5 && a.kind != 6)) {
                 m.reply.error = TU_EINVAL;
                 return true;
             }

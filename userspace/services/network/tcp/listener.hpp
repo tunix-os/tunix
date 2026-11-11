@@ -12,7 +12,8 @@ namespace network::tcp {
  * Directory publication, cache entries and unaccepted children retain references;
  * final reclamation is legal only after their pointers have been relinquished.
  */
-class Listener {
+template <class Family = IPv4Family> class BasicListener {
+    using Tuple = BasicTuple<Family>;
     enum State : unsigned { free, reserved, ready, offered, committed, withdrawn, offered_withdrawn };
 
     struct Slot {
@@ -30,17 +31,17 @@ class Listener {
 
     void drop() {
         if (__atomic_sub_fetch(&references_, 1u, __ATOMIC_ACQ_REL) == 0) {
-            this->~Listener();
+            this->~BasicListener();
             ::free(this);
         }
     }
 
 public:
     class Ref {
-        Listener* value_{};
-        friend class Listener;
+        BasicListener* value_{};
+        friend class BasicListener;
 
-        explicit Ref(Listener* value) : value_(value) {}
+        explicit Ref(BasicListener* value) : value_(value) {}
 
     public:
         Ref() = default;
@@ -70,7 +71,7 @@ public:
             return value_ != nullptr;
         }
 
-        Listener* operator->() const {
+        BasicListener* operator->() const {
             return value_;
         }
     };
@@ -82,7 +83,7 @@ public:
     class Ticket {
         Ref owner_;
         unsigned slot_{};
-        friend class Listener;
+        friend class BasicListener;
 
         Ticket(const Ref& owner, unsigned slot) : owner_(owner), slot_(slot) {}
 
@@ -170,8 +171,8 @@ public:
     };
 
     static Ref create() {
-        void* storage = malloc(sizeof(Listener));
-        return storage ? Ref(new (storage) Listener) : Ref{};
+        void* storage = malloc(sizeof(BasicListener));
+        return storage ? Ref(new (storage) BasicListener) : Ref{};
     }
 
     bool closed() const {
@@ -266,4 +267,6 @@ public:
         return true;
     }
 };
+using Listener = BasicListener<>;
+using Listener6 = BasicListener<IPv6Family>;
 }

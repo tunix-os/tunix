@@ -50,6 +50,7 @@
 // Native adaptation of tcp_input/tcp_dooptions; see TCP-PORT.md.
 #pragma once
 #include "../internet/wire.hpp"
+#include "../ipv6/wire.hpp"
 #include "sequence.hpp"
 
 namespace network::tcp {
@@ -181,27 +182,48 @@ inline uint16_t checksum(uint32_t source, uint32_t destination, Bytes bytes) {
 /** Adapted fixed-header admission from FreeBSD tcp_input. The IPv4 owner has
  * already checked addresses, IP length/checksum and completed reassembly. Unlike
  * UDP, TCP has no checksum-disabled value. Failure leaves output unchanged. */
-inline Decode decode(const internet::IPv4& ip, Segment& output) {
-    if (ip.protocol != 6)
-        return Decode::unsupported;
-    if (ip.more_fragments || ip.fragment_offset)
-        return Decode::fragment;
-    if (ip.payload.size < 20 || !ip.payload.data)
+inline Decode decode_segment(Bytes payload, Segment& output) {
+    if (payload.size < 20 || !payload.data)
         return Decode::truncated;
-    if (ip.payload.size > 65515)
+    if (payload.size > 65535)
         return Decode::malformed;
-    const auto* p = ip.payload.data;
+    const auto* p = payload.data;
     const size_t header_size = (p[12] >> 4) * 4;
-    if (header_size < 20 || header_size > ip.payload.size)
+    if (header_size < 20 || header_size > payload.size)
         return Decode::malformed;
-    if (checksum(ip.source, ip.destination, ip.payload))
-        return Decode::checksum;
     Segment segment;
-    segment.header = {read16(p),      read16(p + 2),  read32(p + 4), read32(p + 8),
+    segment.header = {read16(p), read16(p + 2), read32(p + 4), read32(p + 8),
                       read16(p + 14), read16(p + 18), p[13]};
     segment.reserved = p[12] & 15;
     segment.options = options({p + 20, header_size - 20}, p[13]);
-    segment.payload = {p + header_size, ip.payload.size - header_size};
+    segment.payload = {p + header_size, payload.size - header_size};
+    output = segment;
+    return Decode::okay;
+}
+
+inline Decode decode(const internet::IPv4& ip, Segment& output) {
+    if (ip.protocol != 6) return Decode::unsupported;
+    if (ip.more_fragments || ip.fragment_offset) return Decode::fragment;
+    if (ip.payload.size > 65515) return Decode::malformed;
+    Segment segment;
+    const auto result = decode_segment(ip.payload, segment);
+    if (result != Decode::okay) return result;
+    if (checksum(ip.source, ip.destination, ip.payload)) return Decode::checksum;
+    output = segment;
+    return Decode::okay;
+}
+
+inline uint16_t checksum(ipv6::Address source, ipv6::Address destination, Bytes bytes) {
+    return ipv6::checksum(source, destination, 6, bytes);
+}
+
+inline Decode decode(const ipv6::Packet& ip, Segment& output) {
+    if (ip.next != 6) return Decode::unsupported;
+    if (ip.more_fragments || ip.fragment_offset) return Decode::fragment;
+    Segment segment;
+    const auto result = decode_segment(ip.payload, segment);
+    if (result != Decode::okay) return result;
+    if (checksum(ip.source, ip.destination, ip.payload)) return Decode::checksum;
     output = segment;
     return Decode::okay;
 }
@@ -209,7 +231,7 @@ inline Decode decode(const internet::IPv4& ip, Segment& output) {
 /** Build a complete checked segment from typed options. Output and inputs must
  * not overlap. All validation and option construction precede output mutation.
  * Caller retains retransmission bytes separately from NIC completion leases. */
-inline size_t encode(uint32_t source, uint32_t destination, const Header& h, const Options& o,
+template <class Address> inline size_t encode(Address source, Address destination, const Header& h, const Options& o,
                      Bytes payload, uint8_t* output, size_t capacity) {
     if (!output || (payload.size && !payload.data) || payload.size > 65495 || o.sacks > 4 ||
         (o.has_scale && o.scale > 14) ||

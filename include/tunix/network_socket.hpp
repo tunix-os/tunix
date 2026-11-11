@@ -70,6 +70,24 @@ struct Address {
     uint8_t reserved[2];
 };
 
+/** Additive IPv6 envelope. Scope names an admitted interface index for scoped
+ * addresses; flow labels and host sockaddr padding do not cross this boundary.
+ * IPv4 envelopes retain their original size and meaning. */
+struct Address6 {
+    uint8_t address[16]; ///< Network-order IPv6 bits; mapped IPv4 is unsupported.
+    uint8_t port[2]; ///< Network-order transport port.
+    uint8_t reserved[2]; ///< Must be zero.
+    uint32_t scope; ///< Admitted interface ID for link-local addresses; otherwise zero.
+};
+
+/** IPv6 receive prefix, with the same MSG_TRUNC/offer rules as Datagram. */
+struct Datagram6 {
+    Address6 peer; ///< Actual source retained through receive acknowledgement.
+    uint32_t original_length; ///< Full datagram length before caller truncation.
+    uint32_t flags; ///< Bit zero denotes truncation; other bits are reserved.
+};
+static_assert(sizeof(Address6) == 24 && sizeof(Datagram6) == 32);
+
 /** UDP receive payload prefix; original length allows MSG_TRUNC reporting even
  * when the API returns only the copied byte count. flags bit0 means truncated.
  */

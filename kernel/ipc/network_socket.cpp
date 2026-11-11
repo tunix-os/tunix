@@ -34,6 +34,47 @@ void signal_provider() {
     events.wake_all();
 }
 
+constexpr bool ipv6(unsigned kind) { return kind == 5 || kind == 6; }
+constexpr bool stream(unsigned kind) { return kind == 1 || kind == 5; }
+
+/** Canonical private address, never copied as a native wire envelope. */
+struct AddressValue : wire::Address6 {
+    bool ipv6{};
+};
+
+size_t address_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Address6) : sizeof(wire::Address); }
+size_t datagram_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Datagram6) : sizeof(wire::Datagram); }
+size_t maximum_data(unsigned kind) {
+    const auto capacity = wire::maximum_payload - datagram_bytes(kind);
+    return capacity < 8164 ? capacity : 8164;
+}
+
+void store_address(void* bytes, const AddressValue& address) {
+    if (address.ipv6) {
+        x86::copy_ram(bytes, static_cast<const wire::Address6*>(&address), sizeof(wire::Address6));
+    } else {
+        wire::Address value{};
+        x86::copy_ram(value.address, address.address, 4);
+        x86::copy_ram(value.port, address.port, 2);
+        x86::copy_ram(bytes, &value, sizeof(value));
+    }
+}
+
+bool load_address(unsigned kind, const void* bytes, AddressValue& address) {
+    address = {};
+    address.ipv6 = ipv6(kind);
+    if (address.ipv6) {
+        x86::copy_ram(static_cast<wire::Address6*>(&address), bytes, sizeof(wire::Address6));
+    } else {
+        wire::Address value;
+        x86::copy_ram(&value, bytes, sizeof(value));
+        x86::copy_ram(address.address, value.address, 4);
+        x86::copy_ram(address.port, value.port, 2);
+        x86::copy_ram(address.reserved, value.reserved, 2);
+    }
+    return !address.reserved[0] && !address.reserved[1];
+}
+
 struct Provider {
     user::Process* process = nullptr;
     uint64_t incarnation = 0;
@@ -308,20 +349,20 @@ void release(vfs::File& file) {
 }
 
 long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned flags, bool send,
-              const wire::Address* destination = nullptr, wire::Address* source = nullptr,
-              bool (*metadata)(void*, const wire::Address&, unsigned) = nullptr,
+              const AddressValue* destination = nullptr, AddressValue* source = nullptr,
+              bool (*metadata)(void*, const AddressValue&, unsigned) = nullptr,
               void* metadata_context = nullptr) {
     if (flags & ~unsigned(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL | TU_MSG_PEEK | TU_MSG_TRUNC))
         return -TU_ENOTSUP;
     if (send && (flags & (TU_MSG_PEEK | TU_MSG_TRUNC)))
         return -TU_ENOTSUP;
     auto& e = *static_cast<Endpoint*>(file.context);
-    if (e.type == 1 && (flags & TU_MSG_TRUNC))
+    if (stream(e.type) && (flags & TU_MSG_TRUNC))
         return -TU_ENOTSUP;
-    if (send && capacity > 8164) {
-        if (e.type != 1)
+    if (send && capacity > maximum_data(e.type)) {
+        if (!stream(e.type))
             return -TU_EMSGSIZE;
-        capacity = 8164; // Stream writes may accept a bounded prefix.
+        capacity = maximum_data(e.type); // Stream writes may accept a bounded prefix.
     }
     e.operation.lock();
     const auto timeout = send ? e.send_timeout : e.receive_timeout;
@@ -350,16 +391,16 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         if (send) {
             m.request.argument[0] = 1 | ((flags & TU_MSG_NOSIGNAL) ? 2 : 0);
             m.request.argument[1] = destination ? 1 : 0;
-            const size_t prefix = destination ? sizeof(*destination) : 0;
+            const size_t prefix = destination ? address_bytes(e.type) : 0;
             if (destination)
-                x86::copy_ram(m.data, destination, prefix);
+                store_address(m.data, *destination);
             if (capacity && !bytes.in(bytes.context, 0, m.data + prefix, capacity)) {
                 e.operation.unlock();
                 return -TU_EFAULT;
             }
             m.request.payload_bytes = prefix + capacity;
         } else {
-            m.request.argument[0] = capacity < 8164 ? capacity : 8164;
+            m.request.argument[0] = capacity < maximum_data(e.type) ? capacity : maximum_data(e.type);
             m.request.argument[1] =
                 1 | ((flags & TU_MSG_PEEK) ? 2 : 0) | ((flags & TU_MSG_TRUNC) ? 4 : 0);
         }
@@ -373,7 +414,7 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         }
         if (result) {
             e.operation.unlock();
-            if (send && result == -TU_EPIPE && e.type == 1 && !(flags & TU_MSG_NOSIGNAL)) {
+            if (send && result == -TU_EPIPE && stream(e.type) && !(flags & TU_MSG_NOSIGNAL)) {
                 auto& task = *user::current_task();
                 user::signal_send(task.process->pid, TU_SIGPIPE, task.tid);
             }
@@ -381,7 +422,7 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         }
         if (send) {
             result = (m.reply.result == capacity ||
-                      (e.type == 1 && m.reply.result && m.reply.result < capacity)) &&
+                      (stream(e.type) && m.reply.result && m.reply.result < capacity)) &&
                              m.reply.outcome == wire::Outcome::completed &&
                              !m.reply.payload_bytes && !m.reply.token
                          ? long(m.reply.result)
@@ -394,17 +435,21 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
             e.operation.unlock();
             return 0;
         }
-        wire::Datagram datagram{};
+        AddressValue peer{};
+        uint32_t original{}, received_flags{};
+        const auto prefix = datagram_bytes(e.type);
         bool valid = m.reply.outcome == wire::Outcome::offered && m.reply.token &&
-                     m.reply.payload_bytes >= sizeof(datagram);
-        if (valid)
-            x86::copy_ram(&datagram, m.data, sizeof(datagram));
-        const size_t count = valid ? m.reply.payload_bytes - sizeof(datagram) : 0;
-        valid = valid && count <= capacity && datagram.original_length <= 8164 &&
-                count <= datagram.original_length && !datagram.peer.reserved[0] &&
-                !datagram.peer.reserved[1] && datagram.flags <= 1 &&
-                datagram.flags == unsigned(count < datagram.original_length) &&
-                m.reply.result == ((flags & TU_MSG_TRUNC) ? datagram.original_length : count);
+                     m.reply.payload_bytes >= prefix;
+        if (valid) {
+            valid = load_address(e.type, m.data, peer);
+            x86::copy_ram(&original, m.data + address_bytes(e.type), 4);
+            x86::copy_ram(&received_flags, m.data + address_bytes(e.type) + 4, 4);
+        }
+        const size_t count = valid ? m.reply.payload_bytes - prefix : 0;
+        valid = valid && count <= capacity && original <= maximum_data(e.type) &&
+                count <= original && received_flags <= 1 &&
+                received_flags == unsigned(count < original) &&
+                m.reply.result == ((flags & TU_MSG_TRUNC) ? original : count);
         if (!valid) {
             {
                 LockedIrq guard(lock);
@@ -416,11 +461,11 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         }
         const auto delivered = long(m.reply.result);
         const bool copied =
-            (!count || bytes.out(bytes.context, 0, m.data + sizeof(datagram), count)) &&
+            (!count || bytes.out(bytes.context, 0, m.data + prefix, count)) &&
             (!metadata ||
-             metadata(metadata_context, datagram.peer, datagram.flags ? TU_MSG_TRUNC : 0));
+             metadata(metadata_context, peer, received_flags ? TU_MSG_TRUNC : 0));
         if (source && copied)
-            *source = datagram.peer;
+            *source = peer;
         const auto ack = finish(e, m, copied);
         e.operation.unlock();
         return copied ? delivered : (ack ? -TU_EIO : -TU_EFAULT);
@@ -478,42 +523,70 @@ struct Sockaddr {
     uint16_t family;
     uint8_t port[2], address[4], zero[8];
 };
+struct Sockaddr6 {
+    uint16_t family;
+    uint8_t port[2];
+    uint32_t flow;
+    uint8_t address[16];
+    uint32_t scope;
+};
+static_assert(sizeof(Sockaddr6) == 28);
 
-long decode_address(uintptr_t address, size_t length, wire::Address& value,
+long decode_address(unsigned kind, uintptr_t address, size_t length, AddressValue& value,
                     bool disconnect = false) {
     auto& p = *user::current_task()->process;
-    Sockaddr in{};
-    if (length < sizeof(in.family))
-        return -TU_EINVAL;
-    if (!user::copy_from(*p.space, &in.family, address, sizeof(in.family)))
-        return -TU_EFAULT;
-    if (disconnect && in.family == 0) {
-        value = {};
-        return 0;
+    uint16_t family;
+    if (length < sizeof(family)) return -TU_EINVAL;
+    if (!user::copy_from(*p.space, &family, address, sizeof(family))) return -TU_EFAULT;
+    value = {};
+    value.ipv6 = ipv6(kind);
+    if (disconnect && family == 0) return 0;
+    if (family != (value.ipv6 ? 10 : 2)) return -TU_EAFNOSUPPORT;
+    if (value.ipv6) {
+        Sockaddr6 in{};
+        if (length < sizeof(in)) return -TU_EINVAL;
+        if (!user::copy_from(*p.space, &in, address, sizeof(in))) return -TU_EFAULT;
+        x86::copy_ram(value.address, in.address, 16);
+        x86::copy_ram(value.port, in.port, 2);
+        value.scope = in.scope;
+    } else {
+        Sockaddr in{};
+        if (length < sizeof(in)) return -TU_EINVAL;
+        if (!user::copy_from(*p.space, &in, address, sizeof(in))) return -TU_EFAULT;
+        x86::copy_ram(value.address, in.address, 4);
+        x86::copy_ram(value.port, in.port, 2);
     }
-    if (length < sizeof(in))
-        return -TU_EINVAL;
-    if (!user::copy_from(*p.space, &in, address, sizeof(in)))
-        return -TU_EFAULT;
-    if (in.family != 2)
-        return -TU_EAFNOSUPPORT;
-    x86::copy_ram(value.address, in.address, 4);
-    x86::copy_ram(value.port, in.port, 2);
     return 0;
 }
 
-bool copy_address(uintptr_t address, uintptr_t length, const wire::Address& value) {
-    auto& p = *user::current_task()->process;
-    uint32_t supplied;
-    if (!user::copy_from(*p.space, &supplied, length, 4))
-        return false;
+bool export_address(user::Space& space, uintptr_t address, uint32_t supplied,
+                    const AddressValue& value, uint32_t& actual) {
     Sockaddr out{};
-    out.family = 2;
-    x86::copy_ram(out.address, value.address, 4);
-    x86::copy_ram(out.port, value.port, 2);
-    const uint32_t actual = sizeof(out);
-    const size_t copied = supplied < actual ? supplied : actual;
-    return (!copied || user::copy_to(*p.space, address, &out, copied)) &&
+    Sockaddr6 out6{};
+    const void* bytes;
+    if (value.ipv6) {
+        out6.family = 10;
+        x86::copy_ram(out6.address, value.address, 16);
+        x86::copy_ram(out6.port, value.port, 2);
+        out6.scope = value.scope;
+        bytes = &out6;
+        actual = sizeof(out6);
+    } else {
+        out.family = 2;
+        x86::copy_ram(out.address, value.address, 4);
+        x86::copy_ram(out.port, value.port, 2);
+        bytes = &out;
+        actual = sizeof(out);
+    }
+    const auto copied = supplied < actual ? supplied : actual;
+    return !copied || user::copy_to(space, address, bytes, copied);
+}
+
+bool copy_address(uintptr_t address, uintptr_t length, const AddressValue& value) {
+    auto& p = *user::current_task()->process;
+    uint32_t supplied, actual;
+    return user::copy_from(*p.space, &supplied, length, 4) &&
+           export_address(*p.space, address, supplied, value, actual) &&
            user::copy_to(*p.space, length, &actual, 4);
 }
 
@@ -707,13 +780,15 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_DHCP4)
+        input->operation > TU_NET_RESOLVER6)
         return -TU_EINVAL;
     const bool mutation =
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
         (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE) ||
         (input->operation == TU_NET_RESOLVER && input->resolver.operation != 0) ||
-        (input->operation == TU_NET_DHCP4 && input->dhcp4.operation != TU_NET_DHCP4_SHOW);
+        (input->operation == TU_NET_DHCP4 && input->dhcp4.operation != TU_NET_DHCP4_SHOW) ||
+        (input->operation == TU_NET_IPV6 && input->ipv6.operation != TU_NET_IPV6_SHOW) ||
+        (input->operation == TU_NET_RESOLVER6 && input->resolver6.policy.operation != 0);
     vfs::File* file = nullptr;
     auto result =
         vfs::get(*process.files, descriptor, TU_RIGHT_READ | (mutation ? TU_RIGHT_WRITE : 0), file);
@@ -878,7 +953,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     if (user::active_service_role(process) != service_image::Role::network)
         return -TU_EPERM;
     if (command == unsigned(wire::Control::publish_families)) {
-        if (address || (scope & ~uint64_t(TUNIX_NET_FAMILY_IPV4)))
+        if (address || (scope & ~uint64_t(TUNIX_NET_FAMILY_IPV4 | TUNIX_NET_FAMILY_IPV6)))
             return -TU_EINVAL;
         LockedIrq guard(lock);
         auto* current = provider(process.incarnation);
@@ -1092,12 +1167,12 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
 }
 
 long create(int domain, int type, int protocol) {
-    if (domain != 2)
+    if (domain != 2 && domain != 10)
         return -TU_EAFNOSUPPORT;
     const auto kind = unsigned(type) & ~unsigned(TU_O_NONBLOCK | TU_O_CLOEXEC);
     if ((kind != 1 && kind != 2) || (protocol && protocol != (kind == 1 ? 6 : 17)))
         return -TU_EPROTONOSUPPORT;
-    return create_endpoint(kind, unsigned(type), nullptr);
+    return create_endpoint(domain == 10 ? kind + 4 : kind, unsigned(type), nullptr);
 }
 
 namespace {
@@ -1172,7 +1247,7 @@ long listen(int descriptor, int backlog) {
     if (pin.error)
         return pin.error;
     auto& e = *static_cast<Endpoint*>(pin.file->context);
-    if (e.type != 1)
+    if (!stream(e.type))
         return -TU_ENOTSUP;
     Buffer storage;
     if (!storage.message)
@@ -1193,12 +1268,12 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
     if (pin.error)
         return pin.error;
     auto& listener = *static_cast<Endpoint*>(pin.file->context);
-    if (listener.type != 1)
+    if (!stream(listener.type))
         return -TU_ENOTSUP;
     auto& process = *user::current_task()->process;
     Endpoint* child = nullptr;
     auto result =
-        allocate_endpoint(listener.provider, user::credentials(process).user.real, 1, child);
+        allocate_endpoint(listener.provider, user::credentials(process).user.real, listener.type, child);
     if (result)
         return result;
     Buffer storage;
@@ -1235,13 +1310,12 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
         }
     }
     if (!result) {
-        wire::Address peer{};
+        AddressValue peer{};
         if (m.reply.outcome != wire::Outcome::offered || !m.reply.token || !m.reply.result ||
-            m.reply.payload_bytes != sizeof(peer))
+            m.reply.payload_bytes != address_bytes(listener.type))
             result = -TU_EIO;
         else {
-            x86::copy_ram(&peer, m.data, sizeof(peer));
-            if (peer.reserved[0] || peer.reserved[1])
+            if (!load_address(listener.type, m.data, peer))
                 result = -TU_EIO;
             else {
                 LockedIrq guard(lock);
@@ -1295,28 +1369,29 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
     m.request.operation = wire::Operation(operation);
     if (operation == unsigned(wire::Operation::bind) ||
         operation == unsigned(wire::Operation::connect)) {
-        wire::Address value{};
-        auto error = decode_address(address, length, value, operation == 3);
+        AddressValue value{};
+        auto error = decode_address(e.type, address, length, value, operation == 3);
         if (error)
             return error;
-        x86::copy_ram(m.data, &value, sizeof(value));
-        m.request.payload_bytes = sizeof(value);
+        store_address(m.data, value);
+        m.request.payload_bytes = address_bytes(e.type);
     }
     e.operation.lock();
     auto result = call(e, m);
     if (!result && (operation == 9 || operation == 10)) {
-        wire::Address value{};
-        if (m.reply.payload_bytes != sizeof(value))
+        AddressValue value{};
+        if (m.reply.payload_bytes != address_bytes(e.type))
             result = -TU_EIO;
         else {
-            x86::copy_ram(&value, m.data, sizeof(value));
-            if (!copy_address(address, length, value))
+            if (!load_address(e.type, m.data, value))
+                result = -TU_EIO;
+            else if (!copy_address(address, length, value))
                 result = -TU_EFAULT;
         }
     }
     const auto timeout = e.send_timeout;
     e.operation.unlock();
-    if (operation == unsigned(wire::Operation::connect) && e.type == 1 &&
+    if (operation == unsigned(wire::Operation::connect) && stream(e.type) &&
         result == -TU_EINPROGRESS &&
         !(__atomic_load_n(&pin.file->flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK)) {
         const auto now = clock::now();
@@ -1359,13 +1434,28 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
     Pinned pin(descriptor, TU_RIGHT_SOCKET_CONTROL);
     if (pin.error)
         return pin.error;
+    if (level == 41 && option == 26 && ipv6(static_cast<Endpoint*>(pin.file->context)->type)) {
+        auto& process = *user::current_task()->process;
+        if (set) {
+            if (length != 4) return -TU_EINVAL;
+            uint32_t enabled;
+            if (!user::copy_from(*process.space, &enabled, value, 4)) return -TU_EFAULT;
+            return enabled == 1 ? 0 : -TU_ENOTSUP; // Mapped dual-stack endpoints are not implemented.
+        }
+        uint32_t capacity;
+        if (!user::copy_from(*process.space, &capacity, length, 4)) return -TU_EFAULT;
+        const uint32_t enabled = 1, actual = 4;
+        const auto copied = capacity < actual ? capacity : actual;
+        return (!copied || user::copy_to(*process.space, value, &enabled, copied)) &&
+               user::copy_to(*process.space, length, &actual, 4) ? 0 : -TU_EFAULT;
+    }
     const bool tcp_nodelay =
-        level == 6 && option == 1 && static_cast<Endpoint*>(pin.file->context)->type == 1;
+        level == 6 && option == 1 && stream(static_cast<Endpoint*>(pin.file->context)->type);
     if (level != TU_SOL_SOCKET && !tcp_nodelay)
         return -TU_ENOPROTOOPT;
     if (!set && level == TU_SOL_SOCKET && option == TU_SO_TYPE) {
         uint32_t bytes;
-        const int type = static_cast<Endpoint*>(pin.file->context)->type;
+        const int type = stream(static_cast<Endpoint*>(pin.file->context)->type) ? 1 : 2;
         auto& p = *user::current_task()->process;
         if (!user::copy_from(*p.space, &bytes, length, 4))
             return -TU_EFAULT;
@@ -1491,13 +1581,13 @@ long buffer(int fd, uintptr_t address, size_t bytes, unsigned flags, bool sendin
                                return off <= UINTPTR_MAX - b.address &&
                                       user::copy_from(*b.space, data, b.address + off, count);
                            }};
-    wire::Address destination{};
+    AddressValue destination{};
     if (sending && peer) {
-        auto error = decode_address(peer, peer_length, destination);
+        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, peer, peer_length, destination);
         if (error)
             return error;
     }
-    const auto meta = [](void* p, const wire::Address& a, unsigned) {
+    const auto meta = [](void* p, const AddressValue& a, unsigned) {
         auto& b = *static_cast<UserBuffer*>(p);
         return !b.peer || copy_address(b.peer, b.length, a);
     };
@@ -1569,23 +1659,19 @@ long message(int fd, uintptr_t address, unsigned flags, bool sending) {
                         auto& a = *static_cast<Adapter*>(p);
                         return (*a.function)(*a.vectors, o, data, n, false);
                     }};
-    wire::Address destination{};
+    AddressValue destination{};
     if (sending && v.header.name) {
-        auto error = decode_address(v.header.name, v.header.namelen, destination);
+        auto error = decode_address(static_cast<Endpoint*>(pin.file->context)->type, v.header.name, v.header.namelen, destination);
         if (error)
             return error;
     }
-    const auto meta = [](void* p, const wire::Address& a, unsigned flags) {
+    const auto meta = [](void* p, const AddressValue& a, unsigned flags) {
         auto& v = *static_cast<Vectors*>(p);
         if (v.header.name) {
-            Sockaddr out{};
-            out.family = 2;
-            x86::copy_ram(out.address, a.address, 4);
-            x86::copy_ram(out.port, a.port, 2);
-            const auto count = v.header.namelen < sizeof(out) ? v.header.namelen : sizeof(out);
-            if (count && !user::copy_to(*v.space, v.header.name, &out, count))
+            uint32_t actual;
+            if (!export_address(*v.space, v.header.name, v.header.namelen, a, actual))
                 return false;
-            v.header.namelen = sizeof(out);
+            v.header.namelen = actual;
         }
         v.header.flags = flags;
         v.header.controllen = 0;

@@ -77,9 +77,9 @@ enum class State : uint8_t {
  * allocates, takes a foreign lock or exposes receive/retransmit pointers.
  * A socket offer must pin this object until commit/cancel. Tuple and timers stay
  * charged after FD release through protocol retirement (including TIME_WAIT). */
-template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection {
+template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = uint32_t, unsigned NetworkHeader = 20> class Connection {
     Output& output_;
-    uint32_t source_, destination_;
+    Address source_, destination_;
     uint16_t source_port_, destination_port_;
     State state_ = State::closed;
     SendBuffer<> send_;
@@ -93,7 +93,7 @@ template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection 
     Rto rto_;
     uint32_t iss_, irs_{}, una_, next_, maximum_, window_sequence_{}, window_ack_{};
     uint32_t peer_window_ = 65535;
-    uint16_t mss_ = 536;
+    uint16_t mss_ = NetworkHeader == 40 ? 1220 : 536;
     uint8_t peer_scale_{}, local_scale_{};
     bool timestamps_{}, scaling_{}, sack_permitted_{};
     uint32_t recent_timestamp_{}, last_ack_sent_{}; // Actual ACK history for timestamp updates.
@@ -194,7 +194,7 @@ template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection 
         Options options;
         if (flags & syn) {
             options.has_mss = true;
-            options.mss = 1460;
+            options.mss = 1500 - NetworkHeader - 20;
             options.has_scale = state_ == State::syn_sent || scaling_;
             options.sack_permitted = state_ == State::syn_sent || sack_permitted_;
             options.scale = local_scale_; // Frozen from the growth ceiling before SYN.
@@ -249,11 +249,11 @@ template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection 
     }
 
     void negotiated(const Segment& s) {
-        mss_ = s.options.has_mss && s.options.mss ? s.options.mss : 536;
+        mss_ = s.options.has_mss && s.options.mss ? s.options.mss : (NetworkHeader == 40 ? 1220 : 536);
         if (mss_ < 64)
             mss_ = 64;
-        if (mss_ > 1460)
-            mss_ = 1460;
+        if (mss_ > 1500 - NetworkHeader - 20)
+            mss_ = 1500 - NetworkHeader - 20;
         congestion_.initialize(mss_);
         sack_permitted_ = s.options.sack_permitted;
         scaling_ = s.options.has_scale;
@@ -387,7 +387,7 @@ template <class Output, class Receiver = ReceiveBuffer<65536>> class Connection 
     }
 
 public:
-    Connection(Output& output, uint32_t source, uint32_t destination, uint16_t source_port,
+    Connection(Output& output, Address source, Address destination, uint16_t source_port,
                uint16_t destination_port, uint32_t iss, uint64_t now, unsigned receive_window = 32768,
                ReceivePool* pool = nullptr, unsigned receive_max = 65535)
         : output_(output), source_(source), destination_(destination), source_port_(source_port),
@@ -502,8 +502,8 @@ public:
     void path_error(uint32_t sequence, unsigned error, uint16_t mtu) {
         if (!in_window(sequence, una_, maximum_ - una_))
             return;
-        if (error == EMSGSIZE && mtu >= 68 && unsigned(mtu - 40) < mss_) {
-            mss_ = mtu - 40;
+        if (error == EMSGSIZE && mtu >= (NetworkHeader == 40 ? 1280 : 68) && unsigned(mtu - NetworkHeader - 20) < mss_) {
+            mss_ = mtu - NetworkHeader - 20;
             send_.clear_sacks();
             if (synchronized())
                 next_ = una_;

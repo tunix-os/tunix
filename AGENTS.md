@@ -464,14 +464,24 @@ the live one-item NIC matrix and required/AUTO/masked service profiles after cha
 DNS wire/transaction/answer/cache/pending foundations live under `network/resolver/`; read docs/network-dns.md
 before extending them. Native asynchronous lookup FDs and scoped static policy
 are integrated, along with libc hostname/PTR lookup, caller-namespace hosts/services
-and native boot-file/tool policy. Per-link routing/search are integrated; learned
-policy remains pending. Matched-scope failure never falls through to general
+and native boot-file/tool policy. Per-link routing/search and DHCPv4/v6/RA learned
+policy are integrated. Static matched scopes retain precedence over learned scopes. Matched-scope failure never falls through to general
 DNS. Freeze candidates/upstreams/view and one deadline across search steps; stage
 continuations after callbacks return and never cache under an unexpanded alias.
 Route publication advances DNS cache views; scoped servers bind sources from
 their exact admitted attachment. Coupled A/AAAA shares one candidate and scope;
 advance only on two negative answers and reject conflicting positive canonical
 names. Require the live scope and coupled markers in the NIC matrix.
+IPv6 contracts live in docs/network-ipv6.md. One link control owner handles
+DAD/RA/SLAAC/DHCPv6/MLD; each negotiated queue owns private neighbor, reassembly,
+PMTU and output state, refreshed from value-only configuration snapshots. IPv6
+UDP/TCP share the family-parameterized socket engines, with kinds 5/6 and scoped
+24-byte addresses; preserve existing IPv4 layouts and direct page offsets.
+IPV6_V6ONLY is fixed true; mapped endpoints and forwarding are unsupported.
+Run test-network-ipv6, test-network-dhcp6, test-network-ipv6-sockets, native userspace,
+Linux/FreeBSD TCP peers, HTTP IPv6 root tests, NIC/IOMMU and multiqueue matrices,
+and required/AUTO/masked service profiles. benchmark-network accepts
+NETWORK_BENCH_FAMILY=4/6 with identical LTO/wait/placement gates.
 DHCPv4 lives under `network/autoconf/`. Read docs/network-configuration.md.
 Group zero owns each client and submits private frames through existing NIC
 credits. The dispatcher composes static and lease contributions, fences TX,

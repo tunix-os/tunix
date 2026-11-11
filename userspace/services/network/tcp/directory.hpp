@@ -8,7 +8,8 @@
 namespace network::tcp {
 /** Value-only routing publication. A lookup is advisory; the receiving owner
  * rechecks tuple and nonrecycled ID after consuming its private input lane. */
-struct Binding {
+template <class Family = IPv4Family> struct BasicBinding {
+    using Tuple = BasicTuple<Family>;
     uint64_t endpoint{};
     Tuple tuple;
     unsigned owner{};
@@ -23,11 +24,18 @@ struct Binding {
  * Both indexes grow in bounded stable segments prepared outside locks; full shards refuse admission
  * without changing the existing bind. The receiving owner still rechecks IDs.
  */
-template <unsigned Shards = 16, unsigned PerShard = 64, unsigned Maximum = 1024> class Directory {
+using Binding = BasicBinding<>;
+using Binding6 = BasicBinding<IPv6Family>;
+
+template <unsigned Shards = 16, unsigned PerShard = 64, unsigned Maximum = 1024,
+          class Family = IPv4Family> class Directory {
+    using Tuple = BasicTuple<Family>;
+    using Binding = BasicBinding<Family>;
+    using Listener = BasicListener<Family>;
     static_assert(Shards && PerShard);
 
     struct Record : Binding {
-        Listener::Ref pin;
+        typename Listener::Ref pin;
         Record& operator=(const Binding& value) {
             static_cast<Binding&>(*this) = value;
             return *this;
@@ -76,14 +84,14 @@ template <unsigned Shards = 16, unsigned PerShard = 64, unsigned Maximum = 1024>
     }
 
     static bool overlap(const Tuple& a, const Tuple& b) {
-        return a.local_port == b.local_port && (!a.local || !b.local || a.local == b.local);
+        return a.local_port == b.local_port && Family::overlap(a.local, b.local);
     }
 
     // Seeded distribution, not authentication or a cryptographic flood defense.
     // Include both addresses and ports so a busy listener's established flows
     // do not all contend on the local-port reservation lock.
     uint64_t flow_hash(const Tuple& tuple) const {
-        uint64_t value = (uint64_t(tuple.local) << 32 | tuple.peer) ^ hash_seed_;
+        uint64_t value = Family::hash(tuple.local, tuple.peer) ^ hash_seed_;
         value ^= (uint64_t(tuple.local_port) << 16 | tuple.peer_port) * 0x9e3779b97f4a7c15ull;
         value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
         value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
@@ -197,7 +205,7 @@ public:
 
     /** Atomically turn an existing bind into a listener or active full tuple.
      * Wildcard binds become concrete on connect after route/source validation. */
-    int update(const Binding& value, const Listener::Ref& listener = {}) {
+    int update(const Binding& value, const typename Listener::Ref& listener = {}) {
         if (value.listener && value.tuple.peer_port)
             return EINVAL;
         if (value.tuple.peer_port) prepare_slot(connections_[connection_shard(value.tuple)]);
@@ -269,7 +277,7 @@ public:
     /** Pin a listener publication only after checking its nonrecycled identity.
      * The returned lease survives withdrawal, but closed admission stays closed.
      */
-    Listener::Ref listener(uint64_t endpoint, const Tuple& tuple) {
+    typename Listener::Ref listener(uint64_t endpoint, const Tuple& tuple) {
         auto& shard = shards_[tuple.local_port % Shards];
         Guard guard(shard.lock);
         for (unsigned i = 0; i < shard.entries.size(); ++i)
@@ -295,7 +303,7 @@ public:
     /** Withdraw lookup immediately. A paused owner can defer the close latch
      * until an already offered accept has finished. */
     void release(const Binding& value, bool close_listener = true) {
-        Listener::Ref retired;
+        typename Listener::Ref retired;
         {
             auto& shard = shards_[value.tuple.local_port % Shards];
             Guard guard(shard.lock);
@@ -305,7 +313,7 @@ public:
                     continue;
                 if (old.tuple.peer_port)
                     withdraw_connection(old);
-                retired = static_cast<Listener::Ref&&>(old.pin);
+                retired = static_cast<typename Listener::Ref&&>(old.pin);
                 if (retired && close_listener)
                     retired->close();
                 old = Binding{};

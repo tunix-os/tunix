@@ -51,6 +51,7 @@ void check(bool okay, const char* why) {
 #include "network_udp_live.hpp"
 #include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
+#include "network_ipv6_live.hpp"
 #include "network_management_live.hpp"
 #include "network_resolver_live.hpp"
 #endif
@@ -234,6 +235,9 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         network_direct_live(service.scope, service.pid);
         const int old_socket = udp_live(service.scope, count);
         tcp_live(count);
+        ipv6_live(count);
+        ipv6_dns_live();
+        ipv6_management_live();
         auto* retired_control = network_enroll(old_socket);
         {
             const network::ControlRequest stop{1, 4, 6, 0};

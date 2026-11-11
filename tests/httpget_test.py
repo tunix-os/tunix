@@ -14,13 +14,13 @@ payload = bytes(range(256)) * 8192
 with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
     output = Path(tmp) / 'download.iso'
     def run(response, good=True, expected=b'', options=(), stall=False, occupied=False,
-            hostname='example.test', override=True):
+            hostname='example.test', override=True, ipv6=False):
         output.write_bytes(b'previous file')
         partial = Path(str(output) + '.part')
         if occupied:
             partial.write_bytes(b'another download')
-        server = socket.socket()
-        server.bind(('127.0.0.1', 0))
+        server = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET)
+        server.bind(('::1' if ipv6 else '127.0.0.1', 0))
         server.listen(1)
         port = server.getsockname()[1]
         received = []
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
             server.close()
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
-        address = ['--address', '127.0.0.1'] if override else []
+        address = ['--address', '::1' if ipv6 else '127.0.0.1'] if override else []
         result = subprocess.run([binary, '-o', str(output), *address,
                                  '--timeout', '2', *options, f'http://{hostname}:{port}/image.iso?q=1'],
                                 capture_output=True, timeout=10)
@@ -65,6 +65,10 @@ with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
     run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload, True, payload)
     run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload,
         True, payload, hostname='localhost', override=False)
+    run(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nipv6', True, b'ipv6',
+        hostname='[::1]', override=False, ipv6=True)
+    run(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nipv6', True, b'ipv6',
+        hostname='example.test', ipv6=True, options=('-6',))
     for size in ['1', '4096', '65536', '1048576']:
         run(b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(payload)).encode() + b'\r\n\r\n' + payload,
             True, payload, options=('--stats', '--write-buffer', size))
@@ -98,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix='tunix-httpget-') as tmp:
     run(b'HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope', False)
     for url in ['https://example.test/a', 'http://user@host/a', 'http://host:0/a',
                 'http://host:65536/a', 'http://host/a\r\nInjected: x', 'http://host/a#b',
-                'http://[::1]/', 'http:///a']:
+                'http://[bad::ipv6]/', 'http://[::1]:bad/', 'http://[::1/', 'http:///a']:
         result = subprocess.run([binary, url], capture_output=True)
         assert result.returncode == 2, (url, result.stderr)
 print('httpget: streaming binary/length/chunked/EOF, malformed framing, redirects and URL validation passed')

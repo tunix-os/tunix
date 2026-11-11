@@ -143,6 +143,10 @@ endif
 ifeq ($(filter $(NETWORK_CHECKSUM_AVX2),0 1),)
 $(error NETWORK_CHECKSUM_AVX2 must be 0 or 1)
 endif
+NETWORK_BENCH_FAMILY ?= 4
+ifeq ($(filter $(NETWORK_BENCH_FAMILY),4 6),)
+$(error NETWORK_BENCH_FAMILY must be 4 or 6)
+endif
 NETWORK_BENCHMARK ?= 0
 NETWORK_BENCH_WAIT ?= 3
 ifeq ($(filter $(NETWORK_BENCHMARK),0 1),)

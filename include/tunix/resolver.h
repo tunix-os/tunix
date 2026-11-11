@@ -114,6 +114,17 @@ struct tunix_dns_config {
     struct tunix_dns_domain domains[16];
 };
 
+/** Additive dual-family DNS configuration. V1 layouts stay unchanged. Active
+ * families are AF_INET=2 or AF_INET6=10; inactive slots are zero. IPv6 slots keep
+ * policy.servers[i].address zero and use addresses6[i]. Interface/attachment
+ * constraints and domain masks retain the same meaning across both families. */
+struct tunix_dns_config6 {
+    uint32_t version, size;
+    struct tunix_dns_config policy;
+    uint32_t families[8];
+    uint8_t addresses6[8][16];
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
