@@ -111,9 +111,9 @@ ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QE
 ROOT_SIZE_MB ?= 16384
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS)),--packages "$(BUILD_DIR)/ports-root")
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash)
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS)),--packages "$(BUILD_DIR)/ports-root")
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 

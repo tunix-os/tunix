@@ -1,0 +1,169 @@
+# Native ports and C SDK {#native_ports}
+
+Tunix ports are source builds against Tunix's own libc, CRT and kernel ABI.
+They do not provide Linux binary compatibility. Compilation and build tools run
+on the development host; target programs run in Tunix. Port tooling requires
+Python 3.12 or later for safe archive extraction. No container is required.
+
+## Commands
+
+```
+make -j32 sdk
+make ports-list
+make port-fetch PORT=bash
+make -j32 port-build PORT=bash
+make -j32 port-test PORT=bash
+make demo PORTS="bash"
+```
+
+Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
+`SDK_DIR` overrides the SDK output. Demo retains BusyBox sh and recreates its
+selected ext2 image. `PORTS` adds packages under `/usr`, without embedding them
+in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
+Existing persistent roots are not modified by these commands; use an explicit
+image refresh for installation/layout changes.
+
+For a previously installed disk, copy the new service/driver paths from the
+matching staged build while the filesystem is mounted offline in Linux. Preserve
+user data and `/etc`; the existing `root-update-tools` target updates commands,
+not this complete layout. Do not assume copying a new kernel refreshes disk
+binaries. Fresh `root-reset`/demo images already contain the matching layout.
+
+## SDK contract
+
+`make sdk` exports `BUILD_DIR/sdk/bin/x86_64-unknown-tunix-*`, a sysroot and
+`sdk.json`. Copy the entire directory to relocate it. Host GCC/binutils, Python
+and pkg-config are still required: this is not a bundled compiler distribution.
+The metadata records compiler/binutils versions and ISA/LTO flags. Compiler version
+mismatches require rebuilding the SDK, especially for GCC LTO archives.
+Use whitespace-free build/SDK directories for upstream builds and pkg-config.
+
+The C compiler wrapper provides compile/preprocess, partial links, static PIE,
+dynamic PIE and PIC shared-library links. Default executable links use
+`/lib/ld-tunix.so` and `libc.so.1`; `-static-pie` selects static libc. PIC avoids
+executable COPY relocations for shared libc data. CRT entry precedes archives;
+partial and shared links do not acquire executable entry code. `-pthread` and
+`-ldl` use the native libc implementations, not independent runtime copies.
+
+Compiler-owned headers are allowed; ambient host libc include/library paths are
+excluded. Requested libraries are resolved explicitly from build-tree search
+directories and the target sysroot, so GCC cannot silently satisfy `-lm`,
+`-lstdc++` or other unported libraries from its host installation. Compiler-owned
+libgcc arithmetic helpers remain allowed. The target pkg-config wrapper searches only sysroot `.pc` directories
+and adds the sysroot to target `/usr` paths. Public headers come from
+`userspace/include` and `include/tunix`; kernel-private headers are not exported.
+General application C++, libstdc++ and compiler self-hosting remain future work.
+
+Libc startup, loader bootstrap and IFUNC primitives retain their non-LTO
+boundaries. Development defaults to non-LTO; demo inherits production LTO.
+The SDK preserves the normal CPU baseline, CET and capability-selected memory
+primitives. See [optimization](build-lto.md) and [loading](runtime-loader.md).
+
+Shared libc currently means one linked runtime per process. The existing DSO
+loader stages file bytes and segments into anonymous mappings; executable DSO
+pages are not yet shared between independent processes or demand-mapped from
+immutable file backing. This wave qualifies functionality, not a memory/startup
+performance improvement. File-backed DSO loading needs separate VM/image-lease
+work before a broad default dynamic userland rollout; existing static services
+and recovery do not acquire this staging path.
+
+## Recipes and sources
+
+Recipes live at `ports/<name>/package.json`, with schema version 1 and a matching
+`name`. Supported source kinds are:
+
+* `archive`: `url` and `sha256`, with optional ordered `upstream_patches` entries
+  containing `url`, `sha256` and `strip` (default 1).
+* `submodule`: repository-relative `path`; its staged gitlink supplies the pin.
+  An explicit `commit` can instead be required. The checkout must match; the
+  runner never changes its branch or resets edits.
+* `local`: repository-relative source for native fixtures. Content edits are
+  fingerprinted, and builds operate on prepared copies.
+
+The default for new third-party ports is a release archive with Tunix patches.
+Keep forks/submodules for substantial active adaptations. Bash's source entry
+uses `metadata: "upstream.json"` to reuse its existing archive/upstream-patch pins.
+That compatibility form resolves to ordinary archive metadata in the package's
+provenance record.
+
+`patches/series` lists local patches in order, one filename per line. Blank lines
+and comments are allowed. Apply patches to a prepared source copy with no fuzz;
+failure stops preparation. Downloads are checksum-verified before publication,
+and reused cache entries are verified. Release trees are never patched in place.
+Modified prepared trees are refused and preserved: export changes into the patch
+series, then move the edited tree aside before preparing the new source identity.
+
+Other recipe fields:
+
+| Field | Meaning |
+| --- | --- |
+| `dependencies` | Target package names, built in dependency order |
+| `host_tools` | Required executables already installed on the build host |
+| `host_cflags` | Flags for host generators, separate from target flags |
+| `build_system` | `configure` (default) or out-of-source copied `make` tree |
+| `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
+| `cflags`, `ldflags` | Additional target flags |
+| `install_files` | Explicit reduced-profile files: `from`, `to`, optional `source` and octal `mode` |
+| `test_dependencies` | Extra target packages staged for a test only |
+| `guest_test` | Host orchestration command; `{build}` and `{sdk}` expand to workspace paths |
+| `source_date_epoch` | Reproducible-build timestamp, default zero |
+
+Configure uses explicit build/host triplets and `/usr` directories. Place only
+native-evidence-backed answers in `config.site`; a successful host probe is not
+evidence of a target feature. Packages supply their own config.sub/Libtool changes
+where required. Git bootstrap generators and other build systems can be added
+through further adapters; they are not inferred from a source checkout.
+
+The test runner must boot Tunix or invoke an existing guest harness. It must not
+execute a target binary on Linux. Missing test declarations are errors rather
+than successful empty tests. The existing Bash recipe retains its reduced static
+profile; it installs the executable, manual and license, excluding unsupported
+example loadable builtins. See [Bash's feature limits](bash-port.md).
+
+Existing `bash-build` and `busybox-build` also accept `PORT_SDK=/absolute/sdk`
+to qualify their static profiles through the exported compiler. Their default
+legacy native wrapper remains supported; the BusyBox reviewed applet list is
+unchanged. Both paths fingerprint SDK contents when selected. The Bash legacy
+and recipe workflows share immutable download/checksum helpers.
+
+## Staging and ownership
+
+Prepared sources and builds live under `BUILD_DIR/ports`; downloads under
+`BUILD_DIR/distfiles`; packages under `BUILD_DIR/packages/<name>`. Each package
+has a `root` payload and `manifest.json` recording resolved source provenance,
+build key, recipe, host tools, file hashes, modes, symlinks and hard links.
+
+Build keys include prepared source, recipe, framework, SDK, dependency manifests
+and declared host tool identities. Cache reuse also verifies the installed
+payload. Each port snapshots the base SDK and its dependency closure into a
+private sysroot view: later packages cannot contaminate an earlier build.
+SDK publication and port snapshots synchronize through an SDK lock; builds in
+one workspace serialize through its workflow lock. Upstream Make compilation
+uses the inherited jobserver without Tunix's command-line variable overrides.
+
+`make ports-stage PORTS="..."` creates `BUILD_DIR/ports-root` and an ownership
+index from the selected dependency closure. Reassembly drops deselected files.
+Conflicting contents/modes and installs through parent symlinks are refused;
+hard links and literal target symlinks are preserved. Native ELF payloads are
+checked for PIE/shared form, SHSTK, the native interpreter and unsupported host
+or versioned/COPY-relocation conventions.
+
+Fresh root assembly merges this payload with the base inventory and verifies
+the formatted ext2 files against the complete staging tree. Recovery contents
+must remain present. Configuration collisions are explicit; there is no live
+upgrade/uninstall manager or automatic modification of an existing installation.
+
+## Qualification
+
+`test-ports` exercises archive checksums, patches, dependency cycles, cache
+invalidation, source preservation, reassembly and conflicting/link destinations.
+`test-sdk-tools` copies the SDK outside the checkout and checks real compilation,
+ELF properties, partial links, host-path rejection and pkg-config isolation.
+
+`test-sdk` and `test-sdk-uefi` install a native fixture on disposable ext2 roots.
+It checks startup dependencies in `/usr/lib`, allocation/errno across libraries,
+an explicit-path plugin, constructors, per-thread module TLS, fork/exec of a
+static program and quiescent dlclose. `port-test PORT=bash` additionally executes
+the packaged shell. Host loader tests cover pathname fallback errors and the
+startup-to-runtime TLS resolver path. Existing shell, service hardware/fallback
+and LTO qualification remain required after changing runtime boundaries.

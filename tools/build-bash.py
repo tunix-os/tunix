@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Configure/build the minimal native Bash port with Tunix-only target probes."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import os
@@ -29,13 +30,18 @@ def main():
     parser.add_argument('--ranlib', default='gcc-ranlib')
     parser.add_argument('--configure-only', action='store_true')
     parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--sdk', type=Path, help='use an exported native SDK in static mode')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     build = args.build_dir.resolve()
     ports = build / 'ports'
     ports.mkdir(parents=True, exist_ok=True)
-    with (ports / 'bash-native.lock').open('w') as lock:
+    with ExitStack() as resources, (ports / 'bash-native.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.sdk:
+            sdk = args.sdk.resolve()
+            sdk_lock = resources.enter_context(sdk.with_name(sdk.name + '.lock').open('a'))
+            fcntl.flock(sdk_lock, fcntl.LOCK_SH)
         run(['python3', str(root / 'tools/prepare-bash.py'), '--build-dir', str(build)])
         patches = sorted((root / 'ports/bash/patches').glob('*.patch'))
         manifest = root / 'ports/bash/upstream.json'
@@ -68,6 +74,9 @@ def main():
                                      args.ar.encode() + args.ranlib.encode())
         for path in inputs:
             fingerprint.update(path.read_bytes())
+        if args.sdk:
+            from ports import digest as tree_digest
+            fingerprint.update(tree_digest(args.sdk.resolve()).encode())
         build_identity = fingerprint.hexdigest()
         build_stamp = output / '.tunix-build-manifest'
         if (output / 'Makefile').is_file() and (not build_stamp.is_file() or
@@ -78,6 +87,8 @@ def main():
         environment = os.environ.copy()
         environment['CC'] = shlex.join(['python3', str(root / 'tools/native-cc.py'),
                                        '--build-dir', str(build), '--cc', args.cc])
+        if args.sdk:
+            environment['CC'] = shlex.join([str(args.sdk.resolve() / 'bin/x86_64-unknown-tunix-gcc'), '-static-pie'])
         environment['AR'] = args.ar
         environment['RANLIB'] = args.ranlib
         # Build utilities use the target's C dialect, with host headers/runtime.

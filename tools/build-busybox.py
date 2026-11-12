@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the BusyBox submodule with the native Tunix compiler wrapper."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import os
 import hashlib
@@ -12,7 +13,7 @@ import shlex
 import subprocess
 
 
-def fingerprint(root, source, build, cc, host_cc, ar, ranlib):
+def fingerprint(root, source, build, cc, host_cc, ar, ranlib, sdk=None):
     digest = hashlib.sha256()
     paths = [root / 'tools/build-busybox.py', root / 'tools/native-cc.py',
              root / 'ports/busybox/config', root / 'ports/busybox/applets',
@@ -28,6 +29,9 @@ def fingerprint(root, source, build, cc, host_cc, ar, ranlib):
     digest.update(subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD']))
     for tool in (cc, host_cc, 'ld', ar, ranlib, 'readelf', 'nm'):
         digest.update(tool.encode() + subprocess.check_output(shlex.split(tool) + ['--version']))
+    if sdk:
+        from ports import digest as tree_digest
+        digest.update(tree_digest(sdk).encode())
     return digest.hexdigest()
 
 
@@ -40,6 +44,7 @@ def main():
     parser.add_argument('--ranlib', default='gcc-ranlib')
     parser.add_argument('--source-only', action='store_true')
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--sdk', type=Path, help='use an exported native SDK in static mode')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -58,12 +63,17 @@ def main():
     environment['TZ'] = 'UTC'
     environment['SOURCE_DATE_EPOCH'] = subprocess.check_output(
         ['git', '-C', str(source), 'show', '-s', '--format=%ct', 'HEAD'], text=True).strip()
-    with (ports / 'busybox.lock').open('w') as lock:
+    with ExitStack() as resources, (ports / 'busybox.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.sdk:
+            sdk = args.sdk.resolve()
+            sdk_lock = resources.enter_context(sdk.with_name(sdk.name + '.lock').open('a'))
+            fcntl.flock(sdk_lock, fcntl.LOCK_SH)
         if args.source_only:
             print(source)
             return
-        input_hash = fingerprint(root, source, build, args.cc, args.host_cc, args.ar, args.ranlib)
+        input_hash = fingerprint(root, source, build, args.cc, args.host_cc, args.ar, args.ranlib,
+                                 args.sdk.resolve() if args.sdk else None)
         output = ports / 'busybox-native-build'
         destination = build / 'userspace/busybox.elf'
         record = output / 'tunix-build.json'
@@ -80,6 +90,8 @@ def main():
         # do not describe our wrapper's implicit inputs.
         wrapper = shlex.join(['python3', str(root / 'tools/native-cc.py'),
                               '--build-dir', str(build), '--cc', args.cc])
+        if args.sdk:
+            wrapper = shlex.join([str(args.sdk.resolve() / 'bin/x86_64-unknown-tunix-gcc'), '-static-pie'])
         output = ports / 'busybox-native-build'
         output.mkdir(exist_ok=True)
         command = ['make', '-C', str(source), 'O=' + str(output), 'CC=' + wrapper,

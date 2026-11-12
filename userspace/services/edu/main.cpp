@@ -41,7 +41,7 @@ int bootstrap(char** env) {
     void* worker_role;
     check(!pthread_join(worker, &worker_role) && uintptr_t(worker_role) == TU_ROLE_EDU,
           "threads share process role");
-    char missing[] = "/missing", name[] = "/bin/edu-drv";
+    char missing[] = "/missing", name[] = "/usr/libexec/drivers/edu-drv";
     char after[] = "--service-after-exec";
     char* args[]{name, after, nullptr};
     char* empty[]{nullptr};

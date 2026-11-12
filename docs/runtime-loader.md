@@ -5,10 +5,17 @@
 compatibility. It requires a program started by `/lib/ld-tunix.so`; existing static
 programs, including BusyBox, do not acquire a second libc through a plugin.
 
-Build a native dynamic PIE with exported host symbols, SysV hash tables, eager
+The [native SDK](ports.md) links ordinary dynamic programs and libraries to one
+`/lib/libc.so.1`, with a shared allocator, thread registry, errno and loader state.
+Libc is a startup dependency and uses initial-exec TLS for its own fast paths;
+runtime plugins retain global-dynamic TLS. Existing bundled dynamic fixtures
+still supply libc from their executable and must not link a second runtime.
+
+Build a native dynamic PIE with exported application symbols, SysV hash tables, eager
 relocations and GNU SHSTK properties, as in the `child.elf` rule in
-`mk/userspace.mk`. Build plugins with `-fPIC` and the same native ABI. Applications
-supply libc symbols; plugins must not bundle an independent libc runtime.
+`mk/userspace.mk`. Build plugins with `-fPIC` and the same native ABI. Legacy
+fixtures export libc from the executable; SDK applications use shared libc.
+Plugins must not bundle an independent libc runtime.
 
 ## Lookup and admission
 
@@ -21,8 +28,11 @@ Handle lookup uses breadth-first declared dependency order with its root first.
 Default lookup preserves global load order across slot reuse. This is not a claim
 of complete ELF interposition compatibility. Exported pointers do not themselves create a lifetime reference.
 
-Libraries are named by a basename or `/lib/<basename>`; `DT_NEEDED` uses basenames.
-No environment paths or arbitrary directories are searched. Image sources use
+`DT_NEEDED` uses basenames searched in `/lib`, then `/usr/lib`. Only ENOENT on
+the first path permits fallback; admission and permission failures are retained.
+Runtime dlopen also accepts explicit absolute module paths in the caller's
+filesystem view. No environment paths or arbitrary directories are searched
+automatically. Image sources use
 `O_TUNIX_IMAGE`, preserving filesystem permission checks and stable source bytes.
 The libc loader refuses runtime loads for active authenticated service roles.
 This is a supported-loader policy, not kernel-enforced executable-code sealing:
@@ -85,7 +95,8 @@ usable AVX2, AVX-512 F/BW/VL, ERMS and FSRM capabilities. Vector bits also requi
 the enabled xstate layout. CPU hotplug is not supported; future admission must
 preserve this published contract. Startup initializes reserved
 `__tunix_cpu_features` before IFUNC calls; plugins use the application's exported
-word, not an independent libc. It is a selection input, never an authority grant.
+word from the process's libc runtime, not an independent libc. It is a selection
+input, never an authority grant.
 `TU_AT_STATIC_IFUNC_V1` is a private libc/kernel handoff encoding main bias plus
 one when static resolution is pending. [Libc primitives](libc-primitives.md)
 describes the resulting selection policy.

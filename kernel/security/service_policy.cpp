@@ -17,23 +17,23 @@ constexpr uint64_t nic_dma_max = device::nic::virtio_policy.limits.dma_bytes >
     device::nic::rtl8169_policy.limits.dma_bytes;
 constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
-    {Role::network, 7, 7, 0077, "/bin/network-srv", "--service-bootstrap", "--service-provider",
+    {Role::network, 7, 7, 0077, "/sbin/network-srv", "--service-bootstrap", "--service-provider",
      "network", 0},
-    {Role::stream, 6, 6, 0077, "/bin/stream-srv", "--service-bootstrap", "--service-provider",
+    {Role::stream, 6, 6, 0077, "/sbin/stream-srv", "--service-bootstrap", "--service-provider",
      "stream", 0},
-    {Role::compatibility, 5, 5, 0077, "/bin/compat-srv", "--service-bootstrap", "--service-provider",
+    {Role::compatibility, 5, 5, 0077, "/sbin/compat-srv", "--service-bootstrap", "--service-provider",
      "compatibility", 0},
-    {Role::input, 4, 4, 0077, "/bin/input-srv", "--service-bootstrap", "--no-device",
+    {Role::input, 4, 4, 0077, "/sbin/input-srv", "--service-bootstrap", "--no-device",
      "input", 0},
-    {Role::terminal, 3, 3, 0077, "/bin/terminal-srv", "--service-bootstrap", "--no-device",
+    {Role::terminal, 3, 3, 0077, "/sbin/terminal-srv", "--service-bootstrap", "--no-device",
      "terminal", 0},
-    {Role::edu_driver, 1, 1, 0077, "/bin/edu-drv", "--service-bootstrap", "--service-device",
+    {Role::edu_driver, 1, 1, 0077, "/usr/libexec/drivers/edu-drv", "--service-bootstrap", "--service-device",
      "edu", device::edu::policy.id},
 #if TUNIX_N100_NIC
-    {Role::nic_driver, 2, 2, 0077, "/bin/rtl8169-drv", "--service-bootstrap", "--service-device",
+    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/rtl8169-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::rtl8169_policy.id},
 #else
-    {Role::nic_driver, 2, 2, 0077, "/bin/nic-drv", "--service-bootstrap", "--service-device",
+    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/nic-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::policy.id},
 #endif
 };

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Exercise real source preparation, dependency caches and package ownership."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from ports import Ports, inventory, merge
+
+
+def rejected(operation, exception=ValueError):
+    try:
+        operation()
+    except exception:
+        return
+    raise AssertionError('invalid input accepted')
+
+
+with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:
+    os.umask(0o022)
+    base = Path(temporary)
+    recipes = base / 'recipes'
+    sdk = base / 'sdk'
+    (sdk / 'sysroot/usr/lib').mkdir(parents=True)
+    (sdk / 'sdk.json').write_text(json.dumps(dict(target='x86_64-unknown-tunix')))
+    ports = Ports(base / 'output', sdk, recipes)
+
+    def recipe(name, dependencies=()):
+        directory = recipes / name
+        directory.mkdir(parents=True, exist_ok=True)
+        source = base / ('source-' + name)
+        source.mkdir(exist_ok=True)
+        (source / 'data').write_text('original\n')
+        (source / 'Makefile').write_text(
+            'all:\n\t@echo built > stamp\n'
+            'install:\n\tmkdir -p $(DESTDIR)/usr/share/' + name + '\n'
+            '\tcp data $(DESTDIR)/usr/share/' + name + '/data\n')
+        value = dict(version=1, name=name, source=dict(kind='local', path=str(source.relative_to(ROOT))),
+                     build_system='make', dependencies=list(dependencies))
+        (directory / 'package.json').write_text(json.dumps(value))
+        return directory, source, value
+
+    a, source_a, value_a = recipe('a')
+    b, source_b, value_b = recipe('b', ['a'])
+    value_b['install_files'] = [dict(**{'from': 'data'}, to='usr/share/b/data')]
+    (b / 'package.json').write_text(json.dumps(value_b))
+    assert ports.plan(['b', 'a']) == ['a', 'b']
+    assert ports.plan([]) == []
+    rejected(lambda: ports.recipe('../escape'))
+    value_a['dependencies'] = ['b']
+    (a / 'package.json').write_text(json.dumps(value_a))
+    rejected(lambda: ports.plan(['b']))
+    value_a['dependencies'] = []
+    (a / 'package.json').write_text(json.dumps(value_a))
+    patches = a / 'patches'
+    patches.mkdir()
+    (patches / 'series').write_text('0001-data.patch\n')
+    (patches / '0001-data.patch').write_text('--- a/data\n+++ b/data\n@@ -1 +1 @@\n-original\n+patched\n')
+    prepared, key = ports.prepare('a')
+    assert (prepared / 'data').read_text() == 'patched\n'
+    assert (source_a / 'data').read_text() == 'original\n'
+    assert ports.prepare('a') == (prepared, key)
+    (prepared / 'data').write_text('unexported developer edit\n')
+    rejected(lambda: ports.prepare('a'))
+    assert (prepared / 'data').read_text() == 'unexported developer edit\n'
+    (prepared / 'data').write_text('patched\n')
+    ports.execute('stage', ['b'])
+    assert (ports.build / 'ports-root/usr/share/a/data').read_text() == 'patched\n'
+    manifest = ports.build / 'packages/b/manifest.json'
+    previous = manifest.read_bytes()
+    timestamp = manifest.stat().st_mtime_ns
+    ports.execute('stage', ['b'])
+    assert manifest.read_bytes() == previous and manifest.stat().st_mtime_ns == timestamp
+    assert not (sdk / 'sysroot/usr/share').exists(), 'base SDK was mutated by dependencies'
+    assert (ports.work / 'sdk/b/sysroot/usr/share/a/data').exists()
+    (source_b / 'data').write_text('changed\n')
+    ports.execute('stage', ['b'])
+    assert manifest.read_bytes() != previous
+    assert (ports.build / 'ports-root/usr/share/b/data').read_text() == 'changed\n'
+    # Reassembly drops removed selections, rather than retaining stale packages.
+    ports.execute('stage', ['a'])
+    assert not (ports.build / 'ports-root/usr/share/b').exists()
+
+    payload = base / 'payload'
+    (payload / 'usr/bin').mkdir(parents=True)
+    file = payload / 'usr/bin/one'
+    file.write_text('content')
+    os.link(file, payload / 'usr/bin/two')
+    (payload / 'usr/bin/link').symlink_to('/usr/bin/one')
+    assert inventory(payload)['usr/bin/two']['hardlink'] == 'usr/bin/one'
+    destination = base / 'destination'
+    destination.mkdir()
+    merge(payload, destination)
+    assert (destination / 'usr/bin/one').stat().st_ino == (destination / 'usr/bin/two').stat().st_ino
+    assert os.readlink(destination / 'usr/bin/link') == '/usr/bin/one'
+    file.write_text('collision')
+    rejected(lambda: merge(payload, destination))
+    # A target symlink cannot redirect host installation outside staging.
+    destination2 = base / 'destination2'
+    destination2.mkdir()
+    (destination2 / 'usr').symlink_to(base / 'elsewhere')
+    rejected(lambda: merge(payload, destination2))
+
+    archive = base / 'source.tar.gz'
+    with tarfile.open(archive, 'w:gz') as data:
+        data.add(source_b, arcname='release')
+    c, _, value_c = recipe('c')
+    value_c['source'] = dict(kind='archive', url=archive.as_uri(),
+                            sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+    (c / 'package.json').write_text(json.dumps(value_c))
+    tree, _ = ports.prepare('c')
+    assert (tree / 'data').read_text() == 'changed\n'
+    # Corrupted cache contents cannot silently become a different source tree.
+    cached = ports.build / 'distfiles' / (value_c['source']['sha256'] + '.tar')
+    cached.write_bytes(b'wrong archive')
+    rejected(lambda: ports.prepare('c'))
+    with tarfile.open(archive, 'w') as data:
+        member = tarfile.TarInfo('../outside')
+        member.size = 1
+        data.addfile(member, io.BytesIO(b'x'))
+    value_c['source']['sha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (c / 'package.json').write_text(json.dumps(value_c))
+    rejected(lambda: ports.prepare('c'), tarfile.TarError)
+    assert not (base / 'outside').exists()
+print('PASS: pinned archives, ordered patches, source preservation, dependency caches, manifests and staging exclusion')

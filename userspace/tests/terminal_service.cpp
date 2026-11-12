@@ -34,7 +34,7 @@ extern "C" void terminal_service_tests(pid_t* service) {
         message.argument = SIGINT;
         check(tunix_terminal_service(TU_TERMINAL_SIGNAL, &message) == -1 && errno == EPERM,
               "ordinary signal authority refused");
-        char name[] = "/bin/terminal-srv", entry[] = "--service-bootstrap";
+        char name[] = "/sbin/terminal-srv", entry[] = "--service-bootstrap";
         char* arguments[]{name, entry, nullptr};
         execve(name, arguments, nullptr);
         _exit(97);

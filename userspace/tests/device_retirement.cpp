@@ -111,7 +111,7 @@ void exercise(int manager, Case mode) {
             check(d.transfer(false, 32), "DMA after failed exec");
             char fd[16];
             snprintf(fd, sizeof(fd), "%d", d.operating);
-            char* args[] = {const_cast<char*>("/bin/edu-drv"),
+            char* args[] = {const_cast<char*>("/usr/libexec/drivers/edu-drv"),
                             const_cast<char*>("--retired-exec"), fd, nullptr};
             execve(args[0], args, nullptr);
             check(false, "successful driver exec");

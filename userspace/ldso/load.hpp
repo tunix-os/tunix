@@ -1,6 +1,7 @@
 #pragma once
 #include <tunix/loader_object.hpp>
 #include <tunix/elf_properties.hpp>
+#include <errno.h>
 
 // Include after the native (or host-test) syscall declarations. No allocator,
 // locks, TLS, exceptions, or nonlocal jumps are needed during image staging.
@@ -13,16 +14,22 @@ namespace tunix::loader {
         }                                                                                          \
     } while (0)
 
+/** Stage an immutable image without publishing a partial object on failure.
+ * Open returns an owned descriptor or -1 with errno. Basename lookup falls
+ * through to /usr/lib only for ENOENT. Explicit absolute paths are permitted
+ * for a direct dlopen request, never for its DT_NEEDED dependencies.
+ */
 template <class Open>
 bool load_with_source(const char* name, Object& output, size_t& extent, const char*& error,
-                      Open open_source) {
+                      Open open_source, bool explicit_path = false) {
     error = nullptr;
     const auto length = strlen(name);
     VERIFY(length && length < sizeof(Object::name), "dependency name");
+    const bool absolute = explicit_path && name[0] == '/';
     for (size_t i = 0; i < length; ++i)
-        VERIFY(name[i] != '/', "dependency path");
+        VERIFY(absolute || name[i] != '/', "dependency path");
     char path[128] = "/lib/";
-    memcpy(path + 5, name, length + 1);
+    memcpy(path + (absolute ? 0 : 5), name, length + 1);
 
     // Keep provisional resources outside the live graph. Startup failure still
     // terminates the process; the same staging ownership supports recoverable
@@ -50,7 +57,14 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
         }
     } staged;
 
-    const int fd = staged.fd = open_source(path);
+    int fd = staged.fd = open_source(path);
+    // Only absence permits falling through: permissions and image-admission
+    // failures on an existing /lib object must remain visible to the caller.
+    if (fd < 0 && !absolute && errno == ENOENT) {
+        memcpy(path, "/usr/lib/", 9);
+        memcpy(path + 9, name, length + 1);
+        fd = staged.fd = open_source(path);
+    }
     VERIFY(fd >= 0, "dependency open");
     struct stat status;
     VERIFY(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)) &&
@@ -137,7 +151,8 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     return true;
 }
 
-inline bool load(const char* name, Object& output, size_t& extent, const char*& error) {
+inline bool load(const char* name, Object& output, size_t& extent, const char*& error,
+                 bool explicit_path = false) {
     return load_with_source(name, output, extent, error, [](const char* path) {
 #ifdef TUNIX_LDSO_TEST
         constexpr unsigned image_flag = 0;
@@ -146,7 +161,7 @@ inline bool load(const char* name, Object& output, size_t& extent, const char*& 
         constexpr unsigned image_flag = O_TUNIX_IMAGE;
 #endif
         return open(path, O_RDONLY | O_CLOEXEC | image_flag);
-    });
+    }, explicit_path);
 }
 
 #undef VERIFY

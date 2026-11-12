@@ -9,3 +9,4 @@ hardware.
 - @subpage md_docs_2n100-hardware "N100 physical-platform preparation"
 - @subpage md_docs_2n100-handoff-work "N100 physical handoff checkpoint"
 - @subpage md_docs_2diagnostic-uefi "Physical preflight UEFI profile"
+- @subpage ports_validation "Ports and native SDK qualification"

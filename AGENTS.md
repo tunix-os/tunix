@@ -1499,6 +1499,25 @@ concurrent scalar/vector pipe tests and positioned ext2 tests. Exact RSS tests
 prefault their executable text so link-layout changes cannot masquerade as COW
 resident growth; retain the strict equality checks.
 
+## Native ports and SDK
+
+Read docs/ports.md before changing package recipes or target toolchain wrappers.
+`make sdk` exports a compiler-version-qualified, relocatable C SDK; shared libc
+is a startup dependency, with initial-exec internal TLS and one runtime per
+process. The interpreter forwards runtime TLS identities to libc after its
+startup-layout lookup. Keep static bootstrap/service builds and IFUNC boundaries.
+Sources default to pinned release archives plus ordered patches; fork/submodule
+pins remain supported for substantial adaptations. The workflow never resets
+source checkouts. Target dependencies use private SDK views; native binaries
+must not execute as build-host probes/tests. Preserve package manifests, staging
+collision checks, safe parent handling, links and complete recovery coverage.
+Services install in /sbin, drivers in /usr/libexec/drivers, ordinary ports in /usr.
+Persistent root images require explicit refresh; normal builds do not rewrite
+them. BusyBox remains the default bootstrap/fallback shell. Run test-ports,
+test-sdk-tools, test-sdk[-uefi], existing Bash/BusyBox regressions, loader tests
+and required/AUTO/masked service execution after compiler/runtime changes; also
+qualify USER_LTO/KERNEL_LTO=1. Build profiles need distinct BUILD_DIR paths.
+
 ## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`

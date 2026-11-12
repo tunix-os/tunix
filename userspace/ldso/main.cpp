@@ -29,6 +29,9 @@ Object objects[16];
 unsigned object_count;
 size_t tls_bytes;
 const tunix::tls::Layout* tls_layout;
+// Startup objects remain mapped for the process lifetime. Their libc resolver
+// handles runtime module identities after the fixed startup-layout fast path.
+void* (*runtime_tls_resolver)(const size_t*);
 unsigned initialized[16], initialized_count;
 
 [[noreturn]] void fail(const char* reason) {
@@ -97,6 +100,8 @@ extern "C" void* __tunix_tls_get_addr(const size_t* index) {
             return reinterpret_cast<void*>(tp - module.offset + index[1]);
         }
     }
+    if (runtime_tls_resolver)
+        return runtime_tls_resolver(index);
     fail("TLS module");
 }
 
@@ -326,6 +331,12 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
                 require(symbol.size == sizeof(cpu_features) && range(object, address, 8, 6),
                         "CPU capability symbol");
                 memcpy(reinterpret_cast<void*>(address), &cpu_features, sizeof(cpu_features));
+            }
+            if (!runtime_tls_resolver && symbol.section && (symbol.info & 15) == 2 &&
+                !(symbol.other & 3) && equal(string(object, symbol.name), "__tls_get_addr")) {
+                const auto address = pointer(object, symbol.value);
+                require(range(object, address, 1, 5), "runtime TLS resolver");
+                runtime_tls_resolver = reinterpret_cast<void* (*)(const size_t*)>(address);
             }
         }
     }

@@ -84,7 +84,12 @@ with tempfile.TemporaryDirectory() as name:
     programs = directory / 'programs'
     programs.mkdir()
     inventory = module.recovery_manifest.entries('busybox', include_bash=True)
-    assert 'bin/terminal-srv' in inventory and 'bin/lsblk' in inventory
+    assert 'sbin/terminal-srv' in inventory and 'bin/lsblk' in inventory
+    assert 'sbin/input-srv' in inventory and 'usr/libexec/drivers/nic-drv' in inventory
+    policy = (source.parents[1] / 'kernel/security/service_policy.cpp').read_text()
+    import re
+    for executable in re.findall(r'"(/(?:sbin|usr/libexec/drivers)/[a-z0-9.-]+)"', policy):
+        assert executable[1:] in inventory, 'controlled-launch path missing from shared inventory'
     assert 'bin/bash' in inventory and 'bin/sh' in inventory
     for kind, source in inventory.values():
         if kind == 'IMAGE':
@@ -93,6 +98,12 @@ with tempfile.TemporaryDirectory() as name:
         (programs / (extra + '.elf')).write_bytes(extra.encode())
     image = directory / 'root.img'
     image.write_bytes(b'old demo data')
+    packages = directory / 'packages'
+    (packages / 'usr/share/port notes').mkdir(parents=True)
+    notice = packages / 'usr/share/port notes/notice.txt'
+    notice.write_text('installed package data\n')
+    for item in packages.rglob('*'):
+        item.chmod(0o755 if item.is_dir() else 0o644)
     # Failed preparation never removes the old disk.
     try:
         module.create(image, directory / 'absent', 'busybox', replace=True)
@@ -109,7 +120,7 @@ with tempfile.TemporaryDirectory() as name:
         else:
             raise AssertionError('accepted invalid root size')
         assert image.read_bytes() == b'old demo data'
-    module.create(image, programs, 'busybox', replace=True, include_bash=True, size_mb=256, network='user')
+    module.create(image, programs, 'busybox', replace=True, include_bash=True, size_mb=256, network='user', packages=packages)
     assert image.stat().st_size == module.FIRST + 256 * 1024 * 1024
     with image.open('rb') as disk:
         disk.seek(454)
@@ -122,10 +133,10 @@ with tempfile.TemporaryDirectory() as name:
     assert b'auto en525400123456\n' in policy and b'    address 10.0.2.15/24\n' in policy
     assert b'    gateway 10.0.2.2\n' in policy
     tree = directory / 'expected'
-    (tree / 'bin').mkdir(parents=True)
+    (tree / 'sbin').mkdir(parents=True)
     tree.chmod(0o755)
-    (tree / 'bin').chmod(0o755)
-    target = tree / 'bin/terminal-srv'
+    (tree / 'sbin').chmod(0o755)
+    target = tree / 'sbin/terminal-srv'
     target.write_bytes((programs / 'terminal-srv.elf').read_bytes())
     target.chmod(0o755)
     module.verify_contents(volume, tree)
@@ -135,11 +146,11 @@ with tempfile.TemporaryDirectory() as name:
         assert 'staged root missing' in str(error)
     else:
         raise AssertionError('installer omission accepted')
-    module.command('debugfs', '-w', '-R', 'rm /bin/terminal-srv', str(volume))
+    module.command('debugfs', '-w', '-R', 'rm /sbin/terminal-srv', str(volume))
     try:
         module.verify_contents(volume, tree)
     except RuntimeError as error:
-        assert '/bin/terminal-srv' in str(error)
+        assert '/sbin/terminal-srv' in str(error)
     else:
         raise AssertionError('missing recovery binary accepted')
     # A second fresh build must pick up changed binary bytes, even with a disk
@@ -151,7 +162,7 @@ with tempfile.TemporaryDirectory() as name:
     policy = module.command('debugfs', '-R', 'cat /etc/network/interfaces', str(volume)).stdout
     assert b'\nauto en525400123456\n' not in policy
     assert b'auto lo\n' in policy
-    assert module.command('debugfs', '-R', 'cat /bin/terminal-srv', str(volume)).stdout == b'new terminal'
+    assert module.command('debugfs', '-R', 'cat /sbin/terminal-srv', str(volume)).stdout == b'new terminal'
     with patch.object(module, 'verify_contents', side_effect=RuntimeError('injected omission')):
         try:
             module.create(image, programs, 'busybox', replace=True)

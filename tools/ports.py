@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Source-based native ports: prepare, cross-build, stage and assemble packages.
+
+Recipes are trusted repository build instructions. Preparation never changes a
+developer's source checkout. Native binaries are never configure/test runners
+on the host: recipes name host tools or explicit guest-test orchestration.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+from port_sources import fetch_file
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def digest(path):
+    """Hash file contents, or a tree's names, modes, links and file contents."""
+    result = hashlib.sha256()
+    paths = sorted(path.rglob('*')) if path.is_dir() else [path]
+    for item in paths:
+        if '.git' in item.relative_to(path if path.is_dir() else path.parent).parts:
+            continue
+        result.update(str(item.relative_to(path) if path.is_dir() else item.name).encode())
+        result.update(str(stat.S_IMODE(item.lstat().st_mode)).encode())
+        if item.is_symlink():
+            result.update(b'L' + os.readlink(item).encode())
+        elif item.is_file():
+            result.update(b'F')
+            with item.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    result.update(block)
+        else:
+            result.update(b'D')
+    return result.hexdigest()
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
+    temporary.replace(path)
+
+
+def inventory(tree):
+    """Return a portable install manifest; never follow directory symlinks."""
+    result = {}
+    inodes = {}
+    for path in sorted(tree.rglob('*')):
+        relative = str(path.relative_to(tree))
+        info = path.lstat()
+        entry = dict(mode=stat.S_IMODE(info.st_mode))
+        if path.is_symlink():
+            entry.update(kind='link', target=os.readlink(path))
+        elif path.is_dir():
+            entry.update(kind='directory')
+        elif path.is_file():
+            entry.update(kind='file', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            identity = (info.st_dev, info.st_ino)
+            if identity in inodes:
+                entry['hardlink'] = inodes[identity]
+            else:
+                inodes[identity] = relative
+        else:
+            raise ValueError('unsupported package file: ' + relative)
+        result[relative] = entry
+    return result
+
+
+def merge(payload, destination, owners=None, owner='package'):
+    """Merge a package into host staging, refusing conflicting content or modes.
+
+    Parent symlinks are never install destinations. Absolute target symlinks
+    remain literal target paths; the host must not dereference them.
+    """
+    manifest = inventory(payload)
+    owners = owners if owners is not None else {}
+    for relative, entry in manifest.items():
+        source, target = payload / relative, destination / relative
+        for parent in target.parents:
+            if parent == destination:
+                break
+            if parent.is_symlink():
+                raise ValueError('package parent is a symlink: ' + relative)
+        exists = os.path.lexists(target)
+        if exists:
+            actual = inventory_one(target)
+            expected = {k: v for k, v in entry.items() if k != 'hardlink'}
+            if actual != expected:
+                raise ValueError('package collision: /' + relative)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if entry['kind'] == 'directory':
+                target.mkdir()
+                target.chmod(entry['mode'])
+            elif entry['kind'] == 'link':
+                target.symlink_to(entry['target'])
+            elif 'hardlink' in entry:
+                os.link(destination / entry['hardlink'], target)
+            else:
+                shutil.copyfile(source, target)
+                target.chmod(entry['mode'])
+        owners.setdefault(relative, []).append(owner)
+    return owners
+
+
+def inventory_one(path):
+    info = path.lstat()
+    item = dict(mode=stat.S_IMODE(info.st_mode))
+    if path.is_symlink():
+        return dict(item, kind='link', target=os.readlink(path))
+    if path.is_dir():
+        return dict(item, kind='directory')
+    if path.is_file():
+        return dict(item, kind='file', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    raise ValueError('unsupported existing file: ' + str(path))
+
+
+def audit_payload(payload):
+    """Reject accidental host ELFs and loader conventions not yet supported."""
+    for path in sorted(payload.rglob('*')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open('rb') as stream:
+            if stream.read(4) != b'\x7fELF':
+                continue
+        report = subprocess.check_output(['readelf', '-hlndWr', str(path)], text=True)
+        if 'DYN ' not in report or 'SHSTK' not in report:
+            raise ValueError('package ELF must be native PIE/shared with SHSTK: ' + str(path))
+        if any(marker in report for marker in ('libc.so.6', 'ld-linux', '(VERNEED)', '(VERDEF)', 'R_X86_64_COPY')):
+            raise ValueError('host or unsupported ELF ABI in package: ' + str(path))
+        if 'INTERP' in report and '/lib/ld-tunix.so' not in report:
+            raise ValueError('foreign interpreter in package: ' + str(path))
+        if any('/' in name for name in re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report)):
+            raise ValueError('package dependency needs a basename SONAME, not a build path: ' + str(path))
+
+
+class Ports:
+    """One serialized build workspace; independent Make builds use distinct roots."""
+    def __init__(self, build, sdk=None, recipes=None):
+        self.build = Path(build).resolve()
+        self.sdk = Path(sdk).resolve() if sdk else self.build / 'sdk'
+        self.recipes = Path(recipes).resolve() if recipes else ROOT / 'ports'
+        self.work = self.build / 'ports'
+        self.work.mkdir(parents=True, exist_ok=True)
+
+    def recipe(self, name):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9+_.-]*', name):
+            raise ValueError('invalid port name: ' + name)
+        path = self.recipes / name / 'package.json'
+        value = json.loads(path.read_text())
+        if value.get('version') != 1 or value.get('name') != name:
+            raise ValueError('unsupported/mismatched recipe: ' + str(path))
+        return value, path.parent
+
+    def plan(self, names):
+        result, visiting, complete = [], set(), set()
+        def visit(name):
+            if name in visiting:
+                raise ValueError('port dependency cycle: ' + name)
+            if name in complete:
+                return
+            recipe, _ = self.recipe(name)
+            visiting.add(name)
+            for dependency in recipe.get('dependencies', []):
+                visit(dependency)
+            visiting.remove(name)
+            complete.add(name)
+            result.append(name)
+        for name in names:
+            visit(name)
+        return result
+
+    def source_spec(self, recipe, directory):
+        """Resolve source pins into self-contained package provenance."""
+        source = recipe['source']
+        if 'metadata' in source:
+            # Bash's existing source manifest remains the authority for release
+            # and upstream patch hashes; recipes need not duplicate those pins.
+            metadata = json.loads((directory / source['metadata']).read_text())
+            source = dict(kind='archive', url=metadata['archive'], sha256=metadata['sha256'],
+                          upstream_patches=[dict(url=metadata['patch_base'] + p['name'],
+                                                 sha256=p['sha256'], strip=0)
+                                            for p in metadata.get('patches', [])])
+        if source['kind'] == 'submodule' and 'commit' not in source:
+            entry = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--stage', '--', source['path']], text=True)
+            fields = entry.split()
+            if len(fields) != 4 or fields[0] != '160000' or fields[2] != '0':
+                raise ValueError('source is not a resolved submodule gitlink: ' + source['path'])
+            source = dict(source, commit=fields[1])
+        return source
+
+    def prepare(self, name):
+        recipe, directory = self.recipe(name)
+        source = self.source_spec(recipe, directory)
+        kind = source['kind']
+        fingerprint = hashlib.sha256(b'prepared-source-v1\0' + json.dumps(source, sort_keys=True).encode())
+        series = directory / 'patches/series'
+        patches = []
+        if series.exists():
+            for line in series.read_text().splitlines():
+                if not line.strip() or line.lstrip().startswith('#'):
+                    continue
+                patch = directory / 'patches' / line.strip()
+                if patch.parent != directory / 'patches' or not patch.is_file():
+                    raise ValueError('invalid patch series entry: ' + line)
+                patches.append(patch)
+                fingerprint.update(patch.name.encode() + patch.read_bytes())
+        if kind in ('local', 'submodule'):
+            original = (ROOT / source['path']).resolve()
+            if not original.is_relative_to(ROOT) or not original.is_dir():
+                raise ValueError('invalid source checkout: ' + str(original))
+            if kind == 'submodule':
+                revision = subprocess.check_output(['git', '-C', str(original), 'rev-parse', 'HEAD'], text=True).strip()
+                if revision != source['commit']:
+                    raise ValueError('submodule revision differs from recipe: ' + name)
+                fingerprint.update(revision.encode())
+            fingerprint.update(digest(original).encode())
+        elif kind == 'archive':
+            checksum = source['sha256']
+            if not re.fullmatch('[0-9a-f]{64}', checksum):
+                raise ValueError('invalid archive checksum')
+            cache = self.build / 'distfiles'
+            cache.mkdir(exist_ok=True)
+            archive = cache / (checksum + '.tar')
+            fetch_file(source['url'], archive, checksum)
+        else:
+            raise ValueError('unsupported source kind: ' + kind)
+        key = fingerprint.hexdigest()
+        destination = self.work / 'sources' / (name + '-' + key[:20])
+        record = destination.with_name(destination.name + '.json')
+        if destination.exists():
+            if not record.exists() or json.loads(record.read_text()).get('tree_sha256') != digest(destination):
+                raise ValueError('prepared source was modified; preserve/move it and update the patch series: ' + str(destination))
+        if not destination.exists():
+            destination.parent.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+                temporary = Path(temporary)
+                tree = temporary / 'source'
+                if kind == 'archive':
+                    unpack = temporary / 'unpack'
+                    unpack.mkdir()
+                    with tarfile.open(archive) as data:
+                        data.extractall(unpack, filter='data')
+                    members = list(unpack.iterdir())
+                    original = members[0] if len(members) == 1 and members[0].is_dir() else unpack
+                shutil.copytree(original, tree, symlinks=True, ignore=shutil.ignore_patterns('.git'))
+                for entry in source.get('upstream_patches', []):
+                    patch = self.build / 'distfiles' / (entry['sha256'] + '.patch')
+                    fetch_file(entry['url'], patch, entry['sha256'])
+                    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0',
+                                    '-p' + str(entry.get('strip', 1)), '-i', str(patch)], cwd=tree, check=True)
+                for patch in patches:
+                    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+                                   cwd=tree, check=True)
+                tree_hash = digest(tree)
+                tree.rename(destination)
+                atomic_json(record, dict(source_key=key, tree_sha256=tree_hash))
+        return destination, key
+
+    def environment(self, recipe, directory, sdk):
+        metadata = json.loads((sdk / 'sdk.json').read_text())
+        prefix = metadata['target'] + '-'
+        environment = os.environ.copy()
+        # Only host-executable SDK tools enter PATH, never sysroot/usr/bin.
+        # Bare tool names also avoid embedding a possibly spaced SDK directory
+        # into upstream Make/compiler command variables.
+        environment['PATH'] = str(sdk / 'bin') + os.pathsep + environment.get('PATH', os.defpath)
+        for key in ('MAKEOVERRIDES', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH',
+                    'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LIBS', 'CONFIG_SITE', 'PKG_CONFIG_PATH'):
+            environment.pop(key, None)
+        # Inherit jobserver descriptors but do not leak Tunix's command-line
+        # Make variables into unrelated upstream projects.
+        environment['MAKEOVERRIDES'] = ''
+        inherited = shlex.split(environment.get('MAKEFLAGS', ''))
+        if '--' in inherited:
+            inherited = inherited[:inherited.index('--')]
+        environment['MAKEFLAGS'] = shlex.join(a for a in inherited if '=' not in a or a.startswith('--jobserver-auth='))
+        host_cc = os.environ.get('HOST_CC', 'gcc')
+        host_command = host_cc + ' ' + shlex.join(recipe.get('host_cflags', []))
+        environment.update(CC=prefix + 'gcc', LD=prefix + 'ld', AR=prefix + 'ar', RANLIB=prefix + 'ranlib',
+                           NM=prefix + 'nm', STRIP=prefix + 'strip', PKG_CONFIG=prefix + 'pkg-config',
+                           CC_FOR_BUILD=host_command.strip(), HOSTCC=host_command.strip(),
+                           LC_ALL='C', TZ='UTC', CONFIG_SITE=str(directory / 'config.site') if
+                           (directory / 'config.site').exists() else '/dev/null',
+                           SOURCE_DATE_EPOCH=str(recipe.get('source_date_epoch', 0)))
+        environment['CFLAGS'] = shlex.join(recipe.get('cflags', []))
+        environment['LDFLAGS'] = shlex.join(recipe.get('ldflags', []))
+        for tool in recipe.get('host_tools', ['make']):
+            if not shutil.which(tool):
+                raise ValueError('missing build-host tool: ' + tool)
+        return environment
+
+    def build_port(self, name):
+        recipe, directory = self.recipe(name)
+        source, source_key = self.prepare(name)
+        dependency_records = [json.loads((self.build / 'packages' / d / 'manifest.json').read_text())
+                              for d in self.plan(recipe.get('dependencies', []))]
+        host_tools = {name: dict(path=shutil.which(name), mtime=Path(shutil.which(name)).stat().st_mtime_ns)
+                      for name in recipe.get('host_tools', ['make']) if shutil.which(name)}
+        key = hashlib.sha256((source_key + digest(directory) + digest(self.sdk) +
+                              digest(Path(__file__)) + digest(Path(__file__).with_name('port_sources.py')) +
+                              json.dumps(host_tools, sort_keys=True) + os.environ.get('HOST_CC', 'gcc') +
+                              json.dumps(dependency_records, sort_keys=True)).encode()).hexdigest()
+        package = self.build / 'packages' / name
+        record = package / 'manifest.json'
+        if record.exists():
+            previous = json.loads(record.read_text())
+            if previous['build_key'] == key and previous['files'] == inventory(package / 'root'):
+                print('Port unchanged: ' + name)
+                return
+        # Each port gets an isolated dependency view. Adding a later port must
+        # not change an earlier port's cache key or retain obsolete libraries.
+        view = self.work / 'sdk' / name
+        if view.exists():
+            shutil.rmtree(view)
+        view.parent.mkdir(exist_ok=True)
+        shutil.copytree(self.sdk, view, symlinks=True)
+        for dependency in dependency_records:
+            merge(self.build / 'packages' / dependency['name'] / 'root', view / 'sysroot')
+        environment = self.environment(recipe, directory, view)
+        output = self.work / 'build' / (name + '-' + key[:20])
+        if output.exists():
+            shutil.rmtree(output)
+        output.parent.mkdir(exist_ok=True)
+        system = recipe.get('build_system', 'configure')
+        if system == 'make':
+            shutil.copytree(source, output, symlinks=True)
+        else:
+            output.mkdir()
+        def run(command):
+            print('+ ' + shlex.join(command), flush=True)
+            subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False)
+        if system == 'configure':
+            host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
+            run([str(source / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
+                 '--prefix=/usr', '--bindir=/usr/bin', '--sbindir=/usr/sbin', '--libdir=/usr/lib',
+                 *recipe.get('configure_args', [])])
+        elif system != 'make':
+            raise ValueError('unsupported build system: ' + system)
+        run(['make', *recipe.get('make_args', [])])
+        package.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
+            stage = Path(temporary)
+            payload = stage / 'root'
+            payload.mkdir()
+            if 'install_files' in recipe:
+                # Reduced existing ports can declare their supported payload
+                # instead of upstream install rules building extra examples.
+                for entry in recipe['install_files']:
+                    relative = Path(entry['to'])
+                    if relative.is_absolute() or '..' in relative.parts:
+                        raise ValueError('invalid install destination: ' + str(relative))
+                    target = payload / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile((source if entry.get('source') else output) / entry['from'], target)
+                    target.chmod(int(entry.get('mode', '644'), 8))
+                for installed in payload.rglob('*'):
+                    if installed.is_dir():
+                        installed.chmod(0o755)
+            else:
+                run(['make', 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), 'install'])
+            audit_payload(payload)
+            files = inventory(payload)
+            atomic_json(stage / 'manifest.json', dict(version=1, name=name, build_key=key,
+                source_key=source_key, source=self.source_spec(recipe, directory),
+                recipe=recipe, host_tools=host_tools, files=files))
+            if package.exists():
+                shutil.rmtree(package)
+            stage.rename(package)
+        print('Packaged native port: ' + name)
+
+    def execute(self, action, names):
+        selected = list(names)
+        if action == 'test':
+            for name in names:
+                selected.extend(self.recipe(name)[0].get('test_dependencies', []))
+        order = self.plan(selected)
+        if action == 'fetch':
+            for name in order:
+                source, _ = self.prepare(name)
+                print(source)
+            return
+        if not (self.sdk / 'sdk.json').exists():
+            raise ValueError('build the SDK first: make sdk')
+        for name in order:
+            self.build_port(name)
+        if action in ('stage', 'test'):
+            stage = self.build / 'ports-root'
+            with tempfile.TemporaryDirectory(dir=self.build) as temporary:
+                assembled = Path(temporary) / 'root'
+                assembled.mkdir()
+                owners = {}
+                # Static recovery does not depend on these runtime libraries.
+                # Dynamic disk applications use the SDK's matching interpreter.
+                (assembled / 'lib').mkdir()
+                (assembled / 'lib').chmod(0o755)
+                owners['lib'] = ['@sdk']
+                for name in ('ld-tunix.so', 'libc.so.1'):
+                    artifact = self.sdk / 'sysroot/lib' / name
+                    if artifact.exists():
+                        shutil.copyfile(artifact, assembled / 'lib' / name)
+                        (assembled / 'lib' / name).chmod(0o755)
+                        owners['lib/' + name] = ['@sdk']
+                license_tree = self.sdk / 'sysroot/usr/share/licenses/tunix-runtime'
+                if license_tree.exists():
+                    target = assembled / 'usr/share/licenses/tunix-runtime'
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(license_tree, target)
+                    for parent in target.parents:
+                        if parent == assembled:
+                            break
+                        parent.chmod(0o755)
+                    for path in target.rglob('*'):
+                        owners[str(path.relative_to(assembled))] = ['@sdk']
+                for name in order:
+                    merge(self.build / 'packages' / name / 'root', assembled, owners, name)
+                if stage.exists():
+                    shutil.rmtree(stage)
+                assembled.rename(stage)
+                atomic_json(self.build / 'ports-ownership.json', owners)
+            print('Assembled selected ports: ' + str(stage))
+        if action == 'test':
+            for name in names:
+                recipe, _ = self.recipe(name)
+                runner = recipe.get('guest_test')
+                if not runner:
+                    raise ValueError('no guest-test runner declared for port: ' + name)
+                subprocess.run([part.replace('{build}', str(self.build)).replace('{sdk}', str(self.sdk))
+                                for part in runner], cwd=ROOT, check=True, close_fds=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('list', 'fetch', 'build', 'test', 'stage'))
+    parser.add_argument('--port', action='append', default=[])
+    parser.add_argument('--build-dir', type=Path, default=Path('build'))
+    parser.add_argument('--sdk', type=Path)
+    args = parser.parse_args()
+    ports = Ports(args.build_dir, args.sdk)
+    if args.action == 'list':
+        for path in sorted(ports.recipes.glob('*/package.json')):
+            print(path.parent.name)
+        return
+    if not args.port and args.action != 'stage':
+        parser.error('select a port with --port (Make: PORT=name)')
+    with (ports.work / 'workflow.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == 'fetch':
+            ports.execute(args.action, args.port)
+        else:
+            with ports.sdk.with_name(ports.sdk.name + '.lock').open('a') as sdk_lock:
+                fcntl.flock(sdk_lock, fcntl.LOCK_SH)
+                ports.execute(args.action, args.port)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        raise SystemExit('Port workflow failed: ' + str(error))

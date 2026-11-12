@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "sdk-smoke",
+  "source": {"kind": "local", "path": "tests/ports/sdk-smoke"},
+  "build_system": "make",
+  "host_tools": ["make", "install"],
+  "dependencies": [],
+  "guest_test": ["python3", "tools/sdk_guest_test.py", "--build-dir", "{build}"]
+}

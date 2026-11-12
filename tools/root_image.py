@@ -27,18 +27,30 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True)
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated"):
+def debugfs_path(value):
+    """Quote one debugfs pathname, including spaces, without creating commands."""
+    value = str(value)
+    if any(char in value for char in ('\n', '\r', '\0')):
+        raise ValueError('control character in image pathname')
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None):
     """Populate a fresh OS tree from the shared recovery inventory."""
     if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
     programs, tree = Path(programs), Path(tree)
-    for name in ('bin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'mnt', 'recovery', 'proc', 'sys'):
-        (tree / name).mkdir(parents=True)
+    for name in ('bin', 'sbin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'root', 'run',
+                 'mnt', 'recovery', 'proc', 'sys', 'usr', 'usr/bin', 'usr/sbin', 'usr/lib',
+                 'usr/libexec', 'usr/libexec/drivers', 'usr/include', 'usr/share', 'usr/local', 'var/tmp'):
+        (tree / name).mkdir(parents=True, exist_ok=True)
         (tree / name).chmod(0o755)
     (tree / 'tmp').chmod(0o1777)
+    (tree / 'var/tmp').chmod(0o1777)
     inventory = recovery_manifest.entries(shell, include_bash)
     for destination, (kind, source) in inventory.items():
         target = tree / destination
+        target.parent.mkdir(parents=True, exist_ok=True)
         if kind == 'LINK':
             target.symlink_to(source)
         elif source != 'busybox.elf':
@@ -47,7 +59,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     if shell == 'busybox':
         busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
     # Disk-only conveniences are a superset of the recovery inventory.
-    for name in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
+    for name in ('getfacl', 'setfacl', 'root-demo'):
         shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
         (tree / 'bin' / name).chmod(0o755)
     (tree / 'etc/network').mkdir()
@@ -77,10 +89,13 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         (tree / path).chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
+    if packages:
+        from ports import merge
+        merge(Path(packages), tree)
     return inventory
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated"):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None):
     """Caller holds the image lock; replacement publishes only after verification."""
     if not 128 <= size_mb <= 32768:
         raise ValueError("root size must be 128..32768 MiB")
@@ -95,7 +110,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        inventory = stage_tree(programs, tree, shell, include_bash, network)
+        inventory = stage_tree(programs, tree, shell, include_bash, network, packages)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)
@@ -103,7 +118,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
                 '-O','none,filetype,ext_attr,sparse_super,large_file','-d',str(tree),str(raw))
         paths = ['/','/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
         batch = tmp / 'owners'
-        batch.write_text('\n'.join(f'set_inode_field {p} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
+        batch.write_text('\n'.join(f'set_inode_field {debugfs_path(p)} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
         command('debugfs','-w','-f',str(batch),str(raw))
         command('e2fsck','-fn',str(raw))
         verify_contents(raw, tree, inventory)
@@ -139,7 +154,7 @@ def verify_contents(volume, tree, required=()):
             raise RuntimeError(f'staged root missing recovery content: /{relative}')
     for expected in [tree, *sorted(tree.rglob('*'))]:
         path = '/' + str(expected.relative_to(tree)) if expected != tree else '/'
-        info = command('debugfs', '-R', f'stat {path}', str(volume)).stdout
+        info = command('debugfs', '-R', f'stat {debugfs_path(path)}', str(volume)).stdout
         if expected.is_symlink():
             target = os.readlink(expected)
             okay = b'Type: symlink' in info and ('"' + target + '"').encode() in info
@@ -147,9 +162,11 @@ def verify_contents(volume, tree, required=()):
             okay = b'Type: directory' in info
         else:
             okay = (b'Type: regular' in info and
-                    command('debugfs', '-R', f'cat {path}', str(volume)).stdout == expected.read_bytes())
+                    command('debugfs', '-R', f'cat {debugfs_path(path)}', str(volume)).stdout == expected.read_bytes())
         mode = re.search(rb'Mode:\s+([0-7]+)', info)
         okay = okay and mode is not None and int(mode[1], 8) == stat.S_IMODE(expected.lstat().st_mode)
+        owner = re.search(rb'User:\s+([0-9]+)\s+Group:\s+([0-9]+)', info)
+        okay = okay and owner is not None and owner.groups() == (b'0', b'0')
         if not okay:
             raise RuntimeError(f'ext2 root missing or mismatched recovery/staged content: {path}')
     print('Verified ext2 root contains every recovery file and staged extra')
@@ -242,6 +259,7 @@ def main():
     parser.add_argument('--size-mb', type=int, default=128)
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
+    parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
     with (Path(str(args.image)+'.lock')).open('a') as lock:
@@ -249,7 +267,7 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

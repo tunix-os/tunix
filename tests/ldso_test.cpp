@@ -29,6 +29,19 @@ template <class F> void rejected(F function) {
 }
 
 int main() {
+    // The interpreter retains startup TLS offsets, while new module identities
+    // must reach libc's runtime resolver rather than fail in the static table.
+    tunix::tls::Layout empty_layout{};
+    tls_layout = &empty_layout;
+    runtime_tls_resolver = +[](const size_t* index) -> void* {
+        assert(index[0] == 4097 && index[1] == 8);
+        return reinterpret_cast<void*>(0x1234);
+    };
+    const size_t runtime_index[]{4097, 8};
+    assert(__tunix_tls_get_addr(runtime_index) == reinterpret_cast<void*>(0x1234));
+    runtime_tls_resolver = nullptr;
+    rejected([&] { __tunix_tls_get_addr(runtime_index); });
+    tls_layout = nullptr;
     assert(__tunix_service_read(17, nullptr, 9) == -TU_EINTR);
     assert(__tunix_service_write(18, nullptr, 7) == 3);
     __tunix_service_reset(-1);
@@ -201,6 +214,33 @@ int main() {
         assert(fcntl(owned, F_GETFD) == -1 && errno == EBADF);
     }
     close(source);
+    for (int denied : {ENOENT, EACCES}) {
+        Object output;
+        size_t extent = 0;
+        const char* reason = nullptr;
+        unsigned attempts = 0;
+        assert(!tunix::loader::load_with_source("missing.so", output, extent, reason,
+            [&](const char* path) {
+                assert(!strcmp(path, attempts ? "/usr/lib/missing.so" : "/lib/missing.so"));
+                errno = attempts++ ? EACCES : denied;
+                return -1;
+            }));
+        assert(attempts == (denied == ENOENT ? 2u : 1u));
+    }
+    for (bool explicit_path : {false, true}) {
+        Object output;
+        size_t extent = 0;
+        const char* reason = nullptr;
+        unsigned attempts = 0;
+        assert(!tunix::loader::load_with_source("/usr/lib/editor/module.so", output, extent, reason,
+            [&](const char* path) {
+                ++attempts;
+                assert(!strcmp(path, "/usr/lib/editor/module.so"));
+                errno = ENOENT;
+                return -1;
+            }, explicit_path));
+        assert(attempts == (explicit_path ? 1u : 0u));
+    }
     Phdr load_headers[1]{};
     load_headers[0].type = 1;
     load_headers[0].flags = 6;

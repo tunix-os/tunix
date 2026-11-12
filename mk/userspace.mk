@@ -28,6 +28,9 @@ USER_FLAGS := -m64 $(USER_ISA_FLAGS) -mtune=$(KERNEL_TUNE) -ffreestanding -fPIE 
   -fno-stack-protector -fstack-clash-protection -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
   -fcf-protection=return -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
 USER_FLAGS += $(if $(filter 1,$(USER_LTO_ENABLED)),$(LTO_FLAGS),-fno-lto)
+# Shared libc is always a startup dependency. Its own TLS uses fixed offsets;
+# runtime plugins retain global-dynamic TLS and the ordinary resolver path.
+USER_FLAGS += $(if $(filter 1,$(USER_LIBC_PIC)),-fPIC -ftls-model=initial-exec)
 # Bootstrap and runtime ISA dispatch retain machine-code boundaries.
 $(addprefix $(BUILD_DIR)/userspace/,libc/early.o libc/memory.o libc/memory_bootstrap.o ldso/main.o): private USER_FLAGS += -fno-lto
 USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
@@ -54,6 +57,7 @@ USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_
 USER_TIME_SOURCES := $(wildcard userspace/libc/upstream/musl/time/*.c)
 USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_TIME_SOURCES))
 USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
+USER_COMMON += $(BUILD_DIR)/userspace/libc/syscall_entry.o
 $(BUILD_DIR)/userspace/libc/upstream/musl/%.o: userspace/libc/upstream/musl/%.c $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(USER_CFLAGS) -Wno-parentheses -Wno-sign-compare -nostdinc -isystem "$(shell $(CC) -print-file-name=include)" \
@@ -178,10 +182,11 @@ native-libc: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o
 -include $(BUILD_DIR)/userspace/tests/libc_sort.d
 
 .PHONY: bash-configure bash-build
+PORT_SDK ?=
 bash-configure: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" --configure-only
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)") --configure-only
 bash-build: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
+	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)")
 
 -include $(BUILD_DIR)/userspace/tests/libc_posix.d
 
@@ -270,7 +275,7 @@ busybox-source:
 .PHONY: force-busybox
 busybox-build: $(BUILD_DIR)/userspace/busybox.elf
 $(BUILD_DIR)/userspace/busybox.elf: native-libc force-busybox
-	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
+	$(PYTHON) tools/build-busybox.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)")
 
 .PHONY: test-libc-endian
 test-libc-endian: native-libc

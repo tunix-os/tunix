@@ -59,8 +59,17 @@ with writable filesystems frozen and flushed before reset or S5.
 
 Core userspace subsystem services use `-srv` names (`terminal-srv`, `input-srv`);
 device-specific drivers use `-drv` (`nic-drv`, `edu-drv`). Ordinary daemons may use
-the conventional `d` suffix. See [service naming](docs/service-identity.md#executable-naming)
+the conventional `d` suffix. Core services install in `/sbin`, device drivers in
+`/usr/libexec/drivers`; these paths organize executables without granting authority.
+See [service naming](docs/service-identity.md#executable-naming)
 for the complete inventory and existing-root upgrade notes.
+
+The [native ports framework and C SDK](docs/ports.md) build selected packages
+against Tunix's static/shared libc. `make sdk` exports relocatable target tools,
+headers and libraries; `make port-build PORT=bash` builds the existing reduced
+Bash profile under `/usr`, and `make demo PORTS="bash"` adds it to the fresh root
+without changing the default BusyBox shell. `make test-sdk` and `test-sdk-uefi`
+exercise real disk-installed SDK programs and loadable modules in Tunix.
 
 [NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
 with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.

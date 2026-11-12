@@ -19,7 +19,7 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
     tunix_ldso_end[], tunix_testso_start[], tunix_testso_end[], tunix_service_demo_start[],
     tunix_service_demo_end[], tunix_edu_driver_start[], tunix_edu_driver_end[],
     tunix_nic_driver_start[], tunix_nic_driver_end[], tunix_nic_info_start[], tunix_nic_info_end[],
-    tunix_terminal_start[], tunix_terminal_end[];
+    tunix_terminal_start[], tunix_terminal_end[], tunix_input_start[], tunix_input_end[];
 
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
@@ -42,9 +42,11 @@ namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
 // immutable; the common topology lease still protects temporary mount covers.
 constexpr unsigned image_slots[]{
+#define DIRECTORY(slot, inode, parent, name) slot,
 #define IMAGE(slot, inode, parent, name, symbol, artifact) slot,
 #define LINK(slot, inode, parent, name, target) slot,
 #include <kernel/embedded_images.def>
+#undef DIRECTORY
 #undef IMAGE
 #undef LINK
 };
@@ -447,6 +449,7 @@ bool initialize() {
     // The disk builder reads this same inventory and checks the formatted
     // filesystem before publication. Adding a recovery file also installs it
     // on fresh disk roots, including native tools and signed-service images.
+#define DIRECTORY(slot, inode, parent, name) directory_node(slot, name, parent, root_mount, inode);
 #define IMAGE(slot, inode, parent, name, symbol, artifact) \
     nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0555, 0, symbol##_start, \
                    size_t(symbol##_end - symbol##_start), &regular_ops}; \
@@ -456,6 +459,7 @@ bool initialize() {
                    reinterpret_cast<const uint8_t*>(target), sizeof(target) - 1, &regular_ops}; \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
 #include <kernel/embedded_images.def>
+#undef DIRECTORY
 #undef IMAGE
 #undef LINK
 #if TUNIX_BUSYBOX

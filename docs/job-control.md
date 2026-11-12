@@ -66,7 +66,7 @@ Timed reads, additional VMIN values, PTYs and extra terminals remain future work
 `Role::terminal` is a singleton software role launched only by compiled init policy,
 with UID/GID 3, no device grants and no delegated launch/publication rules. It starts
 in its own session and never acquires a controlling terminal. The kernel verifies
-its embedded image and signed record. Executing `/bin/terminal-srv` ordinarily
+its embedded image and signed record. Executing `/sbin/terminal-srv` ordinarily
 does not grant a role. The private service operation authenticates the live role
 and registered owner, never a supplied PID. Signal requests can target only the
 current terminal foreground group, and only INT, QUIT or TSTP.

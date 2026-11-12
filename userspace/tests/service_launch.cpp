@@ -69,7 +69,7 @@ extern "C" void service_launch_tests() {
         check(tunix_service_role() == TU_ROLE_NONE, "fork drops role");
         check(tunix_service_start(TU_ROLE_EDU) == -1 && errno == EPERM,
               "root UID and parent role confer no start authority");
-        char name[] = "/bin/edu-drv", mode[] = "--service-bootstrap";
+        char name[] = "/usr/libexec/drivers/edu-drv", mode[] = "--service-bootstrap";
         char* args[]{name, mode, nullptr};
         char* env[]{nullptr};
         execve(name, args, env);

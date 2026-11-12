@@ -17,7 +17,7 @@ retains the copied-hint comparison path.
 
 ## Ownership and authority
 
-The signed `/bin/nic-drv` image has compiled role `TU_ROLE_NIC`, UID/GID 2,
+The signed `/usr/libexec/drivers/nic-drv` image has compiled role `TU_ROLE_NIC`, UID/GID 2,
 endpoint `ethernet`, and the same controlled launch/directory replacement protocol
 as EDU. Only init's active role can launch it. Ordinary exec does not grant the
 role. The controlled launch inherits no ambient descriptors or environment; the

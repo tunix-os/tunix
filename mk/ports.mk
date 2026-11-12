@@ -1,0 +1,38 @@
+# Opt-in native SDK and package workflow. Existing boot targets remain independent.
+SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
+PORT ?=
+PORTS ?=
+.PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
+sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
+	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
+ports-list:
+	$(PYTHON) tools/ports.py list
+port-fetch:
+	$(PYTHON) tools/ports.py fetch --port "$(PORT)" --build-dir "$(BUILD_DIR)"
+port-build port-test: sdk
+	+$(PYTHON) tools/ports.py $(if $(filter port-test,$@),test,build) --port "$(PORT)" --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+ports-stage: sdk
+	+$(PYTHON) tools/ports.py stage $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+test-ports:
+	$(PYTHON) tests/ports_test.py
+test: test-ports
+ifneq ($(strip $(PORTS)),)
+root-image root-reset: ports-stage
+endif
+.PHONY: test-sdk test-sdk-uefi test-sdk-tools
+test-sdk-tools: sdk
+	$(PYTHON) tests/sdk_test.py --sdk "$(SDK_DIR)"
+test-sdk test-sdk-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi)
+
+# PIC and executable objects have independent flag stamps and build directories.
+# The recursive native-libc target reuses the normal C/import/IFUNC rules.
+.PHONY: shared-libc force-shared-libc
+shared-libc: $(BUILD_DIR)/userspace/libc.so.1
+$(BUILD_DIR)/userspace/libc.so.1: force-shared-libc
+	+$(MAKE) native-libc BUILD_DIR="$(BUILD_DIR)/shared-libc" USER_LIBC_PIC=1
+	+$(CC) -nostdlib -shared -fPIC $(if $(filter 1,$(USER_LTO_ENABLED)),-flto=jobserver) \
+	  -Wl,-z,shstk,-z,now,-z,relro,-z,max-page-size=4096,--hash-style=sysv,-soname,libc.so.1 \
+	  -Wl,--whole-archive "$(BUILD_DIR)/shared-libc/userspace/libc.a" -Wl,--no-whole-archive \
+	  -lgcc -o "$@"

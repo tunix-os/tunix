@@ -1957,7 +1957,7 @@ extern "C" int main(int argc, char** argv, char**) {
         }
 #if TUNIX_BUSYBOX
         char name[] = "/bin/sh", interactive[] = "-i";
-        char path[] = "PATH=/bin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=dumb";
+        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=dumb";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
         char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
         char* environment[9] = {path, home, term, prompt, zone};
@@ -1977,7 +1977,7 @@ extern "C" int main(int argc, char** argv, char**) {
 #elif TUNIX_BASH
         char name[] = "/bin/bash";
         char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
-        char path[] = "PATH=/bin", home[] = "HOME=/", term[] = "TERM=dumb";
+        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/", term[] = "TERM=dumb";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
         char ethernet[] = "TUNIX_ETHERNET_FD=3";
         char compatibility_scope[] = "TUNIX_COMPAT_FD=4";

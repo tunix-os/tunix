@@ -12,7 +12,7 @@ int main() {
     assert(validate_compiled());
 #if TUNIX_N100_NIC
     assert(launch(Role::nic_driver)->device_policy == device::nic::rtl8169_policy.id);
-    assert(!strcmp(launch(Role::nic_driver)->executable, "/bin/rtl8169-drv"));
+    assert(!strcmp(launch(Role::nic_driver)->executable, "/usr/libexec/drivers/rtl8169-drv"));
 #endif
     const auto* rtl = eligible_device(*lookup(Role::nic_driver), device::nic::rtl8169_policy.id,
                                      device::nic::rtl8169_policy.limits);

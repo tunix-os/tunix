@@ -2,37 +2,15 @@
 """Prepare the hash-pinned Bash source without replacing an existing worktree."""
 import argparse
 import fcntl
-import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import tarfile
 import tempfile
-import urllib.request
 
 
-def digest(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
-
-
-def fetch(url, path, expected):
-    if path.exists():
-        if digest(path) != expected:
-            raise RuntimeError(f"Hash mismatch: {path}; refusing to overwrite")
-        return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                shutil.copyfileobj(response, output)
-            output.close()
-            if digest(temporary) != expected:
-                raise RuntimeError(f"Download hash mismatch: {url}")
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+# Keep legacy source preparation and recipe builds on the same checksum policy.
+from port_sources import file_digest as digest, fetch_file as fetch
 
 
 def prepare(build):
@@ -79,7 +57,7 @@ def main():
     args = parser.parse_args()
     try:
         prepare(args.build_dir)
-    except (OSError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"Bash source preparation failed: {error}\n")
 
 

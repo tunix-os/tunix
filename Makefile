@@ -10,6 +10,7 @@ include mk/diagnostic.mk
 include mk/qemu.mk
 include mk/tests.mk
 include mk/docs.mk
+include mk/ports.mk
 
 .PHONY: all help clean check-tools
 all: kernel
@@ -20,6 +21,12 @@ help:
 	  'make                  Build the freestanding x86_64 kernel' \
 	  'make kernel           Build only the kernel ELF' \
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
+	  'make sdk              Export the native static/shared C SDK under BUILD_DIR/sdk' \
+	  'make ports-list       List native package recipes' \
+	  'make port-build PORT=bash  Build/stage a package and its dependencies' \
+	  'make port-test PORT=bash   Execute its declared Tunix guest qualification' \
+	  'make demo PORTS="bash"    Add selected packages to the fresh ext2 root' \
+	  'make test-sdk[-uefi]   Test SDK programs, shared libc and plugins in Tunix' \
 	  'make lto-info         Show effective USER_LTO/KERNEL_LTO settings (auto/0/1)' \
 	  'make busybox-build    Build the native default sh and reviewed applets' \
 	  'make test-busybox-default  Check default sh, installed aliases and PS/2 jobs' \

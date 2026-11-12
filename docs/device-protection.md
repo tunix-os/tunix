@@ -1414,7 +1414,7 @@ retires pending APIC delivery. EDU has no qualified FLR; idle/sanitize is its
 reviewed normal-reuse procedure. A busy device remains quarantined with its arena
 and exclusive lease retained. D6 qualifies adversarial retirement below.
 
-`/bin/edu-drv` is a native userspace qualification service. Its single hardware
+`/usr/libexec/drivers/edu-drv` is a native userspace qualification service. Its single hardware
 queue runs behind one ordinary worker in the existing authenticated copied/shared
 service runtime. The runtime's optional transform callback executes outside its
 locks and must settle any asynchronous operation before returning. The driver

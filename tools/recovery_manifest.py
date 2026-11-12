@@ -9,6 +9,9 @@ MANIFEST = Path(__file__).resolve().parents[1] / 'kernel/include/kernel/embedded
 
 def entries(shell, include_bash=False):
     result = {}
+    # Directory identities match the embedded VFS; parent paths are resolved in
+    # declaration order rather than maintaining a second install-path table.
+    directories = {'0': '', '1': 'bin', '11': 'lib'}
     enabled = True
     for line in MANIFEST.read_text().splitlines():
         line = line.strip()
@@ -20,8 +23,15 @@ def entries(shell, include_bash=False):
         if line == '#endif':
             enabled = True
             continue
+        directory = re.fullmatch(r'DIRECTORY\(([0-9]+), [0-9]+, ([0-9]+), "([a-z0-9.-]+)"\)', line)
+        if directory:
+            slot, parent, name = directory.groups()
+            if slot in directories or parent not in directories:
+                raise ValueError(f'invalid recovery directory: {line}')
+            directories[slot] = '/'.join(filter(None, (directories[parent], name)))
+            continue
         match = re.fullmatch(
-            r'(IMAGE|LINK)\([0-9 +A-Z_]+, [0-9]+, (1|11), "([a-z0-9.-]+)", (.*)\)', line)
+            r'(IMAGE|LINK)\([0-9 +A-Z_]+, [0-9]+, ([0-9]+), "([a-z0-9.-]+)", (.*)\)', line)
         if not match:
             raise ValueError(f'unsupported recovery inventory entry: {line}')
         kind, parent, name, tail = match.groups()
@@ -29,7 +39,9 @@ def entries(shell, include_bash=False):
         if not source:
             raise ValueError(f'invalid recovery source: {line}')
         if enabled:
-            path = ('bin/' if parent == '1' else 'lib/') + name
+            if parent not in directories:
+                raise ValueError(f'unknown recovery parent: {line}')
+            path = directories[parent] + '/' + name
             if path in result:
                 raise ValueError(f'duplicate recovery path: {path}')
             result[path] = (kind, source[1])

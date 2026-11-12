@@ -333,7 +333,8 @@ bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& re
     return false;
 }
 
-bool stage(const char* text, uint64_t& created, int& result, const char*& reason) {
+bool stage(const char* text, uint64_t& created, int& result, const char*& reason,
+           bool explicit_path = false) {
     result = named(text);
     if (result >= 0) {
         const auto& m = registry.module(result);
@@ -356,7 +357,7 @@ bool stage(const char* text, uint64_t& created, int& result, const char*& reason
     }
     // Runtime global-dynamic TLS does not change the fixed startup offsets.
     size_t extent = 0;
-    if (!load(text, objects[result], extent, reason))
+    if (!load(text, objects[result], extent, reason, explicit_path))
         return false;
     const auto& object = objects[result];
     for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
@@ -462,8 +463,10 @@ extern "C" void* dlopen(const char* path, int flags) {
         return nullptr;
     }
     const char* text = path;
-    if (text && !strncmp(text, "/lib/", 5))
+    if (text && !strncmp(text, "/lib/", 5) && !strchr(text + 5, '/'))
         text += 5;
+    else if (text && !strncmp(text, "/usr/lib/", 9) && !strchr(text + 9, '/'))
+        text += 9;
     int root = path ? named(text) : 0;
     while (root >= 0 && (registry.module(root).phase == Registry::Phase::finalizing ||
                          (registry.module(root).phase == Registry::Phase::initializing &&
@@ -478,7 +481,7 @@ extern "C" void* dlopen(const char* path, int flags) {
     }
     uint64_t created = 0;
     const char* reason = nullptr;
-    if (root < 0 && !stage(text, created, root, reason)) {
+    if (root < 0 && !stage(text, created, root, reason, true)) {
         rollback(created);
         error(reason ? reason : "dependency admission");
         unlock();

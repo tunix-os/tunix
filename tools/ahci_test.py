@@ -107,6 +107,25 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
+def exercise_sdk_shell(qmp, serial):
+    """Execute the installed SDK fixture through real shell/PS2 input."""
+    start = serial.stat().st_size
+    for char in '/usr/bin/sdk-smoke\n':
+        key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
+        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+        time.sleep(.025)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+        if 'SDK failure' in observed or '[panic]' in observed:
+            raise RuntimeError('SDK guest fixture failed: ' + observed)
+        if 'SDK shared libc TLS fork IFUNC module passed' in observed and 'tunix$ ' in observed:
+            print('PASS: native SDK static/shared libc, TLS, fork/exec and dlclose')
+            return
+        time.sleep(.05)
+    raise RuntimeError('SDK guest fixture timeout; see serial')
+
+
 def exercise_network_shell(qmp, serial, recovery=False):
     """Run installed ext2 tools, including the persistent loopback stanza."""
     mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ';': 'semicolon'}
@@ -433,6 +452,8 @@ def run(args):
                         else:
                             input_done = 'keytest: received: storage' in text
                         if input_done:
+                            if args.sdk_smoke:
+                                exercise_sdk_shell(qmp, serial)
                             if args.shell and args.shell_kind == "busybox":
                                 if not peer:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
@@ -662,6 +683,7 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-capture', action='store_true', help='Capture NIC packets without performance profiling')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
+    parser.add_argument('--sdk-smoke', action='store_true')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
