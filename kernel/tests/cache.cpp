@@ -954,9 +954,9 @@ void self_test() {
     domain->lock();
     console::write("vfs: shared-domain resident reads and concurrent ownership passed\n");
 
-    batched.mapping_count = 1; // Admission fixture: no real PTE is published.
+    batched.cache.mappings.regions = 1; // Admission fixture: no real PTE is published.
     require(!batched.cache.prepare_read_ahead(&batched, 4) && domain->pages == 32);
-    batched.mapping_count = 0;
+    batched.cache.mappings.regions = 0;
     require(!batched.cache.readahead.observe(0, 4096, 32 * 4096, 4).pages);
     require(batched.cache.prepare_read_ahead(&batched, 4) && domain->pages == 28);
     require(batched.cache.readahead.observe(4096, 8192, 32 * 4096, 4).pages == 2);

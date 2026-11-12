@@ -108,6 +108,58 @@ reports are retained under `build/wave2-step1-bench`; validation logs use
 `build/wave2-step1-*`. Disposable filesystem copies are not required evidence.
 
 See [runtime image contracts](runtime-loader.md#demand-paged-images) for lease,
-quota and cache limits. Mapped executable cache frames currently remain pinned
-until their PTE references retire; executable-PTE eviction and swap are not added
-by this change.
+quota and cache limits. This initial qualification preceded executable-page
+reclaim; the subsequent reclaim qualification below supersedes that residency
+limitation. Swap remains unimplemented.
+
+## Executable-page reclaim qualification
+
+On November 12, 2026, sequential Ryzen 9950X/KVM tests qualified common
+file/image reverse mappings and clean-image eviction/refault:
+
+| Coverage | Result |
+| --- | --- |
+| Full host suite and Doxygen | Passed; no documentation warnings |
+| 300 independent spaces and allocation-failure rollback | Passed; retirement allocates no VM metadata |
+| Accessed-bit aging, disabled policy, PROT_NONE and marker refault | Passed |
+| Private COW preservation, inherited markers and temporary futex pins | Passed |
+| Prepared-fault races with reclaim and unmap/remap | Passed |
+| Live plugin execution during repeated sweeps, fork and loader activity | BIOS/UEFI passed, with LTO off and on |
+| Secure disk execution | Intel/AMD IOMMUs, BIOS/UEFI passed |
+| Services | Required MWAITX, AUTO and masked fallback passed |
+| Existing writable filesystems | FAT32 and indexed ext2/NVMe with 1/2/4-KiB blocks passed |
+| USB shell | Intel/AMD IOMMUs, BIOS/UEFI: all four passed |
+| Multiple protected NICs | Intel/AMD IOMMUs, BIOS/UEFI, one/two engines: all eight passed |
+
+The native `sdk-reclaim` fixture runs two plugin callers alongside eight forced
+cache sweeps, eight forks and repeated loader opens/closes. It checks unchanged
+shared readonly bytes, independent private BSS and fresh state after quiescent
+unload/reload. Both eviction and refault counters must advance. Kernel tests
+separately control fault preparation/publication races and compare physical
+ownership; sweep counts alone do not establish freed RAM or bounded latency.
+
+Reproduce the focused coverage with `make test-disk-exec`, `make test-sdk` and
+`make test-sdk-uefi`. Explicit `BUILD_DIR=build/image-reclaim-lto USER_LTO=1
+KERNEL_LTO=1` selects the separately qualified LTO profile. Use the service and
+device matrix settings above for broad regressions. Concise logs/results use
+`build/image-reclaim-*`; disposable raw filesystem copies are not required.
+These KVM results do not replace native Intel/N100 qualification.
+
+### Reclaim bookkeeping cost
+
+Two alternating 32-launch runs compared the retained demand-paged build from
+commit `4afe461` with executable-page reclaim enabled:
+
+| Implementation | Mean per launch, run 1 | Run 2 |
+| --- | --- | --- |
+| Demand paging before reclaim | 1.530 ms | 1.547 ms |
+| Common reverse mappings and image reclaim | 1.548 ms | 1.593 ms |
+
+The combined mean increased from 1.538 to 1.571 ms (2.1%) in this small warm-start
+fixture. Both used full user/kernel LTO, identical benchmark executable/plugin
+hashes and matching compiler flags, with two KVM vCPUs on CPUs 1/2 and helpers on
+0/8/16/24. Runs were sequential with no concurrent builds; affinity was verified
+around each timed section. This measures ordinary startup bookkeeping, not
+reclaim throughput or behavior under arbitrary memory pressure. The live sweep
+and deterministic kernel tests establish correctness during pressure separately.
+Hashes, flags, timings and affinity reports are under `build/image-reclaim-bench`.

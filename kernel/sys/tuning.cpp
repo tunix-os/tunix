@@ -60,6 +60,14 @@ Setting settings[count] = {
     {"vm.image_shared_faults", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.image_private_faults", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.image_cow_faults", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_reclaim_ptes", "PTEs", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_refaults", "PTEs", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_second_chances", "PTEs", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_reclaim_scans", "PTEs", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_fault_retries", "faults", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_reclaim", "bool", 0, 1, 1, 1},
+    {"vm.image_reclaim_age", "bool", 0, 1, 1, 1},
+    {"vm.reclaim_pages", "pages", 0, cache::maximum_capacity, 0, 0},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
@@ -80,7 +88,7 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
-    if (key >= image_maps && key <= image_cow_faults)
+    if (key >= image_maps && key <= image_fault_retries)
         return user::image_metric(key - image_maps);
     if (key >= scratch_hits && key <= scratch_backing)
         return memory::scratch_metric(key - scratch_hits);
@@ -152,8 +160,16 @@ long control(tunix_sysctl_request& request) {
         return -TU_EINTR;
 
     struct Unlock {
+        bool held = true;
+
+        void release() {
+            if (held)
+                gate.unlock();
+            held = false;
+        }
+
         ~Unlock() {
-            gate.unlock();
+            release();
         }
     } unlock;
 
@@ -186,6 +202,13 @@ long control(tunix_sysctl_request& request) {
     request.initial = setting.initial;
     text(request.name, setting.name);
     text(request.unit, setting.unit);
+    if (operation == TU_SYSCTL_WRITE && index == reclaim_pages) {
+        const auto maximum = size_t(request.value);
+        // Publication/readback describes admission, not promised progress.
+        // Cache/backend work must not block unrelated control/statistic reads.
+        unlock.release();
+        (void)cache::reclaim(maximum, false);
+    }
     return 0;
 }
 }

@@ -1,4 +1,6 @@
 #include <kernel/storage_profile.hpp>
+#include <kernel/tuning.hpp>
+#include <kernel/console.hpp>
 #include <tunix/image_layout.hpp>
 #include <tunix/elf_properties.hpp>
 #include <kernel/clock.hpp>
@@ -63,6 +65,7 @@ struct Backing {
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
     file_pages::Source* file_source = nullptr;
+    cache::Object* page_cache = nullptr; ///< Common file/image mapping incarnation.
     vfs::File* file = nullptr;
     bool file_shared = false;
     unsigned file_allowed = 0;
@@ -79,12 +82,15 @@ namespace {
 constexpr uint64_t present = 1, writable = 2, user = 4, cow = 1ull << 9;
 constexpr uint64_t inactive = 1ull << 10; // PROT_NONE retains ownership without a present leaf.
 constexpr uint64_t borrowed = 1ull << 11; // Trusted adapter owns backing independently of PTEs.
+constexpr uint64_t image_evicted = 1ull << 52; // Nonpresent marker; owns no physical frame.
+constexpr uint64_t accessed = 1ull << 5;
 constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
 
 struct Frame {
     uint64_t physical;
     unsigned references;
     ObjectNode index_node;
+    unsigned temporary_pins = 0; ///< Kernel wait/monitor users that require a resident PTE.
     bool shadow = false;
     cache::FramePin cache_pin{};
 };
@@ -95,11 +101,15 @@ struct alignas(64) Bucket {
 };
 
 Bucket buckets[64];
-uint64_t image_metrics[4]{};
+uint64_t image_metrics[9]{};
+#if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
+size_t metadata_budget = SIZE_MAX; // Diagnostic boot only, before userspace starts.
+#endif
 #if TUNIX_SELF_TESTS
-size_t metadata_budget = SIZE_MAX;
 size_t frame_budget = SIZE_MAX; // Only bootstrap tests mutate this failpoint.
 uint64_t resize_space_visits = 0, resize_leaf_removals = 0, resize_shootdowns = 0;
+#endif
+#if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
 thread::Completion* fault_prepared = nullptr;
 thread::Completion* fault_resume = nullptr;
 #endif
@@ -162,7 +172,7 @@ public:
 };
 
 void* metadata(size_t bytes) {
-#if TUNIX_SELF_TESTS
+#if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
     if (!metadata_budget) {
         return nullptr;
     }
@@ -294,45 +304,88 @@ bool prepare_mapping(Region& region, SharedObject* object, Space* new_space = nu
     return true;
 }
 
-bool prepare_file_mapping(Region& region, file_pages::Source* source, Space* space = nullptr,
-                          bool* retry = nullptr) {
-    if (!source)
+// The per-space index avoids a full mapping-list scan and repeated allocation
+// during reclaim. Existing memberships need no allocation (including splits).
+bool prepare_cache_mapping(Region& region, cache::Object* object, Space& space,
+                           bool* retry = nullptr) {
+    if (!object)
         return true;
-    LockedIrq lock(source->mapping_lock);
-    if (space && source->retiring) {
-        if (retry)
-            *retry = true;
-        return false;
+    auto& mappings = object->mappings;
+    cache::MappedSpace* prepared = nullptr;
+    for (;;) {
+        {
+            LockedIrq lock(mappings.lock);
+            auto* node = mappings.spaces.find(uintptr_t(&space));
+            auto* membership = node ? static_cast<cache::MappedSpace*>(node->object) : nullptr;
+            if (!membership && mappings.retiring) {
+                if (retry)
+                    *retry = true;
+                break;
+            }
+            if (mappings.regions == cache::Mappings::maximum_regions)
+                break;
+            if (!membership && prepared) {
+                membership = prepared;
+                prepared = nullptr;
+                membership->object = object;
+                membership->space = &space;
+                (void)mappings.spaces.insert(membership->index, uintptr_t(&space), membership);
+            }
+            if (membership) {
+                ++membership->references;
+                __atomic_add_fetch(&mappings.regions, 1u, __ATOMIC_RELEASE);
+                region.cache_mapping = membership;
+                break;
+            }
+        }
+        auto* storage = metadata(sizeof(cache::MappedSpace));
+        if (!storage)
+            break;
+        prepared = new (storage) cache::MappedSpace;
     }
-    if (source->mapping_count == 256)
-        return false;
-    ++source->mapping_count;
-    region.file_source = source;
-    if (space) {
-        region.mapping_space = space;
-        region.mapping_next = source->mappings;
-        if (source->mappings)
-            source->mappings->mapping_previous = &region;
-        source->mappings = &region;
+    if (prepared) {
+        prepared->~MappedSpace();
+        memory::deallocate(prepared);
     }
-    return true;
+    return region.cache_mapping != nullptr;
+}
+
+void wait_cache_mapping(cache::Object& object) {
+    object.mappings.changed.wait(
+        [](void* pointer) {
+            return !__atomic_load_n(&static_cast<cache::Mappings*>(pointer)->retiring,
+                                    __ATOMIC_ACQUIRE);
+        },
+        &object.mappings);
 }
 
 void retire_mapping(Region& region) {
-    if (auto* source = region.file_source) {
-        LockedIrq lock(source->mapping_lock);
-        if (region.mapping_space) {
-            if (region.mapping_previous)
-                region.mapping_previous->mapping_next = region.mapping_next;
-            else
-                source->mappings = region.mapping_next;
-            if (region.mapping_next)
-                region.mapping_next->mapping_previous = region.mapping_previous;
+    if (auto* membership = region.cache_mapping) {
+        auto& mappings = membership->object->mappings;
+        bool retired = false;
+        {
+            LockedIrq lock(mappings.lock);
+            if (region.mapping_space) {
+                if (region.mapping_previous)
+                    region.mapping_previous->mapping_next = region.mapping_next;
+                else
+                    membership->regions = region.mapping_next;
+                if (region.mapping_next)
+                    region.mapping_next->mapping_previous = region.mapping_previous;
+            }
+            __atomic_sub_fetch(&mappings.regions, 1u, __ATOMIC_RELEASE);
+            if (!--membership->references) {
+                (void)mappings.spaces.remove(membership->index);
+                retired = true;
+            }
+            region.cache_mapping = nullptr;
+            region.mapping_space = nullptr;
+            region.mapping_previous = region.mapping_next = nullptr;
         }
-        --source->mapping_count;
-        region.file_source = nullptr;
-        region.mapping_space = nullptr;
-        region.mapping_previous = region.mapping_next = nullptr;
+        if (retired) {
+            membership->~MappedSpace();
+            memory::deallocate(membership);
+        }
         return;
     }
     auto* object = region.mapping_object;
@@ -467,14 +520,16 @@ void release_region(Region* region) {
 }
 
 void insert_region(Space& space, Region& region) {
-    if (region.file_source && !region.mapping_space) {
-        auto& source = *region.file_source;
-        LockedIrq lock(source.mapping_lock);
+    if (region.cache_mapping && !region.mapping_space) {
+        auto& membership = *region.cache_mapping;
+        if (membership.space != &space)
+            debug::panic("cache-vm", "cross-space region membership");
+        LockedIrq lock(membership.object->mappings.lock);
         region.mapping_space = &space;
-        region.mapping_next = source.mappings;
-        if (source.mappings)
-            source.mappings->mapping_previous = &region;
-        source.mappings = &region;
+        region.mapping_next = membership.regions;
+        if (membership.regions)
+            membership.regions->mapping_previous = &region;
+        membership.regions = &region;
     }
     if (region.mapping_object && !region.mapping_space) {
         auto& object = *region.mapping_object;
@@ -520,7 +575,7 @@ public:
                 }
                 spare_[i] = new (storage) Region;
                 if (!prepare_mapping(*spare_[i], region->backing->shared) ||
-                    !prepare_file_mapping(*spare_[i], region->backing->file_source))
+                    !prepare_cache_mapping(*spare_[i], region->backing->page_cache, space_))
                     return false;
             }
         }
@@ -535,7 +590,7 @@ public:
             }
             auto* region = space_.regions.find(boundaries_[i]);
             auto* mapping_object = tail->mapping_object;
-            auto* file_source = tail->file_source;
+            auto* cache_mapping = tail->cache_mapping;
             *tail = {boundaries_[i],
                      region->end,
                      region->offset + boundaries_[i] - region->begin,
@@ -543,7 +598,7 @@ public:
                      region->backing,
                      region->protection_key};
             tail->mapping_object = mapping_object;
-            tail->file_source = file_source;
+            tail->cache_mapping = cache_mapping;
             retain_backing(*tail->backing);
             space_.regions.remove(region->begin);
             region->end = boundaries_[i];
@@ -615,7 +670,7 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             memory::deallocate(copy);
             return false;
         }
-        if (!prepare_file_mapping(*copy, copy->backing->file_source, &child, &closing)) {
+        if (!prepare_cache_mapping(*copy, copy->backing->page_cache, child, &closing)) {
             if (closing) {
                 file_retry = copy->backing;
                 retain_backing(*file_retry);
@@ -711,6 +766,35 @@ bool cached_frame(uint64_t physical) {
     return n && static_cast<Frame*>(n->object)->cache_pin.physical();
 }
 
+bool temporary_frame_pin(uint64_t physical, bool acquire) {
+    auto& b = bucket(physical);
+    LockedIrq lock(b.lock);
+    auto* node = b.frames.find(physical);
+    if (!node)
+        debug::panic("cache-vm", "pin of unowned frame");
+    auto& frame = *static_cast<Frame*>(node->object);
+    if (acquire) {
+        if (!frame.cache_pin)
+            return false;
+        if (frame.references == UINT32_MAX || frame.temporary_pins == UINT32_MAX)
+            debug::panic("cache-vm", "temporary pin overflow");
+        ++frame.references;
+        ++frame.temporary_pins;
+    } else {
+        if (!frame.temporary_pins)
+            debug::panic("cache-vm", "temporary pin underflow");
+        --frame.temporary_pins;
+    }
+    return true;
+}
+
+bool temporarily_pinned_frame(uint64_t physical) {
+    auto& b = bucket(physical);
+    LockedIrq lock(b.lock);
+    auto* node = b.frames.find(physical);
+    return node && static_cast<Frame*>(node->object)->temporary_pins;
+}
+
 bool seal_shadow_frame(uint64_t physical) {
     if (!memory::protect_shadow_backing({physical}, true))
         return false;
@@ -802,7 +886,7 @@ uint64_t* leaf(Space& space, uintptr_t address, bool prepare = false) {
 // Seek only resident leaves; large untouched reservations cost no page scan.
 // Ancestors stay live under the caller's topology lease.
 uintptr_t next_resident(uint64_t physical, unsigned shift, uintptr_t prefix, uintptr_t begin,
-                        uintptr_t end) {
+                        uintptr_t end, bool include_evicted = false) {
     auto* entries = table(physical);
     const auto span = uintptr_t(1) << shift;
     unsigned first = begin > prefix ? unsigned((begin - prefix) >> shift) : 0;
@@ -812,11 +896,13 @@ uintptr_t next_resident(uint64_t physical, unsigned shift, uintptr_t prefix, uin
         if (address >= end)
             break;
         const auto value = __atomic_load_n(&entries[i], __ATOMIC_ACQUIRE);
-        if (!(value & (present | (shift == 12 ? inactive : 0))))
+        if (!(value &
+              (present | (shift == 12 ? inactive | (include_evicted ? image_evicted : 0) : 0))))
             continue;
         if (shift == 12)
             return address;
-        const auto found = next_resident(value & address_mask, shift - 9, address, begin, end);
+        const auto found =
+            next_resident(value & address_mask, shift - 9, address, begin, end, include_evicted);
         if (found != end)
             return found;
     }
@@ -975,6 +1061,8 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
     }
     if (output && origin.file_shared && !(*entry & writable))
         return false;
+    if (origin.image.size())
+        __atomic_fetch_or(entry, accessed, __ATOMIC_RELAXED);
     return !output || !(*entry & cow) || cow_locked(space, address);
 }
 
@@ -1082,7 +1170,8 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                              bool& redispatch) {
     for (;;) {
         Backing* origin = nullptr;
-        uint64_t offset = 0, generation = 0;
+        uint64_t offset = 0, generation = 0, cache_generation = 0;
+        bool cache_busy = false;
         {
             Guard guard(space, true);
             PageGuard page(space, address);
@@ -1109,6 +1198,16 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
             retain_backing(*origin);
             offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
             generation = space.generation;
+            if (origin->page_cache) {
+                LockedIrq lock(origin->page_cache->mappings.lock);
+                cache_generation = origin->page_cache->mappings.generation;
+                cache_busy = origin->page_cache->mappings.retiring;
+            }
+        }
+        if (cache_busy) {
+            wait_cache_mapping(*origin->page_cache);
+            release_backing(*origin);
+            continue;
         }
         // Full source pages can borrow the canonical cache frame across unrelated
         // address spaces. Partial first/last pages must hide bytes outside this
@@ -1146,11 +1245,13 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 }
             }
         }
-#if TUNIX_SELF_TESTS
-        if (physical && fault_prepared) {
-            fault_prepared->signal();
-            fault_resume->wait();
-        }
+#if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
+        if (physical && __atomic_load_n(&fault_prepared, __ATOMIC_ACQUIRE))
+            if (auto* prepared = __atomic_exchange_n(&fault_prepared, nullptr, __ATOMIC_ACQ_REL)) {
+                auto* resume = fault_resume;
+                prepared->signal();
+                resume->wait();
+            }
 #endif
         bool retry = false;
         FaultResult result = source_error && source_error != -TU_ENOTSUP
@@ -1167,22 +1268,42 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 auto* entry = leaf(space, address, physical != 0);
                 if (entry && ((*entry & present) || physical)) {
                     if (!(*entry & present)) {
-                        __atomic_store_n(
-                            entry,
-                            physical | present | user | (uint64_t(region->protection_key) << 59) |
-                                ((region->permissions & write) ? (shared_image ? cow : writable)
-                                                               : 0) |
-                                ((region->permissions & execute) ? 0 : nx),
-                            __ATOMIC_RELEASE);
-                        if (origin->image.size())
-                            __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2], uint64_t(1),
-                                               __ATOMIC_RELAXED);
-                        physical = 0; // PTE consumes the prepared frame reference.
-                        __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
+                        // Prepare ancestors before the spinlock. Only final PTE
+                        // publication is serialized against reclaim admission.
+                        auto publish = [&] {
+                            if (*entry == image_evicted)
+                                __atomic_add_fetch(&image_metrics[5], uint64_t(1),
+                                                   __ATOMIC_RELAXED);
+                            __atomic_store_n(entry,
+                                             physical | present | user |
+                                                 (uint64_t(region->protection_key) << 59) |
+                                                 ((region->permissions & write)
+                                                      ? (shared_image ? cow : writable)
+                                                      : 0) |
+                                                 ((region->permissions & execute) ? 0 : nx),
+                                             __ATOMIC_RELEASE);
+                            if (origin->image.size())
+                                __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2],
+                                                   uint64_t(1), __ATOMIC_RELAXED);
+                            physical = 0;
+                            __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
+                        };
+                        if (origin->page_cache) {
+                            auto& mappings = origin->page_cache->mappings;
+                            LockedIrq lock(mappings.lock);
+                            if (mappings.retiring || mappings.generation != cache_generation) {
+                                retry = true;
+                                __atomic_add_fetch(&image_metrics[8], uint64_t(1),
+                                                   __ATOMIC_RELAXED);
+                            } else
+                                publish();
+                        } else
+                            publish();
                     }
-                    result = populate_locked(space, address, output, instruction)
-                                 ? FaultResult::resolved
-                                 : FaultResult::allocation;
+                    if (!retry)
+                        result = populate_locked(space, address, output, instruction)
+                                     ? FaultResult::resolved
+                                     : FaultResult::allocation;
                 }
             }
         }
@@ -1238,6 +1359,13 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
     const unsigned count = shift == 39 ? 256 : 512;
     for (unsigned i = 0; i < count; ++i) {
         auto entry = __atomic_load_n(&entries[i], __ATOMIC_ACQUIRE);
+        if (shift == 12 && entry == image_evicted) {
+            auto* destination = leaf(child, prefix | (uintptr_t(i) << shift), true);
+            if (!destination)
+                return false;
+            *destination = image_evicted;
+            continue;
+        }
         if (!(entry & (present | (shift == 12 ? inactive : 0))))
             continue;
         const auto address = prefix | (uintptr_t(i) << shift);
@@ -1562,8 +1690,7 @@ Space* fork_space(Space& parent) {
         Backing* file_retry = nullptr;
         auto* child = fork_space_attempt(parent, retry, file_retry);
         if (file_retry) {
-            file_retry->file_source->domain->lock();
-            file_retry->file_source->domain->unlock();
+            wait_cache_mapping(*file_retry->page_cache);
             release_backing(*file_retry);
             continue;
         }
@@ -1858,22 +1985,40 @@ bool revoke_service_mapping(Space& space, uintptr_t address, void* owner) {
 
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
                const vfs::Image& image, size_t file_offset, size_t file_bytes, size_t page_offset) {
-    if (!image.size() || file_offset > image.size() || file_bytes > image.size() - file_offset)
-        return false;
-    const auto* data = image.data() ? image.data() + file_offset : nullptr;
-    if (!page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
+    if (!image.size() || file_offset > image.size() || file_bytes > image.size() - file_offset ||
+        !page_range(address, bytes) || !permissions_valid(permissions) || page_offset > bytes ||
         file_bytes > bytes - page_offset)
         return false;
-    Guard guard(space);
-    if (!map_locked(space, address, bytes, permissions, true))
+    auto* region = new_region(address, address + bytes, permissions);
+    if (!region)
         return false;
-    auto& backing = *space.regions.find(address)->backing;
+    auto& backing = *region->backing;
     backing.image = image;
+    backing.page_cache = image.page_cache();
     backing.image_offset = file_offset;
-    backing.data = data;
+    backing.data = image.data() ? image.data() + file_offset : nullptr;
     backing.file_bytes = file_bytes;
     backing.page_offset = page_offset;
-    return true;
+    for (;;) {
+        bool retry = false;
+        {
+            Guard guard(space);
+            if (space.regions.first_overlap(address, address + bytes)) {
+                release_region(region);
+                return false;
+            }
+            if (prepare_cache_mapping(*region, backing.page_cache, space, &retry)) {
+                insert_region(space, *region);
+                ++space.generation;
+                return true;
+            }
+        }
+        if (!retry) {
+            release_region(region);
+            return false;
+        }
+        wait_cache_mapping(*backing.page_cache);
+    }
 }
 
 long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
@@ -1892,25 +2037,38 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
         return -TU_ENOMEM;
     region->backing->image = image;
     region->backing->image_offset = offset;
+    region->backing->page_cache = image.page_cache();
     region->backing->image_allowed = read;
     region->backing->file_bytes = source_bytes;
-    Guard guard(space);
-    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-    if (!valid_range(address, bytes))
-        address = space.hint;
-    auto chosen = space.regions.find_gap(address, top, bytes);
-    if (!chosen && address > bottom)
-        chosen = space.regions.find_gap(bottom, address, bytes);
-    if (!chosen) {
-        release_region(region);
-        return -TU_ENOMEM;
+    for (;;) {
+        bool retry = false;
+        {
+            Guard guard(space);
+            auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
+            if (!valid_range(address, bytes))
+                address = space.hint;
+            auto chosen = space.regions.find_gap(address, top, bytes);
+            if (!chosen && address > bottom)
+                chosen = space.regions.find_gap(bottom, address, bytes);
+            if (!chosen) {
+                release_region(region);
+                return -TU_ENOMEM;
+            }
+            if (prepare_cache_mapping(*region, region->backing->page_cache, space, &retry)) {
+                region->begin = chosen;
+                region->end = chosen + bytes;
+                insert_region(space, *region);
+                space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+                ++space.generation;
+                return long(chosen);
+            }
+        }
+        if (!retry) {
+            release_region(region);
+            return -TU_ENOMEM;
+        }
+        wait_cache_mapping(*region->backing->page_cache);
     }
-    region->begin = chosen;
-    region->end = chosen + bytes;
-    insert_region(space, *region);
-    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
-    ++space.generation;
-    return long(chosen);
 }
 
 long map_library(Space& space, const vfs::Image& image) {
@@ -1935,6 +2093,7 @@ long map_library(Space& space, const vfs::Image& image) {
 
     // Prepare every segment and gap before publication. There is no MAP_FIXED
     // replacement window or partial image visible to sibling threads on failure.
+    auto* page_cache = image.page_cache();
     Region* regions[65]{};
     unsigned count = 0;
     auto add = [&](uintptr_t begin, uintptr_t end, const Phdr* segment) {
@@ -1947,6 +2106,7 @@ long map_library(Space& space, const vfs::Image& image) {
         regions[count++] = r;
         if (segment) {
             r->backing->image = image;
+            r->backing->page_cache = page_cache;
             r->backing->image_offset = segment->offset;
             r->backing->page_offset = segment->address - begin;
             r->backing->file_bytes = segment->file_bytes;
@@ -1975,26 +2135,46 @@ long map_library(Space& space, const vfs::Image& image) {
         cursor = end;
     }
     const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
-    Guard guard(space);
-    auto base = space.regions.find_gap(start, top, layout.bytes);
-    if (!base)
-        base = space.regions.find_gap(bottom, start, layout.bytes);
-    if (!base) {
-        cancel();
-        return -TU_ENOMEM;
+    for (;;) {
+        bool retry = false;
+        {
+            Guard guard(space);
+            auto base = space.regions.find_gap(start, top, layout.bytes);
+            if (!base)
+                base = space.regions.find_gap(bottom, start, layout.bytes);
+            if (!base) {
+                cancel();
+                return -TU_ENOMEM;
+            }
+            bool ready = true;
+            for (unsigned i = 0; i < count && ready; ++i)
+                if (regions[i]->backing->page_cache)
+                    ready = prepare_cache_mapping(*regions[i], page_cache, space, &retry);
+            if (ready) {
+                for (unsigned i = 0; i < count; ++i) {
+                    regions[i]->begin += base;
+                    regions[i]->end += base;
+                    insert_region(space, *regions[i]);
+                }
+                ++space.generation;
+                __atomic_add_fetch(&image_metrics[0], uint64_t(1), __ATOMIC_RELAXED);
+                return long(base);
+            }
+            // A transient revocation can only precede the first membership;
+            // release any prepared reservations before retrying outside topology.
+            for (unsigned i = 0; i < count; ++i)
+                retire_mapping(*regions[i]);
+        }
+        if (!retry) {
+            cancel();
+            return -TU_ENOMEM;
+        }
+        wait_cache_mapping(*page_cache);
     }
-    for (unsigned i = 0; i < count; ++i) {
-        regions[i]->begin += base;
-        regions[i]->end += base;
-        insert_region(space, *regions[i]);
-    }
-    ++space.generation;
-    __atomic_add_fetch(&image_metrics[0], uint64_t(1), __ATOMIC_RELAXED);
-    return long(base);
 }
 
 uint64_t image_metric(unsigned index) {
-    return index < 4 ? __atomic_load_n(&image_metrics[index], __ATOMIC_RELAXED) : 0;
+    return index < 9 ? __atomic_load_n(&image_metrics[index], __ATOMIC_RELAXED) : 0;
 }
 
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
@@ -2333,38 +2513,191 @@ long seal_shared(SharedObject& object, unsigned seals) {
     return 0;
 }
 
-long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, FileRevoke mode) {
-    unsigned used = 0;
-    auto** spaces = source.domain->spaces;
-    {
-        LockedIrq lock(source.mapping_lock);
-        // Domain exclusion prevents a new file fault from publishing a cache
-        // translation while its owner retires pages. No mapped regions means
-        // there is no VM walk or retiring-state transition to perform.
-        if (!source.mappings)
-            return 0;
-        source.retiring = true;
-        for (auto* r = source.mappings; r; r = r->mapping_next) {
-            auto* space = r->mapping_space;
-            bool seen = false;
-            for (unsigned i = 0; i < used; ++i)
-                if (spaces[i] == space)
-                    seen = true;
-            if (!seen && try_retain_mapped_space(*space))
-                spaces[used++] = space;
+namespace {
+/** Serialize a cache incarnation's revocation without holding its membership
+ * spinlock over VM work. Existing space memberships may split/coalesce; new
+ * spaces and image-fault publication wait for this epoch to finish. */
+class CacheRevocation {
+    cache::Object& object_;
+
+public:
+    explicit CacheRevocation(cache::Object& object) : object_(object) {
+        if (!object_.mappings.gate.lock())
+            debug::panic("cache-vm", "revocation outside thread context");
+        LockedIrq lock(object_.mappings.lock);
+        if (object_.mappings.generation == UINT64_MAX)
+            debug::panic("cache-vm", "revocation epoch exhausted");
+        ++object_.mappings.generation;
+        __atomic_store_n(&object_.mappings.retiring, true, __ATOMIC_RELEASE);
+    }
+
+    ~CacheRevocation() {
+        {
+            LockedIrq lock(object_.mappings.lock);
+            __atomic_store_n(&object_.mappings.retiring, false, __ATOMIC_RELEASE);
+        }
+        object_.mappings.changed.wake_all();
+        object_.mappings.gate.unlock();
+    }
+
+    template <class Visit> long each_space(Visit visit) {
+        uintptr_t cursor = 0;
+        long error = 0;
+        for (;;) {
+            Space* spaces[32];
+            unsigned count = 0;
+            bool end = false;
+            {
+                LockedIrq lock(object_.mappings.lock);
+                for (unsigned work = 0; work < 32; ++work) {
+                    auto* node = object_.mappings.spaces.lower_bound(cursor);
+                    if (!node) {
+                        end = true;
+                        break;
+                    }
+                    auto& membership = *static_cast<cache::MappedSpace*>(node->object);
+                    const auto key = uintptr_t(node->key);
+                    if (try_retain_mapped_space(*membership.space))
+                        spaces[count++] = membership.space;
+                    if (key == UINTPTR_MAX) {
+                        end = true;
+                        break;
+                    }
+                    cursor = key + 1;
+                }
+            }
+            for (unsigned i = 0; i < count; ++i) {
+                auto& space = *spaces[i];
+                {
+                    Guard topology(space);
+                    cache::MappedSpace* membership = nullptr;
+                    {
+                        LockedIrq lock(object_.mappings.lock);
+                        if (auto* node = object_.mappings.spaces.find(uintptr_t(&space)))
+                            membership = static_cast<cache::MappedSpace*>(node->object);
+                    }
+                    // This space's topology writer keeps its list/link alive.
+                    if (membership)
+                        if (auto result = visit(space, membership->regions); result && !error)
+                            error = result;
+                }
+                release_space(space); // May be the last pin; never under VM/cache locks.
+            }
+            if (end)
+                return error;
         }
     }
-    long error = 0;
-    for (unsigned i = 0; i < used; ++i) {
-        auto& space = *spaces[i];
-        Guard lock(space);
+};
+
+// Translate a segment-relative VM page to its canonical file-cache page. A
+// partial segment page is privately zero-padded and is never a cache alias.
+bool cache_page_offset(const Region& region, uintptr_t address, uint64_t& offset) {
+    offset = region.offset + address - region.begin;
+    const auto& backing = *region.backing;
+    if (!backing.image.size())
+        return true;
+    if (offset < backing.page_offset || offset - backing.page_offset > backing.file_bytes ||
+        backing.file_bytes - (offset - backing.page_offset) < 4096)
+        return false;
+    offset = backing.image_offset + offset - backing.page_offset;
+    return !(offset & 4095);
+}
+
+// Restrict each page-table walk to the requested file interval. A scalar cold
+// candidate must not rescan every resident page of a large executable mapping.
+bool cache_mapping_range(const Region& region, uint64_t first, uint64_t count, FileRevoke mode,
+                         uintptr_t& begin, uintptr_t& end) {
+    const auto& b = *region.backing;
+    const auto bytes = region.end - region.begin;
+    if (mode == FileRevoke::truncate) {
+        if (first >= region.offset + bytes)
+            return false;
+        begin =
+            region.begin + (first > region.offset ? (first - region.offset) & ~uint64_t(4095) : 0);
+        end = region.end;
+        return true;
+    }
+    uint64_t lo = region.offset, hi = region.offset + bytes;
+    if (b.image.size()) {
+        if ((b.image_offset & 4095) != (b.page_offset & 4095))
+            return false;
+        if (lo < b.page_offset)
+            lo = b.page_offset;
+        if (hi > b.page_offset + b.file_bytes)
+            hi = b.page_offset + b.file_bytes;
+        lo = (lo + 4095) & ~uint64_t(4095);
+        hi &= ~uint64_t(4095);
+    }
+    if (lo >= hi)
+        return false;
+    const auto file = b.image.size() ? b.image_offset + lo - b.page_offset : lo;
+    const auto page = file / 4096, limit = page + (hi - lo) / 4096;
+    const auto wanted_end = count > UINT64_MAX - first ? UINT64_MAX : first + count;
+    const auto lower = first > page ? first : page;
+    const auto upper = wanted_end < limit ? wanted_end : limit;
+    if (lower >= upper)
+        return false;
+    begin = region.begin + lo - region.offset + (lower - page) * 4096;
+    end = begin + (upper - lower) * 4096;
+    return true;
+}
+
+long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t count,
+                        FileRevoke mode, bool age_images) {
+    if (mode == FileRevoke::evict) {
+        const bool enabled = tuning::get(tuning::image_reclaim);
+        const bool age = age_images && tuning::get(tuning::image_reclaim_age);
+        // Inspect all aliases before evicting any. One hot image mapping earns
+        // the entire canonical page another pass; private COW bytes are skipped.
+        const auto error = transaction.each_space([&](Space& space, Region* regions) -> long {
+            long result = 0;
+            bool changed = false;
+            for (auto* r = regions; r; r = r->mapping_next) {
+                uintptr_t begin, end;
+                if (!cache_mapping_range(*r, first, count, mode, begin, end))
+                    continue;
+                for (auto at = next_resident(space.root, 39, 0, begin, end); at < end;
+                     at = next_resident(space.root, 39, 0, at + 4096, end)) {
+                    uint64_t offset;
+                    if (!cache_page_offset(*r, at, offset) || offset / 4096 < first ||
+                        offset / 4096 - first >= count)
+                        continue;
+                    auto* entry = leaf(space, at);
+                    if (!cached_frame(*entry & address_mask))
+                        continue;
+                    if (temporarily_pinned_frame(*entry & address_mask))
+                        result = -TU_EBUSY;
+                    if (!r->backing->image.size())
+                        continue;
+                    __atomic_add_fetch(&image_metrics[7], uint64_t(1), __ATOMIC_RELAXED);
+                    if (!enabled)
+                        result = -TU_EBUSY;
+                    else if (age && (*entry & accessed)) {
+                        *entry &= ~accessed;
+                        changed = true;
+                        if (!result)
+                            result = -TU_EAGAIN;
+                        __atomic_add_fetch(&image_metrics[6], uint64_t(1), __ATOMIC_RELAXED);
+                    }
+                }
+            }
+            if (changed)
+                smp::shootdown(nullptr, 0, true,
+                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+            return result;
+        });
+        if (error)
+            return error;
+    }
+    return transaction.each_space([&](Space& space, Region* regions) -> long {
+        long error = 0;
         uint64_t retired[cache::io_pages];
         unsigned changed = 0, retained = 0;
         auto complete = [&] {
             if (!changed)
                 return;
-            // Keep every removed frame pinned until all CPUs acknowledge the
-            // complete PTE batch. A shared-write protection batch retains pins.
+            // Removed frames stay pinned until every CPU acknowledges the PTE
+            // batch. Shared-write protection retains its ordinary mapping pins.
             smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
             for (unsigned j = 0; j < retained; ++j)
                 release_frame(retired[j]);
@@ -2372,19 +2705,27 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
                 __atomic_sub_fetch(&space.page_count, size_t(retained), __ATOMIC_RELAXED);
             changed = retained = 0;
         };
-        for (auto* r = space.regions.lower_bound(bottom); r;
-             r = space.regions.lower_bound(r->end)) {
-            if (r->backing->file_source != &source)
+        for (auto* r = regions; r; r = r->mapping_next) {
+            const bool image = r->backing->image.size() != 0;
+            if (image && mode != FileRevoke::evict) {
+                if (mode == FileRevoke::truncate)
+                    error = -TU_EBUSY;
                 continue;
-            for (auto at = next_resident(space.root, 39, 0, r->begin, r->end); at < r->end;
-                 at = next_resident(space.root, 39, 0, at + 4096, r->end)) {
-                const auto offset = r->offset + at - r->begin;
+            }
+            uintptr_t begin, end;
+            if (!cache_mapping_range(*r, first, count, mode, begin, end))
+                continue;
+            for (auto at = next_resident(space.root, 39, 0, begin, end); at < end;
+                 at = next_resident(space.root, 39, 0, at + 4096, end)) {
+                uint64_t offset;
+                if (!cache_page_offset(*r, at, offset))
+                    continue;
                 if (mode == FileRevoke::truncate) {
                     if (offset + 4096 <= first)
                         continue;
                     if (offset < first) {
                         auto* entry = leaf(space, at);
-                        // Preserve COW isolation before zeroing the private EOF tail.
+                        // Preserve private COW bytes before zeroing the EOF tail.
                         if (!r->backing->file_shared && !cached_frame(*entry & address_mask)) {
                             if (!exclusive_frame(*entry & address_mask)) {
                                 const auto replacement = new_frame();
@@ -2417,7 +2758,13 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
                 } else {
                     if (mode != FileRevoke::truncate && !cached_frame(physical))
                         continue;
-                    *entry = 0;
+                    if (temporarily_pinned_frame(physical)) {
+                        error = -TU_EBUSY;
+                        continue;
+                    }
+                    *entry = image ? image_evicted : 0;
+                    if (image)
+                        __atomic_add_fetch(&image_metrics[4], uint64_t(1), __ATOMIC_RELAXED);
                 }
                 if (mode != FileRevoke::write_protect)
                     retired[retained++] = physical;
@@ -2426,17 +2773,34 @@ long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, Fil
             }
         }
         complete();
-    }
-    {
-        LockedIrq lock(source.mapping_lock);
-        source.retiring = false;
-    }
-    for (unsigned i = 0; i < used; ++i) {
-        auto* p = spaces[i];
-        spaces[i] = nullptr;
-        release_space(*p);
-    }
-    return error;
+        return error;
+    });
+}
+
+}
+
+long revoke_file(file_pages::Source& source, uint64_t first, uint64_t count, FileRevoke mode,
+                 bool age_images) {
+    if (!source.cache.mappings.count())
+        return 0;
+    CacheRevocation transaction(source.cache);
+    return revoke_cache_pages(transaction, first, count, mode, age_images);
+}
+
+long reclaim_immutable_page(cache::Object& object, uint64_t page, bool age) {
+    if (object.managed || object.writable)
+        return -TU_EINVAL;
+    CacheRevocation transaction(object);
+    if (auto error = revoke_cache_pages(transaction, page, 1, FileRevoke::evict, age))
+        return error;
+    unsigned removed = 0;
+    const auto error = cache::invalidate(object, page, 1, 0, false, false, false, &removed);
+    if (error)
+        return error;
+    if (!removed)
+        return -TU_EAGAIN; // A concurrent scavenger already retired this entry.
+    cache::evicted(object, page);
+    return 0;
 }
 
 long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
@@ -2471,13 +2835,14 @@ long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, 
     auto* r = new_region(chosen, chosen + bytes, permissions);
     if (!r)
         return -TU_ENOMEM;
-    if (!prepare_file_mapping(*r, &source, &space)) {
+    if (!prepare_cache_mapping(*r, &source.cache, space)) {
         release_region(r);
         return -TU_ENOMEM;
     }
     __atomic_add_fetch(&file.references, 1u, __ATOMIC_RELAXED);
     r->backing->file = &file;
     r->backing->file_source = &source;
+    r->backing->page_cache = &source.cache;
     r->backing->file_shared = shared;
     r->backing->file_allowed = allowed;
     r->offset = offset;
@@ -2733,10 +3098,14 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
             uintptr_t addresses[32];
             size_t count = 0;
             for (; cursor < region->end && count < 32; cursor += 4096) {
-                cursor = next_resident(space.root, 39, 0, cursor, region->end);
+                cursor = next_resident(space.root, 39, 0, cursor, region->end, true);
                 if (cursor == region->end)
                     break;
                 auto* entry = leaf(space, cursor);
+                if (*entry == image_evicted) {
+                    *entry = 0;
+                    continue;
+                }
                 addresses[count] = cursor;
                 frames[count++] =
                     __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
@@ -3077,7 +3446,8 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
     if (region->kind != RegionKind::ordinary || !(region->permissions & read) ||
         (region->backing->file_source && !private_key))
         return false;
-    const auto physical = *leaf(space, address) & address_mask;
+    const auto mapping = *leaf(space, address);
+    const auto physical = mapping & address_mask;
     const auto* word = reinterpret_cast<const uint32_t*>(
         reinterpret_cast<const uint8_t*>(table(physical)) + (address & 4095));
     value = wide ? __atomic_load_n(reinterpret_cast<const uint64_t*>(word), __ATOMIC_ACQUIRE)
@@ -3107,6 +3477,13 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
             object.keys->previous = &key;
         object.keys = &key;
     }
+    const bool private_image = region->backing->image.size() && (mapping & writable);
+    if (region->backing->page_cache && !private_image && !key.backing_object &&
+        temporary_frame_pin(physical, true)) {
+        key.frame = physical; // Reclaim must retain this key's VA until unsubscription.
+        key.pinned_backing = region->backing;
+        retain_backing(*key.pinned_backing);
+    }
     return true;
 }
 
@@ -3126,6 +3503,10 @@ void release_futex_key(FutexKey& key) {
         // this key. No frame or object reclamation runs under the key-list lock.
         release_frame(key.frame);
         release_shared(*object);
+    } else if (key.frame) {
+        (void)temporary_frame_pin(key.frame, false);
+        release_frame(key.frame);
+        release_backing(*key.pinned_backing);
     }
     key = {};
 }
@@ -3829,6 +4210,8 @@ bool main_stack_self_test() {
 #endif
 }
 
+#include "image_reclaim_tests.hpp"
+
 bool image_mapping_self_test(const vfs::Image& image) {
     // Independent spaces, not a fork: equal PFNs prove clean page sharing rather
     // than merely adding per-process RSS. A later write must break that equality.
@@ -3879,7 +4262,7 @@ bool image_mapping_self_test(const vfs::Image& image) {
         release_space(*first);
     if (second)
         release_space(*second);
-    return result;
+    return result && image_reclaim_self_test(image);
 }
 
 #if TUNIX_SELF_TESTS

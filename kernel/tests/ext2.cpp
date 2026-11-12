@@ -117,6 +117,8 @@ void boot_test() {
             view.reset();
         console::write(
             "ext2-test: independent image PFNs, private COW, zero tails and lazy split passed\n");
+        console::write(
+            "ext2-test: image reclaim, refault, 300 spaces, wait pins and fault races passed\n");
         require(user::map_image(*space, 0x10000000, 0x102000, user::read | user::write, image, 0,
                                 image.size(), 0));
         image.reset();

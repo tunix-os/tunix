@@ -1,6 +1,7 @@
 #include <kernel/vfs_image.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/file_pages.hpp>
+#include <kernel/user_memory.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
@@ -277,30 +278,36 @@ long Image::pin_page(uint64_t offset, cache::FramePin& output) const {
             source.leave(source.context, false, token);
         return error;
     }
-    if (!permanent_)
-        return -TU_ENOTSUP;
-    EmbeddedPages* source = nullptr;
-    {
-        LockedIrq lock(embedded_page_lock);
-        for (auto& entry : embedded_pages) {
-            if (!entry.bytes) {
-                entry.cache.context = &entry;
-                entry.bytes = data_;
-                entry.size = bytes_;
-            }
-            if (entry.bytes == data_ && entry.size == bytes_) {
-                source = &entry;
-                break;
-            }
-        }
-    }
+    auto* source = page_cache();
     if (!source)
-        return -TU_ENOTSUP; // Table exhaustion preserves the private-copy path.
+        return -TU_ENOTSUP;
     cache::Lease page;
-    auto error = cache::acquire(source->cache, offset / 4096, page);
+    auto error = cache::acquire(*source, offset / 4096, page);
     if (!error && !page.pin_frame(output))
         error = -TU_ENOMEM;
     return error;
+}
+
+cache::Object* Image::page_cache() const {
+    if (storage_ && storage_->image_lease && storage_->source->node->file_source)
+        return &storage_->source->node->file_source->cache;
+    if (!permanent_)
+        return nullptr;
+    LockedIrq lock(embedded_page_lock);
+    for (auto& entry : embedded_pages) {
+        if (!entry.bytes) {
+            entry.cache.context = &entry;
+            entry.cache.reclaim_page = [](void* pointer, uint64_t page, bool age) {
+                return !user::reclaim_immutable_page(static_cast<EmbeddedPages*>(pointer)->cache,
+                                                     page, age);
+            };
+            entry.bytes = data_;
+            entry.size = bytes_;
+        }
+        if (entry.bytes == data_ && entry.size == bytes_)
+            return &entry.cache;
+    }
+    return nullptr; // Bounded identity exhaustion retains private-copy fallback.
 }
 
 long snapshot(const Path& source, uint32_t uid, Image& output,

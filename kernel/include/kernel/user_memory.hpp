@@ -147,13 +147,20 @@ long map_image_view(Space&, uintptr_t hint, size_t bytes, unsigned permissions, 
                     uint64_t offset);
 /// Diagnostic physical-frame/COW/lazy/split/fork qualification for a leased source.
 bool image_mapping_self_test(const vfs::Image&);
-/// Relaxed diagnostic totals: library maps, shared/private image faults and COW.
+/** Relaxed diagnostic totals, in order: library maps, shared/private fills, COW,
+ * removed PTEs, marker refaults, second chances, reclaim scans and epoch retries.
+ * Event counts are not unique physical-page or resident-RAM measurements. */
 uint64_t image_metric(unsigned);
 enum class FileRevoke { write_protect, evict, truncate };
 /// Caller owns the file domain; closes map publication and completes shootdowns.
 /// write_protect/evict use logical page ranges. truncate uses first as byte EOF
 /// and ignores count, preserving valid private COW prefixes.
-long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke);
+long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke,
+                 bool age_images = false);
+/** Immutable unmanaged cache owner only. Revoke reconstructible mappings and
+ * invalidate one canonical page with fault admission closed through retirement.
+ * No backend/VM locks on entry; private modified pages are retained. */
+long reclaim_immutable_page(cache::Object&, uint64_t page, bool age = false);
 long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
               vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed);
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
@@ -199,7 +206,8 @@ struct FutexKey {
     uint64_t offset = 0;
     const uint32_t* word = nullptr;
     bool wide = false;
-    uint64_t frame = 0; ///< Independent shared-alias pin, released after subscription quiescence.
+    uint64_t frame = 0; ///< Shared alias or temporary cached-PTE pin, retired after unsubscription.
+    Backing* pinned_backing = nullptr; ///< Keeps cache source/lease alive through a private wait.
     SharedObject* backing_object = nullptr; ///< Also retained for PRIVATE keys on shared storage.
     FutexKey* previous = nullptr;
     FutexKey* next = nullptr;

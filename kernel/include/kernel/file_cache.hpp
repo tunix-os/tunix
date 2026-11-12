@@ -4,6 +4,7 @@
 #include <kernel/wait.hpp>
 #include <kernel/writeback_state.hpp>
 #include <kernel/cache_readahead.hpp>
+#include <kernel/cache_mappings.hpp>
 
 namespace kernel::cache {
 constexpr size_t page_size = Readahead::page_bytes;
@@ -69,7 +70,7 @@ struct Object {
     /// Optional caller-admitted persistent pipeline; true handles this observation.
     bool (*observe_async_read)(void*, uint64_t start, uint64_t end, uint64_t limit) = nullptr;
     Readahead readahead{};                           ///< Predictor protected by the cache index.
-    bool (*reclaim_page)(void*, uint64_t) = nullptr; ///< Called outside cache locks.
+    bool (*reclaim_page)(void*, uint64_t, bool age) = nullptr; ///< Called outside cache locks.
     bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
     Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
     long (*enter_flush)(void*, bool background) = nullptr;
@@ -99,6 +100,7 @@ struct Object {
     long (*enter_read_ahead)(void*, uint64_t generation, uint64_t first, unsigned count,
                              unsigned& token) = nullptr;
     void (*leave_read_ahead)(void*, unsigned token) = nullptr;
+    Mappings mappings{}; ///< Common VM reverse mappings; cold for ordinary buffered I/O.
 };
 
 void retain(Object&);
@@ -286,9 +288,10 @@ bool has_dirty(Object&, uint64_t first, unsigned pages);
 /// wait_serialization lets sleepable owners wait for publication/writeback locks;
 /// the caller must hold no contents lease or lock needed by that I/O. Pinned or
 /// dirty pages still return EBUSY. Nonblocking reclaim keeps the default false.
+/// removed optionally reports exact committed entry removals (zero on refusal).
 long invalidate(Object&, uint64_t first, uint64_t count, uint64_t owner = 0,
                 bool reset_predictor = true, bool abandon_dirty = false,
-                bool wait_serialization = false);
+                bool wait_serialization = false, unsigned* removed = nullptr);
 
 /** Completion-only bounded progress. pages counts attempted snapshot pages,
  * including redirtied pages; it is a work budget, not a persistence promise. */

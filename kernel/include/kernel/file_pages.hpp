@@ -69,7 +69,6 @@ struct Domain {
     static constexpr unsigned alias_buckets = 8192;
     Alias* aliases[alias_buckets]{};
     SpinLock alias_lock;
-    user::Space* spaces[256]{}; ///< Prepaid reverse-map snapshot, serialized by gate.
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
     uint8_t write_batch[cache::write_io_pages *
@@ -167,16 +166,12 @@ struct Source {
     }
 
     long (*admit_write)(void*, uint64_t, const uint8_t*, size_t) = nullptr;
-    SpinLock mapping_lock;
-    user::Region* mappings = nullptr;
-    unsigned mapping_count = 0;
     // Optional filesystem lifecycle/inode admission, acquired before the domain.
     // The source context remains pinned by its open-file/image owner.
     long (*enter)(void*, bool writer, unsigned& token) = nullptr;
     void (*leave)(void*, bool writer, unsigned token) = nullptr;
     long (*try_enter_read)(void*,
                            unsigned& token) = nullptr; ///< Optional nonblocking backend lease.
-    bool retiring = false;
     bool closed = false;
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),

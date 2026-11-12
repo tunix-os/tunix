@@ -82,6 +82,39 @@ Callers exclude new accesses and drain speculation first; reference destruction
 happens after cache locks are dropped. The API does not supply sub-page ownership
 or mapped-page shootdown automatically.
 
+## Common mapped-cache reclaim
+
+`cache::Object::mappings` is the shared VM membership/epoch boundary for ordinary
+file pages and immutable executable sources. A per-object AVL index locates
+counted address-space memberships; each membership owns its space-local region
+list. The region's backing retains the file/image and cache incarnation. Region
+splits reserve references before publication; rollback drops only those references.
+No allocation or VM lock acquisition runs under the membership spinlock.
+
+A revocation gate closes new-space admission and image-fault publication. Reclaim
+visits ordered batches of up to 32 pinned spaces and uses file/segment offset
+intersection to restrict its PTE walks. Cached frames stay pinned through the
+complete shootdown. Clean image mappings use nonresident refault markers; private
+COW bytes are preserved. The cache owner still performs alias/layout retirement
+and invalidation under its own backend admission. This keeps filesystem layout
+work separate from common VM revocation.
+
+Image fills release backend/domain ownership before VM publication, then check
+the cache epoch under the short membership lock. Stale preparations drop their
+loans and retry; a fill cannot republish during revocation. Canonical filesystem
+owners already retain their domain through invalidation. Immutable unmanaged
+owners instead retain the revocation gate through invalidation. Neither protocol
+runs backend work while holding VM topology.
+
+Aged image reclaim clears PTE accessed bits with a shootdown and grants hot aliases
+another pass. Kernel copies count as accesses too. Temporary cached futex pins
+retain both the frame and its original backing through unsubscription, so a valid
+wait predicate remains resident during opportunistic reclaim. Ordinary unmap,
+source errors and mandatory retirement retain their explicit failure semantics.
+[Runtime image loading](runtime-loader.md#reclaim-and-refault) describes remaining
+private-page limits and qualification. No swap or anonymous-page eviction is
+introduced by this mechanism.
+
 ## File mappings and lock order
 
 Regular ext2/FAT32 descriptors support MAP_SHARED and MAP_PRIVATE. Both require
@@ -130,8 +163,8 @@ Executable frames are private translations, not mutable shared-file aliases.
 `msync(MS_SYNC)` flushes the owning filesystem domain and reports errors.
 MS_ASYNC currently completes synchronously; MS_INVALIDATE is accepted with either
 mode because aliases already share canonical bytes. munmap is not an fsync.
-The initial reverse-map bound is 256 regions per inode (including fork/splits),
-and file residency defaults to 1,024 pages per filesystem within the shared
+The common reverse-map bound is 65,536 regions per cache object (including
+fork/split reservations), and file residency defaults to 4,096 pages per filesystem within the shared
 cache budget. Eviction selects the oldest eligible resident. Exclusive alias retirement and coarse sync scope remain deliberate limits.
 Contiguous logical reads use bounded demand warming; regular ext2 writes use
 concurrent inode/group sessions as described below.

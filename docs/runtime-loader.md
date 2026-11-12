@@ -105,8 +105,53 @@ reservations, cache-backed image PTE installations, private image PTE fills and
 private image COW copies. They are cumulative diagnostic totals, not per-process
 RSS, unique physical-page counts or hardware fault counts: checked kernel copies
 can populate pages too. File-backed executable residency shares the ordinary
-cache budget; pinned executable pages cannot be evicted until their PTE references
-retire. This implementation has no swap or executable-PTE eviction policy.
+cache budget and participates in the mapped-cache reclaim described below.
+
+## Reclaim and refault
+
+Clean canonical image pages can leave RAM while their virtual mappings remain.
+The common cache reverse-map registry covers ordinary file mappings, executable
+images, interpreters and metadata views. Each cache incarnation indexes its
+address spaces, with one counted membership per space and a local region list.
+Splits/coalescing reuse that membership; fork registers its new space. Up to
+65536 region memberships per cache object are admitted, including reservations.
+Reclaim walks batches of 32 retained spaces without allocating a process-sized
+snapshot. File offsets select the affected virtual subranges, so a scalar cache
+candidate does not scan every resident page in a large executable.
+
+Revocation closes new-space admission and increments the cache publication epoch.
+It then takes each space's topology writer, removes reconstructible PTEs and
+completes SMP TLB shootdowns before dropping frame pins. A nonpresent marker owns
+no frame and records subsequent image refaults; fork preserves markers and unmap
+clears them before VA reuse. An image fault prepares backing outside VM locks and
+must revalidate both the virtual mapping and cache epoch before publishing.
+Prepared loans or active kernel consumers can postpone physical eviction; they
+never permit stale backing to be reused. The ordinary filesystem domain protects
+canonical inode retirement; immutable embedded-cache owners hold revocation
+admission through cache invalidation.
+
+Aged reclaim samples hardware PTE accessed bits and kernel-copy accesses. Any
+recently accessed image alias gives the canonical page another pass, with a
+shootdown after clearing accessed bits so later CPU accesses are observable.
+Strong demand pressure can bypass aging after bounded attempts. Modified private
+COW pages, private segment boundaries and allocated BSS remain resident under the
+existing anonymous-memory policy; swap is not implemented. Image leases remain
+held even when all clean PTEs are absent, preserving exact bytes, authorization
+and source/mount lifetime for refaults. A lost source still produces SIGBUS.
+
+Futex keys on cached pages temporarily retain the frame, backing and source.
+Opportunistic reclaim leaves those PTEs resident until unsubscription completes.
+These pins do not grant write authority. Explicit unmap can remove the VA while
+retaining the key's backing until retirement; a mandatory file retirement can
+refuse outstanding cache loans. DMA, MMIO, shared-memory and service mappings
+keep their existing ownership protocols.
+
+`vm.image_reclaim` enables this policy; `vm.image_reclaim_age` selects accessed-bit
+second chances for aged requests. Read-only counters report reclaimed PTEs,
+refaults, second chances, scan observations and stale prepared-fault retries.
+`vm.reclaim_pages` requests one bounded synchronous cache sweep for diagnostics;
+it is not a recurring background setting or a promise to free that many pages.
+See [runtime controls](runtime-tuning.md).
 
 ## Indirect functions
 
@@ -162,7 +207,8 @@ Handles, dependencies, relocation providers and registered TLS destructors retai
 objects. Final close finds the unreachable group, runs finalizers in reverse
 initialization order, then unmaps the entire group. Keeping every group member
 mapped through all finalizers also handles relocation-provider cycles. Stale
-handles fail even after a slot is reused. Startup mappings are never reclaimed.
+handles fail even after a slot is reused. `dlclose` never unmaps startup modules;
+their clean physical pages can still be reclaimed and refaulted.
 
 Each libc thread lazily allocates runtime TLS blocks. A cached lookup checks an
 atomic module incarnation and uses thread-local storage without a syscall or

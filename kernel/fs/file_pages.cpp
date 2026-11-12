@@ -427,7 +427,8 @@ void unlink_resident(Resident& r, bool detached = false) {
 
 // One source and a contiguous logical range. Domain exclusion pins every
 // resident; preflight prevents a partially retired batch on pin/dirty refusal.
-long remove_pages(Resident* const* residents, unsigned count, bool replacement = false) {
+long remove_pages(Resident* const* residents, unsigned count, bool replacement = false,
+                  bool age = false) {
     storage_profile::Scope profile(storage_profile::Phase::file_retire_page, count * 4096);
     auto& s = *residents[0]->source;
     auto& d = *s.domain;
@@ -437,7 +438,7 @@ long remove_pages(Resident* const* residents, unsigned count, bool replacement =
     for (unsigned i = 0; i < count; ++i)
         if (residents[i]->preparations)
             return -TU_EBUSY;
-    if (auto error = user::revoke_file(s, first, count, user::FileRevoke::evict))
+    if (auto error = user::revoke_file(s, first, count, user::FileRevoke::evict, age))
         return error;
     if (!s.dead && cache::has_dirty(s.cache, first, count)) {
         const auto window = replacement && count < cache::io_pages ? cache::io_pages : count;
@@ -507,9 +508,9 @@ long remove_pages(Resident* const* residents, unsigned count, bool replacement =
     return 0;
 }
 
-long remove_page(Resident& resident, bool replacement = false) {
+long remove_page(Resident& resident, bool replacement = false, bool age = false) {
     auto* pointer = &resident;
-    return remove_pages(&pointer, 1, replacement);
+    return remove_pages(&pointer, 1, replacement, age);
 }
 }
 
@@ -1144,9 +1145,9 @@ long Domain::trim_one(Source* except) {
                     if (prefix)
                         batch[count++] = next;
                 }
-                auto error = remove_pages(batch, count, true);
+                auto error = remove_pages(batch, count, true, pass < 2);
                 if ((error == -TU_EAGAIN || error == -TU_EBUSY) && count > 1)
-                    error = remove_page(*candidate, true);
+                    error = remove_page(*candidate, true, pass < 2);
                 if (error != -TU_EAGAIN && error != -TU_EBUSY)
                     return error;
             }
@@ -1249,7 +1250,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
             // Never force writeback or revoke a live mapping for speculation.
             auto* candidate = d.oldest;
             while (candidate &&
-                   (candidate->source->mapping_count ||
+                   (candidate->source->cache.mappings.count() ||
                     __atomic_load_n(&candidate->source->cache.dirty_pages, __ATOMIC_ACQUIRE)))
                 candidate = candidate->domain_previous;
             if (!candidate)
@@ -1326,7 +1327,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         return error;
     };
     cache.leave_flush = [](void* p) { static_cast<Source*>(p)->domain->unlock(); };
-    cache.reclaim_page = [](void* p, uint64_t page) {
+    cache.reclaim_page = [](void* p, uint64_t page, bool age) {
         auto& s = *static_cast<Source*>(p);
         if (!s.domain->gate.try_lock())
             return false;
@@ -1335,7 +1336,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         if (r && !r->active)
             s.collect_reads(page, true);
         r = find(s, page);
-        const auto ok = !s.closed && existed && (!r || !remove_page(*r, true));
+        const auto ok = !s.closed && existed && (!r || !remove_page(*r, true, age));
         trim_descriptors(*s.domain);
         s.domain->unlock();
         return ok;
@@ -1678,10 +1679,10 @@ void Source::destroy(bool abandon_unlinked_data) {
     closed = true;
     if (domain->metadata_dependencies && (sync_ranges.used || sync_ranges.overflow))
         domain->full_sync_required = true; // A future reopen cannot lose its dependency proof.
-    if (mapping_count)
+    if (cache.mappings.count())
         debug::panic("file-cache", "live mappings at final retirement");
     dead = abandon_unlinked_data;
-    if (mapping_count || discard() || cache::invalidate(cache, 0, UINT64_MAX / 4096 + 1))
+    if (cache.mappings.count() || discard() || cache::invalidate(cache, 0, UINT64_MAX / 4096 + 1))
         debug::panic("file-cache", "uncertain inode retirement");
     auto** link = &domain->sources;
     while (*link != this)

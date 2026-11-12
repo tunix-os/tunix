@@ -108,24 +108,31 @@ def exercise_busybox(qmp, serial):
 
 
 def exercise_sdk_shell(qmp, serial, benchmark=False):
-    """Execute the installed SDK fixture through real shell/PS2 input."""
-    start = serial.stat().st_size
-    command = '/usr/bin/sdk-launch\n' if benchmark else '/usr/bin/sdk-smoke\n'
-    marker = 'SDK image startup:' if benchmark else 'SDK shared libc TLS fork IFUNC module passed'
-    for char in command:
-        key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
-        qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
-        time.sleep(.025)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-        if 'SDK failure' in observed or '[panic]' in observed:
-            raise RuntimeError('SDK guest fixture failed: ' + observed)
-        if marker in observed and 'tunix$ ' in observed:
-            print('PASS: native SDK static/shared libc, TLS, fork/exec and dlclose')
-            return observed
-        time.sleep(.05)
-    raise RuntimeError('SDK guest fixture timeout; see serial')
+    """Execute installed SDK programs through real shell input; never on Linux."""
+    commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
+        ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
+        ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
+    ]
+    results = []
+    for program, marker in commands:
+        start = serial.stat().st_size
+        for char in '/usr/bin/' + program + '\n':
+            key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
+            qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
+            time.sleep(.025)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or '[panic]' in observed:
+                raise RuntimeError('SDK guest fixture failed: ' + observed)
+            if marker in observed and 'tunix$ ' in observed:
+                print('PASS: native SDK ' + program)
+                results.append(observed)
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError('SDK guest fixture timeout: ' + program + '; see serial')
+    return '\n'.join(results)
 
 
 def exercise_network_shell(qmp, serial, recovery=False):

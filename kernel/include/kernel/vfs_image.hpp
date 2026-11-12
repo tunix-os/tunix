@@ -5,6 +5,7 @@
 
 namespace kernel::cache {
 class FramePin;
+struct Object;
 }
 
 namespace kernel::vfs {
@@ -51,6 +52,9 @@ public:
      * source instead. output must be empty; offset selects a complete 4-KiB page. The Image
      * must outlive the pin; no writable alias may ever reach this frame. */
     long pin_page(uint64_t offset, cache::FramePin&) const;
+    /// Borrow the canonical cache incarnation while retaining this Image.
+    /// Null selects copied/private backing; call outside VM topology locks.
+    cache::Object* page_cache() const;
 
     size_t size() const {
         return bytes_;

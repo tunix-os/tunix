@@ -2690,3 +2690,26 @@ VM locks. Run test-image-layout, test-sdk[-uefi], disk-exec/ext2 and required/AU
 masked service profiles, with LTO qualification after loader/VM changes. Image
 sysctls count mapping/fill events, not unique physical memory; use independent-space
 PFN checks for sharing claims and sequential, matched builds for timing evidence.
+
+
+## Mapped executable-page reclaim
+
+Read docs/runtime-loader.md and docs/vm-cache.md. File and image mappings share
+cache::Object::mappings: one counted AVL membership per cache/space, 65536 region
+reservations per object, and bounded 32-space revocation batches. Preserve reserve/
+publish/rollback for splits and forks. Never allocate or acquire VM topology under
+the membership spinlock. Revocation gate/domain admission precedes VM writers;
+image faults prepare outside VM locks, then validate the cache epoch under the
+short membership lock before PTE publication. Reconstructible image PTEs can leave
+RAM while their VMAs/source leases remain. Complete shootdowns before returning
+frame pins. Nonresident markers own no frame; preserve fork and sparse-unmap
+handling. Private COW/boundary/BSS pages retain the anonymous-memory policy.
+Cached futex keys temporarily pin frame and backing through unsubscription;
+release frame pins before their source owners. Preserve mandatory-retirement loan
+refusals. vm.image_reclaim and vm.image_reclaim_age are policy controls;
+vm.reclaim_pages is a one-shot diagnostic sweep with progress reported separately.
+Never hold the settings lock over cache/backend work. Run host tests, SDK pressure
+execution with concurrent fork/loader activity, disk-exec's 300-space/OOM/epoch/
+unmap/pin tests, both boot modes, LTO and the required/AUTO/masked service profiles.
+Requalify ordinary mapped ext2/FAT32 and device regressions after registry changes;
+use matched, sequential pinned startup comparisons for performance claims.

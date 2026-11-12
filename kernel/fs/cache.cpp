@@ -1071,7 +1071,10 @@ bool has_dirty(Object& object, uint64_t first, unsigned count) {
 }
 
 long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
-                bool reset_predictor, bool abandon_dirty, bool wait_serialization) {
+                bool reset_predictor, bool abandon_dirty, bool wait_serialization,
+                unsigned* removed) {
+    if (removed)
+        *removed = 0;
     if (abandon_dirty && !object.managed)
         return -TU_EINVAL;
     if (!count || first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)
@@ -1148,6 +1151,8 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
         if (reset_predictor)
             object.readahead = {};
     }
+    if (removed)
+        *removed = retired;
     while (retired--)
         release(&object);
     return 0;
@@ -2141,7 +2146,7 @@ size_t reclaim(size_t maximum, bool age) {
         if (!owner)
             continue;
         ++work;
-        if (owner->reclaim_page(owner->context, page)) {
+        if (owner->reclaim_page(owner->context, page, age)) {
             ++count;
             bump(activity.reclaimed);
         }

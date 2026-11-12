@@ -49,6 +49,14 @@ enum Key : unsigned {
     image_shared_faults,
     image_private_faults,
     image_cow_faults,
+    image_reclaim_ptes,
+    image_refaults,
+    image_second_chances,
+    image_reclaim_scans,
+    image_fault_retries,
+    image_reclaim,
+    image_reclaim_age,
+    reclaim_pages,
     count
 };
 

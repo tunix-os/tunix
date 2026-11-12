@@ -71,7 +71,8 @@ void prune_metadata(State& state, Linked linked, bool reclaim_inodes = true) {
             auto* item = *at;
             auto& source = item->pages;
             if (__atomic_load_n(&item->node.references, __ATOMIC_ACQUIRE) != 1 || !linked(*item) ||
-                source.mapping_count || __atomic_load_n(&source.cache.failure, __ATOMIC_ACQUIRE) ||
+                source.cache.mappings.count() ||
+                __atomic_load_n(&source.cache.failure, __ATOMIC_ACQUIRE) ||
                 __atomic_load_n(&source.cache.dirty_pages, __ATOMIC_ACQUIRE)) {
                 at = &item->next;
                 continue;
