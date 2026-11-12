@@ -23,7 +23,9 @@ see [stack policy](docs/userspace.md#userspace-stack-policy).
 Memory uses demand paging, concurrent page domains,
 SMEP/SMAP, always-on KPTI, and kernel/userspace CET shadow stacks. INVPCID and
 PKU are required; PKRU is preserved per thread. The loader supports static/dynamic PIE, startup TLS
-and layout randomization with [documented entropy admission](docs/random.md). CPU-local EEVDF is the default scheduler, with 50-us
+and layout randomization with [documented entropy admission](docs/random.md).
+Dynamic libraries use demand-paged immutable sources, sharing clean cache pages
+across processes and making relocation/data writes private through COW. CPU-local EEVDF is the default scheduler, with 50-us
 bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_LLC_ASSIST=0` retains the CPU-local baseline.
 `SCHED_POLICY=eevdf-shared` enables the experimental shared-LLC H2 policy.

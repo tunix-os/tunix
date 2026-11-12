@@ -36,3 +36,12 @@ $(BUILD_DIR)/userspace/libc.so.1: force-shared-libc
 	  -Wl,-z,shstk,-z,now,-z,relro,-z,max-page-size=4096,--hash-style=sysv,-soname,libc.so.1 \
 	  -Wl,--whole-archive "$(BUILD_DIR)/shared-libc/userspace/libc.a" -Wl,--no-whole-archive \
 	  -lgcc -o "$@"
+
+.PHONY: test-image-layout
+test: test-image-layout
+test-image-layout: $(BUILD_DIR)/tests/image_layout_test
+	$<
+$(BUILD_DIR)/tests/image_layout_test: tests/image_layout_test.cpp include/tunix/image_layout.hpp include/tunix/loader_object.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"

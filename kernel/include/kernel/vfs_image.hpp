@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <kernel/credentials.hpp>
 
+namespace kernel::cache {
+class FramePin;
+}
+
 namespace kernel::vfs {
 struct ImageStorage;
 
@@ -15,14 +19,18 @@ struct ImageMetadata {
 /**
  * Immutable ELF source. Embedded spans are boot-long storage; disk executables
  * retain an inode image lease and read pages lazily. O_IMAGE snapshots stay copied.
+ * Permanent embedded sources and canonical inode pages can supply shared frames.
  * data() may be null for a nonempty lazy source; use read() outside VM locks.
  */
 class Image {
 public:
     constexpr Image() = default;
 
-    Image(const uint8_t* begin, const uint8_t* end, ImageMetadata metadata = {})
-        : data_(begin), bytes_(size_t(end - begin)), metadata_(metadata) {}
+    /** Borrow immutable bytes through all copies/mappings. permanent additionally
+     * promises boot-long lifetime and permits a retained clean-cache identity. */
+    Image(const uint8_t* begin, const uint8_t* end, ImageMetadata metadata = {},
+          bool permanent = false)
+        : data_(begin), bytes_(size_t(end - begin)), metadata_(metadata), permanent_(permanent) {}
 
     Image(const Image&);
     Image(Image&&);
@@ -39,6 +47,11 @@ public:
     /** Fallible source read; never call with VM topology or backend locks held. */
     long read(uint64_t offset, void* output, size_t bytes) const;
 
+    /** Pin a clean canonical page outside VM locks; ENOTSUP means copy the
+     * source instead. output must be empty; offset selects a complete 4-KiB page. The Image
+     * must outlive the pin; no writable alias may ever reach this frame. */
+    long pin_page(uint64_t offset, cache::FramePin&) const;
+
     size_t size() const {
         return bytes_;
     }
@@ -48,20 +61,25 @@ public:
     }
 
 private:
-    friend long snapshot(const Path&, uint32_t, Image&, const security::Credentials*, unsigned);
+    friend long snapshot(const Path&, uint32_t, Image&, const security::Credentials*, unsigned,
+                         bool);
     const uint8_t* data_ = nullptr;
     size_t bytes_ = 0;
     ImageStorage* storage_ = nullptr;
     ImageMetadata metadata_{};
+    bool permanent_ = false; ///< True only for explicitly boot-long embedded bytes.
 };
 
 constexpr size_t image_limit = 16 * 1024 * 1024;
 /**
  * Caller has authorized the requested operation against immutable metadata.
  * Only explicitly opted-in, stable image sources can produce a snapshot.
+ * leased requests lazy source ownership for read-only DSO admission. Execute
+ * access also selects lazy ownership when the backend supplies an image lease;
+ * other sources retain copied-snapshot behavior. Errors preserve output.
  */
 long snapshot(const Path&, uint32_t charging_uid, Image&, const security::Credentials* = nullptr,
-              unsigned access = 0);
+              unsigned access = 0, bool leased = false);
 bool initialize_images();
 
 struct ImageStatistics {

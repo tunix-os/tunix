@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/user_memory.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/file_cache.hpp>
@@ -55,6 +56,10 @@ Setting settings[count] = {
     {"vm.read_zero_full", "bool", 0, 1, 0, 0},
     {"vm.io_completion_pages", "pages", 1, 64, 32, 32},
     {"kern.fast_clock", "bool", 0, 1, 1, 1},
+    {"vm.image_maps", "maps", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_shared_faults", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_private_faults", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.image_cow_faults", "pages", 0, UINT64_MAX, 0, 0, false},
 };
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
@@ -75,6 +80,8 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key >= image_maps && key <= image_cow_faults)
+        return user::image_metric(key - image_maps);
     if (key >= scratch_hits && key <= scratch_backing)
         return memory::scratch_metric(key - scratch_hits);
     if (key >= cache_refaults && key <= cache_descriptors)

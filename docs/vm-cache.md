@@ -91,8 +91,9 @@ attachment. Private COW writes require no disk-write authority. The permission c
 file mappings are nonexecutable in this stage: mutable shared aliases cannot
 back executable translations. Ext2 executables retain an immutable inode image lease and read canonical
 source pages on demand. ELF headers and CET properties use bounded fallible reads;
-VM faults prepare private executable frames outside topology locks and revalidate
-before installation. Embedded authenticated services retain exact boot-image
+VM faults prepare/pin complete canonical executable pages outside topology locks
+and revalidate before installation; writable image pages use private COW. Partial
+segment pages and BSS use private zero-padded backing. Embedded authenticated services retain exact boot-image
 identity. O_IMAGE descriptors and backends without image leases retain copied
 snapshots. W^X remains enforced. Mapping ownership pins the open description, inode and
 mount until a sleepable reaper drops the final backing reference.

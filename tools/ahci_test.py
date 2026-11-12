@@ -107,10 +107,12 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial):
+def exercise_sdk_shell(qmp, serial, benchmark=False):
     """Execute the installed SDK fixture through real shell/PS2 input."""
     start = serial.stat().st_size
-    for char in '/usr/bin/sdk-smoke\n':
+    command = '/usr/bin/sdk-launch\n' if benchmark else '/usr/bin/sdk-smoke\n'
+    marker = 'SDK image startup:' if benchmark else 'SDK shared libc TLS fork IFUNC module passed'
+    for char in command:
         key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
         qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
         time.sleep(.025)
@@ -119,9 +121,9 @@ def exercise_sdk_shell(qmp, serial):
         observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
         if 'SDK failure' in observed or '[panic]' in observed:
             raise RuntimeError('SDK guest fixture failed: ' + observed)
-        if 'SDK shared libc TLS fork IFUNC module passed' in observed and 'tunix$ ' in observed:
+        if marker in observed and 'tunix$ ' in observed:
             print('PASS: native SDK static/shared libc, TLS, fork/exec and dlclose')
-            return
+            return observed
         time.sleep(.05)
     raise RuntimeError('SDK guest fixture timeout; see serial')
 
@@ -358,7 +360,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.httpget_profile:
+        if args.httpget_profile or args.sdk_benchmark:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -378,7 +380,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.httpget_profile:
+                if args.httpget_profile or args.sdk_benchmark:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -453,7 +455,20 @@ def run(args):
                             input_done = 'keytest: received: storage' in text
                         if input_done:
                             if args.sdk_smoke:
-                                exercise_sdk_shell(qmp, serial)
+                                if affinity:
+                                    from qemu_affinity import pin_helpers, verify_affinity
+                                    pin_helpers(process, affinity)
+                                    affinity['measurement_start'] = verify_affinity(process, affinity)
+                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark)
+                                if args.sdk_benchmark:
+                                    match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
+                                    if not match:
+                                        raise RuntimeError('SDK startup timing missing')
+                                    (args.output / (label + '.sdk.json')).write_text(json.dumps({
+                                        'iterations': int(match[1]), 'mean_ns': int(match[2])}, indent=2))
+                                if affinity:
+                                    affinity['measurement_end'] = verify_affinity(process, affinity)
+                                    (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
                                 if not peer:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
@@ -684,6 +699,8 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--sdk-smoke', action='store_true')
+    parser.add_argument('--sdk-benchmark', action='store_true',
+                        help='time repeated native dynamic execs with verified vCPU placement')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
@@ -694,6 +711,7 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

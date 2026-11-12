@@ -48,6 +48,26 @@ void boot_test() {
         require(vfs::snapshot(source, 1001, output) == -TU_EFBIG);
         node.bytes = 0;
         require(vfs::snapshot(source, 1001, output) == -TU_ENOEXEC);
+        // Lazy source I/O failures become object faults (SIGBUS), rather than
+        // invalid-address faults or silently zero-filled executable bytes.
+        node.bytes = 8192;
+        backend.image_begin = [](const vfs::Node& node, const security::Credentials*, unsigned,
+                                 vfs::ImageMetadata& metadata) -> long {
+            metadata = {node.bytes, node.mode, 0, 0, true};
+            return 0;
+        };
+        backend.image_end = [](const vfs::Node&) {};
+        require(!vfs::snapshot(source, 1001, output, nullptr, 4, true));
+        auto* failed = user::create_space();
+        require(failed &&
+                user::map_image(*failed, 0x40000000, 8192, user::read, output, 0, 8192, 0));
+        require(user::resolve_fault_result(*failed, 0x40001000, 4) ==
+                    user::FaultResult::backing_allocation &&
+                !failed->page_count);
+        user::release_space(*failed);
+        output.reset();
+        vfs::drain_images();
+        require(!vfs::image_statistics().objects);
     }
 
     struct Scratch {
@@ -85,7 +105,18 @@ void boot_test() {
         vfs::Path payload;
         require(!vfs::resolve(vfs::root(), "/mnt/payload", payload));
         vfs::Image image;
-        require(!vfs::snapshot(payload, 1001, image));
+        require(!vfs::snapshot(payload, 1001, image, nullptr, 4, true));
+        require(!image.data() && user::image_mapping_self_test(image));
+        // Repeated lazy admission reauthorizes but shares one charged incarnation.
+        const auto charged = vfs::image_statistics().objects;
+        vfs::Image reused[20];
+        for (auto& view : reused)
+            require(!vfs::snapshot(payload, 1001, view, nullptr, 4, true));
+        require(vfs::image_statistics().objects == charged);
+        for (auto& view : reused)
+            view.reset();
+        console::write(
+            "ext2-test: independent image PFNs, private COW, zero tails and lazy split passed\n");
         require(user::map_image(*space, 0x10000000, 0x102000, user::read | user::write, image, 0,
                                 image.size(), 0));
         image.reset();

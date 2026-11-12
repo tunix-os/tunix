@@ -1887,8 +1887,10 @@ backing accounting. Image copying errors leave the caller's output unchanged.
 `Filesystem::image_read` is explicit stable-byte AND stable-metadata admission.
 Writable ext2 uses image leases to exclude conflicting writes.
 Main/interpreter lookup requires execute/search including ACLs, not file read.
-Native ld.so uses read-only `O_TUNIX_IMAGE` snapshot descriptors for DSOs, then
-owns private copies. FAT32 stays noexec; disk exec grants no authenticated role.
+Native ld.so uses read-only `O_TUNIX_IMAGE_SOURCE` leases and atomic image mappings
+for DSOs; complete clean pages share canonical backing and data writes use COW.
+Legacy `O_TUNIX_IMAGE` retains copied snapshots. FAT32 stays noexec; disk exec
+grants no authenticated role.
 Set-ID transitions require the secure privileged-exec policy described below. Controlled service launch remains
 compiled-embedded only. No automatic disk root/mount policy is added.
 
@@ -2672,3 +2674,19 @@ root-only `nic-info --moderation [RAW16]` tunes the hardware encoding, not gener
 microseconds. Unknown configuration outcomes require a query before retry.
 Keep physical traffic evidence separate from virtual NIC regressions, and preserve
 USB keyboard/NVMe root operation during native tests.
+
+
+## Native demand-paged libraries
+
+Read docs/runtime-loader.md before changing image mappings. O_TUNIX_IMAGE keeps
+copied-snapshot behavior; O_TUNIX_IMAGE_SOURCE opts into immutable inode leases.
+Startup dependencies/dlopen use a read-only metadata view and atomic TU_IMAGE_MAP
+reservation; never restore full-file/segment copying or replace mappings through
+an unchecked fixed-address window. Complete canonical pages share cache frames,
+writes use COW, and segment boundaries/BSS must hide unrelated file bytes.
+Reauthorize each open before coalescing source charges by inode/UID/attachment/nosuid policy.
+Retain cache/frame/source ownership through shootdown and release leases outside
+VM locks. Run test-image-layout, test-sdk[-uefi], disk-exec/ext2 and required/AUTO/
+masked service profiles, with LTO qualification after loader/VM changes. Image
+sysctls count mapping/fill events, not unique physical memory; use independent-space
+PFN checks for sharing claims and sequential, matched builds for timing evidence.

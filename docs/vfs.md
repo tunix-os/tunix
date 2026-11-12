@@ -101,7 +101,7 @@ Embedded root/devfs remain immutable; disk backends provide bounded persistent e
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
 Embedded spans remain permanent; ext2 snapshots retain source/media ownership
 through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the
-image callback, reclaimer, quotas and native `O_TUNIX_IMAGE` dependency opens.
+image callback, reclaimer, quotas and native copied-snapshot and leased-source dependency opens.
 
 Explicit kernel mounts support [FAT32](fat32.md) and
 [ext2 with modes, ACLs and symlinks](ext2.md), including writable files and public

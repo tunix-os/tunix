@@ -183,17 +183,15 @@ long tty_ioctl(File&, uint64_t command, Transfer& transfer, uint64_t argument) {
     return terminal::ioctl(command, transfer, argument);
 }
 
+long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset);
+
 long image_read(File& file, Transfer& transfer, size_t bytes) {
-    auto& image = *static_cast<Image*>(file.context);
     int64_t position;
     if (!position_begin(file, position))
         return -TU_EINTR;
-    const auto available =
-        uint64_t(position) < image.size() ? image.size() - uint64_t(position) : 0;
-    const auto count = bytes < available ? bytes : available;
-    const bool copied = !count || transfer.out(transfer.context, 0, image.data() + position, count);
-    position_end(file, copied ? position + int64_t(count) : position);
-    return copied ? long(count) : -TU_EFAULT;
+    const auto result = image_read_at(file, transfer, bytes, uint64_t(position));
+    position_end(file, result > 0 ? position + result : position);
+    return result;
 }
 
 long memory_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset) {
@@ -208,8 +206,20 @@ long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset
     auto& image = *static_cast<Image*>(file.context);
     const auto available = offset < image.size() ? image.size() - offset : 0;
     const auto count = bytes < available ? bytes : available;
-    return !count || transfer.out(transfer.context, 0, image.data() + offset, count) ? long(count)
-                                                                                     : -TU_EFAULT;
+    if (image.data())
+        return !count || transfer.out(transfer.context, 0, image.data() + offset, count)
+                   ? long(count)
+                   : -TU_EFAULT;
+    uint8_t buffer[1024];
+    size_t done = 0;
+    while (done < count) {
+        const auto amount = count - done < sizeof(buffer) ? count - done : sizeof(buffer);
+        const auto error = image.read(offset + done, buffer, amount);
+        if (error || !transfer.out(transfer.context, done, buffer, amount))
+            return done ? long(done) : error ? error : -TU_EFAULT;
+        done += amount;
+    }
+    return long(done);
 }
 
 const Operations image_ops{.read = image_read,
@@ -811,7 +821,8 @@ long image(const Path& base, const char* name, Image& output,
         // Exact embedded addresses preserve build-authenticated role identity.
         output = Image(node->data, node->data + node->bytes,
                        {uint64_t(status.st_size), status.st_mode, status.st_uid, status.st_gid,
-                        bool(mount_restrictions(entry) & mount_nosuid)});
+                        bool(mount_restrictions(entry) & mount_nosuid)},
+                       true);
         return 0;
     }
     return snapshot(entry, credentials ? credentials->user.effective : 0, output, credentials, 1);
@@ -967,6 +978,10 @@ long install_reference(Files& files, File& file, bool cloexec) {
     if (result < 0)
         put(&file);
     return result;
+}
+
+const Image* file_image(const File& file) {
+    return file.operations == &image_ops ? static_cast<const Image*>(file.context) : nullptr;
 }
 
 long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) {
@@ -1190,11 +1205,15 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
           unsigned mask, bool secure, MountNamespace* space) {
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
-                                 TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_NOCTTY | TU_O_SYNC;
+                                 TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_NOCTTY |
+                                 TU_O_SYNC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
         return -TU_EINVAL;
-    if ((flags & TU_O_IMAGE) && (flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
-                                          TU_O_APPEND | TU_O_DIRECTORY)))
+    if ((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) &&
+        (flags &
+         (TU_O_ACCMODE | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC | TU_O_APPEND | TU_O_DIRECTORY)))
+        return -TU_EINVAL;
+    if ((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) == (TU_O_IMAGE | TU_O_IMAGE_SOURCE))
         return -TU_EINVAL;
     if ((flags & TU_O_TRUNC) && (flags & TU_O_ACCMODE) == TU_O_RDONLY)
         return -TU_EINVAL;
@@ -1218,9 +1237,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         char leaf[TU_NAME_MAX + 1];
         bool created = false;
         const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
-        auto error = resolve_locked(
-            base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
-            flags & TU_O_CREAT ? &parent : nullptr, leaf, secure && (flags & TU_O_IMAGE), space);
+        auto error = resolve_locked(base, name, node, credentials, confined,
+                                    !exclusive && !(flags & TU_O_NOFOLLOW),
+                                    flags & TU_O_CREAT ? &parent : nullptr, leaf,
+                                    secure && (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)), space);
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;
@@ -1235,7 +1255,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
             return -TU_ELOOP;
         const auto restrictions = mount_restrictions(node);
-        if (((flags & TU_O_IMAGE) && (restrictions & mount_noexec)) ||
+        if (((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) && (restrictions & mount_noexec)) ||
             ((node->node->mode & TU_S_IFMT) == TU_S_IFCHR && (restrictions & mount_nodev)))
             return -TU_EACCES;
         if ((flags & TU_O_DIRECTORY) && !directory(*node))
@@ -1260,16 +1280,17 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if ((flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
             if (auto error = truncate(*file, 0))
                 return error;
-        if (flags & TU_O_IMAGE) {
+        if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) {
             auto* owned = make<Image>();
             if (!owned)
                 return -TU_ENOMEM;
             long error = 0;
             if (node->node->mount->filesystem == &embedded_fs &&
                 (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
-                *owned = Image(node->node->data, node->node->data + node->node->bytes);
+                *owned = Image(node->node->data, node->node->data + node->node->bytes, {}, true);
             else
-                error = snapshot(node, authority.user.effective, *owned, credentials, 4);
+                error = snapshot(node, authority.user.effective, *owned, credentials, 4,
+                                 bool(flags & TU_O_IMAGE_SOURCE));
             if (error) {
                 owned->~Image();
                 memory::deallocate(owned);

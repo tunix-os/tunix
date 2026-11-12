@@ -33,7 +33,8 @@ the first path permits fallback; admission and permission failures are retained.
 Runtime dlopen also accepts explicit absolute module paths in the caller's
 filesystem view. No environment paths or arbitrary directories are searched
 automatically. Image sources use
-`O_TUNIX_IMAGE`, preserving filesystem permission checks and stable source bytes.
+`O_TUNIX_IMAGE_SOURCE`, preserving filesystem permission checks and a stable
+inode lease. The older `O_TUNIX_IMAGE` copied-snapshot interface remains available.
 The libc loader refuses runtime loads for active authenticated service roles.
 This is a supported-loader policy, not kernel-enforced executable-code sealing:
 anonymous executable mappings and transitions from writable to executable memory
@@ -47,8 +48,9 @@ Cross-process `CLONE_VM` peers cannot operate another process's loader registry.
 The interpreter publishes a read-only startup graph through native auxv tag
 `0x54550003`, separate from startup TLS and checked-copy tags. Startup objects
 remain permanent. Runtime staging reuses checked ELF metadata, relocation and
-protection helpers, but returns errors and releases provisional mappings instead
-of terminating the caller. Constructors execute only after the whole new graph
+protection helpers. Preparation/syscall failures return errors and release
+provisional mappings. Demand I/O faults follow the VM signal policy, including
+SIGBUS on unavailable image backing; they cannot always be converted to dlerror. Constructors execute only after the whole new graph
 has relocated, passed callback checks and received final W^X/RELRO permissions.
 Valid RELRO padding within a segment's mapped final page is permitted.
 
@@ -62,6 +64,49 @@ Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
 REL/RELR, text relocations, preinit arrays, RPATH/RUNPATH and cyclic `DT_NEEDED`
 initialization. New runtime modules cannot require initial-exec TLS offsets;
 global-dynamic TLS is supported. Existing startup TLS offsets remain fixed.
+
+## Demand-paged images
+
+Startup dependencies and `dlopen` share one image-mapping path. A private,
+read-only `mmap` of an admitted source supplies ELF headers/notes without reading
+the whole file. `TU_IMAGE_MAP(fd, 0, 0, 0, 0, 0)` independently validates ELF64
+ET_DYN geometry and SHSTK properties, prepares every segment and gap, then
+publishes the complete randomized VA reservation under one topology writer.
+It returns the load bias directly, with no fallible copyout after publication.
+Only image descriptors with READ and MAP_READ rights qualify. Metadata views
+cannot be upgraded beyond read-only; ordinary mutable-file mappings still cannot
+supply executable pages. No general `MAP_FIXED` operation is required.
+
+Clean complete ext2 pages use the existing canonical inode/page cache, shared
+across independent processes and load addresses. Permanent embedded images have
+bounded boot-long source identities in the same reclaimable clean cache. Private
+writable segments initially share clean frames read-only; relocations and data
+writes take COW faults. Partial first/last segment pages are privately initialized
+from the precise file interval, with zero prefix/tail padding. BSS pages allocate
+zeroed storage only when touched. A full page that later becomes writable through
+`mprotect` still requires COW; cache pins prevent in-place modification even if
+only one process currently maps that page.
+
+Source I/O failures never install zero-filled substitutes: unavailable image
+backing raises SIGBUS on a userspace fault (checked kernel copies return failure).
+The inode lease excludes content/authorization mutation while a mapped image is
+in use (`ETXTBSY`). Closing its source FD does not release mapped backing. Region
+splits, fork and namespace detach retain the exact source incarnation; final
+unmap/exec/exit queues lease retirement outside VM locks. New opens are always
+reauthorized. Concurrent leased opens of the same inode/UID/attachment/nosuid
+policy share one charged source. Attachment identity keeps independent namespace views from
+retaining each other solely through accounting reuse; their canonical physical
+pages still share. Copied snapshots retain distinct charges. Source-object and
+logical-byte quotas from [disk execution](disk-exec.md) remain enforced.
+
+Read-only sysctls `vm.image_maps`, `vm.image_shared_faults`,
+`vm.image_private_faults` and `vm.image_cow_faults` count successful library
+reservations, cache-backed image PTE installations, private image PTE fills and
+private image COW copies. They are cumulative diagnostic totals, not per-process
+RSS, unique physical-page counts or hardware fault counts: checked kernel copies
+can populate pages too. File-backed executable residency shares the ordinary
+cache budget; pinned executable pages cannot be evicted until their PTE references
+retire. This implementation has no swap or executable-PTE eviction policy.
 
 ## Indirect functions
 
@@ -147,6 +192,15 @@ library: applications must unregister or retain a handle through their use.
 `make test` includes production parser/relocation and registry tests under
 ASan/UBSan. They cover malformed metadata, transactional source cleanup, RELRO
 padding/overflow, opaque identity reuse, capacity and destructor/dependency pins.
+
+`test-image-layout` checks shared kernel/loader geometry validation under sanitizers.
+`test-sdk` and `test-sdk-uefi` cover real ext2 shared-libc startup, dynamic TLS,
+IFUNC, independent execs, sparse plugin/BSS touches, read-only metadata ceilings,
+descriptor attenuation/closure and ETXTBSY. Disk-exec tests compare physical
+frames in independently created spaces, verify private COW/zero tails, and retain
+lazy sources through split/fork/detach. Bootstrap VM tests sweep image-region
+allocation failures and verify atomic rollback; unavailable-source tests verify
+object-fault classification without publishing substituted bytes.
 
 `test-process-info` and `test-process-info-uefi` execute the dynamic child loader
 suite in production builds. The same suite runs during `test-userspace` self-tests.

@@ -411,6 +411,18 @@ long dispatch(x86::InterruptFrame& frame) {
         if ((c & ~7ull) || !(c & 5) || (c & 5) == 5 || !b || b > top - bottom - 4095)
             return -TU_EINVAL;
         return sync_file_range(*p.space, a, (b + 4095) & ~uint64_t(4095));
+    case TU_IMAGE_MAP: {
+        if (b || c || d || e || frame.r9 || a > INT32_MAX)
+            return -TU_EINVAL;
+        vfs::Descriptor description;
+        if (auto error = vfs::pin_description(*p.files, int(a), TU_RIGHT_READ | TU_RIGHT_MAP_READ,
+                                              description))
+            return error;
+        const auto* image = vfs::file_image(*description.file);
+        const auto result = image ? map_library(*p.space, *image) : -TU_ENOTSUP;
+        vfs::put(description.file);
+        return result;
+    }
     case TU_MMAP:
         if ((c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
@@ -420,6 +432,15 @@ long dispatch(x86::InterruptFrame& frame) {
             if (result)
                 return result;
             auto& file = *description.file;
+            if (const auto* image = vfs::file_image(file)) {
+                result = d != TU_MAP_PRIVATE ? -TU_ENOTSUP
+                         : (description.rights & (TU_RIGHT_READ | TU_RIGHT_MAP_READ)) !=
+                                 (TU_RIGHT_READ | TU_RIGHT_MAP_READ)
+                             ? -TU_EPERM
+                             : map_image_view(*p.space, a, b, unsigned(c), *image, frame.r9);
+                vfs::put(description.file);
+                return result;
+            }
             if (file.node && file.node->file_source && file.operations == file.node->operations) {
                 const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
                 const auto rights = description.rights;
@@ -429,8 +450,8 @@ long dispatch(x86::InterruptFrame& frame) {
                     (rights & TU_RIGHT_MAP_READ)) {
                     allowed = user::read;
                     // Mutable file pages can have shared writable aliases.
-                    // Executable mappings retain the immutable image path until
-                    // V7 qualifies demand-paged executable ownership.
+                    // Executable mappings use the separately admitted immutable
+                    // image-source path; mutable file aliases cannot grant execute.
                     if (d == TU_MAP_PRIVATE ||
                         (mode == TU_O_RDWR && (rights & TU_RIGHT_WRITE) &&
                          (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))

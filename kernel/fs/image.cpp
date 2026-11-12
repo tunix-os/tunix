@@ -1,5 +1,6 @@
 #include <kernel/vfs_image.hpp>
 #include <kernel/ram_copy.hpp>
+#include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
@@ -17,7 +18,9 @@ struct ImageStorage {
     size_t bytes = 0;
     uint32_t uid = 0;
     ImageStorage* next = nullptr;
+    ImageStorage* active_next = nullptr;
     bool image_lease = false;
+    bool nosuid = true; ///< Immutable admission policy used when sharing source charges.
 
     ~ImageStorage() {
         if (image_lease)
@@ -32,6 +35,8 @@ struct Charge {
 } charges[64];
 
 SpinLock image_lock;
+thread::Mutex image_admission; ///< Serializes coalescing of leased sources, never VM faults.
+ImageStorage* active_sources = nullptr;
 size_t objects = 0, bytes = 0, pending = 0;
 ImageStorage* head = nullptr;
 ImageStorage* tail = nullptr;
@@ -98,6 +103,11 @@ void release(ImageStorage* s) {
     s->charge.retire();
     {
         LockedIrq guard(image_lock);
+        auto** link = &active_sources;
+        while (*link && *link != s)
+            link = &(*link)->active_next;
+        if (*link)
+            *link = s->active_next;
         if (tail)
             tail->next = s;
         else
@@ -159,7 +169,7 @@ bool initialize_images() {
 
 Image::Image(const Image& other)
     : data_(other.data_), bytes_(other.bytes_), storage_(other.storage_),
-      metadata_(other.metadata_) {
+      metadata_(other.metadata_), permanent_(other.permanent_) {
     retain(storage_);
 }
 
@@ -198,6 +208,9 @@ void Image::swap(Image& other) {
     auto metadata = metadata_;
     metadata_ = other.metadata_;
     other.metadata_ = metadata;
+    auto permanent = permanent_;
+    permanent_ = other.permanent_;
+    other.permanent_ = permanent;
     auto* storage = storage_;
     storage_ = other.storage_;
     other.storage_ = storage;
@@ -218,8 +231,80 @@ long Image::read(uint64_t offset, void* output, size_t bytes) const {
     return node.mount->filesystem->image_read(node, offset, output, bytes);
 }
 
+// Boot-long embedded spans have a bounded cache identity independent of any
+// process/loader instance. Page residency still follows the ordinary clean-cache
+// budget/reclaim policy. Arbitrary borrowed Image spans never enter this table.
+namespace {
+struct EmbeddedPages {
+    const uint8_t* bytes = nullptr;
+    size_t size = 0;
+    cache::Object cache{cache::Kind::data,
+                        false,
+                        nullptr,
+                        [](void* pointer, uint64_t page, void* out) -> long {
+                            const auto& source = *static_cast<EmbeddedPages*>(pointer);
+                            if (page >= source.size / 4096)
+                                return -TU_EINVAL;
+                            x86::copy_ram(out, source.bytes + page * 4096, 4096);
+                            return 0;
+                        },
+                        nullptr,
+                        nullptr,
+                        nullptr};
+};
+
+SpinLock embedded_page_lock;
+constinit EmbeddedPages embedded_pages[128];
+}
+
+long Image::pin_page(uint64_t offset, cache::FramePin& output) const {
+    if ((offset & 4095) || offset > bytes_ || 4096 > bytes_ - offset)
+        return -TU_EINVAL;
+    if (storage_ && storage_->image_lease && storage_->source->node->file_source) {
+        auto& source = *storage_->source->node->file_source;
+        unsigned token = 0;
+        if (source.enter)
+            if (auto error = source.enter(source.context, false, token))
+                return error;
+        source.domain->lock();
+        cache::Lease page;
+        auto error = source.acquire(offset / 4096, page);
+        if (!error && !page.pin_frame(output))
+            error = -TU_ENOMEM;
+        page.reset();
+        source.domain->unlock();
+        if (source.leave)
+            source.leave(source.context, false, token);
+        return error;
+    }
+    if (!permanent_)
+        return -TU_ENOTSUP;
+    EmbeddedPages* source = nullptr;
+    {
+        LockedIrq lock(embedded_page_lock);
+        for (auto& entry : embedded_pages) {
+            if (!entry.bytes) {
+                entry.cache.context = &entry;
+                entry.bytes = data_;
+                entry.size = bytes_;
+            }
+            if (entry.bytes == data_ && entry.size == bytes_) {
+                source = &entry;
+                break;
+            }
+        }
+    }
+    if (!source)
+        return -TU_ENOTSUP; // Table exhaustion preserves the private-copy path.
+    cache::Lease page;
+    auto error = cache::acquire(source->cache, offset / 4096, page);
+    if (!error && !page.pin_frame(output))
+        error = -TU_ENOMEM;
+    return error;
+}
+
 long snapshot(const Path& source, uint32_t uid, Image& output,
-              const security::Credentials* authority, unsigned access) {
+              const security::Credentials* authority, unsigned access, bool leased) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
         return -TU_EACCES;
     if ((access & 1) && (mount_restrictions(source) & mount_noexec))
@@ -260,6 +345,55 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
         return -TU_ENOEXEC;
     if (size > image_limit)
         return -TU_EFBIG;
+    const bool lazy = ((access & 1) || leased) && lease.held;
+
+    struct Admission {
+        bool held = false;
+
+        ~Admission() {
+            if (held)
+                image_admission.unlock();
+        }
+    } admission;
+
+    if (lazy) {
+        if (!image_admission.lock())
+            return -TU_EINTR;
+        admission.held = true;
+        // Reauthorize every open above; sharing a source never shares pathname
+        // authority. Independent processes charge one leased inode incarnation
+        // per UID/attachment/nosuid policy, rather than exhausting the image-object limit
+        // merely by using the same libc. Keep attachment pins independent across
+        // namespace copies; copied snapshots also keep distinct charges.
+        ImageStorage* reused = nullptr;
+        {
+            LockedIrq lock(image_lock);
+            for (auto* existing = active_sources; existing; existing = existing->active_next) {
+                if (existing->uid != uid || existing->source->node != source->node ||
+                    existing->source.view() != source.view() || existing->nosuid != metadata.nosuid)
+                    continue;
+                auto references = __atomic_load_n(&existing->references, __ATOMIC_RELAXED);
+                while (references && references != UINT32_MAX) {
+                    if (__atomic_compare_exchange_n(&existing->references, &references,
+                                                    references + 1, false, __ATOMIC_RELAXED,
+                                                    __ATOMIC_RELAXED)) {
+                        reused = existing;
+                        break;
+                    }
+                }
+                if (reused)
+                    break;
+            }
+        }
+        if (reused) {
+            Image candidate;
+            candidate.storage_ = reused;
+            candidate.bytes_ = reused->bytes;
+            candidate.metadata_ = metadata;
+            output = static_cast<Image&&>(candidate);
+            return 0;
+        }
+    }
     if (!admit(uid, size))
         return -TU_EAGAIN;
     auto* memory = kernel::memory::allocate(sizeof(ImageStorage), alignof(ImageStorage));
@@ -281,9 +415,9 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     lease.held = false;
     s->uid = uid;
     s->bytes = size;
+    s->nosuid = metadata.nosuid;
     // Only an executable source with an explicit immutable lease can fault from
-    // disk later. O_IMAGE descriptors retain their existing copied snapshot ABI.
-    const bool lazy = (access & 1) && s->image_lease;
+    // disk later. Explicit source descriptors opt in; O_IMAGE keeps copied bytes.
     if (!lazy)
         s->data = static_cast<uint8_t*>(kernel::memory::allocate(size, 16));
     Image candidate;
@@ -303,6 +437,11 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
             return error;
         offset += amount;
         thread::reschedule_if_needed();
+    }
+    if (lazy) {
+        LockedIrq lock(image_lock);
+        s->active_next = active_sources;
+        active_sources = s;
     }
     output = static_cast<Image&&>(candidate);
     return 0;

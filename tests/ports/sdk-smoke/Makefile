@@ -1,7 +1,7 @@
 # This fixture deliberately uses the same conventional interfaces as a port.
 PREFIX ?= /usr
 CFLAGS += -fPIC
-all: sdk-smoke sdk-static libsdktest.so plugin.so
+all: sdk-smoke sdk-static sdk-leaf sdk-launch libsdktest.so plugin.so
 
 libsdktest.so: library.c
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libsdktest.so -o $@ $<
@@ -9,11 +9,15 @@ plugin.so: plugin.c
 	$(CC) $(CFLAGS) -shared -o $@ $<
 sdk-smoke: main.c libsdktest.so
 	$(CC) $(CFLAGS) -Wl,--export-dynamic -o $@ $< -L. -lsdktest -pthread -ldl
+sdk-launch: launch.c
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+sdk-leaf: leaf.c
+	$(CC) $(CFLAGS) -o $@ $< -ldl
 sdk-static: static.c
 	$(CC) -static-pie -o $@ $<
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib/sdk-test $(DESTDIR)$(PREFIX)/lib/pkgconfig
-	install -m755 sdk-smoke sdk-static $(DESTDIR)$(PREFIX)/bin/
+	install -m755 sdk-smoke sdk-static sdk-leaf sdk-launch $(DESTDIR)$(PREFIX)/bin/
 	install -m755 libsdktest.so $(DESTDIR)$(PREFIX)/lib/
 	install -m755 plugin.so $(DESTDIR)$(PREFIX)/lib/sdk-test/
 	install -m644 sdktest.pc $(DESTDIR)$(PREFIX)/lib/pkgconfig/

@@ -43,7 +43,71 @@ serial, filesystem checks, flags and hardware records live under
 `build/ports-vm`, `build/wave1-lto/ports-vm`, and existing device test directories.
 Disposable raw disk copies are not required to repeat the tests.
 
-Shared libc is functionally qualified as one runtime per process. The existing
-loader still stages DSO text into anonymous mappings; cross-process executable
-page sharing and demand-mapped DSO loading remain a separate VM/image-lease
-task. See [current contracts and limits](ports.md).
+Wave 1 qualified one runtime per process. Subsequent demand-image mapping
+qualification is recorded below; it replaces the anonymous DSO staging limitation.
+
+## Demand-paged runtime qualification
+
+Wave 2's first step replaced anonymous DSO staging with immutable-source mappings.
+The Ryzen 9950X/KVM results below cover this implementation, with guest tests run
+sequentially:
+
+| Coverage | Result |
+| --- | --- |
+| Shared ELF geometry parser and full host suite | Passed under the existing sanitizer profiles |
+| Independent address-space PFN equality | Passed; clean canonical pages physically share |
+| Private COW, mprotect restore, BSS and partial-page zeroing | Passed |
+| Source splits, fork, namespace detach and deferred lease retirement | Passed |
+| Atomic image-region allocation rollback and unavailable-source fault classification | Passed |
+| Shared-libc startup, IFUNC, constructors, pthread/dynamic TLS, repeated exec and dlclose | BIOS/UEFI passed with LTO off and on |
+| Metadata mapping ceiling, FD rights/closure and mapped-inode ETXTBSY | Passed in the native SDK fixture |
+| Secure/privileged disk exec | BIOS/UEFI passed |
+| Services | Required MWAITX, AUTO and masked fallback passed |
+| USB shell | Intel/AMD IOMMUs, BIOS/UEFI: all four passed |
+| Multiple protected NICs | Intel/AMD IOMMUs, BIOS/UEFI, one/two engines: all eight passed |
+
+The SDK fixture opens a plugin with 1 MiB of readonly data and 128 KiB of BSS,
+touches two distant pages of each, and checks independent child data after exec.
+An eight-exec LTO run recorded 413 cache-backed image fills and 272 private image
+fills across all participating images/helpers. These are event totals, not unique
+RAM measurements. Kernel tests compare actual PFNs to establish sharing instead
+of summing process RSS.
+
+### Startup comparison
+
+The separate `sdk-launch` fixture times fork/exec through the child's ready byte,
+including dynamic startup and opening that sparse-use plugin. It keeps the parent
+module live between launches. Two 32-launch runs per implementation gave:
+
+| Implementation | Mean per launch, run 1 | Run 2 |
+| --- | --- | --- |
+| Retained qualified Wave 1 runtime/kernel | 2.489 ms | 2.538 ms |
+| Demand-paged runtime/kernel | 1.533 ms | 1.533 ms |
+
+The combined mean fell by 39%. Both used user/kernel full LTO, identical benchmark
+executable/plugin hashes, matching compiler/build flags, two KVM vCPUs on host
+CPUs 1/2, and helpers on 0/8/16/24. Affinity was checked before/after measurement.
+Runs alternated before/after, with no concurrent VM/build. This is a warm,
+small-program startup comparison on this AMD host, not a universal application
+speedup or physical Intel N100 qualification. Pinning cannot exclude unrelated
+host work.
+
+Reproduce the current fixture after `make test-sdk` with:
+
+```
+python3 tools/ahci_test.py --profile root --shell --shell-kind busybox \
+  --one-disk --sdk-benchmark --root-source build/ports-vm/sdk-root.img \
+  --executables build/ports-vm/userspace --disk build/ports-vm/images/tunix.img \
+  --output build/sdk-startup --vcpu-pins 1,2 --helper-cpus 0,8,16,24
+```
+
+Select pins for the actual host. For performance, build once with explicit
+`USER_LTO=1 KERNEL_LTO=1`, retain the corresponding paths, then run sequentially
+without builds. The comparison's hashes, flags, per-run timings and affinity
+reports are retained under `build/wave2-step1-bench`; validation logs use
+`build/wave2-step1-*`. Disposable filesystem copies are not required evidence.
+
+See [runtime image contracts](runtime-loader.md#demand-paged-images) for lease,
+quota and cache limits. Mapped executable cache frames currently remain pinned
+until their PTE references retire; executable-PTE eviction and swap are not added
+by this change.

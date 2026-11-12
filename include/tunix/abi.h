@@ -27,6 +27,7 @@ enum tunix_syscall {
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
     TU_SYSCTL = 556,
+    TU_IMAGE_MAP = 557, /* fd -> randomized, immutable-source ELF64 ET_DYN mapping. */
     TU_CLOCK_GETRES = 229,
     TU_READ = 0,
     TU_WRITE = 1,
@@ -422,7 +423,8 @@ enum {
     TU_O_NOFOLLOW = 0x20000,
     TU_O_NOCTTY = 0x100,
     TU_O_CLOEXEC = 0x80000,
-    TU_O_IMAGE = 0x1000000, /* Tunix immutable loader snapshot; read-only. */
+    TU_O_IMAGE = 0x1000000, /* Tunix immutable copied snapshot; read-only. */
+    TU_O_IMAGE_SOURCE = 0x2000000, /* Immutable source lease for demand-paged loading. */
     TU_F_DUPFD = 0,
     TU_F_GETFD = 1,
     TU_F_SETFD = 2,

@@ -1,4 +1,6 @@
 #include <kernel/storage_profile.hpp>
+#include <tunix/image_layout.hpp>
+#include <tunix/elf_properties.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
@@ -56,6 +58,7 @@ struct Backing {
     const uint8_t* data = nullptr;
     size_t file_bytes = 0;
     size_t image_offset = 0;
+    unsigned image_allowed = 7; ///< Metadata views cannot upgrade their read-only ceiling.
     size_t page_offset = 0;
     SharedObject* shared = nullptr;
     unsigned shared_allowed = 0;
@@ -92,6 +95,7 @@ struct alignas(64) Bucket {
 };
 
 Bucket buckets[64];
+uint64_t image_metrics[4]{};
 #if TUNIX_SELF_TESTS
 size_t metadata_budget = SIZE_MAX;
 size_t frame_budget = SIZE_MAX; // Only bootstrap tests mutate this failpoint.
@@ -899,6 +903,8 @@ bool cow_locked(Space& space, uintptr_t address) {
     const auto physical = new_frame();
     if (!physical)
         return false;
+    if (space.regions.find(address)->backing->image.size())
+        __atomic_add_fetch(&image_metrics[3], uint64_t(1), __ATOMIC_RELAXED);
     copy(table(physical), table(old & address_mask), 4096);
     __atomic_store_n(entry, physical | ((old & ~address_mask & ~cow) | writable), __ATOMIC_RELEASE);
     // The old frame remains owned until every CPU drops any stale translation.
@@ -1104,16 +1110,34 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
             offset = region->offset + (address & ~uintptr_t(4095)) - region->begin;
             generation = space.generation;
         }
-        auto physical = new_frame();
-        if (physical) {
-            const auto begin = offset > origin->page_offset ? offset : origin->page_offset;
-            const auto file_end = origin->page_offset + origin->file_bytes;
-            const auto end = offset + 4096 < file_end ? offset + 4096 : file_end;
-            if (begin < end) {
+        // Full source pages can borrow the canonical cache frame across unrelated
+        // address spaces. Partial first/last pages must hide bytes outside this
+        // segment, and BSS has no source bytes: prepare those privately, zeroed.
+        const auto begin = offset > origin->page_offset ? offset : origin->page_offset;
+        const auto file_end = origin->page_offset + origin->file_bytes;
+        const auto end = offset + 4096 < file_end ? offset + 4096 : file_end;
+        uint64_t physical = 0;
+        bool shared_image = false;
+        long source_error = -TU_ENOTSUP;
+        if (origin->image.size() && begin == offset && end == offset + 4096 &&
+            !((origin->image_offset + begin - origin->page_offset) & 4095)) {
+            cache::FramePin pin;
+            source_error =
+                origin->image.pin_page(origin->image_offset + begin - origin->page_offset, pin);
+            if (!source_error) {
+                physical = adopt_file_frame(static_cast<cache::FramePin&&>(pin));
+                shared_image = true;
+            }
+        }
+        if (source_error == -TU_ENOTSUP) {
+            physical = new_frame();
+            if (physical && begin < end) {
                 auto* destination = reinterpret_cast<uint8_t*>(table(physical)) + begin - offset;
                 if (origin->image.size()) {
-                    if (origin->image.read(origin->image_offset + begin - origin->page_offset,
-                                           destination, end - begin)) {
+                    if (auto error =
+                            origin->image.read(origin->image_offset + begin - origin->page_offset,
+                                               destination, end - begin)) {
+                        source_error = error;
                         release_frame(physical);
                         physical = 0;
                     }
@@ -1121,15 +1145,17 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                     copy(destination, origin->data + begin - origin->page_offset, end - begin);
                 }
             }
-#if TUNIX_SELF_TESTS
-            if (fault_prepared) {
-                fault_prepared->signal();
-                fault_resume->wait();
-            }
-#endif
         }
+#if TUNIX_SELF_TESTS
+        if (physical && fault_prepared) {
+            fault_prepared->signal();
+            fault_resume->wait();
+        }
+#endif
         bool retry = false;
-        FaultResult result = FaultResult::allocation;
+        FaultResult result = source_error && source_error != -TU_ENOTSUP
+                                 ? FaultResult::backing_allocation
+                                 : FaultResult::allocation;
         {
             Guard guard(space, true);
             PageGuard page(space, address);
@@ -1141,12 +1167,16 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                 auto* entry = leaf(space, address, physical != 0);
                 if (entry && ((*entry & present) || physical)) {
                     if (!(*entry & present)) {
-                        __atomic_store_n(entry,
-                                         physical | present | user |
-                                             (uint64_t(region->protection_key) << 59) |
-                                             ((region->permissions & write) ? writable : 0) |
-                                             ((region->permissions & execute) ? 0 : nx),
-                                         __ATOMIC_RELEASE);
+                        __atomic_store_n(
+                            entry,
+                            physical | present | user | (uint64_t(region->protection_key) << 59) |
+                                ((region->permissions & write) ? (shared_image ? cow : writable)
+                                                               : 0) |
+                                ((region->permissions & execute) ? 0 : nx),
+                            __ATOMIC_RELEASE);
+                        if (origin->image.size())
+                            __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2], uint64_t(1),
+                                               __ATOMIC_RELAXED);
                         physical = 0; // PTE consumes the prepared frame reference.
                         __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                     }
@@ -1844,6 +1874,127 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
     backing.file_bytes = file_bytes;
     backing.page_offset = page_offset;
     return true;
+}
+
+long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                    const vfs::Image& image, uint64_t offset) {
+    if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || offset >= image.size())
+        return -TU_EINVAL;
+    // A metadata view is not an alternate executable/writable admission path.
+    if (permissions != read)
+        return -TU_EACCES;
+    bytes = (bytes + 4095) & ~size_t(4095);
+    if (bytes > ((image.size() - offset + 4095) & ~size_t(4095)))
+        return -TU_EINVAL;
+    const auto source_bytes = image.size() - offset < bytes ? image.size() - offset : bytes;
+    auto* region = new_region(0, bytes, read);
+    if (!region)
+        return -TU_ENOMEM;
+    region->backing->image = image;
+    region->backing->image_offset = offset;
+    region->backing->image_allowed = read;
+    region->backing->file_bytes = source_bytes;
+    Guard guard(space);
+    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
+    if (!valid_range(address, bytes))
+        address = space.hint;
+    auto chosen = space.regions.find_gap(address, top, bytes);
+    if (!chosen && address > bottom)
+        chosen = space.regions.find_gap(bottom, address, bytes);
+    if (!chosen) {
+        release_region(region);
+        return -TU_ENOMEM;
+    }
+    region->begin = chosen;
+    region->end = chosen + bytes;
+    insert_region(space, *region);
+    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
+    ++space.generation;
+    return long(chosen);
+}
+
+long map_library(Space& space, const vfs::Image& image) {
+    using tunix::loader::Elf;
+    using tunix::loader::Phdr;
+    Elf header;
+    Phdr headers[32];
+    if (image.size() < sizeof(header))
+        return -TU_ENOEXEC;
+    if (auto error = image.read(0, &header, sizeof(header)))
+        return error;
+    if (!tunix::loader::image_header(header, image.size()))
+        return -TU_ENOEXEC;
+    if (auto error = image.read(header.phoff, headers, header.phnum * sizeof(Phdr)))
+        return error;
+    tunix::loader::ImageLayout layout;
+    if (!tunix::loader::image_layout(header, headers, image.size(), layout) ||
+        !tunix::elf::shadow_stack_property_read(
+            [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, image.size(),
+            header.phoff, header.phnum, sizeof(Phdr)))
+        return -TU_ENOEXEC;
+
+    // Prepare every segment and gap before publication. There is no MAP_FIXED
+    // replacement window or partial image visible to sibling threads on failure.
+    Region* regions[65]{};
+    unsigned count = 0;
+    auto add = [&](uintptr_t begin, uintptr_t end, const Phdr* segment) {
+        auto* r = new_region(begin, end,
+                             segment ? read | ((segment->flags & 2) ? write : 0u) |
+                                           ((segment->flags & 1) ? execute : 0u)
+                                     : 0u);
+        if (!r)
+            return false;
+        regions[count++] = r;
+        if (segment) {
+            r->backing->image = image;
+            r->backing->image_offset = segment->offset;
+            r->backing->page_offset = segment->address - begin;
+            r->backing->file_bytes = segment->file_bytes;
+        }
+        return true;
+    };
+    auto cancel = [&] {
+        while (count)
+            release_region(regions[--count]);
+    };
+    uintptr_t cursor = 0;
+    for (;;) {
+        const Phdr* next = nullptr;
+        for (unsigned i = 0; i < header.phnum; ++i)
+            if (headers[i].type == 1 && headers[i].memory_bytes && headers[i].address >= cursor &&
+                (!next || headers[i].address < next->address))
+                next = &headers[i];
+        if (!next)
+            break;
+        const auto begin = next->address & ~uintptr_t(4095);
+        const auto end = (next->address + next->memory_bytes + 4095) & ~uintptr_t(4095);
+        if ((cursor < begin && !add(cursor, begin, nullptr)) || !add(begin, end, next)) {
+            cancel();
+            return -TU_ENOMEM;
+        }
+        cursor = end;
+    }
+    const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
+    Guard guard(space);
+    auto base = space.regions.find_gap(start, top, layout.bytes);
+    if (!base)
+        base = space.regions.find_gap(bottom, start, layout.bytes);
+    if (!base) {
+        cancel();
+        return -TU_ENOMEM;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        regions[i]->begin += base;
+        regions[i]->end += base;
+        insert_region(space, *regions[i]);
+    }
+    ++space.generation;
+    __atomic_add_fetch(&image_metrics[0], uint64_t(1), __ATOMIC_RELAXED);
+    return long(base);
+}
+
+uint64_t image_metric(unsigned index) {
+    return index < 4 ? __atomic_load_n(&image_metrics[index], __ATOMIC_RELAXED) : 0;
 }
 
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
@@ -2730,6 +2881,8 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
          region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
         if (region->kind != RegionKind::ordinary)
             return -TU_EPERM;
+        else if (region->backing->image.size() && (permissions & ~region->backing->image_allowed))
+            return -TU_EACCES;
         else if (region->backing->file_source && (permissions & ~region->backing->file_allowed))
             return -TU_EACCES;
         else if (region->backing->shared && (permissions & ~region->backing->shared_allowed))
@@ -3676,6 +3829,123 @@ bool main_stack_self_test() {
 #endif
 }
 
+bool image_mapping_self_test(const vfs::Image& image) {
+    // Independent spaces, not a fork: equal PFNs prove clean page sharing rather
+    // than merely adding per-process RSS. A later write must break that equality.
+    auto* first = create_space();
+    auto* second = create_space();
+    Space* child = nullptr;
+    const auto run = [&] {
+        constexpr uintptr_t base = 0x10000000;
+        if (!first || !second || image.size() < 8192 ||
+            !map_image(*first, base, 4096, read | write, image, 0, 4096, 0) ||
+            !map_image(*second, base, 4096, read | write, image, 0, 4096, 0) || first->page_count ||
+            second->page_count)
+            return false;
+        uint8_t a = 0, b = 0;
+        if (!copy_from(*first, &a, base, 1) || !copy_from(*second, &b, base, 1) || a != b)
+            return false;
+        const auto original = *leaf(*first, base) & address_mask;
+        if (original != (*leaf(*second, base) & address_mask) || !cached_frame(original) ||
+            !(*leaf(*first, base) & cow) || (*leaf(*first, base) & writable) ||
+            !protect(*first, base, 4096, 0) || !protect(*first, base, 4096, read | write) ||
+            (*leaf(*first, base) & writable))
+            return false;
+        a ^= 0xff;
+        if (!copy_to(*first, base, &a, 1) || (*leaf(*first, base) & address_mask) == original ||
+            !copy_from(*second, &b, base, 1) || a == b)
+            return false;
+        child = fork_space(*second);
+        if (!child || !copy_to(*child, base, &a, 1) || !copy_from(*second, &b, base, 1) || a == b)
+            return false;
+        // Split, trim and fault the remaining page with its retained source offset.
+        if (!map_image(*first, base + 8192, 8192, read, image, 0, 8192, 0) ||
+            !unmap(*first, base + 8192, 4096) || !copy_from(*first, &a, base + 12288, 1) ||
+            image.read(4096, &b, 1) || a != b)
+            return false;
+        // Hide both segment prefix and its partial file tail; all BSS stays zero.
+        if (!map_image(*second, base + 8192, 8192, read | write, image, 123, 4111, 123) ||
+            !copy_from(*second, &a, base + 8192, 1) || a ||
+            !copy_from(*second, &a, base + 8192 + 4234, 1) || a ||
+            !copy_from(*second, &a, base + 8192 + 8191, 1) || a ||
+            !copy_from(*second, &a, base + 8192 + 123, 1) || image.read(123, &b, 1) || a != b)
+            return false;
+        return true;
+    };
+    const bool result = run();
+    if (child)
+        release_space(*child);
+    if (first)
+        release_space(*first);
+    if (second)
+        release_space(*second);
+    return result;
+}
+
+#if TUNIX_SELF_TESTS
+bool library_mapping_self_test() {
+    using namespace tunix::loader;
+    // Synthetic immutable ET_DYN: RX header/code, an inaccessible page gap,
+    // and a partial RW segment with a BSS page. No source cache survives this test.
+    auto* bytes = static_cast<uint8_t*>(memory::allocate(8192));
+    if (!bytes)
+        return false;
+    for (size_t i = 0; i < 8192; ++i)
+        bytes[i] = 0;
+    auto& elf = *reinterpret_cast<Elf*>(bytes);
+    elf.ident[0] = 0x7f;
+    elf.ident[1] = 'E';
+    elf.ident[2] = 'L';
+    elf.ident[3] = 'F';
+    elf.ident[4] = 2;
+    elf.ident[5] = 1;
+    elf.ident[6] = 1;
+    elf.type = 3;
+    elf.machine = 62;
+    elf.version = 1;
+    elf.ehsize = sizeof(Elf);
+    elf.phentsize = sizeof(Phdr);
+    elf.phnum = 3;
+    elf.phoff = 64;
+    auto* headers = reinterpret_cast<Phdr*>(bytes + 64);
+    headers[0] = {1, 5, 0, 0, 0, 4096, 4096, 4096};
+    headers[1] = {1, 6, 4096, 8192, 0, 10, 8192, 4096};
+    headers[2] = {0x6474e553, 4, 512, 512, 0, 32, 32, 8};
+    const uint32_t property[]{4, 16, 5, 0x00554e47, 0xc0000002, 4, 2, 0};
+    copy(bytes + 512, property, sizeof(property));
+    bytes[4096] = 0x45;
+    bytes[4106] = 0xff; // Outside p_filesz: must not appear in the mapped tail.
+    vfs::Image image(bytes, bytes + 8192);
+    bool completed = false, okay = true;
+    for (size_t budget = 0; budget < 32 && !completed && okay; ++budget) {
+        auto* space = create_space();
+        if (!space) {
+            okay = false;
+            break;
+        }
+        metadata_budget = budget;
+        const auto result = map_library(*space, image);
+        metadata_budget = SIZE_MAX;
+        if (result < 0) {
+            okay =
+                result == -TU_ENOMEM && !space->regions.lower_bound(bottom) && !space->page_count;
+        } else {
+            const auto base = uintptr_t(result);
+            uint8_t value = 0xff;
+            okay = !space->page_count && !copy_from(*space, &value, base + 4096, 1) &&
+                   copy_from(*space, &value, base + 8192, 1) && value == 0x45 &&
+                   copy_from(*space, &value, base + 8202, 1) && !value &&
+                   copy_from(*space, &value, base + 16383, 1) && !value &&
+                   executable(*space, base) && !executable(*space, base + 8192);
+            completed = true;
+        }
+        release_space(*space);
+    }
+    memory::deallocate(bytes);
+    return okay && completed;
+}
+#endif
+
 bool memory_self_test() {
 #if TUNIX_SELF_TESTS
     // Direct-map splits are permanent; exercise shadow OOM before the existing
@@ -3685,9 +3955,9 @@ bool memory_self_test() {
     memory::trim_heap();
     memory::drain_frame_caches();
     const auto before = memory::pages.free_pages();
-    if (!main_stack_self_test() || !region_self_test() || !demand_self_test() ||
-        !source_fault_revalidation_self_test() ||
-        !isolation_self_test() || !service_mapping_self_test() || !resident_mapping_self_test() ||
+    if (!library_mapping_self_test() || !main_stack_self_test() || !region_self_test() ||
+        !demand_self_test() || !source_fault_revalidation_self_test() || !isolation_self_test() ||
+        !service_mapping_self_test() || !resident_mapping_self_test() ||
         !shared_alias_pin_self_test() || !shared_mapping_index_self_test() ||
         !shared_fault_result_self_test() || !shared_resize_transaction_self_test()) {
         return false;

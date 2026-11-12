@@ -36,8 +36,8 @@ inline bool relro_range(const Object& object, const Phdr& relro) {
 // Call seal_relro only after all ordinary and IFUNC relocations are complete.
 inline bool protect_segments(Object& object, const char*& error) {
     error = nullptr;
-    // Library holes were writable only while staging. Reserve them as PROT_NONE
-    // before restoring each segment's final permissions.
+    // Keep the complete reservation while resetting segment permissions. Holes
+    // remain PROT_NONE; writable relocation pages become RX/RW below.
     if (object.mapped_bytes)
         VERIFY(!mprotect(reinterpret_cast<void*>(object.base), object.mapped_bytes, PROT_NONE),
                "library hole protection");

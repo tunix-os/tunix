@@ -45,6 +45,10 @@ enum Key : unsigned {
     read_zero_full,
     io_completion_pages,
     fast_clock,
+    image_maps,
+    image_shared_faults,
+    image_private_faults,
+    image_cow_faults,
     count
 };
 

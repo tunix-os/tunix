@@ -15,10 +15,10 @@ secure execution policy described in the writable-filesystem contract.
 `vfs::Image` holds immutable bytes. Embedded images retain their exact permanent
 addresses, preserving compiled image identity and avoiding copies. Ext2 executable
 sources retain a reference-counted inode image lease, owning `Path` and resource
-ticket; they read canonical pages on demand. O_IMAGE descriptors retain full-file
-copied snapshots. The path retains the inode and mount, including after namespace
-detach. Read-only mounts pin a frozen cache/media epoch; writable mounts use an
-inode image lease that excludes conflicting writes and authorization changes.
+ticket; they read canonical pages on demand. O_IMAGE_SOURCE descriptors retain
+the same lazy lease; legacy O_IMAGE descriptors retain full-file copied snapshots.
+The path retains the inode and mount, including after namespace detach. Read-only
+mounts pin a frozen cache/media epoch; writable mounts use an inode image lease that excludes conflicting writes and authorization changes.
 Copied snapshot construction publishes nothing until every byte is copied. Lazy
 source admission publishes only after acquiring the immutable inode lease; errors
 leave the caller's output intact. Image::data() may be null for a nonempty source;
@@ -36,7 +36,9 @@ through its image-begin/end callbacks.
 Each lazy VM backing retains its Image, shared across region splits and COW
 fork. Faults prepare immutable bytes outside VM locks, then revalidate mapping
 identity before installation. Ext2 source reads may perform filesystem I/O;
-embedded and copied snapshots need no backend read. Failed
+complete canonical pages share cache frames across independent address spaces,
+while writable data uses private COW and partial pages preserve zero padding.
+Embedded and copied snapshots need no backend read. Failed
 loads, unmap and process retirement release these references. Last release only
 queues retirement; a boot-long ordinary kernel thread drops the source path,
 media lease, buffer and accounting outside VM locks. Pending retirement remains
@@ -45,7 +47,8 @@ charged. No filesystem or cache teardown runs in hard IRQ/deferred callbacks.
 Image source sizes are bounded to 16 MiB each, 64 objects/64 MiB globally, and 16
 objects/32 MiB per effective UID. They also consume the user task backing-byte
 budget. Lazy sources conservatively retain the same logical-byte charge without
-allocating a full-file buffer. Fork shares the existing charge. Oversize files return EFBIG, image
+allocating a full-file buffer. Leased sources of the same inode/UID/attachment/nosuid policy coalesce after reauthorization;
+fork shares the existing charge. Copied snapshots remain independently charged. Oversize files return EFBIG, image
 quota exhaustion EAGAIN, allocation failure ENOMEM and interrupted copying EINTR.
 Empty/malformed executable images return ENOEXEC; interpreter lookup preserves
 its underlying error. Internal loader allocation failures not distinguished by
@@ -63,12 +66,20 @@ flag is an open request, not a persistent F_GETFL status bit. Ext2 snapshots
 retain their source until the last descriptor reference is retired. FAT32 and
 other unqualified backends reject the request with EACCES.
 
-The native interpreter opens dependencies with this flag and copies them into
-private anonymous storage before closing the snapshot FD. That storage remains
-stable through ELF parsing, segment population and relocation. Runtime mappings
-then own their ordinary anonymous pages. Fixed `/lib/` search and the existing
-16-module, CET SHSTK, TLS, relocation, RELRO and W^X restrictions remain. This
-adds neither file-backed mmap/demand I/O nor authenticated disk services.
+The interpreter and runtime loader use `O_TUNIX_IMAGE_SOURCE` (`TU_O_IMAGE_SOURCE`)
+with the same read/namespace/noexec admission, opting into an immutable source
+lease instead of a full-file copy. Closing the descriptor leaves its metadata
+view and segment mappings valid. Writes and authorization changes to the leased
+inode are refused until the final mapped/source owner retires. Concurrent opens
+reauthorize independently and coalesce retained source charges only for the same
+inode/UID/attachment/nosuid policy.
+
+Read-only metadata views and atomic `TU_IMAGE_MAP` reservations avoid whole-file
+and segment copies. Complete clean pages share canonical backing, writable
+segments use private COW, and partial pages/BSS preserve zero-fill semantics.
+The [runtime loader](runtime-loader.md) documents path search, module limits,
+TLS/IFUNC, CET SHSTK, RELRO, W^X and quiescent unloading. Disk files do not acquire
+authenticated service authority.
 
 ## Validation
 

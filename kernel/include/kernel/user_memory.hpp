@@ -136,6 +136,19 @@ uint64_t layout_random();         // Fortuna when ready; early boot retains a no
  */
 bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
                const vfs::Image&, size_t file_offset, size_t file_bytes, size_t page_offset);
+/** Map an admitted ET_DYN image atomically at a randomized free load bias.
+ * Reads/validates metadata outside VM locks. Clean complete pages share canonical
+ * cache frames; relocations/data take private COW faults, tails/BSS stay zeroed.
+ * Returns a base address or native -errno; no user copyout follows publication.
+ */
+long map_library(Space&, const vfs::Image&);
+/// Private, read-only source view used to parse ELF metadata without a file copy.
+long map_image_view(Space&, uintptr_t hint, size_t bytes, unsigned permissions, const vfs::Image&,
+                    uint64_t offset);
+/// Diagnostic physical-frame/COW/lazy/split/fork qualification for a leased source.
+bool image_mapping_self_test(const vfs::Image&);
+/// Relaxed diagnostic totals: library maps, shared/private image faults and COW.
+uint64_t image_metric(unsigned);
 enum class FileRevoke { write_protect, evict, truncate };
 /// Caller owns the file domain; closes map publication and completes shootdowns.
 /// write_protect/evict use logical page ranges. truncate uses first as byte EOF

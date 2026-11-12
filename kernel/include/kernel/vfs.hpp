@@ -211,6 +211,8 @@ long get(Files& files, int descriptor, uint64_t required, File*& result);
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
 constexpr unsigned max_transfer_descriptors = 4;
 long install_reference(Files& files, File& file, bool cloexec);
+/** Borrow the immutable source only while retaining the owning File. */
+const Image* file_image(const File&);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
 long get_transfer(Files& files, int descriptor, Descriptor& result);
 /**

@@ -59,13 +59,12 @@ boundaries. Development defaults to non-LTO; demo inherits production LTO.
 The SDK preserves the normal CPU baseline, CET and capability-selected memory
 primitives. See [optimization](build-lto.md) and [loading](runtime-loader.md).
 
-Shared libc currently means one linked runtime per process. The existing DSO
-loader stages file bytes and segments into anonymous mappings; executable DSO
-pages are not yet shared between independent processes or demand-mapped from
-immutable file backing. This wave qualifies functionality, not a memory/startup
-performance improvement. File-backed DSO loading needs separate VM/image-lease
-work before a broad default dynamic userland rollout; existing static services
-and recovery do not acquire this staging path.
+Shared libc uses demand-paged immutable image mappings: clean complete pages
+share the canonical cache across processes, while relocations/data become private
+through COW. Startup dependencies and `dlopen` use the same path. Partial segment
+pages and BSS retain zero-fill semantics. See [image ownership and limits](runtime-loader.md#demand-paged-images)
+for leases, accounting and reclamation. Existing services and recovery retain
+their static build profiles.
 
 ## Recipes and sources
 

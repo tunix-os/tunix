@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/image_layout.hpp>
 #include <tunix/loader_object.hpp>
 #include <tunix/elf_properties.hpp>
 #include <errno.h>
@@ -71,59 +72,32 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
                status.st_size <= 16 * 1024 * 1024,
            "dependency size");
     const auto bytes = size_t(status.st_size);
-    auto* file = static_cast<uint8_t*>(
-        mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    staged.file = file;
+    // The descriptor pins one immutable source through both the metadata view
+    // and the final image. No full-file read/copy or anonymous text staging.
+    const auto* file =
+        static_cast<const uint8_t*>(mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0));
+    staged.file = const_cast<uint8_t*>(file);
     staged.file_bytes = bytes;
-    VERIFY(file != MAP_FAILED, "file allocation");
-    size_t done = 0;
-    while (done < bytes) {
-        const auto n = read(fd, file + done, bytes - done);
-        VERIFY(n > 0, "dependency read");
-        done += n;
-    }
-    close(fd);
-    staged.fd = -1;
+    VERIFY(file != MAP_FAILED, "source mapping");
     const auto& elf = *reinterpret_cast<const Elf*>(file);
-    VERIFY(elf.ident[0] == 0x7f && elf.ident[1] == 'E' && elf.ident[2] == 'L' &&
-               elf.ident[3] == 'F' && elf.ident[4] == 2 && elf.ident[5] == 1 && elf.ident[6] == 1 &&
-               elf.type == 3 && elf.machine == 62 && elf.version == 1 &&
-               elf.ehsize == sizeof(Elf) && elf.phentsize == sizeof(Phdr) && elf.phnum &&
-               elf.phnum <= 32 && !(elf.phoff % alignof(Phdr)) && elf.phoff <= bytes &&
-               elf.phnum * sizeof(Phdr) <= bytes - elf.phoff,
-           "dependency ELF");
+    VERIFY(image_header(elf, bytes), "dependency ELF");
     VERIFY(tunix::elf::shadow_stack_property(file, bytes, elf.phoff, elf.phnum, elf.phentsize),
            "dependency requires SHSTK property");
-    auto* phdr = reinterpret_cast<const Phdr*>(file + elf.phoff);
-    uintptr_t end = 0;
-    for (unsigned i = 0; i < elf.phnum; ++i) {
-        const auto& p = phdr[i];
-        VERIFY(p.offset <= bytes && p.file_bytes <= bytes - p.offset &&
-                   p.file_bytes <= p.memory_bytes && p.memory_bytes <= UINT64_MAX - p.address,
-               "segment bounds");
-        if (p.type != 1)
-            continue;
-        VERIFY(p.address <= (1u << 26) && p.memory_bytes <= (1u << 26) - p.address &&
-                   (p.flags & 4) && (p.flags & 3) != 3 && (p.address & 4095) == (p.offset & 4095) &&
-                   p.alignment <= 4096 && (!p.alignment || !(p.alignment & (p.alignment - 1))),
-               "segment geometry");
-        const auto limit = (p.address + p.memory_bytes + 4095) & ~uintptr_t(4095);
-        for (unsigned j = 0; j < i; ++j) {
-            const auto& previous = phdr[j];
-            if (previous.type == 1 && previous.memory_bytes)
-                VERIFY(
-                    limit <= (previous.address & ~uintptr_t(4095)) ||
-                        (p.address & ~uintptr_t(4095)) >=
-                            ((previous.address + previous.memory_bytes + 4095) & ~uintptr_t(4095)),
-                    "overlapping segments");
-        }
-        if (limit > end)
-            end = limit;
-    }
-    VERIFY(end, "empty dependency");
+    const auto* phdr = reinterpret_cast<const Phdr*>(file + elf.phoff);
+    ImageLayout layout;
+    VERIFY(image_layout(elf, phdr, bytes, layout), "segment geometry");
+    const auto end = layout.bytes;
     Object object;
+#ifdef TUNIX_LDSO_TEST
+    // Host-only emulation for parser tests. Production always uses the atomic
+    // checked image-map operation; it has no anonymous-copy fallback.
     auto* memory = static_cast<uint8_t*>(
         mmap(nullptr, end, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+#else
+    const auto mapped = tunix_syscall6(TU_IMAGE_MAP, fd, 0, 0, 0, 0, 0);
+    auto* memory =
+        mapped < 0 ? static_cast<uint8_t*>(MAP_FAILED) : reinterpret_cast<uint8_t*>(mapped);
+#endif
     staged.image = memory;
     staged.image_bytes = end;
     VERIFY(memory != MAP_FAILED, "dependency allocation");
@@ -138,10 +112,12 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     memcpy(headers, phdr, elf.phnum * sizeof(Phdr));
     object.phdr = headers;
     memcpy(object.name, name, length + 1);
+#ifdef TUNIX_LDSO_TEST
     for (unsigned i = 0; i < object.count; ++i)
         if (phdr[i].type == 1)
             memcpy(memory + phdr[i].address, file + phdr[i].offset, phdr[i].file_bytes);
-    munmap(file, bytes);
+#endif
+    munmap(const_cast<uint8_t*>(file), bytes);
     staged.file = MAP_FAILED;
     VERIFY(!mprotect(headers, 4096, PROT_READ), "header protection");
     if (!inspect(object, extent, error))
@@ -157,8 +133,8 @@ inline bool load(const char* name, Object& output, size_t& extent, const char*& 
 #ifdef TUNIX_LDSO_TEST
         constexpr unsigned image_flag = 0;
 #else
-        // Native admission pins a stable executable-source snapshot.
-        constexpr unsigned image_flag = O_TUNIX_IMAGE;
+        // Explicit admission pins an immutable source lease through every mapping.
+        constexpr unsigned image_flag = O_TUNIX_IMAGE_SOURCE;
 #endif
         return open(path, O_RDONLY | O_CLOEXEC | image_flag);
     }, explicit_path);
