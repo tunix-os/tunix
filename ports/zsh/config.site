@@ -1,0 +1,18 @@
+# Zsh's signal-name generator reads numeric #defines from a header, rather than
+# using the compiler's dependency graph. Tunix exposes these in tunix.h.
+zsh_cv_path_signal_h="$TUNIX_SYSROOT/usr/include/tunix.h"
+zsh_cv_path_errno_h="$TUNIX_SYSROOT/usr/include/tunix/abi.h"
+# Never infer the target's descriptor filesystem from the Linux build host.
+# Native VFS has anonymous pipes, but neither FD path aliases nor named FIFOs.
+zsh_cv_sys_path_dev_fd=no
+zsh_cv_sys_fifo=no
+# Native loader tests qualify global data/function symbols, main-image exports
+# and duplicate module symbols. Wave 4 exercises the resulting real modules.
+zsh_cv_shared_environ=yes
+zsh_cv_shared_tgetent=yes
+zsh_cv_shared_tigetstr=yes
+zsh_cv_sys_dynamic_clash_ok=yes
+zsh_cv_sys_dynamic_rtld_global=yes
+zsh_cv_sys_dynamic_execsyms=yes
+# Native userspace/VM and SDK image tests exercise MAP_FIXED and file mappings.
+ac_cv_func_mmap_fixed_mapped=yes

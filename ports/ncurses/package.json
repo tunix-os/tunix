@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "ncurses",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz",
+    "sha256": "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "tic",
+    "awk",
+    "install"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--with-shared",
+    "--with-normal",
+    "--without-debug",
+    "--without-ada",
+    "--without-cxx",
+    "--without-cxx-binding",
+    "--without-tests",
+    "--without-progs",
+    "--with-termlib",
+    "--disable-stripping",
+    "--disable-widec",
+    "--disable-db-install",
+    "--without-versioned-syms",
+    "--enable-pc-files",
+    "--with-pkg-config-libdir=/usr/lib/pkgconfig"
+  ],
+  "install_commands": [
+    [
+      "tic",
+      "-K",
+      "-o",
+      "{destdir}/usr/share/terminfo",
+      "{recipe}/tunix.ti"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/ncurses/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/tunix.ti",
+      "{destdir}/usr/share/terminfo/tunix.ti"
+    ]
+  ]
+}

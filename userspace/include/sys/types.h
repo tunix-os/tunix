@@ -1,3 +1,5 @@
 #pragma once
 #include <tunix.h>
+/** Historical BSD byte-address type used by portable mmap clients. */
+typedef char* caddr_t;
 typedef int64_t blkcnt_t;

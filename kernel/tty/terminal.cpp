@@ -200,10 +200,22 @@ long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
         return transfer.out(transfer.context, 0, &group, sizeof(group)) ? 0 : -TU_EFAULT;
     }
     tunix_terminal_message message{};
+    if (command == TU_TCXONC || command == TU_TIOCSWINSZ) {
+        // The fixed keyboard/display console has no flow-controlled serial
+        // peer or resizable viewport. Recognize requests without claiming a
+        // successful state change; tty authority still precedes control work.
+        Admission admission;
+        const auto access = user::terminal_access(authority, user::TerminalAccess::control);
+        if (access)
+            return access;
+        return command == TU_TCXONC && argument > 3 ? -TU_EINVAL : -TU_ENOTSUP;
+    }
     if (command == TU_TIOCGWINSZ) {
         message.operation = TU_TERMINAL_SIZE;
     } else if (command == TU_TCGETS) {
         message.operation = TU_TERMINAL_GET;
+    } else if (command == TU_TCDRAIN) {
+        message.operation = TU_TERMINAL_DRAIN;
     } else if (command == TU_TCFLSH) {
         if (argument > TU_TCIOFLUSH)
             return -TU_EINVAL;

@@ -1521,8 +1521,8 @@ qualify USER_LTO/KERNEL_LTO=1. Build profiles need distinct BUILD_DIR paths.
 GNU coreutils 9.12 supplies the reviewed 89-command dynamic profile under /usr.
 Read docs/coreutils-port.md, docs/archive-tools.md and docs/libc-portability.md.
 Demo selects coreutils and the reviewed archive/compression/text profile
-by default; an explicit PORTS= retains bootstrap-only selection. BusyBox stays
-the shell/recovery inventory. Run test-coreutils[-uefi], including explicit
+by default; an explicit PORTS= retains bootstrap-only selection. The disk-root
+interactive shell is zsh when installed; BusyBox retains /bin/sh and recovery. Run test-coreutils[-uefi], including explicit
 LTO, plus SDK, userspace and required/AUTO/masked service regressions after libc
 or runtime changes. Native binaries must never run as host configure probes.
 Keep ACL support enabled; global sync/mount enumeration and unsupported tools
@@ -2789,3 +2789,38 @@ code pass again. Preserve native CRT/IFUNC boundaries, TLS and section GC; share
 runtime and client LTO remain independent. Run test-sdk-tools and native SDK
 static pthread/TLS/memory/Bash execution after changing this boundary. See
 docs/ports.md; repeated SDK export must retain identical runtime archive bytes.
+
+## Terminal libraries and disk shell
+
+Read docs/terminal-userland.md for Wave 4's ncurses/Readline/bc/zsh profile and
+explicit terminal/module limits. Demo includes these ports and disk-root init
+prefers /usr/bin/zsh; /bin/sh and embedded recovery remain BusyBox. Missing or
+refused zsh falls back to the bootstrap shell. Keep TERM=tunix and the matching
+ports/ncurses/tunix.ti truthful; do not inherit unimplemented xterm capabilities.
+The host tic builds package data, never a target executable on Linux.
+
+PS/2 always publishes normalized key snapshots to input-srv, including builds
+with USB_BOOT=0. USB_BOOT gates USB controllers, not input-service ownership.
+The kernel owns transport/IRQ and authority; input-srv owns layout/navigation/
+repeat, terminal-srv owns line processing and screen state. Preserve private
+input rings, bounded report reset/overflow, process-bound terminal dispatch and
+foreground admission. Do not restore a kernel ASCII keymap or pin the services.
+Configuration remains mediated; ordinary eligible reads/writes use shared IPC.
+
+Run test-terminal-tools and test-terminal-tools-uefi sequentially for disk-default
+zsh, ZLE/completion/jobs, Readline history/editing, curses input/color/restoration
+and bc. The fixture checks actual VGA cells or GOP glyph/color pixels, retains
+JSON evidence, then deletes captures. Also run test-ps2-keys, terminal sanitizer
+tests, native userspace, USB and required/AUTO/masked service profiles after input
+or dispatch changes. Qualify USER_LTO=1 KERNEL_LTO=1 separately from development.
+
+String scanf and pow/fmod have native/host differential tests (test-libc-scan,
+test-libc-math). The noncryptographic PRNGs use userspace synchronization and
+fork repair; cryptographic randomness remains Fortuna-backed. system() leases
+process signal dispositions without holding its lock across spawn/wait. Keep
+its fork gate before environment/PRNG/stdio/allocator gates. Compiler-hosted
+clients still share the native libc; no independent per-port runtime or host libm.
+
+Port install_commands are trusted host-tool argv arrays with explicit path
+substitutions. Scrub inherited Make assignments, but let recipe arguments reach
+recursive upstream builds; an empty MAKEOVERRIDES breaks that propagation.

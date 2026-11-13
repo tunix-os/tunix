@@ -355,6 +355,17 @@ int ioctl(int, unsigned long, ...);
 int isatty(int);
 int tcgetattr(int, struct termios*);
 int tcsetattr(int, int, const struct termios*);
+/** Wait until previously accepted terminal output has reached the display sink. */
+int tcdrain(int);
+/** Console flow control is currently unsupported (ENOTSUP). */
+int tcflow(int, int);
+speed_t cfgetispeed(const struct termios*);
+speed_t cfgetospeed(const struct termios*);
+int cfsetispeed(struct termios*, speed_t);
+int cfsetospeed(struct termios*, speed_t);
+int cfsetspeed(struct termios*, speed_t);
+/** Configure byte-transparent input/output; the caller applies with tcsetattr. */
+void cfmakeraw(struct termios*);
 int tcflush(int, int);
 DIR* opendir(const char*);
 struct dirent* readdir(DIR*);

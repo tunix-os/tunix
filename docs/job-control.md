@@ -17,12 +17,13 @@ terminal roles' diagnostic output remain independent of the service.
    readiness, service retirement, explicit restart after reclamation, and hangup.
 5. SIGTTIN/SIGTTOU data/control admission, ISIG/NOFLSH/TOSTOP, orphan transitions,
    and stopped-process reporting after all live threads reach the userspace gate.
-6. Native BusyBox job control, including PS/2
+6. Native BusyBox and disk-zsh job control, including PS/2
    Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and shell/job terminal-mode restoration.
 7. Direct shared read/write transport with transparent libc dispatch, process-bound
    enrollment, descriptor/foreground/exec retirement and mediated fallback.
 
-BusyBox sh is the default shell; Bash remains an explicit build profile. PTYs,
+Disk roots containing zsh select it as the interactive shell; the embedded
+boot/recovery image retains BusyBox. Bash remains an explicit build profile. PTYs,
 extra terminals and additional termios modes remain future work. See [terminal-direct.md](terminal-direct.md)
 for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 

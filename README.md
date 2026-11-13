@@ -74,13 +74,15 @@ The [native ports framework and C SDK](docs/ports.md) build selected packages
 against Tunix's static/shared libc. `make sdk` exports relocatable target tools,
 headers and libraries; `make port-build PORT=bash` builds the existing reduced
 Bash profile under `/usr`, and `make demo PORTS="bash"` adds it to the fresh root
-without changing the default BusyBox shell. `make test-sdk` and `test-sdk-uefi`
+without selecting Bash as the interactive shell. `make test-sdk` and `test-sdk-uefi`
 exercise real disk-installed SDK programs and loadable modules in Tunix.
 `make demo` includes [GNU coreutils](docs/coreutils-port.md) and the
 [archive/text utility profile](docs/archive-tools.md):
 coreutils supplies 89 native commands, alongside compression, archive, search,
 editing and comparison tools under `/usr/bin`, with shared libraries, ACL support
-and installed manuals. BusyBox remains the shell and recovery command set; `PORTS=` selects
+and installed manuals. [Ncurses, Readline, bc and zsh](docs/terminal-userland.md)
+provide terminal libraries and the disk-default interactive shell. BusyBox
+remains `/bin/sh` and the embedded recovery command set; `PORTS=` selects
 the bootstrap-only demo. `make test-coreutils[-uefi]` and `make test-userland-tools[-uefi]` qualify the packages.
 
 [NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
@@ -96,7 +98,7 @@ version. See [cache contracts](docs/vm-cache.md),
 [current storage measurements](docs/storage-benchmark.md#follow-up-stage-5-qualification-and-peer-refresh).
 
 For a normal user session, run `make demo`. It builds a production profile under
-`build/demo`, recreates `build/demo/data/root.img` on every launch, and boots BusyBox
+`build/demo`, recreates `build/demo/data/root.img` on every launch, and boots zsh
 on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
 and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT and

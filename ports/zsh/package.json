@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "zsh",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.zsh.org/pub/zsh-5.9.2.tar.xz",
+    "sha256": "36fa734374b44783582cec09bcd67822e2f992c779ec1624ab5596df078d2f81"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "ncurses"
+  ],
+  "configure_args": [
+    "--enable-etcdir=/etc/zsh",
+    "--enable-fndir=/usr/share/zsh/5.9.2/functions",
+    "--enable-site-fndir=/usr/share/zsh/site-functions",
+    "--enable-dynamic",
+    "--disable-multibyte",
+    "--disable-pcre",
+    "--disable-gdbm",
+    "--disable-cap",
+    "--with-term-lib=tinfo"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENCE",
+      "{destdir}/usr/share/licenses/zsh/LICENCE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/zshrc",
+      "{destdir}/etc/zsh/zshrc"
+    ]
+  ]
+}

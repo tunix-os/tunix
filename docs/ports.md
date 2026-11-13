@@ -17,8 +17,10 @@ make demo PORTS="bash"
 ```
 
 Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
-`SDK_DIR` overrides the SDK output. Demo retains BusyBox sh and recreates its
-selected ext2 image, including GNU coreutils and the [archive/text utility profile](archive-tools.md) by default. An explicit `PORTS=`
+`SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
+including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
+[terminal libraries/bc/zsh](terminal-userland.md) by default. Disk startup prefers
+zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
 Existing persistent roots are not modified by these commands; use an explicit
@@ -122,6 +124,7 @@ Other recipe fields:
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_files` | Explicit reduced-profile files: `from`, `to`, optional `source` and octal `mode` |
+| `install_commands` | Trusted host-tool argument arrays after install; `{destdir}`, `{recipe}`, `{source}`, `{output}`, `{sdk}` expand to absolute paths |
 | `test_dependencies` | Extra target packages staged for a test only |
 | `guest_test` | Host orchestration command; `{build}` and `{sdk}` expand to workspace paths |
 | `source_date_epoch` | Reproducible-build timestamp, default zero |
@@ -131,6 +134,10 @@ native-evidence-backed answers in `config.site`; a successful host probe is not
 evidence of a target feature. Packages supply their own config.sub/Libtool changes
 where required. Git bootstrap generators and other build systems can be added
 through further adapters; they are not inferred from a source checkout.
+`TUNIX_SYSROOT` names the private target dependency view for configure-site
+answers that need a target header path. Host generators such as `tic` may
+produce data through `install_commands`; target executables must never be used
+as build-host generators. Their outputs still pass the normal payload audit.
 
 The test runner must boot Tunix or invoke an existing guest harness. It must not
 execute a target binary on Linux. Missing test declarations are errors rather

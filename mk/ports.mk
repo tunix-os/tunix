@@ -3,7 +3,7 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -49,6 +49,11 @@ $(BUILD_DIR)/tests/image_layout_test: tests/image_layout_test.cpp include/tunix/
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
 
 .PHONY: test-compression-pressure
+
+.PHONY: test-terminal-tools test-terminal-tools-uefi
+test-terminal-tools test-terminal-tools-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port wave4-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --terminal-tools $(if $(filter %-uefi,$@),--uefi)
 
 # Both paths execute the actual packaged profile in Tunix, never on Linux.
 .PHONY: test-coreutils test-coreutils-uefi

@@ -280,7 +280,10 @@ class Ports:
             environment.pop(key, None)
         # Inherit jobserver descriptors but do not leak Tunix's command-line
         # Make variables into unrelated upstream projects.
-        environment['MAKEOVERRIDES'] = ''
+        # Scrub inherited assignments below, then let each upstream Make pass
+        # its own recipe arguments (DESTDIR, reduced SUBDIRS, etc.) to children.
+        # An empty MAKEOVERRIDES would also discard those new assignments.
+        environment.pop('MAKEOVERRIDES', None)
         inherited = shlex.split(environment.get('MAKEFLAGS', ''))
         if '--' in inherited:
             inherited = inherited[:inherited.index('--')]
@@ -293,6 +296,7 @@ class Ports:
                            LC_ALL='C', TZ='UTC', CONFIG_SITE=str(directory / 'config.site') if
                            (directory / 'config.site').exists() else '/dev/null',
                            SOURCE_DATE_EPOCH=str(recipe.get('source_date_epoch', 0)))
+        environment['TUNIX_SYSROOT'] = str(sdk / 'sysroot')
         environment['CFLAGS'] = shlex.join(recipe.get('cflags', []))
         environment['LDFLAGS'] = shlex.join(recipe.get('ldflags', []))
         for tool in recipe.get('host_tools', ['make']):
@@ -371,6 +375,14 @@ class Ports:
                         installed.chmod(0o755)
             else:
                 run(['make', 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), 'install'])
+            # Trusted, explicit host tools can generate package data (notably
+            # terminfo) after cross-install. Never run a target-side generator.
+            substitutions = dict(destdir=str(payload), source=str(source),
+                                 recipe=str(directory), output=str(output), sdk=str(view))
+            for command in recipe.get('install_commands', []):
+                if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
+                    raise ValueError('invalid install command: ' + name)
+                run([argument.format_map(substitutions) for argument in command])
             audit_payload(payload)
             files = inventory(payload)
             atomic_json(stage / 'manifest.json', dict(version=1, name=name, build_key=key,

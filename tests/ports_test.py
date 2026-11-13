@@ -49,6 +49,15 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     a, source_a, value_a = recipe('a')
     b, source_b, value_b = recipe('b', ['a'])
     value_b['install_files'] = [dict(**{'from': 'data'}, to='usr/share/b/data')]
+    (b / 'generated').write_text('host generated data\n')
+    value_b['install_commands'] = [['cp', '{recipe}/generated', '{destdir}/usr/share/b/generated']]
+    # Recipe-local arguments must survive recursive Make without inheriting
+    # Tunix's own command-line variables into an unrelated upstream project.
+    (source_b / 'Makefile').write_text(
+        'all:\n\t$(MAKE) -f child.mk\n'
+        'install:\n\tmkdir -p $(DESTDIR)/usr/share/b\n\tcp data $(DESTDIR)/usr/share/b/data\n')
+    (source_b / 'child.mk').write_text('PROFILE=wrong\nall:\n\ttest "$(PROFILE)" = native\n')
+    value_b['make_args'] = ['PROFILE=native']
     (b / 'package.json').write_text(json.dumps(value_b))
     assert ports.plan(['b', 'a']) == ['a', 'b']
     assert ports.plan([]) == []
@@ -75,6 +84,8 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     os.umask(0o022)
     assert inventory(ports.build / 'packages/a/root')['usr']['mode'] == 0o755
     assert (ports.build / 'ports-root/usr/share/a/data').read_text() == 'patched\n'
+    assert (ports.build / 'ports-root/usr/share/b/generated').read_text() == 'host generated data\n'
+    assert ports.environment(value_b, b, sdk)['TUNIX_SYSROOT'] == str(sdk / 'sysroot')
     manifest = ports.build / 'packages/b/manifest.json'
     previous = manifest.read_bytes()
     timestamp = manifest.stat().st_mtime_ns

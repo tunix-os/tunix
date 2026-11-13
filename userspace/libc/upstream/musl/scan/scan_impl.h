@@ -20,11 +20,22 @@ typedef struct {
     const unsigned char* text;
     size_t position, origin;
     int nul;
+    size_t limit;
+    int scanning, blocked;
 } FILE;
 
-/* Match musl's string pseudo-stream: NUL is a consumed character, then pushed
- * back by the scanner. Never dereference beyond it, including malformed input. */
+/* String conversion preserves musl's NUL pseudo-stream convention. scanf uses
+ * EOF/field-width stops instead, which must not consume or unget an extra byte.
+ * Neither mode dereferences beyond NUL, including malformed input. */
 static inline int shgetc(FILE* input) {
+    if (input->scanning) {
+        if (input->blocked || (input->limit && input->position - input->origin >= input->limit) ||
+            !input->text[input->position]) {
+            input->blocked = 1;
+            return -1;
+        }
+        return input->text[input->position++];
+    }
     if (input->nul)
         return 0;
     const int c = input->text[input->position++];
@@ -33,14 +44,22 @@ static inline int shgetc(FILE* input) {
 }
 
 static inline void shunget(FILE* input) {
+    if (input->scanning && input->blocked)
+        return;
     if (input->position)
         --input->position;
     input->nul = 0;
 }
 
 static inline void shlim(FILE* input, int limit) {
-    (void)limit; /* This adapter is only for unlimited string conversions. */
+    input->limit = limit;
+    input->blocked = 0;
     input->origin = input->position;
 }
 
+static inline size_t shcnt(FILE* input) {
+    return input->position - input->origin;
+}
+
 long double __tunix_floatscan(FILE*, int, int);
+unsigned long long __tunix_intscan(FILE*, unsigned, int, unsigned long long);

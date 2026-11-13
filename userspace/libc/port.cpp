@@ -292,7 +292,10 @@ extern "C" [[noreturn]] void __assert_fail(const char* expression, const char* f
     abort();
 }
 
-extern "C" int mkstemp(char* pattern) {
+namespace {
+enum class Temporary { file, directory, name };
+
+int temporary(char* pattern, Temporary kind) {
     const size_t length = strlen(pattern);
     if (length < 6 || strcmp(pattern + length - 6, "XXXXXX")) {
         errno = EINVAL;
@@ -306,9 +309,29 @@ extern "C" int mkstemp(char* pattern) {
             pattern[i] = "abcdefghijklmnopqrstuvwxyz0123456789"[value % 36];
             value /= 36;
         }
-        int fd = open(pattern, O_RDWR | O_CREAT | O_EXCL, 0600);
-        if (fd >= 0 || errno != EEXIST) return fd;
+        if (kind == Temporary::name) {
+            struct stat info{};
+            if (lstat(pattern, &info)) return errno == ENOENT ? 0 : -1;
+        } else {
+            const int result = kind == Temporary::directory ? mkdir(pattern, 0700)
+                : open(pattern, O_RDWR | O_CREAT | O_EXCL, 0600);
+            if (result >= 0 || errno != EEXIST) return result;
+        }
     }
     errno = EEXIST;
     return -1;
+}
+}
+
+extern "C" int mkstemp(char* pattern) {
+    return temporary(pattern, Temporary::file);
+}
+
+extern "C" char* mkdtemp(char* pattern) {
+    return temporary(pattern, Temporary::directory) ? nullptr : pattern;
+}
+
+extern "C" char* mktemp(char* pattern) {
+    if (temporary(pattern, Temporary::name)) *pattern = 0;
+    return pattern;
 }

@@ -52,7 +52,24 @@
     "include/regex.h": "4acf94cf0e0f14b2eb50accac93fee886fcc4f821a9b7bb5347a5d035a027ad3",
     "src/string/strsep.c": "4836f7531d480ac00430fb9d54a3a4d351ac00c9dc7b49cc698ca3a9137e41b4",
     "src/string/strcasestr.c": "f3e15f5bcec5b7ec4b6c71216cc35b27d1600d70caeabad9a4311f1618524223",
-    "src/math/modf.c": "9681ec8b49299a6fc2b2592241232535a1bc8e785f149efadfbb7637d006ca00"
+    "src/math/modf.c": "9681ec8b49299a6fc2b2592241232535a1bc8e785f149efadfbb7637d006ca00",
+    "src/internal/intscan.c": "ed96c758c94666f2557059bd8fca26db8340b9e6b417852f1599e7c30f67deca",
+    "src/stdio/vfscanf.c": "d4940fce26d88baa8d0c0f84fb68230c93323f518d0153f0dd293b5c78113b0c",
+    "src/prng/random.c": "3a47a757115e2a2ea7b1242a0000100ad802c27c2a398b4d8b8360d768780209",
+    "src/prng/rand.c": "83ac507f40f71ce90477290ca255dffb91e4256226616e46fa044ad1b136c24d",
+    "src/prng/rand_r.c": "e24467fe56ce76bccce85c2766bbb34d7dc1de44bbbd5f8b77cf347af3957c92",
+    "src/math/pow.c": "b06f0a08d74fcff8cced7afa2c0e47e301e3e8a19c0de5becdec28cd7b014027",
+    "src/math/pow_data.c": "2052ec913f9b4a2170a98a6fcbcd7694f5dec220036b00c36106a2b4b65a4c55",
+    "src/math/pow_data.h": "5014345a7958adcf6ff835b5e96afa99dd5a98c40dfe968442288e002b8e01a3",
+    "src/math/exp_data.c": "c55dff64e369fe816cd8ce367064989bb119f85783599680d1a329031c660689",
+    "src/math/exp_data.h": "df77fca837edd02b260dd09a2914202775909ae67a059218ae38cfab104e6d16",
+    "src/math/fmod.c": "33fb61093e04783081b9e8f8a8a303456b2f919c215cd0c378c1ed0acf41934c",
+    "src/math/__math_invalid.c": "b56440ed59fa1e1aaaf6bf8b672c8bb71eaf844457906f7773da1d67d7ef013b",
+    "src/math/__math_oflow.c": "74669de53bc4b250183cfa262a8a03ee8106f33a83e3aca6b217bafc7363b83c",
+    "src/math/__math_uflow.c": "9a841197bbe9ade9bbd684f8bc65424a97c481d37dabb9fa1790bafe7959034a",
+    "src/math/__math_xflow.c": "5feafe10347636884a071a5096f912d5ca4a0939844804ca09b88241405648ad",
+    "src/internal/libm.h": "d5a11757541471030d8f4bf7a39a29de35732ecbb291b2f45bf03296be4f25a2",
+    "src/math/fabs.c": "99880a7802d67077fa54a2bbb5d3388cf42b00c96d3e2b1c16d63f2918157754"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -75,6 +92,14 @@
     "src/regex/tre.h",
     "include/regex.h",
     "src/string/strcasestr.c",
-    "src/math/modf.c"
+    "src/math/modf.c",
+    "src/internal/intscan.c",
+    "src/stdio/vfscanf.c",
+    "src/prng/random.c",
+    "src/prng/rand.c",
+    "src/prng/rand_r.c",
+    "src/math/pow_data.h",
+    "src/math/exp_data.h",
+    "src/internal/libm.h"
   ]
 }

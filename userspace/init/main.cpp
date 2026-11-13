@@ -1603,8 +1603,7 @@ extern "C" int main(int argc, char** argv, char**) {
     // use line buffering; test/service diagnostics must not wait for exit.
     check(!setvbuf(stdout, nullptr, _IOLBF, BUFSIZ), "init console buffering");
     print("init: signed terminal service ready\n");
-#if TUNIX_USB_BOOT
-    check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw USB input");
+    check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw input");
     auto input_pid = tunix_service_start(TU_ROLE_INPUT);
     check(input_pid > 0, "input service launch");
     const auto input_ready = [&] {
@@ -1640,7 +1639,6 @@ extern "C" int main(int argc, char** argv, char**) {
     check(input_pid > 0, "input service replacement");
     input_ready();
     print("input-test: peer retirement and fresh service enrollment passed\n");
-#endif
 #endif
 #if TUNIX_ROOT_DISK
     struct stat disk_root;
@@ -1969,13 +1967,26 @@ extern "C" int main(int argc, char** argv, char**) {
         }
 #if TUNIX_BUSYBOX
         char name[] = "/bin/sh", interactive[] = "-i";
-        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=dumb";
+        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
         char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
         char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
         char* environment[9] = {path, home, term, prompt, zone};
         unsigned environment_count = 5;
         if (nic_running) environment[environment_count++] = ethernet;
         if (compatibility_running) environment[environment_count++] = compatibility_scope;
+#if TUNIX_ROOT_DISK
+        // The full disk environment uses zsh. /bin/sh remains BusyBox for
+        // scripts, and the embedded recovery image has no ports dependency.
+        char zsh[] = "/usr/bin/zsh", zsh_home[] = "HOME=/root", zsh_shell[] = "SHELL=/usr/bin/zsh";
+        char* zsh_arguments[] = {zsh, interactive, nullptr};
+        environment[1] = zsh_home;
+        environment[environment_count++] = zsh_shell;
+        execve(zsh, zsh_arguments, environment);
+        if (errno != ENOENT)
+            print("init: disk zsh refused; using bootstrap shell\n");
+        environment[1] = home;
+        environment[--environment_count] = nullptr;
+#endif
         char* arguments[] = {name, interactive, nullptr};
         execve(name, arguments, environment);
 #if TUNIX_ROOT_DISK
@@ -2032,7 +2043,12 @@ extern "C" int main(int argc, char** argv, char**) {
                 nic_running = false;
                 print("init: NIC service exited; no automatic restart\n");
             }
-#if TUNIX_BUSYBOX
+#if TUNIX_BUSYBOX && TUNIX_ROOT_DISK
+            if (child == interactive_child)
+                print(WIFEXITED(status) && WEXITSTATUS(status) == 0
+                          ? "init: interactive shell exited cleanly\n"
+                          : "init: interactive shell exited abnormally\n");
+#elif TUNIX_BUSYBOX
             if (child == interactive_child)
                 print(WIFEXITED(status) && WEXITSTATUS(status) == 0
                           ? "init: BusyBox sh exited cleanly\n"

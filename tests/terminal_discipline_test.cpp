@@ -28,6 +28,28 @@ int main() {
     line(d, "abd\n");
     line(d, "second\n");
     assert(!d.readable());
+    {
+        Discipline quoted;
+        auto settings = quoted.settings();
+        settings.extensions = true;
+        settings.echo_control = true;
+        assert(quoted.configure(settings, false) == Result::accepted);
+        feed(quoted, "\026\003\026\177\n");
+        line(quoted, "\003\177\n");
+        // A quoted signal byte is ordinary data; a later unquoted byte signals.
+        assert(quoted.input(3).signal == Signal::interrupt);
+        settings.ignore_cr = true;
+        settings.nl_to_cr = true;
+        settings.canonical = false;
+        settings.strip = true;
+        assert(quoted.configure(settings, true) == Result::accepted);
+        assert(quoted.input('\r').result == Result::accepted && !quoted.readable());
+        assert(quoted.input('\n').result == Result::accepted);
+        assert(quoted.input(0xe1).result == Result::accepted);
+        uint8_t input[2];
+        const auto read = quoted.peek(input, sizeof(input));
+        assert(read.ready && read.bytes == 2 && input[0] == '\r' && input[1] == 'a');
+    }
     feed(d, "first\025next\n");
     line(d, "next\n");
     feed(d, "partial\004");

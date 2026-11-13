@@ -49,6 +49,10 @@ extern "C" void __tunix_loader_postfork(long) __attribute__((weak));
 extern "C" void __tunix_loader_exit() __attribute__((weak));
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
+extern "C" void __tunix_random_prefork() __attribute__((weak));
+extern "C" void __tunix_random_postfork(long) __attribute__((weak));
+extern "C" void __tunix_system_prefork() __attribute__((weak));
+extern "C" void __tunix_system_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_prefork() __attribute__((weak));
 extern "C" void __tunix_stdio_postfork(long, bool) __attribute__((weak));
 extern "C" void __tunix_stdio_exit() __attribute__((weak));
@@ -163,7 +167,7 @@ static pid_t fork_impl(bool close_pipe_streams) {
     }
     if (!masked && !loader_error) {
         // Lock order: loader -> adapter registry -> runtime transactions/registry -> once -> named cache ->
-        // environment -> stdio registry/streams -> allocator -> atexit -> atfork.
+        // system -> environment -> PRNG -> stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
             __tunix_thread_prefork();
@@ -171,8 +175,12 @@ static pid_t fork_impl(bool close_pipe_streams) {
             __tunix_sync_prefork();
         if (__tunix_named_prefork)
             __tunix_named_prefork();
+        if (__tunix_system_prefork)
+            __tunix_system_prefork();
         if (__tunix_environment_prefork)
             __tunix_environment_prefork();
+        if (__tunix_random_prefork)
+            __tunix_random_prefork();
         if (__tunix_stdio_prefork)
             __tunix_stdio_prefork();
         if (__tunix_malloc_prefork)
@@ -186,8 +194,12 @@ static pid_t fork_impl(bool close_pipe_streams) {
             __tunix_malloc_postfork(result);
         if (__tunix_stdio_postfork)
             __tunix_stdio_postfork(result, close_pipe_streams);
+        if (__tunix_random_postfork)
+            __tunix_random_postfork(result);
         if (__tunix_environment_postfork)
             __tunix_environment_postfork(result);
+        if (__tunix_system_postfork)
+            __tunix_system_postfork(result);
         if (__tunix_named_postfork)
             __tunix_named_postfork(result);
         // Once frames in vanished stacks must be repaired before reclamation.
@@ -1047,6 +1059,18 @@ int tcsetattr(int fd, int action, const struct termios* value) {
 
 int tcflush(int fd, int queue) {
     return call(TU_IOCTL, fd, TU_TCFLSH, queue);
+}
+
+int tcdrain(int fd) {
+    return call(TU_IOCTL, fd, TU_TCDRAIN, 0);
+}
+
+int tcflow(int fd, int action) {
+    if (unsigned(action) > 3) {
+        errno = EINVAL;
+        return -1;
+    }
+    return call(TU_IOCTL, fd, TU_TCXONC, action);
 }
 
 int access(const char* path, int mode) {

@@ -7,4 +7,5 @@
 #define TIOCGSID TU_TIOCGSID
 
 #define TIOCGWINSZ TU_TIOCGWINSZ
+#define TIOCSWINSZ TU_TIOCSWINSZ
 #define winsize tunix_winsize

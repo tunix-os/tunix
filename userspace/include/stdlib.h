@@ -5,6 +5,7 @@
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define MB_CUR_MAX 1
+#define RAND_MAX 2147483647
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,6 +15,18 @@ uint32_t arc4random(void);
 void arc4random_buf(void*, size_t);
 uint32_t arc4random_uniform(uint32_t);
 void abort(void) __attribute__((noreturn));
+/** Execute /bin/sh -c; returns a wait status. A NULL command probes shell
+ * availability. SIGCHLD is blocked in the caller while INT/QUIT are ignored. */
+int system(const char*);
+/** Reproducible, noncryptographic process state. Fork snapshots the sequence.
+ * random's buffers must remain alive while selected; they need no alignment. */
+int rand(void);
+void srand(unsigned);
+int rand_r(unsigned*);
+long random(void);
+void srandom(unsigned);
+char* initstate(unsigned, char*, size_t);
+char* setstate(char*);
 void qsort(void*, size_t, size_t, int (*)(const void*, const void*));
 void qsort_r(void*, size_t, size_t, int (*)(const void*, const void*, void*), void*);
 void* bsearch(const void*, const void*, size_t, size_t, int (*)(const void*, const void*));
@@ -38,6 +51,10 @@ long long llabs(long long);
 long atol(const char*);
 long long atoll(const char*);
 int mkstemp(char*);
+char* mkdtemp(char*);
+/** Obsolete name-only interface: reserves nothing. Callers MUST use O_EXCL or
+ * another atomic creation primitive. Prefer mkstemp/mkdtemp for new code. */
+char* mktemp(char*);
 /** Resolve through the current namespace; NULL output requests malloc storage. */
 char* realpath(const char*, char*);
 void* malloc(size_t);

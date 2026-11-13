@@ -34,6 +34,11 @@ unsigned Discipline::echo(uint8_t byte) {
         emit(byte);
         return 1;
     }
+    if (settings_.echo_control && (byte < 32 || byte == 127)) {
+        emit('^');
+        emit(byte == 127 ? '?' : byte + 64);
+        return 2;
+    }
     return 0;
 }
 
@@ -46,11 +51,18 @@ void Discipline::erase(unsigned width) {
 }
 
 InputResult Discipline::input(uint8_t byte) {
+    if (settings_.strip)
+        byte &= 127;
+    if (byte == '\r' && settings_.ignore_cr)
+        return {Result::accepted};
     if (byte == '\r' && settings_.cr_to_nl)
         byte = '\n';
+    else if (byte == '\n' && settings_.nl_to_cr)
+        byte = '\r';
+    const bool quoted = literal_;
     auto matches = [byte](uint8_t special) { return special && byte == special; };
     Signal signal = Signal::none;
-    if (settings_.signals) {
+    if (settings_.signals && !quoted) {
         if (matches(settings_.interrupt))
             signal = Signal::interrupt;
         else if (matches(settings_.quit))
@@ -68,10 +80,14 @@ InputResult Discipline::input(uint8_t byte) {
         return {Result::accepted, signal};
     }
 
-    const bool erase_key = settings_.canonical && matches(settings_.erase);
-    const bool kill_key = settings_.canonical && matches(settings_.kill);
-    const bool eof = settings_.canonical && matches(settings_.eof);
-    const bool delimiter = byte == '\n' || matches(settings_.eol);
+    if (!quoted && settings_.canonical && settings_.extensions && matches(settings_.literal_next)) {
+        literal_ = true;
+        return {Result::accepted};
+    }
+    const bool erase_key = !quoted && settings_.canonical && matches(settings_.erase);
+    const bool kill_key = !quoted && settings_.canonical && matches(settings_.kill);
+    const bool eof = !quoted && settings_.canonical && matches(settings_.eof);
+    const bool delimiter = !quoted && (byte == '\n' || matches(settings_.eol));
     // Reserve worst-case echo space before mutating any state. This leaves
     // input retryable under backpressure, including a full-line erase.
     size_t echo_space = 0;
@@ -98,6 +114,7 @@ InputResult Discipline::input(uint8_t byte) {
             return {Result::backpressure};
     }
 
+    literal_ = false; // Consume quoting only after all capacity checks succeed.
     if (erase_key) {
         if (used_) {
             --used_;
@@ -143,6 +160,8 @@ Result Discipline::configure(const Settings& next, bool flush) {
         flush_input();
     if (settings_.canonical && !next.canonical)
         commit(false);
+    if (!next.extensions || !next.canonical)
+        literal_ = false;
     settings_ = next;
     return Result::accepted;
 }
@@ -209,6 +228,7 @@ size_t Discipline::write(const uint8_t* source, size_t size) {
 }
 
 void Discipline::flush_input() {
+    literal_ = false;
     head_ = queued_ = used_ = 0;
 }
 
@@ -217,6 +237,7 @@ void Discipline::flush_output() {
 }
 
 void Discipline::lost_input() {
+    literal_ = false;
     used_ = 0;
 }
 }

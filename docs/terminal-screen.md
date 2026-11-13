@@ -6,15 +6,20 @@ still use terminal descriptors and existing direct/mediated transports. Line
 processing precedes screen parsing. Output packets may split escape sequences;
 parser state survives packets. Parameters (eight), numeric values and escape
 length (64 bytes) are bounded. Unsupported commands are ignored. This is not a
-complete VT100/xterm emulator: Unicode, resize, scrollback, scrolling regions,
+complete VT100/xterm emulator: Unicode, resize, scrollback,
 OSC commands and terminal query responses are not implemented.
 
-Supported controls include CR/LF/BS/tab, CSI H/f and A/B/C/D, erase J/K (0/1/2),
-SGR reset/bold/reverse-video/basic foreground and background/bright foreground, private cursor
+Supported controls include CR/LF/BS/tab, CSI H/f, A/B/C/D/E/F/G/d, erase J/K (0/1/2),
+insert/delete/erase characters (@/P/X), insert/delete lines (L/M), scrolling
+regions (r), forward/reverse scrolling (S/T and ESC D/M), and cursor save/restore
+(CSI s/u and ESC 7/8).
+SGR supports reset/bold/reverse-video/basic foreground and background/bright foreground, private cursor
 visibility 25 and alternate-screen 1049. Alternate exit restores saved cells and
 cursor. Applications must sanitize untrusted text; escape handling is intentional
 terminal behavior. A newly started service owns a fresh blank screen. It does
 not recover its predecessor's screen history. Input reset does not erase output.
+The [terminal library profile](terminal-userland.md) supplies the matching
+`TERM=tunix` database entry for ncurses, Readline and zsh clients.
 
 TU_TERMINAL_CELLS is a private command for the currently bound, authenticated
 terminal service. It copies at most 128 uint16 cells from the existing message;

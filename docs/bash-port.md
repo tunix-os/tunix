@@ -17,8 +17,9 @@ launches it from init with `--noprofile --norc -i`, PATH=/bin, HOME=/, TZ=UTC0 a
 `tunix$ ` as the prompt. Type in the QEMU window: serial stdin is not PS/2 input.
 The terminal provides Backspace/Ctrl-U editing and Ctrl-D EOF. Init reaps the
 shell without respawning it. `make run BASH=0` selects the keyboard demo instead.
-The default BusyBox profile supplies the reviewed command suite; the separate
-Bash regression profile retains its smaller embedded namespace. Bash itself can execute nested `bash -c` commands.
+The BusyBox bootstrap profile supplies the reviewed embedded command suite; the
+separate Bash regression profile retains its smaller embedded namespace. Disk-root
+[terminal userland](terminal-userland.md) starts zsh when installed. Bash itself can execute nested `bash -c` commands.
 
 The command suite covers functions, arithmetic/parameter expansion, loops/case,
 globbing, cwd, exported variables, command substitution, pipes, here-documents,
@@ -103,8 +104,8 @@ environment ownership, UTC calendar APIs and native CET-aware nonlocal jumps.
 C compilation excludes host libc headers and uses the userspace ISA/state policy.
 Musl imports retain provenance and copyright; tunix owns syscall, TLS, pthread,
 loader and fork integration. [Userspace contracts](userspace.md) define behavior,
-limits and regression markers. General scanf, realtime clocks and fuller locale
-support remain separate follow-ups.
+limits and regression markers. String scanf and realtime clocks are implemented; stream formatted input and
+fuller locale support remain separate follow-ups.
 
 ## Native build contracts
 
@@ -130,8 +131,8 @@ and SHSTK properties. The full debug executable stays in ports/bash-native-build
 ### Terminal adaptations
 
 The terminal patch adapts Bash's one-character input helper to the supported termios
-controls. Tunix has no ISIG, NL-to-CR input conversion, or serial parity controls;
-its console already passes eight-bit input. Supported termios constants are now
+controls. The native console supports ISIG and input translation, but rejects
+serial parity controls; its default input is eight-bit clean. Supported termios constants are now
 also macros so upstream `#ifdef OPOST`/`ONLCR` checks select existing behavior.
 No terminal signal or job-control support is implied.
 

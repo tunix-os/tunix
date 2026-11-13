@@ -1,0 +1,55 @@
+--- a/support/config.sub
++++ b/support/config.sub
+@@ -2004,7 +2004,7 @@
+ 	| emscripten* \
+ 	| emx* \
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \
+--- a/support/shobj-conf
++++ b/support/shobj-conf
+@@ -123,7 +123,7 @@
+ 	;;
+ 
+ # All versions of Linux (including Gentoo/FreeBSD) or the semi-mythical GNU Hurd.
+-linux*-*|gnu*-*|k*bsd*-gnu-*|midnightbsd*|freebsd*|dragonfly*)
++tunix*-*|linux*-*|gnu*-*|k*bsd*-gnu-*|midnightbsd*|freebsd*|dragonfly*)
+ 	SHOBJ_CFLAGS=-fPIC
+ 	SHOBJ_LD='${CC}'
+ 	SHOBJ_LDFLAGS='-shared -Wl,-soname,$@'
+--- a/rldefs.h
++++ b/rldefs.h
+@@ -34,7 +34,7 @@
+ #  undef HAVE_STRCOLL
+ #endif
+ 
+-#if defined (_POSIX_VERSION) && !defined (TERMIOS_MISSING)
++#if (defined (_POSIX_VERSION) || defined (__tunix__)) && !defined (TERMIOS_MISSING)
+ #  define TERMIOS_TTY_DRIVER
+ #else
+ #  if defined (HAVE_TERMIO_H)
+@@ -59,6 +59,9 @@
+ 
+ #if defined (HAVE_STRING_H)
+ #  include <string.h>
++#  if defined (HAVE_STRINGS_H)
++#    include <strings.h>
++#  endif
+ #else /* !HAVE_STRING_H */
+ #  include <strings.h>
+ #endif /* !HAVE_STRING_H */
+--- a/histlib.h
++++ b/histlib.h
+@@ -24,6 +24,9 @@
+ 
+ #if defined (HAVE_STRING_H)
+ #  include <string.h>
++#  if defined (HAVE_STRINGS_H)
++#    include <strings.h>
++#  endif
+ #else
+ #  include <strings.h>
+ #endif /* !HAVE_STRING_H */

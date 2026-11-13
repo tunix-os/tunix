@@ -3,12 +3,20 @@
 #include <stddef.h>
 
 namespace terminal_service {
-// Bounded terminal state belongs to the service, never the display driver.
-// ASCII cells, VGA-compatible attributes, fixed 80x25 initial viewport.
+/** Owner-confined virtual console, described by the `tunix` terminfo entry.
+ * ASCII cells, VGA-compatible attributes and a fixed 80x25 viewport. Parser
+ * state survives arbitrary write boundaries; all coordinates stay bounded.
+ * See docs/terminal-screen.md for the application-facing capability contract. */
 struct Screen {
     static constexpr unsigned width = 80, height = 25;
     uint16_t cells[2000]{}, saved[2000]{};
     unsigned row = 0, column = 0, saved_row = 0, saved_column = 0;
+    unsigned cursor_row = 0, cursor_column = 0, top = 0, bottom = height - 1;
+    unsigned saved_top = 0, saved_bottom = height - 1;
+    uint8_t cursor_attribute = 7;
+    uint8_t saved_attribute = 7;
+    bool cursor_reverse = false;
+    bool saved_reverse = false, saved_wrap = false;
     unsigned params[8]{}, parameter = 0, length = 0;
     uint8_t attribute = 7, state = 0;
     bool private_mode = false, visible = true, alternate = false, wrap = false;
@@ -32,15 +40,44 @@ struct Screen {
         }
     }
 
+    /** Scroll an inclusive region; preserve rows outside the selected region. */
+    void scroll(unsigned first, unsigned last, unsigned count, bool down) {
+        const unsigned rows = last - first + 1;
+        if (count > rows)
+            count = rows;
+        if (down) {
+            for (unsigned i = (last + 1) * width; i-- > (first + count) * width;)
+                cells[i] = cells[i - count * width];
+            clear(first * width, (first + count) * width);
+        } else {
+            for (unsigned i = first * width; i < (last + 1 - count) * width; ++i)
+                cells[i] = cells[i + count * width];
+            clear((last + 1 - count) * width, (last + 1) * width);
+        }
+        for (unsigned i = first; i <= last; ++i)
+            dirty[i] = true;
+    }
+
     void newline() {
-        if (++row < height)
-            return;
-        row = height - 1;
-        for (unsigned i = 0; i < 1920; ++i)
-            cells[i] = cells[i + width];
-        clear(1920, 2000);
-        for (auto& d : dirty)
-            d = true;
+        if (row == bottom)
+            scroll(top, bottom, 1, false);
+        else if (row + 1 < height)
+            ++row;
+    }
+
+    void save_cursor() {
+        cursor_row = row;
+        cursor_column = column;
+        cursor_attribute = attribute;
+        cursor_reverse = reverse;
+    }
+
+    void restore_cursor() {
+        row = cursor_row;
+        column = cursor_column;
+        attribute = cursor_attribute;
+        reverse = cursor_reverse;
+        wrap = false;
     }
 
     unsigned arg(unsigned i, unsigned fallback = 1) const {
@@ -60,13 +97,25 @@ struct Screen {
                         saved[i] = cells[i];
                     saved_row = row;
                     saved_column = column;
+                    saved_top = top;
+                    saved_bottom = bottom;
+                    saved_attribute = attribute;
+                    saved_reverse = reverse;
+                    saved_wrap = wrap;
                     row = column = 0;
+                    top = 0;
+                    bottom = height - 1;
                     clear(0, 2000);
                 } else {
                     for (unsigned i = 0; i < 2000; ++i)
                         cells[i] = saved[i];
                     row = saved_row;
                     column = saved_column;
+                    top = saved_top;
+                    bottom = saved_bottom;
+                    attribute = saved_attribute;
+                    reverse = saved_reverse;
+                    wrap = saved_wrap;
                 }
                 alternate = c == 'h';
                 for (auto& d : dirty)
@@ -92,6 +141,63 @@ struct Screen {
         case 'D':
             column = arg(0) > column ? 0 : column - arg(0);
             break;
+        case 'G':
+            column = arg(0) > width ? width - 1 : arg(0) - 1;
+            break;
+        case 'd':
+            row = arg(0) > height ? height - 1 : arg(0) - 1;
+            break;
+        case 'E':
+            row = row + arg(0) >= height ? height - 1 : row + arg(0);
+            column = 0;
+            break;
+        case 'F':
+            row = arg(0) > row ? 0 : row - arg(0);
+            column = 0;
+            break;
+        case 'r': {
+            const auto first = arg(0) - 1, last = arg(1, height) - 1;
+            if (first < last && last < height) {
+                top = first;
+                bottom = last;
+                row = column = 0;
+            }
+            break;
+        }
+        case 's':
+            save_cursor();
+            break;
+        case 'u':
+            restore_cursor();
+            break;
+        case 'L':
+        case 'M':
+            if (row >= top && row <= bottom)
+                scroll(row, bottom, arg(0), c == 'L');
+            break;
+        case 'S':
+        case 'T':
+            scroll(top, bottom, arg(0), c == 'T');
+            break;
+        case '@':
+        case 'P':
+        case 'X': {
+            const auto remaining = width - column;
+            const auto count = arg(0) < remaining ? arg(0) : remaining;
+            const auto end = (row + 1) * width;
+            if (c == '@') {
+                for (unsigned i = end; i-- > position + count;)
+                    cells[i] = cells[i - count];
+                clear(position, position + count);
+            } else if (c == 'P') {
+                for (unsigned i = position; i < end - count; ++i)
+                    cells[i] = cells[i + count];
+                clear(end - count, end);
+            } else
+                clear(position, position + count);
+            dirty[row] = true;
+            break;
+        }
         case 'J':
             if (params[0] == 2)
                 clear(0, 2000);
@@ -151,6 +257,20 @@ struct Screen {
             }
             if (state == 1) {
                 state = c == '[' ? 2 : 0;
+                if (c == '7')
+                    save_cursor();
+                else if (c == '8')
+                    restore_cursor();
+                else if (c == 'M') {
+                    if (row == top)
+                        scroll(top, bottom, 1, true);
+                    else if (row)
+                        --row;
+                } else if (c == 'D' || c == 'E') {
+                    if (c == 'E') column = 0;
+                    newline();
+                }
+                wrap = false;
                 parameter = 0;
                 private_mode = false;
                 for (auto& p : params)
@@ -177,7 +297,8 @@ struct Screen {
                 }
                 if (c >= 0x40 && c <= 0x7e) {
                     command(c);
-                    wrap = false;
+                    if (!(private_mode && params[0] == 1049 && c == 'l'))
+                        wrap = false;
                 }
                 state = 0;
                 continue;

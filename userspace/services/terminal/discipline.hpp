@@ -10,8 +10,11 @@ struct Settings {
     bool canonical = true, echo = true, erase_echo = true, kill_echo = true;
     bool echo_newline = false, cr_to_nl = true, output_post = true, nl_to_crnl = true;
     bool signals = true, no_flush = false;
+    bool ignore_cr = false, nl_to_cr = false, strip = false;
+    bool extensions = false, echo_control = false;
     uint8_t eof = 4, erase = 127, kill = 21, eol = 0;
     uint8_t interrupt = 3, quit = 28, suspend = 26;
+    uint8_t literal_next = 22;
     uint8_t minimum = 1; // Initial noncanonical contract: VMIN 0/1, VTIME 0.
 };
 
@@ -63,6 +66,7 @@ private:
     uint8_t line_[line_capacity]{}, widths_[line_capacity]{}, output_[output_capacity]{};
     size_t head_ = 0, queued_ = 0, used_ = 0;
     size_t output_head_ = 0, output_used_ = 0;
+    bool literal_ = false; ///< IEXTEN/VLNEXT quotes exactly one input byte.
     void append(uint16_t value);
     void commit(bool eof);
     void emit(uint8_t byte);

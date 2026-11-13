@@ -37,11 +37,27 @@ int main() {
     assert((highlighted.cells[2] >> 8) == 0x40);
     assert((highlighted.cells[3] >> 8) == 0x04);
     assert((highlighted.cells[4] >> 8) == 0x07);
+    // A curses window scroll must preserve neighboring rows and the prompt.
+    Screen window;
+    feed(window, "header\033[2;1Hfirst\033[3;1Hsecond\033[4;1Hfooter");
+    feed(window, "\033[2;3r\033[3;1H\033D");
+    assert((window.cells[0] & 255) == 'h' && (window.cells[80] & 255) == 's');
+    assert((window.cells[160] & 255) == ' ' && (window.cells[240] & 255) == 'f');
+    feed(window, "\033[2;1H\033M");
+    assert((window.cells[80] & 255) == ' ' && (window.cells[160] & 255) == 's');
+    feed(window, "\033[2;1Habcd\033[2;2H\033[2@XY\033[1P");
+    assert((window.cells[80] & 255) == 'a' && (window.cells[81] & 255) == 'X' &&
+           (window.cells[82] & 255) == 'Y' && (window.cells[83] & 255) == 'c');
+    feed(window, "\033[31m\0337\033[H\033[0m\0338Z");
+    assert(window.row == 1 && (window.cells[83] & 255) == 'Z' &&
+           (window.cells[83] >> 8) == 4);
+    feed(window, "\033[999999L\033[999999P\033[999999X\033[r");
+    assert(window.top == 0 && window.bottom == 24);
     uint32_t random = 7;
     for (unsigned i = 0; i < 100000; ++i) {
         random = random * 1664525 + 1013904223;
         auto c = uint8_t(random >> 24);
         s.feed(&c, 1);
-        assert(s.row < 25 && s.column < 80 && s.parameter < 8);
+        assert(s.row < 25 && s.column < 80 && s.parameter < 8 && s.top < s.bottom && s.bottom < 25);
     }
 }

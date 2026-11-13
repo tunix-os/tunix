@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "wave4-smoke",
+  "source": {
+    "kind": "local",
+    "path": "tests/ports/wave4-smoke"
+  },
+  "build_system": "make",
+  "host_tools": [
+    "make",
+    "install"
+  ],
+  "dependencies": [
+    "ncurses",
+    "readline",
+    "bc",
+    "zsh",
+    "coreutils"
+  ],
+  "guest_test": [
+    "python3",
+    "tools/sdk_guest_test.py",
+    "--build-dir",
+    "{build}",
+    "--terminal-tools"
+  ]
+}

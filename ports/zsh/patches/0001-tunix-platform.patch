@@ -1,0 +1,389 @@
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -150,10 +150,9 @@
+ 	cd $(dir_top) && $(SHELL) ./config.status $@ && \
+ 	$(SHELL) ./config.modules.sh
+ 
+-$(sdir)/config.h.in: $(sdir)/stamp-h.in
+-$(sdir)/stamp-h.in: $(sdir)/configure
+-	cd $(sdir) && autoheader
+-	echo > $(sdir)/stamp-h.in
++# Release ports use the shipped matching headers; source preparation is immutable.
++$(sdir)/config.h.in $(sdir)/stamp-h.in:
++	@echo "Missing release configuration headers" >&2; exit 1
+ 
+ # ========== DEPENDENCIES FOR DISTRIBUTION ==========
+ 
+--- a/Src/Builtins/rlimits.c
++++ b/Src/Builtins/rlimits.c
+@@ -58,16 +58,24 @@
+  * 3. Build zsh and run the test B12rlimit.ztst.
+  */
+ static const resinfo_T known_resources[] = {
++# ifdef RLIMIT_CPU
+     {RLIMIT_CPU, "cputime", ZLIMTYPE_TIME, 1,
+ 		't', "cpu time (seconds)"},
++# endif
++# ifdef RLIMIT_FSIZE
+     {RLIMIT_FSIZE, "filesize", ZLIMTYPE_MEMORY, 512,
+ 		'f', "file size (blocks)"},
++# endif
++# ifdef RLIMIT_DATA
+     {RLIMIT_DATA, "datasize", ZLIMTYPE_MEMORY, 1024,
+ 		'd', "data seg size (kbytes)"},
++# endif
+     {RLIMIT_STACK, "stacksize", ZLIMTYPE_MEMORY, 1024,
+ 		's', "stack size (kbytes)"},
++# ifdef RLIMIT_CORE
+     {RLIMIT_CORE, "coredumpsize", ZLIMTYPE_MEMORY, 512,
+ 		'c', "core file size (blocks)"},
++# endif
+ # ifdef HAVE_RLIMIT_NOFILE
+     {RLIMIT_NOFILE, "descriptors", ZLIMTYPE_NUMBER, 1,
+ 		'n', "file descriptors"},
+@@ -803,8 +811,14 @@
+ 	    if (res < 0) {
+ 		if (*argv || nres)
+ 		    continue;
+-		else
++		else {
++#ifdef RLIMIT_FSIZE
+ 		    res = RLIMIT_FSIZE;
++#else
++		    zwarnnam(name, "file size limits are not supported");
++		    return 1;
++#endif
++		}
+ 	    }
+ 	    resmask |= 1 << res;
+ 	    nres++;
+@@ -814,8 +828,14 @@
+ 	    zwarnnam(name, "no arguments allowed after -a");
+ 	    return 1;
+ 	}
+-	if (res < 0)
++	if (res < 0) {
++#ifdef RLIMIT_FSIZE
+ 	    res = RLIMIT_FSIZE;
++#else
++	    zwarnnam(name, "file size limits are not supported");
++	    return 1;
++#endif
++	}
+ 	if (strcmp(*argv, "unlimited")) {
+ 	    /* set limit to specified value */
+ 	    rlim_t limit;
+--- a/Src/Modules/files.c
++++ b/Src/Modules/files.c
+@@ -48,6 +48,7 @@
+ 
+ /* sync builtin */
+ 
++#if !defined(__tunix__) || defined(HAVE_SYNC)
+ /**/
+ static int
+ bin_sync(UNUSED(char *nam), UNUSED(char **args), UNUSED(Options ops), UNUSED(int func))
+@@ -55,6 +56,7 @@
+     sync();
+     return 0;
+ }
++#endif
+ 
+ /* mkdir builtin */
+ 
+@@ -811,7 +813,9 @@
+     BUILTIN("mv",    0, bin_ln,    2, -1, BIN_MV,    "fi",    NULL),
+     BUILTIN("rm",    0, bin_rm,    1, -1, 0,         "dfiRrs", NULL),
+     BUILTIN("rmdir", 0, bin_rmdir, 1, -1, 0,         NULL,    NULL),
++#if !defined(__tunix__) || defined(HAVE_SYNC)
+     BUILTIN("sync",  0, bin_sync,  0,  0, 0,         NULL,    NULL),
++#endif
+     /* The "safe" zsh-only names */
+     BUILTIN("zf_chgrp", 0, bin_chown, 2, -1, BIN_CHGRP, "hRs",    NULL),
+     BUILTIN("zf_chmod", 0, bin_chmod, 2, -1, 0,         "Rs",    NULL),
+@@ -821,7 +825,9 @@
+     BUILTIN("zf_mv",    0, bin_ln,    2, -1, BIN_MV,    "fi",    NULL),
+     BUILTIN("zf_rm",    0, bin_rm,    1, -1, 0,         "dfiRrs", NULL),
+     BUILTIN("zf_rmdir", 0, bin_rmdir, 1, -1, 0,         NULL,    NULL),
++#if !defined(__tunix__) || defined(HAVE_SYNC)
+     BUILTIN("zf_sync",  0, bin_sync,  0,  0, 0,         NULL,    NULL),
++#endif
+ 
+ };
+ 
+--- a/Src/Modules/mathfunc.mdd
++++ b/Src/Modules/mathfunc.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/mathfunc
+-link=dynamic
++# General libm is not yet ported; core arithmetic uses libc pow/fmod.
++link=no
+ load=no
+ 
+ objects="mathfunc.o"
+--- a/Src/Modules/socket.mdd
++++ b/Src/Modules/socket.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/net/socket
+-link=dynamic
++# Pathname UNIX sockets are not implemented.
++link=no
+ load=no
+ 
+ objects="socket.o"
+--- a/Src/Modules/system.c
++++ b/Src/Modules/system.c
+@@ -30,6 +30,7 @@
+ #include "system.mdh"
+ #include "system.pro"
+ #include <math.h>
++#include <strings.h>
+ 
+ #ifdef HAVE_POLL_H
+ # include <poll.h>
+@@ -530,12 +531,16 @@
+ static int
+ bin_zsystem_flock(char *nam, char **args, UNUSED(Options ops), UNUSED(int func))
+ {
++#if !defined(F_SETLK) || !defined(F_SETLKW)
++    zwarnnam(nam, "flock: not implemented on this system");
++    return 255;
++#else
+     int cloexec = 1, unlock = 0, readlock = 0;
+     double timeout = -1;
+     long timeout_interval = 1e6;
+     mnumber timeout_param;
+     char *fdvar = NULL;
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLK) && defined(F_SETLKW)
+     struct flock lck;
+     int flock_fd, flags;
+ #endif
+@@ -655,7 +660,7 @@
+ 	return 1;
+     }
+ 
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLK) && defined(F_SETLKW)
+     if (unlock) {
+ 	flock_fd = (int)mathevali(args[0]);
+ 	if (zcloselockfd(flock_fd) < 0) {
+@@ -755,6 +760,7 @@
+     zwarnnam(nam, "flock: not implemented on this system");
+     return 255;
+ #endif /* HAVE_FCNTL_H */
++#endif
+ }
+ 
+ 
+@@ -779,7 +785,7 @@
+     /* stupid but logically this should work... */
+     if (!strcmp(*args, "supports"))
+ 	return 0;
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLK) && defined(F_SETLKW)
+     if (!strcmp(*args, "flock"))
+ 	return 0;
+ #endif
+--- a/Src/Modules/tcp.mdd
++++ b/Src/Modules/tcp.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/net/tcp
+-link=dynamic
++# This optional module needs legacy hostent/servent APIs, not native getaddrinfo.
++link=no
+ load=no
+ functions='Functions/TCP/*'
+ 
+--- a/Src/Modules/watch.mdd
++++ b/Src/Modules/watch.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/watch
+-link=dynamic
++# No login accounting database is published.
++link=no
+ load=yes
+ 
+ autofeatures="b:log p:WATCH p:watch"
+--- a/Src/Modules/zftp.mdd
++++ b/Src/Modules/zftp.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/zftp
+-link=dynamic
++# FTP-specific compatibility is outside the initial shell profile.
++link=no
+ load=no
+ functions='Functions/Zftp/*'
+ 
+--- a/Src/Modules/zpty.mdd
++++ b/Src/Modules/zpty.mdd
+@@ -1,5 +1,6 @@
+ name=zsh/zpty
+-link=dynamic
++# The native terminal has no PTY allocator.
++link=no
+ load=no
+ 
+ autofeatures="b:zpty"
+--- a/Src/hist.c
++++ b/Src/hist.c
+@@ -2847,7 +2847,7 @@
+ 	zleentry(ZLE_CMD_SET_HIST_LINE, curhist);
+ }
+ 
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLKW)
+ static int flock_fd = -1;
+ 
+ /*
+@@ -3069,7 +3069,7 @@
+ 		    zerr("can't rename %s.new to $HISTFILE", fn);
+ 		    ret = -1;
+ 		    err = 0;
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLKW)
+ 		} else {
+ 		    /* We renamed over the locked HISTFILE, so close fd.
+ 		     * If we do more writing, we'll get a lock then. */
+@@ -3178,7 +3178,7 @@
+ # endif
+ #endif
+ 
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLKW)
+ 	if (isset(HISTFCNTLLOCK))
+ 	    return flockhistfile(fn, keep_trying);
+ #endif
+@@ -3281,7 +3281,7 @@
+     }
+ 
+     if (ct == lockhistct) {
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLKW)
+ 	if (flock_fd >= 0) {
+ 	    close(flock_fd);
+ 	    flock_fd = -1;
+@@ -3314,7 +3314,7 @@
+ 	sprintf(lockfile, "%s.LOCK", fn);
+ 	unlink(lockfile);
+ 	free(lockfile);
+-#ifdef HAVE_FCNTL_H
++#if defined(HAVE_FCNTL_H) && defined(F_SETLKW)
+ 	if (flock_fd >= 0) {
+ 	    close(flock_fd);
+ 	    flock_fd = -1;
+--- a/Src/jobs.c
++++ b/Src/jobs.c
+@@ -1037,7 +1037,7 @@
+ #endif
+     }
+ 
+-#ifdef HAVE_GETRUSAGE
++#ifdef HAVE_STRUCT_RUSAGE_RU_MAXRSS
+     if (reportmemory >= 0 &&
+ 	MAXRSS_IN_KB(j->procs->ti.ru_maxrss) > reportmemory)
+ 	return 1;
+@@ -2360,7 +2360,9 @@
+ 	/* try to change /proc/$$/comm which will *
+ 	 * be used when checking with "ps -e"  */
+ #include <sys/prctl.h>
++#ifdef PR_SET_NAME
+ 	prctl(PR_SET_NAME, *argv);
++#endif
+ #endif
+ 	unqueue_signals();
+ 	return 0;
+--- a/Src/module.c
++++ b/Src/module.c
+@@ -1592,7 +1592,7 @@
+ 	sprintf(buf, "%s/%s.%s", **pp ? *pp : ".", name, DL_EXT);
+ 	unmetafy(buf, NULL);
+ 	if (*buf) /* dlopen(NULL) returns a handle to the main binary */
+-	    ret = dlopen(buf, RTLD_LAZY | RTLD_GLOBAL);
++	    ret = dlopen(buf, RTLD_NOW | RTLD_GLOBAL);
+     }
+ 
+     return ret;
+--- a/Src/zsh_system.h
++++ b/Src/zsh_system.h
+@@ -436,7 +436,12 @@
+ #endif
+ 
+ #ifndef HAVE_GETLOGIN
+-# define getlogin() cuserid(NULL)
++# ifdef HAVE_CUSERID
++#  define getlogin() cuserid(NULL)
++# else
++/* No login accounting: params.c already falls back to cached_username. */
++#  define getlogin() ((char *)0)
++# endif
+ #endif
+ 
+ #ifdef HAVE_SETPGID
+@@ -531,6 +536,27 @@
+ 
+ #ifdef HAVE_SYS_RESOURCE_H
+ # include <sys/resource.h>
++# ifdef __tunix__
++/* Zsh indexes limits densely. Keep the native sparse ABI unchanged and map
++ * only the two resources this port advertises into its private arrays. */
++static inline int zsh_tunix_getrlimit(int resource, struct rlimit *value)
++{
++    return getrlimit(resource == 0 ? TU_RLIMIT_STACK :
++                     resource == 1 ? TU_RLIMIT_NPROC : -1, value);
++}
++static inline int zsh_tunix_setrlimit(int resource, const struct rlimit *value)
++{
++    return setrlimit(resource == 0 ? TU_RLIMIT_STACK :
++                     resource == 1 ? TU_RLIMIT_NPROC : -1, value);
++}
++#  undef RLIMIT_STACK
++#  undef RLIMIT_NPROC
++#  define RLIMIT_STACK 0
++#  define RLIMIT_NPROC 1
++#  define RLIM_NLIMITS 2
++#  define getrlimit zsh_tunix_getrlimit
++#  define setrlimit zsh_tunix_setrlimit
++# endif
+ # if defined(__hpux) && !defined(RLIMIT_CPU)
+ /* HPUX does have the BSD rlimits in the kernel.  Officially they are *
+  * unsupported but quite a few of them like RLIMIT_CORE seem to work. *
+--- a/config.sub
++++ b/config.sub
+@@ -2011,7 +2011,7 @@
+ 	| emscripten* \
+ 	| emx* \
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \
+--- a/configure
++++ b/configure
+@@ -14490,7 +14490,7 @@
+   fi
+   case "$host_os" in
+     osf*) DLLDFLAGS="${DLLDFLAGS=-shared -expect_unresolved '*'}" ;;
+-    *freebsd*|*netbsd*|linux*|irix*|gnu*|interix*|dragonfly*|haiku*) DLLDFLAGS="${DLLDFLAGS=-shared}" ;;
++    tunix*|*freebsd*|*netbsd*|linux*|irix*|gnu*|interix*|dragonfly*|haiku*) DLLDFLAGS="${DLLDFLAGS=-shared}" ;;
+     sunos*)       DLLDFLAGS="${DLLDFLAGS=-assert nodefinitions}" ;;
+     sysv4*|esix*) DLLDFLAGS="${DLLDFLAGS=-G $ldflags}" ;;
+     aix*)         DLLDFLAGS="${DLLDFLAGS=-G -bexpall -lc}" ;;
+--- a/Src/Modules/errnames1.awk
++++ b/Src/Modules/errnames1.awk
+@@ -16,3 +16,14 @@
+     enam = substr(tmp[1], 2, 20)
+     printf("XXNAMES XXE%s E%s\n", enam, enam)
+ }
++
++# Tunix publishes errno values in a named native enum. Read that target header
++# directly: no host errno values or execution of a target generator is needed.
++/^enum tunix_errno[ {]/ { native_errno = 1; next }
++native_errno && /^};/ { native_errno = 0; next }
++native_errno && /^[ \t]*TU_E[A-Z0-9]*[ \t]*=[ \t]*[0-9]+/ {
++    value = $0
++    sub(/^[ \t]*TU_/, "", value)
++    split(value, fields, /[^A-Z0-9]+/)
++    printf("XXNAMES XX%s %s\n", fields[1], fields[2])
++}

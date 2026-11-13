@@ -7,7 +7,8 @@ terminal service through a private shared ring. The terminal owns canonical/raw
 processing, echo and signal generation; kernel foreground/process authority is
 unchanged. Applications use their ordinary terminal descriptors, not raw keys.
 
-`USB_BOOT=1` enables this path; it is opt-in. The initial reviewed providers are
+The input/terminal services also serve PS/2-only builds. `USB_BOOT=1` enables
+the additional USB hardware transport; it is opt-in. The initial reviewed providers are
 QEMU's exact MSI-only qemu-xhci fixture and the explicit AZW N100 board handoff.
 Virtual USB fixtures exclude concurrent managed NIC grants. The explicit N100
 network profile supports its reviewed Realtek NIC alongside kernel USB/NVMe
@@ -93,10 +94,11 @@ output usages still prevent writing the report. See [HID 1.11](https://www.usb.o
 and [HID usage tables, LED page](https://www.usb.org/sites/default/files/hut1_12.pdf). Function keys, alternative layouts and more
 complex HID collections remain future work.
 
-With USB_BOOT enabled, the PS/2 IRQ worker publishes normalized keyboard snapshots
+The PS/2 IRQ worker publishes normalized keyboard snapshots
 into the same input-srv path, suppressing hardware typematic. Its initial
 snapshot carries six ordinary keys plus modifiers; PS/2 LED output is not yet
-implemented. Without USB_BOOT, the existing kernel PS/2 decoder remains active.
+implemented. Layout, navigation sequences and repeat always belong to input-srv;
+there is no separate kernel ASCII keymap for PS/2-only builds.
 
 ## Validation and native bring-up
 

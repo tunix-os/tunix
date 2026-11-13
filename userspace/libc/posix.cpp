@@ -3,8 +3,52 @@
 #include <dirent.h>
 #include <string.h>
 #include <signal.h>
+#include <termios.h>
+#include <tunix/terminal_settings.hpp>
 
 extern "C" {
+speed_t cfgetispeed(const termios* settings) {
+    return settings->c_ispeed;
+}
+
+speed_t cfgetospeed(const termios* settings) {
+    return settings->c_ospeed;
+}
+
+int cfsetispeed(termios* settings, speed_t speed) {
+    if (!tunix::terminal::valid_speed(speed)) {
+        errno = EINVAL;
+        return -1;
+    }
+    settings->c_ispeed = speed ? speed : settings->c_ospeed;
+    return 0;
+}
+
+int cfsetospeed(termios* settings, speed_t speed) {
+    if (!tunix::terminal::valid_speed(speed)) {
+        errno = EINVAL;
+        return -1;
+    }
+    settings->c_ospeed = speed;
+    return 0;
+}
+
+int cfsetspeed(termios* settings, speed_t speed) {
+    if (cfsetospeed(settings, speed))
+        return -1;
+    settings->c_ispeed = speed;
+    return 0;
+}
+
+void cfmakeraw(termios* settings) {
+    settings->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+    settings->c_oflag &= ~OPOST;
+    settings->c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    settings->c_cflag = (settings->c_cflag & ~(CSIZE | PARENB)) | CS8;
+    settings->c_cc[VMIN] = 1;
+    settings->c_cc[VTIME] = 0;
+}
+
 void bcopy(const void* source, void* destination, size_t bytes) {
     memmove(destination, source, bytes);
 }

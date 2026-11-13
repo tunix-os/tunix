@@ -1,4 +1,6 @@
 #pragma once
+typedef float float_t;
+typedef double double_t;
 
 /* Floating classification is type-generic and evaluates each operand once.
  * These compiler operations require no host libm or runtime CPU dispatch. */
@@ -30,6 +32,9 @@ extern "C" {
 #endif
 /** Split into same-signed integral/fractional parts, preserving signed zero. */
 double modf(double, double*);
+double fmod(double, double);
+double pow(double, double);
+double fabs(double);
 #ifdef __cplusplus
 }
 #endif

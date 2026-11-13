@@ -1,0 +1,13 @@
+# The native terminal is described by Tunix's terminfo, not an xterm profile.
+# /bin/sh and the embedded recovery environment remain BusyBox.
+PROMPT='tunix$ '
+HISTFILE=${HOME}/.zsh_history
+HISTSIZE=2000
+SAVEHIST=2000
+setopt APPEND_HISTORY
+bindkey -e
+
+# Use upstream ZLE/completion in userspace. Cache completion discovery in HOME;
+# the usual user ~/.zshrc can override any of these defaults.
+autoload -Uz compinit
+compinit -i -d ${HOME}/.zcompdump

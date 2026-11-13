@@ -25,6 +25,10 @@ int asprintf(char**, const char*, ...);
 int vsnprintf(char*, size_t, const char*, va_list);
 int sprintf(char*, const char*, ...);
 int vsprintf(char*, const char*, va_list);
+/** C/POSIX string scanning, including field widths, scansets and %m allocation.
+ * Locale-sensitive conversions currently use the C/POSIX character repertoire. */
+int sscanf(const char*, const char*, ...);
+int vsscanf(const char*, const char*, va_list);
 void perror(const char*);
 extern FILE* stdin;
 extern FILE* stdout;

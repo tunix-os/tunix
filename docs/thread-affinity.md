@@ -71,7 +71,7 @@ consumers; it does not describe all driver/background threads.
 
 | Worker | Placement and ownership |
 | --- | --- |
-| PS/2 decoder | Scheduler-managed; IRQ and sole decoder exchange bytes under the input spinlock. |
+| PS/2 transport | Scheduler-managed; IRQ and worker exchange scan codes under the input spinlock, then publish normalized keys to input-srv. |
 | AHCI port worker | Scheduler-managed; port ledger/mutex and controller publication lock retain ownership. |
 | xHCI runtime | Scheduler-managed; one consumer per controller owns command/event/transfer rings. IRQ only acknowledges and wakes. |
 | NVMe I/O worker | Scheduler-managed; `Queue&`/queue ID selects rings and ledgers. MSI-X target CPU and submitter-CPU lane selection remain independent. |

@@ -141,11 +141,10 @@ test-keyboard:
 
 .PHONY: test test-faults test-interrupts
 # Host tests exercise the production parser and allocator with synthetic maps.
-test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/ps2_decoder_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
+test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_DIR)/tests/console_test $(BUILD_DIR)/tests/xsavec_test $(BUILD_DIR)/tests/cpu_policy_test $(BUILD_DIR)/tests/xstate_test $(BUILD_DIR)/tests/memory_test $(BUILD_DIR)/tests/heap_test $(BUILD_DIR)/tests/acpi_test $(BUILD_DIR)/tests/deferred_test $(BUILD_DIR)/tests/timer_test
 	$(BUILD_DIR)/tests/thread_abi_test
 	$(BUILD_DIR)/tests/ldso_test
 	$(BUILD_DIR)/tests/user_regions_test
-	$(BUILD_DIR)/tests/ps2_decoder_test
 	$(BUILD_DIR)/tests/console_test
 	$(BUILD_DIR)/tests/xsavec_test
 	$(BUILD_DIR)/tests/cpu_policy_test
@@ -155,11 +154,6 @@ test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_
 	$(BUILD_DIR)/tests/acpi_test
 	$(BUILD_DIR)/tests/deferred_test
 	$(BUILD_DIR)/tests/timer_test
-
-$(BUILD_DIR)/tests/ps2_decoder_test: tests/ps2_decoder_test.cpp kernel/include/kernel/ps2_decoder.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
-	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
 
 $(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp kernel/include/kernel/format.hpp kernel/include/kernel/log.hpp \
   kernel/include/kernel/diagnostic.hpp \
@@ -717,8 +711,21 @@ $(BUILD_DIR)/tests/libc_format_test: tests/libc_format_test.cpp $(USER_FORMAT_OB
 	  -fno-sanitize-recover=all "$<" $(USER_FORMAT_OBJECTS) -lm -o "$@"
 
 .PHONY: test-libc-scan
-test-libc-scan: $(BUILD_DIR)/tests/libc_scan_test
+test: test-libc-math
+.PHONY: test-libc-math
+test-libc-math: $(BUILD_DIR)/tests/libc_math_test
+	$<
+$(BUILD_DIR)/tests/libc_math_test: tests/libc_math_test.cpp $(USER_MATH_OBJECTS)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all "$<" $(USER_MATH_OBJECTS) -ldl -lm -o "$@"
+test-libc-scan: $(BUILD_DIR)/tests/libc_scan_test $(BUILD_DIR)/tests/libc_sscanf_test
 	$(BUILD_DIR)/tests/libc_scan_test
+	$(BUILD_DIR)/tests/libc_sscanf_test
+$(BUILD_DIR)/tests/libc_sscanf_test: tests/libc_sscanf_test.cpp $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all "$<" $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) -lm -o "$@"
 $(BUILD_DIR)/tests/libc_scan_test: tests/libc_scan_test.cpp $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) userspace/libc/scan_internal.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

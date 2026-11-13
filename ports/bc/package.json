@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "name": "bc",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/bc/bc-1.08.1.tar.xz",
+    "sha256": "515430115b3334c636317503460a0950dff79940aa3259ce2c1aa67c2881d023"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "bison",
+    "flex"
+  ],
+  "dependencies": [
+    "readline"
+  ],
+  "configure_args": [
+    "--with-readline"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/bc/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/doc/bc.1",
+      "{destdir}/usr/share/man/man1/bc.1"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/doc/bc.info",
+      "{destdir}/usr/share/info/bc.info"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/doc/dc.1",
+      "{destdir}/usr/share/man/man1/dc.1"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/doc/dc.info",
+      "{destdir}/usr/share/info/dc.info"
+    ]
+  ],
+  "make_args": [
+    "SUBDIRS=lib bc dc"
+  ],
+  "install_args": [
+    "SUBDIRS=lib bc dc"
+  ]
+}

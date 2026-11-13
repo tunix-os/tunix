@@ -4,10 +4,14 @@
 #include <limits.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include "wait_internal.hpp"
 
 extern "C" int __tunix_environment_path(char*, size_t);
 
 namespace {
+tunix::sync::Lock system_lock;
+unsigned system_users;
+struct sigaction system_int, system_quit;
 constexpr short supported =
     POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
 
@@ -249,6 +253,82 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
 }
 
 extern "C" {
+void __tunix_system_prefork() {
+    system_lock.lock();
+}
+
+void __tunix_system_postfork(long result) {
+    if (!result) {
+        // Inherit the actual dispositions, but no vanished callers' leases.
+        system_users = 0;
+        __atomic_store_n(&system_lock.state, 0, __ATOMIC_RELEASE);
+    } else
+        system_lock.unlock();
+}
+
+int system(const char* command) {
+    if (!command)
+        return !access("/bin/sh", X_OK);
+    sigset_t block = 0, previous = 0, defaults = 0;
+    sigaddset(&block, SIGCHLD);
+    int error = pthread_sigmask(SIG_BLOCK, &block, &previous);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    // Only the process-wide ignore/restoration lease is shared. Independent
+    // shells and waits run concurrently, with no lock held over spawn or wait.
+    system_lock.lock();
+    if (!system_users) {
+        struct sigaction ignore{};
+        ignore.sa_handler = SIG_IGN;
+        if (sigaction(SIGINT, &ignore, &system_int))
+            error = errno;
+        else if (sigaction(SIGQUIT, &ignore, &system_quit)) {
+            error = errno;
+            sigaction(SIGINT, &system_int, nullptr);
+        }
+    }
+    if (!error) {
+        ++system_users;
+        if (system_int.sa_handler != SIG_IGN) sigaddset(&defaults, SIGINT);
+        if (system_quit.sa_handler != SIG_IGN) sigaddset(&defaults, SIGQUIT);
+    }
+    system_lock.unlock();
+    if (error) {
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        errno = error;
+        return -1;
+    }
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setsigmask(&attributes, &previous);
+    posix_spawnattr_setsigdefault(&attributes, &defaults);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    char shell[] = "sh", option[] = "-c";
+    char* arguments[] = {shell, option, const_cast<char*>(command), nullptr};
+    pid_t child;
+    extern char** environ;
+    error = posix_spawn(&child, "/bin/sh", nullptr, &attributes, arguments, environ);
+    posix_spawnattr_destroy(&attributes);
+    int status = -1;
+    if (!error) {
+        pid_t result;
+        do result = waitpid(child, &status, 0); while (result < 0 && errno == EINTR);
+        if (result < 0) { error = errno; status = -1; }
+    } else if (error == ENOENT || error == ENOEXEC || error == EACCES)
+        status = 127 << 8;
+    system_lock.lock();
+    if (!--system_users) {
+        sigaction(SIGINT, &system_int, nullptr);
+        sigaction(SIGQUIT, &system_quit, nullptr);
+    }
+    system_lock.unlock();
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    if (error) errno = error;
+    return status;
+}
+
 int posix_spawn(pid_t* p, const char* f, const posix_spawn_file_actions_t* a,
                 const posix_spawnattr_t* t, char* const v[], char* const e[]) {
     return spawn(false, p, f, a, t, v, e);

@@ -47,6 +47,8 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         (tree / name).chmod(0o755)
     (tree / 'tmp').chmod(0o1777)
     (tree / 'var/tmp').chmod(0o1777)
+    # Zsh's default HOME holds history and completion caches for the root user.
+    (tree / 'root').chmod(0o700)
     inventory = recovery_manifest.entries(shell, include_bash)
     for destination, (kind, source) in inventory.items():
         target = tree / destination
