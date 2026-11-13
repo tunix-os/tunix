@@ -53,6 +53,10 @@ with HID/layout/repeat in an authenticated userspace service and a private share
 link to the terminal. Applications retain ordinary terminal descriptors.
 [Userspace design](userspace.md) records the ABI, invariants and POSIX subset. The default scheduler
 is CPU-local EEVDF; `SCHED_POLICY=fifo` retains the original comparison policy.
+Cold private and ordinary POSIX/SysV shared pages use a default-on
+[VM-integrated compressed backing tier](vm-pages.md), coordinated with clean
+file/image eviction. Resident transport/DMA/CET backing remains excluded;
+runtime controls bound pool and worker costs. There is no disk swap yet.
 Immutable CPUID core/LLC groups are discovered at boot, with singleton fallback for unknown
 topology; placement now prefers idle physical cores and applies bounded LLC affinity.
 Native [thread affinity](thread-affinity.md) permits same-process placement within

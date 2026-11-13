@@ -113,6 +113,11 @@ public:
     // Excludes frames retained by the per-CPU frame caches.
     size_t free_pages() const;
 
+    /// Boot-map usable RAM, including allocated frames; unchanged by allocation.
+    size_t managed_pages() const {
+        return managed_;
+    }
+
     uint64_t limit() const {
         return limit_;
     }
@@ -145,6 +150,7 @@ private:
 
     uint32_t release_mask(uint64_t address, size_t count) const;
     uint64_t take_single(size_t shard, uint64_t minimum, uint64_t maximum);
+    size_t managed_ = 0;
     size_t words_ = 0;
     uint64_t limit_ = 0;
     uint64_t allocate_contiguous(size_t count, size_t alignment, uint64_t minimum,

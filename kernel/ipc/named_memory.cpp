@@ -110,7 +110,7 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
         if (!storage)
             return -TU_ENOMEM;
         name = new (storage) Name{};
-        name->object = user::create_shared(semaphore ? 4096 : 0, credentials.user.real, error);
+        name->object = user::create_shared(semaphore ? 4096 : 0, credentials.user.real, error, 16, true);
         if (!name->object) {
             memory::deallocate(name);
             return error;

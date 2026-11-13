@@ -461,3 +461,12 @@ extensions masked (zero hardware attempts, 2134 pauses, 411 worker/121 dispatche
 parks). Logs are `build/posix57-{host,ps-final,production-final,production-uefi,
 service-mwaitx,service-auto,service-masked,top}.log`. These are functional emulator
 results, not overhead benchmarks or new physical-hardware qualification.
+
+## Nonresident owned mappings (v4)
+
+`tunix_process_query_v4` keeps v3 metadata and adds `paged_bytes`, valid with
+`TU_PROCESS_PAGED_VALID`. It counts owned nonpresent PTE aliases, including tokens
+backed by resident RAM after a peer refault. Shared/fork aliases are counted per
+space, not as unique compressed physical storage. `top` shows PAGED-KiB and a
+separate global compressed-pool summary; [owned pages](vm-pages.md) explains the
+physical/logical accounting. V1/v2/v3 layouts and validity rules are unchanged.

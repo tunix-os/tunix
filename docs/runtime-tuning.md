@@ -43,6 +43,18 @@ authorized caller explicitly reapplies policy.
 | `vm.image_second_chances`, `vm.image_reclaim_scans` | Read-only PTEs | Hot image aliases observed/aged and cached image aliases inspected during reclaim probes |
 | `vm.image_fault_retries` | Read-only faults | Prepared image fills rejected by a changed/closed cache publication epoch |
 | `vm.reclaim_pages` | 0; 0–32768 pages | WRITE requests one synchronous bounded cache sweep without aging; zero does nothing. READ returns the last admitted budget, not reclaimed RAM. Skipped/pinned/failed pages can prevent progress; backend work runs outside the settings lock |
+| `vm.compress.enabled` | 1; 0–1 | New automatic/direct compression admission; stored pages survive disabling and remain readable. Explicit root sweeps remain available |
+| `vm.compress.pool_bytes` | 25% managed RAM; 0–64 TiB | Future pool physical allocation cap, including metadata; grows on demand. Shrink/zero preserves existing entries |
+| `vm.compress.workers` | 1 below 8 CPUs, 4 otherwise; 1–4 | Adaptive concurrency ceiling; scheduler-managed workers, no CPU pinning |
+| `vm.compress.scan_pages`, `vm.compress.budget_us` | 256 descriptors, 2000 us; 16–4096, 100–10000 | Per-turn scan/time checkpoints; a single alias transaction can exceed the time checkpoint |
+| `vm.compress.age_ms`, `vm.compress.reject_ms` | 250 ms, 5000 ms; 1–60000 each | Two age windows before cold admission; recent refaults extend protection. Poor-savings retry delay |
+| `vm.compress.min_saving` | 512 bytes; 128–3072 | Required per-page saving after size-class rounding, excluding pool startup/fragmentation |
+| `vm.compress.reclaim_pages` | 0; 0–32768 descriptors | One synchronous owned-page scan outside the settings gate; skips/busy pages count against work, and readback is the last budget |
+| `vm.compress.pageouts`, `vm.compress.restores`, `vm.compress.pool_used` | Read-only | Completed transitions and charged pool bytes, not unique process residency |
+| `vm.compress.logical_bytes`, `vm.compress.encoded_bytes`, `vm.compress.metadata_bytes`, `vm.compress.net_bytes` | Read-only bytes | Logical stored contents, encoded payload, in-pool metadata and nonnegative logical-minus-charged savings; descriptor/global VM overhead excluded |
+| `vm.compress.capacity_rejects`, `vm.compress.savings_rejects`, `vm.compress.alloc_failures`, `vm.compress.scans` | Read-only | Pool admission/codec/allocation rejections and examined descriptor budget |
+| `vm.compress.direct_attempts`, `vm.compress.direct_progress`, `vm.compress.waits`, `vm.compress.restore_failures`, `vm.compress.reserve_pages` | Read-only | Direct sweeps/proven free-frame progress, phase wait attempts, failed decodes/allocations and remaining emergency frames |
+| `vm.compress.pageout_ns`, `vm.compress.restore_ns`, `vm.compress.restore_max_ns`, `vm.compress.worker_ns`, `vm.compress.worker_cpu_ns` | Read-only ns | Cumulative successful pageout time, restore time/max, controller compression wall time and sampled CPU time. Wall intervals include preemption |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
 | `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |

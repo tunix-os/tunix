@@ -2713,3 +2713,21 @@ execution with concurrent fork/loader activity, disk-exec's 300-space/OOM/epoch/
 unmap/pin tests, both boot modes, LTO and the required/AUTO/masked service profiles.
 Requalify ordinary mapped ext2/FAT32 and device regressions after registry changes;
 use matched, sequential pinned startup comparisons for performance claims.
+
+
+## Compressed paging
+
+Read docs/vm-pages.md for owned-page identity, alias and resident-pin contracts,
+and docs/vm-compression-validation.md for qualification and performance results.
+The pager is VM-integrated; disk swap is a future tier.
+Pressure compression defaults enabled with a 25%-of-managed-RAM pool ceiling.
+Ordinary POSIX/SysV backing opts into paging; native service/driver transport stays
+wired. Read docs/vm-pages.md before changing shared slots or resize: retain stable
+Page references, validate extent generations, and pin partial boundaries before
+space closure. Whole removed tokens need no decode. V4 process paged_bytes counts
+logical nonpresent aliases, not unique physical pool storage. Run host codec/store
+sanitizers, test-compression-pressure, native userspace/SDK, ext2 truncate, USB,
+shared-resize, required/AUTO/masked waits and LTO/UEFI profiles after changes. Keep ordinary kernel code GPR-only and workers migratable. Never
+reclaim recursively from an allocator under VM/backend locks. Private wait pins
+belong to Space/VA as well as their original frame, so COW cannot bypass them.
+COW preparation must revalidate the exact leaf identity, not only VMA generation.

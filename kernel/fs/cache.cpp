@@ -2302,15 +2302,13 @@ bool start_writeback() {
                 const auto free = memory::pages.free_pages();
                 const auto reserve = unsigned(tuning::get(tuning::cache_free_pages));
                 const bool pressure = free < reserve;
-                if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
-                    (void)memory::trim_scratch();
                 collect_asynchronous_io();
                 (void)writeback_step(pressure);
                 const auto sampled = budget();
                 const auto target =
                     pressure_budget(free, __atomic_load_n(&frame_count, __ATOMIC_RELAXED), sampled,
                                     unsigned(tuning::get(tuning::cache_max_pages)), reserve);
-                if (pressure || target < sampled)
+                if (!pressure && target < sampled)
                     (void)reclaim(128, true);
                 if (target != sampled)
                     (void)configure(target);

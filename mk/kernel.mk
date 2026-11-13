@@ -30,6 +30,16 @@ KERNEL_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(KERNEL_CPP)) \
   $(patsubst %.S,$(BUILD_DIR)/%.o,$(KERNEL_ASM))
 GPR_OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(filter-out kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$(KERNEL_CPP)))
 MONOCYPHER_OBJS := $(BUILD_DIR)/third_party/monocypher/monocypher.o $(BUILD_DIR)/third_party/monocypher/monocypher-ed25519.o
+LZ4_OBJECT := $(BUILD_DIR)/third_party/lz4/lz4.o
+KERNEL_OBJS += $(LZ4_OBJECT)
+GPR_OBJS += $(LZ4_OBJECT)
+LZ4_FLAGS := -Ithird_party/lz4 -DLZ4_FREESTANDING=1 -DLZ4_memcpy=__builtin_memcpy \
+  -DLZ4_memmove=__builtin_memmove -DLZ4_memset=__builtin_memset
+$(BUILD_DIR)/kernel/mm/compression.o: CPPFLAGS += $(LZ4_FLAGS)
+$(LZ4_OBJECT): third_party/lz4/lz4.c third_party/lz4/lz4.h mk/kernel.mk $(BUILD_DIR)/kernel/flags
+	@mkdir -p "$(@D)"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(LZ4_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+
 KERNEL_OBJS += $(MONOCYPHER_OBJS)
 GPR_OBJS += $(MONOCYPHER_OBJS)
 $(BUILD_DIR)/kernel/security/service_verify.o: CPPFLAGS += -Ithird_party/monocypher

@@ -1,3 +1,6 @@
+#include <kernel/pager.hpp>
+#include <kernel/compression.hpp>
+#include <kernel/memory.hpp>
 #include "user_internal.hpp"
 #include <kernel/terminal.hpp>
 #include <kernel/x86_io.hpp>
@@ -643,12 +646,31 @@ bool fault(x86::InterruptFrame& frame) {
         x86::disable_interrupts();
         return true;
     }
+    if (memory_fault == FaultResult::allocation) {
+        // Bounded reclaim has failed. Terminate the faulting process rather than
+        // inventing an address-protection error or selecting an unrelated victim.
+        KLOG(error, "vm", "out of memory pid=%u address=%x free-pages=%u; terminating faulting process",
+             uint64_t(task->process->pid), frame.cr2, uint64_t(memory::pages.free_pages()));
+        const auto pool = vm::compressed::stats();
+        const auto pager = vm::pager::stats();
+        KLOG(error, "pager", "pool=%u cap=%u entries=%u savings-reject=%u cap-reject=%u alloc-fail=%u scans=%u direct=%u progress=%u",
+             pool.charged_bytes, vm::compressed::limit(), pool.entries, pool.rejected_savings,
+             pool.rejected_capacity, pool.allocation_failures, pager.scans,
+             pager.direct_attempts, pager.direct_progress);
+        terminate(*task->process, TU_SIGKILL);
+        x86::disable_interrupts();
+        return true;
+    }
     const int signo = frame.vector == 0 || frame.vector == 16 || frame.vector == 19 ? TU_SIGFPE
                       : frame.vector == 6                                           ? TU_SIGILL
                       : frame.vector == 3 || frame.vector == 1                      ? TU_SIGTRAP
                       : frame.vector == 17 || memory_fault == FaultResult::backing_eof ||
                             memory_fault == FaultResult::backing_allocation          ? TU_SIGBUS
                                                                                     : TU_SIGSEGV;
+    if (signo == TU_SIGBUS)
+        KLOG(error, "pager", "backed fault pid=%u vector=%u reason=%u address=%x rip=%x free-pages=%u pool-cap=%u",
+             uint64_t(task->process->pid), frame.vector, uint64_t(memory_fault), frame.cr2, frame.rip,
+             uint64_t(memory::pages.free_pages()), vm::compressed::limit());
     const auto a = action(*task->process, signo);
     if ((task->mask & bit(signo)) || a.handler <= 1)
         terminate(*task->process, signo);

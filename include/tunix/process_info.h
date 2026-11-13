@@ -109,6 +109,24 @@ struct tunix_process_query_v3 {
     uint64_t reserved[2];
     struct tunix_process_info_v3 records[TU_PROCESS_INFO_BATCH];
 };
+/** V4 adds logical nonresident owned aliases. This is not unique physical
+ * compressed storage: fork/shared aliases can count the same page, and a peer
+ * may already have restored its backing. Pool sysctls report actual RAM. */
+#define TU_PROCESS_INFO_VERSION_4 4
+enum { TU_PROCESS_PAGED_VALID = 1024 };
+struct tunix_process_info_v4 {
+    struct tunix_process_info_v3 base;
+    uint64_t paged_bytes;
+};
+struct tunix_process_query_v4 {
+    uint32_t version, bytes;
+    uint64_t after, limit;
+    int32_t pid;
+    uint32_t count;
+    uint64_t reserved[2];
+    struct tunix_process_info_v4 records[TU_PROCESS_INFO_BATCH];
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -116,6 +134,7 @@ int tunix_process_query(struct tunix_process_query*);
 int tunix_system_query(struct tunix_system_info*);
 int tunix_process_query_v2(struct tunix_process_query_v2*);
 int tunix_process_query_v3(struct tunix_process_query_v3*);
+int tunix_process_query_v4(struct tunix_process_query_v4*);
 int tunix_system_query_v2(struct tunix_system_info_v2*);
 #ifdef __cplusplus
 }

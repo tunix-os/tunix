@@ -138,11 +138,16 @@ bootstrap VM tests check lazy residency, independent fork growth and collisions.
 Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable
 ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
 Backing metadata is shared across fork/splits; resident frames belong to
-reference-counted PTEs. Fork shares resident pages COW; untouched pages remain
-absent. No swap or anonymous-page reclaim is implemented. Regular ext2/FAT32 mappings
+reference-counted PTEs with stable owned-page identities and explicit aliases.
+Fork shares resident pages COW; untouched pages remain absent. See
+[owned pages and residency](vm-pages.md) for fault preparation, compressed paging
+and wait pins. Automatic pressure compression covers ordinary private and POSIX/
+SysV shared pages; service/driver transport and CET backing remain wired. Disk
+swap is unimplemented. Regular ext2/FAT32 mappings
 share canonical reclaimable file pages; MAP_PRIVATE writes use anonymous COW.
 See [file mapping contracts](vm-cache.md). Anonymous allocation failure becomes
-SIGSEGV; file EOF faults deliver SIGBUS.
+SIGKILL after bounded reclaim, with an OOM diagnostic; file EOF/I/O faults
+deliver SIGBUS. Guard and permission faults retain SIGSEGV.
 
 A writer-preferring sleeping topology lock protects region/ancestor lifetimes.
 Uncontended readers use per-CPU counters; their lease tokens retain the original

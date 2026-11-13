@@ -1,0 +1,231 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+namespace kernel::vm::compressed {
+struct Handle;
+}
+
+namespace kernel::cache {
+class FramePin;
+}
+
+namespace kernel::user {
+struct Space;
+}
+
+namespace kernel::user::owned {
+/** Residency admission is serialized by the descriptor's short lock. Waiters
+ * own logical references and release VM/backend locks before parking. */
+enum class State : uint8_t { resident, isolating, compressed, restoring };
+enum class Kind : uint8_t { unclassified, anonymous, shared, wired };
+
+/** Typed nonpresent backing locator. Permission and COW decisions come from
+ * retained VM/page ownership, never from the payload's apparent physical bits.
+ * Distinct from zero-fill (0) and clean-image markers (bit 52). */
+struct Entry {
+    static constexpr uint64_t maximum_locator = (uint64_t(1) << 51) - 1;
+    static constexpr uint64_t payload = maximum_locator << 1;
+    static constexpr uint64_t compressed = uint64_t(1) << 53;
+    static constexpr uint64_t transition = uint64_t(1) << 54;
+
+    static constexpr uint64_t encode(uint64_t identity, bool busy = false) {
+        return identity && identity <= maximum_locator
+                   ? (identity << 1) | (busy ? transition : compressed)
+                   : 0;
+    }
+
+    static constexpr uint64_t locator(uint64_t value) {
+        const auto tag = value & ~payload;
+        return (tag == compressed || tag == transition) && (value & payload)
+                   ? (value & payload) >> 1
+                   : 0;
+    }
+};
+
+/** Observational state, not a lifetime lease. Mapping count excludes transient
+ * pins and object ownership. Identity remains unchanged across COW-free sharing. */
+struct Info {
+    uint64_t identity = 0;
+    unsigned references = 0, mappings = 0, pins = 0;
+    Kind kind = Kind::unclassified;
+    State state = State::resident;
+};
+
+/// Adopt a zeroed owned physical page on success; caller retains it on failure.
+bool create(uint64_t physical);
+/// Transfer a canonical cache loan; returns zero without transfer on failure.
+uint64_t adopt_cache(cache::FramePin&&);
+bool cached(uint64_t physical);
+bool exclusive(uint64_t physical);
+void retain(uint64_t physical);
+/// Drop an ownership reference; final release requires no published aliases/pins.
+void release(uint64_t physical);
+bool seal_shadow(uint64_t physical);
+/// Acquire resident backing through an existing PTE/object lease; unpin() drops it.
+bool pin(uint64_t physical);
+bool pinned(uint64_t physical);
+/** Reserve/publish an owned alias before its PTE. Caller owns the space topology
+ * and a frame reference. Failure has no effects; this does not add a frame ref.
+ * Cache-backed aliases use their cache object's existing reverse-map registry. */
+bool map(uint64_t physical, Space&, uintptr_t address, bool pageable, bool* blocked = nullptr);
+/// Withdraw an alias after the PTE/shootdown; drops no ownership reference.
+void unmap(uint64_t physical, Space&, uintptr_t address);
+/// Capture descriptor before alias removal; drop its PTE ref without a stale-PFN lookup.
+void unmap_and_release(uint64_t physical, Space&, uintptr_t address);
+/// Drop a resident physical pin and its reference through one captured descriptor.
+void unpin(uint64_t physical);
+bool inspect(uint64_t physical, Info&);
+bool mapped(uint64_t physical, const Space&, uintptr_t address);
+
+/** Stable descriptor. A nonpresent PTE owns a logical reference to this object;
+ * its internal opaque token is never an application handle or mutation right. */
+struct Page;
+/// Classify unpublished ordinary shared backing; transport defaults remain wired.
+void shared(Page&, bool pageable);
+void retain(Page&);
+void release(Page&);
+
+/** Movable owning descriptor lease, independent of residency. Call pin() before
+ * accessing resident bytes; observing resident() alone is not a physical pin. */
+class Ref {
+    Page* page_ = nullptr;
+
+public:
+    Ref() = default;
+
+    explicit Ref(Page* adopted) : page_(adopted) {}
+
+    Ref(const Ref&) = delete;
+    Ref& operator=(const Ref&) = delete;
+
+    Ref(Ref&& other) : page_(other.page_) {
+        other.page_ = nullptr;
+    }
+
+    Ref& operator=(Ref&& other) {
+        if (this != &other) {
+            if (page_)
+                release(*page_);
+            page_ = other.page_;
+            other.page_ = nullptr;
+        }
+        return *this;
+    }
+
+    ~Ref() {
+        if (page_)
+            release(*page_);
+    }
+
+    Page* get() const {
+        return page_;
+    }
+
+    Page& operator*() const {
+        return *page_;
+    }
+
+    explicit operator bool() const {
+        return page_ != nullptr;
+    }
+};
+
+Ref reference(uint64_t physical);
+/// Requires the protected PTE's existing reference, normally under VM topology.
+Page* entry_page(uint64_t entry);
+uint64_t entry(Page&);
+uint64_t resident(Page&);
+State state(Page&);
+void wait(Page&); ///< Owning lease required; no VM/backend locks on entry.
+bool pin(Page&, bool acquire);
+bool map(Page&, Space&, uintptr_t address, bool pageable, bool* blocked = nullptr);
+void unmap(Page&, Space&, uintptr_t address);
+Info inspect(Page&);
+
+/** Scoped resident backing, separate from a logical Ref. Acquisition may fail
+ * while an operation has closed residency admission; wait only after VM unlock. */
+class Pin {
+    Page* page_ = nullptr;
+
+public:
+    Pin() = default;
+
+    explicit Pin(Page& page) {
+        if (pin(page, true))
+            page_ = &page;
+    }
+
+    Pin(const Pin&) = delete;
+    Pin& operator=(const Pin&) = delete;
+
+    Pin(Pin&& other) : page_(other.page_) {
+        other.page_ = nullptr;
+    }
+
+    Pin& operator=(Pin&& other) {
+        if (this != &other) {
+            if (page_) {
+                pin(*page_, false);
+                release(*page_);
+            }
+            page_ = other.page_;
+            other.page_ = nullptr;
+        }
+        return *this;
+    }
+
+    ~Pin() {
+        if (page_) {
+            pin(*page_, false);
+            release(*page_);
+        }
+    }
+
+    explicit operator bool() const {
+        return page_ != nullptr;
+    }
+
+    uint64_t physical() const {
+        return page_ ? resident(*page_) : 0;
+    }
+};
+
+struct Scan {
+    unsigned bucket = 0;
+    uint64_t physical = 0;
+};
+
+Ref next(Scan&); ///< Bounded caller work budget; an exhausted scan must be reset explicitly.
+
+struct Alias {
+    Space* space;
+    uintptr_t address;
+};
+
+struct Cursor {
+    void* next = nullptr;
+    bool started = false;
+};
+
+/** Close new aliases/pins and retain existing storage. Caller owns an operation lease beyond logical mapping references. No VM locks on entry. */
+bool isolate(Page&, uint64_t* physical = nullptr);
+/// Pressure aging only; force sweeps may bypass time, never pin/ownership checks.
+bool cold(Page&, uint64_t now, uint64_t interval);
+void young(Page&, uint64_t now);
+void backoff(Page&, uint64_t until);
+/// Up to capacity retained spaces. Caller releases them after VM work, outside locks.
+unsigned snapshot(Page&, Cursor&, Alias*, unsigned capacity, bool& stale);
+void abandon(Page&); ///< Reopen residency; already withdrawn tokens can refault old RAM.
+/// Consume encoded backing only on success; all accessible aliases must be withdrawn.
+bool compressed(Page&, vm::compressed::Handle*);
+/// Begin one restore operation; returned encoded handle is additionally retained.
+vm::compressed::Handle* begin_restore(Page&);
+void finish_restore(Page&, uint64_t physical); ///< Adopt a raw frame into the same descriptor.
+void abandon_restore(Page&);
+
+#if TUNIX_SELF_TESTS
+/// Bootstrap tests only. SIZE_MAX restores ordinary allocation; only alias overflow uses it.
+void test_alias_budget(size_t);
+#endif
+}

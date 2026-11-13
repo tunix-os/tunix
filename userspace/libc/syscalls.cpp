@@ -1342,6 +1342,10 @@ extern "C" int tunix_process_query_v3(struct tunix_process_query_v3* query) {
     return call(TU_PROCESS_QUERY, reinterpret_cast<long>(query));
 }
 
+extern "C" int tunix_process_query_v4(struct tunix_process_query_v4* query) {
+    return call(TU_PROCESS_QUERY, reinterpret_cast<long>(query));
+}
+
 extern "C" int tunix_system_query_v2(struct tunix_system_info_v2* query) {
     return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
 }

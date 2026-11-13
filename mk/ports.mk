@@ -22,9 +22,9 @@ endif
 .PHONY: test-sdk test-sdk-uefi test-sdk-tools
 test-sdk-tools: sdk
 	$(PYTHON) tests/sdk_test.py --sdk "$(SDK_DIR)"
-test-sdk test-sdk-uefi: sdk
+test-sdk test-sdk-uefi test-compression-pressure: sdk
 	+$(PYTHON) tools/ports.py stage --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi)
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure)
 
 # PIC and executable objects have independent flag stamps and build directories.
 # The recursive native-libc target reuses the normal C/import/IFUNC rules.
@@ -45,3 +45,5 @@ $(BUILD_DIR)/tests/image_layout_test: tests/image_layout_test.cpp include/tunix/
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
+
+.PHONY: test-compression-pressure

@@ -145,6 +145,9 @@ def main():
                             args.affinity_report.write_text(json.dumps(affinity, indent=2)+'\n')
                         print("PASS: raw disk boot produced expected serial result")
                         return
+                    if b"[panic]" in plain_output:
+                        raise SystemExit("Guest panic before expected result.\nSerial:\n" +
+                                         output.decode(errors="replace"))
                     if process.poll() is not None:
                         break
                     time.sleep(0.1)

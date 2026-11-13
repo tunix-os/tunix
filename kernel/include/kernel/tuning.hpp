@@ -57,10 +57,43 @@ enum Key : unsigned {
     image_reclaim,
     image_reclaim_age,
     reclaim_pages,
+    compression_pool_bytes,
+    compression_reclaim_pages,
+    compression_pageouts,
+    compression_restores,
+    compression_pool_used,
+    compression_enabled,
+    compression_workers,
+    compression_scan_pages,
+    compression_age_ms,
+    compression_min_saving,
+    compression_budget_us,
+    compression_reject_ms,
+    compression_logical_bytes,
+    compression_metadata_bytes,
+    compression_encoded_bytes,
+    compression_net_bytes,
+    compression_capacity_rejects,
+    compression_savings_rejects,
+    compression_alloc_failures,
+    compression_scans,
+    compression_direct_attempts,
+    compression_direct_progress,
+    compression_worker_ns,
+    compression_reserve_pages,
+    compression_pageout_ns,
+    compression_restore_ns,
+    compression_restore_max_ns,
+    compression_waits,
+    compression_restore_failures,
+    compression_worker_cpu_ns,
+
     count
 };
 
 uint64_t get(Key);
+/// Single boot caller, before userspace; publish RAM/topology-derived defaults.
+void compression_defaults(uint64_t pool_bytes, unsigned workers);
 void reclaimed_metadata();
 void domain_wait(uint64_t ns);
 void domain_reader(unsigned active);

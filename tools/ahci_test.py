@@ -107,12 +107,15 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial, benchmark=False):
+def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
         ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
+        ('sdk-compression', 'SDK compressed paging execution fork roundtrip passed'),
     ]
+    if pressure:
+        commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
     results = []
     for program, marker in commands:
         start = serial.stat().st_size
@@ -123,8 +126,10 @@ def exercise_sdk_shell(qmp, serial, benchmark=False):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or '[panic]' in observed:
+            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or 'SDK compression failure' in observed or 'SDK pressure failure' in observed or '[panic]' in observed:
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
+            if 'tunix$ ' in observed and marker not in observed:
+                raise RuntimeError('SDK program exited without its success marker: ' + observed)
             if marker in observed and 'tunix$ ' in observed:
                 print('PASS: native SDK ' + program)
                 results.append(observed)
@@ -331,7 +336,7 @@ def run(args):
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(args.memory_mib) + 'M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
@@ -462,11 +467,17 @@ def run(args):
                             input_done = 'keytest: received: storage' in text
                         if input_done:
                             if args.sdk_smoke:
+                                if args.sysctl:
+                                    from httpget_fixture import guest_command
+                                    for setting in args.sysctl:
+                                        name, value = setting.split('=', 1)
+                                        guest_command(qmp, serial, 'sysctl ' + setting,
+                                                      name + ' = ' + str(int(value)))
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark)
+                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark, args.sdk_pressure)
                                 if args.sdk_benchmark:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
@@ -477,7 +488,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer:
+                                if not peer and not args.sdk_pressure:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -493,7 +504,7 @@ def run(args):
                                     if args.httpget_ipv6:
                                         httpget_fixture.exercise6(qmp, serial, args.http_port, args.httpget_profile)
                                     else:
-                                        httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
+                                        httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, () if args.sdk_smoke else args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
@@ -705,6 +716,8 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-capture', action='store_true', help='Capture NIC packets without performance profiling')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
+    parser.add_argument('--memory-mib', type=int, default=1024, choices=range(128, 65537))
+    parser.add_argument('--sdk-pressure', action='store_true')
     parser.add_argument('--sdk-smoke', action='store_true')
     parser.add_argument('--sdk-benchmark', action='store_true',
                         help='time repeated native dynamic execs with verified vCPU placement')
@@ -718,7 +731,7 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

@@ -1,11 +1,14 @@
 #pragma once
 #include <kernel/virtual_memory.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/user_regions.hpp>
 #include <kernel/vfs_image.hpp>
 
 namespace kernel::vfs { struct File; }
 namespace kernel::file_pages { struct Source; }
+namespace kernel::user::owned { struct Page; }
+namespace kernel::vm::compressed { struct Scratch; }
 namespace kernel::user {
 constexpr uintptr_t bottom = 0x10000;
 constexpr uintptr_t top = 0x00007ffffffff000ull;
@@ -46,11 +49,14 @@ struct Space {
     uint64_t root = 0; ///< Kernel-side page-table root physical address.
     uint64_t user_root = 0; ///< Shared lower tables, private restricted supervisor tables.
     unsigned references = 1;
+    SpinLock resident_pin_lock; ///< Short residency reservations, ordered after topology.
+    ObjectIndex resident_pins; ///< VA-keyed wait/monitor pins survive private COW replacement.
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     unsigned service_reservations = 0; ///< Includes inert addresses; bounded until VM teardown.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
+    size_t paged_count = 0; ///< Nonpresent owned aliases; includes resident backing in peer spaces.
     size_t mmio_pages = 0; ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
 
     size_t resident_pages() const {
@@ -151,6 +157,11 @@ bool image_mapping_self_test(const vfs::Image&);
  * removed PTEs, marker refaults, second chances, reclaim scans and epoch retries.
  * Event counts are not unique physical-page or resident-RAM measurements. */
 uint64_t image_metric(unsigned);
+/** Transactional private-page pageout. Caller owns a logical page lease and a
+ * resident codec workspace, without VM/backend locks. Zero means backing moved
+ * to the compressed pool; negative errno preserves contents; withdrawn aliases may refault resident RAM. */
+long compress_owned_page(owned::Page&, vm::compressed::Scratch&, bool age = false);
+
 enum class FileRevoke { write_protect, evict, truncate };
 /// Caller owns the file domain; closes map publication and completes shootdowns.
 /// write_protect/evict use logical page ranges. truncate uses first as byte EOF
@@ -167,7 +178,9 @@ long sync_file_range(Space&, uintptr_t address, size_t bytes);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit = 16);
+/** Native transport defaults to resident backing. Ordinary POSIX/SysV objects
+ * explicitly opt into paging; mapping flags alone do not establish eligibility. */
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit = 16, bool pageable = false);
 void retain_shared(SharedObject& object);
 void release_shared(SharedObject& object);
 size_t shared_size(const SharedObject& object);
@@ -199,6 +212,10 @@ long unmap_checked(Space& space, uintptr_t address, size_t bytes);
 /**
  * Shared keys retain object/frame lifetime independently of the admitting VA.
  */
+struct ResidentPin;
+/// Residency observation under the pin index; caller retains the space/topology.
+bool resident_pinned(Space&, uintptr_t address);
+
 struct FutexKey {
     Space* space = nullptr;
     SharedObject* object = nullptr;
@@ -206,8 +223,9 @@ struct FutexKey {
     uint64_t offset = 0;
     const uint32_t* word = nullptr;
     bool wide = false;
-    uint64_t frame = 0; ///< Shared alias or temporary cached-PTE pin, retired after unsubscription.
-    Backing* pinned_backing = nullptr; ///< Keeps cache source/lease alive through a private wait.
+    uint64_t frame = 0; ///< Original frame pin, retired after wait/monitor unsubscription.
+    ResidentPin* resident_pin = nullptr; ///< VA reservation follows COW to its replacement frame.
+    Backing* pinned_backing = nullptr; ///< Keeps original source/lease alive through a private wait.
     SharedObject* backing_object = nullptr; ///< Also retained for PRIVATE keys on shared storage.
     FutexKey* previous = nullptr;
     FutexKey* next = nullptr;
@@ -243,7 +261,7 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
-enum class FaultResult { resolved, unmapped, protection, backing_eof, backing_allocation, allocation };
+enum class FaultResult { resolved, unmapped, protection, backing_eof, backing_allocation, allocation, retry };
 /// Typed page-fault outcome; checked copies continue to return failure to their caller.
 FaultResult resolve_fault_result(Space& space, uintptr_t address, uint64_t error);
 bool resolve_fault(Space& space, uintptr_t address, uint64_t error);

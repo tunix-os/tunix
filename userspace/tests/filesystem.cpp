@@ -155,6 +155,9 @@ void file_mapping_tests() {
     }
     MAP_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     c[4097] = 99;
+    c[8192] = 111; // A whole beyond-EOF private page must retire without decoding.
+    for (unsigned sweep = 0; sweep < 32; ++sweep)
+        cache_setting("vm.compress.reclaim_pages", true, 4096);
     MAP_CHECK(!ftruncate(fd, 4097));
     MAP_CHECK(c[0] == 55 && c[4096] == 42 && c[4097] == 0);
     child = fork();

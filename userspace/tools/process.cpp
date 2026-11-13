@@ -1,5 +1,6 @@
 #include <tunix/hardware_info.h>
 #include <tunix.h>
+#include <tunix/sysctl.h>
 #include <tunix/process_info.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@ struct Row {
     tunix_process_info_v2 info;
     uint64_t permille;
     bool measured;
+    uint64_t paged;
 };
 
 Row rows[limit], previous[limit];
@@ -59,12 +61,12 @@ struct Terminal {
 };
 
 bool snapshot() {
-    struct tunix_process_query_v2 query{};
-    query.version = 2;
+    struct tunix_process_query_v4 query{};
+    query.version = 4;
     query.bytes = sizeof(query);
     count = 0;
     do {
-        if (tunix_process_query_v2(&query)) {
+        if (tunix_process_query_v4(&query)) {
             perror("process query");
             return false;
         }
@@ -73,14 +75,14 @@ bool snapshot() {
                 fprintf(stderr, "process snapshot exceeds 4096 records\n");
                 return false;
             }
-            rows[count++] = {query.records[i], 0, false};
+            rows[count++] = {query.records[i].base.base, 0, false, query.records[i].paged_bytes};
         }
     } while (query.count);
     return true;
 }
 
 void output(int pid) {
-    puts("  PID  PPID   UID STATE     CPU%    RSS-KiB COMMAND");
+    puts("  PID  PPID   UID STATE     CPU%    RSS-KiB  PAGED-KiB COMMAND");
     unsigned shown = 0;
     for (unsigned i = 0; i < count; ++i) {
         auto& r = rows[i];
@@ -101,15 +103,36 @@ void output(int pid) {
                             : p.state == TU_PROCESS_STOPPED ? "stop"
                             : p.state == TU_PROCESS_EXITING ? "exit"
                                                             : "live";
-        char cpu[32] = "-", rss[32] = "-";
+        char cpu[32] = "-", rss[32] = "-", paged[32] = "-";
         if (r.measured)
             snprintf(cpu, sizeof(cpu), "%llu.%llu", (unsigned long long)(r.permille / 10),
                      (unsigned long long)(r.permille % 10));
         if (p.valid & TU_PROCESS_RSS_VALID)
             snprintf(rss, sizeof(rss), "%llu", (unsigned long long)(r.info.resident_bytes / 1024));
-        printf("%5d %5d %5u %-6s %8s %10s %s\n", p.pid, p.ppid, p.euid, state, cpu, rss,
+        if (p.valid & TU_PROCESS_PAGED_VALID)
+            snprintf(paged, sizeof(paged), "%llu", (unsigned long long)(r.paged / 1024));
+        printf("%5d %5d %5u %-6s %8s %10s %10s %s\n", p.pid, p.ppid, p.euid, state, cpu, rss, paged,
                (p.valid & TU_PROCESS_NAME_VALID) ? name : "-");
     }
+}
+
+void pool_summary() {
+    const char* names[] = {"vm.compress.pool_used", "vm.compress.logical_bytes",
+                           "vm.compress.net_bytes"};
+    uint64_t values[3]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        tunix_sysctl_request r{};
+        r.version = TUNIX_SYSCTL_VERSION;
+        r.bytes = sizeof(r);
+        r.operation = TU_SYSCTL_READ;
+        strcpy(r.name, names[i]);
+        if (tunix_sysctl(&r))
+            return;
+        values[i] = r.value / 1024;
+    }
+    printf("compressed: %llu KiB RAM, %llu KiB logical, %llu KiB net saved\n",
+           (unsigned long long)values[0], (unsigned long long)values[1],
+           (unsigned long long)values[2]);
 }
 
 bool number(const char* text, unsigned& out) {
@@ -301,6 +324,7 @@ extern "C" int main(int argc, char** argv) {
             printf("\033[H\033[2J");
         printf("top: sample %u (100%% = one CPU; IRQ excluded)%s\n", sample + 1,
                interactive ? " q quit P/M sort" : "");
+        pool_summary();
         output(pid);
         if (fflush(stdout))
             return 1;

@@ -102,7 +102,7 @@ long sysv_memory_get(int key, size_t bytes, unsigned flags) {
             if (storage) {
                 candidate = new (storage) Segment{};
                 candidate->object =
-                    user::create_shared(bytes, credentials.user.real, creation_error);
+                    user::create_shared(bytes, credentials.user.real, creation_error, 16, true);
                 if (!candidate->object) {
                     memory::deallocate(candidate);
                     candidate = nullptr;

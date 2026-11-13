@@ -2709,3 +2709,29 @@ test-network-ipv6-sockets: $(BUILD_DIR)/tests/network_ipv6_socket_test
 $(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie $< -pthread -o $@
+
+# The actual packed-store/codec implementation, with order-zero host allocation
+# hooks and independent system liblz4 interoperability. No mock storage policy.
+.PHONY: test-compression
+test: test-compression
+test-compression: $(BUILD_DIR)/tests/compression_test
+	$(BUILD_DIR)/tests/compression_test
+
+$(BUILD_DIR)/tests/compression_lz4.o: third_party/lz4/lz4.c third_party/lz4/lz4.h
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -O2 -g $(LZ4_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -c "$<" -o "$@"
+
+$(BUILD_DIR)/tests/compression_test: tests/compression_test.cpp kernel/mm/compressed_store.cpp kernel/mm/compression.cpp kernel/include/kernel/compression.hpp $(BUILD_DIR)/tests/compression_lz4.o
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/lz4 \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -pthread tests/compression_test.cpp \
+	  kernel/mm/compressed_store.cpp kernel/mm/compression.cpp $(BUILD_DIR)/tests/compression_lz4.o -ldl -o "$@"
+
+.PHONY: test-compression-tsan
+test-compression-tsan:
+	@mkdir -p "$(BUILD_DIR)/tests"
+	$(HOST_CC) -O1 -g $(LZ4_FLAGS) -fsanitize=thread -c third_party/lz4/lz4.c -o "$(BUILD_DIR)/tests/compression_lz4_tsan.o"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/lz4 \
+	  -fsanitize=thread -fno-pie -no-pie -pthread tests/compression_test.cpp \
+	  kernel/mm/compressed_store.cpp kernel/mm/compression.cpp "$(BUILD_DIR)/tests/compression_lz4_tsan.o" -ldl -o "$(BUILD_DIR)/tests/compression_tsan"
+	"$(BUILD_DIR)/tests/compression_tsan"

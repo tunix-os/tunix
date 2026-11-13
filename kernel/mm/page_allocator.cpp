@@ -102,6 +102,7 @@ uint64_t PageAllocator::take_single(size_t id, uint64_t minimum, uint64_t maximu
 // Build eligibility in two passes: usable regions add pages, then reserved
 // regions remove them. Reserved firmware entries win even if maps overlap.
 void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
+    managed_ = 0;
     for (size_t i = 0; i < words_; ++i) {
         eligible_[i] = 0;
         used_[i] = 0;
@@ -143,8 +144,10 @@ void PageAllocator::populate(const BootInfo& boot, Range kernel, Range info) {
             if (address < 0x100000 || overlaps(range, kernel) || overlaps(range, info) ||
                 boot.overlaps_module(range) || boot.overlaps_framebuffer(range))
                 eligible_[word] &= ~mask;
-            else
+            else {
+                ++managed_;
                 ++shards_[shard_for(word)].free;
+            }
         }
     }
 }

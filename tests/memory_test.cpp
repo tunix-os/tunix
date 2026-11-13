@@ -378,6 +378,7 @@ void allocator_tests() {
         allocated.push_back(address);
     }
     assert(allocated.size() == 8 && allocator.free_pages() == 0);
+    assert(allocator.managed_pages() == 8);
     assert(!allocator.allocate());
     assert(!allocator.release(allocated[0] + 1));
     for (auto address : allocated) {

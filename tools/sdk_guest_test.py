@@ -11,6 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--uefi', action='store_true')
+    parser.add_argument('--pressure', action='store_true')
     args = parser.parse_args()
     build = args.build_dir.resolve()
     vm = build / 'ports-vm'
@@ -25,7 +26,8 @@ def main():
                     '--executables', str(vm / 'userspace'), '--disk',
                     str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
                     '--output', str(vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')),
-                    *(['--uefi'] if args.uefi else [])], check=True)
+                    *(['--uefi'] if args.uefi else []),
+                    *(['--sdk-pressure', '--memory-mib', '256'] if args.pressure else [])], check=True)
     if (build / 'ports-root/usr/bin/bash').exists():
         serial = next((vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')).glob('*.serial'))
         if 'SDK packaged Bash passed' not in serial.read_text():

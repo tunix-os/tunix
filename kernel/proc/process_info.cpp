@@ -56,12 +56,20 @@ tunix_process_info& base_record(tunix_process_info_v3& out) {
     return out.base.base;
 }
 
+tunix_process_info& base_record(tunix_process_info_v4& out) {
+    return out.base.base.base;
+}
+
 template <class Record> tunix_process_info_v3* metadata(Record&) {
     return nullptr;
 }
 
 tunix_process_info_v3* metadata(tunix_process_info_v3& out) {
     return &out;
+}
+
+tunix_process_info_v3* metadata(tunix_process_info_v4& out) {
+    return &out.base;
 }
 
 void sample_time(tunix_process_info&, process::Process&, uint64_t) {}
@@ -89,6 +97,16 @@ void sample_time(tunix_process_info_v3& out, process::Process& owner, uint64_t n
 
 void sample_memory(tunix_process_info_v3& out, const Space& space) {
     sample_memory(out.base, space);
+}
+
+void sample_time(tunix_process_info_v4& out, process::Process& owner, uint64_t now) {
+    sample_time(out.base, owner, now);
+}
+
+void sample_memory(tunix_process_info_v4& out, const Space& space) {
+    sample_memory(out.base, space);
+    out.paged_bytes = __atomic_load_n(&space.paged_count, __ATOMIC_RELAXED) * 4096;
+    out.base.base.base.valid |= TU_PROCESS_PAGED_VALID;
 }
 
 // Bounded scan under membership protection. A runnable witness is sufficient;
@@ -231,6 +249,8 @@ long process_query(uintptr_t address) {
         return query_version<struct tunix_process_query_v2, 2>(address);
     if (header[0] == 3 && header[1] == sizeof(struct tunix_process_query_v3))
         return query_version<struct tunix_process_query_v3, 3>(address);
+    if (header[0] == 4 && header[1] == sizeof(struct tunix_process_query_v4))
+        return query_version<struct tunix_process_query_v4, 4>(address);
     return -TU_EINVAL;
 }
 }

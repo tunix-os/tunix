@@ -1094,3 +1094,15 @@ Linux IPv6 fetch, SHA-256
 `a0c66a1fe046f008b6db9584d05347dd8ded2b78250851b61d3861c213ac361e`.
 Temporary DHCP/DNS/HTTP peers and native test files were removed afterward;
 the installed profile retains ordinary SLAAC/RA DNS and the Linux default boot.
+
+## VM compressed paging (2026-11-12)
+
+The full-LTO ext2-root profile passed real userspace compression/refault and
+fork/COW checks: 227 page-outs and 53 restores, with concurrent hot readers.
+USB input, Realtek HTTP transfer, v4 `top` accounting and clean ACPI reboot remained
+functional. Linux verified persisted logs, matching downloaded bytes and a clean
+offline ext2 check. Common TSC again refused admission; ACPI-PM fallback remained
+active. This run does not add required-WAITPKG or sustained physical-pressure
+performance evidence. See [compressed paging qualification](vm-compression-validation.md)
+for payload identity, pool statistics, KVM pressure coverage and matched startup
+measurements. Temporary native fixtures and captures are removed after readback.

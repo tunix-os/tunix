@@ -1,3 +1,4 @@
+#include <kernel/pager.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/cpu_features.h>
 #include <kernel/cpu_policy.hpp>
@@ -2240,6 +2241,8 @@ bool start() {
                    vfs::disk_root_boot();
                    if (vfs::initialize_boot_namespace())
                        debug::panic("vfs", "boot mount namespace import failed");
+                   if (!vm::pager::start())
+                       debug::panic("pager", "pressure controller unavailable");
                    if (!cache::start_writeback())
                        debug::panic("cache", "writeback worker unavailable");
                    if (!service_image::initialize())

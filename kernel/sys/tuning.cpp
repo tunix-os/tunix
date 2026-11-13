@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/pager.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/scratch.hpp>
@@ -16,7 +17,7 @@ struct Setting {
     bool writable = true;
 };
 
-Setting settings[count] = {
+Setting settings[] = {
     {"vm.file_cache_pages", "pages", 32, 32704, 4096, 4096},
     {"vm.readahead_pages", "pages", 0, 64, 64, 64},
     {"vm.writeback_pages", "pages", 1, 128, 128, 128},
@@ -68,7 +69,39 @@ Setting settings[count] = {
     {"vm.image_reclaim", "bool", 0, 1, 1, 1},
     {"vm.image_reclaim_age", "bool", 0, 1, 1, 1},
     {"vm.reclaim_pages", "pages", 0, cache::maximum_capacity, 0, 0},
+    {"vm.compress.pool_bytes", "bytes", 0, uint64_t(1) << 46, 0, 0},
+    {"vm.compress.reclaim_pages", "pages", 0, 32768, 0, 0},
+    {"vm.compress.pageouts", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.restores", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.pool_used", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.enabled", "bool", 0, 1, 1, 1},
+    {"vm.compress.workers", "workers", 1, 4, 1, 1},
+    {"vm.compress.scan_pages", "pages", 16, 4096, 256, 256},
+    {"vm.compress.age_ms", "ms", 1, 60000, 250, 250},
+    {"vm.compress.min_saving", "bytes", 128, 3072, 512, 512},
+    {"vm.compress.budget_us", "us", 100, 10000, 2000, 2000},
+    {"vm.compress.reject_ms", "ms", 1, 60000, 5000, 5000},
+    {"vm.compress.logical_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.metadata_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.encoded_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.net_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.capacity_rejects", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.savings_rejects", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.alloc_failures", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.scans", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.direct_attempts", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.direct_progress", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.worker_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.reserve_pages", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.pageout_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.restore_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.restore_max_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.waits", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.restore_failures", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.compress.worker_cpu_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+
 };
+static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
 thread::Mutex gate;
 uint64_t generation = 1;
@@ -88,6 +121,40 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key == compression_pool_bytes)
+        return vm::compressed::limit();
+    if (key == compression_pool_used)
+        return vm::compressed::stats().charged_bytes;
+    if (key == compression_pageouts)
+        return vm::pager::stats().pageouts;
+    if (key == compression_restores)
+        return vm::pager::stats().restores;
+    if (key >= compression_logical_bytes && key <= compression_worker_cpu_ns) {
+        const auto pool = vm::compressed::stats();
+        const auto pager = vm::pager::stats();
+        const auto logical = pool.entries * 4096;
+        const uint64_t values[] = {logical,
+                                   pool.metadata_bytes,
+                                   pool.encoded_bytes,
+                                   logical > pool.charged_bytes ? logical - pool.charged_bytes : 0,
+                                   pool.rejected_capacity,
+                                   pool.rejected_savings,
+                                   pool.allocation_failures,
+                                   pager.scans,
+                                   pager.direct_attempts,
+                                   pager.direct_progress,
+                                   pager.worker_ns,
+                                   pager.reserve_pages,
+                                   pager.pageout_ns,
+                                   pager.restore_ns,
+                                   pager.restore_max_ns,
+                                   pager.waits,
+                                   pager.failures,
+                                   pager.worker_cpu_ns};
+        static_assert(sizeof(values) / sizeof(values[0]) ==
+                      compression_worker_cpu_ns - compression_logical_bytes + 1);
+        return values[key - compression_logical_bytes];
+    }
     if (key >= image_maps && key <= image_fault_retries)
         return user::image_metric(key - image_maps);
     if (key >= scratch_hits && key <= scratch_backing)
@@ -95,6 +162,16 @@ uint64_t get(Key key) {
     if (key >= cache_refaults && key <= cache_descriptors)
         return cache::metric(key - cache_refaults);
     return __atomic_load_n(&settings[key].value, __ATOMIC_RELAXED);
+}
+
+void compression_defaults(uint64_t bytes, unsigned workers) {
+    if (!gate.lock())
+        debug::panic("pager", "default publication failed");
+    settings[compression_pool_bytes].initial = settings[compression_pool_bytes].value = bytes;
+    settings[compression_workers].initial = settings[compression_workers].value = workers;
+    vm::compressed::configure(bytes);
+    ++generation;
+    gate.unlock();
 }
 
 void domain_wait(uint64_t ns) {
@@ -187,6 +264,8 @@ long control(tunix_sysctl_request& request) {
         __atomic_store_n(&setting.value, request.value, __ATOMIC_RELEASE);
         if (index == fast_clock)
             clock::configure_userspace(request.value != 0);
+        if (index == compression_pool_bytes)
+            vm::compressed::configure(request.value);
         ++generation;
     }
     request = {};
@@ -202,12 +281,16 @@ long control(tunix_sysctl_request& request) {
     request.initial = setting.initial;
     text(request.name, setting.name);
     text(request.unit, setting.unit);
-    if (operation == TU_SYSCTL_WRITE && index == reclaim_pages) {
+    if (operation == TU_SYSCTL_WRITE &&
+        (index == reclaim_pages || index == compression_reclaim_pages)) {
         const auto maximum = size_t(request.value);
         // Publication/readback describes admission, not promised progress.
         // Cache/backend work must not block unrelated control/statistic reads.
         unlock.release();
-        (void)cache::reclaim(maximum, false);
+        if (index == compression_reclaim_pages)
+            (void)vm::pager::reclaim(unsigned(maximum), false);
+        else
+            (void)cache::reclaim(maximum, false);
     }
     return 0;
 }
