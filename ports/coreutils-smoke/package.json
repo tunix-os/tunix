@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "coreutils-smoke",
+  "source": {
+    "kind": "local",
+    "path": "tests/ports/coreutils-smoke"
+  },
+  "build_system": "make",
+  "host_tools": [
+    "make",
+    "install"
+  ],
+  "dependencies": []
+}

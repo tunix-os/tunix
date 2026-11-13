@@ -18,7 +18,8 @@ make demo PORTS="bash"
 
 Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo retains BusyBox sh and recreates its
-selected ext2 image. `PORTS` adds packages under `/usr`, without embedding them
+selected ext2 image, including GNU coreutils by default. An explicit `PORTS=`
+selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
 Existing persistent roots are not modified by these commands; use an explicit
 image refresh for installation/layout changes.

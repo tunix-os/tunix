@@ -673,8 +673,8 @@ Completed once objects retain their acquire/release publication. The active-fram
 list is touched only during initialization/abandonment/fork, not on completed calls.
 There is no wrapping fork-generation counter or indefinitely growing allocation.
 
-The startup TLS layout/templates and loader object graph are immutable after
-constructors begin; there is no dynamic-loader lock to inherit. Key-table and
+Initial TLS templates are fixed at startup; runtime module TLS and loader-graph
+fork repair follow the [loader contracts](runtime-loader.md). Key-table and
 reaper metadata are protected by the lifecycle locks. Atexit callbacks are popped
 under their table lock but run outside it, as do key destructors and once
 initializers. Signal dispositions/masks reside in the kernel; synchronization
@@ -762,9 +762,11 @@ The required marker is `userspace: libc allocation/fork passed`.
 
 The native opaque `FILE` layer provides fopen/fdopen/fclose, fread/fwrite,
 character and line I/O, getline/getdelim, one-byte ungetc, EOF/error indicators,
-setvbuf/setbuf, fflush, and 64-bit file positions/seeking. Scanning,
-wide streams, freopen, temporary files, fmemopen/open_memstream, public stream
-locking and cancellation cleanup remain pending. The header declares only the
+setvbuf/setbuf, fflush, and 64-bit file positions/seeking. It also provides
+freopen, recursive public stream ownership, unlocked byte I/O and opaque buffer
+observations; see [portable libc interfaces](libc-portability.md) for contracts
+and explicit-input prompt rules. Scanning, wide streams, temporary files,
+fmemopen/open_memstream and cancellation cleanup remain pending. The header declares only the
 implemented subset. Native stream ownership and I/O are separate from the
 upstream formatting algorithms.
 
@@ -783,7 +785,7 @@ the descriptor position; on nonseekable input with unread bytes it returns
 ESPIPE and retains those bytes. Failed writes retain the unwritten buffered
 suffix for clearerr/fflush retry. EOF and error state are independent.
 
-The lock order is registry -> stream -> allocator. Individual I/O never takes
+The ordinary lock order is registry -> stream -> allocator. Individual I/O never takes
 the registry while holding a stream lock. fclose marks its stream closed before
 removing it from the registry. Fork acquires the registry and all stream locks,
 then the allocator; this can wait for an outstanding blocking I/O operation.

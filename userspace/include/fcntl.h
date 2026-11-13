@@ -1,8 +1,34 @@
 #pragma once
 #include <tunix.h>
 
-#define AT_EACCESS TU_AT_EACCESS
-#define O_NOCTTY TU_O_NOCTTY
+/* Numeric macros support both C expressions and preprocessor feature checks.
+ * Native ABI values are verified by the SDK header contract tests. */
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD 0
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
 
-#define O_SYNC TU_O_SYNC
-#define O_DSYNC TU_O_DSYNC
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR 2
+#define O_ACCMODE 3
+#define O_CREAT 0x40
+#define O_EXCL 0x80
+#define O_TRUNC 0x200
+#define O_APPEND 0x400
+#define O_NONBLOCK 0x800
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW 0x20000
+#define O_CLOEXEC 0x80000
+#define O_NOCTTY 0x100
+#define O_SYNC 0x101000
+#define O_DSYNC 0x1000
+
+#define AT_FDCWD -100
+#define AT_REMOVEDIR 0x200
+#define AT_SYMLINK_FOLLOW 0x400
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_EACCESS 0x200

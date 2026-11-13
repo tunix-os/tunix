@@ -58,3 +58,8 @@ extern "C" int strerror_r(int number, char* buffer, size_t size) {
     errno = saved;
     return size <= length ? ERANGE : unknown ? EINVAL : 0;
 }
+
+extern "C" char* strtok(char* text, const char* separators) {
+    static thread_local char* cursor;
+    return strtok_r(text, separators, &cursor);
+}

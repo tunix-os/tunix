@@ -15,6 +15,7 @@
 #include <kernel/power.hpp>
 #include <tunix/jump.h>
 #include <tunix/power.h>
+#include <tunix/fs_info.h>
 
 namespace kernel::user {
 namespace {
@@ -46,6 +47,13 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
     switch (frame.rax) {
+    case TU_UNAME: {
+        if (b || c || d || e || frame.r9) return -TU_EINVAL;
+        // This is the kernel's own bootstrap identity, independent of libc or
+        // environment variables. Hostname mutation/UTS namespaces are future work.
+        constexpr tunix_utsname identity{"Tunix", "tunix", "development", "unversioned", "x86_64"};
+        return copy_to(*p.space, a, &identity, sizeof(identity)) ? 0 : -TU_EFAULT;
+    }
     case TU_SYSCTL: {
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
@@ -384,6 +392,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_OPEN:
     case TU_OPENAT:
     case TU_STAT:
+    case TU_STATFS:
+    case TU_FSTATFS:
     case TU_FSTAT:
     case TU_FSTATAT:
     case TU_LSEEK:

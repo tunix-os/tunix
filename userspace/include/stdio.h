@@ -1,4 +1,5 @@
 #pragma once
+#define __TUNIX_STDIO_H 1
 #include <tunix.h>
 #include <stdarg.h>
 
@@ -29,6 +30,7 @@ extern FILE* stdin;
 extern FILE* stdout;
 extern FILE* stderr;
 FILE* fopen(const char*, const char*);
+FILE* freopen(const char*, const char*, FILE*);
 FILE* fdopen(int, const char*);
 int fclose(FILE*);
 int fflush(FILE*);
@@ -57,6 +59,20 @@ off_t ftello(FILE*);
 void rewind(FILE*);
 ssize_t getdelim(char**, size_t*, int, FILE*);
 ssize_t getline(char**, size_t*, FILE*);
+/** Recursive stream ownership. Unlock on the acquiring thread; callers must
+ * order explicit locks consistently when acquiring several streams. Explicit
+ * input ownership requires the caller to flush prompts before reading. */
+void flockfile(FILE*);
+int ftrylockfile(FILE*);
+void funlockfile(FILE*);
+int getc_unlocked(FILE*);
+int getchar_unlocked(void);
+int putc_unlocked(int, FILE*);
+int putchar_unlocked(int);
+int feof_unlocked(FILE*);
+int ferror_unlocked(FILE*);
+void clearerr_unlocked(FILE*);
+int fileno_unlocked(FILE*);
 #ifdef __cplusplus
 }
 #endif

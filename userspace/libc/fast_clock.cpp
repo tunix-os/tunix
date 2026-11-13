@@ -22,6 +22,29 @@ extern "C" void __tunix_clock_startup(uintptr_t address) {
     publication = reinterpret_cast<const tunix::clock::Page*>(address);
 }
 
+extern "C" long __tunix_online_cpus() {
+    const auto* p = publication;
+    if (!p)
+        return -1;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        const auto sequence = __atomic_load_n(&p->sequence, __ATOMIC_ACQUIRE);
+        if (sequence & 1)
+            continue;
+        const auto version = __atomic_load_n(&p->version, __ATOMIC_RELAXED);
+        const auto bytes = __atomic_load_n(&p->bytes, __ATOMIC_RELAXED);
+        const auto count = __atomic_load_n(&p->cpus, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (sequence != __atomic_load_n(&p->sequence, __ATOMIC_RELAXED))
+            continue;
+        // Topology metadata is valid even with an unqualified TSC/reference
+        // clock. It grants no placement authority and requires no timestamp.
+        return version == 1 && bytes == sizeof(*p) && count && count <= tunix::clock::maximum_cpus
+                   ? long(count)
+                   : -1;
+    }
+    return -1;
+}
+
 /** Positive means handled, zero selects the ordinary syscall, negative is errno.
  * No TLS mutation, allocation or locks: signal handlers use the same read path.
  * The first sample identifies the CPU whose floor is read; the second bounds

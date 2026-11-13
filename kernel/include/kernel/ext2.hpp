@@ -69,6 +69,9 @@ public:
         return block_bytes_;
     }
 
+    uint32_t blocks() const { return blocks_; }
+    uint32_t inodes() const { return inodes_; }
+
 private:
     friend class Mutator;
     partition::Reader reader_{};

@@ -1305,12 +1305,53 @@ long acl(vfs::Node& target, bool defaults, security::PosixAcl& value, bool set, 
 
 const vfs::Mutations mutations{create, remove, link, rename, attributes};
 
+long information(const vfs::Node& node, tunix_fs_info& out) {
+    auto& s = state(node);
+    Shared lifecycle(s);
+    Lock counters(s.accounting);
+    // Structural edits invalidate the aggregate cache. Read canonical buffered
+    // superblock bytes when necessary; never force writeback for observation.
+    uint32_t reserved, free_blocks, free_inodes;
+    if (s.writable && s.counts_valid) {
+        reserved = s.reserved_blocks;
+        free_blocks = s.free_blocks;
+        free_inodes = s.free_inodes;
+    } else {
+        uint8_t raw[20];
+        const auto error = s.writable ? s.writer.read(1024, raw, sizeof(raw))
+                                      : s.view.read(1024, raw, sizeof(raw));
+        if (error)
+            return error;
+        auto value = [&](unsigned at) {
+            return uint32_t(raw[at]) | uint32_t(raw[at + 1]) << 8 | uint32_t(raw[at + 2]) << 16 |
+                   uint32_t(raw[at + 3]) << 24;
+        };
+        reserved = value(8);
+        free_blocks = value(12);
+        free_inodes = value(16);
+    }
+    const auto& volume = s.volume();
+    if (free_blocks > volume.blocks() || free_inodes > volume.inodes() ||
+        reserved > volume.blocks())
+        return -TU_EIO;
+    out.block_bytes = out.fragment_bytes = volume.block_bytes();
+    out.blocks = volume.blocks();
+    out.blocks_free = free_blocks;
+    out.blocks_available = free_blocks > reserved ? free_blocks - reserved : 0;
+    out.inodes = volume.inodes();
+    out.inodes_free = out.inodes_available = free_inodes;
+    out.name_max = 255;
+    out.flags = s.writable ? 0 : TU_FS_READONLY;
+    __builtin_memcpy(out.type, "ext2", 5);
+    return 0;
+}
+
 const vfs::Filesystem operations{"ext2",    lookup,     enumerate, true,       false,
                                  authorize, metadata,   readlink,  image_read, image_begin,
-                                 image_end, &mutations, acl};
+                                 image_end, &mutations, acl, information};
 const vfs::Filesystem writable_operations{"ext2",    lookup,     enumerate, true,       true,
                                           authorize, metadata,   readlink,  image_read, image_begin,
-                                          image_end, &mutations, acl};
+                                          image_end, &mutations, acl, information};
 }
 
 Filesystem::~Filesystem() {

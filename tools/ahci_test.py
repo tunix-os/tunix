@@ -107,7 +107,7 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False):
+def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False, coreutils=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -116,6 +116,8 @@ def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False):
     ]
     if pressure:
         commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
+    if coreutils:
+        commands = [("coreutils-smoke", "Coreutils native command suite passed:")]
     results = []
     for program, marker in commands:
         start = serial.stat().st_size
@@ -126,7 +128,7 @@ def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or 'SDK compression failure' in observed or 'SDK pressure failure' in observed or '[panic]' in observed:
+            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or 'SDK compression failure' in observed or 'SDK pressure failure' in observed or 'Coreutils failure' in observed or 'Coreutils unexpected' in observed or 'Coreutils abnormal' in observed or '[panic]' in observed:
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
             if 'tunix$ ' in observed and marker not in observed:
                 raise RuntimeError('SDK program exited without its success marker: ' + observed)
@@ -477,7 +479,8 @@ def run(args):
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark, args.sdk_pressure)
+                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark,
+                                                              args.sdk_pressure, args.coreutils)
                                 if args.sdk_benchmark:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
@@ -488,7 +491,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer and not args.sdk_pressure:
+                                if not peer and not args.sdk_pressure and not args.coreutils:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -718,6 +721,7 @@ if __name__ == '__main__':
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--memory-mib', type=int, default=1024, choices=range(128, 65537))
     parser.add_argument('--sdk-pressure', action='store_true')
+    parser.add_argument('--coreutils', action='store_true', help='run the packaged native coreutils suite')
     parser.add_argument('--sdk-smoke', action='store_true')
     parser.add_argument('--sdk-benchmark', action='store_true',
                         help='time repeated native dynamic execs with verified vCPU placement')
@@ -731,7 +735,9 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure
+    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils)) > 1:
+        parser.error('pressure, startup benchmarking and coreutils use separate fixtures')
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

@@ -105,6 +105,8 @@ The algorithms are retained, including upstream TRE license notices.
 Private fnmatch_compat.h replaces wide/locale headers with C/POSIX single-byte
 decoding and ASCII classes/case folding; it does not publish wide-character APIs.
 UTF-8 bytes are preserved but wildcards operate on bytes, not Unicode characters.
+The private matcher decoder has its own symbol name; the public C-locale wide
+conversion API rejects non-ASCII sequences independently of this byte matcher.
 The regcomp rule suppresses upstream intentional fallthrough warnings; regerror
 suppresses its unused regex argument. Host sanitizer and guest cases use the
 production implementation.

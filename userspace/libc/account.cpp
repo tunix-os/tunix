@@ -12,6 +12,7 @@ constexpr char root_text[] = "root\0!\0root\0/\0/bin/sh";
 #endif
 thread_local passwd entry;
 thread_local char storage[sizeof(root_text)];
+unsigned group_cursor;
 
 int lookup(bool found, passwd* output, char* buffer, size_t bytes, passwd** result) {
     *result = nullptr;
@@ -67,4 +68,12 @@ extern "C" group* getgrgid(gid_t gid) {
 }
 extern "C" group* getgrnam(const char* name) {
     return !strcmp(name, "root") ? getgrgid(0) : nullptr;
+}
+
+// Enumeration describes the same bootstrap metadata as keyed lookup. It never
+// fabricates root records for unrelated kernel credential IDs.
+extern "C" void setgrent() { __atomic_store_n(&group_cursor, 0u, __ATOMIC_RELAXED); }
+extern "C" void endgrent() { __atomic_store_n(&group_cursor, 1u, __ATOMIC_RELAXED); }
+extern "C" group* getgrent() {
+    return __atomic_exchange_n(&group_cursor, 1u, __ATOMIC_RELAXED) ? nullptr : getgrgid(0);
 }

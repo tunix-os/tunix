@@ -4,6 +4,7 @@
 #include <string.h>
 /* Tunix currently exposes only C/POSIX byte locales. Keep the upstream matcher
  * algorithm, with private single-byte decoding and ASCII character classes. */
+#define mbtowc __tunix_pattern_mbtowc
 static inline int mbtowc(wchar_t* output, const char* input, size_t size) {
     if (!input) return 0;
     if (!size) { *output = 0; return -1; }

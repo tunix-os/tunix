@@ -1,0 +1,94 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2011,7 +2011,7 @@
+ 	| emscripten* \
+ 	| emx* \
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \
+--- a/lib/mountlist.c
++++ b/lib/mountlist.c
+@@ -1244,7 +1244,12 @@
+   }
+ #endif
+ 
+-#if MOUNTED_NOT_PORTED
++#if MOUNTED_NOT_PORTED && defined __tunix__
++  /* Mount enumeration is not a public Tunix libc contract yet. Never invent
++     a table from a host /proc; excluded utilities may report ENOSYS honestly. */
++  errno = ENOSYS;
++  return NULL;
++#elif MOUNTED_NOT_PORTED
+ # error "Please port gnulib mountlist.c to your platform!"
+ #endif
+ 
+--- a/lib/fseeko.c
++++ b/lib/fseeko.c
+@@ -107,6 +107,8 @@
+ #elif defined __OpenBSD__ && !defined __sferror /* OpenBSD >= 7.8 */
+   /* fseeko and fflush work as advertised.  */
+   if (0)
++#elif defined __tunix__
++  if (0)
+ #elif FUNC_FFLUSH_STDIN < 0 && 200809 <= _POSIX_VERSION
+   /* Cross-compiling to some other system advertising conformance to
+      POSIX.1-2008 or later.  Assume fseeko and fflush work as advertised.
+--- a/lib/mini-gmp.h
++++ b/lib/mini-gmp.h
+@@ -301,7 +301,8 @@
+   || defined (_ISO_STDIO_ISO_H)       /* Sun C++ */		\
+   || defined (__STDIO_LOADED)         /* VMS */			\
+   || defined (_STDIO)                 /* HPE NonStop */         \
+-  || defined (__DEFINED_FILE)         /* musl */
++  || defined (__DEFINED_FILE)         /* musl */                 \
++  || defined (__TUNIX_STDIO_H)        /* Tunix */
+ size_t mpz_out_str (FILE *, int, const mpz_t);
+ #endif
+ 
+--- a/lib/nproc.c
++++ b/lib/nproc.c
+@@ -76,7 +76,9 @@
+      Therefore this code is not enabled.
+      glibc >= 2.3.4 has sched_getaffinity whereas NetBSD 5 has
+      sched_getaffinity_np.  */
+-#if HAVE_PTHREAD_GETAFFINITY_NP && defined __GLIBC__ && 0
++/* Tunix's pthread affinity lives in its single libc, with no extra library.
++   The mask follows the logical thread and preserves its process CPU ceiling. */
++#if HAVE_PTHREAD_GETAFFINITY_NP && defined __tunix__
+   {
+     cpu_set_t set;
+ 
+--- a/src/sort.c
++++ b/src/sort.c
+@@ -58,7 +58,9 @@
+ #include "xstrtol-error.h"
+ 
+ #ifndef RLIMIT_DATA
++# if !HAVE_SYS_RESOURCE_H
+ struct rlimit { size_t rlim_cur; };
++# endif
+ # define getrlimit(Resource, Rlp) (-1)
+ #endif
+ 
+--- a/src/sync.c
++++ b/src/sync.c
+@@ -220,7 +220,15 @@
+     mode = MODE_DATA;
+ 
+   if (mode == MODE_SYNC)
+-    sync ();
++    {
++#if HAVE_SYNC
++      sync ();
++#else
++      /* A successful no-op would lie about persistence. File operands use the
++         native fsync/fdatasync paths; global sync is not implemented yet. */
++      error (EXIT_FAILURE, ENOSYS, _("global synchronization is unavailable"));
++#endif
++    }
+   else
+     {
+       for (; optind < argc; optind++)

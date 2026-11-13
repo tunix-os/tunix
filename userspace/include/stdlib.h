@@ -32,6 +32,9 @@ unsigned long strtoul(const char*, char**, int);
 long long strtoll(const char*, char**, int);
 unsigned long long strtoull(const char*, char**, int);
 int atoi(const char*);
+int abs(int);
+long labs(long);
+long long llabs(long long);
 long atol(const char*);
 long long atoll(const char*);
 int mkstemp(char*);
@@ -44,6 +47,14 @@ void* reallocarray(void*, size_t, size_t);
 void free(void*);
 void* aligned_alloc(size_t, size_t);
 int posix_memalign(void**, size_t, size_t);
+/** Borrowed basename of argv[0]; immutable until explicitly changed by the caller. */
+const char* getprogname(void);
+void setprogname(const char*);
+int mblen(const char*, size_t);
+int mbtowc(wchar_t*, const char*, size_t);
+int wctomb(char*, wchar_t);
+size_t mbstowcs(wchar_t*, const char*, size_t);
+size_t wcstombs(char*, const wchar_t*, size_t);
 #ifdef __cplusplus
 }
 #endif

@@ -4,6 +4,7 @@
 #include <kernel/vfs_image.hpp>
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
+#include <tunix/fs_info.h>
 #include <kernel/credentials.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
@@ -75,6 +76,10 @@ struct Filesystem {
     void (*image_end)(const Node&) = nullptr;
     const Mutations* mutations = nullptr;
     long (*acl)(Node&, bool defaults, security::PosixAcl&, bool set, bool clear_setgid) = nullptr;
+    /** Allocation snapshot with backing/lifecycle admission owned by the backend.
+     * May sleep; no descriptor/namespace locks are held. Missing means ENOTSUP.
+     * VFS adds the selected attachment's restrictions after the callback. */
+    long (*information)(const Node&, tunix_fs_info&) = nullptr;
 };
 
 /**
@@ -192,6 +197,7 @@ long image(const Path& base, const char* path, Image&,
            MountNamespace* space = nullptr);
 void stat(const Node& node, tunix_stat& output);
 void stat(const Dentry& entry, tunix_stat& output);
+long information(const Path&, tunix_fs_info&);
 
 Files* create_files();
 Files* copy_files(Files& source);

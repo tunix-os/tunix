@@ -26,6 +26,27 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
     environment = os.environ.copy()
     environment['CPATH'] = '/usr/include'
     environment['LIBRARY_PATH'] = '/usr/lib'
+    headers = directory / 'headers.c'
+    headers.write_text('''#include <fcntl.h>
+#include <errno.h>
+#include <wchar.h>
+#include <utime.h>
+#include <math.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
+#include <tunix/fs_info.h>
+#if F_GETFL != 3 || O_CLOEXEC != 0x80000 || AT_FDCWD != -100
+#error native flags must be usable by preprocessor feature tests
+#endif
+_Static_assert(F_DUPFD_CLOEXEC == TU_F_DUPFD_CLOEXEC, "fcntl ABI");
+_Static_assert(O_CREAT == TU_O_CREAT && O_SYNC == TU_O_SYNC, "open ABI");
+_Static_assert(AT_SYMLINK_NOFOLLOW == TU_AT_SYMLINK_NOFOLLOW, "path ABI");
+_Static_assert(sizeof(struct statvfs) == sizeof(struct tunix_fs_info), "filesystem ABI");
+_Static_assert(sizeof(struct utsname) == sizeof(struct tunix_utsname), "identity ABI");
+_Static_assert(sizeof(wchar_t) == 4, "native wide ABI");
+int header_check(double x) { return isfinite(x) && EOPNOTSUPP == ENOTSUP; }
+''')
+    subprocess.run([cc, '-Werror', '-c', str(headers), '-o', str(directory / 'headers.o')], check=True)
     for flags, dynamic in (([], True), (['-static-pie'], False)):
         output = directory / ('dynamic' if dynamic else 'static')
         subprocess.run([cc, *flags, str(source), '-o', str(output)], check=True, env=environment)

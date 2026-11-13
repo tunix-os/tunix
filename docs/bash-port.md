@@ -29,15 +29,19 @@ inject real PS/2 keys, verify executed output on serial and VGA, and test EOF/re
 The deliberately reduced profile has these limits:
 
 - No Readline, history, multibyte locales, NLS, job control, network redirections
-  or process substitution. Terminal-generated signals/sessions remain absent.
-- Files are immutable. Device redirection works; file creation and temporary-file
-  operations fail EROFS. Here-documents up to 4096 bytes use a pipe; larger ones
-  currently fail rather than creating a temporary file.
+  or process substitution in this profile. The kernel supports terminal signals
+  and sessions; enabling Bash job control is separate port work.
+- The legacy regression root is immutable; a packaged Bash on ext2 can create
+  and redirect regular files. Its reduced temporary-file helpers still fail
+  EROFS. Here-documents up to 4096 bytes use a pipe; larger ones currently fail
+  rather than creating a temporary file.
 - Elapsed timing uses a shell-private monotonic helper. EPOCHSECONDS/EPOCHREALTIME
   are not provided, and printf's current/start wall-time requests (-1/-2) fail.
   Explicit timestamps format through the native UTC/C-locale calendar APIs.
+  The private helper is compiled independently of configure finding libc's
+  realtime `gettimeofday`; the two functions retain separate clock contracts.
 - `read -t` uses select, including POSIX mode. Interactive TMOUT reports an error
-  and exits because alarm timers are unavailable. No libc alarm/realtime stub is
+  and exits because alarm timers are unavailable. No libc alarm stub is
   installed. Random fallback seeds are not a cryptographic entropy source.
 - The executable is static PIE, with userspace IFUNC startup. Existing exec argument/environment
   limits apply. This is a source port, not a glibc ABI or full POSIX implementation.

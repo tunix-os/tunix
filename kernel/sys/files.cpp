@@ -346,14 +346,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
     const bool access_check = operation == TU_ACCESS || operation == TU_FACCESSAT;
     const bool path_operation = access_check || operation == TU_OPEN || operation == TU_OPENAT ||
-                                operation == TU_STAT || operation == TU_FSTATAT ||
+                                operation == TU_STAT || operation == TU_STATFS || operation == TU_FSTATAT ||
                                 operation == TU_GETCWD || operation == TU_CHDIR ||
                                 operation == TU_FCHDIR;
     const bool confined = path_operation && capability_mode(process);
     if (confined && (operation == TU_GETCWD || operation == TU_CHDIR || operation == TU_FCHDIR))
         return -TU_EPERM;
     if (access_check || operation == TU_OPEN || operation == TU_OPENAT || operation == TU_STAT ||
-        operation == TU_FSTATAT || operation == TU_CHDIR) {
+        operation == TU_FSTATAT || operation == TU_STATFS || operation == TU_CHDIR) {
         const bool at =
             operation == TU_OPENAT || operation == TU_FSTATAT || operation == TU_FACCESSAT;
         if (access_check && (((at ? c : b) & ~uint64_t(7)) ||
@@ -403,6 +403,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 return -TU_EACCES;
             set_directory(process, node);
             return 0;
+        }
+        if (operation == TU_STATFS) {
+            tunix_fs_info info;
+            if (auto error = vfs::information(node, info)) return error;
+            return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
         }
         tunix_stat status;
         vfs::stat(*node, status);
@@ -487,6 +492,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         required = TU_RIGHT_CHDIR;
         break;
     case TU_FSTAT:
+    case TU_FSTATFS:
         required = TU_RIGHT_STAT;
         break;
     default:
@@ -550,6 +556,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         tunix_stat status;
         vfs::stat(*pin.file, status);
         return copy_to(*process.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
+    }
+    case TU_FSTATFS: {
+        tunix_fs_info info;
+        if (auto error = vfs::information(pin.file->entry, info)) return error;
+        return copy_to(*process.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
     }
     default:
         return -TU_ENOSYS;

@@ -12,6 +12,8 @@ struct timeval {
 extern "C" {
 #endif
 int utimes(const char*, const struct timeval[2]);
+/** UTC wall time via clock_gettime; the obsolete timezone argument must be NULL. */
+int gettimeofday(struct timeval*, void*);
 #ifdef __cplusplus
 }
 #endif

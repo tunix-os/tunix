@@ -852,6 +852,28 @@ void stat(const Dentry& entry, tunix_stat& output) {
     stat(*entry.node, output);
 }
 
+long information(const Path& path, tunix_fs_info& out) {
+    if (!path)
+        return -TU_ENOTSUP;
+    const auto restrictions = mount_restrictions(path);
+    const auto callback = path->node->mount->filesystem->information;
+    if (!callback)
+        return -TU_ENOTSUP;
+    out = {};
+    if (auto error = callback(*path->node, out))
+        return error;
+    out.filesystem = path->node->mount->device;
+    if (restrictions & mount_readonly)
+        out.flags |= TU_FS_READONLY;
+    if (restrictions & mount_nosuid)
+        out.flags |= TU_FS_NOSUID;
+    if (restrictions & mount_nodev)
+        out.flags |= TU_FS_NODEV;
+    if (restrictions & mount_noexec)
+        out.flags |= TU_FS_NOEXEC;
+    return 0;
+}
+
 Files* create_files() {
     return make<Files>();
 }

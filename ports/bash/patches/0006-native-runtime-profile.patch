@@ -15,6 +15,11 @@
 +#endif
 --- a/lib/sh/gettimeofday.c
 +++ b/lib/sh/gettimeofday.c
+@@ -26 +26,3 @@
+-#if !defined (HAVE_GETTIMEOFDAY)
++/* Tunix keeps this shell-private monotonic helper even when libc supplies
++   a separate, correctly realtime gettimeofday. */
++#if !defined (HAVE_GETTIMEOFDAY) || defined (__tunix__)
 @@ -120,10 +120,19 @@
  
  #else /* !WINDOWS_NATIVE */

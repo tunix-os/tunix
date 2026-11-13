@@ -1,8 +1,10 @@
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include <poll.h>
+#include <unistd.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -23,6 +25,26 @@ void reap(pid_t child) {
 
 FILE* shared;
 uint32_t stop, ready;
+int explicit_lock_busy;
+uint32_t closing_fork_ready;
+
+void* try_stream(void* pointer) {
+    auto* file = static_cast<FILE*>(pointer);
+    explicit_lock_busy = ftrylockfile(file);
+    if (!explicit_lock_busy)
+        funlockfile(file);
+    return nullptr;
+}
+
+void* fork_during_close(void*) {
+    __atomic_store_n(&closing_fork_ready, 1u, __ATOMIC_RELEASE);
+    const auto child = fork();
+    check(child >= 0, "concurrent close fork");
+    if (!child)
+        _exit(0);
+    reap(child);
+    return nullptr;
+}
 
 void* writer(void*) {
     __atomic_add_fetch(&ready, 1u, __ATOMIC_RELEASE);
@@ -49,7 +71,66 @@ extern "C" void libc_stdio_tests() {
     check(!feof(file) && !ferror(file) && ftello(file) == 0, "rewind");
     check(!fclose(file), "close embedded file");
 
+    file = fopen("/bin/init", "rb");
+    check(file && getc(file) == 0x7f && __freadahead(file), "opaque input observation");
+    check(__freading(file) && __freadable(file) && !__fwritable(file), "stream access modes");
+    check(freopen("/dev/null", "rb", file) == file && getc(file) == EOF,
+          "freopen preserves FILE identity and discards old input");
+    __fseterr(file);
+    check(ferror(file), "opaque error publication");
+    clearerr(file);
+    check(!ferror(file) && !feof(file) && !fclose(file), "clear reopened stream");
+
     int descriptors[2];
+    check(!pipe(descriptors), "explicit stream pipe");
+    file = fdopen(descriptors[1], "w");
+    check(file, "explicit stream");
+    flockfile(file);
+    flockfile(file);
+    check(!ftrylockfile(file), "recursive trylock");
+    funlockfile(file);
+    pthread_t contender;
+    check(!pthread_create(&contender, nullptr, try_stream, file) &&
+              !pthread_join(contender, nullptr) && explicit_lock_busy,
+          "stream exclusion across threads");
+    check(fputs("abc", file) >= 0 && __fpending(file) == 3, "recursive ordinary I/O");
+    const auto locked_child = fork();
+    check(locked_child >= 0, "explicit stream fork");
+    if (!locked_child) {
+        funlockfile(file);
+        funlockfile(file);
+        check(!fclose(file), "child explicit stream depth repair");
+        _exit(0);
+    }
+    reap(locked_child);
+    funlockfile(file);
+    funlockfile(file);
+    __fpurge(file);
+    check(!__fpending(file) && !fclose(file), "purge discards unflushed parent data");
+    char explicit_bytes[8];
+    check(read(descriptors[0], explicit_bytes, sizeof(explicit_bytes)) == 3 &&
+              !memcmp(explicit_bytes, "abc", 3),
+          "child buffer flushed exactly once");
+    close(descriptors[0]);
+
+    check(!pipe(descriptors), "retiring locked stream pipe");
+    file = fdopen(descriptors[1], "w");
+    check(file, "retiring locked stream");
+    flockfile(file);
+    flockfile(file);
+    check(fputs("close", file) >= 0, "retiring stream buffer");
+    check(!pthread_create(&contender, nullptr, fork_during_close, nullptr),
+          "fork waiting on explicit ownership");
+    while (!__atomic_load_n(&closing_fork_ready, __ATOMIC_ACQUIRE))
+        sched_yield();
+    usleep(10000);
+    check(!fclose(file), "close retires explicit nesting before registry withdrawal");
+    check(!pthread_join(contender, nullptr), "fork completes after close");
+    check(read(descriptors[0], explicit_bytes, sizeof(explicit_bytes)) == 5 &&
+              !memcmp(explicit_bytes, "close", 5),
+          "retiring output flushed once");
+    close(descriptors[0]);
+
     check(!pipe(descriptors), "line pipe");
     check(fdopen(descriptors[0], "w") == nullptr && errno == EINVAL, "fdopen mode mismatch");
     check(fcntl(descriptors[0], F_GETFD) >= 0, "failed fdopen retains descriptor");

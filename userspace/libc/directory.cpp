@@ -1,23 +1,41 @@
 #include <tunix.h>
+#include <dirent.h>
 
 struct tunix_directory {
     int fd;
-    struct dirent entry;
+    unsigned next, count;
+    struct dirent entries[14]; ///< Bounded batch; the complete stream fits one page.
 };
+
+static_assert(sizeof(tunix_directory) <= 4096);
+
+extern "C" DIR* fdopendir(int fd) {
+    struct stat status;
+    if (fstat(fd, &status))
+        return nullptr;
+    if (!S_ISDIR(status.st_mode)) {
+        errno = ENOTDIR;
+        return nullptr;
+    }
+    auto* directory = static_cast<DIR*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (directory == MAP_FAILED)
+        return nullptr;
+    directory->fd = fd;
+    directory->next = directory->count = 0;
+    return directory;
+}
 
 extern "C" DIR* opendir(const char* name) {
     const auto fd = open(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
         return nullptr;
-    auto* directory = static_cast<DIR*>(
-        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-    if (directory == MAP_FAILED) {
-        const auto error = errno;
+    auto* directory = fdopendir(fd);
+    if (!directory) {
+        const int error = errno;
         close(fd);
         errno = error;
-        return nullptr;
     }
-    directory->fd = fd;
     return directory;
 }
 
@@ -27,15 +45,24 @@ extern "C" struct dirent* readdir(DIR* directory) {
         return nullptr;
     }
     static_assert(sizeof(struct dirent) == sizeof(tunix_dirent));
-    const auto result =
-        tunix_syscall6(TU_GETDENTS, directory->fd, reinterpret_cast<uintptr_t>(&directory->entry),
-                       sizeof(directory->entry), 0, 0, 0);
-    if (result <= 0) {
-        if (result < 0)
-            errno = int(-result);
-        return nullptr;
+    if (directory->next == directory->count) {
+        const auto result = tunix_syscall6(TU_GETDENTS, directory->fd,
+                                           reinterpret_cast<uintptr_t>(directory->entries),
+                                           sizeof(directory->entries), 0, 0, 0);
+        if (result <= 0) {
+            if (result < 0)
+                errno = int(-result);
+            return nullptr;
+        }
+        if (static_cast<unsigned long>(result) > sizeof(directory->entries) ||
+            result % sizeof(struct dirent)) {
+            errno = EIO;
+            return nullptr;
+        }
+        directory->next = 0;
+        directory->count = unsigned(result / sizeof(struct dirent));
     }
-    return &directory->entry;
+    return &directory->entries[directory->next++];
 }
 
 extern "C" int closedir(DIR* directory) {
@@ -55,7 +82,8 @@ extern "C" void rewinddir(DIR* directory) {
         errno = EINVAL;
         return;
     }
-    lseek(directory->fd, 0, SEEK_SET);
+    if (lseek(directory->fd, 0, SEEK_SET) >= 0)
+        directory->next = directory->count = 0;
 }
 
 extern "C" int dirfd(DIR* directory) {

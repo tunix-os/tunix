@@ -110,7 +110,8 @@ reports are retained under `build/wave2-step1-bench`; validation logs use
 See [runtime image contracts](runtime-loader.md#demand-paged-images) for lease,
 quota and cache limits. This initial qualification preceded executable-page
 reclaim; the subsequent reclaim qualification below supersedes that residency
-limitation. Swap remains unimplemented.
+limitation. VM-integrated compressed anonymous paging is now implemented;
+disk-backed swap remains unimplemented.
 
 ## Executable-page reclaim qualification
 
@@ -163,3 +164,66 @@ around each timed section. This measures ordinary startup bookkeeping, not
 reclaim throughput or behavior under arbitrary memory pressure. The live sweep
 and deterministic kernel tests establish correctness during pressure separately.
 Hashes, flags, timings and affinity reports are under `build/image-reclaim-bench`.
+
+## November 13, 2026: GNU coreutils and libc portability
+
+The remaining Wave 2 userland work was qualified on the Ryzen 9950X with the
+maintained QEMU fork and KVM. All guest runs were sequential. The checksum-pinned
+GNU coreutils 9.12 profile installs 89 dynamic native commands, manuals and
+license notices; see the [inventory and limits](coreutils-port.md). Target
+programs were executed only in Tunix, never as Linux configure probes.
+
+| Coverage | Result |
+| --- | --- |
+| Full host suite, relocated SDK/header contracts and Doxygen | Passed; no documentation warnings |
+| Production wide conversion/storage | ASan/UBSan passed, including invalid bytes and restartable cursors |
+| Native libc, recursive FILE ownership, fork/close repair and platform queries | Passed, including forced-reference-clock fallback |
+| Packaged coreutils | BIOS/UEFI passed, with user/kernel LTO both off and on |
+| Shared runtime, IFUNC, TLS, fork/exec, module loading, reclaim and compressed paging | SDK BIOS/UEFI passed, with LTO off and on |
+| Packaged reduced Bash and existing BusyBox shell | Passed |
+| Legacy Bash | Command suite and real PS/2 shell input passed |
+| Service execution | Required MWAITX, AUTO and masked fallback passed |
+| Filesystems | Read/parser fixtures, writable ext2 including 4-KiB indexed UEFI, and writable FAT32 passed |
+| USB shell | Intel IOMMU BIOS and AMD IOMMU UEFI passed |
+| Multiple protected NICs | Intel/AMD IOMMUs, BIOS/UEFI, one/two engines: all eight passed |
+| Readonly ext2 queries and secure disk exec | Intel IOMMU BIOS and AMD IOMMU UEFI passed |
+| Actual production `make demo` | Default GNU package/PATH, ext2 root, NAT and full LTO passed |
+
+Each coreutils boot performed 152 program executions: startup across the complete
+installed profile plus file/link/mode/ACL operations, text/number/date parsing,
+hashes, failures and byte-verified 8-MiB copy/DD/split operations. Native filesystem
+observations checked allocation consumption and deferred retirement, capability
+mode and independently attenuated descriptor rights. Directory tests crossed
+multiple batches, rewound, preserved FD flags and verified unchanged cwd.
+
+The production demo check used the actual target with an isolated 512-MiB root
+and headless display, retaining its normal four vCPUs, NAT, DHCP and production
+LTO defaults. It checked GNU `ls` selection/version, kernel identity, both nproc
+counts, ext2 allocation reporting and file copy/read/sync/remove operations.
+This is installation/boot qualification, not an I/O benchmark; the ordinary demo
+root size remains 16 GiB. The completed sequential matrix contains 35 cases.
+
+The stdio tests retain explicit caller nesting through fork, exclude a competing
+thread and close a recursively owned stream while a peer forks. The Bash
+regression also checks its private monotonic helper remains compiled when
+configure discovers libc's new realtime `gettimeofday`.
+
+Required MWAITX recorded nonzero worker/dispatcher hardware attempts and zero
+PAUSE fallback. These are functional results, not performance measurements or
+physical Intel N100 qualification. The [portable libc contracts](libc-portability.md)
+describe the implemented C/POSIX locale, account metadata and backend limits.
+
+Reproduce the focused package matrix with:
+
+```sh
+make -j32 test-coreutils
+make -j32 test-coreutils-uefi
+make -j32 test-coreutils BUILD_DIR=build/wave2-lto USER_LTO=1 KERNEL_LTO=1
+make -j32 test-coreutils-uefi BUILD_DIR=build/wave2-lto USER_LTO=1 KERNEL_LTO=1
+```
+
+Select parallelism and the service hardware backend for the actual host. The
+sequential regression records and logs are under `build/wave2-qualification`;
+package manifests retain source hashes, patches, toolchain and file inventories.
+Disposable raw filesystems and superseded source-audit scratch are not required
+evidence.

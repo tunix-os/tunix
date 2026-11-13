@@ -14,6 +14,13 @@
 #include <tunix/kernel_log.h>
 #include <sys/shm.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
+#include <tunix/fs_info.h>
+
+static_assert(sizeof(struct statvfs) == sizeof(tunix_fs_info));
+static_assert(offsetof(struct statvfs, f_fstypename) == offsetof(tunix_fs_info, type));
+static_assert(sizeof(utsname) == sizeof(tunix_utsname));
 #include <sys/mman.h>
 #include <mqueue.h>
 #include <sys/msg.h>
@@ -1429,3 +1436,15 @@ int tunix_service_start_network(const struct tunix_network_launch* input,
 }
 
 extern "C" int tunix_sysctl(tunix_sysctl_request* request) { return call(TU_SYSCTL, pointer(request)); }
+
+extern "C" int uname(struct utsname* out) {
+    return call(TU_UNAME, uintptr_t(out));
+}
+
+extern "C" int statvfs(const char* path, struct statvfs* out) {
+    return call(TU_STATFS, uintptr_t(path), uintptr_t(out));
+}
+
+extern "C" int fstatvfs(int fd, struct statvfs* out) {
+    return call(TU_FSTATFS, fd, uintptr_t(out));
+}

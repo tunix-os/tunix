@@ -21,6 +21,9 @@ extern "C" char* strerror(int error) {
     case EIO:
         message = "Input/output error";
         break;
+    case EDOM:
+        message = "Numerical argument out of domain";
+        break;
     case ENXIO:
         message = "No such device or address";
         break;

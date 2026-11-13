@@ -9,6 +9,11 @@
 #include <sys/time.h>
 #include <sys/select.h>
 #include <tunix/capability.h>
+#include <wchar.h>
+#include <math.h>
+#include <grp.h>
+#include <sys/utsname.h>
+#include <sys/statvfs.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -93,6 +98,59 @@ void* account_worker(void* other) {
 }
 
 extern "C" void libc_posix_tests() {
+    utsname identity;
+    check(!uname(&identity) && !strcmp(identity.sysname, "Tunix") &&
+              !strcmp(identity.machine, "x86_64"),
+          "authoritative kernel identity");
+    check(uname(nullptr) == -1 && errno == EFAULT, "identity checked copyout");
+    struct statvfs filesystem;
+    check(fstatvfs(-1, &filesystem) == -1 && errno == EBADF,
+          "filesystem observation descriptor admission");
+    check(statvfs("/bin/init", &filesystem) == -1 && errno == ENOTSUP,
+          "unimplemented backend observation is explicit");
+    check(sysconf(_SC_NPROCESSORS_ONLN) > 0 &&
+              sysconf(_SC_NPROCESSORS_CONF) == sysconf(_SC_NPROCESSORS_ONLN),
+          "admitted CPU count independent of clock qualification");
+    mbstate_t conversion{};
+    wchar_t wide[8];
+    char narrow[8];
+    check(mbsinit(&conversion) && mbrtowc(wide, "A", 0, &conversion) == size_t(-2) &&
+              mbrtowc(wide, "A", 1, &conversion) == 1 && wide[0] == L'A',
+          "restartable C-locale conversion");
+    check(mbrtowc(wide, "\200", 1, &conversion) == size_t(-1) && errno == EILSEQ &&
+              wcrtomb(narrow, wchar_t(0x100), &conversion) == size_t(-1) && errno == EILSEQ,
+          "C-locale invalid sequences rejected");
+    const char* text = "abc";
+    check(mbsrtowcs(nullptr, &text, 0, &conversion) == 3 && !strcmp(text, "abc"),
+          "wide sizing leaves source cursor");
+    check(mbsrtowcs(wide, &text, 2, &conversion) == 2 && !strcmp(text, "c"),
+          "bounded wide conversion cursor");
+    check(mbsrtowcs(wide + 2, &text, 6, &conversion) == 1 && !text && !wcscmp(wide, L"abc"),
+          "wide terminator closes cursor");
+    check(wcstombs(narrow, wide, sizeof(narrow)) == 3 && !strcmp(narrow, "abc") &&
+              wcswidth(wide, 8) == 3 && wcwidth(L'\n') == -1 && wcwidth(0) == 0,
+          "wide roundtrip and C-locale width");
+    check(isnan(NAN) && isinf(INFINITY) && signbit(-0.0) && fpclassify(0.0) == FP_ZERO &&
+              !isunordered(1.0, 2.0) && isunordered(NAN, 1.0),
+          "floating classification");
+    timeval wall;
+    timespec before, after;
+    check(!clock_gettime(CLOCK_REALTIME, &before) && !gettimeofday(&wall, nullptr) &&
+              !clock_gettime(CLOCK_REALTIME, &after) && wall.tv_sec >= before.tv_sec &&
+              wall.tv_sec <= after.tv_sec && wall.tv_usec >= 0 && wall.tv_usec < 1000000,
+          "gettimeofday samples native wall clock");
+    check(getdtablesize() == sysconf(_SC_OPEN_MAX) && abs(-7) == 7 && labs(-11) == 11 &&
+              llabs(-13) == 13,
+          "portable scalar interfaces");
+    setgrent();
+    check(getgrent() && !getgrent(), "bootstrap group enumeration");
+    endgrent();
+    check(!getgrent(), "group enumeration closure");
+    char tokenize[] = "a,,b";
+    check(!strcmp(strtok(tokenize, ","), "a") && !strcmp(strtok(nullptr, ","), "b") &&
+              !strtok(nullptr, ","),
+          "thread-private legacy token cursor");
+    check(getprogname() && *getprogname(), "program basename startup");
     static_assert(sizeof(timeval) == 16 && sizeof(time_t) == 8);
     path_checks();
     char* cwd = getcwd(nullptr, 0);
@@ -139,7 +197,7 @@ extern "C" void libc_posix_tests() {
     check(fd >= 0 && ttyname_r(fd, name, sizeof(name)) == ENOTTY && !close(fd), "nonterminal");
     check(getpagesize() == 4096 && !sleep(0) && !usleep(0), "sleep and page size");
 
-    struct sigaction action {};
+    struct sigaction action{};
 
     action.sa_handler = handler;
     check(!sigaction(SIGUSR1, &action, nullptr), "sleep handler");

@@ -472,6 +472,7 @@ void destructors(Control* c) {
 
 extern "C" void __tunix_environment_startup(char**) __attribute__((weak));
 extern "C" void __tunix_stdio_startup() __attribute__((weak));
+extern "C" void __tunix_program_startup(char**) __attribute__((weak));
 
 extern "C" void __tunix_auxiliary_startup(const uintptr_t*);
 
@@ -510,6 +511,8 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     if (__tunix_loader_startup) __tunix_loader_startup();
     if (__tunix_environment_startup)
         __tunix_environment_startup(environment);
+    if (__tunix_program_startup)
+        __tunix_program_startup(reinterpret_cast<char**>(stack + 1));
     tunix::sync::initialize_wait();
     if (__tunix_stdio_startup)
         __tunix_stdio_startup();

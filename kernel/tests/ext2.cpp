@@ -98,6 +98,12 @@ void boot_test() {
         require(!fs.open(whole, scratch->catalog.entries[0]) && !fs.attach(covered));
         vfs::Path a, b;
         require(!vfs::resolve(vfs::root(), "/mnt/hello", a));
+        tunix_fs_info allocation;
+        require(!vfs::information(a, allocation) && allocation.block_bytes &&
+                allocation.blocks >= allocation.blocks_free &&
+                allocation.blocks_free >= allocation.blocks_available &&
+                allocation.inodes >= allocation.inodes_free &&
+                (allocation.flags & TU_FS_READONLY));
         require(!vfs::resolve(vfs::root(), "/mnt/hard", b) && a->node == b->node);
         const auto fd = vfs::open(*files, vfs::root(), "/mnt/hello", TU_O_RDONLY);
         require(fd >= 0 && !vfs::get(*files, fd, TU_RIGHT_READ, retained));

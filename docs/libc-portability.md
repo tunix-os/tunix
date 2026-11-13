@@ -1,0 +1,136 @@
+# Portable libc interfaces {#libc_portability}
+
+These interfaces support native source ports through the [C SDK](ports.md).
+They share Tunix's existing libc, TLS, wait helpers and kernel authority checks.
+They do not provide Linux binary compatibility or full POSIX/C conformance.
+[GNU coreutils](coreutils-port.md) is the first broad consumer of this extension.
+
+## Streams and directories
+
+`FILE` remains opaque. `flockfile`, `ftrylockfile` and `funlockfile` provide recursive
+ownership, including ordinary locked I/O inside an explicit acquisition. Nesting
+is per logical thread, independent of CPU migration; contention uses native wait
+helpers. Unlock on the acquiring thread and order multiple stream acquisitions
+consistently. Do not retire a stream while another caller retains its pointer.
+As with the existing fork protocol, fork may wait for other threads' stream I/O.
+
+Fork preparation acquires stream ownership. The child drops only preparation's
+nesting and removes vanished waiter state, preserving the caller's explicit
+nesting and buffered contents. It retains independent COW buffers. Raw kernel
+fork calls do not run these libc hooks. Explicit input ownership suppresses
+implicit cross-stream prompt flushing to avoid registry/stream lock inversion;
+flush prompts before acquiring input ownership. Ordinary terminal reads retain
+automatic line-buffered prompt flushing.
+Closing a stream consumes the caller's remaining lock nesting before registry
+withdrawal, so a peer fork cannot prevent that same close from completing.
+
+Unlocked byte/status functions require caller exclusion when the stream is
+shared. `stdio_ext.h` publishes pending output, unread input (including ungetc),
+access/direction, buffer size and line-buffer observations without revealing
+layout. Callers use `flockfile` around concurrent observations. `__fpurge` discards
+buffered data without repositioning the FD; `__fseterr` sets the error indicator.
+Neither operation authorizes descriptor access or flushes data to disk.
+
+`freopen(path, mode, stream)` retains FILE identity, closes the previous FD,
+discards old buffered state and opens the new association. Failure closes the old
+association too. Null-path mode changes are unsupported and fail with EINVAL.
+The existing byte streams do not implement general wide-stream orientation.
+
+`fdopendir` transfers FD ownership only on success. It validates directory type
+with STAT authority and enumerates with READDIR authority, preserves descriptor
+flags and keeps the original mounted view. It neither resolves `/proc/self/fd`
+nor changes cwd. `closedir` closes that exact description; failed admission leaves
+it with the caller. Individual DIR streams require caller serialization.
+
+Each stream holds at most fourteen native directory entries in one mapped page.
+Refills use one getdents operation per batch; `rewinddir` resets both the backend
+cursor and buffered entries after a successful seek. Returned pointers are borrowed
+until the next stream operation. Do not manipulate a transferred FD's position
+independently of the stream.
+
+## C/POSIX conversion and classification
+
+`wchar.h` supplies stateless ASCII multibyte conversion, restartable array/cursor
+conversion, wide string/storage operations and C-locale display width. It is not
+a UTF-8 locale. Invalid bytes or wide scalars fail with EILSEQ. A zero input
+extent returns `(size_t)-2` without consuming data. Measuring with a NULL output
+leaves the source cursor unchanged; successful terminator conversion sets that
+cursor to NULL. Array limits count output elements. A zero-initialized mbstate_t
+represents the initial state.
+
+Wide copies/moves reuse the native runtime-selected memory primitives. Narrow
+filename/content APIs continue to preserve raw bytes. The existing libc pattern
+matcher retains its separate private byte-decoding policy; adding public strict
+C-locale conversion does not change its UTF-8-byte preservation contract.
+
+`math.h` currently supplies floating constants and compiler classification/
+comparison macros, with type-generic operands evaluated once. It is not a public
+transcendental/rounding libm; the SDK still refuses unported `-lm`. Ports may use
+bundled compatible implementations such as gnulib. There is no host libm fallback.
+
+## Time, identity and configuration
+
+`gettimeofday` uses the existing realtime clock path and truncates nanoseconds
+to microseconds. The obsolete timezone argument must be NULL; otherwise it fails
+with EINVAL. Clock admission/fallback and checked fast reads remain unchanged.
+`utime` forwards seconds through utimensat, preserving native namespace, rights
+and timestamp-resolution rules. No wall-clock mutation API is added.
+
+`uname` queries the running kernel, including checked copyout. Initial identity
+is `Tunix`, `tunix`, `development`, `unversioned`, `x86_64`. UTS namespaces and
+hostname mutation are not implemented. These strings describe the OS rather
+than authenticate a service or promise Linux behavior.
+
+`_SC_NPROCESSORS_CONF` and `_SC_NPROCESSORS_ONLN` read the kernel-owned readonly
+auxiliary page's admitted online count with sequence validation. CPU topology is
+valid independently of clocksource qualification; no RDTSCP or clock syscall is
+needed for this query. With no hotplug/offline configuration, the two counts are
+equal. This count grants no placement authority. Current thread affinity remains
+a separate process-ceiling-constrained query; GNU nproc uses that mask by default.
+
+`getprogname` returns a borrowed basename of startup argv[0]. `setprogname` retains
+a borrowed name; callers synchronize mutation and preserve its storage. Group
+enumeration returns the same bootstrap root metadata as keyed lookup, with a
+process-wide atomic cursor and per-thread result storage. It does not invent
+root records for other UIDs or load an authentication database.
+
+Legacy `strtok` uses per-thread cursor state; `strtok_r` is preferred for nested
+parsers. `getdtablesize` returns the native descriptor ceiling. Integer absolute
+value helpers retain C's nonrepresentable-minimum rule. Numeric fcntl/clock macros
+support preprocessor probes as well as native expressions; SDK tests check ABI
+values. EOPNOTSUPP aliases ENOTSUP, and EDOM describes numeric-domain failures.
+
+## Filesystem observations
+
+`statvfs` resolves through the caller's process filesystem view. `fstatvfs` pins
+the original description with STAT rights and remains usable in capability mode;
+pathname queries do not recover ambient authority there. The native fixed layout
+is `tunix_fs_info`; additive extensions must not change it. Filesystem identity
+is boot-local and observational, never a mount-management handle.
+
+A backend callback provides allocation counts under its own lifecycle/accounting
+admission, with no descriptor/namespace locks held. VFS adds the selected
+attachment's readonly/nosuid/nodev/noexec policies. Borrowed or detached directory
+FDs continue to describe their original view. Unsupported backends return ENOTSUP
+rather than fabricating capacity or available-space values.
+
+Ext2 reports canonical live allocation counters, including temporary allocation
+reservations, under its existing lifecycle and accounting gates. Invalidated
+counters are refreshed from buffered superblock bytes. Counts are in filesystem
+fragment units; totals include metadata blocks. Available blocks exclude reserved
+blocks, even for root. These observations neither synchronize writes nor reserve
+space, and concurrent allocation can change them immediately afterward. Writable
+and readonly ext2 use the same query. FAT32, embedded/device/service backends and
+mount-table enumeration do not yet publish allocation information.
+
+## Validation
+
+`make test-libc-wide` exercises the production conversion/storage implementation
+under ASan/UBSan. `test-userspace` checks native wide conversion, identity, clock
+counts, wall-time conversion, recursive stream exclusion and fork repair.
+`test-sdk-tools` audits relocated headers, flag values, native record sizes,
+compiler/linker isolation and shared/static ELF boundaries. `test-coreutils` and
+`test-coreutils-uefi` exercise the packaged tools on ext2, including native
+filesystem queries, confinement, FD rights, multi-batch enumeration and ACL copies.
+Use the qualified service hardware/AUTO/masked profiles and explicit LTO builds
+after changing libc wait, TLS, runtime or mapping contracts.

@@ -5,6 +5,8 @@
 #include <tunix/usage.h>
 #include <tunix/cpu_clock.h>
 
+extern "C" long __tunix_online_cpus();
+
 namespace {
 bool query(tunix_usage& value) {
     value = {TU_USAGE_VERSION, sizeof(value), TU_USAGE_PROCESS, 0, 0, 0, 0, 0, 0, 0};
@@ -36,6 +38,11 @@ extern "C" int getrusage(int who, struct rusage* result) {
 
 extern "C" long sysconf(int name) {
     switch (name) {
+    case _SC_NPROCESSORS_CONF:
+    case _SC_NPROCESSORS_ONLN:
+        // CPU hotplug/offline configuration is not implemented. Both queries
+        // describe the admitted online set; nproc's current mask is separate.
+        return __tunix_online_cpus();
     case _SC_CLK_TCK:
         return 100;
     case _SC_PAGESIZE:

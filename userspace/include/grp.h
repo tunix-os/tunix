@@ -11,6 +11,9 @@ extern "C" {
 #endif
 struct group* getgrgid(gid_t);
 struct group* getgrnam(const char*);
+void setgrent(void);
+struct group* getgrent(void);
+void endgrent(void);
 #ifdef __cplusplus
 }
 #endif

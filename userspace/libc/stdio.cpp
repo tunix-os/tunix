@@ -1,11 +1,84 @@
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wait_internal.hpp"
 #include "format_internal.h"
 
+namespace {
+// A TLS address identifies the logical caller without a clock/TID syscall and
+// stays stable through migration. Fork retains the caller's TLS address.
+thread_local char stream_owner;
+
+/** Recursive FILE ownership over the existing qualified native wait helper.
+ * Only the owner accesses depth. Foreign callers observe owner atomically, then
+ * acquire gate before accessing stream state; no TID/clock syscall is needed. */
+struct StreamLock {
+    tunix::sync::Lock gate{}; ///< Outer exclusion and contended wait predicate.
+    uintptr_t owner = 0;      ///< TLS token, not CPU placement or a kernel authority handle.
+    unsigned depth = 0;       ///< Owner-only nesting, including internal stdio calls.
+
+    bool owned() const {
+        return __atomic_load_n(&owner, __ATOMIC_RELAXED) == uintptr_t(&stream_owner);
+    }
+
+    void lock() {
+        if (!owned()) {
+            gate.lock();
+            __atomic_store_n(&owner, uintptr_t(&stream_owner), __ATOMIC_RELAXED);
+        }
+        if (depth == ~0u)
+            __builtin_trap();
+        ++depth;
+    }
+
+    bool try_lock() {
+        if (!owned()) {
+            uint32_t expected = 0;
+            if (!__atomic_compare_exchange_n(&gate.state, &expected, 1u, false, __ATOMIC_ACQUIRE,
+                                             __ATOMIC_RELAXED))
+                return false;
+            __atomic_store_n(&owner, uintptr_t(&stream_owner), __ATOMIC_RELAXED);
+        }
+        if (depth == ~0u)
+            __builtin_trap();
+        ++depth;
+        return true;
+    }
+
+    void unlock() {
+        if (!owned() || !depth)
+            __builtin_trap();
+        if (!--depth) {
+            __atomic_store_n(&owner, uintptr_t(0), __ATOMIC_RELAXED);
+            gate.unlock();
+        }
+    }
+
+    void retire() {
+        // fclose consumes the FILE, including explicit caller nesting. Drop
+        // all of it before taking the registry to withdraw/free the object:
+        // prefork may own that registry while waiting for this gate.
+        if (!owned() || !depth)
+            __builtin_trap();
+        depth = 1;
+        unlock();
+    }
+
+    void fork_child() {
+        // Discard only prefork's acquisition. Explicit caller nesting survives;
+        // inherited waiter counts belong to threads absent from the child.
+        if (!owned() || !depth)
+            __builtin_trap();
+        if (!--depth)
+            __atomic_store_n(&owner, uintptr_t(0), __ATOMIC_RELAXED);
+        __atomic_store_n(&gate.state, depth ? 1u : 0u, __ATOMIC_RELEASE);
+    }
+};
+}
+
 struct tunix_file {
-    tunix::sync::Lock lock;
+    StreamLock lock;
     FILE* next;
     int fd;
     bool readable, writable, permanent;
@@ -45,13 +118,17 @@ tunix::sync::Lock stream_list;
 
 struct Guard {
     FILE* file;
+    bool closing;
 
-    explicit Guard(FILE* value) : file(value) {
+    explicit Guard(FILE* value, bool retire = false) : file(value), closing(retire) {
         file->lock.lock();
     }
 
     ~Guard() {
-        file->lock.unlock();
+        if (closing)
+            file->lock.retire();
+        else
+            file->lock.unlock();
     }
 };
 
@@ -88,7 +165,7 @@ int flush_output(FILE* file) {
 // Acquire registry/other stream locks before the input stream lock. This makes
 // prompts visible without introducing an input -> output lock-order inversion.
 void flush_prompts(FILE* input) {
-    if (!input->terminal) {
+    if (!input->terminal || input->lock.owned()) {
         return;
     }
     const int saved = errno;
@@ -366,6 +443,36 @@ FILE* fopen(const char* path, const char* text) {
     return file;
 }
 
+FILE* freopen(const char* path, const char* text, FILE* file) {
+    Mode mode;
+    const bool valid = parse_mode(text, mode);
+    Guard guard(file);
+    // POSIX reopening closes the old association even when the new open fails.
+    flush_output(file);
+    if (file->fd >= 0)
+        close(file->fd);
+    file->fd = -1;
+    file->direction = 0;
+    file->position = file->end = 0;
+    file->pushed = EOF;
+    file->eof = file->error = false;
+    if (!valid || !path) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    const int fd = open(path, mode.flags, 0666);
+    if (fd < 0)
+        return nullptr;
+    file->fd = fd;
+    file->readable = mode.read;
+    file->writable = mode.write;
+    file->used = false;
+    const int saved = errno;
+    file->terminal = isatty(fd);
+    errno = saved;
+    return file;
+}
+
 int fflush(FILE* file) {
     if (file) {
         Guard guard(file);
@@ -389,7 +496,7 @@ int fflush(FILE* file) {
 int fclose(FILE* file) {
     int result;
     {
-        Guard guard(file);
+        Guard guard(file, true);
         result = flush_output(file);
         if (close(file->fd)) {
             result = EOF;
@@ -662,6 +769,94 @@ ssize_t getline(char** output, size_t* capacity, FILE* file) {
     return getdelim(output, capacity, '\n', file);
 }
 
+void flockfile(FILE* file) {
+    file->lock.lock();
+}
+
+int ftrylockfile(FILE* file) {
+    return file->lock.try_lock() ? 0 : 1;
+}
+
+void funlockfile(FILE* file) {
+    file->lock.unlock();
+}
+
+int getc_unlocked(FILE* file) {
+    return read_character(file);
+}
+
+int getchar_unlocked() {
+    return getc_unlocked(stdin);
+}
+
+int putc_unlocked(int c, FILE* file) {
+    const unsigned char byte = c;
+    return write_bytes(file, &byte, 1) == 1 ? byte : EOF;
+}
+
+int putchar_unlocked(int c) {
+    return putc_unlocked(c, stdout);
+}
+
+int feof_unlocked(FILE* file) {
+    return file->eof;
+}
+
+int ferror_unlocked(FILE* file) {
+    return file->error;
+}
+
+void clearerr_unlocked(FILE* file) {
+    file->eof = file->error = false;
+}
+
+int fileno_unlocked(FILE* file) {
+    return file->fd;
+}
+
+size_t __fpending(FILE* file) {
+    return file->direction == 2 ? file->end : 0;
+}
+
+size_t __freadahead(FILE* file) {
+    return file->direction == 1 ? unread(file) : 0;
+}
+
+int __freading(FILE* file) {
+    return (file->readable && !file->writable) || file->direction == 1;
+}
+
+int __fwriting(FILE* file) {
+    return (file->writable && !file->readable) || file->direction == 2;
+}
+
+int __freadable(FILE* file) {
+    return file->readable;
+}
+
+int __fwritable(FILE* file) {
+    return file->writable;
+}
+
+size_t __fbufsize(FILE* file) {
+    return file->capacity;
+}
+
+int __flbf(FILE* file) {
+    return file->buffering == _IOLBF;
+}
+
+void __fpurge(FILE* file) {
+    Guard guard(file);
+    file->position = file->end = 0;
+    file->pushed = EOF;
+}
+
+void __fseterr(FILE* file) {
+    Guard guard(file);
+    file->error = true;
+}
+
 void __tunix_stdio_prefork() {
     stream_list.lock();
     for (auto* file = streams; file; file = file->next) {
@@ -672,7 +867,7 @@ void __tunix_stdio_prefork() {
 void __tunix_stdio_postfork(long result) {
     for (auto* file = streams; file; file = file->next) {
         if (!result) {
-            __atomic_store_n(&file->lock.state, 0, __ATOMIC_RELEASE);
+            file->lock.fork_child();
         } else {
             file->lock.unlock();
         }

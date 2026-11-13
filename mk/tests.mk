@@ -2735,3 +2735,17 @@ test-compression-tsan:
 	  -fsanitize=thread -fno-pie -no-pie -pthread tests/compression_test.cpp \
 	  kernel/mm/compressed_store.cpp kernel/mm/compression.cpp "$(BUILD_DIR)/tests/compression_lz4_tsan.o" -ldl -o "$(BUILD_DIR)/tests/compression_tsan"
 	"$(BUILD_DIR)/tests/compression_tsan"
+
+# Actual C-locale converter/storage, built with target public headers and host
+# sanitizers. Kernel/descriptor/time and recursive FILE paths run in Tunix.
+.PHONY: test-libc-wide
+test: test-libc-wide
+test-libc-wide: $(BUILD_DIR)/tests/libc_wide_test
+	$<
+$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/include/wchar.h userspace/include/math.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+	  -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude \
+	  -fsanitize=address,undefined -c userspace/libc/wide.cpp -o "$(BUILD_DIR)/tests/libc_wide.o"
+	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" -fsanitize=address,undefined -c tests/libc_wide_test.c -o "$(BUILD_DIR)/tests/libc_wide_test.o"
+	$(HOST_CXX) -fsanitize=address,undefined -Wl,--gc-sections "$(BUILD_DIR)/tests/libc_wide.o" "$(BUILD_DIR)/tests/libc_wide_test.o" -o "$@"

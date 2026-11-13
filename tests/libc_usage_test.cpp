@@ -27,6 +27,10 @@ extern "C" long tested_sysconf(int);
 static tunix_usage sample;
 static timespec cpu;
 static bool fail;
+static long online_cpus = 2;
+extern "C" long __tunix_online_cpus() {
+    return online_cpus;
+}
 extern "C" int tested_clock_getcpuclockid(int, int*);
 
 extern "C" long tunix_syscall6(long op, uintptr_t command, uintptr_t address, uintptr_t c,
@@ -67,6 +71,11 @@ int main() {
     assert(tested_clock_getcpuclockid(42, &clock_id) == EPERM && errno == EDOM);
     fail = false;
     assert(tested_sysconf(1) == 100);
+    assert(tested_sysconf(12) == 2 && tested_sysconf(13) == 2);
+    online_cpus = -1;
+    errno = EDOM;
+    assert(tested_sysconf(13) == -1 && errno == EDOM);
+    online_cpus = 2;
     assert(tested_sysconf(-1) == -1 && errno == EINVAL);
     Usage usage;
     Ticks ticks;

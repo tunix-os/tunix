@@ -1518,6 +1518,24 @@ test-sdk-tools, test-sdk[-uefi], existing Bash/BusyBox regressions, loader tests
 and required/AUTO/masked service execution after compiler/runtime changes; also
 qualify USER_LTO/KERNEL_LTO=1. Build profiles need distinct BUILD_DIR paths.
 
+GNU coreutils 9.12 supplies the reviewed 89-command dynamic profile under /usr.
+Read docs/coreutils-port.md and docs/libc-portability.md. Demo selects coreutils
+by default; an explicit PORTS= retains bootstrap-only selection. BusyBox stays
+the shell/recovery inventory. Run test-coreutils[-uefi], including explicit
+LTO, plus SDK, userspace and required/AUTO/masked service regressions after libc
+or runtime changes. Native binaries must never run as host configure probes.
+Keep ACL support enabled; global sync/mount enumeration and unsupported tools
+must fail or remain excluded rather than claim success. stdio_ext keeps FILE
+opaque. Recursive FILE ownership uses logical TLS identity, preserves explicit
+caller nesting through fork, and needs explicit prompt flushing under input
+ownership. fdopendir preserves transferred FD flags/view and readdir batches up
+to 14 entries in one page. The fixed tunix_fs_info/utsname layouts back checked
+kernel queries: fstatvfs needs STAT rights, pathname queries retain confinement,
+and VFS adds attachment restrictions to backend counts. Ext2 observations use
+live/canonical counters without forcing writeback. CPU counts come from readonly
+auxiliary metadata independently of TSC qualification; they confer no affinity
+authority. Preserve kernel GPR-only code and optional libc IFUNC/SIMD dispatch.
+
 ## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`
