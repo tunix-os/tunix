@@ -14,6 +14,8 @@
 #include <grp.h>
 #include <sys/utsname.h>
 #include <sys/statvfs.h>
+#include <wctype.h>
+#include <ctype.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -133,6 +135,22 @@ extern "C" void libc_posix_tests() {
     check(isnan(NAN) && isinf(INFINITY) && signbit(-0.0) && fpclassify(0.0) == FP_ZERO &&
               !isunordered(1.0, 2.0) && isunordered(NAN, 1.0),
           "floating classification");
+    check(isascii(127) && !isascii(-1) && !isascii(128) && toascii(0xff) == 127,
+          "legacy ASCII range helpers");
+    double integer;
+    double (*split)(double, double*) = modf;
+    check(split(-1.75, &integer) == -0.75 && integer == -1 &&
+              signbit(split(-2.0, &integer)) && integer == -2 &&
+              signbit(split(-0.25, &integer)) && signbit(integer) && integer == 0 &&
+              !split(INFINITY, &integer) && isinf(integer) &&
+              isnan(split(NAN, &integer)) && isnan(integer), "fractional decomposition");
+    check(iswalpha(L'A') && iswspace(L'\n') && !iswalpha(WEOF) && !iswprint(0x100) &&
+              iswctype(L'7', wctype("digit")) && !wctype("unknown") &&
+              towctrans(L'a', wctrans("toupper")) == L'A' && towlower(WEOF) == WEOF,
+          "C-locale wide classification and named transforms");
+    const long physical = sysconf(_SC_PHYS_PAGES), available = sysconf(_SC_AVPHYS_PAGES);
+    check(physical > 0 && available >= 0 && available <= physical,
+          "managed/free physical page observations");
     timeval wall;
     timespec before, after;
     check(!clock_gettime(CLOCK_REALTIME, &before) && !gettimeofday(&wall, nullptr) &&
@@ -142,6 +160,10 @@ extern "C" void libc_posix_tests() {
     check(getdtablesize() == sysconf(_SC_OPEN_MAX) && abs(-7) == 7 && labs(-11) == 11 &&
               llabs(-13) == 13,
           "portable scalar interfaces");
+    setpwent();
+    check(getpwent() && !getpwent(), "bootstrap passwd enumeration");
+    endpwent();
+    check(!getpwent(), "passwd enumeration closure");
     setgrent();
     check(getgrent() && !getgrent(), "bootstrap group enumeration");
     endgrent();

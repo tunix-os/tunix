@@ -175,6 +175,8 @@ void destroy_task_storage(Task* task) {
 }
 
 void destroy_process_storage(Process* process) {
+    if (process->real_timer.retained || process->real_timer.owner != UINT32_MAX)
+        debug::panic("itimer", "process freed before timer quiescence");
     if (process->service.held()) {
         LockedIrq guard(service_lock);
         if (!service_ledger.reclaim(process->service)) {
@@ -1126,6 +1128,7 @@ void reap_task(Task& task) {
     }
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
+    retire_interval_timer(p);
     p.charge.retire();
     revoke_service(p);
     service_binding::retire_process(p);
@@ -1811,6 +1814,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     rekey_task(task); // Atomically retire the old directed-signal identity.
     {
         ActionGuard guard(p.actions->lock);
+        LockedIrq publication(p.actions->publication);
         for (auto& action : p.actions->entries)
             if (action.handler > 1)
                 action = {};

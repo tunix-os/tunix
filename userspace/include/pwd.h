@@ -10,6 +10,10 @@ struct passwd {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Enumerate the same bootstrap root metadata as keyed lookup. */
+void setpwent(void);
+void endpwent(void);
+struct passwd* getpwent(void);
 struct passwd* getpwuid(uid_t);
 struct passwd* getpwnam(const char*);
 int getpwuid_r(uid_t, struct passwd*, char*, size_t, struct passwd**);

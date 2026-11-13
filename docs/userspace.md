@@ -266,6 +266,7 @@ AVX in userspace and tests the available SSE state instead.
 | `clock_gettime`, `clock_getres` | Monotonic, realtime, current process and current thread CPU clocks; clocksource granularity |
 | `clock_getcpuclockid`, `pthread_getcpuclockid` | Process-bound weak references; fork inheritance, exec preservation, current permission checks and stale identity rejection |
 | `getrusage`, `times`, `clock`, `sysconf(_SC_CLK_TCK)` | Self and collected-child user/system CPU time; 100 ticks/second for times, 1,000,000 units/second for clock; see [process accounting](process-observation.md) |
+| `alarm`, `getitimer`, `setitimer` | Process-wide realtime interval timer and coalesced SIGALRM; [timer contract](#process-interval-timers) |
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |
 
@@ -990,7 +991,8 @@ legacy timezone globals remain deferred.
 strftime uses the C locale, including calendar names, composite formats, ISO
 week numbers and numeric UTC offsets. It formats supplied timestamps and does
 not read a clock. CLOCK_REALTIME and time are provided separately by the
-RTC-backed clock path; alarm timers remain unsupported. CLOCK_MONOTONIC retains
+RTC-backed clock path. Process interval timers use monotonic deadlines as described
+below. CLOCK_MONOTONIC retains
 its existing meaning.
 
 `make test-libc-time` compares production calendar arithmetic and the formatting
@@ -1073,3 +1075,56 @@ relationships; `TU_NS_ISOLATE` requests a private cloned tree.
 The additional native porting helpers and their limits are described in
 [libc primitives and utilities](libc-primitives.md). They include long options,
 pathname expansion, canonical paths, directory sorting and configuration queries.
+
+
+## Process interval timers
+
+`alarm()` and `getitimer`/`setitimer(ITIMER_REAL)` share one timer per process,
+including all its threads. An arm replaces its remaining duration and period;
+a zero initial value disarms it, preserving the supplied interval for queries.
+Fork children start disarmed; exec retains the timer and resets caught signal
+dispositions normally. Exec can therefore expose the default SIGALRM action.
+Disarming does not withdraw an already-pending signal. Ordinary SIGALRM signals
+coalesce; SIG_IGN discards them and a blocked alarm remains pending until unmasked.
+
+Durations are relative nonnegative seconds/microseconds, with microseconds below
+1,000,000. Invalid or unrepresentable deadlines fail with EINVAL. Observed time
+rounds up to microseconds; alarm returns remaining seconds rounded up (saturating
+at UINT_MAX when replacing a longer setitimer duration). A due queued expiration
+remains observably armed until its callback commits. Periodic reload preserves
+phase and skips missed periods rather than producing a catch-up burst. Signal
+execution can be delayed by scheduling and masking; it is not a realtime promise.
+The timer uses elapsed monotonic time and currently has no suspend/resume policy.
+
+Old-value copyout precedes replacement; EFAULT leaves the old timer unchanged.
+A NULL new-value pointer fails with EFAULT; it is not an alternate query or cancel
+operation. ITIMER_VIRTUAL/ITIMER_PROF return ENOTSUP; POSIX timer objects and CPU
+timers are not implemented. `alarm` is POSIX; the interval-timer functions are the
+BSD/Linux interface, removed from POSIX.1-2024.
+
+The kernel embeds the timer in Process and uses the existing CPU-local deadline
+tree and deferred consumer. No new worker, polling loop or per-timer allocation
+is needed. A process pin outlives tree, queued and executing callback ownership;
+it remains until cancellation/replacement or final-task retirement, even after a
+one-shot fires. Control uses a per-process mutex, briefly locks state, and uses
+owner-CPU RPC only to operate the CPU-local backend. No spinlock spans an RPC,
+yield or user copy. Expiry never allocates or takes the sleepable action gate;
+a brief disposition-publication lock serializes SIG_IGN/reset/exec transitions.
+Targeted interruptible-wait registrations pin stack queue lifetimes under the
+task lock; posting does not scan global futex/IRQ/terminal tables.
+
+`alarm` replaces the timer in one pointer-free syscall; `getitimer` reads
+kernel-authoritative state in one syscall without a remote RPC. Existing
+[fast clocks](fast-clock.md) and [qualified wait helpers](synchronization.md)
+remain the userspace path for cooperative short waits. Hardware waits do not
+schedule signals while the calling process is descheduled and do not replace
+asynchronous timer delivery.
+
+`test-interval-timer` checks production arithmetic under ASan/UBSan.
+`test-userspace` covers actual delivery, coalescing, ignored/default/reset actions,
+failed copyout, registered sleep/pipe/poll/futex/terminal/IRQ interruption, thread sharing,
+fork/exec semantics and cancellation/exit races. Timer changes also require the
+normal service hardware/AUTO/masked, reference-clock, UEFI and LTO profiles.
+
+References: [alarm(2)](https://man7.org/linux/man-pages/man2/alarm.2.html) and
+[setitimer(2)](https://man7.org/linux/man-pages/man2/setitimer.2.html).

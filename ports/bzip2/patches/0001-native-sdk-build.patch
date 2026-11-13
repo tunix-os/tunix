@@ -1,0 +1,33 @@
+--- /dev/null
++++ b/Makefile.tunix
+@@ -0,0 +1,30 @@
++# Native SDK build; upstream bzip2 sources retain their LICENSE notices.
++OBJECTS = blocksort.o huffman.o crctable.o randtable.o compress.o decompress.o bzlib.o
++CFLAGS += -fPIC
++.PHONY: all install
++all: libbz2.a libbz2.so bzip2 bzip2recover
++%.o: %.c bzlib.h bzlib_private.h
++	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
++libbz2.a: $(OBJECTS)
++	$(AR) rcs $@ $^
++	$(RANLIB) $@
++libbz2.so.1.0.8: $(OBJECTS)
++	$(CC) $(LDFLAGS) -shared -Wl,-soname,libbz2.so.1.0 -o $@ $^
++libbz2.so: libbz2.so.1.0.8
++	ln -sf libbz2.so.1.0.8 libbz2.so.1.0
++	ln -sf libbz2.so.1.0 libbz2.so
++bzip2: bzip2.o libbz2.so
++	$(CC) $(LDFLAGS) -o $@ bzip2.o -L. -lbz2
++bzip2recover: bzip2recover.o
++	$(CC) $(LDFLAGS) -o $@ $^
++install: all
++	install -d $(DESTDIR)/usr/lib $(DESTDIR)/usr/include $(DESTDIR)/usr/bin $(DESTDIR)/usr/share/man/man1 $(DESTDIR)/usr/share/licenses/bzip2
++	install -m644 libbz2.a libbz2.so.1.0.8 $(DESTDIR)/usr/lib/
++	ln -sf libbz2.so.1.0.8 $(DESTDIR)/usr/lib/libbz2.so.1.0
++	ln -sf libbz2.so.1.0 $(DESTDIR)/usr/lib/libbz2.so
++	install -m644 bzlib.h $(DESTDIR)/usr/include/
++	install -m755 bzip2 bzip2recover $(DESTDIR)/usr/bin/
++	ln -sf bzip2 $(DESTDIR)/usr/bin/bunzip2
++	ln -sf bzip2 $(DESTDIR)/usr/bin/bzcat
++	install -m644 bzip2.1 $(DESTDIR)/usr/share/man/man1/
++	install -m644 LICENSE README $(DESTDIR)/usr/share/licenses/bzip2/

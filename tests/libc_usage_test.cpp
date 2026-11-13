@@ -31,6 +31,13 @@ static long online_cpus = 2;
 extern "C" long __tunix_online_cpus() {
     return online_cpus;
 }
+extern "C" long __tunix_memory_pages(int available) {
+    if (fail) {
+        errno = EIO;
+        return -1;
+    }
+    return available ? 2345 : 6789;
+}
 extern "C" int tested_clock_getcpuclockid(int, int*);
 
 extern "C" long tunix_syscall6(long op, uintptr_t command, uintptr_t address, uintptr_t c,
@@ -76,6 +83,10 @@ int main() {
     errno = EDOM;
     assert(tested_sysconf(13) == -1 && errno == EDOM);
     online_cpus = 2;
+    assert(tested_sysconf(14) == 6789 && tested_sysconf(15) == 2345);
+    fail = true;
+    assert(tested_sysconf(14) == -1 && errno == EIO);
+    fail = false;
     assert(tested_sysconf(-1) == -1 && errno == EINVAL);
     Usage usage;
     Ticks ticks;

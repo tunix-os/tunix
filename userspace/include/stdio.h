@@ -32,6 +32,10 @@ extern FILE* stderr;
 FILE* fopen(const char*, const char*);
 FILE* freopen(const char*, const char*, FILE*);
 FILE* fdopen(int, const char*);
+/** One-way /bin/sh pipeline. Modes are r/w, optionally followed by e for
+ * close-on-exec. Use pclose to close and reap; its result is a wait status. */
+FILE* popen(const char*, const char*);
+int pclose(FILE*);
 int fclose(FILE*);
 int fflush(FILE*);
 size_t fread(void*, size_t, size_t, FILE*);

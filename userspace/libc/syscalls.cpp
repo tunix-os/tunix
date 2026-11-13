@@ -19,6 +19,7 @@
 #include <tunix/fs_info.h>
 
 static_assert(sizeof(struct statvfs) == sizeof(tunix_fs_info));
+static_assert(sizeof(struct itimerval) == sizeof(tunix_itimerval));
 static_assert(offsetof(struct statvfs, f_fstypename) == offsetof(tunix_fs_info, type));
 static_assert(sizeof(utsname) == sizeof(tunix_utsname));
 #include <sys/mman.h>
@@ -49,7 +50,7 @@ extern "C" void __tunix_loader_exit() __attribute__((weak));
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
 extern "C" void __tunix_stdio_prefork() __attribute__((weak));
-extern "C" void __tunix_stdio_postfork(long) __attribute__((weak));
+extern "C" void __tunix_stdio_postfork(long, bool) __attribute__((weak));
 extern "C" void __tunix_stdio_exit() __attribute__((weak));
 extern "C" void __tunix_malloc_prefork() __attribute__((weak));
 extern "C" void __tunix_malloc_postfork(long) __attribute__((weak));
@@ -138,7 +139,7 @@ int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
     return result;
 }
 
-pid_t fork() {
+static pid_t fork_impl(bool close_pipe_streams) {
     // Snapshot registrations before callbacks; callbacks may register handlers
     // for subsequent forks. No libc lock spans application code.
     ForkHandler handlers[fork_capacity];
@@ -184,7 +185,7 @@ pid_t fork() {
         if (__tunix_malloc_postfork)
             __tunix_malloc_postfork(result);
         if (__tunix_stdio_postfork)
-            __tunix_stdio_postfork(result);
+            __tunix_stdio_postfork(result, close_pipe_streams);
         if (__tunix_environment_postfork)
             __tunix_environment_postfork(result);
         if (__tunix_named_postfork)
@@ -210,6 +211,16 @@ pid_t fork() {
         return -1;
     }
     return result;
+}
+
+pid_t fork() {
+    return fork_impl(false);
+}
+
+// Popen needs the same fork repair, plus closure of previous pipe streams in
+// the child. Passing intent explicitly avoids a new registry lock or TLS mode.
+pid_t __tunix_fork_pipe() {
+    return fork_impl(true);
 }
 
 uid_t getuid() {
@@ -1447,4 +1458,16 @@ extern "C" int statvfs(const char* path, struct statvfs* out) {
 
 extern "C" int fstatvfs(int fd, struct statvfs* out) {
     return call(TU_FSTATFS, fd, uintptr_t(out));
+}
+
+extern "C" int getitimer(int which, struct itimerval* value) {
+    return call(TU_GETITIMER, which, pointer(value));
+}
+
+extern "C" int setitimer(int which, const struct itimerval* value, struct itimerval* previous) {
+    return call(TU_SETITIMER, which, pointer(value), pointer(previous));
+}
+
+extern "C" unsigned alarm(unsigned seconds) {
+    return unsigned(call(TU_ALARM, seconds));
 }

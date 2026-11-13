@@ -12,6 +12,8 @@
 #include <sys/resource.h>
 #include <tunix/capability.h>
 #include <tunix/affinity.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 extern "C" int shared_answer();
 extern "C" void loader_tests();
@@ -63,6 +65,14 @@ extern "C" int main(int argc, char** argv, char** envp) {
             return 97;
         pthread_attr_destroy(&attr);
         return 0;
+    }
+    if (argc == 2 && equal(argv[1], "interval-timer")) {
+        itimerval value;
+        struct sigaction action;
+        return getitimer(ITIMER_REAL, &value) ||
+                       (!value.it_value.tv_sec && !value.it_value.tv_usec) ||
+                       sigaction(SIGALRM, nullptr, &action) || action.sa_handler != SIG_DFL ||
+                       !alarm(0) ? 98 : 0;
     }
     if (argc == 2 && equal(argv[1], "fast-clock")) {
         timespec t{};

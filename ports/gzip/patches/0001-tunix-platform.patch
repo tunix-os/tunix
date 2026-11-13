@@ -1,0 +1,11 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2014 +2014 @@
+-	| fiwix* \
++	| tunix* | fiwix* \
+--- a/lib/fseeko.c
++++ b/lib/fseeko.c
+@@ -115,0 +116,3 @@
++#elif defined __tunix__
++  /* Native opaque FILE supports synchronized seeking. */
++  if (0)

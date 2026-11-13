@@ -4,6 +4,7 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <wctype.h>
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 
 int main(void) {
@@ -50,5 +51,12 @@ int main(void) {
     CHECK(wcswidth(L"a\n",10) == -1 && wcwidth(0x100) == -1);
     CHECK(isnan(NAN) && isinf(INFINITY) && !isfinite(INFINITY) && signbit(-0.0));
     CHECK(fpclassify(0.0) == FP_ZERO && fpclassify(1.0) == FP_NORMAL && isunordered(NAN,0.0));
+    CHECK(iswalpha(L'A') && iswdigit(L'7') && iswspace(L'\n') && iswblank(L'\t'));
+    CHECK(iswcntrl(127) && iswpunct(L'!') && !iswprint(127) && iswxdigit(L'f'));
+    CHECK(!iswalpha(WEOF) && !iswprint(0x100) && !iswalnum(128));
+    CHECK(towlower(L'A') == L'a' && towupper(L'b') == L'B' && towupper(WEOF) == WEOF);
+    CHECK(iswctype(L'Z',wctype("upper")) && !iswctype(L'Z',wctype("lower")));
+    CHECK(!wctype("unknown") && !wctrans("unknown") && !iswctype(L'a',0));
+    CHECK(towctrans(L'a',wctrans("toupper")) == L'A' && towctrans(0x100,wctrans("tolower")) == 0x100);
     return 0;
 }

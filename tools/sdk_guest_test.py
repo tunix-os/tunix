@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import shutil
+import tempfile
 import root_image
 
 
@@ -14,7 +16,13 @@ def main():
     parser.add_argument('--uefi', action='store_true')
     parser.add_argument('--pressure', action='store_true')
     parser.add_argument('--coreutils', action='store_true')
+    parser.add_argument('--utilities', action='store_true')
+    parser.add_argument('--utilities-benchmark', action='store_true')
+    parser.add_argument('--vcpu-pins', default='1,2')
+    parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark)) > 1:
+        parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
         recipe = json.loads(Path('ports/coreutils/package.json').read_text())
@@ -30,8 +38,17 @@ def main():
                     'ROOT_DISK=1', 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     root = vm / 'sdk-root.img'
-    root_image.create(root, vm / 'userspace', 'busybox', replace=True,
-                      packages=build / 'ports-root', size_mb=256)
+    if args.utilities:
+        import userland_fixture
+        with tempfile.TemporaryDirectory(prefix='wave3-root-', dir=build) as work:
+            overlay = Path(work) / 'packages'
+            shutil.copytree(build / 'ports-root', overlay, symlinks=True)
+            userland_fixture.prepare(overlay / 'usr/share/wave3-tests')
+            root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+                              packages=overlay, size_mb=512)
+    else:
+        root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+                          packages=build / 'ports-root', size_mb=256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--root-source', str(root),
                     '--executables', str(vm / 'userspace'), '--disk',
@@ -39,7 +56,10 @@ def main():
                     '--output', str(vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')),
                     *(['--uefi'] if args.uefi else []),
                     *(['--sdk-pressure', '--memory-mib', '256'] if args.pressure else []),
-                    *(['--coreutils'] if args.coreutils else [])], check=True)
+                    *(['--coreutils'] if args.coreutils else []),
+                    *(['--utilities'] if args.utilities else []),
+                    *(['--utilities-benchmark', '--vcpu-pins', args.vcpu_pins,
+                       '--helper-cpus', args.helper_cpus] if args.utilities_benchmark else [])], check=True)
     if (build / 'ports-root/usr/bin/bash').exists():
         serial = next((vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')).glob('*.serial'))
         if 'SDK packaged Bash passed' not in serial.read_text():

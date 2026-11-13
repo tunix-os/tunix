@@ -184,6 +184,17 @@ def main():
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
                     display_contains('native-' + shell_name)
+                    if args.bash:
+                        # A child interactive shell times out without exiting
+                        # PID 1. The parent must regain its ordinary prompt.
+                        prompts = transcript().count('tunix$ ')
+                        text = 'TMOUT=1 /bin/bash --noprofile --norc -i\n'
+                        symbols = {'=': 'equal', ' ': 'spc', '/': 'slash',
+                                   '-': 'minus', '\n': 'ret'}
+                        keys([symbols.get(c, 'shift-' + c.lower() if c.isupper() else c)
+                              for c in text])
+                        wait('auto-logout')
+                        wait_new('tunix$ ', prompts + 1)
                     if args.busybox:
                         # Exercise the real management tools against init's
                         # zero-NIC provider, through the ordinary terminal path.

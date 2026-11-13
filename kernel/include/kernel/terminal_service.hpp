@@ -18,7 +18,6 @@ long wait_input(uint64_t epoch);
 uint64_t authority_epoch();
 void authority_changed();
 void discard_input();
-void wake();
 ipc::PollSource* poll_source();
 long call(tunix_terminal_message&, uint64_t expected_incarnation = 0);
 user::Space* pin_owner(uint64_t& incarnation);

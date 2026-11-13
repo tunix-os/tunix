@@ -13,6 +13,7 @@
 #include "user_resources.hpp"
 #include <kernel/terminal_control.hpp>
 #include <kernel/clock_references.hpp>
+#include <kernel/timer.hpp>
 
 namespace kernel::user {
 constexpr unsigned max_signal_depth = 4;
@@ -76,6 +77,7 @@ struct Task {
 struct Actions {
     unsigned references = 1;
     thread::Mutex lock; // Process context only; may cover checked copyout.
+    SpinLock publication; ///< Brief disposition writes / nonblocking timer observation.
     tunix_sigaction entries[65]{};
 };
 
@@ -115,6 +117,22 @@ struct FsContext {
     unsigned creation_mask = 0022;
 };
 
+/** One process-wide ITIMER_REAL, sharing the existing CPU-local deadline tree.
+ * Control serializes replacement/copyout. State excludes the bounded callback;
+ * no callback takes control or allocates. A bound backend owns a Process pin
+ * until tree, deferred and executing ownership have all been cancelled. */
+struct RealTimer {
+    explicit RealTimer(Process* process) : event(expire, process) {}
+    static void expire(void*);
+    thread::Mutex control; ///< Syscall replacement/query and final retirement gate.
+    SpinLock state;        ///< Short active/deadline/reload exclusion with expiry.
+    timer::Timer event;    ///< Intrusive, allocation-free owner-CPU backend.
+    uint64_t deadline = 0, interval = 0;
+    uint32_t owner = UINT32_MAX; ///< Control-only backend CPU; never task affinity.
+    bool active = false;       ///< State lock; an expired callback may still be owned.
+    bool retained = false, retired = false; ///< Control lock; exit makes retirement permanent.
+};
+
 FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
 long enter_fs_context(FsContext&);
@@ -122,6 +140,7 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
 void release_fs_context(FsContext*);
 
 struct Process {
+    Process() : real_timer(this) {}
     task_resource::Ticket charge;
     UserAccount* resource_owner = nullptr;
     ResourceLimits resource_limits;
@@ -170,6 +189,7 @@ struct Process {
     uint64_t pending = 0;
     tunix_siginfo info[65]{};
     Actions* actions = nullptr;
+    RealTimer real_timer;
     Files* files = nullptr;
     uint64_t network_context = 0; // Exact provider incarnation; image_lock changes, no process pin.
     FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
@@ -207,8 +227,12 @@ inline unsigned exchange_creation_mask(Process& process, unsigned mask) {
     return previous;
 }
 
-// Queue lifetime extends through deregistration under tasks_lock. Signal/exit
-// wakeups hold that same lock, so no pointer can outlive its blocked operation.
+/** Publish one stack-owned interruptible queue for the current user task.
+ * Destroy before the queue retires; registration is neither nested nor copied.
+ * Signal wake holds tasks_lock while using the borrowed pointer, so a queue
+ * predicate must not acquire that task lock. Process lifecycle events use the
+ * separately woken Process::events queue for predicates that need it.
+ * Kernel-only callers are a no-op and receive no user-signal wake guarantee. */
 class InterruptWait {
 public:
     explicit InterruptWait(thread::WaitQueue& queue);
@@ -217,7 +241,7 @@ public:
     InterruptWait& operator=(const InterruptWait&) = delete;
 
 private:
-    Task& task_;
+    Task* task_ = nullptr; ///< Kernel-only callers need no userspace wait registration.
 };
 
 security::Credentials credentials(Process& process);
@@ -308,10 +332,11 @@ void wake_interruptible(Process& process);
 bool no_zombie(Process& process);
 long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
-void wake_futex_waiters();
 bool futex_statistics(tunix_futex_stats&);
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);
-void wake_irq_waiters();
+long interval_timer(int operation, uint64_t selector, uintptr_t input, uintptr_t output);
+void retire_interval_timer(Process&); ///< Reaper/process context, before releasing resources.
+void post_alarm(Process&); ///< Allocation-free, nonblocking deferred callback path.
 }

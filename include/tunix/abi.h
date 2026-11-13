@@ -126,6 +126,9 @@ enum tunix_syscall {
     TU_DUP = 32,
     TU_DUP2 = 33,
     TU_NANOSLEEP = 35,
+    TU_GETITIMER = 36,
+    TU_ALARM = 37,
+    TU_SETITIMER = 38,
     TU_GETPID = 39,
     TU_GETUID = 102,
     TU_GETGID = 104,
@@ -593,6 +596,10 @@ struct tunix_ucred {
 
 struct tunix_timeval {
     int64_t tv_sec, tv_usec;
+};
+
+struct tunix_itimerval {
+    struct tunix_timeval it_interval, it_value;
 };
 
 struct tunix_pollfd {

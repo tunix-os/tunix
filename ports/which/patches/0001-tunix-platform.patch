@@ -1,0 +1,10 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2007 +2007 @@
+-	| fiwix* \
++	| tunix* | fiwix* \
+--- a/getopt.h
++++ b/getopt.h
+@@ -100 +100 @@
+-#ifdef __GNU_LIBRARY__
++#if defined(__GNU_LIBRARY__) || defined(__tunix__)

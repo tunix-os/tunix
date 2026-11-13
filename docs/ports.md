@@ -18,7 +18,7 @@ make demo PORTS="bash"
 
 Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo retains BusyBox sh and recreates its
-selected ext2 image, including GNU coreutils by default. An explicit `PORTS=`
+selected ext2 image, including GNU coreutils and the [archive/text utility profile](archive-tools.md) by default. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
 Existing persistent roots are not modified by these commands; use an explicit
@@ -39,6 +39,14 @@ The metadata records compiler/binutils versions and ISA/LTO flags. Compiler vers
 mismatches require rebuilding the SDK, especially for GCC LTO archives.
 Use whitespace-free build/SDK directories for upstream builds and pkg-config.
 
+SDK C compilation uses hosted builtin optimization, so fixed-size memcpy and
+similar operations can become ordinary loads/stores. Libc, CRT, loader and native
+service builds retain their existing freestanding boundaries. This compiler mode
+neither enables host header/library discovery nor promises a complete C/POSIX
+runtime; callers may explicitly pass `-ffreestanding` when appropriate. Native
+stdint definitions use compiler type/limit macros, so hosted mode never needs
+a Linux libc integer header. Out-of-line memory calls retain libc IFUNC dispatch.
+
 The C compiler wrapper provides compile/preprocess, partial links, static PIE,
 dynamic PIE and PIC shared-library links. Default executable links use
 `/lib/ld-tunix.so` and `libc.so.1`; `-static-pie` selects static libc. PIC avoids
@@ -56,7 +64,13 @@ and adds the sysroot to target `/usr` paths. Public headers come from
 General application C++, libstdc++ and compiler self-hosting remain future work.
 
 Libc startup, loader bootstrap and IFUNC primitives retain their non-LTO
-boundaries. Development defaults to non-LTO; demo inherits production LTO.
+boundaries. SDK export resolves static libc's internal LTO into a native partial object
+before archiving it. This preserves the public ABI when hosted application LTO
+later creates calls such as puts/fwrite; it does not expose runtime IR to that
+application's dead-code pass. Internal runtime and client LTO remain enabled,
+and section GC still removes unused code. CRT entry remains a separate native
+object, not an archive member. Static executables can retain more runtime code
+than cross-program libc LTO; normal shared-library ports are unaffected. Development defaults to non-LTO; demo inherits production LTO.
 The SDK preserves the normal CPU baseline, CET and capability-selected memory
 primitives. See [optimization](build-lto.md) and [loading](runtime-loader.md).
 
@@ -66,6 +80,10 @@ through COW. Startup dependencies and `dlopen` use the same path. Partial segmen
 pages and BSS retain zero-fill semantics. See [image ownership and limits](runtime-loader.md#demand-paged-images)
 for leases, accounting and reclamation. Existing services and recovery retain
 their static build profiles.
+
+Build/install children use umask 022, independent of the development shell.
+Explicit upstream private-directory modes remain intact; manifests continue to
+reject conflicting content or modes rather than hiding collisions.
 
 ## Recipes and sources
 
@@ -167,3 +185,10 @@ static program and quiescent dlclose. `port-test PORT=bash` additionally execute
 the packaged shell. Host loader tests cover pathname fallback errors and the
 startup-to-runtime TLS resolver path. Existing shell, service hardware/fallback
 and LTO qualification remain required after changing runtime boundaries.
+
+
+The SDK hosted/builtin policy follows [GCC's C dialect options](https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html).
+`test-sdk-tools` checks inline fixed-size copies, retained out-of-line dispatch,
+explicit freestanding opt-out and native static-runtime archives. The native
+SDK fixture also runs a static pthread/TLS/memory consumer, rather than only
+checking its ELF headers.

@@ -70,7 +70,10 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     rejected(lambda: ports.prepare('a'))
     assert (prepared / 'data').read_text() == 'unexported developer edit\n'
     (prepared / 'data').write_text('patched\n')
+    os.umask(0o002) # The child build/install policy is independent of this mask.
     ports.execute('stage', ['b'])
+    os.umask(0o022)
+    assert inventory(ports.build / 'packages/a/root')['usr']['mode'] == 0o755
     assert (ports.build / 'ports-root/usr/share/a/data').read_text() == 'patched\n'
     manifest = ports.build / 'packages/b/manifest.json'
     previous = manifest.read_bytes()

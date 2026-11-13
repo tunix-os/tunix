@@ -6,6 +6,7 @@
 #include <kernel/file_cache.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/memory.hpp>
 #include <tunix/abi.h>
 
 namespace kernel::tuning {
@@ -99,6 +100,8 @@ Setting settings[] = {
     {"vm.compress.waits", "operations", 0, UINT64_MAX, 0, 0, false},
     {"vm.compress.restore_failures", "operations", 0, UINT64_MAX, 0, 0, false},
     {"vm.compress.worker_cpu_ns", "ns", 0, UINT64_MAX, 0, 0, false},
+    {"vm.physical_pages", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.free_pages", "pages", 0, UINT64_MAX, 0, 0, false},
 
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
@@ -121,6 +124,10 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key == physical_pages)
+        return memory::pages.managed_pages();
+    if (key == free_pages)
+        return memory::pages.free_pages();
     if (key == compression_pool_bytes)
         return vm::compressed::limit();
     if (key == compression_pool_used)

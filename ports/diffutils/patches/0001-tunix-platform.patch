@@ -1,0 +1,5 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2007 +2007 @@
+-	| fiwix* \
++	| tunix* | fiwix* \

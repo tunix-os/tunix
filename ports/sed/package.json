@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "sed",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/sed/sed-4.10.tar.xz",
+    "sha256": "b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-nls",
+    "--without-selinux"
+  ],
+  "install_files": [
+    {
+      "from": "sed/sed",
+      "to": "usr/bin/sed",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/sed/COPYING"
+    },
+    {
+      "from": "doc/sed.1",
+      "source": true,
+      "to": "usr/share/man/man1/sed.1"
+    }
+  ]
+}

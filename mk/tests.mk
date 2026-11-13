@@ -70,6 +70,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
+	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: libc sorting/search passed' \
 	  --require 'userspace: libc CET nonlocal jumps/signals passed' \
 	  --require 'userspace: libc floating conversions passed' \
@@ -620,6 +621,7 @@ test-service-launch-uefi: check-qemu
 	  $(if $(SERVICE_TEST_VCPU_CPUS),--vcpu-cpus "$(SERVICE_TEST_VCPU_CPUS)" --helper-cpus "$(SERVICE_TEST_HELPER_CPUS)" --affinity-report "$(SERVICE_TEST_AFFINITY_REPORT)" --pin-checkpoint 'userspace: fork/COW/faults/wait passed' --pin-measurement-start 'service-execution: wait mode=') \
 	  --expect 'keytest: ready>' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
+	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: independent directional events and multi-word waits passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
@@ -653,6 +655,7 @@ test-service-execution: check-qemu
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
+	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
 	  --require 'userspace: service client unknown/restart passed' \
 	  --require 'userspace: service client reply validation passed' \
@@ -2742,10 +2745,30 @@ test-compression-tsan:
 test: test-libc-wide
 test-libc-wide: $(BUILD_DIR)/tests/libc_wide_test
 	$<
-$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/include/wchar.h userspace/include/math.h
+$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/include/wchar.h userspace/include/wctype.h userspace/include/math.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
 	  -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude \
 	  -fsanitize=address,undefined -c userspace/libc/wide.cpp -o "$(BUILD_DIR)/tests/libc_wide.o"
 	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" -fsanitize=address,undefined -c tests/libc_wide_test.c -o "$(BUILD_DIR)/tests/libc_wide_test.o"
 	$(HOST_CXX) -fsanitize=address,undefined -Wl,--gc-sections "$(BUILD_DIR)/tests/libc_wide.o" "$(BUILD_DIR)/tests/libc_wide_test.o" -o "$@"
+
+.PHONY: test-interval-timer
+test: test-interval-timer
+test-interval-timer: $(BUILD_DIR)/tests/interval_timer_test
+	"$<"
+$(BUILD_DIR)/tests/interval_timer_test: tests/interval_timer_test.cpp kernel/include/kernel/interval_timer_model.hpp include/tunix/abi.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude "$<" -o "$@"
+
+.PHONY: test-libc-modf
+test: test-libc-modf
+test-libc-modf: $(BUILD_DIR)/tests/libc_modf_test
+	"$<"
+$(BUILD_DIR)/tests/libc_modf.o: userspace/libc/upstream/musl/math/modf.c userspace/include/math.h
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -std=c11 -O2 -g -Wall -Wextra -Werror -fno-builtin -ffreestanding -nostdinc \
+	  -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude \
+	  -Dmodf=tested_modf -fsanitize=address,undefined -c "$<" -o "$@"
+$(BUILD_DIR)/tests/libc_modf_test: tests/libc_modf_test.cpp $(BUILD_DIR)/tests/libc_modf.o
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $^ -o "$@"

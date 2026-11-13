@@ -339,7 +339,9 @@ class Ports:
             output.mkdir()
         def run(command):
             print('+ ' + shlex.join(command), flush=True)
-            subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False)
+            # Upstream mkdir/install defaults must not depend on the developer
+            # shell umask. Preserve explicitly requested private directory modes.
+            subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False, umask=0o022)
         if system == 'configure':
             host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
             run([str(source / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',

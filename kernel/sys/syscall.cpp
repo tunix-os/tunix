@@ -364,6 +364,18 @@ long dispatch(x86::InterruptFrame& frame) {
         const tunix_timespec time{int64_t(now / 1000000000), int64_t(now % 1000000000)};
         return copy_to(*p.space, b, &time, sizeof(time)) ? 0 : -TU_EFAULT;
     }
+    case TU_GETITIMER:
+        if (c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return interval_timer(TU_GETITIMER, a, 0, b);
+    case TU_SETITIMER:
+        if (d || e || frame.r9)
+            return -TU_EINVAL;
+        return interval_timer(TU_SETITIMER, a, b, c);
+    case TU_ALARM:
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return interval_timer(TU_ALARM, a, 0, 0);
     case TU_NANOSLEEP:
         return sleep(a, b);
     case TU_YIELD:

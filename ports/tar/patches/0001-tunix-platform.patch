@@ -1,0 +1,69 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -1761 +1761 @@
+-	     | fiwix* | mlibc* )
++	     | tunix* | fiwix* | mlibc* )
+--- a/gnu/fseeko.c
++++ b/gnu/fseeko.c
+@@ -109,0 +110,3 @@
++#elif defined __tunix__
++  /* Opaque native FILE supports synchronized seeking. */
++  if (0)
+--- a/lib/rtapelib.c
++++ b/lib/rtapelib.c
+@@ -359,0 +360 @@
++#if !defined __tunix__
+@@ -379,0 +381 @@
++#endif
+@@ -389,0 +392,6 @@
++#if defined __tunix__
++  /* The native local-archive profile has no remote-tape/rsh service. */
++  (void) file_name; (void) open_mode; (void) bias; (void) remote_shell;
++  errno = EOPNOTSUPP;
++  return -1;
++#else
+@@ -586,0 +595 @@
++#endif
+--- a/src/checkpoint.c
++++ b/src/checkpoint.c
+@@ -140,0 +141,3 @@
++#if defined __tunix__
++      FATAL_ERROR ((0, EOPNOTSUPP, _("checkpoint wait requires sigwait support")));
++#else
+@@ -143,0 +147 @@
++#endif
+@@ -430,0 +435,3 @@
++#if defined __tunix__
++            FATAL_ERROR ((0, EOPNOTSUPP, _("checkpoint wait requires sigwait support")));
++#else
+@@ -432,0 +440 @@
++#endif
+--- a/src/buffer.c
++++ b/src/buffer.c
+@@ -1147,0 +1148,24 @@
++#if defined __tunix__
++      /* Only this decimal field needs scanning; no private FILE access or
++         incomplete public scanf implementation is needed for local archives. */
++      int ch;
++      do ch = getc (file); while (ch != EOF && isspace (ch));
++      bool negative = ch == '-';
++      if (ch == '-' || ch == '+')
++        ch = getc (file);
++      bool valid = true;
++      unsigned digits = 0;
++      global_volno = 0;
++      while ('0' <= ch && ch <= '9')
++        {
++          int digit = ch - '0';
++          if (global_volno > (INT_MAX - digit) / 10)
++            { valid = false; break; }
++          global_volno = global_volno * 10 + digit;
++          ++digits;
++          ch = getc (file);
++        }
++      if (ch != EOF)
++        ungetc (ch, file);
++      if (!valid || !digits || (negative && global_volno))
++#else
+@@ -1149,0 +1174 @@
++#endif

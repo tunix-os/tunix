@@ -72,55 +72,6 @@
  		if (arg == -1)
  		  secs = NOW;		/* roughly date +%s */
  		else if (arg == -2)
---- a/eval.c
-+++ b/eval.c
-@@ -402,8 +402,13 @@
- 	  tmout_len = atoi (value_cell (tmout_var));
- 	  if (tmout_len > 0)
- 	    {
--	      old_alrm = set_signal_handler (SIGALRM, alrm_catcher);
--	      alarm (tmout_len);
-+	      #if defined (__tunix__)
-+              internal_error (_("TMOUT requires unsupported alarm timers on Tunix"));
-+              sh_exit (EXECUTION_FAILURE);
-+#else
-+              old_alrm = set_signal_handler (SIGALRM, alrm_catcher);
-+              alarm (tmout_len);
-+#endif
- 	    }
- 	}
-     }
-@@ -415,7 +420,9 @@
- 
-   if (interactive && tmout_var && (tmout_len > 0))
-     {
-+#if !defined (__tunix__)
-       alarm(0);
-+#endif
-       set_signal_handler (SIGALRM, old_alrm);
-     }
- 
---- a/lib/sh/ufuncs.c
-+++ b/lib/sh/ufuncs.c
-@@ -69,6 +69,10 @@
- int
- falarm (unsigned int secs, unsigned int usecs)
- {
-+#if defined (__tunix__)
-+  errno = ENOTSUP;
-+  return -1;
-+#else
-   if (secs == 0 && usecs == 0)
-     return (alarm (0));
- 
-@@ -78,6 +82,7 @@
-       usecs = 0;
-     }
-   return (alarm (secs));
-+#endif
- }
- #endif /* !HAVE_SETITIMER */
- 
 --- a/builtins/read.def
 +++ b/builtins/read.def
 @@ -513,7 +513,9 @@

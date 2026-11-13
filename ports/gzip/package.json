@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "name": "gzip",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/gzip/gzip-1.15.tar.xz",
+    "sha256": "9aa0cc780dec156b8282844833b342ab7cb08c25d2cd9a1869cdd0df31deff48"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [
+    "coreutils",
+    "diffutils",
+    "grep",
+    "sed"
+  ],
+  "configure_args": [
+    "--disable-nls"
+  ],
+  "install_files": [
+    {
+      "from": "gzip",
+      "to": "usr/bin/gzip",
+      "mode": "755"
+    },
+    {
+      "from": "gunzip",
+      "to": "usr/bin/gunzip",
+      "mode": "755"
+    },
+    {
+      "from": "zcat",
+      "to": "usr/bin/zcat",
+      "mode": "755"
+    },
+    {
+      "from": "zcmp",
+      "to": "usr/bin/zcmp",
+      "mode": "755"
+    },
+    {
+      "from": "zdiff",
+      "to": "usr/bin/zdiff",
+      "mode": "755"
+    },
+    {
+      "from": "zgrep",
+      "to": "usr/bin/zgrep",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/gzip/COPYING"
+    },
+    {
+      "from": "gzip.1",
+      "source": true,
+      "to": "usr/share/man/man1/gzip.1"
+    },
+    {
+      "from": "gunzip.1",
+      "source": true,
+      "to": "usr/share/man/man1/gunzip.1"
+    },
+    {
+      "from": "zcat.1",
+      "source": true,
+      "to": "usr/share/man/man1/zcat.1"
+    },
+    {
+      "from": "zcmp.1",
+      "source": true,
+      "to": "usr/share/man/man1/zcmp.1"
+    },
+    {
+      "from": "zdiff.1",
+      "source": true,
+      "to": "usr/share/man/man1/zdiff.1"
+    },
+    {
+      "from": "zgrep.1",
+      "source": true,
+      "to": "usr/share/man/man1/zgrep.1"
+    }
+  ]
+}

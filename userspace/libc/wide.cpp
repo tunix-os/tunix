@@ -5,6 +5,8 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <wctype.h>
+#include <ctype.h>
 
 extern "C" {
 int mbsinit(const mbstate_t* state) {
@@ -255,5 +257,50 @@ int wcswidth(const wchar_t* text, size_t n) {
         width += step;
     }
     return width;
+}
+
+// Classify only values representable in the C locale. This check also keeps
+// WEOF and arbitrary wide scalars out of the narrow ctype domain.
+#define WIDE_CLASS(name) int isw##name(wint_t c) { return c < 128 && is##name(int(c)); }
+WIDE_CLASS(alnum)
+WIDE_CLASS(alpha)
+WIDE_CLASS(blank)
+WIDE_CLASS(cntrl)
+WIDE_CLASS(digit)
+WIDE_CLASS(graph)
+WIDE_CLASS(lower)
+WIDE_CLASS(print)
+WIDE_CLASS(punct)
+WIDE_CLASS(space)
+WIDE_CLASS(upper)
+WIDE_CLASS(xdigit)
+#undef WIDE_CLASS
+
+wctype_t wctype(const char* name) {
+    constexpr const char* names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
+                                    "lower", "print", "punct", "space", "upper", "xdigit"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        if (!strcmp(name, names[i]))
+            return i + 1;
+    return 0;
+}
+
+int iswctype(wint_t c, wctype_t property) {
+    constexpr int (*classes[])(wint_t) = {iswalnum, iswalpha, iswblank, iswcntrl, iswdigit,
+                                        iswgraph, iswlower, iswprint, iswpunct, iswspace,
+                                        iswupper, iswxdigit};
+    return property && property <= sizeof(classes) / sizeof(*classes)
+               ? classes[property - 1](c) : 0;
+}
+
+wint_t towlower(wint_t c) { return c < 128 ? wint_t(tolower(int(c))) : c; }
+wint_t towupper(wint_t c) { return c < 128 ? wint_t(toupper(int(c))) : c; }
+
+wctrans_t wctrans(const char* name) {
+    return !strcmp(name, "tolower") ? 1 : !strcmp(name, "toupper") ? 2 : 0;
+}
+
+wint_t towctrans(wint_t c, wctrans_t transform) {
+    return transform == 1 ? towlower(c) : transform == 2 ? towupper(c) : c;
 }
 }

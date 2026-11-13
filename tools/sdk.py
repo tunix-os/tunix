@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -37,7 +38,27 @@ def _export(build, output, cc, ar, ranlib):
             (library / 'libc.so').symlink_to('../../lib/libc.so.1')
         flags = [flag for flag in shlex.split((build / 'userspace/flags').read_text())
                  if flag.startswith('-') and not flag.startswith(('-std=', '-fno-exceptions',
-                    '-fno-rtti', '-fno-threadsafe-statics', '-fno-use-cxa-atexit', '-Werror'))]
+                    '-fno-rtti', '-fno-threadsafe-statics', '-fno-use-cxa-atexit', '-Werror'))
+                 and flag != '-ffreestanding']
+        # SDK clients use normal C builtin optimizations (not host headers/libs).
+        # Libc/loader/bootstrap artifacts above keep their freestanding builds.
+        flags.append('-fhosted')
+        if '-flto' in flags:
+            # Resolve runtime IR before a hosted application's WPA can discard
+            # ABI functions and then generate new builtin references to them.
+            # Like the kernel's native partial link, this keeps internal LTO,
+            # function sections, TLS, IFUNCs and the separate native CRT entry.
+            native = stage / 'libc-native.o'
+            runtime_flags = [flag for flag in flags if flag != '-fhosted']
+            lto = '-flto=jobserver' if '--jobserver-auth=' in os.environ.get('MAKEFLAGS', '') else '-flto=1'
+            subprocess.run(shlex.split(cc) + runtime_flags +
+                           ['-ffreestanding', '-nostdlib', '-no-pie', '-r',
+                            '-flinker-output=nolto-rel', lto,
+                            '-Wl,--whole-archive', str(build / 'userspace/libc.a'),
+                            '-Wl,--no-whole-archive', '-o', str(native)], check=True, close_fds=False)
+            (library / 'libc.a').unlink()
+            subprocess.run(shlex.split(ar) + ['rcs', str(library / 'libc.a'), str(native)], check=True)
+            native.unlink()
         metadata = dict(version=1, target='x86_64-unknown-tunix', cc=cc, ar=ar,
                         ranlib=ranlib, flags=flags,
                         compiler_version=subprocess.check_output(shlex.split(cc) + ['--version'], text=True).splitlines()[0])

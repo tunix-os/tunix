@@ -168,6 +168,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     }
     Waiter waiter{&lease.key, value, false, false, nullptr, nullptr, current_task()->thread, {}};
     futex_subscribe(waiter);
+    InterruptWait registration(waiter.queue);
     const auto result = waiter.queue.wait(
         [](void* pointer) {
             auto& waiter = *static_cast<Waiter*>(pointer);
@@ -222,16 +223,4 @@ void futex_wake_invalidated() {
     }
 }
 
-void wake_futex_waiters() {
-    for (auto& b : buckets) {
-        LockedIrq guard(b.lock);
-        for (auto* waiter = b.waiters; waiter; waiter = waiter->next)
-            if (__atomic_load_n(&waiter->owner->interrupt_requested, __ATOMIC_ACQUIRE)) {
-                if (waiter->poll)
-                    waiter->poll->notify();
-                else
-                    waiter->queue.wake_one();
-            }
-    }
-}
 }

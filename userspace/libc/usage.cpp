@@ -6,6 +6,7 @@
 #include <tunix/cpu_clock.h>
 
 extern "C" long __tunix_online_cpus();
+extern "C" long __tunix_memory_pages(int);
 
 namespace {
 bool query(tunix_usage& value) {
@@ -38,6 +39,9 @@ extern "C" int getrusage(int who, struct rusage* result) {
 
 extern "C" long sysconf(int name) {
     switch (name) {
+    case _SC_PHYS_PAGES:
+    case _SC_AVPHYS_PAGES:
+        return __tunix_memory_pages(name == _SC_AVPHYS_PAGES);
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         // CPU hotplug/offline configuration is not implemented. Both queries

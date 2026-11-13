@@ -2,6 +2,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Legacy ASCII helpers; isascii accepts any int, including EOF. */
+int isascii(int);
+int toascii(int);
 int isalnum(int);
 int isalpha(int);
 int isblank(int);

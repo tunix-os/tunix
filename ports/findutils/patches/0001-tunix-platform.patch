@@ -1,0 +1,19 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2014 +2014 @@
+-	| fiwix* \
++	| tunix* | fiwix* \
+--- a/gl/lib/fseeko.c
++++ b/gl/lib/fseeko.c
+@@ -115,0 +116,3 @@
++#elif defined __tunix__
++  /* Opaque native FILE supports synchronized seeking. */
++  if (0)
+--- a/gl/lib/mountlist.c
++++ b/gl/lib/mountlist.c
+@@ -1247 +1247,4 @@
+-#if MOUNTED_NOT_PORTED
++#if MOUNTED_NOT_PORTED && defined __tunix__
++  errno = ENOSYS;
++  return NULL;
++#elif MOUNTED_NOT_PORTED

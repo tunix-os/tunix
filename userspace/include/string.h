@@ -7,6 +7,8 @@ extern "C" {
 char* strerror(int);
 /** POSIX integer-returning form; never the GNU pointer-returning variant. */
 int strerror_r(int, char*, size_t);
+/** GNU extension: memcpy semantics, returning destination + count. */
+void* mempcpy(void*, const void*, size_t);
 void* memccpy(void*, const void*, int, size_t);
 void* memmem(const void*, size_t, const void*, size_t);
 size_t strlcpy(char*, const char*, size_t);

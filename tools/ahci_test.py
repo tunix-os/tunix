@@ -107,7 +107,8 @@ def exercise_busybox(qmp, serial):
     line('exit')
 
 
-def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False, coreutils=False):
+def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
+                       utilities=False, utilities_benchmark=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -118,6 +119,15 @@ def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False, coreutils=F
         commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
     if coreutils:
         commands = [("coreutils-smoke", "Coreutils native command suite passed:")]
+    if utilities:
+        commands = [("wave3-smoke", "Wave3 native utility suite passed:"),
+                    ("wave3-static", "Wave3 static codec archives passed")]
+    if utilities_benchmark:
+        commands = [("wave3-bench", "Wave3 benchmark passed")]
+    failures = ("SDK failure", "SDK reclaim failure", "SDK compression failure",
+                "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
+                "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
+                "Wave3 benchmark failure", "[panic]")
     results = []
     for program, marker in commands:
         start = serial.stat().st_size
@@ -125,15 +135,18 @@ def exercise_sdk_shell(qmp, serial, benchmark=False, pressure=False, coreutils=F
             key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + (120 if utilities or utilities_benchmark else 60)
         while time.monotonic() < deadline:
             observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-            if 'SDK failure' in observed or 'SDK reclaim failure' in observed or 'SDK compression failure' in observed or 'SDK pressure failure' in observed or 'Coreutils failure' in observed or 'Coreutils unexpected' in observed or 'Coreutils abnormal' in observed or '[panic]' in observed:
+            if any(failure in observed for failure in failures):
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
             if 'tunix$ ' in observed and marker not in observed:
                 raise RuntimeError('SDK program exited without its success marker: ' + observed)
             if marker in observed and 'tunix$ ' in observed:
                 print('PASS: native SDK ' + program)
+                for line in observed.splitlines():
+                    if line.startswith(marker) or line.startswith("Wave3 benchmark "):
+                        print(line)
                 results.append(observed)
                 break
             time.sleep(.05)
@@ -374,7 +387,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.httpget_profile or args.sdk_benchmark:
+        if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -394,7 +407,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.httpget_profile or args.sdk_benchmark:
+                if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -475,23 +488,39 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
+                                if args.utilities_benchmark and 'clock: common source=validated-TSC' not in text:
+                                    raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                observed = exercise_sdk_shell(qmp, serial, args.sdk_benchmark,
-                                                              args.sdk_pressure, args.coreutils)
+                                observed = exercise_sdk_shell(qmp, serial, benchmark=args.sdk_benchmark,
+                                                              pressure=args.sdk_pressure, coreutils=args.coreutils,
+                                                              utilities=args.utilities,
+                                                              utilities_benchmark=args.utilities_benchmark)
                                 if args.sdk_benchmark:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
                                         raise RuntimeError('SDK startup timing missing')
                                     (args.output / (label + '.sdk.json')).write_text(json.dumps({
                                         'iterations': int(match[1]), 'mean_ns': int(match[2])}, indent=2))
+                                if args.utilities_benchmark:
+                                    rows = [dict((key, int(value)) for key, value in
+                                                 re.findall(r'(\w+)=(\d+)', line))
+                                            for line in observed.splitlines()
+                                            if line.startswith('Wave3 benchmark codec=')]
+                                    timers = re.search(r'Wave3 benchmark timers: ([^\r\n]+)', observed)
+                                    if len(rows) != 3 or not timers:
+                                        raise RuntimeError('codec/timer benchmark measurements missing')
+                                    report = dict(codecs=rows,
+                                                  timers={key: int(value) for key, value in
+                                                          re.findall(r'(\w+)=(\d+)', timers[1])})
+                                    (args.output / (label + '.userland.json')).write_text(json.dumps(report, indent=2))
                                 if affinity:
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer and not args.sdk_pressure and not args.coreutils:
+                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -600,6 +629,9 @@ def run(args):
                                 assert checked.returncode == 0, 'repaired filesystem inconsistent'
                             else:
                                 assert result.returncode == 0, 'writable filesystem consistency failure'
+                            if args.utilities:
+                                import userland_fixture
+                                userland_fixture.verify(raw)
                             result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
                             assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
                             if args.shell:
@@ -722,7 +754,9 @@ if __name__ == '__main__':
     parser.add_argument('--memory-mib', type=int, default=1024, choices=range(128, 65537))
     parser.add_argument('--sdk-pressure', action='store_true')
     parser.add_argument('--coreutils', action='store_true', help='run the packaged native coreutils suite')
+    parser.add_argument('--utilities', action='store_true', help='run packaged archive/codec/text utilities')
     parser.add_argument('--sdk-smoke', action='store_true')
+    parser.add_argument('--utilities-benchmark', action='store_true', help='matched codec and process-timer fixture with verified vCPU placement')
     parser.add_argument('--sdk-benchmark', action='store_true',
                         help='time repeated native dynamic execs with verified vCPU placement')
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
@@ -735,9 +769,9 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils)) > 1:
-        parser.error('pressure, startup benchmarking and coreutils use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils
+    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark)) > 1:
+        parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

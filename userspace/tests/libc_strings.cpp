@@ -25,10 +25,14 @@ extern "C" void libc_string_tests() {
     auto* (*volatile search)(const void*, int, size_t) = memchr;
     auto* (*volatile find)(const char*, int) = strchr;
     auto* (*volatile copy_string)(char*, const char*) = stpcpy;
+    void* (*volatile copy_end)(void*, const void*, size_t) = mempcpy;
     for (size_t length = 0; length < 256; ++length) {
         char* s = page + 4095 - length;
         memset(s, 'x', length);
         s[length] = 0;
+        check(copy_end(copy, s, length + 1) == copy + length + 1 &&
+              !memcmp(copy, s, length + 1), "memory copy end at guard");
+        check(copy_end(copy, s, 0) == copy, "empty memory end copy");
         check(search(s, 0, length) == nullptr, "bounded search excludes NUL");
         check(search(s, 0, length + 1) == s + length, "bounded search finds NUL");
         check(find(s, 'z') == nullptr && find(s, 0) == s + length, "unbounded search");

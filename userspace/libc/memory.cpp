@@ -373,6 +373,16 @@ extern "C" auto resolve_memcpy() -> decltype(&copy_scalar) {
 
 extern "C" void* memcpy(void*, const void*, size_t) __attribute__((ifunc("resolve_memcpy")));
 
+// Keep this wrapper in the native primitive object: a hosted LTO caller may
+// lower memcpy + end-pointer arithmetic to mempcpy, including inside libc IR.
+// Reuse memcpy's optional-ISA policy without risking self-recursive lowering.
+extern "C" void* mempcpy(void* destination, const void* source, size_t count) {
+    if (!count)
+        return destination;
+    memcpy(destination, source, count);
+    return static_cast<Byte*>(destination) + count;
+}
+
 extern "C" auto resolve_memmove() -> decltype(&move_scalar) {
     return (__tunix_cpu_features & TU_CPU_AVX512) ? move_avx512
            : (__tunix_cpu_features & TU_CPU_AVX2) ? move_avx2

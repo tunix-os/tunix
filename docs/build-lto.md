@@ -100,3 +100,10 @@ These are virtual results, not physical N100 qualification.
 
 See [GCC LTO options](https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html)
 for linker-plugin, mixed-object and jobserver semantics.
+
+
+For exported C SDK clients, static libc's internal LTO is resolved into native
+code before archiving. This keeps its ABI available to calls created late by
+hosted application optimization. It retains internal library LTO while defining
+an explicit runtime/client boundary, as with shared libc. Native services keep
+their existing build path. See [SDK contracts and static-runtime tests](ports.md).

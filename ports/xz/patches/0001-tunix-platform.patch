@@ -1,0 +1,53 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2014 +2014 @@
+-	| fiwix* \
++	| tunix* | fiwix* \
+--- a/configure
++++ b/configure
+@@ -10204 +10204 @@
+-*-mlibc)
++*-mlibc | tunix*)
+@@ -13812 +13812 @@
+-    *-mlibc)
++    *-mlibc | tunix*)
+@@ -14500 +14500 @@
+-    *-mlibc)
++    *-mlibc | tunix*)
+@@ -15284 +15284 @@
+-    *-mlibc)
++    *-mlibc | tunix*)
+@@ -16358,0 +16359,13 @@
++tunix*)
++  # ELF library numbering; this does not select a Linux runtime or ABI.
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_into_libs=no
++  ;;
++
+@@ -16879 +16892 @@
+-    *-mlibc)
++    *-mlibc | tunix*)
+--- a/src/xz/hardware.c
++++ b/src/xz/hardware.c
+@@ -328 +328 @@
+-#ifdef HAVE_GETRLIMIT
++#if defined(HAVE_GETRLIMIT) && defined(RLIMIT_DATA)
+--- a/src/scripts/Makefile.in
++++ b/src/scripts/Makefile.in
+@@ -98,3 +98 @@
+-@COND_LZMALINKS_TRUE@	xzgrep-lzfgrep \
+-@COND_LZMALINKS_TRUE@	xzmore-lzmore \
+-@COND_LZMALINKS_TRUE@	xzless-lzless
++@COND_LZMALINKS_TRUE@	xzgrep-lzfgrep
+@@ -344,2 +342,2 @@
+-nodist_bin_SCRIPTS = xzdiff xzgrep xzmore xzless
+-dist_man_MANS = xzdiff.1 xzgrep.1 xzmore.1 xzless.1
++nodist_bin_SCRIPTS = xzdiff xzgrep
++dist_man_MANS = xzdiff.1 xzgrep.1

@@ -1,0 +1,10 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2013 +2013 @@
+-	| fiwix* \
++	| tunix* | fiwix* \
+--- a/gnulib-tests/fseeko.c
++++ b/gnulib-tests/fseeko.c
+@@ -115,0 +116,2 @@
++#elif defined __tunix__
++  if (0)

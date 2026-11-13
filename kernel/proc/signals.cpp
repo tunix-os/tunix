@@ -31,8 +31,10 @@ bool stop_default(int signo) {
 tunix_sigaction action(Process& p, int signo, bool delivery = false) {
     ActionGuard guard(p.actions->lock);
     const auto result = p.actions->entries[signo];
-    if (delivery && result.handler > 1 && (result.flags & TU_SA_RESETHAND))
+    if (delivery && result.handler > 1 && (result.flags & TU_SA_RESETHAND)) {
+        LockedIrq publication(p.actions->publication);
         p.actions->entries[signo] = {};
+    }
     return result;
 }
 
@@ -84,16 +86,20 @@ void publish_job_stop(Process& p) {
         send_child_event(p, 5, signo);
 }
 
-InterruptWait::InterruptWait(thread::WaitQueue& queue) : task_(*current_task()) {
-    LockedIrq guard(task_.process->tasks_lock);
-    if (task_.interrupt_wait)
+InterruptWait::InterruptWait(thread::WaitQueue& queue) : task_(current_task()) {
+    if (!task_)
+        return;
+    LockedIrq guard(task_->process->tasks_lock);
+    if (task_->interrupt_wait)
         debug::panic("wait", "nested interruptible registration");
-    task_.interrupt_wait = &queue;
+    task_->interrupt_wait = &queue;
 }
 
 InterruptWait::~InterruptWait() {
-    LockedIrq guard(task_.process->tasks_lock);
-    task_.interrupt_wait = nullptr;
+    if (!task_)
+        return;
+    LockedIrq guard(task_->process->tasks_lock);
+    task_->interrupt_wait = nullptr;
 }
 
 void wake_interruptible(Process& p) {
@@ -101,15 +107,42 @@ void wake_interruptible(Process& p) {
     {
         LockedIrq guard(p.tasks_lock);
         for (auto* t = p.tasks; t; t = t->next) {
+            if (!__atomic_load_n(&t->thread->interrupt_requested, __ATOMIC_ACQUIRE))
+                continue;
             if (t->interrupt_wait)
                 t->interrupt_wait->wake_all();
             t->thread->sleep_queue.wake_all();
             thread::notify(*t->thread);
         }
     }
-    wake_futex_waiters();
-    wake_irq_waiters();
-    terminal::wake_readers();
+}
+
+// Timers run on the existing deferred consumer: never acquire ActionGuard,
+// allocate, or wake unrelated processes. Publication exclusion serializes the
+// SIG_IGN decision with disposition changes and pending-bit withdrawal.
+void post_alarm(Process& p) {
+    bool wake = false;
+    {
+        LockedIrq publication(p.actions->publication);
+        LockedIrq tasks(p.tasks_lock);
+        if (__atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::live ||
+            __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) ||
+            p.actions->entries[TU_SIGALRM].handler == 1)
+            return;
+        if (!(p.pending & bit(TU_SIGALRM)))
+            p.info[TU_SIGALRM] = {TU_SIGALRM, 128, 0, 0, 0}; // Kernel-generated ordinary signal.
+        p.pending |= bit(TU_SIGALRM);
+        for (auto* t = p.tasks; t; t = t->next)
+            if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(TU_SIGALRM))) {
+                __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
+                wake = true;
+                break;
+            }
+    }
+    // Blocked alarms stay pending without waking a thread. Unmasking executes
+    // the normal return-to-userspace delivery gate.
+    if (wake)
+        wake_interruptible(p);
 }
 
 bool no_zombie(Process& p) {
@@ -196,16 +229,18 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
         const auto old = p.actions->entries[signo];
         if (previous && !copy_to(*p.space, previous, &old, sizeof(old)))
             return -TU_EFAULT;
-        if (address)
+        if (address) {
+            LockedIrq publication(p.actions->publication);
             p.actions->entries[signo] = replacement;
+            if (replacement.handler == 1 || (!replacement.handler && ignored_default(signo))) {
+                LockedIrq guard(p.tasks_lock);
+                p.pending &= ~bit(signo);
+                for (auto* t = p.tasks; t; t = t->next)
+                    t->pending &= ~bit(signo);
+            }
+        }
     }
     if (address) {
-        if (replacement.handler == 1 || (!replacement.handler && ignored_default(signo))) {
-            LockedIrq guard(p.tasks_lock);
-            p.pending &= ~bit(signo);
-            for (auto* t = p.tasks; t; t = t->next)
-                t->pending &= ~bit(signo);
-        }
         if (signo == TU_SIGCHLD && no_zombie(p))
             discard_child_statuses(p);
     }

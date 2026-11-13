@@ -115,3 +115,10 @@ strtok_r.c and strsep.c are unchanged string imports. strcasestr.c adds strings.
 for the native strncasecmp declaration. Original hashes and adapted-file names
 are recorded in upstream.json; these helpers share the existing native compiler
 instruction policy, with no new CPU capability dispatch or performance claim.
+
+## Fractional decomposition
+
+`math/modf.c` imports `src/math/modf.c`, replacing its private libm include with
+public math/stdint headers. It preserves signed zero, infinities and NaNs through
+IEEE-754 bit decomposition; no rounding-mode change, SIMD dispatch, syscall or
+host libm is needed. This does not introduce a complete libm.

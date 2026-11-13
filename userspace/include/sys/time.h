@@ -8,12 +8,26 @@ struct timeval {
     suseconds_t tv_usec;
 };
 
+#define ITIMER_REAL 0
+#define ITIMER_VIRTUAL 1
+#define ITIMER_PROF 2
+
+/** One process timer shared by threads and alarm(). REAL is implemented;
+ * CPU-time timers return ENOTSUP. Values are relative seconds/microseconds.
+ * Exec retains the timer; fork children start disarmed. NULL new_value fails.
+ * Failed old-value copyout leaves the timer unchanged. */
+struct itimerval {
+    struct timeval it_interval, it_value;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 int utimes(const char*, const struct timeval[2]);
 /** UTC wall time via clock_gettime; the obsolete timezone argument must be NULL. */
 int gettimeofday(struct timeval*, void*);
+int setitimer(int, const struct itimerval*, struct itimerval*);
+int getitimer(int, struct itimerval*);
 #ifdef __cplusplus
 }
 #endif

@@ -16,6 +16,10 @@
 #define _SC_IOV_MAX 11
 #define _SC_NPROCESSORS_CONF 12
 #define _SC_NPROCESSORS_ONLN 13
+// Managed RAM and immediately free physical frames, in _SC_PAGESIZE units.
+// Available pages are an observation, not a reservation or reclaim forecast.
+#define _SC_PHYS_PAGES 14
+#define _SC_AVPHYS_PAGES 15
 #define _PC_NAME_MAX 1
 #define _PC_PATH_MAX 2
 #define _PC_NO_TRUNC 3
@@ -44,12 +48,19 @@ long fpathconf(int, int);
 extern char** environ;
 int execv(const char*, char* const[]);
 int execvp(const char*, char* const[]);
+/** Sentinel-terminated exec lists; native argument/byte limits still apply.
+ * execle takes an environment vector immediately after the NULL sentinel. */
+int execl(const char*, const char*, ...);
+int execlp(const char*, const char*, ...);
+int execle(const char*, const char*, ...);
 extern char* optarg;
 extern int optind, opterr, optopt;
 int getopt(int, char* const[], const char*);
 int access(const char*, int);
 int faccessat(int, const char*, int, int);
 unsigned sleep(unsigned);
+/** Replace/cancel ITIMER_REAL in one syscall; remaining seconds round upward. */
+unsigned alarm(unsigned);
 int usleep(unsigned);
 int getpagesize(void);
 char* ttyname(int);

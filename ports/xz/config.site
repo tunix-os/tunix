@@ -1,0 +1,3 @@
+# xzgrep/xzdiff use the target POSIX shell; never record the host Bash path.
+# Qualified by the native script tests in test-userland-tools.
+gl_cv_posix_shell=/bin/sh

@@ -56,6 +56,12 @@ void* writer(void*) {
 }
 
 extern "C" void libc_stdio_tests() {
+    check(!popen("true", "r+") && errno == EINVAL &&
+              !popen("true", "xe") && errno == EINVAL,
+          "popen rejects unsupported modes before creating a child");
+    FILE* ordinary = fopen("/dev/null", "r");
+    check(ordinary && pclose(ordinary) == -1 && errno == EINVAL && !fclose(ordinary),
+          "pclose rejects an ordinary stream without consuming it");
     FILE* file = fopen("/bin/init", "rb");
     check(file && fileno(file) >= 0, "embedded file");
     unsigned char magic[4];

@@ -51,7 +51,8 @@
     "src/regex/tre.h": "e734e68decc33b5ee983db12cabcbdd2589c2d16088677228087b0e5dc365cf3",
     "include/regex.h": "4acf94cf0e0f14b2eb50accac93fee886fcc4f821a9b7bb5347a5d035a027ad3",
     "src/string/strsep.c": "4836f7531d480ac00430fb9d54a3a4d351ac00c9dc7b49cc698ca3a9137e41b4",
-    "src/string/strcasestr.c": "f3e15f5bcec5b7ec4b6c71216cc35b27d1600d70caeabad9a4311f1618524223"
+    "src/string/strcasestr.c": "f3e15f5bcec5b7ec4b6c71216cc35b27d1600d70caeabad9a4311f1618524223",
+    "src/math/modf.c": "9681ec8b49299a6fc2b2592241232535a1bc8e785f149efadfbb7637d006ca00"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -73,6 +74,7 @@
     "src/regex/regexec.c",
     "src/regex/tre.h",
     "include/regex.h",
-    "src/string/strcasestr.c"
+    "src/string/strcasestr.c",
+    "src/math/modf.c"
   ]
 }

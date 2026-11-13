@@ -31,3 +31,8 @@
 #define S_IFREG 0100000
 #define S_IFDIR 0040000
 #define S_IFCHR 0020000
+
+/* POSIX exposes these as macros. gnulib otherwise substitutes different
+ * fallback sentinel values, which cannot be sent to Tunix's native ABI. */
+#define UTIME_NOW 1073741823
+#define UTIME_OMIT 1073741822

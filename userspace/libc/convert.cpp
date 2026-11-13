@@ -5,6 +5,14 @@
 #include "scan_internal.h"
 
 extern "C" {
+int isascii(int c) {
+    return unsigned(c) < 128;
+}
+
+int toascii(int c) {
+    return c & 127;
+}
+
 int isalpha(int c) {
     return (unsigned(c) | 32) - 'a' < 26;
 }

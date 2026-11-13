@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "which",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/which/which-2.25.tar.gz",
+    "sha256": "1cb83e4f702e60b8211ab5ec4c2afbab1b1dec80209456a7d2faf7584ed225ea"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-nls"
+  ],
+  "install_files": [
+    {
+      "from": "which",
+      "to": "usr/bin/which",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/which/COPYING"
+    },
+    {
+      "from": "which.1",
+      "source": true,
+      "to": "usr/share/man/man1/which.1"
+    }
+  ]
+}

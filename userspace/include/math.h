@@ -24,3 +24,12 @@
 #define islessequal(x, y) __builtin_islessequal(x, y)
 #define islessgreater(x, y) __builtin_islessgreater(x, y)
 #define isunordered(x, y) __builtin_isunordered(x, y)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/** Split into same-signed integral/fractional parts, preserving signed zero. */
+double modf(double, double*);
+#ifdef __cplusplus
+}
+#endif

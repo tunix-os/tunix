@@ -2,6 +2,9 @@
 
 /* Native LP64 integer limits. Resource/path limits belong to their APIs. */
 #define MB_LEN_MAX 1
+/* POSIX minimum guarantees, distinct from native sysconf/pathconf limits. */
+#define _POSIX_ARG_MAX 4096
+#define _POSIX_OPEN_MAX 20
 #define CHAR_BIT __CHAR_BIT__
 #define SCHAR_MAX __SCHAR_MAX__
 #define SCHAR_MIN (-SCHAR_MAX - 1)

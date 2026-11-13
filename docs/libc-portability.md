@@ -36,6 +36,15 @@ discards old buffered state and opens the new association. Failure closes the ol
 association too. Null-path mode changes are unsupported and fail with EINVAL.
 The existing byte streams do not implement general wide-stream orientation.
 
+`popen` starts `/bin/sh -c` with the caller's environment. Modes `r`/`w` select
+one direction; the `e` extension retains CLOEXEC on the parent stream. Other modes
+fail with EINVAL. Pending streams register before clearing CLOEXEC; a popen child
+closes previous/pending popen parent ends through the existing fork-repair gates.
+Ordinary fork inherits streams normally. No registry/stream lock spans exec or
+pclose's child wait. `pclose` consumes the stream, waits through EINTR and returns
+the raw wait status; a fork child cannot reap a sibling's inherited command and
+receives ECHILD. Use pclose for popen streams; fclose alone does not reap them.
+
 `fdopendir` transfers FD ownership only on success. It validates directory type
 with STAT authority and enumerates with READDIR authority, preserves descriptor
 flags and keeps the original mounted view. It neither resolves `/proc/self/fd`
@@ -63,7 +72,14 @@ filename/content APIs continue to preserve raw bytes. The existing libc pattern
 matcher retains its separate private byte-decoding policy; adding public strict
 C-locale conversion does not change its UTF-8-byte preservation contract.
 
-`math.h` currently supplies floating constants and compiler classification/
+`wctype.h` adds the twelve C-locale wide classifications, case mapping and
+named wctype/wctrans descriptors. Unknown names return zero, out-of-ASCII
+classifications are false, and non-ASCII/WEOF case mappings remain unchanged.
+Legacy isascii/toascii are also available. GNU mempcpy returns the copy's end
+pointer and reuses the runtime-selected memcpy primitive. Its native object
+boundary prevents hosted LTO from lowering its own implementation recursively.
+
+`math.h` supplies floating constants, modf and compiler classification/
 comparison macros, with type-generic operands evaluated once. It is not a public
 transcendental/rounding libm; the SDK still refuses unported `-lm`. Ports may use
 bundled compatible implementations such as gnulib. There is no host libm fallback.
@@ -73,6 +89,7 @@ bundled compatible implementations such as gnulib. There is no host libm fallbac
 `gettimeofday` uses the existing realtime clock path and truncates nanoseconds
 to microseconds. The obsolete timezone argument must be NULL; otherwise it fails
 with EINVAL. Clock admission/fallback and checked fast reads remain unchanged.
+`alarm` and ITIMER_REAL use the [process timer contract](userspace.md#process-interval-timers).
 `utime` forwards seconds through utimensat, preserving native namespace, rights
 and timestamp-resolution rules. No wall-clock mutation API is added.
 
@@ -91,7 +108,8 @@ a separate process-ceiling-constrained query; GNU nproc uses that mask by defaul
 `getprogname` returns a borrowed basename of startup argv[0]. `setprogname` retains
 a borrowed name; callers synchronize mutation and preserve its storage. Group
 enumeration returns the same bootstrap root metadata as keyed lookup, with a
-process-wide atomic cursor and per-thread result storage. It does not invent
+process-wide atomic cursor and per-thread result storage. Passwd enumeration
+uses the same rule and the same bootstrap root entry as getpwuid/getpwnam. It does not invent
 root records for other UIDs or load an authentication database.
 
 Legacy `strtok` uses per-thread cursor state; `strtok_r` is preferred for nested
@@ -99,6 +117,16 @@ parsers. `getdtablesize` returns the native descriptor ceiling. Integer absolute
 value helpers retain C's nonrepresentable-minimum rule. Numeric fcntl/clock macros
 support preprocessor probes as well as native expressions; SDK tests check ABI
 values. EOPNOTSUPP aliases ENOTSUP, and EDOM describes numeric-domain failures.
+
+`_SC_PHYS_PAGES` and `_SC_AVPHYS_PAGES` query readonly `vm.physical_pages` and
+`vm.free_pages` through native sysctl. Physical counts describe managed RAM, excluding MMIO holes. The free count
+reports immediately free allocator frames and excludes allocator-local caches.
+These are snapshots, not allocations or a Linux-style reclaimable-memory forecast.
+
+`execl`, `execlp` and `execle` collect sentinel-terminated arguments into a bounded
+64-entry stack vector, then reuse execv/execvp/execve. execle reads the environment
+vector after the NULL sentinel. Existing combined argv/envp count/byte limits
+still apply; no new PATH search or credential-transition policy is introduced.
 
 ## Filesystem observations
 

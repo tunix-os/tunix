@@ -18,6 +18,7 @@ extern "C" void service_launch_tests();
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <string.h>
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
@@ -73,6 +74,7 @@ extern "C" void libc_scan_tests();
 extern "C" void libc_jump_tests();
 extern "C" void libc_sort_tests();
 extern "C" void libc_posix_tests();
+extern "C" void libc_itimer_tests();
 extern "C" int tunix_libc_port_test();
 extern "C" void libc_time_tests();
 extern "C" void bash_tests();
@@ -1091,6 +1093,15 @@ void irq_tests() {
             check(irq_ack(binding, event.sequence + 1) == -1 && errno == EINVAL, "stale IRQ ack");
             check(irq_ack(binding, event.sequence) == 0, "driver IRQ ack");
         }
+        // The one-shot PIT is now idle: only SIGALRM can release this wait.
+        struct sigaction timeout{};
+        timeout.sa_handler = handler;
+        check(!sigaction(SIGALRM, &timeout, nullptr), "driver timeout handler");
+        const itimerval deadline{{0, 0}, {0, 20000}};
+        check(!setitimer(ITIMER_REAL, &deadline, nullptr), "driver timeout arm");
+        tunix_irq_event event;
+        check(irq_wait(binding, &event) == -1 && errno == EINTR, "alarm interrupts driver IRQ wait");
+        alarm(0);
         // Deliberately exit with ownership: the kernel must mask and drain it.
         _exit(0);
     }
@@ -1712,6 +1723,7 @@ extern "C" int main(int argc, char** argv, char**) {
         libc_jump_tests();
         libc_sort_tests();
         libc_posix_tests();
+        libc_itimer_tests();
         if (tunix_libc_port_test()) {
             puts("userspace: FAILED native port libc helpers");
             _exit(104);

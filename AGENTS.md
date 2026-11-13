@@ -1519,7 +1519,8 @@ and required/AUTO/masked service execution after compiler/runtime changes; also
 qualify USER_LTO/KERNEL_LTO=1. Build profiles need distinct BUILD_DIR paths.
 
 GNU coreutils 9.12 supplies the reviewed 89-command dynamic profile under /usr.
-Read docs/coreutils-port.md and docs/libc-portability.md. Demo selects coreutils
+Read docs/coreutils-port.md, docs/archive-tools.md and docs/libc-portability.md.
+Demo selects coreutils and the reviewed archive/compression/text profile
 by default; an explicit PORTS= retains bootstrap-only selection. BusyBox stays
 the shell/recovery inventory. Run test-coreutils[-uefi], including explicit
 LTO, plus SDK, userspace and required/AUTO/masked service regressions after libc
@@ -1599,7 +1600,7 @@ other path operations, and preserve the guest marker
 `userspace: libc path access/real IDs/confinement passed`. Read docs/vfs.md before
 changing access semantics. Shared timeval lives in sys/time.h. The supported Bash profile and remaining work are recorded in docs/bash-port.md.
 Bash uses a private monotonic helper for elapsed time; EPOCH variables and current
-wall-time printf requests are unavailable. Alarm-backed TMOUT fails explicitly;
+wall-time printf requests are unavailable. Alarm-backed TMOUT uses ITIMER_REAL;
 timed read uses select. Small here-documents use pipes, and larger temporary-file
 requests fail EROFS. Do not advertise these private adaptations as libc POSIX
 implementations. Native getcwd(NULL, size) allocates caller-owned storage; zero
@@ -1608,7 +1609,8 @@ size grows it on ERANGE. Keep its allocation/error tests.
 Calendar conversion and strftime support UTC/C locale only; unsupported TZ fails
 ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons.
 CLOCK_REALTIME and libc time use the validated boot RTC plus monotonic elapsed
-time. Timezone databases, clock setting and alarms remain unsupported. The
+time. Timezone databases and clock setting remain unsupported. Process alarms
+and ITIMER_REAL are implemented; see docs/userspace.md#process-interval-timers. The
 reduced Bash profile still disables job control; BusyBox exercises the kernel
 sessions/foreground/signals and userspace terminal service.
 
@@ -2749,3 +2751,41 @@ shared-resize, required/AUTO/masked waits and LTO/UEFI profiles after changes. K
 reclaim recursively from an allocator under VM/backend locks. Private wait pins
 belong to Space/VA as well as their original frame, so COW cannot bypass them.
 COW preparation must revalidate the exact leaf identity, not only VMA generation.
+
+
+## Process interval timers
+
+Read docs/userspace.md#process-interval-timers before changing timer delivery.
+One embedded timer per process backs alarm/setitimer/getitimer, shares the
+CPU-local deadline/deferred machinery and retains Process until tree, queued and
+executing ownership are quiescent. Final-task reaping cancels before resources
+retire; fork starts disarmed and exec retains the timer. Expiry cannot allocate
+or block. Keep Actions publication exclusion around all live disposition writes,
+including exec and SA_RESETHAND. Never hold state/task spinlocks across RPC,
+user copies or yields. Interruptible wait registrations permit targeted wakeups;
+do not restore global futex/IRQ/terminal scans. Preserve failed-old-copy rollback,
+phase-preserving periodic reload and pending-signal coalescing. Run
+test-interval-timer, test-userspace, keyboard, required/AUTO/masked service,
+reference-clock, UEFI and LTO tests after changing this path.
+
+
+Wave 3 uses checksum-pinned zlib/libbz2/liblzma and GNU archive/text packages.
+Keep scripts' native command dependencies in recipe closures. Build/install
+children use umask 022, preserving explicit modes and strict merge collisions.
+Run test-userland-tools[-uefi], explicit LTO and benchmark-userland with verified
+host placement after codec/runtime changes. The fixture must run in Tunix;
+Python independently decodes archives afterward. Do not run native ELF configure
+probes on Linux. See docs/archive-tools.md for the reviewed/excluded profile.
+
+SDK clients compile in hosted builtin mode, so tiny memcpy loads are inline.
+Do not inherit libc/kernel -ffreestanding into the exported client flags; keep
+libc/bootstrap/native-service boundaries unchanged and host include/library
+isolation intact. test-sdk-tools checks tiny-copy assembly and explicit opt-out.
+
+SDK static libc resolves its internal LTO into a native partial object before
+archiving, preserving public ABI functions when hosted client optimization later
+emits calls such as puts/fwrite. Never feed runtime IR into that client's dead-
+code pass again. Preserve native CRT/IFUNC boundaries, TLS and section GC; shared
+runtime and client LTO remain independent. Run test-sdk-tools and native SDK
+static pthread/TLS/memory/Bash execution after changing this boundary. See
+docs/ports.md; repeated SDK export must retain identical runtime archive bytes.

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "name": "diffutils",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/diffutils/diffutils-3.12.tar.xz",
+    "sha256": "7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-nls"
+  ],
+  "install_files": [
+    {
+      "from": "src/cmp",
+      "to": "usr/bin/cmp",
+      "mode": "755"
+    },
+    {
+      "from": "src/diff",
+      "to": "usr/bin/diff",
+      "mode": "755"
+    },
+    {
+      "from": "src/diff3",
+      "to": "usr/bin/diff3",
+      "mode": "755"
+    },
+    {
+      "from": "src/sdiff",
+      "to": "usr/bin/sdiff",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/diffutils/COPYING"
+    },
+    {
+      "from": "man/cmp.1",
+      "source": true,
+      "to": "usr/share/man/man1/cmp.1"
+    },
+    {
+      "from": "man/diff.1",
+      "source": true,
+      "to": "usr/share/man/man1/diff.1"
+    },
+    {
+      "from": "man/diff3.1",
+      "source": true,
+      "to": "usr/share/man/man1/diff3.1"
+    },
+    {
+      "from": "man/sdiff.1",
+      "source": true,
+      "to": "usr/share/man/man1/sdiff.1"
+    }
+  ]
+}

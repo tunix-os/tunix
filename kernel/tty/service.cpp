@@ -104,6 +104,7 @@ void discard_input() {
 }
 
 long wait_input(uint64_t epoch) {
+    user::InterruptWait registration(completions);
     const auto predicate = [](void* pointer) {
         return !online() || readable() || authority_epoch() != *static_cast<uint64_t*>(pointer);
     };
@@ -115,10 +116,6 @@ long wait_input(uint64_t epoch) {
 
 ipc::PollSource* poll_source() {
     return &poll;
-}
-
-void wake() {
-    completions.wake_all();
 }
 
 void output(const uint8_t* bytes, size_t size) {
@@ -383,6 +380,7 @@ long control(uint64_t operation, uintptr_t buffer) {
         if (operation == TU_TERMINAL_NEXT_NOWAIT)
             return -TU_EAGAIN;
         const auto deadline = operation == TU_TERMINAL_NEXT_TIMED ? clock::now() + 1000000 : UINT64_MAX;
+        user::InterruptWait registration(events);
         const auto waited = events.wait(work, nullptr, deadline, true);
         if (waited == thread::WaitResult::interrupted)
             return -TU_EINTR;

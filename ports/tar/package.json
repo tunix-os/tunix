@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "tar",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz",
+    "sha256": "4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [
+    "gzip",
+    "bzip2",
+    "xz"
+  ],
+  "configure_args": [
+    "--disable-nls",
+    "--without-selinux",
+    "--without-xattrs"
+  ],
+  "install_files": [
+    {
+      "from": "src/tar",
+      "to": "usr/bin/tar",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/tar/COPYING"
+    },
+    {
+      "from": "doc/tar.1",
+      "source": true,
+      "to": "usr/share/man/man1/tar.1"
+    }
+  ]
+}

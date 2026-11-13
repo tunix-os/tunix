@@ -87,6 +87,8 @@ enum Key : unsigned {
     compression_waits,
     compression_restore_failures,
     compression_worker_cpu_ns,
+    physical_pages,
+    free_pages,
 
     count
 };

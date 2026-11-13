@@ -151,6 +151,7 @@ long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c) {
                 uint64_t token;
             } query{p.pid, a};
 
+            InterruptWait registration(pit.events);
             const auto result = pit.events.wait(
                 [](void* pointer) {
                     auto& q = *static_cast<Query*>(pointer);
@@ -210,7 +211,4 @@ void release_interrupts(int32_t pid) {
     unbind(pid, 0, true);
 }
 
-void wake_irq_waiters() {
-    pit.events.wake_all();
-}
 }

@@ -1,0 +1,29 @@
+--- /dev/null
++++ b/Makefile.tunix
+@@ -0,0 +1,26 @@
++# Native SDK build: compile/link only; never execute a target configure probe.
++# Upstream source and public headers retain their original zlib license.
++OBJECTS = adler32.o crc32.o deflate.o infback.o inffast.o inflate.o inftrees.o trees.o zutil.o compress.o uncompr.o gzclose.o gzlib.o gzread.o gzwrite.o
++CPPFLAGS += -DZ_HAVE_UNISTD_H -DZ_HAVE_STDARG_H
++CFLAGS += -fPIC
++.PHONY: all install
++all: libz.a libz.so
++%.o: %.c zlib.h zconf.h
++	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
++libz.a: $(OBJECTS)
++	$(AR) rcs $@ $^
++	$(RANLIB) $@
++libz.so.1.4: $(OBJECTS)
++	$(CC) $(LDFLAGS) -shared -Wl,-soname,libz.so.1 -o $@ $^
++libz.so: libz.so.1.4
++	ln -sf libz.so.1.4 libz.so.1
++	ln -sf libz.so.1 libz.so
++install: all
++	install -d $(DESTDIR)/usr/lib/pkgconfig $(DESTDIR)/usr/include $(DESTDIR)/usr/share/licenses/zlib $(DESTDIR)/usr/share/man/man3
++	install -m644 libz.a libz.so.1.4 $(DESTDIR)/usr/lib/
++	ln -sf libz.so.1.4 $(DESTDIR)/usr/lib/libz.so.1
++	ln -sf libz.so.1 $(DESTDIR)/usr/lib/libz.so
++	install -m644 zlib.h zconf.h $(DESTDIR)/usr/include/
++	install -m644 zlib.3 $(DESTDIR)/usr/share/man/man3/
++	install -m644 README $(DESTDIR)/usr/share/licenses/zlib/
++	printf 'prefix=/usr\nexec_prefix=$${prefix}\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: zlib\nDescription: zlib compression library\nVersion: 1.4\nLibs: -L$${libdir} -lz\nCflags: -I$${includedir}\n' > $(DESTDIR)/usr/lib/pkgconfig/zlib.pc

@@ -12,7 +12,7 @@ constexpr char root_text[] = "root\0!\0root\0/\0/bin/sh";
 #endif
 thread_local passwd entry;
 thread_local char storage[sizeof(root_text)];
-unsigned group_cursor;
+unsigned group_cursor, passwd_cursor;
 
 int lookup(bool found, passwd* output, char* buffer, size_t bytes, passwd** result) {
     *result = nullptr;
@@ -76,4 +76,10 @@ extern "C" void setgrent() { __atomic_store_n(&group_cursor, 0u, __ATOMIC_RELAXE
 extern "C" void endgrent() { __atomic_store_n(&group_cursor, 1u, __ATOMIC_RELAXED); }
 extern "C" group* getgrent() {
     return __atomic_exchange_n(&group_cursor, 1u, __ATOMIC_RELAXED) ? nullptr : getgrgid(0);
+}
+
+extern "C" void setpwent() { __atomic_store_n(&passwd_cursor, 0u, __ATOMIC_RELAXED); }
+extern "C" void endpwent() { __atomic_store_n(&passwd_cursor, 1u, __ATOMIC_RELAXED); }
+extern "C" passwd* getpwent() {
+    return __atomic_exchange_n(&passwd_cursor, 1u, __ATOMIC_RELAXED) ? nullptr : getpwuid(0);
 }

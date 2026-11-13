@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "wave3-smoke",
+  "source": {"kind": "local", "path": "tests/ports/wave3-smoke"},
+  "build_system": "make",
+  "host_tools": ["make", "install"],
+  "dependencies": ["zlib", "bzip2", "xz", "gzip", "tar", "grep", "sed", "diffutils", "findutils", "which", "coreutils"],
+  "guest_test": ["python3", "tools/sdk_guest_test.py", "--build-dir", "{build}", "--utilities"]
+}

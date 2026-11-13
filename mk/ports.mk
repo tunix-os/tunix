@@ -3,7 +3,7 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -57,3 +57,19 @@ test-coreutils: sdk
 test-coreutils-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --port coreutils --port coreutils-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --coreutils --uefi
+
+.PHONY: test-userland-tools test-userland-tools-uefi
+test-userland-tools test-userland-tools-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities $(if $(filter %-uefi,$@),--uefi)
+
+# Select pins for the current host; the defaults below describe the 9950X only.
+USERLAND_BENCH_VCPUS ?= 1,2
+USERLAND_BENCH_HELPERS ?= 0,8,16,24
+.PHONY: benchmark-userland userland-benchmark-run
+benchmark-userland:
+	+$(MAKE) userland-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
+userland-benchmark-run: sdk
+	+$(PYTHON) tools/ports.py stage --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities-benchmark \
+	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)"

@@ -76,10 +76,12 @@ headers and libraries; `make port-build PORT=bash` builds the existing reduced
 Bash profile under `/usr`, and `make demo PORTS="bash"` adds it to the fresh root
 without changing the default BusyBox shell. `make test-sdk` and `test-sdk-uefi`
 exercise real disk-installed SDK programs and loadable modules in Tunix.
-`make demo` now includes the [GNU coreutils profile](docs/coreutils-port.md):
-89 native commands under `/usr/bin`, with shared libc, ACL support and installed
-manuals. BusyBox remains the shell and recovery command set; `PORTS=` selects
-the bootstrap-only demo. `make test-coreutils[-uefi]` qualifies the package.
+`make demo` includes [GNU coreutils](docs/coreutils-port.md) and the
+[archive/text utility profile](docs/archive-tools.md):
+coreutils supplies 89 native commands, alongside compression, archive, search,
+editing and comparison tools under `/usr/bin`, with shared libraries, ACL support
+and installed manuals. BusyBox remains the shell and recovery command set; `PORTS=` selects
+the bootstrap-only demo. `make test-coreutils[-uefi]` and `make test-userland-tools[-uefi]` qualify the packages.
 
 [NVMe storage](docs/nvme.md) shares the kernel block/cache/filesystem interfaces
 with AHCI. `make demo ROOT_TRANSPORT=nvme` selects a virtual NVMe ext2 root.

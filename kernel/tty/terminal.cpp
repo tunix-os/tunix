@@ -76,10 +76,6 @@ void lost_input() {
     service::lost_input();
 }
 
-void wake_readers() {
-    service::wake();
-}
-
 ipc::PollSource* poll_source() {
     return service::poll_source();
 }

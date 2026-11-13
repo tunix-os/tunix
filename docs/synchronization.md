@@ -60,8 +60,8 @@ responsibility. Uncontended read/write acquisition and release stay in userspace
 
 ## Clocks
 
-CLOCK_REALTIME remains the POSIX default for condition attributes, but tunix has
-no wall-clock implementation yet. Realtime timed waits return ENOTSUP rather than
+CLOCK_REALTIME remains the POSIX default for condition attributes. Realtime
+clock reads are implemented, but realtime timed waits currently return ENOTSUP rather than
 interpreting wall time as time since boot. Use pthread_condattr_setclock with
 CLOCK_MONOTONIC, or the explicit pthread_cond_clockwait, pthread_mutex_clocklock,
 pthread_rwlock_clockrdlock/clockwrlock, and sem_clockwait interfaces. Their times

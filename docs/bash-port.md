@@ -40,9 +40,7 @@ The deliberately reduced profile has these limits:
   Explicit timestamps format through the native UTC/C-locale calendar APIs.
   The private helper is compiled independently of configure finding libc's
   realtime `gettimeofday`; the two functions retain separate clock contracts.
-- `read -t` uses select, including POSIX mode. Interactive TMOUT reports an error
-  and exits because alarm timers are unavailable. No libc alarm stub is
-  installed. Random fallback seeds are not a cryptographic entropy source.
+- `read -t` uses select, including POSIX mode. Interactive TMOUT uses the process-wide SIGALRM timer. Random fallback seeds are not a cryptographic entropy source.
 - The executable is static PIE, with userspace IFUNC startup. Existing exec argument/environment
   limits apply. This is a source port, not a glibc ABI or full POSIX implementation.
 
@@ -149,11 +147,12 @@ It does not execute a native ELF or establish guest shell coverage.
 
 ## Follow-up work
 
-Expansion beyond this profile should add actual wall-clock acquisition and alarm semantics, writable
+Expansion beyond this profile should use the implemented wall-clock/timer APIs, writable
 anonymous temporary backing, broader utilities and script files, and eventually
-sessions/foreground groups/terminal signals before enabling job control or
-Readline/history. Persistent filesystems remain a separate user-directed task.
-General scanf, non-UTC timezones and fuller locale/standards conformance are libc
+the existing sessions/foreground/terminal APIs when enabling Bash job control or
+Readline/history. Persistent FAT32/ext2 filesystems already exist; the reduced
+temporary-file helpers are a port limitation.
+Stream formatted input, non-UTC timezones and fuller locale/standards conformance are libc
 follow-ups, not hidden prerequisites for the current shell.
 
 ## Validation

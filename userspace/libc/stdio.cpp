@@ -2,6 +2,8 @@
 #include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "wait_internal.hpp"
 #include "format_internal.h"
 
@@ -81,6 +83,7 @@ struct tunix_file {
     StreamLock lock;
     FILE* next;
     int fd;
+    pid_t pipe_child; ///< 0: ordinary stream; -1: preparing popen; positive: child PID.
     bool readable, writable, permanent;
     bool eof, error, used;
     int buffering, direction; // 0: neutral, 1: reading, 2: writing.
@@ -518,6 +521,92 @@ int fclose(FILE* file) {
     return result;
 }
 
+FILE* popen(const char* command, const char* mode) {
+    if (!command || !mode || (mode[0] != 'r' && mode[0] != 'w') ||
+        (mode[1] && (mode[1] != 'e' || mode[2]))) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    const bool reading = mode[0] == 'r';
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC))
+        return nullptr;
+    const int parent = pipefd[reading ? 0 : 1], child_end = pipefd[reading ? 1 : 0];
+    FILE* file = fdopen(parent, reading ? "r" : "w");
+    if (!file) {
+        const int error = errno;
+        close(parent);
+        close(child_end);
+        errno = error;
+        return nullptr;
+    }
+    int error = 0;
+    {
+        Guard guard(file);
+        // Register before dropping CLOEXEC. Concurrent popen forks then see
+        // either a guarded pipe stream or an unpublished CLOEXEC descriptor.
+        file->pipe_child = -1;
+        if (!mode[1] && fcntl(parent, F_SETFD, 0) < 0)
+            error = errno;
+    }
+    extern pid_t __tunix_fork_pipe();
+    const auto child = error ? -1 : __tunix_fork_pipe();
+    if (!child) {
+        // The stdio fork hook already closed every previous/pending parent
+        // stream, including this one. Do not close that numeric FD again: a
+        // child atfork callback could have reused it for a different file.
+        const int target = reading ? STDOUT_FILENO : STDIN_FILENO;
+        if (child_end == target) {
+            if (fcntl(target, F_SETFD, 0) < 0)
+                _exit(127);
+        } else {
+            if (dup2(child_end, target) < 0)
+                _exit(127);
+            close(child_end);
+        }
+        char* const arguments[] = {const_cast<char*>("sh"), const_cast<char*>("-c"),
+                                   const_cast<char*>(command), nullptr};
+        execve("/bin/sh", arguments, environ);
+        _exit(127);
+    }
+    if (child < 0 && !error)
+        error = errno;
+    close(child_end);
+    if (child < 0) {
+        fclose(file);
+        errno = error;
+        return nullptr;
+    }
+    {
+        Guard guard(file);
+        file->pipe_child = child;
+    }
+    return file;
+}
+
+int pclose(FILE* file) {
+    pid_t child;
+    {
+        Guard guard(file);
+        child = file->pipe_child;
+        if (child <= 0) {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+    const int closed = fclose(file), close_error = errno;
+    int status;
+    // No stream, registry or allocator lock survives the close or child wait.
+    while (waitpid(child, &status, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    if (closed) {
+        errno = close_error;
+        return -1;
+    }
+    return status;
+}
+
 size_t fwrite(const void* source, size_t size, size_t count, FILE* file) {
     if (!size || !count) {
         return 0;
@@ -864,9 +953,19 @@ void __tunix_stdio_prefork() {
     }
 }
 
-void __tunix_stdio_postfork(long result) {
+void __tunix_stdio_postfork(long result, bool close_pipe_streams) {
     for (auto* file = streams; file; file = file->next) {
         if (!result) {
+            if (close_pipe_streams && file->pipe_child) {
+                // Close registered popen parent ends. Bypass libc dispatch:
+                // the remaining fork-repair gates have not been released yet.
+                if (file->fd >= 0)
+                    tunix_syscall6(TU_CLOSE, file->fd, 0, 0, 0, 0, 0);
+                file->fd = -1;
+                file->pipe_child = 0;
+                file->position = file->end = 0;
+                file->pushed = EOF;
+            }
             file->lock.fork_child();
         } else {
             file->lock.unlock();

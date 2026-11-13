@@ -18,10 +18,12 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
     cc = str(sdk / 'bin/x86_64-unknown-tunix-gcc')
     assert subprocess.check_output([cc, '-dumpmachine'], text=True).strip() == 'x86_64-unknown-tunix'
     assert subprocess.check_output([cc, '-print-sysroot'], text=True).strip() == str(sdk / 'sysroot')
+    runtime_sections = subprocess.check_output(['readelf', '-SW', str(sdk / 'sysroot/usr/lib/libc.a')], text=True)
+    assert '.gnu.lto_' not in runtime_sections, 'SDK runtime must expose a native ABI boundary'
     builtin = subprocess.check_output([cc, '-print-file-name=include'], text=True).strip()
     assert Path(builtin).is_dir() and (Path(builtin) / 'stdarg.h').is_file()
     source = directory / 'main.c'
-    source.write_text('#ifdef __linux__\n#error host target\n#endif\n'
+    source.write_text('#ifdef __linux__\n#error host target\n#endif\n#if __STDC_HOSTED__ != 1\n#error SDK clients need builtin optimizations\n#endif\n'
                       '#include <stdio.h>\nint main(void) { puts("SDK"); return 0; }\n')
     environment = os.environ.copy()
     environment['CPATH'] = '/usr/include'
@@ -33,11 +35,17 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
 #include <utime.h>
 #include <math.h>
 #include <sys/statvfs.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <tunix/fs_info.h>
 #if F_GETFL != 3 || O_CLOEXEC != 0x80000 || AT_FDCWD != -100
 #error native flags must be usable by preprocessor feature tests
 #endif
+#if UTIME_NOW != 1073741823 || UTIME_OMIT != 1073741822
+#error native timestamp sentinels must be macros
+#endif
+_Static_assert(sizeof(struct itimerval) == sizeof(struct tunix_itimerval), "timer ABI");
 _Static_assert(F_DUPFD_CLOEXEC == TU_F_DUPFD_CLOEXEC, "fcntl ABI");
 _Static_assert(O_CREAT == TU_O_CREAT && O_SYNC == TU_O_SYNC, "open ABI");
 _Static_assert(AT_SYMLINK_NOFOLLOW == TU_AT_SYMLINK_NOFOLLOW, "path ABI");
@@ -49,13 +57,26 @@ int header_check(double x) { return isfinite(x) && EOPNOTSUPP == ENOTSUP; }
     subprocess.run([cc, '-Werror', '-c', str(headers), '-o', str(directory / 'headers.o')], check=True)
     for flags, dynamic in (([], True), (['-static-pie'], False)):
         output = directory / ('dynamic' if dynamic else 'static')
-        subprocess.run([cc, *flags, str(source), '-o', str(output)], check=True, env=environment)
+        subprocess.run([cc, *flags, str(source), *(['-lc', '-lpthread', '-ldl'] if not dynamic else []),
+                        '-o', str(output)], check=True, env=environment)
         report = subprocess.check_output(['readelf', '-hlndW', str(output)], text=True)
         assert 'SHSTK' in report and 'DYN ' in report
         assert ('INTERP' in report) == dynamic
         if dynamic:
             assert '/lib/ld-tunix.so' in report and 'libc.so.1' in report
         assert 'libc.so.6' not in report and 'ld-linux' not in report
+    # A fixed-width memcpy must compile to a load, not an out-of-line call.
+    # Explicit freestanding callers can still opt out of those assumptions.
+    tiny = directory / 'tiny.c'
+    tiny.write_text('#include <string.h>\nunsigned load(const void* p) { unsigned n; memcpy(&n,p,4); return n; }\n')
+    assembly = subprocess.check_output([cc, '-fno-lto', '-O2', '-S', str(tiny), '-o', '-'], text=True)
+    assert 'call' not in assembly and 'memcpy' not in assembly
+    variable = directory / 'variable.c'
+    variable.write_text('#include <string.h>\nvoid* copy(void* d,const void* s,size_t n) { return memcpy(d,s,n); }\n')
+    generic = subprocess.check_output([cc, '-fno-lto', '-O2', '-S', str(variable), '-o', '-'], text=True)
+    assert 'memcpy' in generic, 'variable copies must retain runtime dispatch'
+    assembly = subprocess.check_output([cc, '-fno-lto', '-ffreestanding', '-O2', '-S', str(tiny), '-o', '-'], text=True)
+    assert 'memcpy' in assembly
     failed = subprocess.run([cc, '-L/usr/lib', str(source)], capture_output=True, text=True)
     assert failed.returncode and 'host include/library directory refused' in failed.stderr
     for library in ('m', 'stdc++'):
