@@ -1,4 +1,5 @@
 #include <kernel/display.hpp>
+#include <kernel/display_cells.hpp>
 #include <kernel/vga.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/diagnostic.hpp>
@@ -20,9 +21,7 @@ uint32_t palette[16];
 
 void pixel(unsigned x, unsigned y, uint32_t color) {
     auto* target = pixels + size_t(y) * fb.pitch + size_t(x) * (fb.bpp / 8);
-    // Byte stores support unaligned 24-bit modes and arbitrary padded pitches.
-    for (unsigned byte = 0; byte < fb.bpp / 8; ++byte)
-        target[byte] = uint8_t(color >> (byte * 8));
+    detail::store_pixel(target, fb.bpp / 8, color);
 }
 
 void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, bool cursor,
@@ -161,22 +160,11 @@ bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsign
         __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
         return false;
     }
-    if (previous_cursor < columns * rows)
-        paint(previous_cursor, false);
-    for (unsigned i = 0; i < count; ++i) {
-        // Redraw only changed glyphs; a userspace row update often changes just
-        // a counter or a few typed characters, not all eighty cells.
-        if (cells[first + i] != source[i]) {
-            cells[first + i] = source[i];
-            paint(first + i, false);
-        }
-    }
+    detail::update_cells(cells, previous_cursor, first, source, count, cursor, paint);
     if (cursor < columns * rows) {
         row = cursor / columns;
         column = cursor % columns;
-        paint(cursor, true);
     }
-    previous_cursor = cursor;
     __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
     return true;
 }

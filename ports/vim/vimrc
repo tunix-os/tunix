@@ -1,0 +1,6 @@
+" Use upstream editing/filetype defaults, with the actual terminal capabilities.
+runtime defaults.vim
+set mouse=
+set notermguicolors
+set backspace=indent,eol,start
+" Per-user ~/.vimrc loads afterward; swap, backups and undo retain Vim semantics.

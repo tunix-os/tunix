@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "name": "vim",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.vim.org/downloads/vim-9.2.tar.bz2",
+    "sha256": "3481983a2b36e71b7f887bf8590e9a4b50c820826c7bedb95155d0ca71fe385d"
+  },
+  "build_system": "configure-in-tree",
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "ncurses"
+  ],
+  "configure_args": [
+    "--with-features=normal",
+    "--enable-gui=no",
+    "--without-x",
+    "--disable-nls",
+    "--disable-channel",
+    "--disable-terminal",
+    "--disable-netbeans",
+    "--disable-gpm",
+    "--disable-sysmouse",
+    "--disable-canberra",
+    "--disable-libsodium",
+    "--disable-selinux",
+    "--disable-xsmp",
+    "--with-tlib=tinfo",
+    "--disable-socketserver",
+    "--with-modified-by=Tunix"
+  ],
+  "make_args": [
+    "CROSS_COMPILING=yes"
+  ],
+  "install_args": [
+    "CROSS_COMPILING=yes",
+    "STRIP=x86_64-unknown-tunix-strip --strip-debug"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/vim/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/vimrc",
+      "{destdir}/etc/vim/vimrc"
+    ]
+  ]
+}

@@ -2824,3 +2824,25 @@ clients still share the native libc; no independent per-port runtime or host lib
 Port install_commands are trusted host-tool argv arrays with explicit path
 substitutions. Scrub inherited Make assignments, but let recipe arguments reach
 recursive upstream builds; an empty MAKEOVERRIDES breaks that propagation.
+
+## Native Vim editor
+
+Read docs/vim-port.md before changing the Vim recipe or its native adaptations.
+Demo installs terminal Vim, runtime/help and xxd; recovery remains BusyBox.
+The normal-feature profile retains Vimscript/Vim9, syntax, internal diff and
+swap/persistent undo. PTY/channel/GUI/remote-socket integrations remain disabled.
+Keep the system vimrc under /etc/vim and advertise only terminal-srv capabilities.
+
+configure-in-tree copies a prepared source into the private build directory;
+never configure the immutable source cache or execute target generators on Linux.
+Cross installation uses CROSS_COMPILING=yes and shipped help tags. Installed
+Vim/xxd omit debug sections to fit image quotas; retain unstripped build artifacts. Public errno
+macros preserve the native ABI and must work in #if/#ifdef. Selected elementary
+double math lives with existing musl imports and retains source hashes/licenses;
+do not claim a complete libm or replace native memory/runtime dispatch.
+
+Run test-vim and test-vim-uefi sequentially, with development and production LTO
+profiles, plus test-libc-math/test-ports and native userspace/SDK/service regressions
+after runtime changes. Keyboard fixtures use input-srv/terminal-srv, verify actual
+VGA/GOP text/color and delete captures. Guest unpinned timings are functional
+observations; performance comparisons require the usual topology/affinity gates.

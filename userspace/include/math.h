@@ -35,6 +35,33 @@ double modf(double, double*);
 double fmod(double, double);
 double pow(double, double);
 double fabs(double);
+/** Double-precision elementary math; scalar x86/FMA paths, no kernel calls.
+ * Floating exceptions/results follow the imported IEEE-754 algorithms; errno
+ * reporting and complete float/long-double libm families are not promised. */
+double acos(double);
+double asin(double);
+double atan(double);
+double atan2(double, double);
+double cos(double);
+double cosh(double);
+double sin(double);
+double sinh(double);
+double tan(double);
+double tanh(double);
+double exp(double);
+double expm1(double);
+double log(double);
+double log10(double);
+double log1p(double);
+double ceil(double);
+double floor(double);
+double round(double);
+double trunc(double);
+double sqrt(double);
+double scalbn(double, int);
+double frexp(double, int*);
+double ldexp(double, int);
+double copysign(double, double);
 #ifdef __cplusplus
 }
 #endif

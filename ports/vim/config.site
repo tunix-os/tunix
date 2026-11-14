@@ -1,0 +1,11 @@
+# Target identity must never come from the Linux build host.
+vim_cv_uname_output=Tunix
+vim_cv_uname_r_output=0
+vim_cv_uname_m_output=x86_64
+# Native libc/terminal and image fixtures qualify these runtime contracts.
+vim_cv_toupper_broken=no
+vim_cv_terminfo=yes
+vim_cv_tgetent=zero
+vim_cv_getcwd_broken=no
+vim_cv_stat_ignores_slash=no
+vim_cv_memmove_handles_overlap=yes

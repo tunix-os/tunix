@@ -337,7 +337,9 @@ class Ports:
             shutil.rmtree(output)
         output.parent.mkdir(exist_ok=True)
         system = recipe.get('build_system', 'configure')
-        if system == 'make':
+        if system in ('make', 'configure-in-tree'):
+            # Vim and similar projects require a writable source-layout build.
+            # Configure the private copy, never the checksummed prepared tree.
             shutil.copytree(source, output, symlinks=True)
         else:
             output.mkdir()
@@ -346,9 +348,9 @@ class Ports:
             # Upstream mkdir/install defaults must not depend on the developer
             # shell umask. Preserve explicitly requested private directory modes.
             subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False, umask=0o022)
-        if system == 'configure':
+        if system in ('configure', 'configure-in-tree'):
             host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
-            run([str(source / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
+            run([str((output if system == 'configure-in-tree' else source) / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
                  '--prefix=/usr', '--bindir=/usr/bin', '--sbindir=/usr/sbin', '--libdir=/usr/lib',
                  *recipe.get('configure_args', [])])
         elif system != 'make':

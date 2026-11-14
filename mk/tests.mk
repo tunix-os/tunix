@@ -2779,3 +2779,12 @@ $(BUILD_DIR)/tests/libc_modf.o: userspace/libc/upstream/musl/math/modf.c userspa
 	  -Dmodf=tested_modf -fsanitize=address,undefined -c "$<" -o "$@"
 $(BUILD_DIR)/tests/libc_modf_test: tests/libc_modf_test.cpp $(BUILD_DIR)/tests/libc_modf.o
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $^ -o "$@"
+
+.PHONY: test-display-cells
+test: test-display-cells
+test-display-cells: $(BUILD_DIR)/tests/display_cells_test
+	$<
+$(BUILD_DIR)/tests/display_cells_test: tests/display_cells_test.cpp kernel/include/kernel/display_cells.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all -Ikernel/include "$<" -o "$@"

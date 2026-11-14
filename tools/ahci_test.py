@@ -494,7 +494,10 @@ def run(args):
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                if args.terminal_tools:
+                                if args.vim:
+                                    import vim_fixture
+                                    observed = vim_fixture.exercise(qmp, serial, uefi=args.uefi)
+                                elif args.terminal_tools:
                                     import wave4_fixture
                                     observed = wave4_fixture.exercise(qmp, serial, uefi=args.uefi)
                                 else:
@@ -524,7 +527,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools:
+                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -760,6 +763,7 @@ if __name__ == '__main__':
     parser.add_argument('--coreutils', action='store_true', help='run the packaged native coreutils suite')
     parser.add_argument('--utilities', action='store_true', help='run packaged archive/codec/text utilities')
     parser.add_argument('--sdk-smoke', action='store_true')
+    parser.add_argument('--vim', action='store_true', help='run native Vim edit/display/job fixtures')
     parser.add_argument('--terminal-tools', action='store_true', help='run native curses/Readline/bc/zsh keyboard fixtures')
     parser.add_argument('--utilities-benchmark', action='store_true', help='matched codec and process-timer fixture with verified vCPU placement')
     parser.add_argument('--sdk-benchmark', action='store_true',
@@ -774,9 +778,9 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools)) > 1:
+    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

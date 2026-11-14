@@ -30,6 +30,12 @@ DMA authority or user pointer retained. The service sends dirty rows (80 cells)
 and cursor changes. Submission is bounded and retries transient display contention
 at most eight times for a row; failure ends the service rather than acknowledging
 an uncertain display operation indefinitely. There is no atomic whole-frame swap.
+The GOP backend repaints a cursor only when it moves or its underlying cell
+changes; unchanged row submissions produce no pixel writes. Naturally aligned
+32-bit framebuffer modes use one store per pixel, retaining byte stores for
+24-bit/unaligned layouts. Framebuffer cache policy and service authority are
+unchanged. `test-display-cells` checks cursor overlays, bounded repaint counts,
+and pixel access boundaries under sanitizers.
 
 The kernel retains boot/log/fatal rendering; fatal paths do not depend on the
 service. Logs can overwrite terminal cells, and a subsequent service redraw can

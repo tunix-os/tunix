@@ -3,7 +3,7 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -78,3 +78,8 @@ userland-benchmark-run: sdk
 	+$(PYTHON) tools/ports.py stage --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities-benchmark \
 	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)"
+
+.PHONY: test-vim test-vim-uefi
+test-vim test-vim-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port vim-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --vim $(if $(filter %-uefi,$@),--uefi)

@@ -1,0 +1,35 @@
+--- a/src/os_unix.h
++++ b/src/os_unix.h
+@@ -204,7 +204,11 @@
+  * Unix system-dependent file names
+  */
+ #ifndef SYS_VIMRC_FILE
+-# define SYS_VIMRC_FILE "$VIM/vimrc"
++# ifdef __tunix__
++#  define SYS_VIMRC_FILE "/etc/vim/vimrc"
++# else
++#  define SYS_VIMRC_FILE "$VIM/vimrc"
++# endif
+ #endif
+ #ifndef SYS_GVIMRC_FILE
+ # define SYS_GVIMRC_FILE "$VIM/gvimrc"
+--- a/src/os_unix.c
++++ b/src/os_unix.c
+@@ -762,7 +762,7 @@
+ 
+     // Return the minimum of the physical memory and the user limit, because
+     // using more than the user limit may cause Vim to be terminated.
+-# if defined(HAVE_SYS_RESOURCE_H) && defined(HAVE_GETRLIMIT)
++# if defined(HAVE_SYS_RESOURCE_H) && defined(HAVE_GETRLIMIT) && defined(RLIMIT_DATA)
+     {
+ 	struct rlimit	rlp;
+ 
+@@ -8134,7 +8134,7 @@
+     // First clear any error, it's not cleared by the dlopen() call.
+     (void)dlerror();
+ 
+-    hinstLib = dlopen((char *)libname, RTLD_LAZY
++    hinstLib = dlopen((char *)libname, RTLD_NOW
+ #  ifdef RTLD_LOCAL
+ 	    | RTLD_LOCAL
+ #  endif

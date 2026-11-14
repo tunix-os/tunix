@@ -1,0 +1,96 @@
+"""Exercise native Vim through keyboard IRQs and the userspace terminal services."""
+import json
+import re
+import time
+from smoke import SGR
+from terminal_fixture import Keyboard, verify_display
+
+
+def exercise(qmp, serial, *, uefi=False):
+    keyboard = Keyboard(qmp)
+    key, type_text = keyboard.key, keyboard.type_text
+
+    def wait(marker, start):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+            if any(error in text for error in ('Vim failure', 'Vim child status=', '[panic]')):
+                raise RuntimeError('Native Vim fixture failed: ' + text)
+            if marker in text:
+                return text
+            time.sleep(.03)
+        raise RuntimeError('Vim timeout waiting for ' + marker + ': ' + text)
+
+    def command(value, marker):
+        start = serial.stat().st_size
+        type_text(value + '\n')
+        text = wait(marker, start)
+        wait('tunix$ ', start)
+        return text
+
+    results = [command('/usr/bin/vim-smoke', 'Vim batch editing/runtime/undo/libcall passed')]
+    start = serial.stat().st_size
+    type_text('vim /home/vim-interactive.txt\n')
+    wait('[New', start)
+    # Remove mapping ambiguity; normal Vim still owns escape/arrow decoding.
+    type_text(':set nocompatible noshowcmd noruler laststatus=0\n')
+    type_text('iHello from native Vim?')
+    key('backspace')
+    type_text('!\nsecond ine')
+    key('home')
+    for _ in range(7): key('right')
+    type_text('l')
+    key('end')
+    key('esc')
+    # Undo/redo real insert-mode input, not a synthetic Vimscript mutation.
+    type_text('u')
+    key('ctrl-r')
+    type_text(':highlight TunixVim cterm=NONE ctermfg=6 ctermbg=Black\n')
+    type_text(':match TunixVim /^Hello/\n')
+    verify_display(qmp, serial, 'Hello', uefi=uefi, row=0, column=0)
+    start = serial.stat().st_size
+    key('ctrl-z')
+    wait('tunix$ ', start)
+    jobs = command('jobs', 'vim')
+    if not any(state in jobs.lower() for state in ('suspended', 'stopped')):
+        raise RuntimeError('zsh did not retain the suspended Vim job: ' + jobs)
+    start = serial.stat().st_size
+    type_text('fg\n')
+    time.sleep(.2)
+    # A shell escape temporarily restores cooked terminal state and group use.
+    type_text(':!printf "Vim-shell-escape-ok\\n"\n')
+    wait('\nVim-shell-escape-ok', start)
+    time.sleep(.1)
+    key('ret')
+    time.sleep(.1)
+    type_text(':source /usr/share/vim-tests/redraw.vim\n')
+    time.sleep(.2)
+    start_direct = serial.stat().st_size
+    type_text(":call libcallnr('/usr/lib/vim-test.so','vim_test_direct',0)\n")
+    direct = wait('Vim direct requests=', start_direct)
+    time.sleep(.1)
+    start = serial.stat().st_size
+    type_text(':wq\n')
+    results.append(wait('tunix$ ', start))
+    results.append(command('/usr/bin/vim-smoke verify', 'Vim interactive file and terminal restoration passed'))
+    joined = '\n'.join(results)
+    counters = re.search(r'Vim direct requests=(\d+) completed=(\d+) reads=(\d+) waits=(\d+)', direct)
+    if not counters:
+        raise RuntimeError('Vim terminal dispatch counters missing')
+    match = re.search(r'scripts_ns=(\d+) lines=(\d+) batch_ns=(\d+)', joined)
+    if not match:
+        raise RuntimeError('native Vim batch timing missing')
+    redraw = re.search(r'Vim redraw frames=40 seconds=\s*([0-9.]+)', joined)
+    if not redraw:
+        raise RuntimeError('native Vim redraw timing missing')
+    counts = list(map(int, counters.groups()))
+    if counts[0] and (counts[0] != counts[1] or not counts[2]):
+        raise RuntimeError('Vim direct terminal I/O did not complete cleanly')
+    serial.with_suffix('.vim.json').write_text(json.dumps(dict(
+        direct=dict(zip(('requests', 'completed', 'reads', 'waits'), counts)),
+        redraw_frames=40, redraw_seconds=float(redraw[1]),
+        scripts_ns=int(match[1]), lines=int(match[2]), batch_ns=int(match[3]),
+        keyboard='PS/2 -> input-srv -> terminal-srv', display='GOP' if uefi else 'VGA',
+        qualification='functional; unpinned guest timing, not a Linux comparison'), indent=2) + '\n')
+    print('PASS: native Vim batch, Vim9, file I/O, undo, modules, keyboard, color and jobs')
+    return joined

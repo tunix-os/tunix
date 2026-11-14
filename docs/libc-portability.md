@@ -79,10 +79,13 @@ Legacy isascii/toascii are also available. GNU mempcpy returns the copy's end
 pointer and reuses the runtime-selected memcpy primitive. Its native object
 boundary prevents hosted LTO from lowering its own implementation recursively.
 
-`math.h` supplies floating constants, modf and compiler classification/
-comparison macros, with type-generic operands evaluated once. It is not a public
-transcendental/rounding libm; the SDK still refuses unported `-lm`. Ports may use
-bundled compatible implementations such as gnulib. There is no host libm fallback.
+`math.h` supplies floating constants, compiler classification/comparison macros
+and selected double-precision elementary functions, including powers, trig,
+logarithms, rounding and decomposition. The [Vim port](vim-port.md) documents
+source provenance and math limits. Type-generic macro operands evaluate once.
+The SDK still refuses a separate unported `-lm`; these functions are in native
+libc. Full float/long-double families and errno-based math error reporting remain
+future work. There is no host libm fallback.
 
 ## Time, identity and configuration
 

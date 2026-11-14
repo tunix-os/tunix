@@ -830,7 +830,7 @@ base-zero octal/hexadecimal detection, signs, end pointers and saturation with
 ERANGE. Invalid bases fail with EINVAL; no-digit input returns zero and the
 original pointer without changing errno. C23 binary prefixes are not supported.
 atoi/atol/atoll and imaxdiv are also present. The ctype functions use the C locale
-and support all unsigned-byte values plus EOF. General scanf and locale-specific
+and support all unsigned-byte values plus EOF. Stream scanf and locale-specific
 conversion variants remain pending.
 
 `make test-libc-format` runs a native x86-64-v3 host differential harness against
@@ -852,7 +852,9 @@ produces zero. `make test-libc-scan` compares production objects with host libc
 across 32,340 cases; only the host harness is ASan/UBSan-instrumented. Guest tests
 require `userspace: libc floating conversions passed` and exercise guard-page
 boundaries, range errors, signed zero and decimal round trips. This does not
-provide scanf or a complete public math library.
+provide stream scanf or a complete public math library. Native sscanf/vsscanf
+use the same scanner foundations; selected double-precision math is described
+with the [Vim port](vim-port.md).
 
 Startup publishes environ before constructors. getenv/setenv/unsetenv/putenv/
 clearenv serialize libc access; setenv owns copies, while putenv retains the

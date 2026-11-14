@@ -101,6 +101,18 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     ports.execute('stage', ['a'])
     assert not (ports.build / 'ports-root/usr/share/b').exists()
 
+    # Source-layout configure must run only in a private writable build copy.
+    d, source_d, value_d = recipe('d')
+    value_d['build_system'] = 'configure-in-tree'
+    (source_d / 'configure').write_text('#!/bin/sh\ntest -f data || exit 1\necho configured > generated\n')
+    (source_d / 'configure').chmod(0o755)
+    (d / 'package.json').write_text(json.dumps(value_d))
+    ports.execute('build', ['d'])
+    prepared_d, _ = ports.prepare('d')
+    assert not (prepared_d / 'generated').exists()
+    assert not (source_d / 'generated').exists()
+    assert list((ports.work / 'build').glob('d-*/generated'))
+
     payload = base / 'payload'
     (payload / 'usr/bin').mkdir(parents=True)
     file = payload / 'usr/bin/one'

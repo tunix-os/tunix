@@ -81,7 +81,8 @@ exercise real disk-installed SDK programs and loadable modules in Tunix.
 coreutils supplies 89 native commands, alongside compression, archive, search,
 editing and comparison tools under `/usr/bin`, with shared libraries, ACL support
 and installed manuals. [Ncurses, Readline, bc and zsh](docs/terminal-userland.md)
-provide terminal libraries and the disk-default interactive shell. BusyBox
+provide terminal libraries and the disk-default interactive shell. [Vim](docs/vim-port.md)
+adds a native terminal editor with syntax, help and persistent undo support. BusyBox
 remains `/bin/sh` and the embedded recovery command set; `PORTS=` selects
 the bootstrap-only demo. `make test-coreutils[-uefi]` and `make test-userland-tools[-uefi]` qualify the packages.
 

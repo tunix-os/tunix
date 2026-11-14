@@ -19,10 +19,11 @@ def main():
     parser.add_argument('--utilities', action='store_true')
     parser.add_argument('--utilities-benchmark', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
+    parser.add_argument('--vim', action='store_true')
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
         parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
@@ -49,7 +50,7 @@ def main():
                               packages=overlay, size_mb=512)
     else:
         root_image.create(root, vm / 'userspace', 'busybox', replace=True,
-                          packages=build / 'ports-root', size_mb=512 if args.terminal_tools else 256)
+                          packages=build / 'ports-root', size_mb=512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--root-source', str(root),
                     '--executables', str(vm / 'userspace'), '--disk',
@@ -60,6 +61,7 @@ def main():
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--utilities'] if args.utilities else []),
                     *(['--terminal-tools'] if args.terminal_tools else []),
+                    *(['--vim'] if args.vim else []),
                     *(['--utilities-benchmark', '--vcpu-pins', args.vcpu_pins,
                        '--helper-cpus', args.helper_cpus] if args.utilities_benchmark else [])], check=True)
     if (build / 'ports-root/usr/bin/bash').exists():

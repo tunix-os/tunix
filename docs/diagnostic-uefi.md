@@ -62,6 +62,10 @@ there can only be localized to the last captured GRUB notice. Firmware/video mod
 changes may temporarily blank the display. Optional COM1 mirroring has bounded
 polling and retires the sink after a timeout, so it cannot hold up this profile.
 
+Diagnostic PID 1 has no terminal service: its early console writes are mirrored
+to GOP and the replay ring in this build. Normal terminal-service EMIT remains
+serial-only because terminal-srv publishes screen cells separately.
+
 Ordinary diagnostic output uses the top 20 rows. The bottom five rows are reserved
 for the first fatal owner, which writes directly without the ordinary renderer's
 lock, cursor or cell buffer. Other CPUs and interrupted normal writers cannot
