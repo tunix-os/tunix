@@ -214,7 +214,8 @@ other queued input is retained. Mode changes do not retroactively reinterpret
 stored bytes. Terminal output applies newline processing before sending raw
 bytes to the selected display and COM1; kernel logs retain their existing newline/color behavior.
 Both VGA and RGB consoles support carriage return, line feed, backspace, tabs
-and scrolling. VGA uses its hardware cursor; RGB uses a software underline. NUL writes are
+and scrolling. Both displays use [service-controlled cursor shapes and blinking](terminal-screen.md).
+NUL writes are
 counted but do not render a glyph.
 
 Terminal waits are interruptible. Signals produce EINTR or restart read with

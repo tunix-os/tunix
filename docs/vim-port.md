@@ -15,6 +15,7 @@ registers, swap recovery and persistent undo. Runtime files, help and shipped
 help tags live in `/usr/share/vim/vim92`. The build does not execute target Vim
 to regenerate tags on Linux. `/etc/vim/vimrc` uses upstream editing defaults,
 with mouse reporting and truecolor disabled for the native terminal;
+normal mode uses a steady block cursor and insert/replace use a blinking underscore.
 `~/.vimrc` loads afterward. Swap, backup and undo behavior retain upstream
 semantics. Persistent undo is available but opt-in through Vim settings.
 

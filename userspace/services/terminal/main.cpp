@@ -2,6 +2,7 @@
 #include "clients.hpp"
 #include "pty.hpp"
 #include "screen.hpp"
+#include "cursor.hpp"
 #include "../input/link.hpp"
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
@@ -21,6 +22,8 @@ auto& input_speed = line.input_speed;
 auto& output_speed = line.output_speed;
 constinit terminal_service::Screen screen;
 
+uint64_t now();
+
 bool drain() {
     tunix_terminal_message message{};
     while ((message.size = terminal.output(message.data, sizeof(message.data)))) {
@@ -29,7 +32,9 @@ bool drain() {
             !terminal.consume_output(message.size))
             return false;
     }
-    static unsigned last_cursor = 2001;
+    static unsigned last_cursor = 2001, last_shape = TU_CURSOR_NONE;
+    static terminal_service::CursorBlink blink;
+    const auto cursor = blink.position(screen, screen.visible && screen.cursor_blink ? now() : 0);
     bool painted = false;
     for (unsigned row = 0; row < 25; ++row) {
         if (!screen.dirty[row])
@@ -37,7 +42,8 @@ bool drain() {
         message = {};
         message.argument = row * 80;
         message.size = 160;
-        message.token = screen.visible ? screen.row * 80 + screen.column : 2000;
+        message.token = cursor;
+        message.readable = screen.cursor_shape;
         memcpy(message.data, screen.cells + row * 80, 160);
         long result;
         for (unsigned retry = 0; retry < 8; ++retry) {
@@ -51,11 +57,16 @@ bool drain() {
         painted = true;
     }
     message = {};
-    message.token = screen.visible ? screen.row * 80 + screen.column : 2000;
-    if (!painted && message.token != last_cursor &&
-        tunix_terminal_service(TU_TERMINAL_CELLS, &message) < 0)
-        return false;
+    message.token = cursor;
+    message.readable = screen.cursor_shape;
+    if (!painted && (message.token != last_cursor || message.readable != last_shape) &&
+        tunix_terminal_service(TU_TERMINAL_CELLS, &message) < 0) {
+        // A missed animation frame can wait for the next owner turn. Keep the
+        // last acknowledged cursor so transient logger contention is retried.
+        return errno == EAGAIN;
+    }
     last_cursor = message.token;
+    last_shape = message.readable;
     return true;
 }
 
@@ -273,11 +284,19 @@ extern "C" int main(int argc, char** argv) {
     invalid.size = 1;
     if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
         return 9;
+    invalid = {};
+    invalid.readable = TU_CURSOR_NONE;
+    if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
+        return 9;
 #endif
     if (!terminal_service::start_pty_workers())
         return 10;
     unsigned idle = 0;
     for (;;) {
+        // Reuse the existing owner wait/expiry cadence. A blink transition sends
+        // only a cursor-only update, never a whole row/frame or a new polling task.
+        if (!drain())
+            return 3;
         bool progress;
         if (!direct_work(progress))
             return 6;

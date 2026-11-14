@@ -1705,9 +1705,9 @@ test-process-info test-process-info-uefi: check-qemu
 test: test-terminal-screen
 test-terminal-screen: $(BUILD_DIR)/tests/terminal_screen_test
 	"$<"
-$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/services/terminal/screen.hpp
+$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/services/terminal/screen.hpp userspace/services/terminal/cursor.hpp include/tunix/terminal_cursor.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 test-top test-top-uefi: busybox-default-images
 	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-top-uefi,$@),-uefi).img" --busybox --top --memory 512M --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter test-top-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
@@ -2785,10 +2785,10 @@ $(BUILD_DIR)/tests/libc_modf_test: tests/libc_modf_test.cpp $(BUILD_DIR)/tests/l
 test: test-display-cells
 test-display-cells: $(BUILD_DIR)/tests/display_cells_test
 	$<
-$(BUILD_DIR)/tests/display_cells_test: tests/display_cells_test.cpp kernel/include/kernel/display_cells.hpp
+$(BUILD_DIR)/tests/display_cells_test: tests/display_cells_test.cpp kernel/include/kernel/display_cells.hpp include/tunix/terminal_cursor.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-	  -fno-sanitize-recover=all -Ikernel/include "$<" -o "$@"
+	  -fno-sanitize-recover=all -Iinclude -Ikernel/include "$<" -o "$@"
 
 .PHONY: test-pty-status test-pty test-pty-uefi
 test: test-pty-status

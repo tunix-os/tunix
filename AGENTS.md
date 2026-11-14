@@ -2825,6 +2825,16 @@ Port install_commands are trusted host-tool argv arrays with explicit path
 substitutions. Scrub inherited Make assignments, but let recipe arguments reach
 recursive upstream builds; an empty MAKEOVERRIDES breaks that propagation.
 
+## Terminal cursor
+
+Cursor policy lives in terminal-srv's Screen/CursorBlink, with private validated
+shape metadata in TU_TERMINAL_CELLS. Read docs/terminal-screen.md before changing
+it. Shells default to a blinking underscore; DECSCUSR supports block/underline/bar
+and steady/blinking modes. Reuse the existing owner wait cadence, repaint only
+the cursor cell, and retain canonical text under VGA/GOP overlays. VGA hardware
+cursor/attribute blinking stays disabled. Run test-terminal-screen,
+test-display-cells and test-vim[-uefi] for actual shapes/phases and Vim transitions.
+
 ## Native Vim editor
 
 Read docs/vim-port.md before changing the Vim recipe or its native adaptations.

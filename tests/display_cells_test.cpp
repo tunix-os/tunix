@@ -18,18 +18,22 @@ int main() {
         }
     uint16_t cells[8]{};
     uint16_t rendered[8]{};
-    bool overlay[8]{};
-    unsigned previous = 8, paints = 0;
-    auto paint = [&](unsigned cell, bool cursor) {
+    unsigned overlay[8];
+    for (auto& shape : overlay)
+        shape = TU_CURSOR_NONE;
+    unsigned previous = 8, previous_shape = TU_CURSOR_UNDERLINE, paints = 0;
+    auto paint = [&](unsigned cell, unsigned cursor) {
         ++paints;
         rendered[cell] = cells[cell];
         overlay[cell] = cursor;
     };
-    auto update = [&](unsigned first, const uint16_t* source, unsigned count, unsigned cursor) {
+    auto update = [&](unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
+                      unsigned shape = TU_CURSOR_UNDERLINE) {
         paints = 0;
-        update_cells(cells, previous, first, source, count, cursor, paint);
+        update_cells(cells, previous, previous_shape, first, source, count, cursor, shape, paint);
         for (unsigned i = 0; i < 8; ++i)
-            assert(rendered[i] == cells[i] && overlay[i] == (cursor == i));
+            assert(rendered[i] == cells[i] &&
+                   overlay[i] == (cursor == i ? shape : unsigned(TU_CURSOR_NONE)));
         assert(paints <= count + 2);
     };
     update(0, cells, 8, 3);
@@ -40,7 +44,11 @@ int main() {
     update(0, &value, 1, 3);
     assert(paints == 1);
     update(3, &value, 1, 3);
-    assert(paints == 1 && overlay[3]);
+    assert(paints == 1 && overlay[3] == TU_CURSOR_UNDERLINE);
+    update(0, cells, 0, 3, TU_CURSOR_BLOCK);
+    assert(paints == 1 && overlay[3] == TU_CURSOR_BLOCK);
+    update(0, cells, 0, 3, TU_CURSOR_BLOCK);
+    assert(paints == 0);
     update(0, cells, 0, 6);
     assert(paints == 2);
     update(0, cells, 0, 8);

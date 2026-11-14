@@ -12,7 +12,7 @@ namespace {
 constexpr unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
 uint16_t cells[columns * rows], painted[columns * rows];
 unsigned row, column;
-unsigned previous_cursor;
+unsigned previous_cursor = 2000, previous_shape = TU_CURSOR_UNDERLINE;
 bool ready, graphics, writing;
 bool frozen;
 memory::Framebuffer fb;
@@ -24,22 +24,33 @@ void pixel(unsigned x, unsigned y, uint32_t color) {
     detail::store_pixel(target, fb.bpp / 8, color);
 }
 
-void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, bool cursor,
+void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, unsigned shape,
                  uint32_t background = 0) {
     if (character >= 128)
         character = '?';
+    if (shape == TU_CURSOR_BLOCK) {
+        const auto swap = foreground;
+        foreground = background;
+        background = swap;
+    }
     for (unsigned y = 0; y < 16; ++y) {
         const auto bits = font8x8_basic[character][y / 2];
         for (unsigned x = 0; x < 8; ++x) {
-            const auto color = (bits & (1u << x)) || (cursor && y >= 14) ? foreground : background;
+            const auto color = (bits & (1u << x)) || ((shape == TU_CURSOR_UNDERLINE && y >= 14) ||
+                                                      (shape == TU_CURSOR_BAR && x < 2))
+                                   ? foreground
+                                   : background;
             pixel((cell % columns) * 8 + x, (cell / columns) * 16 + y, color);
         }
     }
 }
 
-void paint(unsigned cell, bool cursor) {
-    paint_glyph(cell, uint8_t(cells[cell]), palette[(cells[cell] >> 8) & 15], cursor,
-                palette[(cells[cell] >> 12) & 15]);
+void paint(unsigned cell, unsigned shape) {
+    unsigned foreground = (cells[cell] >> 8) & 15, background = (cells[cell] >> 12) & 15;
+    // A cursor remains visible even over a cell with identical text/background.
+    if (shape != TU_CURSOR_NONE && foreground == background)
+        foreground ^= 7;
+    paint_glyph(cell, uint8_t(cells[cell]), palette[foreground], shape, palette[background]);
     painted[cell] = cells[cell];
 }
 
@@ -107,9 +118,10 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     const auto cursor = row * columns + column;
     for (unsigned i = 0; i < columns * rows; ++i) {
         if (cells[i] != painted[i] || i == previous_cursor || i == cursor)
-            paint(i, i == cursor);
+            paint(i, i == cursor ? TU_CURSOR_UNDERLINE : TU_CURSOR_NONE);
     }
     previous_cursor = cursor;
+    previous_shape = TU_CURSOR_UNDERLINE;
     __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
 }
 }
@@ -148,11 +160,13 @@ void write(const char* text, console::Color color) {
     render(text, color, true);
 }
 
-bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsigned cursor) {
-    if (!ready || first > columns * rows || count > columns * rows - first || cursor > 2000)
+bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
+                  unsigned shape) {
+    if (!ready || first > columns * rows || count > columns * rows - first || cursor > 2000 ||
+        shape > TU_CURSOR_BAR)
         return false;
     if (!graphics)
-        return vga::update_cells(first, source, count, cursor);
+        return vga::update_cells(first, source, count, cursor, shape);
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return false;
@@ -160,7 +174,8 @@ bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsign
         __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
         return false;
     }
-    detail::update_cells(cells, previous_cursor, first, source, count, cursor, paint);
+    detail::update_cells(cells, previous_cursor, previous_shape, first, source, count, cursor,
+                         shape, paint);
     if (cursor < columns * rows) {
         row = cursor / columns;
         column = cursor % columns;
@@ -189,7 +204,7 @@ void freeze_with_message(const char* text) {
         constexpr unsigned first = rows * columns, end = 25 * columns;
         const auto foreground = palette[uint8_t(console::Color::light_red)];
         for (unsigned cell = first; cell < end; ++cell)
-            paint_glyph(cell, ' ', foreground, false);
+            paint_glyph(cell, ' ', foreground, TU_CURSOR_NONE);
         unsigned cell = first;
         for (; *text && cell < end; ++text) {
             if (*text == '\n')
@@ -197,7 +212,7 @@ void freeze_with_message(const char* text) {
             else if (*text == '\r')
                 cell -= cell % columns;
             else
-                paint_glyph(cell++, uint8_t(*text), foreground, false);
+                paint_glyph(cell++, uint8_t(*text), foreground, TU_CURSOR_NONE);
         }
     }
 }

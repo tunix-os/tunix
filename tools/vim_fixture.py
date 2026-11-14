@@ -28,13 +28,18 @@ def exercise(qmp, serial, *, uefi=False):
         wait('tunix$ ', start)
         return text
 
+    from cursor_fixture import exercise as exercise_cursor
+    exercise_cursor(qmp, serial, keyboard, wait, uefi=uefi)
+
     results = [command('/usr/bin/vim-smoke', 'Vim batch editing/runtime/undo/libcall passed')]
     start = serial.stat().st_size
     type_text('vim /home/vim-interactive.txt\n')
     wait('[New', start)
+    wait('\x1b[2 q', start) # System vimrc requests a steady normal-mode block.
     # Remove mapping ambiguity; normal Vim still owns escape/arrow decoding.
     type_text(':set nocompatible noshowcmd noruler laststatus=0\n')
     type_text('iHello from native Vim?')
+    wait('\x1b[3 q', start) # Insert mode requests the blinking underscore.
     key('backspace')
     type_text('!\nsecond ine')
     key('home')

@@ -123,8 +123,35 @@ static int pty_child(void) {
     return 1;
 }
 
+/* Host captures inspect the live cursor over X, including the off phase. */
+static int cursor_test(void) {
+    struct termios saved, raw;
+    CHECK(!tcgetattr(0, &saved));
+    raw = saved;
+    cfmakeraw(&raw);
+    CHECK(!tcsetattr(0, TCSANOW, &raw));
+    const unsigned styles[] = {3, 2, 4, 1, 6, 2};
+    for (unsigned stage = 0; stage < sizeof(styles) / sizeof(styles[0]); ++stage) {
+        printf("\033[?25h\033[11;1H\033[0;37;40mX\033[11;1H\033[%u q%s",
+               styles[stage], stage == 5 ? "\033[?25l" : "");
+        CHECK(!fflush(stdout)); // The acknowledged write has painted the new shape.
+        printf("\033[HCursor-stage-%u\033[11;1H", stage);
+        CHECK(!fflush(stdout));
+        char next;
+        ssize_t count;
+        do count = read(0, &next, 1); while (count < 0 && errno == EINTR);
+        CHECK(count == 1);
+    }
+    printf("\033[3 q\033[?25h\033[H\033[2J");
+    CHECK(!tcsetattr(0, TCSANOW, &saved));
+    puts("Cursor shapes, blink phases and glyph restoration passed");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(!setvbuf(stdout, NULL, _IOLBF, BUFSIZ));
+    if (argc > 1 && !strcmp(argv[1], "cursor"))
+        return cursor_test();
     if (argc > 1 && !strcmp(argv[1], "pty-child"))
         return pty_child();
     if (argc > 1 && !strcmp(argv[1], "verify")) {

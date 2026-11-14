@@ -4,3 +4,14 @@ set mouse=
 set notermguicolors
 set backspace=indent,eol,start
 " Per-user ~/.vimrc loads afterward; swap, backups and undo retain Vim semantics.
+
+" Native cursor protocol: normal is a steady block; insertion/replacement use
+" a blinking underscore. The outer shell regains its default cursor on exit.
+if &term ==# 'tunix'
+  let &t_SI = "\e[3 q"
+  let &t_SR = "\e[3 q"
+  let &t_EI = "\e[2 q"
+  let &t_SH = "\e[%p1%d q"
+  let &t_ti = &t_ti . "\e[2 q"
+  let &t_te = &t_te . "\e[3 q"
+endif

@@ -1,4 +1,4 @@
-#include "../userspace/services/terminal/screen.hpp"
+#include "../userspace/services/terminal/cursor.hpp"
 #include <cassert>
 #include <cstring>
 using terminal_service::Screen;
@@ -53,6 +53,37 @@ int main() {
            (window.cells[83] >> 8) == 4);
     feed(window, "\033[999999L\033[999999P\033[999999X\033[r");
     assert(window.top == 0 && window.bottom == 24);
+    Screen cursor;
+    terminal_service::CursorBlink blink;
+    assert(cursor.cursor_shape == TU_CURSOR_UNDERLINE && cursor.cursor_blink);
+    assert(blink.position(cursor, 100) == 0);
+    assert(blink.position(cursor, 500000100) == 2000);
+    assert(blink.position(cursor, 1000000100) == 0);
+    feed(cursor, "x");
+    assert(blink.position(cursor, 1500000100) == 1);
+    feed(cursor, "\033[2 q");
+    assert(cursor.cursor_shape == TU_CURSOR_BLOCK && !cursor.cursor_blink);
+    assert(blink.position(cursor, 9000000000) == 1);
+    for (unsigned style = 0; style <= 6; ++style) {
+        char sequence[] = "\033[0 q";
+        sequence[2] += style;
+        for (const char* c = sequence; *c; ++c)
+            cursor.feed(reinterpret_cast<const uint8_t*>(c), 1);
+        assert(cursor.cursor_blink == (style == 0 || (style & 1)));
+        assert(cursor.cursor_shape == (style <= 2   ? TU_CURSOR_BLOCK
+                                       : style <= 4 ? TU_CURSOR_UNDERLINE
+                                                    : TU_CURSOR_BAR));
+    }
+    feed(cursor, "\033[3 q\033[?1049h\033[2 q\033[?25l\033[?1049l");
+    assert(cursor.visible && cursor.cursor_blink && cursor.cursor_shape == TU_CURSOR_UNDERLINE);
+    feed(cursor, "\033[7 q\033[1;2 q\033[2  q");
+    assert(cursor.cursor_shape == TU_CURSOR_UNDERLINE);
+    feed(cursor, "\033[?12l");
+    assert(!cursor.cursor_blink);
+    feed(cursor, "\033[?25l");
+    assert(blink.position(cursor, 9500000000) == 2000);
+    feed(cursor, "\033c");
+    assert(cursor.visible && cursor.cursor_blink && cursor.cursor_shape == TU_CURSOR_UNDERLINE);
     uint32_t random = 7;
     for (unsigned i = 0; i < 100000; ++i) {
         random = random * 1664525 + 1013904223;

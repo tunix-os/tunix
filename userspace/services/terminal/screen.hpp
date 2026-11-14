@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <tunix/terminal_cursor.h>
 #include <stddef.h>
 
 namespace terminal_service {
@@ -18,7 +19,10 @@ struct Screen {
     bool cursor_reverse = false;
     bool saved_reverse = false, saved_wrap = false;
     unsigned params[8]{}, parameter = 0, length = 0;
-    uint8_t attribute = 7, state = 0;
+    uint8_t attribute = 7, state = 0, intermediate = 0;
+    unsigned cursor_shape = TU_CURSOR_UNDERLINE, saved_shape = TU_CURSOR_UNDERLINE;
+    bool cursor_blink = true, saved_blink = true, saved_visible = true, invalid_csi = false;
+    uint64_t activity = 0; ///< Output activity restarts the visible blink phase.
     bool private_mode = false, visible = true, alternate = false, wrap = false;
     bool reverse = false;
     bool dirty[25]{};
@@ -86,15 +90,33 @@ struct Screen {
 
     void command(uint8_t c) {
         const unsigned position = row * width + column;
+        if (intermediate) {
+            // DECSCUSR: CSI Ps SP q. Unsupported intermediate sequences never
+            // leak their final byte into the text stream or alter cursor state.
+            if (intermediate == ' ' && c == 'q' && !private_mode && parameter == 0 &&
+                params[0] <= 6) {
+                const auto style = params[0];
+                cursor_shape = style <= 2   ? TU_CURSOR_BLOCK
+                               : style <= 4 ? TU_CURSOR_UNDERLINE
+                                            : TU_CURSOR_BAR;
+                cursor_blink = style == 0 || (style & 1);
+            }
+            return;
+        }
         if (private_mode) {
             if (c != 'h' && c != 'l')
                 return;
+            if (params[0] == 12)
+                cursor_blink = c == 'h';
             if (params[0] == 25)
                 visible = c == 'h';
             if (params[0] == 1049 && alternate != (c == 'h')) {
                 if (c == 'h') {
                     for (unsigned i = 0; i < 2000; ++i)
                         saved[i] = cells[i];
+                    saved_shape = cursor_shape;
+                    saved_blink = cursor_blink;
+                    saved_visible = visible;
                     saved_row = row;
                     saved_column = column;
                     saved_top = top;
@@ -109,6 +131,9 @@ struct Screen {
                 } else {
                     for (unsigned i = 0; i < 2000; ++i)
                         cells[i] = saved[i];
+                    cursor_shape = saved_shape;
+                    cursor_blink = saved_blink;
+                    visible = saved_visible;
                     row = saved_row;
                     column = saved_column;
                     top = saved_top;
@@ -248,6 +273,8 @@ struct Screen {
     }
 
     void feed(const uint8_t* bytes, size_t size) {
+        if (size)
+            ++activity;
         for (size_t i = 0; i < size; ++i) {
             const auto c = bytes[i];
             if (c == 27) {
@@ -257,7 +284,11 @@ struct Screen {
             }
             if (state == 1) {
                 state = c == '[' ? 2 : 0;
-                if (c == '7')
+                if (c == 'c') {
+                    const auto revision = activity;
+                    *this = Screen{};
+                    activity = revision;
+                } else if (c == '7')
                     save_cursor();
                 else if (c == '8')
                     restore_cursor();
@@ -273,6 +304,8 @@ struct Screen {
                 wrap = false;
                 parameter = 0;
                 private_mode = false;
+                intermediate = 0;
+                invalid_csi = false;
                 for (auto& p : params)
                     p = 0;
                 continue;
@@ -287,16 +320,27 @@ struct Screen {
                     continue;
                 }
                 if (c >= '0' && c <= '9') {
+                    if (intermediate)
+                        invalid_csi = true;
                     params[parameter] =
                         params[parameter] < 10000 ? params[parameter] * 10 + c - '0' : 10000;
                     continue;
                 }
                 if (c == ';' && parameter < 7) {
+                    if (intermediate)
+                        invalid_csi = true;
                     ++parameter;
                     continue;
                 }
+                if (c >= 0x20 && c <= 0x2f) {
+                    if (intermediate)
+                        invalid_csi = true;
+                    intermediate = c;
+                    continue;
+                }
                 if (c >= 0x40 && c <= 0x7e) {
-                    command(c);
+                    if (!invalid_csi)
+                        command(c);
                     if (!(private_mode && params[0] == 1049 && c == 'l'))
                         wrap = false;
                 }

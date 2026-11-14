@@ -1,0 +1,10 @@
+#pragma once
+
+/** Private terminal cell-rendering shapes. Visibility is carried by the cursor
+ * position (2000 means hidden); blink timing belongs to terminal-srv. */
+enum {
+    TU_CURSOR_UNDERLINE = 0,
+    TU_CURSOR_BLOCK = 1,
+    TU_CURSOR_BAR = 2,
+    TU_CURSOR_NONE = 3 ///< Internal base-cell painting only; rejected on the wire.
+};

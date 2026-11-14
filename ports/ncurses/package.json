@@ -45,6 +45,7 @@
     [
       "tic",
       "-K",
+      "-x",
       "-o",
       "{destdir}/usr/share/terminfo",
       "{recipe}/tunix.ti"

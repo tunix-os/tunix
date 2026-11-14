@@ -416,13 +416,14 @@ long control(uint64_t operation, uintptr_t buffer) {
                     signal_foreground(int(message.argument));
             } else if (operation == TU_TERMINAL_CELLS) {
                 if (message.size % 2 || message.argument > 2000 ||
-                    message.size / 2 > 2000 - message.argument || message.token > 2000)
+                    message.size / 2 > 2000 - message.argument || message.token > 2000 ||
+                    message.readable > TU_CURSOR_BAR)
                     return -TU_EINVAL;
                 uint16_t cells[TU_TERMINAL_TRANSFER / 2];
                 __builtin_memcpy(cells, message.data, message.size);
                 console::Record record;
                 return display::update_cells(message.argument, cells, message.size / 2,
-                                             message.token)
+                                             message.token, message.readable)
                            ? 0
                            : -TU_EAGAIN;
             } else if (operation == TU_TERMINAL_EMIT) {
