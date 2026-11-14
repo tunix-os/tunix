@@ -129,7 +129,8 @@ against realistic connection counts, rather than inheriting echo-fixture limits.
 N7 adds bounded segmented descriptor/broker storage and process/provider queue
 groups; current limits and retirement contracts live in [direct sockets](network-direct.md)
 and [UDP sockets](network-udp.md). Keep close/dup/fork/poll regression coverage
-and the 128 retained-region bound. Group membership must never authorize an
+and the shared retained-region/byte budgets documented in
+[service dispatch](service-dispatch.md). Group membership must never authorize an
 arbitrary socket ID; individually admitted rights remain authoritative.
 
 ## Execution and concurrency

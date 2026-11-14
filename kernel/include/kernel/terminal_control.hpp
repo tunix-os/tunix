@@ -1,13 +1,18 @@
 #pragma once
 #include <stdint.h>
 
+namespace kernel::terminal {
+struct Instance;
+}
+
 namespace kernel::user {
 struct Session;
 struct Group;
 struct Process;
 
-// Boot-owned for the initial console. All fields are private to the process
-// relationship lock; neither a userspace PID nor a shared-ring field is authority.
+// Process relationship fields are private to the relationship lock. Session
+// associations retain dynamic endpoint owners; IDs and shared-ring fields never
+// substitute for descriptor or controlling-session authority.
 struct TerminalAuthority {
     Session* owner = nullptr;
     Group* foreground = nullptr;
@@ -15,15 +20,22 @@ struct TerminalAuthority {
     // Immutable observation identity; providers must assign distinct nonzero IDs.
     uint64_t device_id = 0;
     const char* device_name = "";
+    terminal::Instance* endpoint =
+        nullptr; ///< Stable provider object; session association pins its owner.
 };
 
 long terminal_acquire(TerminalAuthority&, bool explicit_request);
 long terminal_alias(TerminalAuthority&);
+long terminal_observe(TerminalAuthority&, unsigned command);
 long terminal_control(TerminalAuthority&, unsigned command, int32_t group = 0);
 enum class TerminalAccess { read, write, control };
 long terminal_access(TerminalAuthority&, TerminalAccess, bool stop_background = true);
 void terminal_signal(TerminalAuthority&, int signo);
-bool terminal_hung_up();
+bool terminal_hung_up(const TerminalAuthority&);
+/// Retained controlling endpoint, or nullptr. Called outside relationship locks.
+terminal::Instance* pin_terminal_instance();
 bool terminal_direct_allowed(TerminalAuthority&);
 void terminal_owner_exit(Process&);
+/// Caller holds this endpoint's Transition; detaches session and signals HUP/CONT.
+void terminal_disconnect(TerminalAuthority&);
 }

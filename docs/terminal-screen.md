@@ -83,5 +83,6 @@ the signed terminal service. It reports the Screen viewport (currently 25 rows,
 existing message layout is unchanged. The kernel validates reply size and nonzero
 rows/columns before copyout. Background queries are read-only and do not signal
 SIGTTOU. Nonterminal descriptors return ENOTTY, invalid destinations EFAULT,
-and service-loss errors follow the existing broker lifecycle. TIOCSWINSZ and
-SIGWINCH resize publication remain unsupported. This adds no PTY allocation ABI.
+and service-loss errors follow the existing broker lifecycle. Physical-console
+TIOCSWINSZ remains unsupported. [PTY window metadata](pty.md) supports resize
+and SIGWINCH independently of this fixed display.

@@ -406,7 +406,7 @@ The opt-in stream fixture uses the existing controlled provider
 and scoped connection-directory factory. Run test-service-stream[-uefi] for its
 shared/copied, transfer, confinement, crash/restart and delayed-pointer tests.
 Service mappings also back USB input; preserve inert fork inheritance and the
-128-region retained quota. Run host dispatch tests, live userspace/keyboard tests,
+8192-region/64-MiB retained mapping budgets. Run host dispatch tests, live userspace/keyboard tests,
 USB shell, ext2 root and required/AUTO/masked service execution after changes.
 
 ## Internet sockets
@@ -421,7 +421,7 @@ new selection. Existing descriptions never retarget a replacement provider.
 Kernel FD rights and credential stamps remain authoritative; UID alone is not
 provider authority. Per-description RPC leases must not span readiness waits.
 Keep CREATE, receive and SO_ERROR offers transactional across failed copyout;
-order independent readiness and replies with the same owner sequence. Final FD
+order independent readiness and replies with the same owner sequence. Final descriptor/transfer-owner
 release queues prepaid retirement and retains its quota until ACK or role loss.
 Socket and NIC state are owner-confined; cross-owner lanes have one producer and
 one consumer, and only immutable packet pins/value identities cross them.
@@ -433,7 +433,7 @@ connections and a bounded SYN cache; only cumulative ACKs reclaim transmit bytes
 NIC completion and SACK hints cannot free retransmission storage. Service endpoint
 IDs encode owner placement independently of kernel cookies. Accept reserves a
 child through address copyout and FD publication; cancellation restores the queue.
-Final FD close must release blocked accept/connect waiters even while they retain
+Final descriptor/transfer-owner release must unblock accept/connect waiters even while they retain
 file pins. Protocol orphans remain charged until safe closing/TIME_WAIT retirement.
 Run `test-network-tcp`, `test-network-tcp-connection`, `test-network-tcp-server`,
 `test-network-tcp-peer`, `test-network-tcp-linux` and `test-network-tcp-freebsd`
@@ -2846,3 +2846,32 @@ profiles, plus test-libc-math/test-ports and native userspace/SDK/service regres
 after runtime changes. Keyboard fixtures use input-srv/terminal-srv, verify actual
 VGA/GOP text/color and delete captures. Guest unpinned timings are functional
 observations; performance comparisons require the usual topology/affinity gates.
+
+
+## Pseudo-terminals
+
+Read docs/pty.md before changing PTY allocation, session authority or shared
+readiness. /dev/ptmx creates nonrecycled pairs under the shared boot devpts
+backing; namespace clones preserve original attachment policies. Peer derivation
+requires TU_RIGHT_PTY_PEER plus ioctl/data rights, never an ambient path bypass.
+The kernel owns lifetime, descriptors and job control; terminal-srv's two
+migratable PTY owners own line state/byte queues. No per-PTY thread or CPU pin.
+Foreground transitions withdraw only that terminal's slave mappings; master
+authority is independent. Preserve master offers across last-slave close so tail
+output drains before EIO. Keep close_last nonblocking: invalidate admission, wake
+and queue prepaid sleepable retirement.
+Provider restart never retargets old descriptors. Both ends reuse common direct
+terminal transport, with shared status and kernel-owned waiter counts. Preserve
+the full-fence waiter/publication handshake and do not deduplicate notifications
+against stale kernel readiness samples. Terminal bindings grow in stable chunks
+to 2048; VM service quotas cover 8192 live/inert regions and 64 MiB, including
+fork-inert aliases. Keep failed-copyout offers transactional. Run test-pty-status,
+test-pty[-uefi], required/AUTO/masked service execution and test-busybox after
+lifetime/mapping changes. ptyrun is in the shared embedded/ext2 image inventory.
+Optional Vim :terminal and zsh PTY module integration remain separate port work.
+
+Queued SCM_RIGHTS records own a VFS descriptor lease in addition to the File pin.
+get_transfer/drop_transfer balance both; move the owning record into a queue,
+and drop leases outside transport/table locks. Receiver installation adds its
+own descriptor owner; peek retains the queued original. Operation pins still do
+not delay close_last. Preserve this distinction for PTY/network endpoint lifetime.

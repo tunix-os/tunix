@@ -46,6 +46,7 @@ extern "C" void busybox_fat32_tests();
 extern "C" void checked_copy_tests();
 extern "C" void fast_clock_tests();
 extern "C" void terminal_service_tests(pid_t*);
+extern "C" void pty_tests();
 extern "C" void libc_string_tests();
 extern "C" void libc_expansion_tests();
 extern "C" void libc_io_tests();
@@ -1019,7 +1020,7 @@ void vfs_tests() {
         if (strlen(entry->d_name) == 4 && entry->d_name[0] == 't')
             found = true;
     }
-    check(count == 9 && found, "devfs enumeration");
+    check(count == 11 && found, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
@@ -1758,6 +1759,7 @@ extern "C" int main(int argc, char** argv, char**) {
         terminal_control_tests();
         terminal_direct_tests();
         terminal_service_tests(&terminal_pid);
+        pty_tests();
         stack_tests();
         resource_tests();
         sysv_message_tests();

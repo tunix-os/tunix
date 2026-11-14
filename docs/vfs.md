@@ -224,8 +224,9 @@ termination. Controlling-terminal ownership and foreground-control ioctls are im
 ISIG-generated signals, orphan transitions and all-thread stop reporting.
 [Direct shared read/write transport](terminal-direct.md) is available through
 transparent libc dispatch for eligible foreground processes, with mediated
-fallback to the same service. Timed noncanonical reads, pseudoterminals and
-additional terminals remain future work.
+fallback to the same service. [Pseudo-terminals](pty.md) use the same line
+engine with independent byte queues and session authority. Timed noncanonical
+reads remain unsupported.
 
 ## IRQ and worker contracts
 

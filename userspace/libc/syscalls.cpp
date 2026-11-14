@@ -29,6 +29,7 @@ static_assert(sizeof(utsname) == sizeof(tunix_utsname));
 #include <stdarg.h>
 #include <stdlib.h>
 #include <tunix.h>
+#include <tunix/pty.h>
 #include <tunix/tls.h>
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
@@ -1018,9 +1019,10 @@ int fchdir(int fd) {
 int ioctl(int fd, unsigned long command, ...) {
     va_list ap;
     va_start(ap, command);
-    const uintptr_t argument =
-        (command == TU_TCFLSH || command == TU_TIOCSCTTY)
-            ? uintptr_t(va_arg(ap, int)) : pointer(va_arg(ap, void*));
+    const uintptr_t argument = (command == TU_TCFLSH || command == TU_TIOCSCTTY ||
+                                command == TU_PTY_GRANT || command == TU_PTY_OPEN_PEER)
+                                   ? uintptr_t(va_arg(ap, int))
+                                   : pointer(va_arg(ap, void*));
     va_end(ap);
     const auto result = call(TU_IOCTL, fd, command, argument);
     if (!result && (command == TU_TIOCSCTTY || command == TU_TIOCSPGRP || command == TU_TCGETS))

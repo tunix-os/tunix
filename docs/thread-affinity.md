@@ -16,7 +16,9 @@ Normal userspace services and drivers leave their inherited eligible CPU masks
 unchanged. Logical owner IDs identify worker threads, not dedicated cores.
 Fixed NIC/network worker affinity is confined to `NETWORK_BENCHMARK=1` for
 controlled comparisons; production placement and load balancing belong to the
-scheduler. Kernel CPU-local IRQ/timer work remains a separate hardware contract.
+scheduler. PTY owners and the kernel PTY retirement worker are also migratable;
+a pair receives no dedicated CPU or thread. Kernel CPU-local IRQ/timer work
+remains a separate hardware contract.
 
 ## Native contract
 

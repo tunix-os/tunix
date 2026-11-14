@@ -65,7 +65,8 @@ binding for that process. Image exclusion or the published dying flag prevents
 new admission during this check. Terminal foreground transitions remain specific
 to terminal policy.
 
-Terminal and stream pools permit 32 live bindings each. Network uses the
+The terminal pool grows from 32 to 2048 live bindings; the bounded stream
+fixture retains 32. Network uses the
 [grouped socket policy](network-direct.md#lifetime-and-authority). An ungrouped
 binding uses three live 4-KiB pages, plus
 prepared inert backing for both peers. Withdrawal closes the control word, asks
@@ -75,8 +76,9 @@ remain permanently mapped to inert pages: delayed accesses cannot hit a new
 binding. Client VAs always remain inert once exposed, even after a partial failed
 copyout. Retirement requires no allocation.
 
-The address-space limit is 128 retained **regions**, shared with the USB input
-link, not 128 three-page connections. Repeated retirement can exhaust direct
+Address spaces share limits of 8192 retained **regions** and 64 MiB of reserved
+service bytes with the USB input link and PTY provider status plane. These are
+not counts of three-page connections. Repeated retirement can exhaust direct
 mapping capacity; mediated I/O remains available. The live binding limit, retained
 VM quota, FD limits and role instance ceilings count different resources. They
 must not be merged or raised merely because one is reached first.

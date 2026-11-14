@@ -15,6 +15,9 @@ constexpr uintptr_t top = 0x00007ffffffff000ull;
 constexpr uintptr_t stack_top = top - 4096;
 constexpr size_t initial_stack_bytes = 64 * 1024;
 constexpr size_t stack_guard_bytes = 1024 * 1024;
+// Separate topology and backing budgets; closed aliases remain charged until exec/exit.
+constexpr unsigned service_region_limit = 8192;
+constexpr size_t service_byte_limit = 64 * 1024 * 1024;
 
 enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 
@@ -53,6 +56,7 @@ struct Space {
     ObjectIndex resident_pins; ///< VA-keyed wait/monitor pins survive private COW replacement.
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     unsigned service_reservations = 0; ///< Includes inert addresses; bounded until VM teardown.
+    size_t service_bytes = 0; ///< Reserved service VA bytes, including closed/fork-inert aliases.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.

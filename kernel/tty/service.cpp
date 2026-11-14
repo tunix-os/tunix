@@ -1,6 +1,7 @@
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/pty.hpp>
 #include <kernel/userspace.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/service_image.hpp>
@@ -25,23 +26,24 @@ constinit Slot requests[slots];
 // Short broker lock -> role ledger lookup. Revocation releases the ledger lock
 // before entering here. Never hold this lock across user copy, output or signals.
 SpinLock lock;
-thread::WaitQueue events, completions;
+thread::WaitQueue events[TU_TERMINAL_PTY_LANES + 1], completions;
 ipc::PollSource poll;
 user::Process* owner = nullptr;
 uint64_t next_id = 1;
-unsigned pending = 0, cursor = 0, used_count = 0;
+unsigned pending[TU_TERMINAL_PTY_LANES + 1]{}, cursor[TU_TERMINAL_PTY_LANES + 1]{}, used_count = 0;
 uint64_t incarnation = 0, access_epoch = 1;
 uint8_t input_bytes[input_capacity];
 unsigned input_head = 0, input_size = 0;
-bool direct_kicked = false;
+bool direct_kicked[TU_TERMINAL_PTY_LANES + 1]{};
 bool lost = false, ready = false, connected = false, tostop = false;
 
-bool work(void*) {
+bool work(void* pointer) {
+    const auto lane = unsigned(reinterpret_cast<uintptr_t>(pointer));
     return !__atomic_load_n(&connected, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&pending, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&input_size, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&lost, __ATOMIC_ACQUIRE) ||
-           __atomic_load_n(&direct_kicked, __ATOMIC_ACQUIRE);
+           __atomic_load_n(&pending[lane], __ATOMIC_ACQUIRE) ||
+           (!lane && (__atomic_load_n(&input_size, __ATOMIC_ACQUIRE) ||
+                      __atomic_load_n(&lost, __ATOMIC_ACQUIRE))) ||
+           __atomic_load_n(&direct_kicked[lane], __ATOMIC_ACQUIRE);
 }
 
 bool completed(void* context) {
@@ -53,7 +55,8 @@ void disconnect_locked() {
     owner = nullptr;
     __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
     __atomic_store_n(&ready, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&pending, 0u, __ATOMIC_RELEASE);
+    for (auto& count : pending)
+        __atomic_store_n(&count, 0u, __ATOMIC_RELEASE);
     input_head = 0;
     __atomic_store_n(&input_size, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
@@ -154,12 +157,12 @@ void input(char byte) {
             __atomic_add_fetch(&input_size, 1u, __ATOMIC_RELEASE);
         }
     }
-    events.wake_one();
+    events[0].wake_one();
 }
 
 void lost_input() {
     __atomic_store_n(&lost, true, __ATOMIC_RELEASE);
-    events.wake_one();
+    events[0].wake_one();
 }
 
 user::Space* pin_owner(uint64_t& generation) {
@@ -169,6 +172,12 @@ user::Space* pin_owner(uint64_t& generation) {
     generation = incarnation;
     user::retain_space(*owner->space);
     return owner->space;
+}
+
+bool active_incarnation(uint64_t generation) {
+    LockedIrq guard(lock);
+    return connected && incarnation == generation && owner &&
+           user::active_service_role(*owner) == service_image::Role::terminal;
 }
 
 bool activate_direct(uint64_t generation, uint32_t* open) {
@@ -181,11 +190,21 @@ bool activate_direct(uint64_t generation, uint32_t* open) {
 }
 
 void kick_direct() {
-    __atomic_store_n(&direct_kicked, true, __ATOMIC_RELEASE);
-    events.wake_one();
+    for (unsigned i = 0; i <= TU_TERMINAL_PTY_LANES; ++i) {
+        __atomic_store_n(&direct_kicked[i], true, __ATOMIC_RELEASE);
+        events[i].wake_one();
+    }
+}
+
+void kick_direct_for(uint64_t terminal) {
+    const auto lane = terminal ? 1 + unsigned((terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
+    __atomic_store_n(&direct_kicked[lane], true, __ATOMIC_RELEASE);
+    events[lane].wake_one();
 }
 
 long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
+    message.lane =
+        message.terminal ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
     Slot* slot = nullptr;
     uint64_t admitted_incarnation = 0;
     const auto deadline = clock::now() + 5000000000ull;
@@ -207,7 +226,7 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
                 slot->message.id = next_id++;
                 slot->used = true;
                 __atomic_add_fetch(&used_count, 1u, __ATOMIC_RELEASE);
-                __atomic_add_fetch(&pending, 1u, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&pending[message.lane], 1u, __ATOMIC_RELEASE);
                 break;
             }
         }
@@ -217,7 +236,7 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
         if (completions.wait(available, nullptr, deadline) != thread::WaitResult::ready)
             return -TU_EAGAIN;
     }
-    events.wake_one();
+    events[message.lane].wake_one();
     // The slot owns every byte. A timed-out caller never leaves user pointers or
     // stack storage behind. Disconnect rejects late replies before any slot can
     // be reused by another incarnation.
@@ -241,17 +260,23 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
     completions.wake_all();
     direct::wake();
     poll.notify();
+    if (!online())
+        pty::provider_lost(admitted_incarnation);
     return status;
 }
 
 void retire(user::Process& process) {
+    uint64_t generation;
     {
         LockedIrq guard(lock);
         if (owner != &process)
             return;
+        generation = incarnation;
         disconnect_locked();
     }
-    events.wake_all();
+    pty::provider_lost(generation);
+    for (auto& event : events)
+        event.wake_all();
     completions.wake_all();
     direct::wake();
     poll.notify();
@@ -263,9 +288,11 @@ long control(uint64_t operation, uintptr_t buffer) {
         return -TU_EPERM;
     auto& process = *task->process;
     if (operation == TU_TERMINAL_STATUS)
-        return buffer ? -TU_EINVAL : long(online());
+        return buffer ? -TU_EINVAL : long(online() && pty::plane_ready());
     if (user::active_service_role(process) != service_image::Role::terminal)
         return -TU_EPERM;
+    if (operation == TU_TERMINAL_PTY_STATE)
+        return pty::enroll_plane(process, buffer);
     if (operation == TU_TERMINAL_BIND) {
         if (buffer)
             return -TU_EINVAL;
@@ -282,16 +309,30 @@ long control(uint64_t operation, uintptr_t buffer) {
         return 0;
     }
     const bool next = operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
-                      operation == TU_TERMINAL_NEXT_TIMED;
+                      operation == TU_TERMINAL_NEXT_TIMED || operation == TU_TERMINAL_PTY_NEXT ||
+                      operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
     if (!next && operation != TU_TERMINAL_REPLY && operation != TU_TERMINAL_EMIT &&
         operation != TU_TERMINAL_CELLS && operation != TU_TERMINAL_SIGNAL)
         return -TU_EINVAL;
     tunix_terminal_message message{};
-    if (!next &&
-        !user::copy_from(*process.space, &message, buffer, sizeof(message)))
+    const bool pty_next = operation == TU_TERMINAL_PTY_NEXT ||
+                          operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
+    if ((!next || pty_next) && !user::copy_from(*process.space, &message, buffer, sizeof(message)))
         return -TU_EFAULT;
-    if (message.size > TU_TERMINAL_TRANSFER || message.readable > 1)
+    const unsigned lane = pty_next ? message.argument : 0;
+    if (lane > TU_TERMINAL_PTY_LANES || (pty_next && !lane))
         return -TU_EINVAL;
+    if (message.size > TU_TERMINAL_TRANSFER || message.readable > 0x55)
+        return -TU_EINVAL;
+    if (operation == TU_TERMINAL_REPLY && message.terminal) {
+        {
+            LockedIrq guard(lock);
+            if (owner != &process || !connected)
+                return -TU_EIO;
+        }
+        // Readiness precedes completion publication, including direct replies.
+        pty::publish(message);
+    }
     for (;;) {
         bool found = false;
         {
@@ -305,7 +346,9 @@ long control(uint64_t operation, uintptr_t buffer) {
             } else if (operation == TU_TERMINAL_REPLY) {
                 for (auto& slot : requests) {
                     if (!slot.used || !slot.fetched || slot.complete ||
-                        slot.message.id != message.id)
+                        slot.message.id != message.id ||
+                        slot.message.terminal != message.terminal ||
+                        slot.message.peer != message.peer)
                         continue;
                     slot.message = message;
                     __atomic_store_n(&slot.complete, true, __ATOMIC_RELEASE);
@@ -317,30 +360,33 @@ long control(uint64_t operation, uintptr_t buffer) {
                     found = true;
                 if (!found)
                     return -TU_EINVAL;
-                __atomic_store_n(&ready, bool(message.readable), __ATOMIC_RELEASE);
-                __atomic_store_n(&tostop, bool(message.settings.c_lflag & TU_TOSTOP),
-                                 __ATOMIC_RELEASE);
+                if (!message.terminal && !message.lane) {
+                    __atomic_store_n(&ready, bool(message.readable), __ATOMIC_RELEASE);
+                    __atomic_store_n(&tostop, bool(message.settings.c_lflag & TU_TOSTOP),
+                                     __ATOMIC_RELEASE);
+                }
             } else {
                 for (unsigned n = 0; n < slots; ++n) {
-                    auto& slot = requests[(cursor + n) % slots];
-                    if (!slot.used || slot.fetched || slot.complete)
+                    auto& slot = requests[(cursor[lane] + n) % slots];
+                    if (!slot.used || slot.fetched || slot.complete || slot.message.lane != lane)
                         continue;
                     message = slot.message;
                     slot.fetched = true;
-                    cursor = (cursor + n + 1) % slots;
-                    __atomic_sub_fetch(&pending, 1u, __ATOMIC_RELEASE);
+                    cursor[lane] = (cursor[lane] + n + 1) % slots;
+                    __atomic_sub_fetch(&pending[lane], 1u, __ATOMIC_RELEASE);
                     found = true;
                     break;
                 }
-                if (!found && lost) {
+                if (!found && !lane && lost) {
                     message.operation = TU_TERMINAL_LOST;
                     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
                     found = true;
-                } else if (!found && direct_kicked) {
+                } else if (!found && direct_kicked[lane]) {
                     message.operation = TU_TERMINAL_DIRECT_POLL;
-                    __atomic_store_n(&direct_kicked, false, __ATOMIC_RELEASE);
+                    message.lane = lane;
+                    __atomic_store_n(&direct_kicked[lane], false, __ATOMIC_RELEASE);
                     found = true;
-                } else if (!found && input_size) {
+                } else if (!found && !lane && input_size) {
                     message.operation = TU_TERMINAL_INPUT;
                     message.size = input_size < TU_TERMINAL_TRANSFER
                                        ? input_size
@@ -364,7 +410,10 @@ long control(uint64_t operation, uintptr_t buffer) {
                 if (message.argument != TU_SIGINT && message.argument != TU_SIGQUIT &&
                     message.argument != TU_SIGTSTP)
                     return -TU_EINVAL;
-                signal_foreground(int(message.argument));
+                if (message.terminal)
+                    pty::signal(message.terminal, int(message.argument));
+                else
+                    signal_foreground(int(message.argument));
             } else if (operation == TU_TERMINAL_CELLS) {
                 if (message.size % 2 || message.argument > 2000 ||
                     message.size / 2 > 2000 - message.argument || message.token > 2000)
@@ -384,11 +433,15 @@ long control(uint64_t operation, uintptr_t buffer) {
             }
             return 0;
         }
-        if (operation == TU_TERMINAL_NEXT_NOWAIT)
+        if (operation == TU_TERMINAL_NEXT_NOWAIT || operation == TU_TERMINAL_PTY_NOWAIT)
             return -TU_EAGAIN;
-        const auto deadline = operation == TU_TERMINAL_NEXT_TIMED ? clock::now() + 1000000 : UINT64_MAX;
-        user::InterruptWait registration(events);
-        const auto waited = events.wait(work, nullptr, deadline, true);
+        const auto deadline =
+            (operation == TU_TERMINAL_NEXT_TIMED || operation == TU_TERMINAL_PTY_NEXT)
+                ? clock::now() + 1000000
+                : UINT64_MAX;
+        user::InterruptWait registration(events[lane]);
+        const auto waited =
+            events[lane].wait(work, reinterpret_cast<void*>(uintptr_t(lane)), deadline, true);
         if (waited == thread::WaitResult::interrupted)
             return -TU_EINTR;
         if (waited == thread::WaitResult::timed_out)

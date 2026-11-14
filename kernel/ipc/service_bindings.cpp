@@ -116,6 +116,22 @@ void Pool::withdraw_all() {
             drop(b);
 }
 
+void Pool::invalidate_matching(bool (*match)(const vfs::File&, const void*), const void* context) {
+    {
+        LockedIrq guard(index_lock_);
+        for (auto& binding : bindings_)
+            if (binding.control && binding.file && match(*binding.file, context))
+                __atomic_store_n(&binding.control->open, 0u, __ATOMIC_RELEASE);
+    }
+    completions_.wake_all();
+}
+
+void Pool::withdraw_matching(bool (*matches)(const vfs::File&, const void*), const void* context) {
+    for (auto& b : bindings_)
+        if (b.client && b.file && matches(*b.file, context))
+            drop(b);
+}
+
 void Pool::withdraw_process(user::Process& process) {
     for (auto& b : bindings_)
         if (b.process == &process)
@@ -224,7 +240,7 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             b = &candidate;
             break;
         }
-    if (!b && backend_.group_lane && bindings_.size() < 2048) {
+    if (!b && (backend_.group_lane || backend_.grow) && bindings_.size() < 2048) {
         auto* segment = decltype(bindings_)::prepare();
         if (!segment)
             return -TU_ENOMEM;
@@ -311,7 +327,10 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
                     b->group->exposed = true;
                 result = export_to(process, output, backend_.interface, descriptor, b->identity,
                                    b->client_address[0]);
-                if (!result && backend_.activate(b->incarnation, &control->open)) {
+                if (!result &&
+                    (backend_.activate_file
+                         ? backend_.activate_file(*b->file, b->incarnation, &control->open)
+                         : backend_.activate(b->incarnation, &control->open))) {
                     b->charged = true;
                     __atomic_add_fetch(&b->files->service_bindings, 1u, __ATOMIC_RELEASE);
                     return 0;
@@ -343,6 +362,7 @@ long Pool::release(user::Process& process, uint64_t identity) {
 
 long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bool kick_only) {
     Wait wait{this, &process, identity, sequence};
+    uint64_t notification_key = 0;
     {
         LockedIrq guard(index_lock_);
         auto* b = find(wait);
@@ -353,8 +373,13 @@ long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bo
                 return -TU_EINVAL;
             __atomic_store_n(&b->control->waiter, 1u, __ATOMIC_RELEASE);
         }
+        if (backend_.notification_key)
+            notification_key = backend_.notification_key(*b->file);
     }
-    backend_.kick();
+    if (backend_.notification_key && backend_.kick_key)
+        backend_.kick_key(notification_key);
+    else
+        backend_.kick();
     if (kick_only)
         return 0;
     const auto status = completions_.wait(complete, &wait, clock::now() + 5000000000ull);

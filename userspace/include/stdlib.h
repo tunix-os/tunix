@@ -52,6 +52,13 @@ long atol(const char*);
 long long atoll(const char*);
 int mkstemp(char*);
 char* mkdtemp(char*);
+/** Unix98 PTY allocation. No terminal is acquired by opening the master. */
+int posix_openpt(int);
+int grantpt(int);
+int unlockpt(int);
+char* ptsname(int);
+/** Return an error number, preserving errno and output on failure. */
+int ptsname_r(int, char*, size_t);
 /** Obsolete name-only interface: reserves nothing. Callers MUST use O_EXCL or
  * another atomic creation primitive. Prefer mkstemp/mkdtemp for new code. */
 char* mktemp(char*);

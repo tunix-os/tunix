@@ -39,9 +39,10 @@ metadata round-trips through tcsetattr/tcgetattr; it does not program a UART or
 throttle throughput. `tcdrain` orders a service drain before its reply.
 
 Noncanonical VMIN remains 0 or 1 and VTIME remains zero. Libraries can use
-poll/select for deadlines. Serial parity/break modes, software flow control,
-PTY allocation and dynamic viewport resizing remain unsupported. Unsupported
-tcsetattr flags/values fail with EINVAL; tcflow and TIOCSWINSZ return ENOTSUP.
+poll/select for deadlines. Serial parity/break modes and software flow control
+remain unsupported. [PTYs](pty.md) support independent window metadata and
+SIGWINCH; resizing the physical viewport remains unsupported. Invalid tcsetattr
+flags/values fail with EINVAL; tcflow and physical-console TIOCSWINSZ return ENOTSUP.
 These are explicit limits, not a claim of complete POSIX terminal support.
 
 ## Port adaptations
@@ -59,7 +60,7 @@ limit slots to Tunix's sparse stack/process limits, preserving the public native
 ABI. History uses upstream atomic link/dot locking instead of unsupported fcntl
 record locks. Login-name initialization falls back to the credential-derived
 username when login accounting is unavailable. Unsupported optional facilities,
-including the general libm math-function module, pathname UNIX sockets, PTYs,
+including the general libm math-function module, pathname UNIX sockets, the optional zsh PTY module,
 login watching, legacy TCP/FTP helpers and sync builtins, are omitted;
 ordinary shell arithmetic includes native pow/fmod. No kernel API is fabricated
 to satisfy a configure probe.

@@ -56,7 +56,7 @@ USER_SORT_SOURCES := $(wildcard userspace/libc/upstream/musl/sort/*.c)
 USER_SORT_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_SORT_SOURCES))
 USER_TIME_SOURCES := $(wildcard userspace/libc/upstream/musl/time/*.c)
 USER_TIME_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(USER_TIME_SOURCES))
-USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(BUILD_DIR)/userspace/libc/prng.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
+USER_COMMON += $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/pattern/*.c)) $(BUILD_DIR)/userspace/libc/port.o $(BUILD_DIR)/userspace/libc/auxiliary.o $(BUILD_DIR)/userspace/libc/acl.o $(USER_TIME_OBJECTS) $(BUILD_DIR)/userspace/libc/time.o $(BUILD_DIR)/userspace/libc/account.o $(BUILD_DIR)/userspace/libc/posix.o $(BUILD_DIR)/userspace/libc/pty.o $(BUILD_DIR)/userspace/libc/prng.o $(USER_SORT_OBJECTS) $(BUILD_DIR)/userspace/libc/jump.o $(USER_SCAN_OBJECTS) $(USER_FORMAT_OBJECTS) $(BUILD_DIR)/userspace/libc/environment.o $(BUILD_DIR)/userspace/libc/locale.o $(BUILD_DIR)/userspace/libc/convert.o $(BUILD_DIR)/userspace/libc/errors.o $(BUILD_DIR)/userspace/libc/format.o $(USER_STRING_OBJECTS) $(USER_ALLOC_OBJECTS) $(BUILD_DIR)/userspace/libc/allocate.o $(BUILD_DIR)/userspace/libc/stdio.o
 USER_COMMON += $(BUILD_DIR)/userspace/libc/syscall_entry.o
 USER_MATH_OBJECTS := $(patsubst userspace/%.c,$(BUILD_DIR)/userspace/%.o,$(wildcard userspace/libc/upstream/musl/math/*.c))
 USER_COMMON += $(USER_MATH_OBJECTS)
@@ -318,14 +318,14 @@ test-busybox: busybox-build check-qemu
 	$(MAKE) -j4 disk root-programs native-libc BUILD_DIR="$(BUILD_DIR)/busybox-guest" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/busybox_guest_test.py --build-dir "$(BUILD_DIR)/busybox-guest" --busybox "$(BUILD_DIR)/userspace/busybox.elf" --vendor "$(IOMMU_TEST_VENDOR)"
 
-$(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/main.o $(BUILD_DIR)/userspace/services/terminal/pty.o $(BUILD_DIR)/userspace/services/terminal/discipline.o $(BUILD_DIR)/userspace/services/terminal/transactions.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
--include $(addprefix $(BUILD_DIR)/userspace/services/terminal/,main.d discipline.d transactions.d)
+-include $(addprefix $(BUILD_DIR)/userspace/services/terminal/,main.d pty.d discipline.d transactions.d)
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
-$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/terminal_service.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/pty.o $(BUILD_DIR)/userspace/tests/terminal_service.o
 endif
--include $(BUILD_DIR)/userspace/tests/terminal_service.d
+-include $(BUILD_DIR)/userspace/tests/terminal_service.d $(BUILD_DIR)/userspace/tests/pty.d
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/busybox.o
@@ -344,10 +344,10 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
-$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/ptyrun.o $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
--include $(BUILD_DIR)/userspace/tools/sysctl.d $(BUILD_DIR)/userspace/tools/fsbench.d $(BUILD_DIR)/userspace/tools/httpget.d $(BUILD_DIR)/userspace/tools/netcat.d $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d $(BUILD_DIR)/userspace/tools/network_dns.d
+-include $(BUILD_DIR)/userspace/tools/ptyrun.d $(BUILD_DIR)/userspace/tools/sysctl.d $(BUILD_DIR)/userspace/tools/fsbench.d $(BUILD_DIR)/userspace/tools/httpget.d $(BUILD_DIR)/userspace/tools/netcat.d $(BUILD_DIR)/userspace/tools/network_config.d $(BUILD_DIR)/userspace/tools/network_admin.d $(BUILD_DIR)/userspace/tools/network_dns.d
 
 -include $(BUILD_DIR)/userspace/libc/loader.d
 

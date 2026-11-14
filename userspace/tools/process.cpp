@@ -178,6 +178,7 @@ int kernel_log_main(int, char**);
 int network_config_main(int, char**);
 int network_admin_main(int, char**);
 int httpget_main(int, char**);
+int ptyrun_main(int, char**);
 int resolve_main(int, char**);
 int netcat_main(int, char**);
 int fsbench_main(int, char**);
@@ -197,6 +198,8 @@ extern "C" int main(int argc, char** argv) {
         return fsbench_main(argc, argv);
     if (!strcmp(name, "netcat"))
         return netcat_main(argc, argv);
+    if (!strcmp(name, "ptyrun"))
+        return ptyrun_main(argc, argv);
     if (!strcmp(name, "httpget"))
         return httpget_main(argc, argv);
     if (!strcmp(name, "ifquery"))

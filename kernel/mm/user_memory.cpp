@@ -653,6 +653,7 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             closed->backing->service_retired = true;
             insert_region(child, *closed);
             ++child.service_reservations;
+            child.service_bytes += region->end - region->begin;
             continue;
         }
         auto* storage = metadata(sizeof(Region));
@@ -2046,7 +2047,8 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
         return 0;
     }
     Guard guard(space);
-    if (kind == RegionKind::service && space.service_reservations >= 128)
+    if (kind == RegionKind::service && (space.service_reservations >= service_region_limit ||
+                                        bytes > service_byte_limit - space.service_bytes))
         return 0;
     const auto address = space.regions.find_gap(bottom, top, bytes);
     if (!address) {
@@ -2069,8 +2071,10 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->backing->device_cache = cache;
     region->backing->device_ram = resident_ram;
     insert_region(space, *region);
-    if (kind == RegionKind::service)
+    if (kind == RegionKind::service) {
         ++space.service_reservations;
+        space.service_bytes += bytes;
+    }
     ++space.generation;
     return address;
 }
@@ -2142,9 +2146,11 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
         }
     }
     space.regions.remove(address);
-    release_region(region);
-    if (kind == RegionKind::service)
+    if (kind == RegionKind::service) {
         --space.service_reservations;
+        space.service_bytes -= region->end - region->begin;
+    }
+    release_region(region);
     ++space.generation;
     return true;
 }
@@ -4202,7 +4208,9 @@ bool service_mapping_self_test() {
          (closed & (present | user | nx)) == (present | user | nx) &&
          !(closed & (writable | borrowed | cow)) && (closed & address_mask) != physical &&
          !table(closed & address_mask)[0] && !child->live_service_mappings &&
-         child->resident_pages() == 1 && !activate_service_mapping(*child, address, &owner, read) &&
+         child->resident_pages() == 1 && child->service_bytes == 4096 &&
+         child->service_reservations == 1 &&
+         !activate_service_mapping(*child, address, &owner, read) &&
          !activate_service_mapping(*child, address, nullptr, read) &&
          !revoke_service_mapping(*child, address, nullptr) &&
          !copy_from(*child, &value, address, sizeof(value));
@@ -4302,6 +4310,24 @@ bool service_mapping_self_test() {
     const bool prepared_close = close_service_mapping(*space, prepared, &owner);
     frame_budget = metadata_budget = SIZE_MAX;
     ok = ok && prepared_close && !space->live_service_mappings;
+
+    // Exercise production quota admission without allocating thousands of inert
+    // pages just to reach each boundary. This space has no published CPU owner.
+    const auto saved_regions = space->service_reservations;
+    const auto saved_bytes = space->service_bytes;
+    space->service_reservations = service_region_limit;
+    ok = ok && !reserve_service_mapping(*space, physical, 4096, &owner);
+    space->service_reservations = saved_regions;
+    space->service_bytes = service_byte_limit;
+    ok = ok && !reserve_service_mapping(*space, physical, 4096, &owner);
+    space->service_bytes = service_byte_limit - 4096;
+    const auto boundary = reserve_service_mapping(*space, physical, 4096, &owner);
+    ok = ok && boundary && space->service_bytes == service_byte_limit &&
+         !reserve_service_mapping(*space, physical, 4096, &owner) &&
+         revoke_service_mapping(*space, boundary, &owner) &&
+         space->service_bytes == service_byte_limit - 4096 &&
+         space->service_reservations == saved_regions;
+    space->service_bytes = saved_bytes;
 
     release_space(*space);
     release_frame(physical);

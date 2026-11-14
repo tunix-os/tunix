@@ -11,6 +11,7 @@ struct Session {
     unsigned references = 1; // Groups and the controlling terminal own references.
     TerminalAuthority* terminal = nullptr; // Weak backlink; cleared before final terminal release.
     bool terminal_hung_up = false;
+    uint64_t hung_up_terminal = 0;
 };
 
 struct Group {
@@ -620,12 +621,13 @@ bool terminal_direct_allowed(TerminalAuthority& terminal) {
            process.group_owner == terminal.foreground;
 }
 
-bool terminal_hung_up() {
+bool terminal_hung_up(const TerminalAuthority& terminal) {
     auto* task = current_task();
     if (!task)
         return false;
     LockedIrq guard(relationships);
-    return task->process->group_owner->session->terminal_hung_up;
+    const auto& session = *task->process->group_owner->session;
+    return session.terminal_hung_up && session.hung_up_terminal == terminal.device_id;
 }
 
 long terminal_access(TerminalAuthority& terminal, TerminalAccess access, bool stop_background) {
@@ -636,7 +638,8 @@ long terminal_access(TerminalAuthority& terminal, TerminalAccess access, bool st
     // The foreground hot path does not scan groups or take an action mutex.
     {
         LockedIrq guard(relationships);
-        if (process.group_owner->session->terminal_hung_up)
+        if (process.group_owner->session->terminal_hung_up &&
+            process.group_owner->session->hung_up_terminal == terminal.device_id)
             return -TU_EIO;
         if (!stop_background || process.group_owner->session != terminal.owner ||
             process.group_owner == terminal.foreground)
@@ -651,7 +654,8 @@ long terminal_access(TerminalAuthority& terminal, TerminalAccess access, bool st
     Group* stopped = nullptr;
     {
         LockedIrq guard(relationships);
-        if (process.group_owner->session->terminal_hung_up)
+        if (process.group_owner->session->terminal_hung_up &&
+            process.group_owner->session->hung_up_terminal == terminal.device_id)
             return -TU_EIO;
         if (!stop_background || process.group_owner->session != terminal.owner ||
             process.group_owner == terminal.foreground)
@@ -713,11 +717,24 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
     terminal.owner = &session;
     session.terminal = &terminal;
     session.terminal_hung_up = false;
+    session.hung_up_terminal = 0;
+    kernel::terminal::retain(kernel::terminal::instance(terminal));
     __atomic_add_fetch(&session.references, 1u, __ATOMIC_RELAXED);
     pin_terminal_group(*process.group_owner);
     terminal.foreground = process.group_owner;
     advance_terminal(terminal);
     return 0;
+}
+
+long terminal_observe(TerminalAuthority& terminal, unsigned command) {
+    LockedIrq guard(relationships);
+    if (!terminal.owner)
+        return -TU_ENOTTY;
+    if (command == TU_TIOCGSID)
+        return terminal.owner->identity.number;
+    if (command == TU_TIOCGPGRP)
+        return terminal.foreground ? long(terminal.foreground->identity.number) : 0;
+    return -TU_ENOTTY;
 }
 
 long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t number) {
@@ -781,38 +798,67 @@ long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t num
     return result;
 }
 
-void terminal_owner_exit(Process& process) {
-    {
-        LockedIrq guard(relationships);
-        if (process.pid != process.session || !process.group_owner->session->terminal)
-            return;
-    }
-    terminal::Transition transition;
+terminal::Instance* pin_terminal_instance() {
+    auto* task = current_task();
+    if (!task)
+        return nullptr;
+    LockedIrq guard(relationships);
+    auto* authority = task->process->group_owner->session->terminal;
+    if (!authority)
+        return nullptr;
+    auto& endpoint = terminal::instance(*authority);
+    terminal::retain(endpoint);
+    return &endpoint;
+}
+
+void terminal_disconnect(TerminalAuthority& authority) {
     Session* released = nullptr;
     Group* foreground = nullptr;
     {
         LockedIrq guard(relationships);
-        auto& session = *process.group_owner->session;
-        if (process.pid != process.session || !session.terminal)
+        released = authority.owner;
+        if (!released)
             return;
-        auto& terminal = *session.terminal;
-        released = terminal.owner;
-        foreground = terminal.foreground;
-        terminal.owner = nullptr;
-        terminal.foreground = nullptr;
-        session.terminal = nullptr;
-        session.terminal_hung_up = true;
-        advance_terminal(terminal);
+        foreground = authority.foreground;
+        authority.owner = nullptr;
+        authority.foreground = nullptr;
+        released->terminal = nullptr;
+        released->terminal_hung_up = true;
+        released->hung_up_terminal = authority.device_id;
+        advance_terminal(authority);
     }
-    terminal::hangup();
-    // Delivery and reference destruction can take other locks. No relationship
-    // or terminal-state lock spans them. Kept FG pins protect against ID reuse.
+    // Association pins keep both objects alive until signal delivery completes.
+    terminal::hangup(terminal::instance(authority));
     if (foreground) {
         group_signal(*foreground, TU_SIGHUP);
         group_signal(*foreground, TU_SIGCONT);
     }
     release_terminal_group(foreground);
     put_session(released);
+    terminal::release(terminal::instance(authority));
+}
+
+void terminal_owner_exit(Process& process) {
+    terminal::Instance* endpoint;
+    {
+        LockedIrq guard(relationships);
+        auto& session = *process.group_owner->session;
+        if (process.pid != process.session || !session.terminal)
+            return;
+        endpoint = &terminal::instance(*session.terminal);
+        terminal::retain(*endpoint);
+    }
+    {
+        terminal::Transition transition(*endpoint);
+        bool still_owned;
+        {
+            LockedIrq guard(relationships);
+            still_owned = process.group_owner->session->terminal == &endpoint->authority;
+        }
+        if (still_owned)
+            terminal_disconnect(endpoint->authority);
+    }
+    terminal::release(*endpoint); // Initial relationship snapshot.
 }
 
 ProcessCursor::ProcessCursor(int32_t group, Process* parent)

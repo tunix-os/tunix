@@ -5,6 +5,8 @@
 #include <signal.h>
 #include <termios.h>
 #include <tunix/terminal_settings.hpp>
+#include <tunix/pty.h>
+#include <stdio.h>
 
 extern "C" {
 speed_t cfgetispeed(const termios* settings) {
@@ -96,6 +98,27 @@ int ttyname_r(int fd, char* output, size_t bytes) {
 
     if (fstat(fd, &descriptor) || !isatty(fd)) {
         error = errno;
+    } else if ([&]() {
+                   tunix_pty_info info{};
+                   if (ioctl(fd, TU_PTY_INFO, &info) || info.side != TU_PTY_SLAVE)
+                       return false;
+                   char path[32];
+                   const auto count = snprintf(path, sizeof(path), "/dev/pts/%u", info.number);
+                   struct stat node{};
+                   if (count < 0 || size_t(count) >= sizeof(path))
+                       error = EOVERFLOW;
+                   else if (stat(path, &node) || node.st_dev != descriptor.st_dev ||
+                            node.st_ino != descriptor.st_ino || node.st_rdev != descriptor.st_rdev)
+                       error = ENOENT;
+                   else if (size_t(count) >= bytes)
+                       error = ERANGE;
+                   else {
+                       memcpy(output, path, size_t(count) + 1);
+                       error = 0;
+                   }
+                   return true;
+               }()) {
+        // The conventional name is returned only if visible in this namespace.
     } else if (!(directory = opendir("/dev"))) {
         error = errno;
     } else {

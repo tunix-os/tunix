@@ -64,6 +64,8 @@ def main():
         assert "job control turned off" not in serial
         assert 'mode-job: foreground modes restored' in serial
         assert 'job-input' in serial
+        assert '\npty-shell-ready\n' in serial.replace('\r', '')
+        assert '\npty-console-restored\n' in serial.replace('\r', '')
     print('PASS: native BusyBox/ash on disposable ext2 root')
 
 

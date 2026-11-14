@@ -38,6 +38,7 @@ test-userspace test-user-irqs:
 	  --require 'vfs: detached read pins, writer precedence, cancellation and publication passed' \
 	  --require 'vfs: detached write snapshots, redirty versions and refused admission passed' \
 	  --require 'vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed' \
+	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: thread affinity identity, authority, inheritance and placement passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
@@ -2788,3 +2789,22 @@ $(BUILD_DIR)/tests/display_cells_test: tests/display_cells_test.cpp kernel/inclu
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Ikernel/include "$<" -o "$@"
+
+.PHONY: test-pty-status test-pty test-pty-uefi
+test: test-pty-status
+test-pty-status: $(BUILD_DIR)/tests/pty_status_test
+	"$<"
+$(BUILD_DIR)/tests/pty_status_test: tests/pty_status_test.cpp userspace/services/terminal/pty_status.hpp include/tunix/pty_service.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+
+test-pty: test-userspace
+
+test-pty-uefi: check-qemu
+	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" BASH=0 SELF_TESTS=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix-uefi.img" \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --memory 512M --timeout 120 \
+	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --expect 'keytest: ready>' \
+	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \
+	  --require 'tunix: userspace process and IRQ tests passed'

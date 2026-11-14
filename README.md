@@ -63,6 +63,9 @@ for fetching into `/home`, numeric address overrides and ISO-sized root images.
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 
+Pseudo-terminals use `/dev/ptmx` and `/dev/pts/N`; `ptyrun [program]` runs an
+independent shell/application terminal through `terminal-srv`. See [PTYs](docs/pty.md).
+
 Core userspace subsystem services use `-srv` names (`terminal-srv`, `input-srv`);
 device-specific drivers use `-drv` (`nic-drv`, `edu-drv`). Ordinary daemons may use
 the conventional `d` suffix. Core services install in `/sbin`, device drivers in

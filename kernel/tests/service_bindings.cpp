@@ -134,9 +134,12 @@ void Pool::self_test() {
               !state.server->live_service_mappings && state.attached == state.detached);
         const unsigned client_regions = state.exported ? 3 : 0;
         const unsigned server_regions = state.attached && !state.confirm ? 3 : 0;
+        const size_t retained_bytes = (grouped ? control_pages + 4 : 3) * size_t(4096);
         check(process->space->service_reservations == client_regions &&
+              process->space->service_bytes == (client_regions ? retained_bytes : 0) &&
               process->space->regions.count() == client_regions &&
               state.server->service_reservations == server_regions &&
+              state.server->service_bytes == (server_regions ? retained_bytes : 0) &&
               state.server->regions.count() == server_regions);
         for (const auto& binding : pool.bindings_)
             check(!binding.client && !binding.server && !binding.file && !binding.physical &&

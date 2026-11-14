@@ -1,6 +1,7 @@
 # Job control and the userspace terminal service
 
-Tunix now runs a signed userspace terminal service for the physical PS/2 console.
+Tunix runs a signed userspace terminal service for the physical console and
+[pseudo-terminals](pty.md).
 The kernel owns sessions, process groups, foreground authority, VFS endpoints,
 keyboard IRQ/decoding and display sinks. Userspace owns canonical editing, echo,
 byte transformations, termios state and signal-character recognition. The previous
@@ -23,8 +24,9 @@ terminal roles' diagnostic output remain independent of the service.
    enrollment, descriptor/foreground/exec retirement and mediated fallback.
 
 Disk roots containing zsh select it as the interactive shell; the embedded
-boot/recovery image retains BusyBox. Bash remains an explicit build profile. PTYs,
-extra terminals and additional termios modes remain future work. See [terminal-direct.md](terminal-direct.md)
+boot/recovery image retains BusyBox. Bash remains an explicit build profile.
+PTYs provide independent byte-stream terminals; additional serial termios modes
+remain future work. See [terminal-direct.md](terminal-direct.md)
 for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 
 Fork children inherit permanently closed terminal mappings at the same virtual
@@ -60,7 +62,8 @@ Default stops retry the interrupted terminal syscall after continuation; caught
 handlers follow EINTR/SA_RESTART. Poll does not generate job-control signals.
 The native termios ABI now has twelve control-character slots, including VINTR,
 VQUIT and VSUSP. Native applications must be rebuilt; this is not a Linux ABI.
-Timed reads, additional VMIN values, PTYs and extra terminals remain future work.
+Timed reads and additional VMIN values remain future work. PTYs share this
+userspace engine; their allocation, readiness and lifetime contracts are in [pty.md](pty.md).
 
 ## Service transport and lifetime
 
@@ -86,7 +89,8 @@ service is absent; there is no ordinary-output bypass to a second line disciplin
 Init reports worker death without automatically restarting it. Tests explicitly
 kill, collect and restart after the singleton ledger charge is reclaimed.
 
-The worker serializes the production `Discipline` and `Transactions` engines.
+The console owner serializes its production `Discipline` and `Transactions` engines;
+two additional logical owners handle [PTYs](pty.md) with independent line state.
 They have a 4096-token input queue, 256-byte canonical line/transfer bound and
 8192-byte output queue. Output drains before completion, so TCSADRAIN has no
 outstanding service transmit queue. Configuration/flush replies publish readiness.
@@ -102,7 +106,7 @@ and drain publications before withdrawal. Local IDs alone are not authority.
 
 ## Process-bound mapping foundation
 
-`RegionKind::terminal` uses adapter-owned NX backing and dedicated reserve,
+`RegionKind::service` uses adapter-owned NX backing and dedicated reserve,
 activate, retire and revoke operations. Ordinary copy/futex/mprotect/munmap cannot
 mutate or transfer it. Activation and `share_process_space` share the VM topology
 lock; a live mapping count makes the sharing guard constant-time. Another process
@@ -110,15 +114,16 @@ owner cannot publish while live mappings remain, and activation requires exactly
 one process owner. Ordinary threads do not increment that count.
 
 Retirement replaces present PTEs with prepared inert backing, preserves access
-permissions, and completes a TLB shootdown before returning. `prepare_terminal_close`
-allocates VM-owned zeroed pages before exposing the connection; `close_terminal`
+permissions, and completes a TLB shootdown before returning. `prepare_service_mapping_close`
+allocates VM-owned zeroed pages before exposing the connection; `close_service_mapping`
 consumes that prepared backing without allocation and transfers its lifetime to
 VM teardown. Failed preparation leaves the mapping unchanged. The lower-level
-`retire_terminal` variant retains adapter ownership of explicitly supplied inert
-backing. The service must
-first close admission and drain publications. Neither old nor inert backing may
-receive later replies. Keep inert mappings/backing until client quiescence or VM
-teardown; bound retained credits and use the syscall path when they are exhausted.
+`retire_service_mapping` variant retains adapter ownership of explicitly supplied inert
+backing. Close admission before requesting service detach. Confirmed detach
+permits alias reuse; uncertain detach replaces service aliases with inert backing
+too, so delayed stores cannot reach a new connection. Keep exposed client mappings
+inert until VM teardown; bound retained credits and use the syscall path when they
+are exhausted.
 No retired binding may reactivate. The VM helper alone does not authorize a
 foreground process or establish descriptor authority.
 
@@ -126,7 +131,8 @@ Cross-process CLONE_VM/CLONE_FILES retire direct access before publishing anothe
 owner; both processes use mediated admission until exclusivity and fresh enrollment.
 Ordinary MAP_SHARED IPC and same-process threads remain eligible. Close, replacement,
 rights attenuation and shared-description flag changes withdraw affected endpoints.
-Foreground/owner changes withdraw the cohort before authority changes. Fork creates
+Foreground/owner changes withdraw that terminal's slave cohort before authority
+changes; PTY masters keep their independent descriptor authority. Fork creates
 closed mappings; committed exec and process exit retire old connections. Descriptor
 transfer grants no authority over the sender's mappings.
 

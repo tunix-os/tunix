@@ -41,6 +41,16 @@ public:
     InputResult input(uint8_t byte);
     bool readable() const;
 
+    /// Conservative one-byte admission hints; actual input remains transactional.
+    bool input_writable() const {
+        return capacity - queued_ > used_ &&
+               (!settings_.echo || output_capacity - output_used_ >= 8);
+    }
+
+    bool output_writable() const {
+        return output_capacity - output_used_ >= 2;
+    }
+
     // Peek then acknowledge: a failed client copy or cancelled request must not
     // consume queued input. The single owner must serialize peek/consume with
     // input and configuration/flush requests. Tokens are private, never trusted

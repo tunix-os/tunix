@@ -583,7 +583,8 @@ enum tunix_fd_right {
     TU_RIGHT_RENAME = 1ull << 18,
     TU_RIGHT_METADATA = 1ull << 19,
     TU_RIGHT_SYNC = 1ull << 20,
-    TU_RIGHT_ALL = (1ull << 21) - 1
+    TU_RIGHT_PTY_PEER = 1ull << 21, // Grant/unlock or derive a PTY slave from its master.
+    TU_RIGHT_ALL = (1ull << 22) - 1
 };
 
 #define TU_IOV_MAX 16

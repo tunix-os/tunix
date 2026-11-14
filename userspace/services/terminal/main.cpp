@@ -1,4 +1,6 @@
-#include "transactions.hpp"
+#include "line.hpp"
+#include "clients.hpp"
+#include "pty.hpp"
 #include "screen.hpp"
 #include "../input/link.hpp"
 #include <tunix/terminal_service.h>
@@ -11,12 +13,12 @@
 #include <string.h>
 
 namespace {
-terminal_service::Transactions terminal;
-bool tostop = false;
-// Serial framing has no physical effect on this keyboard/display endpoint.
-// Preserve accepted virtual-console settings for tcgetattr round trips.
-uint32_t control_flags = TU_CS8 | TU_CREAD | TU_CLOCAL;
-uint32_t input_speed = 38400, output_speed = 38400;
+terminal_service::Line line;
+auto& terminal = line.terminal;
+auto& tostop = line.tostop;
+auto& control_flags = line.control_flags;
+auto& input_speed = line.input_speed;
+auto& output_speed = line.output_speed;
 constinit terminal_service::Screen screen;
 
 bool drain() {
@@ -66,7 +68,7 @@ struct Direct {
     uint64_t read_token = 0, read_deadline = 0;
 };
 
-Direct clients[32];
+terminal_service::Clients<Direct> clients;
 
 long attach(const tunix_terminal_message& message) {
     if (!message.token || message.size != sizeof(tunix_terminal_attachment))
@@ -79,16 +81,14 @@ long attach(const tunix_terminal_message& message) {
     for (const auto& client : clients)
         if (client.identity == message.token)
             return -TU_EINVAL;
-    for (auto& client : clients)
-        if (!client.identity) {
-            client.identity = message.token;
-            client.control =
-                reinterpret_cast<const tunix_terminal_control_page*>(addresses.control);
-            client.request =
-                reinterpret_cast<const tunix_terminal_request_page*>(addresses.request);
-            client.response = reinterpret_cast<tunix_terminal_response_page*>(addresses.response);
-            return 0;
-        }
+    if (auto* available = clients.vacant()) {
+        auto& client = *available;
+        client.identity = message.token;
+        client.control = reinterpret_cast<const tunix_terminal_control_page*>(addresses.control);
+        client.request = reinterpret_cast<const tunix_terminal_request_page*>(addresses.request);
+        client.response = reinterpret_cast<tunix_terminal_response_page*>(addresses.response);
+        return 0;
+    }
     return -TU_EAGAIN;
 }
 
@@ -192,29 +192,7 @@ void brief_idle() {
 }
 
 tunix_termios exported() {
-    const auto& s = terminal.settings();
-    tunix_termios t{};
-    t.c_iflag = (s.cr_to_nl ? TU_ICRNL : 0) | (s.ignore_cr ? TU_IGNCR : 0) |
-                (s.nl_to_cr ? TU_INLCR : 0) | (s.strip ? TU_ISTRIP : 0);
-    t.c_cflag = control_flags;
-    t.c_ispeed = input_speed;
-    t.c_ospeed = output_speed;
-    t.c_oflag = (s.output_post ? TU_OPOST : 0) | (s.nl_to_crnl ? TU_ONLCR : 0);
-    t.c_lflag = (s.canonical ? TU_ICANON : 0) | (s.echo ? TU_ECHO : 0) |
-                (s.erase_echo ? TU_ECHOE : 0) | (s.kill_echo ? TU_ECHOK : 0) |
-                (s.echo_newline ? TU_ECHONL : 0) | (s.signals ? TU_ISIG : 0) |
-                (s.no_flush ? TU_NOFLSH : 0) | (tostop ? TU_TOSTOP : 0) |
-                (s.extensions ? TU_IEXTEN : 0) | (s.echo_control ? TU_ECHOCTL : 0);
-    t.c_cc[TU_VINTR] = s.interrupt;
-    t.c_cc[TU_VQUIT] = s.quit;
-    t.c_cc[TU_VSUSP] = s.suspend;
-    t.c_cc[TU_VEOF] = s.eof;
-    t.c_cc[TU_VERASE] = s.erase;
-    t.c_cc[TU_VKILL] = s.kill;
-    t.c_cc[TU_VEOL] = s.eol;
-    t.c_cc[TU_VMIN] = s.minimum;
-    t.c_cc[TU_VLNEXT] = s.literal_next;
-    return t;
+    return line.exported();
 }
 
 bool input_byte(uint8_t byte) {
@@ -269,49 +247,7 @@ bool input_work(bool& progress) {
 }
 
 bool configure(const tunix_termios& t, bool flush) {
-    constexpr unsigned local =
-        TU_ICANON | TU_ECHO | TU_ECHOE | TU_ECHOK | TU_ECHONL | TU_ISIG | TU_NOFLSH | TU_TOSTOP |
-        TU_IEXTEN | TU_ECHOCTL;
-    constexpr unsigned control = TU_CSIZE | TU_CREAD | TU_CLOCAL | TU_HUPCL;
-    const auto framing = t.c_cflag & TU_CSIZE;
-    if ((t.c_iflag & ~unsigned(TU_ICRNL | TU_IGNCR | TU_INLCR | TU_ISTRIP)) ||
-        (t.c_oflag & ~unsigned(TU_OPOST | TU_ONLCR)) || (t.c_lflag & ~local) ||
-        (t.c_cflag & ~control) || (framing && framing != TU_CS8) ||
-        !tunix::terminal::valid_speed(t.c_ispeed) || !tunix::terminal::valid_speed(t.c_ospeed) ||
-        t.c_cc[TU_VMIN] > 1 || t.c_cc[TU_VTIME] || t.c_cc[TU_VSTART] || t.c_cc[TU_VSTOP])
-        return false;
-    auto s = terminal.settings();
-    s.signals = t.c_lflag & TU_ISIG;
-    s.no_flush = t.c_lflag & TU_NOFLSH;
-    s.interrupt = t.c_cc[TU_VINTR];
-    s.quit = t.c_cc[TU_VQUIT];
-    s.suspend = t.c_cc[TU_VSUSP];
-    s.cr_to_nl = t.c_iflag & TU_ICRNL;
-    s.ignore_cr = t.c_iflag & TU_IGNCR;
-    s.nl_to_cr = t.c_iflag & TU_INLCR;
-    s.strip = t.c_iflag & TU_ISTRIP;
-    s.extensions = t.c_lflag & TU_IEXTEN;
-    s.echo_control = t.c_lflag & TU_ECHOCTL;
-    s.literal_next = t.c_cc[TU_VLNEXT];
-    s.output_post = t.c_oflag & TU_OPOST;
-    s.nl_to_crnl = t.c_oflag & TU_ONLCR;
-    s.canonical = t.c_lflag & TU_ICANON;
-    s.echo = t.c_lflag & TU_ECHO;
-    s.erase_echo = t.c_lflag & TU_ECHOE;
-    s.kill_echo = t.c_lflag & TU_ECHOK;
-    s.echo_newline = t.c_lflag & TU_ECHONL;
-    s.eof = t.c_cc[TU_VEOF];
-    s.erase = t.c_cc[TU_VERASE];
-    s.kill = t.c_cc[TU_VKILL];
-    s.eol = t.c_cc[TU_VEOL];
-    s.minimum = t.c_cc[TU_VMIN];
-    if (terminal.configure(s, flush) != terminal_service::Result::accepted)
-        return false;
-    tostop = t.c_lflag & TU_TOSTOP;
-    control_flags = t.c_cflag;
-    input_speed = t.c_ispeed;
-    output_speed = t.c_ospeed;
-    return true;
+    return line.configure(t, flush);
 }
 }
 
@@ -338,6 +274,8 @@ extern "C" int main(int argc, char** argv) {
     if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
         return 9;
 #endif
+    if (!terminal_service::start_pty_workers())
+        return 10;
     unsigned idle = 0;
     for (;;) {
         bool progress;

@@ -11,7 +11,8 @@ struct Process;
 namespace kernel::service_binding {
 /**
  * Policies own their authority gate and service protocol. The pool owns CPU
- * mappings and file/space pins. Callbacks never run under the pool index lock.
+ * mappings and file/space pins. Lifecycle callbacks run outside the index lock;
+ * notification_key only snapshots immutable identity while its file pin is held.
  */
 struct Backend {
     uint32_t interface; ///< Protocol selector, never an authority token.
@@ -34,6 +35,14 @@ struct Backend {
     /// Optional multiplexing policy, derived from this file's admitted provider.
     /// Returns the startup lane count and selects this immutable socket's owner.
     unsigned (*group_lane)(const vfs::File&, unsigned& lane) = nullptr;
+    /// Optional nonblocking final policy check against the pinned file. Replaces
+    /// activate, and must serialize control->open with asynchronous close hooks.
+    bool (*activate_file)(vfs::File&, uint64_t incarnation, uint32_t* open) = nullptr;
+    bool grow = false; ///< Ungrouped reviewed providers may opt into segmented growth.
+    /// Optional bounded immutable snapshot under index lock; no waits or authority lookups.
+    uint64_t (*notification_key)(const vfs::File&) = nullptr;
+    void (*kick_key)(uint64_t) =
+        nullptr; ///< Notification after index unlock; no file pointer escapes.
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -135,6 +144,12 @@ public:
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
     /// Callers already hold this backend's authority gate for withdrawals.
     void withdraw_all();
+    /// Nonblocking closure for last-FD hooks; does not require the backend gate.
+    /// Predicate borrows an immutable file under the index lock and must not wait.
+    /// Sleepable withdrawal follows separately under the backend gate.
+    void invalidate_matching(bool (*)(const vfs::File&, const void*), const void*);
+    /// Caller holds the backend gate; predicate borrows an immutable pinned file.
+    void withdraw_matching(bool (*)(const vfs::File&, const void*), const void*);
     void withdraw_process(user::Process&);
     void withdraw_description(vfs::File&);
     void retire_process(user::Process&);

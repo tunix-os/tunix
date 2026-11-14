@@ -1,4 +1,5 @@
 #include <kernel/random.hpp>
+#include <kernel/pty.hpp>
 #include <kernel/mount_namespace.hpp>
 extern "C" const unsigned char tunix_loaderso_start[], tunix_loaderso_end[];
 extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
@@ -65,8 +66,8 @@ constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_
 #else
 constexpr unsigned busybox_names_count = 0;
 #endif
-constinit Node nodes[base_nodes + busybox_names_count + 2]{};
-constinit Dentry dentries[base_nodes + busybox_names_count + 2]{};
+constinit Node nodes[base_nodes + busybox_names_count + 4]{};
+constinit Dentry dentries[base_nodes + busybox_names_count + 4]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -253,8 +254,15 @@ ipc::PollSource* tty_source(File&) {
     return terminal::poll_source();
 }
 
-long tty_alias_open(File&, unsigned) {
-    return terminal::open_alias();
+long tty_alias_open(File& file, unsigned flags, const security::Credentials&) {
+    auto* target = user::pin_terminal_instance();
+    if (!target)
+        return -TU_ENXIO;
+    const auto result = target == &terminal::console()
+                            ? terminal::open_alias()
+                            : terminal::pty::open_alias(file, flags, *target);
+    terminal::release(*target);
+    return result;
 }
 
 void tty_opened(File&, unsigned flags) {
@@ -266,7 +274,7 @@ constexpr Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr, tty_ready,
 constexpr Operations make_tty_ops(bool alias) {
     auto operations = tty_ops;
     if (alias)
-        operations.open = tty_alias_open;
+        operations.open_unlocked = tty_alias_open;
     else
         operations.opened = tty_opened;
     return operations;
@@ -351,13 +359,15 @@ struct Device {
     unsigned slot; // Explicit bootstrap slot; device growth must not overwrite /dev or images.
 };
 
-const Device devices[] = {{"console", 5, 1, &tty_ops, 6},
-                          {"tty0", 4, 0, &tty_device_ops, 7},
-                          {"null", 1, 3, &null_ops, 8},
-                          {"zero", 1, 5, &zero_ops, 9},
-                          {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH},
-                          {"random", 1, 8, &random::operations, base_nodes + busybox_names_count},
-                          {"urandom", 1, 9, &random::operations, base_nodes + busybox_names_count + 1}};
+const Device devices[] = {
+    {"console", 5, 1, &tty_ops, 6},
+    {"tty0", 4, 0, &tty_device_ops, 7},
+    {"null", 1, 3, &null_ops, 8},
+    {"zero", 1, 5, &zero_ops, 9},
+    {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH},
+    {"random", 1, 8, &random::operations, base_nodes + busybox_names_count},
+    {"urandom", 1, 9, &random::operations, base_nodes + busybox_names_count + 1},
+    {"ptmx", 5, 2, &terminal::pty::master_operations, base_nodes + busybox_names_count + 2}};
 
 // Allocate only missing segments, outside the table lock. Racing growers may
 // publish first; their slots are never moved or overwritten. A failed preparation
@@ -482,6 +492,9 @@ bool initialize() {
     for (unsigned i = 0; i < busybox_names_count; ++i)
         dentries[base_nodes + i] = {busybox_names[i], &dentries[1], &nodes[base_nodes]};
 #endif
+    directory_node(base_nodes + busybox_names_count + 3, "pts", 2, dev_mount, 10000);
+    if (!terminal::pty::initialize(Path(&dentries[base_nodes + busybox_names_count + 3])))
+        return false;
     if (!initialize_images())
         return false;
     initialized = true;
@@ -1031,10 +1044,21 @@ long get_transfer(Files& files, int fd, Descriptor& result) {
     // Anonymous IPC endpoints would introduce cycles requiring a collector.
     if (!entry.file->node && !entry.file->operations->transferable)
         return -TU_ENOTSUP;
+    if (!add_slot(*entry.file))
+        return -TU_EOVERFLOW;
     result = entry;
     result.reserved = result.close_on_exec = false;
     retain_file(*result.file);
     return 0;
+}
+
+void drop_transfer(Descriptor& descriptor) {
+    auto* file = descriptor.file;
+    descriptor = {};
+    if (!file)
+        return;
+    drop_slot(file);
+    put(file);
 }
 
 long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
@@ -1196,8 +1220,8 @@ long get(Files& files, int fd, uint64_t required, File*& result) {
 }
 
 bool terminal_file(const File& file) {
-    return file.operations == &tty_ops || file.operations == &tty_device_ops ||
-           file.operations == &tty_alias_ops;
+    return terminal::pty::matches(file) || file.operations == &tty_ops ||
+           file.operations == &tty_device_ops || file.operations == &tty_alias_ops;
 }
 
 long rights_get(Files& files, int fd, uint64_t& result) {

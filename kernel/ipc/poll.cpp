@@ -9,6 +9,8 @@
 namespace kernel::ipc {
 void PollSource::subscribe(PollLink& link) {
     LockedIrq guard(lock_);
+    if (shared_waiters_)
+        __atomic_add_fetch(shared_waiters_, 1u, __ATOMIC_SEQ_CST);
     link.next = head_;
     head_ = &link;
 }
@@ -18,8 +20,11 @@ void PollSource::unsubscribe(PollLink& link) {
     auto** current = &head_;
     while (*current && *current != &link)
         current = &(*current)->next;
-    if (*current)
+    if (*current) {
         *current = link.next;
+        if (shared_waiters_)
+            __atomic_sub_fetch(shared_waiters_, 1u, __ATOMIC_RELEASE);
+    }
 }
 
 void PollSource::notify() {

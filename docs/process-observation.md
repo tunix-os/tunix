@@ -395,8 +395,8 @@ Observation ABI v3 adds stable controlling-terminal device identity and basename
 UTC creation time when the boot RTC is available, neutral niceness, a bounded
 runnable/sleeping sample, and an installed-image argument snapshot. It leaves v1
 and v2 sizes, strides, validity and query behavior unchanged. The initial terminal
-is device 1 (`tty0`); authority generations are not device identities. Future
-terminal providers must allocate distinct nonzero observation IDs.
+is device 1 (`tty0`); PTY N uses device N+2 with name `pts/N`. These IDs do not
+recycle during a boot; authority generations are not device identities.
 
 Process metadata is charged with the process object. Arguments hold at most 511
 bytes plus NUL, joining argv with spaces, with an explicit truncation bit. Empty

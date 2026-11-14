@@ -4,6 +4,7 @@ Terminal behavior, native command ports and read-only system observation
 interfaces.
 
 - @subpage md_docs_2job-control "Job control and the userspace terminal service"
+- @subpage native_ptys "Pseudo-terminals and terminal emulation"
 - @subpage md_docs_2terminal-direct "Direct terminal transport integration"
 - @subpage md_docs_2terminal-screen "Userspace terminal screen"
 - @subpage md_docs_2busybox-port "Native BusyBox port"

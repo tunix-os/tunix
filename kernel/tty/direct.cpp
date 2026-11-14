@@ -1,5 +1,6 @@
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/pty.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/service_image.hpp>
 #include <tunix/terminal_direct.h>
@@ -7,9 +8,11 @@
 
 namespace kernel::terminal::direct {
 namespace {
-long attach(vfs::File&, uint64_t identity, uint64_t incarnation, const uintptr_t (&addresses)[3]) {
+long attach(vfs::File& file, uint64_t identity, uint64_t incarnation,
+            const uintptr_t (&addresses)[3]) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_ATTACH;
+    pty::address(file, message);
     message.token = identity;
     const tunix_terminal_attachment mapping{addresses[0], addresses[1], addresses[2]};
     __builtin_memcpy(message.data, &mapping, sizeof(mapping));
@@ -17,9 +20,10 @@ long attach(vfs::File&, uint64_t identity, uint64_t incarnation, const uintptr_t
     return service::call(message, incarnation);
 }
 
-bool detach(vfs::File&, uint64_t identity, uint64_t incarnation) {
+bool detach(vfs::File& file, uint64_t identity, uint64_t incarnation) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_DETACH;
+    pty::address(file, message);
     message.token = identity;
     return service::call(message, incarnation) == 0;
 }
@@ -37,12 +41,28 @@ const service_binding::Backend backend{
     lock_authority,
     unlock_authority,
     vfs::terminal_file,
-    [](user::Process&, vfs::File&) { return direct_allowed(); },
-    [](vfs::File&, uint64_t& incarnation) { return service::pin_owner(incarnation); },
+    [](user::Process&, vfs::File& file) {
+        return pty::matches(file) ? pty::eligible(file) : direct_allowed();
+    },
+    [](vfs::File& file, uint64_t& incarnation) {
+        return pty::matches(file) ? pty::pin_owner(file, incarnation)
+                                  : service::pin_owner(incarnation);
+    },
     attach,
     detach,
     service::activate_direct,
-    service::kick_direct};
+    service::kick_direct,
+    nullptr,
+    nullptr,
+    [](vfs::File& file, uint64_t incarnation, uint32_t* open) {
+        return pty::matches(file) ? pty::activate(file, incarnation, open)
+                                  : service::activate_direct(incarnation, open);
+    },
+    true,
+    [](const vfs::File& file) {
+        return pty::matches(file) ? instance(file).authority.device_id : uint64_t(0);
+    },
+    service::kick_direct_for};
 }
 
 constinit service_binding::Pool bindings{backend};

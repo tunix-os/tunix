@@ -290,10 +290,11 @@ void run() {
             break;
         }
     }
-    const auto direct_before_fallback = stats().requests;
-    check(exhausted && write(1, "bounded fallback passed\n", 24) == 24 &&
-              stats().requests == direct_before_fallback,
-          "retained-address exhaustion uses mediated transport");
+    const auto before_growth = stats().requests;
+    constexpr char grown[] = "retained mapping growth passed\n";
+    check(!exhausted && write(1, grown, sizeof(grown) - 1) == sizeof(grown) - 1 &&
+              stats().requests > before_growth,
+          "retained addresses scale past the former quota");
 }
 }
 

@@ -35,9 +35,11 @@ def exercise_busybox(qmp, serial):
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
 
+    from terminal_fixture import Keyboard
+    keyboard = Keyboard(qmp)
+
     def line(value):
-        mapping = {' ': 'spc', '-': 'minus', '|': 'shift-backslash'}
-        keys([mapping.get(c, c) for c in value] + ['ret'])
+        keyboard.type_text(value + '\n')
 
     def wait(fragment, start, count=1):
         deadline = time.monotonic() + 10
@@ -104,6 +106,39 @@ def exercise_busybox(qmp, serial):
     keys(list('echo') + ['spc'] + list('shell') + ['minus'] + list('inpux') +
          ['backspace', 't', 'ret'])
     wait('busybox-test$ ', start)
+    # A real nested ash consumes PS/2 bytes through the PTY master bridge;
+    # line discipline, job signals and mode restoration remain in terminal-srv.
+    start = len(text())
+    line('PS1=pty-inner ptyrun sh -i')
+    wait('\npty-inner', start)
+
+    def nested_command(value):
+        start = len(text())
+        line(value)
+        return wait('\npty-inner', start)
+
+    nested = nested_command('echo pty-shell-ready')
+    assert '\npty-shell-ready\n' in nested.replace('\r', '')
+    start = len(text())
+    line('cat')
+    line('pty-input')
+    wait('pty-input', start, 2)
+    start = len(text())
+    keys(['ctrl-z'])
+    wait('\npty-inner', start)
+    nested_jobs = nested_command('jobs')
+    assert 'Stopped' in nested_jobs or 'TSTP' in nested_jobs
+    line('fg')
+    time.sleep(.1)
+    start = len(text())
+    keys(['ctrl-c'])
+    wait('\npty-inner', start)
+    start = len(text())
+    line('exit 0')
+    wait('busybox-test$ ', start)
+    restored = command('echo pty-console-restored')
+    assert '\npty-console-restored\n' in restored.replace('\r', '')
+    assert 'job control turned off' not in text()
     line('exit')
 
 

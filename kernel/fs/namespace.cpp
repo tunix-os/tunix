@@ -379,7 +379,8 @@ long namespace_link(const Path& parent, const char* name, Node& node, Path* resu
         return -TU_EXDEV;
     if (!node.metadata_lock)
         return -TU_EROFS;
-    if ((node.mode & TU_S_IFMT) != TU_S_IFREG && (node.mode & TU_S_IFMT) != TU_S_IFDIR)
+    if ((node.mode & TU_S_IFMT) != TU_S_IFREG && (node.mode & TU_S_IFMT) != TU_S_IFDIR &&
+        (node.mode & TU_S_IFMT) != TU_S_IFCHR)
         return -TU_ENOTSUP;
     auto* entry = make_entry(name, parent.get(), node);
     if (!entry)

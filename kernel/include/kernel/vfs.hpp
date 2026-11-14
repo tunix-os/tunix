@@ -104,7 +104,7 @@ struct Operations {
     void (*stat)(File&, tunix_stat&) = nullptr;
     bool write_empty = false;  ///< Message sockets may enqueue an empty record.
     bool transferable = false; ///< Anonymous leaf objects only; no outgoing file references.
-    // Nonblocking callback after table unlock. Final descriptor removal sets
+    // Nonblocking callback after table/transport unlock. Final FD/transfer removal sets
     // File::slots' closing bit before unlocking; operation pins cannot reopen it.
     void (*close_last)(File&) = nullptr;
     bool mandatory_cloexec = false;
@@ -127,7 +127,7 @@ struct Operations {
 
 struct File {
     unsigned references = 1;
-    uint64_t slots = 0;
+    uint64_t slots = 0; ///< Descriptor and admitted-transfer owners; bit 63 closes admission.
     bool close_notified = false;
 
     bool closing() const {
@@ -220,7 +220,11 @@ long install_reference(Files& files, File& file, bool cloexec);
 /** Borrow the immutable source only while retaining the owning File. */
 const Image* file_image(const File&);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
+/** Admit a queued descriptor owner plus its file pin under the source table lock.
+ * Unlike an in-flight I/O pin, this keeps close_last from running in transit.
+ * Ownership moves with the attachment record; balance with drop_transfer. */
 long get_transfer(Files& files, int descriptor, Descriptor& result);
+void drop_transfer(Descriptor&); ///< Outside transport/table locks; may trigger final close.
 /**
  * May install fewer than requested at the FD ceiling. Callback copies all user
  * results before publication; false rolls reservations back without consuming refs.

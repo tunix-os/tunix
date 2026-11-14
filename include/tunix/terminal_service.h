@@ -19,6 +19,11 @@ enum {
     // Signed terminal owner only: argument=first cell, size=even byte count,
     // data=uint16 ASCII/attribute cells; token=cursor cell or 2000 (hidden).
     TU_TERMINAL_CELLS = 12,
+    TU_TERMINAL_PTY_NEXT = 13, // argument selects a logical owner lane (1..2).
+    TU_TERMINAL_PTY_NOWAIT = 14,
+    TU_TERMINAL_PTY_STATE = 15, // Signed owner: output is a tunix_pty_plane.
+    TU_TERMINAL_PTY_BLOCK = 16, // Indefinite NEXT when no direct client needs expiry scans.
+    TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.
     TU_TERMINAL_INPUT = 1,
     TU_TERMINAL_READ = 2,
@@ -32,13 +37,18 @@ enum {
     TU_TERMINAL_ATTACH = 10,
     TU_TERMINAL_DETACH = 11,
     TU_TERMINAL_DIRECT_POLL = 12,
-    TU_TERMINAL_SIZE = 13, // Reply data is a tunix_winsize; no pixel-size claim.
+    TU_TERMINAL_SIZE = 13,  // Reply data is a tunix_winsize; no pixel-size claim.
     TU_TERMINAL_DRAIN = 14, // Owner drains accepted output before replying.
+    TU_TERMINAL_CREATE = 15,
+    TU_TERMINAL_DESTROY = 16,
+    TU_TERMINAL_RESIZE = 17,
     TU_TERMINAL_TRANSFER = 256
 };
 
 struct tunix_terminal_message {
     uint64_t id, token;
+    uint64_t terminal;   // Kernel-derived endpoint identity; zero is the physical console.
+    uint32_t peer, lane; // 0 slave, 1 master; logical worker, never a CPU number.
     int64_t result;
     uint32_t operation, size, argument, readable;
     struct tunix_termios settings;
@@ -46,7 +56,7 @@ struct tunix_terminal_message {
 };
 
 #ifdef __cplusplus
-static_assert(sizeof(tunix_terminal_message) == 336);
+static_assert(sizeof(tunix_terminal_message) == 352);
 extern "C" {
 #endif
 long tunix_terminal_service(unsigned operation, struct tunix_terminal_message* message);

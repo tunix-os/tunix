@@ -3,6 +3,7 @@
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
 #include <poll.h>
+#include <pty.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -41,6 +42,8 @@ extern "C" void terminal_service_tests(pid_t* service) {
     }
     collect(child, 77); // Executing the signed pathname does not acquire its role.
 
+    int old_master, old_slave;
+    check(!openpty(&old_master, &old_slave, nullptr, nullptr, nullptr), "PTY before provider loss");
     int started[2];
     check(!pipe(started), "blocked reader pipe");
     const auto reader = fork();
@@ -102,6 +105,12 @@ extern "C" void terminal_service_tests(pid_t* service) {
         nanosleep(&pause, nullptr);
     }
     check(tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 1, "fresh binding readiness");
+    char stale;
+    check(read(old_master, &stale, 1) == -1 && errno == EIO && read(old_slave, &stale, 1) == 0 &&
+              write(old_slave, "x", 1) == -1 && errno == EIO,
+          "old PTY never retargets replacement provider");
+    close(old_master);
+    close(old_slave);
     const char passed[] = "userspace: terminal service authority/hangup/restart passed\n";
     write(1, passed, sizeof(passed) - 1);
 }

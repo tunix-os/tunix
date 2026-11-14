@@ -25,9 +25,15 @@ public:
     void unsubscribe(PollLink& link);
     void notify();
 
+    /// Trusted provider hook, configured before publication; backing outlives links.
+    void waiter_counter(uint32_t* count) {
+        shared_waiters_ = count;
+    }
+
 private:
     SpinLock lock_;
     PollLink* head_ = nullptr;
+    uint32_t* shared_waiters_ = nullptr;
 };
 
 long poll(uintptr_t address, uint64_t count, int timeout);

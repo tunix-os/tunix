@@ -67,9 +67,9 @@ enter dispatch or require the application TLS cache before initialization.
   Terminal policy uses the same authority mutex as job-control transitions.
   There is one Files enrollment gate and one aggregate live-binding hint, not
   competing generic and terminal invalidation systems.
-- Renamed the VM mechanism shared with USB input. Its 128-region address-space
-  quota bounds both live and permanently closed reservations; the pool's 32-live
-  limit bounds a different resource. Exhaustion falls back before submission.
+- Renamed the VM mechanism shared with USB input. Its address-space quotas
+  (8192 regions/64 MiB) bound live and permanently closed reservations; live
+  binding limits independently bound provider work (2048 terminal, 32 stream). Exhaustion falls back before submission.
 - Both generic and legacy terminal APIs select the same pool. Generic requests
   validate version, exact size, all reserved fields and operation-specific
   inputs. Interface IDs and identities alone grant no authority across processes.

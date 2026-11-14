@@ -160,6 +160,7 @@ void capacity_fallback(int fd) {
     const auto child = fork();
     if (!child) {
         bool exhausted = false;
+        int held[48];
         for (unsigned i = 0; i < 48; ++i) {
             const int copy = dup(fd);
             check(copy >= 0, "capacity descriptor");
@@ -172,9 +173,11 @@ void capacity_fallback(int fd) {
             char byte;
             check(write(copy, "b", 1) == 1 && read(copy, &byte, 1) == 1 && byte == 'b',
                   "capacity exhaustion preserves mediated I/O");
-            close(copy);
+            held[i] = copy;
         }
-        check(exhausted, "retained reservation ceiling exercised");
+        check(exhausted, "live stream binding ceiling exercised");
+        for (auto copy : held)
+            close(copy);
         _exit(0);
     }
     collect(child);

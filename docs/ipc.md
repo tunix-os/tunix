@@ -246,19 +246,19 @@ continues to reject SIMD.
 
 ## Descriptor transfer and native scoped services
 
-The copied-IPC foundation is committed as `b64e470`. The next slice adds
-`sendmsg`/`recvmsg` with up to 16 iovecs and four SCM_RIGHTS descriptors per
-record on UNIX sequenced-packet and connected datagram pairs. Stream message
+The copied-IPC interfaces support `sendmsg`/`recvmsg` with up to 16 iovecs and
+four SCM_RIGHTS descriptors per record on UNIX sequenced-packet and connected datagram pairs. Stream message
 calls accept scatter/gather data but reject ancillary sending until byte-position
-association is implemented. Queued descriptors hold owning file references and
-a snapshot of the sender's per-FD rights. Closing or attenuating the original FD
-does not revoke the admitted transfer. Both the channel and source descriptors
+association is implemented. Queued descriptors hold admitted descriptor-owner
+leases, file pins and a snapshot of the sender's per-FD rights. These owners keep
+last-close endpoints alive in transit; ordinary in-flight I/O pins do not. Closing
+or attenuating the original FD does not revoke the admitted transfer. Both the channel and source descriptors
 require TU_RIGHT_TRANSFER when sending handles; receiving ancillary data also
 requires that right on the receiving endpoint. Received FD flags are independent,
 with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 
-Immutable namespace-backed file descriptions and shared-memory leaf objects may
-currently be transferred.
+Namespace-backed files, [PTY endpoints](pty.md) and reviewed leaf descriptions
+(including shared memory and Internet sockets) may be transferred.
 Anonymous IPC endpoints, listeners and scope FDs return ENOTSUP, preventing
 reference cycles without pretending to provide a general collector. Shared-memory objects
 contain no outgoing file references. Closing/shutting down a receiving endpoint

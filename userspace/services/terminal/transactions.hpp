@@ -58,6 +58,14 @@ public:
         return !pending_ && discipline_.readable();
     }
 
+    bool input_writable() const {
+        return discipline_.input_writable();
+    }
+
+    bool output_writable() const {
+        return discipline_.output_writable();
+    }
+
     const Settings& settings() const {
         return discipline_.settings();
     }

@@ -4,6 +4,8 @@
 #include <kernel/vfs_mutation.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/pty.hpp>
+#include <tunix/pty.h>
 
 namespace kernel::user {
 namespace {
@@ -498,10 +500,16 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     default:
         return -TU_ENOSYS;
     }
+    if (operation == TU_IOCTL && (b == TU_PTY_GRANT || b == TU_PTY_LOCK || b == TU_PTY_OPEN_PEER))
+        required |= TU_RIGHT_PTY_PEER;
     Pin pin{};
-    const auto error = vfs::get(files, int(a), required, pin.file);
+    vfs::Descriptor description;
+    const auto error = vfs::pin_description(files, int(a), required, description);
+    pin.file = description.file;
     if (error)
         return error;
+    if (operation == TU_IOCTL && b == TU_PTY_OPEN_PEER)
+        return terminal::pty::open_peer(*pin.file, unsigned(c), description.rights);
     Buffer buffer{*process.space, operation == TU_IOCTL ? c : b};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
     switch (operation) {

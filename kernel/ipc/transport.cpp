@@ -150,7 +150,7 @@ void discard_closed(Queue& queue) {
             --queue.records;
         }
         for (unsigned i = 0; i < discarded.count; ++i)
-            vfs::put(discarded.descriptors[i].file);
+            vfs::drop_transfer(discarded.descriptors[i]);
     }
 }
 
@@ -263,7 +263,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             queue.reader_available.wake_all();
             if (copied && !(flags & TU_MSG_PEEK)) {
                 for (unsigned i = 0; i < attached.count; ++i)
-                    vfs::put(attached.descriptors[i].file);
+                    vfs::drop_transfer(attached.descriptors[i]);
                 changed(transport, queue);
             }
             discard_closed(queue);
@@ -888,7 +888,7 @@ long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bo
         }
     } while (false);
     for (unsigned i = 0; i < attached.count; ++i)
-        vfs::put(attached.descriptors[i].file);
+        vfs::drop_transfer(attached.descriptors[i]);
     vfs::put(file);
     return result;
 }

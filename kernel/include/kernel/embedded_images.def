@@ -50,3 +50,5 @@ IMAGE(45 + TUNIX_BASH, 113, 1, "sysctl", tunix_process, "process.elf")
 IMAGE(46 + TUNIX_BASH, 114, 68, "rtl8169-drv", tunix_nic_driver, "rtl8169-drv.elf")
 IMAGE(47 + TUNIX_BASH, 115, 1, "netcat", tunix_process, "process.elf")
 IMAGE(48 + TUNIX_BASH, 116, 1, "resolve", tunix_process, "process.elf")
+
+IMAGE(70, 127, 1, "ptyrun", tunix_process, "process.elf")

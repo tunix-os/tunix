@@ -1,7 +1,8 @@
 # Direct terminal transport integration
 
-The physical console uses the common libc read/write dispatcher with a built-in
-terminal adapter to reach the signed terminal service. This extends job-control.md and checked-copy.md; raw syscalls
+The physical console and [PTY endpoints](pty.md) use the common libc read/write
+dispatcher with a built-in terminal adapter to reach the signed terminal service.
+This extends job-control.md and checked-copy.md; raw syscalls
 retain the mediated route to the same service and line discipline.
 
 Each bounded connection has three pages: a client-writable request page,
@@ -11,9 +12,11 @@ connection identity and client mapping addresses. Never trust a service-writable
 address as a pointer into the client's application memory. Service request identity
 comes from the kernel attachment, not request fields.
 
-Enrollment is process/image/descriptor bound and only eligible in the controlling
-foreground group, with exclusive process ownership of the address space and FD
-table. Ordinary threads remain eligible. Client request arbitration is try-only;
+Enrollment is process/image/descriptor bound, with exclusive process ownership
+of the address space and FD table. Console and PTY slave enrollment additionally
+require the controlling foreground group; a PTY master retains its independent
+descriptor authority across slave foreground changes. Ordinary threads remain
+eligible. Client request arbitration is try-only;
 a contending/reentrant libc caller can use the mediated path. Raw syscalls always
 remain supported. Transport publication is release/acquire and all shared lengths
 and sequences are bounded/validated before acting. Checked copies report EFAULT;
@@ -27,7 +30,7 @@ before publishing another owner. F_SETFL must account for descriptions shared
 across independently copied tables. Ordinary transfer of a descriptor grants no
 right to reuse the sender's protected mappings.
 
-Withdrawal closes the kernel control word first, asks the single service worker
+Withdrawal closes the kernel control word first, asks the owning service worker
 to drain/remove the attachment, then replaces client mappings with closed pages
 and retires service aliases before reusing live frames. A confirmed detach
 permits server VA reuse; without confirmation the server addresses also remain
@@ -57,15 +60,16 @@ it or replaying the operation. Subsequent calls can still use the mediated path.
 
 ## Bounds and discovery
 
-There are 32 live connections, three 4-KiB pages each. A client address space can
-retain at most 128 live/closed service regions (three per connection). Closed mappings survive
+The terminal pool grows in chunks of 32 to 2048 live connections, three 4-KiB
+pages each. An address space can retain at most 8192 live/closed service regions
+and 64 MiB of service mappings (three regions per ungrouped connection). Closed mappings survive
 until VM teardown, so repeated enroll/withdraw eventually selects mediated I/O.
 Fork inherits that bound and closed reservations; exec starts with a fresh VM.
 Confirmed service detach makes its reservations reusable; uncertain detach
 retains inert server reservations. Prepared retirement pages on both sides make
 withdrawal allocation-free.
 
-The libc cache is per thread, indexed by the current 256-descriptor limit. Failed
+The libc cache is per thread, indexed by the current 1024-descriptor limit. Failed
 enrollment is cached to avoid probing every nonterminal I/O. Normal open/dup,
 fork and terminal-control wrappers clear negative probes. Raw descriptor changes
 or another thread's updates can leave a negative cache on the mediated path;
@@ -77,8 +81,9 @@ Hardware waits reuse the qualified libc policy. After bounded spinning/wait hint
 WAIT arms a kernel-owned waiter word and kicks the service. Publication precedes
 the service's waiter check, preventing lost wakeups. The worker polls a bounded
 number of times, then uses a one-millisecond timed broker wait while attachments
-exist. With no attachments it parks on the broker. Output still reaches the
-kernel display/serial sink; direct transport removes client data copying through
+exist. With no attachments it parks on the broker. Physical console output reaches
+the kernel display/serial sink; PTY output remains a byte stream to its master.
+Direct transport removes client data copying through
 the kernel, not hardware mediation. No throughput claim is made here.
 
 ## Qualification
@@ -111,3 +116,6 @@ The built-in registry is constant-initialized and admits no provider callbacks.
 Kernel enrollment/lifetime now uses the common binding pools. Terminal foreground
 and session policy remains separate. See [service dispatch](service-dispatch.md)
 and the [authority audit](service-authority-audit.md).
+
+[PTY master/slave dispatch](pty.md) uses the same mapping and read-credit protocol,
+with endpoint-specific authority and conditional shared-status notifications.
