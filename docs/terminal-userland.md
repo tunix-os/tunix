@@ -17,8 +17,10 @@ bounded on-disk history; users can override it in `~/.zshrc`.
 
 `TERM=tunix` describes terminal-srv's fixed 80x25 ASCII screen. The package uses
 the host `tic` to compile the explicit `ports/ncurses/tunix.ti` entry;
-target generators never execute on the build host. It does not inherit xterm
-capabilities. Supported operations include eight colors, bold/reverse, cursor
+target generators never execute on the build host. The upstream xterm,
+xterm-color and xterm-256color entries are also installed for applications inside
+Vim's libvterm emulator. The physical console does not inherit those capabilities.
+Its supported operations include eight colors, bold/reverse, cursor
 movement/save/restore, erase, insert/delete characters and lines, scrolling
 regions, alternate screen and cursor visibility. Unsupported graphical character
 sets, mouse reporting and resize are not advertised. See

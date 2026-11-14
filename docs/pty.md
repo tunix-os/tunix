@@ -115,9 +115,9 @@ As with other direct services, a declined libc enrollment can remain negatively
 cached until an ordinary FD/terminal-control cache reset; mediated I/O remains
 correct, and explicit native enrollment is available.
 Packet mode, serial flow control, independent devpts instance creation, full
-serial termios and login-accounting databases are not implemented. Vim's optional
-`:terminal`/channel build integration and zsh's optional PTY module still require
-separate port-profile work; the core PTY API does not enable those modules.
+serial termios and login-accounting databases are not implemented.
+[Vim's native port](vim-port.md) enables `:terminal` and job/channel APIs. Zsh's
+optional PTY module still requires separate port-profile work.
 
 ## Validation
 

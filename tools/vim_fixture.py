@@ -63,6 +63,29 @@ def exercise(qmp, serial, *, uefi=False):
     time.sleep(.1)
     key('ret')
     time.sleep(.1)
+    # A real :terminal owns its PTY and parses child output through libvterm.
+    # Keep the edited buffer hidden, then return to it after the shell exits.
+    type_text(':let g:tunix_edit = bufnr() | set hidden\n:terminal ++curwin /bin/sh\n')
+    time.sleep(.3)
+    type_text("printf '\\033[2J\\033[H\\033[36mVim-PTY-keyboard\\033[0m\\n'\n")
+    verify_display(qmp, serial, 'Vim-PTY-keyboard', uefi=uefi, row=0, column=0)
+    start_pty = serial.stat().st_size
+    type_text('cat\n')
+    key('ctrl-z')
+    type_text('jobs\n')
+    wait('TSTP', start_pty)
+    # fg/Ctrl-C exercise slave foreground changes while Vim retains its master.
+    type_text('fg\n')
+    time.sleep(.1)
+    key('ctrl-c')
+    type_text("printf 'pty-input-ok\\n' > /home/vim-pty-keyboard.txt\n")
+    type_text('exit\n')
+    time.sleep(.2)
+    # Vim leaves Terminal-Job mode when the child exits; no Neovim-style
+    # "Process exited" banner is promised. Require a command-mode evaluation
+    # whose complete marker was never present in the typed command itself.
+    type_text(":execute 'buffer ' . g:tunix_edit | echo 'Vim-PTY-returned-' . 'ok'\n")
+    wait('Vim-PTY-returned-ok', start_pty)
     type_text(':source /usr/share/vim-tests/redraw.vim\n')
     time.sleep(.2)
     start_direct = serial.stat().st_size
@@ -88,9 +111,10 @@ def exercise(qmp, serial, *, uefi=False):
         raise RuntimeError('Vim direct terminal I/O did not complete cleanly')
     serial.with_suffix('.vim.json').write_text(json.dumps(dict(
         direct=dict(zip(('requests', 'completed', 'reads', 'waits'), counts)),
+        pty=dict(scripted=True, keyboard=True, color=True, shell_job_control=True),
         redraw_frames=40, redraw_seconds=float(redraw[1]),
         scripts_ns=int(match[1]), lines=int(match[2]), batch_ns=int(match[3]),
         keyboard='PS/2 -> input-srv -> terminal-srv', display='GOP' if uefi else 'VGA',
         qualification='functional; unpinned guest timing, not a Linux comparison'), indent=2) + '\n')
-    print('PASS: native Vim batch, Vim9, file I/O, undo, modules, keyboard, color and jobs')
+    print('PASS: native Vim batch, Vim9, file I/O, undo, modules, keyboard, color, PTYs and jobs')
     return joined

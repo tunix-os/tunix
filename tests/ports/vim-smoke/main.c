@@ -8,7 +8,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <sys/ioctl.h>
 #include <termios.h>
+#include <termcap.h>
 #include <tunix/terminal_direct.h>
 
 #if EINTR != 4 || EINVAL != 22 || EAGAIN != 11
@@ -83,8 +85,48 @@ static void recover_swap(void) {
     CHECK(!unlink("/home/.vim-recover.txt.swp"));
 }
 
+/* Executed by Vim's own job launcher, so these checks qualify its PTY/session
+ * setup rather than a helper that allocated a different terminal for it. */
+static int pty_child(void) {
+    char name[32], input[80];
+    struct winsize size;
+    CHECK(isatty(0) && isatty(1) && isatty(2));
+    CHECK(!ttyname_r(0, name, sizeof(name)) && !strncmp(name, "/dev/pts/", 9));
+    CHECK(tcgetsid(0) == getsid(0) && tcgetpgrp(0) == getpgrp());
+    CHECK(!ioctl(0, TIOCGWINSZ, &size));
+    CHECK(size.ws_row == 8 && size.ws_col == 40);
+    // Vim advertises its libvterm emulator to children, rather than the physical
+    // Tunix console. Curses/Readline clients need that target terminfo entry.
+    CHECK(getenv("TERM") && !strcmp(getenv("TERM"), "xterm"));
+    CHECK(tgetent(NULL, "xterm-color") == 1 && tgetnum("Co") >= 8);
+    CHECK(tgetent(NULL, "xterm-256color") == 1 && tgetnum("Co") == 256);
+    CHECK(tgetent(NULL, getenv("TERM")) == 1);
+    CHECK(tgetnum("Co") >= 8 && tgetstr("cl", NULL));
+    alarm(15);
+    puts("Vim-PTY-ready 8x40");
+    while (fgets(input, sizeof(input), stdin)) {
+        if (!strcmp(input, "ping\n"))
+            puts("Vim-PTY-pong");
+        else if (!strcmp(input, "size\n")) {
+            CHECK(!ioctl(0, TIOCGWINSZ, &size));
+            printf("Vim-PTY-size %ux%u\n", size.ws_row, size.ws_col);
+        } else if (!strcmp(input, "quit\n")) {
+            // Leave more than one transport chunk for job-exit tail draining.
+            for (unsigned i = 0; i < 200; ++i)
+                printf("tail %03u: terminal output survives child exit\n", i);
+            puts("Vim-PTY-tail-complete");
+            return 7;
+        } else
+            CHECK(0);
+    }
+    CHECK(0);
+    return 1;
+}
+
 int main(int argc, char** argv) {
     CHECK(!setvbuf(stdout, NULL, _IOLBF, BUFSIZ));
+    if (argc > 1 && !strcmp(argv[1], "pty-child"))
+        return pty_child();
     if (argc > 1 && !strcmp(argv[1], "verify")) {
         FILE* file = fopen("/home/vim-interactive.txt", "r");
         char line[128];
@@ -92,6 +134,9 @@ int main(int argc, char** argv) {
         CHECK(!strcmp(line, "Hello from native Vim!\n"));
         CHECK(fgets(line, sizeof(line), file) && !strcmp(line, "second line\n"));
         CHECK(fgetc(file) == EOF && !fclose(file));
+        file = fopen("/home/vim-pty-keyboard.txt", "r");
+        CHECK(file && fgets(line, sizeof(line), file));
+        CHECK(!strcmp(line, "pty-input-ok\n") && fgetc(file) == EOF && !fclose(file));
         struct termios terminal;
         CHECK(!tcgetattr(0, &terminal));
         CHECK((terminal.c_lflag & (ICANON | ECHO | ISIG)) == (ICANON | ECHO | ISIG));
@@ -105,6 +150,8 @@ int main(int argc, char** argv) {
     run("/usr/share/vim-tests/edit.vim");
     run("/usr/share/vim-tests/undo.vim");
     run("/usr/share/vim-tests/vim9.vim");
+    run("/usr/share/vim-tests/terminal.vim");
+    puts("Vim PTY sessions, I/O, resize, signals, tail output and pipe jobs passed");
     recover_swap();
     const unsigned long long scripts = now() - start;
     FILE* file = fopen("/home/vim-large.txt", "w");

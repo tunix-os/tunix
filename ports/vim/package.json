@@ -21,8 +21,8 @@
     "--enable-gui=no",
     "--without-x",
     "--disable-nls",
-    "--disable-channel",
-    "--disable-terminal",
+    "--enable-channel",
+    "--enable-terminal",
     "--disable-netbeans",
     "--disable-gpm",
     "--disable-sysmouse",
@@ -42,6 +42,12 @@
     "STRIP=x86_64-unknown-tunix-strip --strip-debug"
   ],
   "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/src/libvterm/LICENSE",
+      "{destdir}/usr/share/licenses/vim/libvterm.LICENSE"
+    ],
     [
       "install",
       "-Dm644",

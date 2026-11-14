@@ -35,6 +35,15 @@
   "install_commands": [
     [
       "tic",
+      "-x",
+      "-e",
+      "xterm,xterm-color,xterm-256color",
+      "-o",
+      "{destdir}/usr/share/terminfo",
+      "{source}/misc/terminfo.src"
+    ],
+    [
+      "tic",
       "-K",
       "-o",
       "{destdir}/usr/share/terminfo",

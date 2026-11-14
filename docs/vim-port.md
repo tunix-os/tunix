@@ -3,7 +3,8 @@
 `make demo` installs terminal Vim 9.2 under `/usr/bin`, alongside `ex`, `view`,
 `vimdiff`, `vimtutor` and the native `xxd` helper. The recipe pins the upstream
 [source archive](https://www.vim.org/download.php) by SHA-256 and records local
-patches; its license is installed under `/usr/share/licenses/vim`. BusyBox in
+patches; Vim and bundled libvterm licenses are installed under
+`/usr/share/licenses/vim`. BusyBox in
 the embedded recovery image remains independent of Vim and its shared libraries.
 
 ## Editing and runtime
@@ -26,10 +27,30 @@ See [terminal libraries and limits](terminal-userland.md) and
 [direct terminal transport](terminal-direct.md).
 
 The display remains an 80x25 ASCII viewport with eight colors. Vim can manipulate
-UTF-8 text internally; full Unicode glyph rendering, resize and mouse input are
-not supplied by this port. GUI, external language interpreters, NetBeans,
-pathname-socket remote control, channel/job APIs and the PTY-dependent `:terminal`
-are disabled. Ordinary shell escapes and pipe filters remain available.
+UTF-8 text internally; full Unicode glyph rendering, physical-display resize and
+mouse input are not supplied by this port. GUI, external language interpreters,
+NetBeans and pathname-socket remote control remain disabled. Job/channel APIs, pipe filters,
+ordinary shell escapes and `:terminal` are enabled.
+
+## Embedded terminals
+
+`:terminal` starts the configured shell in a split; `:terminal /bin/sh` selects
+BusyBox explicitly. `:vertical terminal` opens a vertical split. Use Ctrl-W N to
+enter Terminal-Normal mode and `i` to resume terminal input; `:help terminal` covers
+upstream navigation and lifecycle options. `term_start`, `term_sendkeys`,
+`term_setsize` and pipe-backed `job_start` use the same upstream event loop.
+
+Vim allocates native `/dev/ptmx` pairs through libc's POSIX PTY helpers. Child
+sessions, foreground groups, signals and window size use the existing kernel
+contracts; line processing and shared I/O remain in `terminal-srv`. Vim's bundled
+libvterm renders child escape sequences inside its buffer. Its child `TERM=xterm`
+describes that emulator, while the physical console still uses `TERM=tunix` and
+its narrower display capabilities. Ncurses installs the upstream xterm,
+xterm-color and xterm-256color entries for applications inside that emulator.
+No editor-specific kernel API is added.
+Pathname UNIX channels (`ch_open('unix:...')`) return a failed channel because
+Tunix has no pathname UNIX socket transport; pipe/PTY jobs and Internet channels
+remain available. The PTY and terminal limits in [native PTYs](pty.md) apply.
 
 ## Native adaptations
 
@@ -40,8 +61,9 @@ to stay below native image-size quotas; the private build retains unstripped
 executables with symbols in development and LTO profiles.
 Cross-configure answers describe Tunix rather than the development host.
 
-The source patch guards the unsupported `RLIMIT_DATA` query, selects the system
-vimrc path, and uses RTLD_NOW for native `libcall` loading. Existing stack limits,
+The source patches guard the unsupported `RLIMIT_DATA` query and pathname UNIX
+channels, select the system vimrc path, and use RTLD_NOW for native `libcall`
+loading. Existing stack limits,
 ACLs, signals, filesystem and loader interfaces retain their native semantics.
 Public errno names are preprocessor constants with unchanged ABI values, so
 upstream EINTR checks select the correct interrupted-I/O handling.
@@ -65,7 +87,10 @@ make -j32 test-libc-math test-ports
 Use host-appropriate parallelism and run VMs sequentially. The native fixture
 checks scripted edits, syntax/runtime/help, Vim9, loader calls, persistent undo
 and swap recovery after SIGKILL. Real keyboard input covers insert/navigation,
-undo/redo, suspend/resume, shell escape, save and terminal restoration. Display
+undo/redo, suspend/resume, shell escape, an interactive `:terminal` shell with
+Ctrl-Z/fg/Ctrl-C, save and terminal restoration. Scripted PTY jobs verify controlling
+session/foreground identity, two independent terminals, bidirectional input,
+resize, signal delivery, child-exit tail draining, terminfo/ZLE and pipe-channel I/O. Display
 checks inspect VGA cells or GOP glyph/color pixels and delete captures after
 retaining concise JSON evidence. The 50,000-line substitution/save workload
 records guest wall time; functional, unpinned timings are not cross-OS benchmarks.
@@ -75,6 +100,12 @@ stores. The service boundary and framebuffer mapping policy are unchanged.
 Qualify both development and `SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1`
 profiles. Changes to libc/runtime also require native userspace/SDK, terminal and
 required hardware/AUTO/masked service regressions.
+
+The `:terminal` extension passed Ryzen 9950X/KVM BIOS and UEFI qualification on
+2026-11-14, with development builds and full kernel/userspace LTO production
+builds. This includes zsh/ZLE, all three xterm terminfo entries and actual VGA/GOP
+text/color checks. Small JSON reports live under `build/vim-pty-evidence`; screenshots
+are deleted after verification. Physical N100 execution was not part of this run.
 
 The Ryzen 9950X/KVM production qualification used two guest CPUs and a 1-GiB
 guest with the default buffered ext2/AHCI path. Representative unpinned samples:

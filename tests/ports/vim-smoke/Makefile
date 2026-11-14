@@ -1,6 +1,6 @@
 all: vim-smoke vim-test.so
 vim-smoke: main.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -o $@ $< -ltinfo
 vim-test.so: module.c
 	$(CC) $(CFLAGS) -fPIC -shared -o $@ $<
 install: all

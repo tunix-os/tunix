@@ -2830,8 +2830,10 @@ recursive upstream builds; an empty MAKEOVERRIDES breaks that propagation.
 Read docs/vim-port.md before changing the Vim recipe or its native adaptations.
 Demo installs terminal Vim, runtime/help and xxd; recovery remains BusyBox.
 The normal-feature profile retains Vimscript/Vim9, syntax, internal diff and
-swap/persistent undo. PTY/channel/GUI/remote-socket integrations remain disabled.
-Keep the system vimrc under /etc/vim and advertise only terminal-srv capabilities.
+swap/persistent undo. PTY-backed :terminal and job/channel APIs are enabled;
+GUI/remote-socket integrations and pathname UNIX channels remain disabled.
+Keep the system vimrc under /etc/vim and TERM=tunix for the physical console.
+Vim's libvterm supplies the separate xterm capabilities advertised to its PTY jobs.
 
 configure-in-tree copies a prepared source into the private build directory;
 never configure the immutable source cache or execute target generators on Linux.
@@ -2868,7 +2870,7 @@ to 2048; VM service quotas cover 8192 live/inert regions and 64 MiB, including
 fork-inert aliases. Keep failed-copyout offers transactional. Run test-pty-status,
 test-pty[-uefi], required/AUTO/masked service execution and test-busybox after
 lifetime/mapping changes. ptyrun is in the shared embedded/ext2 image inventory.
-Optional Vim :terminal and zsh PTY module integration remain separate port work.
+Vim :terminal uses these APIs; zsh's optional PTY module remains separate port work.
 
 Queued SCM_RIGHTS records own a VFS descriptor lease in addition to the File pin.
 get_transfer/drop_transfer balance both; move the owning record into a queue,

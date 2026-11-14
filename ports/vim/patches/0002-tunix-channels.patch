@@ -1,0 +1,25 @@
+--- a/src/channel.c
++++ b/src/channel.c
+@@ -50,3 +50,5 @@
+ # include <sys/socket.h>
+-# include <sys/un.h>
++# ifndef __tunix__
++#  include <sys/un.h>
++# endif
+ # ifdef HAVE_LIBGEN_H
+@@ -827,2 +829,11 @@
+ {
++#ifdef __tunix__
++    // Tunix has socket pairs, but no pathname UNIX sockets yet. Keep pipe/PTY
++    // jobs and Internet channels available without inventing a sockaddr ABI.
++    (void)path;
++    (void)nb_close_cb;
++    errno = EAFNOSUPPORT;
++    ch_error(NULL, "Pathname UNIX channels are not supported on Tunix.");
++    return NULL;
++#else
+     channel_T		*channel = NULL;
+@@ -876,2 +887,3 @@
+     return channel;
++#endif
+ }
