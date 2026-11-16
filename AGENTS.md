@@ -104,7 +104,7 @@ native MWAITX, INVPCID, AVX-512 and CET but no PCID in the validated profile.
 Its same-LLC placement is vCPUs 1/2, split-LLC 1/9, SMT siblings 1/17,
 and helpers 0,8,16,24. These CPU numbers apply only on the 9950X.
 
-Use `-j32` for ordinary builds on the 9950X; reselect build parallelism on other hosts.
+Use `-j32` for all builds on the 9950X, including validation profiles; reselect build parallelism on other hosts.
 Run directly on the host. Performance VMs use two vCPUs and run sequentially,
 without concurrent builds or stress. Recheck topology when switching systems.
 Preserve affinity reports. Pinning prevents migration, not unrelated host work.
@@ -119,7 +119,8 @@ Native MWAITX exposure requires host support, KVM's MWAIT exit-disable capabilit
 CPL3 timing, monitored stores and VM-exit behavior. CPUID alone is insufficient.
 
 Architecture changes require explicit service hardware execution alongside
-AUTO and masked fallback. Use `make -j2 test-service-execution` with
+AUTO and masked fallback. Use `make -j32 test-service-execution` on the 9950X (select host-appropriate
+parallelism on the N100), with
 `SERVICE_TEST_WAIT=waitpkg USER_TEST_CPU_PM=0` on the N100 or
 `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on the 9950X.
 Keep two guest CPUs: one-CPU guests park.
@@ -139,7 +140,7 @@ snapshot and `test-iommu-scope` checks observational RMRR/alias reporting while
 retaining activation refusals. Follow docs/n100-handoff-work.md for pending
 physical handoff work. Transcribe/verify Linkr captures, then delete the images
 and obsolete transfer staging as requested by the user.
-`make -j2 diagnostic-uefi` builds the separate `build/diagnostic` profile with a
+`make -j32 diagnostic-uefi` builds the separate `build/diagnostic` profile with a
 signed, noninteractive diagnostic init, full ACPI/PCI discovery and normal
 IOMMU admission, without test/lab/storage startup. `test-diagnostic-uefi` checks
 OVMF/KVM completion on two vCPUs. See `docs/diagnostic-uefi.md` for the selected
@@ -649,7 +650,7 @@ runs it before the normal shell/keytest launch; the default is zero. It launches
 confined frontend and leaf, each with two workers, plus independent copied/shared
 clients. Transforms use the bounded dependency pipeline; counters stay local to
 the frontend. It validates outputs, joins both services and verifies empty credits. Use
-`make -j2 test-service-demo` and `test-service-demo-uefi` for SELF_TESTS=0,
+`make -j32 test-service-demo` and `test-service-demo-uefi` for SELF_TESTS=0,
 SCHED_DEBUG=0, PERF_TESTS=0 execution on two vCPUs. Production uses libc AUTO;
 explicit WAITPKG/MWAITX execution counters remain in `test-service-execution`.
 The demo discards inherited descriptors 3..255 before creating its scope; this
@@ -658,7 +659,7 @@ The service retains only write/stat diagnostic rights plus its protocol handles.
 
 ## Whole-service benchmark
 
-`make -j2 benchmark-service` builds a separate SELF_TESTS=0/SCHED_DEBUG=0,
+`make -j32 benchmark-service` builds a separate SELF_TESTS=0/SCHED_DEBUG=0,
 PERF_TESTS=1 image and runs exactly two vCPUs. Defaults pin vCPUs to 1/2 and
 helpers to 0/3; `SERVICE_BENCH_VCPU_CPUS`, `SERVICE_BENCH_HELPER_CPUS` and
 `SERVICE_BENCH_OUTPUT` override placement/output. Runs must remain sequential
@@ -727,7 +728,7 @@ Use ChaCha20-Poly1305 when a future protocol needs AEAD; no image encryption is
 needed here. Private signing keys stay under BUILD_DIR/service-signing/keys with
 owner-only access and never enter the kernel or logs. OpenSSL 3.x signs on the host;
 pinned Monocypher 4.0.3 verifies in GPR-only kernel code. Preserve vendor hashes.
-`make -j2 test-service-signing` is in `make test`; `test-service-images` and its
+`make -j32 test-service-signing` is in `make test`; `test-service-images` and its
 `-uefi` variant boot valid/tampered images sequentially on two KVM vCPUs. Include
 explicit WAITPKG/AUTO/masked-fallback service checks for architecture changes.
 
@@ -833,7 +834,7 @@ are diagnostic overrides; general discovery never assumes Q35. AUTO reports
 unavailable/partial discovery and continues boot; explicit profiles require a
 complete snapshot. Per-root results never publish a truncated root or confer
 device authority. The separate Q35 activation harness requires complete discovery. `make test-pci` covers production parsers/scanner under
-ASan/UBSan. Run `make -j2 test-pci-discovery`, `test-pci-discovery-uefi`, and
+ASan/UBSan. Run `make -j32 test-pci-discovery`, `test-pci-discovery-uefi`, and
 `test-pci-legacy` sequentially: two KVM vCPUs, QMP inventory comparison, userspace
 startup, no/Intel/AMD IOMMU firmware profiles. `test-pci-pc` and
 `test-pci-pc-uefi` check non-Q35 i440FX AUTO/CF8 discovery against QMP. Namespace
@@ -941,7 +942,7 @@ services and Secure Boot are out of scope.
 - The BSP and each AP run `cpu_policy.cpp` admission before modern C++ code.
   Keep that early translation unit generic and GPR-only. The baseline is the
   hardware portion of x86-64-v3 plus APIC, NX, PAT, RDTSCP, FSGSBASE, CLFLUSH,
-  ADX, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
+  ADX, AES-NI, PCLMUL, SHA-NI, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks; OSXSAVE is enabled by the kernel, not required as a firmware-set bit.
 - SMEP/SMAP, INVPCID, PKU and CET shadow stacks are mandatory on BSP/AP.
   CR4.CET requires CR0.WP. KPTI is always enabled. PCID remains optional;
   no-PCID roots use flushing CR3 transitions, but local context flush uses INVPCID.
@@ -1619,7 +1620,7 @@ sessions/foreground/signals and userspace terminal service.
 `IOMMU_USER_LAB=1` requires the Q35 DMA/interrupt laboratory profile. Both VT-d
 and AMD-Vi are supported. Read the D5 implementation section in
 `docs/device-protection.md` and `include/tunix/device.h`. Run
-`make -j2 test-device-userspace` and `test-device-userspace-uefi` sequentially
+`make -j32 test-device-userspace` and `test-device-userspace-uefi` sequentially
 (two KVM vCPUs), selecting each IOMMU_TEST_VENDOR, plus qualified hardware-wait,
 AUTO and masked service regressions. The descriptor-3
 bootstrap ticket creates one scoped manager for two EDU devices. Native
@@ -2910,3 +2911,23 @@ fstab parser. Root rows validate the selected boot root. df observes without syn
 FAT inode counts are explicitly unavailable. Run test-fstab, test-partition-io,
 test-mount-fs[-uefi] with both IOMMU vendors, host/native userspace, required/AUTO/
 masked service profiles, LTO mount coverage and root/power regressions sequentially.
+
+
+## Native TLS userland
+
+Read docs/https-ports.md before changing OpenSSL/curl/Wget or the CA bundle.
+OpenSSL uses a private Perl Configure build through the SDK, upstream x86
+assembly/runtime CPU dispatch, native pthreads and native getentropy seeding.
+Preserve AES/SHA acceleration and optional newer paths; do not select generic
+crypto globally to resolve a platform issue. Shared links use function binding
+without unsupported DT_SYMBOLIC or symbol versions. Installed OpenSSL DSOs omit
+debug sections for image limits; keep private build symbols. Account for the
+profile's missing general flock/HSTS-file persistence; never ignore lock failure
+and rewrite the shared database. Certificate and hostname checks stay enabled.
+Trust-store updates are pinned, reviewed source changes, not build-time refreshes.
+Run test-https[-uefi] sequentially, include IPv4/IPv6 native DNS and transfers,
+and use HTTPS_INTERNET=1 for explicit external/default-CA checks. `benchmark-https`
+uses production LTO, two pinned guest vCPUs and helper placement appropriate for
+the current host; USER_TEST_CPU_PM=1 enables the 9950X MWAITX backend. Run no
+concurrent builds/stress. Compare HTTPS with plain HTTP and record Linux client
+versions/placement; bare-host loopback is not equivalent to an emulated-NIC VM.

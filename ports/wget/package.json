@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "wget",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
+    "sha256": "766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "openssl",
+    "zlib",
+    "ca-certificates"
+  ],
+  "configure_args": [
+    "--with-ssl=openssl",
+    "--without-libpsl",
+    "--without-libidn",
+    "--disable-nls",
+    "--disable-iri",
+    "--disable-pcre",
+    "--disable-pcre2",
+    "--without-libiconv-prefix",
+    "--without-libintl-prefix",
+    "--disable-ntlm",
+    "--sysconfdir=/etc"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/wgetrc",
+      "{destdir}/etc/wgetrc"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/wget/COPYING"
+    ]
+  ]
+}

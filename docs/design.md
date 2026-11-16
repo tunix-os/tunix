@@ -170,7 +170,7 @@ mixed-load baselines; deeper memory/copy attribution and longer tail studies rem
 Every BSP/AP passes a generic, general-register-only CPUID gate before entering
 modern compiler-generated C++. Admission is feature-based, using the common
 Zen 3/Tiger Lake-class feature set: the hardware part of x86-64-v3 plus APIC, NX, PAT,
-RDTSCP, FSGSBASE, CLFLUSH, ADX, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
+RDTSCP, FSGSBASE, CLFLUSH, ADX, AES-NI, PCLMUL, SHA-NI, SMEP, SMAP, INVPCID, PKU, and CET shadow stacks.
 RDPID is also part of the intended Tiger Lake/Zen 3 minimum, but the current
 `cpu_policy.hpp` admission mask does not yet enforce it. This is an implementation
 gap, not a checked capability on which code can currently rely unconditionally.

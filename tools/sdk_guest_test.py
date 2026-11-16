@@ -20,10 +20,14 @@ def main():
     parser.add_argument('--utilities-benchmark', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
     parser.add_argument('--vim', action='store_true')
+    parser.add_argument('--https-tools', action='store_true')
+    parser.add_argument('--https-internet', action='store_true')
+    parser.add_argument('--https-benchmark', action='store_true')
+    parser.add_argument('--https-cpu-pm', action='store_true')
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools)) > 1:
         parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
@@ -40,6 +44,29 @@ def main():
                     'ROOT_DISK=1', 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     root = vm / 'sdk-root.img'
+    if args.https_tools:
+        import https_fixture
+        with https_fixture.server(benchmark=args.https_benchmark, output=vm / 'https-linux.json',
+                                  pins=args.vcpu_pins, helpers=args.helper_cpus) as (port, cert, http_port):
+            with tempfile.TemporaryDirectory(prefix='https-root-', dir=build) as work:
+                overlay = Path(work) / 'packages'
+                shutil.copytree(build / 'ports-root', overlay, symlinks=True)
+                (overlay / 'etc/ssl/test-peer.pem').write_bytes(cert.read_bytes())
+                root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+                                  packages=overlay, network='user', size_mb=512)
+                subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',
+                    '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',
+                    '--https-tools', '--https-port', str(port), '--https-http-port', str(http_port), '--nic', '--root-source', str(root),
+                    '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus,
+                    *(['--https-benchmark'] if args.https_benchmark else []),
+                    *(['--https-internet'] if args.https_internet else []),
+                    *(['--https-cpu-pm'] if args.https_cpu_pm else []),
+                    '--executables', str(vm / 'userspace'), '--disk',
+                    str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
+                    '--output', str(vm / ('https-benchmark-results' if args.https_benchmark else
+                                         'https-uefi-results' if args.uefi else 'https-results')),
+                    *(['--uefi'] if args.uefi else [])], check=True)
+        return
     if args.utilities:
         import userland_fixture
         with tempfile.TemporaryDirectory(prefix='wave3-root-', dir=build) as work:

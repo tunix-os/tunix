@@ -14,6 +14,7 @@ interfaces.
 - @subpage archive_tools "Archive, compression and supporting utilities"
 - @subpage terminal_userland "Terminal libraries, bc and zsh"
 - @subpage vim_port "Native Vim editor"
+- @subpage https_ports "OpenSSL, certificate trust and HTTPS clients"
 - @subpage md_docs_2hardware-observation "Native hardware observation"
 - @subpage md_docs_2kernel-log "Structured kernel log delivery"
 - @subpage md_docs_2observation-compatibility "Optional observation source adapters"

@@ -1,0 +1,12 @@
+--- a/include/curl/curl.h
++++ b/include/curl/curl.h
+@@ -63,6 +63,9 @@
+ #include "system.h"          /* determine things runtime */
+ 
+ #include <stdio.h>
++#ifdef __tunix__
++# include <sys/select.h>
++#endif
+ #include <limits.h>
+ 
+ #if defined(__FreeBSD__) || defined(__MidnightBSD__)

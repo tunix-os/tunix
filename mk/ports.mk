@@ -3,7 +3,7 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -83,3 +83,12 @@ userland-benchmark-run: sdk
 test-vim test-vim-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --port vim-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --vim $(if $(filter %-uefi,$@),--uefi)
+
+.PHONY: test-https test-https-uefi
+test-https test-https-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port wave6-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark) $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm)
+
+.PHONY: benchmark-https
+benchmark-https:
+	+$(MAKE) test-https HTTPS_BENCHMARK=1 LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0

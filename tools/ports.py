@@ -138,6 +138,8 @@ def audit_payload(payload):
             raise ValueError('package ELF must be native PIE/shared with SHSTK: ' + str(path))
         if any(marker in report for marker in ('libc.so.6', 'ld-linux', '(VERNEED)', '(VERDEF)', 'R_X86_64_COPY')):
             raise ValueError('host or unsupported ELF ABI in package: ' + str(path))
+        if '(SYMBOLIC)' in report or re.search(r'\(FLAGS\).*\bSYMBOLIC\b', report):
+            raise ValueError('unsupported symbolic-binding policy in package: ' + str(path))
         if 'INTERP' in report and '/lib/ld-tunix.so' not in report:
             raise ValueError('foreign interpreter in package: ' + str(path))
         if any('/' in name for name in re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report)):
@@ -337,7 +339,7 @@ class Ports:
             shutil.rmtree(output)
         output.parent.mkdir(exist_ok=True)
         system = recipe.get('build_system', 'configure')
-        if system in ('make', 'configure-in-tree'):
+        if system in ('make', 'configure-in-tree', 'openssl'):
             # Vim and similar projects require a writable source-layout build.
             # Configure the private copy, never the checksummed prepared tree.
             shutil.copytree(source, output, symlinks=True)
@@ -353,6 +355,9 @@ class Ports:
             run([str((output if system == 'configure-in-tree' else source) / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
                  '--prefix=/usr', '--bindir=/usr/bin', '--sbindir=/usr/sbin', '--libdir=/usr/lib',
                  *recipe.get('configure_args', [])])
+        elif system == 'openssl':
+            run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
+                 '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
         elif system != 'make':
             raise ValueError('unsupported build system: ' + system)
         run(['make', *recipe.get('make_args', [])])
@@ -376,7 +381,7 @@ class Ports:
                     if installed.is_dir():
                         installed.chmod(0o755)
             else:
-                run(['make', 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), 'install'])
+                run(['make', 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), recipe.get('install_target', 'install')])
             # Trusted, explicit host tools can generate package data (notably
             # terminfo) after cross-install. Never run a target-side generator.
             substitutions = dict(destdir=str(payload), source=str(source),

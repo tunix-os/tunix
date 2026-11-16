@@ -1,0 +1,49 @@
+--- a/lib/fseeko.c
++++ b/lib/fseeko.c
+@@ -101,6 +101,9 @@
+ #elif defined EPLAN9                /* Plan9 */
+   if (fp->rp == fp->buf
+       && fp->wp == fp->buf)
++#elif defined __tunix__
++  /* Native opaque FILE owns buffered seek synchronization. */
++  if (0)
+ #elif FUNC_FFLUSH_STDIN < 0 && 200809 <= _POSIX_VERSION
+   /* Cross-compiling to some other system advertising conformance to
+      POSIX.1-2008 or later.  Assume fseeko and fflush work as advertised.
+--- a/lib/flock.c
++++ b/lib/flock.c
+@@ -217,8 +217,18 @@
+ 
+ # else /* !HAVE_STRUCT_FLOCK_L_TYPE */
+ 
++#  ifdef __tunix__
++#   include <errno.h>
++int flock (int fd, int operation)
++{
++  (void) fd; (void) operation;
++  errno = ENOSYS;
++  return -1;
++}
++#  else
+ #  error "This platform lacks flock function, and Gnulib doesn't provide a replacement. This is a bug in Gnulib."
+ 
++#  endif
+ # endif /* !HAVE_STRUCT_FLOCK_L_TYPE */
+ 
+ #endif /* !Windows */
+--- a/src/hsts.c
++++ b/src/hsts.c
+@@ -562,7 +562,12 @@
+         {
+           /* Lock the file to avoid potential race conditions */
+           fd = fileno (fp);
+-          flock (fd, LOCK_EX);
++          if (flock (fd, LOCK_EX) != 0)
++            {
++              /* Never rewrite shared HSTS state without exclusion. */
++              fclose (fp);
++              return;
++            }
+ 
+           /* If the file has changed, merge the changes with our in-memory data
+              before dumping them to the file.

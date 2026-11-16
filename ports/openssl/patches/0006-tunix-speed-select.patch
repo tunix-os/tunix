@@ -1,0 +1,12 @@
+--- a/apps/speed.c
++++ b/apps/speed.c
+@@ -29,6 +29,9 @@
+ #include "internal/e_os.h"
+ 
+ #include <stdio.h>
++#ifdef OPENSSL_SYS_TUNIX
++# include <sys/select.h>
++#endif
+ #include <stdlib.h>
+ #include <string.h>
+ #include <math.h>

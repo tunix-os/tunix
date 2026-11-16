@@ -406,10 +406,12 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.https_cpu_pm:
+            command += ['-overcommit', 'cpu-pm=on']
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget or args.dhcp_peer:
+        if args.httpget or args.dhcp_peer or args.https_tools:
             command[-1] += ',netdev=httpwire'
             command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
             if args.httpget_profile or args.httpget_capture:
@@ -426,7 +428,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark:
+        if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -446,7 +448,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark:
+                if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -530,13 +532,16 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
-                                if args.utilities_benchmark and 'clock: common source=validated-TSC' not in text:
+                                if (args.utilities_benchmark or args.https_benchmark) and 'clock: common source=validated-TSC' not in text:
                                     raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                if args.vim:
+                                if args.https_tools:
+                                    import https_fixture
+                                    observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port)
+                                elif args.vim:
                                     import vim_fixture
                                     observed = vim_fixture.exercise(qmp, serial, uefi=args.uefi)
                                 elif args.terminal_tools:
@@ -569,7 +574,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim:
+                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -795,6 +800,12 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-profile', action='store_true')
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
+    parser.add_argument('--https-tools', action='store_true')
+    parser.add_argument('--https-internet', action='store_true')
+    parser.add_argument('--https-benchmark', action='store_true')
+    parser.add_argument('--https-cpu-pm', action='store_true')
+    parser.add_argument('--https-port', type=int, default=0)
+    parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')

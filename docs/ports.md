@@ -19,7 +19,7 @@ make demo PORTS="bash"
 Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
 including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
-[terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md) by default. Disk startup prefers
+[terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), by default. Disk startup prefers
 zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
@@ -120,9 +120,10 @@ Other recipe fields:
 | `dependencies` | Target package names, built in dependency order |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, or copied `make` tree |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `openssl` for its native Perl Configure, or copied `make` tree |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
+| `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |
 | `install_files` | Explicit reduced-profile files: `from`, `to`, optional `source` and octal `mode` |
 | `install_commands` | Trusted host-tool argument arrays after install; `{destdir}`, `{recipe}`, `{source}`, `{output}`, `{sdk}` expand to absolute paths |
 | `test_dependencies` | Extra target packages staged for a test only |

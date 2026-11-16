@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "name": "curl",
+  "source": {
+    "kind": "archive",
+    "url": "https://curl.se/download/curl-8.23.0.tar.xz",
+    "sha256": "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "openssl",
+    "zlib"
+  ],
+  "configure_args": [
+    "--with-openssl",
+    "--with-zlib",
+    "--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt",
+    "--without-ca-path",
+    "--without-libpsl",
+    "--without-libidn2",
+    "--without-libssh2",
+    "--without-nghttp2",
+    "--without-nghttp3",
+    "--without-brotli",
+    "--without-zstd",
+    "--disable-ldap",
+    "--disable-ldaps",
+    "--disable-ftp",
+    "--disable-tftp",
+    "--disable-smtp",
+    "--disable-imap",
+    "--disable-pop3",
+    "--disable-dict",
+    "--disable-gopher",
+    "--disable-mqtt",
+    "--disable-smb",
+    "--disable-rtsp",
+    "--disable-telnet",
+    "--disable-unix-sockets",
+    "--disable-threaded-resolver",
+    "--enable-shared",
+    "--enable-static"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/curl/COPYING"
+    ]
+  ]
+}

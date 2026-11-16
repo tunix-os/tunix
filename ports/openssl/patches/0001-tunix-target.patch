@@ -1,0 +1,18 @@
+--- /dev/null
++++ b/Configurations/99-tunix.conf
+@@ -0,0 +1,15 @@
++my %targets = (
++    "tunix-x86_64" => {
++        inherit_from => [ "gcc" ],
++        CFLAGS => add("-pthread"),
++        cppflags => add("-DOPENSSL_SYS_TUNIX -DOPENSSL_NO_GETAUXVAL -DOPENSSL_NO_UNIX_SOCK"),
++        thread_scheme => "pthreads",
++        bn_ops => "SIXTY_FOUR_BIT_LONG",
++        asm_arch => "x86_64",
++        perlasm_scheme => "elf",
++        dso_scheme => "dlfcn",
++        shared_target => "tunix-shared",
++        shared_ldflag => "-shared",
++        shared_cflag => "-fPIC",
++    },
++);

@@ -1,12 +1,12 @@
 # Userland waves 6–7 {#userland_waves}
 
-Proposed remaining sequence, following the completed ports/SDK, core utilities,
+Userland sequence, following the completed ports/SDK, core utilities,
 archive/text tools, terminal libraries/zsh and Vim waves. This page describes
-future work, not implemented interfaces.
+the remaining designs; the Wave 6 implementation is documented separately.
 
 | Wave | Scope |
 | --- | --- |
-| 6 | OpenSSL, certificate trust, curl/libcurl and GNU wget |
+| 6 | [Implemented TLS/HTTPS ports](https-ports.md): OpenSSL, certificate trust, curl/libcurl and GNU wget |
 | 6.5 | Local users/groups, authentication, login sessions and account-switching policy |
 | 7 | Selected util-linux libraries/tools including fdisk/cfdisk, upstream less and GNU ed |
 

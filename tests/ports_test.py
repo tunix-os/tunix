@@ -113,6 +113,22 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert not (source_d / 'generated').exists()
     assert list((ports.work / 'build').glob('d-*/generated'))
 
+    # OpenSSL uses Perl Configure and install_sw, not Autoconf/install.
+    e, source_e, value_e = recipe('e')
+    value_e.update(build_system='openssl', configure_args=['tunix-test'],
+                   install_target='install_sw')
+    (source_e / 'Makefile').write_text((source_e / 'Makefile').read_text().replace('install:', 'install_sw:'))
+    (source_e / 'Configure').write_text(
+        'die "wrong target" unless grep { $_ eq "tunix-test" } @ARGV;\n'
+        'die "autoconf arguments" if grep { /^--host=/ } @ARGV;\n'
+        'open(my $out, ">", "configured") or die $!; print $out "native";\n')
+    (e / 'package.json').write_text(json.dumps(value_e))
+    ports.execute('build', ['e'])
+    assert (ports.build / 'packages/e/root/usr/share/e/data').read_text() == 'original\n'
+    prepared_e, _ = ports.prepare('e')
+    assert not (prepared_e / 'configured').exists()
+    assert list((ports.work / 'build').glob('e-*/configured'))
+
     payload = base / 'payload'
     (payload / 'usr/bin').mkdir(parents=True)
     file = payload / 'usr/bin/one'

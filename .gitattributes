@@ -1,0 +1,4 @@
+# Unified-diff context must preserve upstream tabs and blank-line prefixes.
+ports/**/patches/*.patch -whitespace
+# Preserve the upstream license text verbatim.
+ports/ca-certificates/files/LICENSE -whitespace

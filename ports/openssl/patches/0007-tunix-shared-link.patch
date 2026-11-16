@@ -1,0 +1,14 @@
+--- a/Configurations/shared-info.pl
++++ b/Configurations/shared-info.pl
+@@ -24,6 +24,11 @@
+ 
+ my %shared_info;
+ %shared_info = (
++    # Native loader supports ordinary ELF interposition, not DT_SYMBOLIC.
++    'tunix-shared' => {
++        shared_ldflag => '-shared -Wl,-Bsymbolic-functions',
++        shared_sonameflag => '-Wl,-soname=',
++    },
+     'gnu-shared' => {
+         shared_ldflag         => '-shared -Wl,-Bsymbolic',
+         shared_sonameflag     => '-Wl,-soname=',

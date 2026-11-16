@@ -1,0 +1,13 @@
+--- a/include/internal/sockets.h
++++ b/include/internal/sockets.h
+@@ -9,6 +9,10 @@
+ 
+ #ifndef OSSL_INTERNAL_SOCKETS_H
+ #define OSSL_INTERNAL_SOCKETS_H
++
++#ifdef OPENSSL_SYS_TUNIX
++# include <sys/select.h>
++#endif
+ #pragma once
+ 
+ #include <openssl/opensslconf.h>

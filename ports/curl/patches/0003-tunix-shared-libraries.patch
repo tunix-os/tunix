@@ -1,0 +1,49 @@
+--- a/configure
++++ b/configure
+@@ -9935,7 +9935,7 @@
+   ;;
+ 
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -13414,7 +13414,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+       case $cc_basename in
+       # old Intel for x86_64, which still supported -KPIC.
+       ecc*)
+@@ -13909,7 +13909,7 @@
+   openbsd* | bitrig*)
+     with_gnu_ld=no
+     ;;
+-  linux* | k*bsd*-gnu | gnu*)
++  tunix* | linux* | k*bsd*-gnu | gnu*)
+     link_all_deplibs=no
+     ;;
+   esac
+@@ -15909,6 +15909,19 @@
+   dynamic_linker='Android linker'
+   # Don't embed -rpath directories since the linker doesn't support them.
+   hardcode_libdir_flag_spec='-L$libdir'
++  ;;
++
++tunix*)
++  # Native ELF naming and fixed loader paths; never inspect host ld.so.conf.
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_into_libs=no
+   ;;
+ 
+ # This must be glibc/ELF.

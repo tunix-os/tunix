@@ -1,0 +1,23 @@
+--- a/src/wget.h
++++ b/src/wget.h
+@@ -37,6 +37,9 @@
+ #define WGET_H
+ 
+ #include "config.h"
++#ifdef __tunix__
++# include <strings.h>
++#endif
+ 
+ #if ((defined _WIN32 || defined __WIN32__) && !defined __CYGWIN__)
+ # define WINDOWS
+--- a/src/openssl.c
++++ b/src/openssl.c
+@@ -1044,7 +1044,7 @@
+   if (opt.check_cert == CHECK_CERT_QUIET && pinsuccess)
+     return success;
+ 
+-  cert = SSL_get_peer_certificate (conn);
++  cert = SSL_get1_peer_certificate (conn);
+   if (!cert)
+     {
+       logprintf (LOG_NOTQUIET, _("%s: No certificate presented by %s.\n"),

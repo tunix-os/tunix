@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "ca-certificates",
+  "source": {
+    "kind": "local",
+    "path": "ports/ca-certificates/files"
+  },
+  "build_system": "make",
+  "dependencies": [],
+  "host_tools": [
+    "make",
+    "install"
+  ]
+}

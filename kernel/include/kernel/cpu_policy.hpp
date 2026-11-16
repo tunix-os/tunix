@@ -9,19 +9,19 @@ struct InstructionFeatures {
     uint64_t xsave_components;
 };
 
-// CPUID.1 ECX: SSE3, SSSE3, FMA, CX16, SSE4.1/4.2, MOVBE, POPCNT,
+// CPUID.1 ECX: SSE3, PCLMUL, SSSE3, FMA, CX16, SSE4.1/4.2, MOVBE, POPCNT, AES,
 // XSAVE, AVX, and F16C. OSXSAVE is intentionally not in the mask.
-constexpr uint32_t baseline_one_c = (1u << 0) | (1u << 9) | (1u << 12) | (1u << 13) | (1u << 19) |
-                                    (1u << 20) | (1u << 22) | (1u << 23) | (1u << 26) | (1u << 28) |
+constexpr uint32_t baseline_one_c = (1u << 0) | (1u << 1) | (1u << 9) | (1u << 12) | (1u << 13) | (1u << 19) |
+                                    (1u << 20) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 26) | (1u << 28) |
                                     (1u << 29);
 
 // CPUID.1 EDX: x87, APIC, PAT, CLFLUSH, FXSR, SSE, and SSE2.
 constexpr uint32_t baseline_one_d =
     (1u << 0) | (1u << 9) | (1u << 16) | (1u << 19) | (1u << 24) | (1u << 25) | (1u << 26);
 
-// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, SMEP, BMI2, INVPCID, ADX, and SMAP.
+// CPUID.7.0 EBX: FSGSBASE, BMI1, AVX2, SMEP, BMI2, INVPCID, ADX, SMAP, and SHA.
 constexpr uint32_t baseline_seven_b = (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) |
-                                      (1u << 10) | (1u << 19) | (1u << 20);
+                                      (1u << 10) | (1u << 19) | (1u << 20) | (1u << 29);
 
 // CPUID.7.0 ECX: PKU and CET shadow stacks. OSPKE is OS state.
 constexpr uint32_t baseline_seven_c = (1u << 3) | (1u << 7);

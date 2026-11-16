@@ -11,6 +11,9 @@ int main() {
         baseline_one_c,      baseline_one_d,      baseline_seven_b,         baseline_seven_c,
         baseline_extended_c, baseline_extended_d, baseline_xsave_components};
     assert(supports_baseline(baseline));
+    // The userspace compiler baseline permits these crypto instructions.
+    assert((baseline.one_c & ((1u << 1) | (1u << 25))) == ((1u << 1) | (1u << 25)));
+    assert(baseline.seven_b & (1u << 29));
     for (unsigned field = 0; field < 6; ++field) {
         const uint32_t required[] = {baseline.one_c,   baseline.one_d,      baseline.seven_b,
                                      baseline.seven_c, baseline.extended_c, baseline.extended_d};

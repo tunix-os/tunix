@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "wave6-smoke",
+  "source": {
+    "kind": "local",
+    "path": "tests/ports/wave6-smoke"
+  },
+  "dependencies": [
+    "curl",
+    "wget",
+    "ca-certificates",
+    "coreutils",
+    "diffutils"
+  ],
+  "build_system": "make",
+  "host_tools": [
+    "make",
+    "install"
+  ]
+}

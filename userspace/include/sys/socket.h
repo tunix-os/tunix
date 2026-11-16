@@ -101,6 +101,14 @@ enum {
     SHUT_RDWR = 2
 };
 
+/* Upstream network libraries use preprocessor feature checks for families.
+ * Keep these macros aligned with the native ABI values above. */
+#define AF_UNSPEC 0
+#define AF_INET 2
+#define AF_INET6 10
+#define AF_UNIX 1
+#define AF_LOCAL AF_UNIX
+
 #define PF_UNSPEC AF_UNSPEC
 #define PF_INET AF_INET
 #define PF_INET6 AF_INET6
