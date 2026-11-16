@@ -10,6 +10,7 @@
 #include "socket_direct.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
+#include <tunix/mount.h>
 #include <tunix/hardware_info.h>
 #include <tunix/kernel_log.h>
 #include <sys/shm.h>
@@ -1496,4 +1497,8 @@ extern "C" int setitimer(int which, const struct itimerval* value, struct itimer
 
 extern "C" unsigned alarm(unsigned seconds) {
     return unsigned(call(TU_ALARM, seconds));
+}
+
+extern "C" int tunix_mount_control(const tunix_mount_request* request) {
+    return int(call(TU_MOUNT_CONTROL, pointer(request)));
 }

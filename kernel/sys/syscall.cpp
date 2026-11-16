@@ -74,6 +74,9 @@ long dispatch(x86::InterruptFrame& frame) {
         if (a > UINT32_MAX || c || d || e || frame.r9)
             return -TU_EINVAL;
         return compatibility::control(unsigned(a), b);
+    case TU_MOUNT_CONTROL:
+        if (b || c || d || e || frame.r9) return -TU_EINVAL;
+        return mount_control(a);
     case TU_NAMESPACE:
         if (e || frame.r9 || c > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX)
             return -TU_EINVAL;

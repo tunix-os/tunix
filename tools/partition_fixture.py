@@ -8,7 +8,7 @@ import zlib
 
 SIZE = 16 * 1024 * 1024
 FIRST, COUNT = 2049, 17  # Deliberately not 4-KiB aligned on 512-byte media.
-SECOND, SECOND_COUNT = 4096, 32
+SECOND, SECOND_COUNT = FIRST + COUNT, 32  # Adjacent volumes share a physical cache page.
 TYPE = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le
 
 

@@ -173,6 +173,8 @@ int rank(const void* a, const void* b) {
 }
 
 int posix_ps(int, char**);
+int mount_main(int, char**);
+int df_main(int, char**);
 
 int kernel_log_main(int, char**);
 int network_config_main(int, char**);
@@ -188,6 +190,8 @@ int hardware_main(int, char**, unsigned);
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+    if (!strcmp(name, "mount") || !strcmp(name, "umount")) return mount_main(argc, argv);
+    if (!strcmp(name, "df")) return df_main(argc, argv);
     if (!strcmp(name, "ip") || !strcmp(name, "ifup") || !strcmp(name, "ifdown"))
         return network_admin_main(argc, argv);
     if (!strcmp(name, "resolve"))

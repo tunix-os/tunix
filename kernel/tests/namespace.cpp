@@ -76,6 +76,7 @@ struct ScopedView {
         view.backing = root->node->mount;
         view.root = root.get();
         retain(*view.root);
+        __atomic_add_fetch(&view.backing->retained_views, 1u, __ATOMIC_RELEASE);
         view.covered = covered;
         view.identity = identity;
         view.destroy = [](MountView*) {};
@@ -208,6 +209,7 @@ void namespace_mutation_test() {
         view.backing = root->node->mount;
         view.root = root.get();
         retain(*view.root);
+        __atomic_add_fetch(&view.backing->retained_views, 1u, __ATOMIC_RELEASE);
         view.destroy = [](MountView*) {}; // Stack-owned fixture; release still drops its root.
         {
             Path scoped(view, root.get()), rejected;

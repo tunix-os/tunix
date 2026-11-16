@@ -533,3 +533,24 @@ long Volume::lookup(const Entry& directory, const char* name, Entry& output) con
     return 0;
 }
 }
+
+namespace kernel::fat32 {
+long Volume::free_clusters(uint32_t& output) const {
+    uint8_t data[512];
+    uint32_t free = 0, at = 2;
+    while (at < clusters_ + 2) {
+        const unsigned count = clusters_ + 2 - at < 128 ? clusters_ + 2 - at : 128;
+        if (auto error = bytes(fat_ + uint64_t(active_) * fat_bytes_ + uint64_t(at) * 4,
+                               data, count * 4)) return error;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto* p = data + i * 4;
+            const uint32_t value = (uint32_t(p[0]) | uint32_t(p[1]) << 8 |
+                                   uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24) & 0x0fffffff;
+            free += value == 0;
+        }
+        at += count;
+    }
+    output = free;
+    return 0;
+}
+}

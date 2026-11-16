@@ -27,6 +27,7 @@ class Mutator {
 public:
     long open(partition::Writer, MutationWorkspace&);
     long sync();
+    uint32_t free_clusters() const { return free_; }
     long close();
 
     const Volume& volume() const {

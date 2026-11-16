@@ -1697,8 +1697,8 @@ long claim(Object& object, uint64_t& owner) {
     return 0;
 }
 
-long unclaim(Object& object, uint64_t owner) {
-    if (!object.writeback.try_lock())
+long unclaim(Object& object, uint64_t owner, bool wait_writeback) {
+    if (!(wait_writeback ? object.writeback.lock() : object.writeback.try_lock()))
         return -TU_EBUSY;
 
     struct Unlock {

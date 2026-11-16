@@ -876,14 +876,7 @@ long information(const Path& path, tunix_fs_info& out) {
     if (auto error = callback(*path->node, out))
         return error;
     out.filesystem = path->node->mount->device;
-    if (restrictions & mount_readonly)
-        out.flags |= TU_FS_READONLY;
-    if (restrictions & mount_nosuid)
-        out.flags |= TU_FS_NOSUID;
-    if (restrictions & mount_nodev)
-        out.flags |= TU_FS_NODEV;
-    if (restrictions & mount_noexec)
-        out.flags |= TU_FS_NOEXEC;
+    out.flags |= mount_information_flags(restrictions);
     return 0;
 }
 

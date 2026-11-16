@@ -52,3 +52,7 @@ IMAGE(47 + TUNIX_BASH, 115, 1, "netcat", tunix_process, "process.elf")
 IMAGE(48 + TUNIX_BASH, 116, 1, "resolve", tunix_process, "process.elf")
 
 IMAGE(70, 127, 1, "ptyrun", tunix_process, "process.elf")
+
+IMAGE(71, 128, 1, "mount", tunix_process, "process.elf")
+IMAGE(72, 129, 1, "umount", tunix_process, "process.elf")
+IMAGE(73, 130, 1, "df", tunix_process, "process.elf")

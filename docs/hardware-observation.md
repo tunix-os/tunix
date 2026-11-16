@@ -76,8 +76,10 @@ logical sector size, format, selected-view state, filesystem kind and mount devi
 identity. Both mutable kinds use one shared generation so callers can collect a
 consistent combined snapshot. Unknown catalogs are not reported as empty disks.
 
-WritableView discovers and publishes while its existing exclusive media owner
-keeps the whole disk stable. ReadOnlyView can publish under its whole-medium
+Whole-disk WritableView discovers under its exclusive epoch. Selected volume
+leases share a medium session, which owns and publishes one validated catalog
+until the last volume retires. Namespace attachment counts update mounted/root
+observations without probing disk bytes. ReadOnlyView can publish under its whole-medium
 freeze; independent frozen readers and their slices share reference-counted catalog
 identities. Releasing one reader leaves the catalog intact until the final
 publishing reader/slice retires. Repeated discovery in the same frozen epoch

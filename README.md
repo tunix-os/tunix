@@ -60,6 +60,9 @@ partition/mount metadata; USB output covers managed USB2 transports. Observation
 `httpget` streams plain HTTP files to disk; see [downloads and QEMU NAT setup](docs/httpget.md)
 for fetching into `/home`, numeric address overrides and ISO-sized root images.
 
+Native `mount`, `umount` and `df` provide [scoped filesystem administration](docs/mount-filesystems.md).
+Init applies optional `/etc/fstab` entries after boot root selection.
+
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
 

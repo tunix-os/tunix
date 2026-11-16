@@ -330,6 +330,107 @@ void self_test() {
         for (unsigned i = 0; i < sizeof(state->bytes); ++i)
             state->bytes[i] = uint8_t((i + 1) * 17);
         require(!writer.write(1, state->bytes, sizeof(state->bytes)) && !writer.close());
+        // Two real volume leases share the disk epoch, while a whole-disk
+        // writer and overlapping leases remain excluded. Rewrites preserve the
+        // fixture exactly, including the unaligned first partition's neighbors.
+        WritableView left, right, overlap;
+        ReadOnlyView readonly;
+        const auto left_error = left.open_partition(device, 1);
+        if (left_error)
+            console::printf("partition-test: volume open errno=-%u\n", uint64_t(-left_error));
+        require(!left_error);
+        const auto shared_epoch = metadata().lease;
+        require(!right.open_partition(device, 3) && metadata().lease == shared_epoch);
+        require(overlap.open_partition(device, 1) == -TU_EBUSY);
+        require(readonly.open_partition(device, 1) == -TU_EBUSY);
+        require(competitor.open_disk(device) == -TU_EBUSY);
+        // Adjacent partitions own different sectors of the same physical page.
+        // Both canonical inode domains must participate in the medium router;
+        // retiring the left domain cannot expose/overwrite the right's bytes.
+        auto* pair =
+            static_cast<file_pages::Domain*>(memory::allocate(2 * sizeof(file_pages::Domain)));
+        auto* changes = static_cast<file_pages::WritePage*>(
+            memory::allocate(2 * sizeof(file_pages::WritePage)));
+        require(pair && changes);
+        thread::Mutex gates[2];
+        file_pages::Source sources[2];
+        vfs::Node nodes[2]{};
+        for (unsigned i = 0; i < 2; ++i) {
+            new (&pair[i]) file_pages::Domain;
+            new (&changes[i]) file_pages::WritePage;
+            pair[i].bind(i ? right : left, gates[i]);
+            pair[i].lock();
+            sources[i].initialize(pair[i], nodes[i], nullptr, 0, map, nullptr);
+            const uint64_t offset = i ? 0 : 15 * 512;
+            changes[i].valid = 1024;
+            changes[i].layout.count = 1;
+            changes[i].layout.extents[0] = {offset, 0, 1024};
+            require(!(i ? right : left).read(offset, changes[i].data, 1024));
+            file_pages::WriteBatch edit;
+            require(!edit.prepare(sources[i], &changes[i], 1));
+            require(!pair[i].reserve(1) && !edit.publish());
+            cache::end_publication(*backing);
+            edit.finish();
+            pair[i].unlock();
+        }
+        constexpr uint64_t boundary = 2064 / 8;
+        require(backing->writeback.lock());
+        require(backing->owned_sectors(backing->mask_context, boundary) == 15);
+        backing->writeback.unlock();
+        pair[0].lock();
+        require(!pair[0].sync());
+        pair[0].unlock();
+        sources[0].destroy();
+        pair[0].~Domain();
+        require(backing->writeback.lock());
+        require(backing->owned_sectors(backing->mask_context, boundary) == 12);
+        backing->writeback.unlock();
+        pair[1].lock();
+        require(!pair[1].sync());
+        pair[1].unlock();
+        sources[1].destroy();
+        pair[1].~Domain();
+        memory::deallocate(pair);
+        memory::deallocate(changes);
+        require(!left.read(1, state->bytes, 17));
+        require(!left.write(1, state->bytes, 17));
+        require(!right.read(1, state->bytes, 17));
+        require(!right.write(1, state->bytes, 17));
+        require(!left.close() && metadata().lease == shared_epoch);
+        require(!readonly.open_partition(device, 1));
+        ReadOnlyView retained;
+        Entry entire{};
+        entire.sectors = readonly.reader().sectors;
+        require(!readonly.slice(entire, retained));
+        readonly.reset();
+        require(!retained.read(1, state->bytes, 17));
+        require(!right.close() && metadata().lease == shared_epoch);
+        require(competitor.open_disk(device) == -TU_EBUSY);
+        const auto flush_backend = backing->flush;
+        backing->flush = [](void*) -> long { return -TU_EAGAIN; };
+        retained.reset(); // No public owner remains, but retryable cleanup is retained.
+        require(!backing->failure && metadata().flags);
+        backing->flush = flush_backend;
+        require(!readonly.open_partition(device, 1));
+        const auto release_backend = backing->end_write;
+        static bool catalog_withdrawn;
+        catalog_withdrawn = false;
+        backing->end_write = [](void*) {
+            struct tunix_hardware_query query{};
+            query.kind = TU_HARDWARE_BLOCK_MEDIA;
+            catalog_withdrawn = !block::observation::query(query);
+            for (unsigned i = 0; i < query.count; ++i)
+                catalog_withdrawn &= !query.records.media[i].flags;
+            return false; // Definitively retain the original physical epoch.
+        };
+        readonly.reset();
+        require(catalog_withdrawn && !metadata().flags && !backing->failure);
+        backing->end_write = release_backend;
+        require(!left.open_partition(device, 1) && !left.close());
+        require(!metadata().flags);
+        require(!competitor.open_disk(device) && !competitor.close());
+        console::write(
+            "partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed\n");
         cache::release(backing);
     }
     console::write(

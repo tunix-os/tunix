@@ -27,6 +27,9 @@ class Volume {
 public:
     long open(partition::Reader);
     Entry root() const;
+    uint32_t clusters() const { return clusters_; }
+    /// Scan the active FAT once for immutable/read-only allocation statistics.
+    long free_clusters(uint32_t&) const;
     long validate(const Entry&, uint32_t& clusters) const;
 
     // Kernel-owned sequential-read hint, tied to this volume and a validated

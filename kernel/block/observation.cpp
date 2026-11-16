@@ -34,6 +34,12 @@ uint64_t select(uint64_t lease, const partition::Entry& entry) {
     return registry.select(lease, entry);
 }
 
+void unselect(uint64_t id) {
+    if (!id) return;
+    LockedIrq guard(lock);
+    registry.unselect(id);
+}
+
 void filesystem(uint64_t id, unsigned type, uint64_t device) {
     if (!id)
         return;

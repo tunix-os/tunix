@@ -2808,3 +2808,15 @@ test-pty-uefi: check-qemu
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --expect 'keytest: ready>' \
 	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \
 	  --require 'tunix: userspace process and IRQ tests passed'
+
+.PHONY: test-fstab test-mount-fs test-mount-fs-uefi
+test: test-fstab
+test-fstab: $(BUILD_DIR)/tests/fstab_test
+	$<
+$(BUILD_DIR)/tests/fstab_test: tests/fstab_test.cpp include/tunix/fstab.hpp include/tunix/mount.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude "$<" -o "$@"
+test-mount-fs test-mount-fs-uefi: root-test-images test-fstab
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --mount-fs \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/mount-results"

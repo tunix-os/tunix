@@ -8,12 +8,13 @@ The boot image layout remains unchanged. Ordinary boot uses embedded files;
 
 ## Ownership and concurrency
 
-A writable mount owns a generation-tagged exclusive **whole physical medium**.
-This deliberately excludes raw I/O, read-only aliases and other partitions on the
-same medium. Discovery and partition selection occur within that epoch. Cached
-admission closes before the backend ownership transition; failed admission rolls
-back without exposing aliases. Stale owner tokens cannot read, flush or release a
-new epoch. Failed publication retains poisoned cache/media ownership.
+Selected writable volumes share a generation-tagged physical-medium session.
+Nonoverlapping partitions coexist; overlapping claims and raw whole-medium IO
+remain excluded. Compatible repeated mounts reuse one filesystem/inode cache.
+Discovery/selection occur within the shared epoch, with one physical sector-mask
+router across the inode domains. Stale epochs cannot read, flush or release a
+new owner. Uncertain media failures retain the failed claim. See
+[mount administration](mount-filesystems.md) for user authority and lifetime.
 
 Namespace changes take the VFS topology writer. Each disk mount also has a
 sleepable lifecycle lock plus a file-ownership domain. Ext2 regular-file operations

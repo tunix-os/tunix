@@ -47,7 +47,12 @@ void boot_test() {
         auto nested = vfs::namespace_root(0xfaf0);
         require(bool(nested));
         vfs::MountBinding nested_binding;
-        require(nested_binding.attach(subdir, nested) == -TU_EBUSY);
+        require(!nested_binding.attach(subdir, nested));
+        vfs::Path nested_path;
+        require(!vfs::resolve(vfs::root(), "/mnt/subdir", nested_path) &&
+                nested_path.get() == nested.get());
+        nested_path.reset();
+        nested_binding.detach();
         const auto dirfd = vfs::open(*files, vfs::root(), "/mnt", TU_O_RDONLY | TU_O_DIRECTORY);
         vfs::File* directory = nullptr;
         require(dirfd >= 0 && !vfs::get(*files, dirfd, TU_RIGHT_READ, directory));

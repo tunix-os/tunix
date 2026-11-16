@@ -1,6 +1,7 @@
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/debug.hpp>
 #include <atomic>
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,7 @@ MountView* view(const Path& root, const Path& covered, uint64_t identity) {
     result->backing = root->node->mount;
     result->root = root.get();
     retain(*result->root);
+    ++result->backing->retained_views;
     result->covered = covered;
     result->identity = identity;
     result->destroy = [](MountView* value) {
@@ -66,6 +68,20 @@ Path child(Node* node, const Path& parent) {
 }
 
 int main() {
+    const auto first_identity = new_filesystem_identity();
+    assert(first_identity >= (uint64_t(1) << 32));
+    std::vector<uint64_t> identities(100000);
+    std::vector<std::thread> identity_workers;
+    for (unsigned n = 0; n < 8; ++n)
+        identity_workers.emplace_back([&, n] {
+            for (unsigned i = n; i < identities.size(); i += 8)
+                identities[i] = new_filesystem_identity();
+        });
+    for (auto& worker : identity_workers) worker.join();
+    std::sort(identities.begin(), identities.end());
+    for (unsigned i = 0; i < identities.size(); ++i)
+        assert(identities[i] == first_identity + 1 + i);
+
     auto* mount = new Mount{};
     mount->destroy = destroy;
     auto* node = inode(mount);

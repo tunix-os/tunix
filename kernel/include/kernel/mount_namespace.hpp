@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/vfs_namespace.hpp>
+#include <tunix/mount.h>
 
 namespace kernel::vfs {
 struct MountNamespace;
@@ -22,9 +23,14 @@ uint64_t namespace_identity(const MountNamespace&);
 /// Return an owning root path in this exact attachment tree.
 Path namespace_root(MountNamespace&);
 long namespace_attach(MountNamespace&, const Path& covered, const Path& backing_root, Path& result,
-                      unsigned restrictions = 0);
+                      unsigned restrictions = 0, const Path& boundary = {});
 /// Withdraw an attachment; retained paths continue to pin its old backing.
 long namespace_detach(MountNamespace&, const Path& attachment);
+/** Normal user unmount: reject cwd/open/mapped paths in every propagated view.
+ * IO preparation is the caller's responsibility and runs before this transaction. */
+long namespace_unmount(MountNamespace&, const Path& attachment, const Path& boundary);
+long namespace_snapshot(MountNamespace&, tunix_mount_record*, unsigned capacity, unsigned& count);
+bool namespace_beneath(MountNamespace&, const Path& boundary, const Path& target);
 long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& result,
                        const security::Credentials* = nullptr, bool confined = false,
                        bool follow_final = true);
@@ -37,6 +43,8 @@ long namespace_path(MountNamespace&, const Path&, char*, size_t);
  */
 void namespace_retire_backing(Mount&, MountView** scratch);
 bool namespace_has_backing(Mount&);
+/// Trusted lookup of a live backing; returns an owning, unscoped root pin.
+Path namespace_backing(uint64_t filesystem);
 long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.
 
 enum class MountPropagation { private_mount, shared, slave, shared_slave };

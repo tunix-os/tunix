@@ -382,6 +382,9 @@ def run(args):
                                       network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget else 'isolated',
                                       size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
+            if args.mount_fs and n == 0:
+                import mount_fixture
+                mount_fixture.prepare(path, work)
             data.append(path)
         original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
         qmp, qtest = work / 'qmp', work / 'qtest'
@@ -478,8 +481,11 @@ def run(args):
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
                                    'partition-test: selective sync, completed dependencies and fallback closure passed' in text and
+                                   'partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed' in text and
                                    'vfs: grouped physical ownership, inactive overlap and subpage retirement passed' in text and
                                    'vfs: batched ownership rollback, pinned-range refusal and reclaim fallback passed' in text)
+                    if args.mount_fs and 'mount-test: FAILED' in text:
+                        raise RuntimeError('mount native fixture failed; see serial')
                     images_ready = (args.profile not in ('ext2', 'exec') or
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
                     busybox_ready = (not args.busybox_default or
@@ -648,6 +654,10 @@ def run(args):
                         else:
                             raw = (args.output / (label + '.ext2.raw')).resolve()
                             raw.write_bytes(path.read_bytes()[2048 * 512:])
+                            if args.mount_fs:
+                                import mount_fixture
+                                assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
+                                mount_fixture.verify(path, args.output)
                             if args.profile == 'root':
                                 (args.output / (label + '.data.img')).write_bytes(path.read_bytes())
                             result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
@@ -757,6 +767,7 @@ if __name__ == '__main__':
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--executables', type=Path)
     parser.add_argument('--root-source', type=Path)
+    parser.add_argument('--mount-fs', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')

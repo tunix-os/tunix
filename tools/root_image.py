@@ -89,6 +89,13 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/services').write_text('http 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
     for path in ('etc/network/resolver.conf', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
+    (tree / 'etc/fstab').write_text(
+        '# source target type options dump pass\n'
+        '# Initial root is selected by the boot profile; a / row validates it.\n'
+        '# UUID=<filesystem-uuid> /mnt/data ext2 defaults,noauto 0 0\n'
+        '# disk0p2 /mnt/shared fat32 rw,nosuid,nodev,noexec,nofail 0 0\n'
+        '# dump/pass are retained metadata; automatic fsck is not implemented.\n')
+    (tree / 'etc/fstab').chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     if packages:

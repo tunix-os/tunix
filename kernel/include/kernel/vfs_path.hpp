@@ -24,7 +24,7 @@ void release(MountView*);
  * A path owns its dentry and optional explicit mount view, keeping the inode,
  * ancestry, attachment and backing filesystem alive independently.
  * Copy under the publisher's lock; drop displaced paths after unlocking because
- * the final release can reclaim backend storage. No bind mounts are supported.
+ * the final release can reclaim backend storage. Only whole-filesystem roots may be attached; bind subtrees are unsupported.
  *
  * Owning location value: the same dentry in two views is not the same location.
  * Copy to retain ownership, move to transfer it, and use adopt only when handing

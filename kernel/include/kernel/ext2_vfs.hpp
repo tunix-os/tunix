@@ -14,6 +14,7 @@ public:
     Filesystem(const Filesystem&) = delete;
     Filesystem& operator=(const Filesystem&) = delete;
     long open(const partition::ReadOnlyView&, const partition::Entry&);
+    long open_readonly(const block::Device&, unsigned partition, bool nosuid = true);
     long open_writable(const block::Device&, unsigned partition, bool nosuid = true);
     long attach(const vfs::Path&);
 

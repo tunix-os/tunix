@@ -97,6 +97,14 @@ public:
         return 0;
     }
 
+    bool unselect(uint64_t id) {
+        auto* entry = find(id);
+        if (!entry || !advance()) return false;
+        entry->flags = entry->filesystem = 0;
+        entry->mount_device = 0;
+        return true;
+    }
+
     bool filesystem(uint64_t id, unsigned type, uint64_t device) {
         auto* entry = find(id);
         if (!entry || !(entry->flags & TU_PART_SELECTED) || !advance())
@@ -195,6 +203,7 @@ bool retain(uint64_t lease);
 void withdraw(uint64_t lease);
 uint64_t select(uint64_t lease, const partition::Entry&);
 void filesystem(uint64_t id, unsigned type, uint64_t mount_device);
+void unselect(uint64_t id);
 void mounted(uint64_t id, bool attached, bool root = false);
 void failed(uint64_t lease);
 long query(struct tunix_hardware_query&);

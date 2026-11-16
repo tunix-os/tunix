@@ -1,0 +1,61 @@
+"""Disposable same-medium ext2/FAT mount fixture; regular files only."""
+import struct
+import uuid
+import subprocess
+from pathlib import Path
+
+
+def prepare(image, work):
+    """Append one independent FAT32 volume; preserve every root-volume byte."""
+    image, work = Path(image), Path(work)
+    fat = work / 'mount-fat.raw'
+    with fat.open('wb') as output:
+        output.truncate(64 << 20)
+    subprocess.run(['mkfs.fat', '-F', '32', '-n', 'MOUNTFAT', str(fat)], check=True, capture_output=True)
+    first = (image.stat().st_size + (1 << 20) - 1) // (1 << 20) * 2048
+    content = fat.read_bytes()
+    with image.open('r+b') as disk:
+        disk.seek(446 + 16)
+        entry = bytearray(16)
+        entry[4] = 0x0c
+        struct.pack_into('<II', entry, 8, first, len(content) // 512)
+        disk.write(entry)
+        disk.seek(first * 512)
+        disk.write(content)
+    # The existing root image tool preserves the exact partition size in its MBR.
+    with image.open('rb') as disk:
+        disk.seek(454)
+        start, sectors = struct.unpack('<II', disk.read(8))
+        disk.seek(start * 512)
+        root = disk.read(sectors * 512)
+    extracted = work / 'mount-root.raw'
+    extracted.write_bytes(root)
+    root_uuid = str(uuid.UUID(bytes=root[1024+104:1024+120]))
+    fstab = work / 'fstab'
+    fstab.write_text(f'UUID={root_uuid} / ext2 rw 0 0\n'
+                     'LABEL=MOUNTFAT /mnt/startup fat32 rw,nosuid,nodev,noexec 0 0\n'
+                     'disk0p127 /mnt/missing ext2 nofail 0 0\n'
+                     'disk0p2 /mnt/noauto fat32 noauto 0 0\n')
+    for command in ('mkdir /mnt/startup', 'mkdir /mnt/noauto', 'rm /etc/fstab', f'write {fstab} /etc/fstab'):
+        subprocess.run(['debugfs', '-w', '-R', command, str(extracted)], check=True, capture_output=True)
+    marker = work / 'mount-test.txt'
+    marker.write_text('same-medium ext2/FAT mount fixture\n')
+    subprocess.run(['debugfs', '-w', '-R', f'write {marker} /etc/mount-test', str(extracted)], check=True, capture_output=True)
+    with image.open('r+b') as disk:
+        disk.seek(start * 512)
+        disk.write(extracted.read_bytes())
+
+
+def verify(image, output):
+    with Path(image).open('rb') as disk:
+        disk.seek(446 + 16 + 8)
+        first, count = struct.unpack('<II', disk.read(8))
+        disk.seek(first * 512)
+        raw = Path(output) / 'mount-fat.raw'
+        raw.write_bytes(disk.read(count * 512))
+    checked = subprocess.run(['fsck.fat', '-n', str(raw)], capture_output=True)
+    (Path(output) / 'mount-fat.fsck.txt').write_bytes(checked.stdout + checked.stderr)
+    assert checked.returncode == 0, checked.stdout.decode(errors='replace')
+    saved = subprocess.check_output(['mtype', '-i', str(raw), '::/persistent.txt'])
+    assert saved == b'mount persistence\n', saved
+    raw.unlink()

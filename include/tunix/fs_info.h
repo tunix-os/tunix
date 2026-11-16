@@ -10,7 +10,7 @@ enum { TU_FS_READONLY = 1, TU_FS_NOSUID = 2, TU_FS_NODEV = 4, TU_FS_NOEXEC = 8 }
 struct tunix_fs_info {
     uint64_t block_bytes, fragment_bytes;           ///< Preferred IO unit and count unit, bytes.
     uint64_t blocks, blocks_free, blocks_available; ///< Total/free/non-reserved units.
-    uint64_t inodes, inodes_free, inodes_available; ///< Allocation snapshot; not reservations.
+    uint64_t inodes, inodes_free, inodes_available; ///< Allocation snapshot; UINT64_MAX if no fixed pool.
     uint64_t filesystem, flags, name_max; ///< Boot-local ID, attachment policies, name limit.
     char type[16]; ///< NUL-terminated descriptive backend name, not a driver identity.
 };

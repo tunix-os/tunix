@@ -70,7 +70,8 @@ long path_scoped_locked(const MountTopology&, const Path&, char*, size_t);
 
 // Kernel mount publication only. This is not a userspace unmount operation:
 // detach preserves existing pins, and the filesystem owner still retires children
-// and cache/backing. A mount has one publication lifetime and no bind aliases.
+// and cache/backing. Legacy bindings have one publication lifetime; scoped
+// filesystem aliases instead use independently retained MountViews.
 // Boot-only publication before process creation. Keeps embedded recovery and devfs.
 long publish_boot_root(const Path&);
 void disk_root_boot();

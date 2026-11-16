@@ -3,6 +3,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/file_pages.hpp>
+#include <kernel/partition_media.hpp>
 #include <kernel/block_cache.hpp>
 #include <kernel/partition_view.hpp>
 #include <kernel/user_memory.hpp>
@@ -936,7 +937,7 @@ uint64_t Domain::base() const {
 }
 
 uint64_t Domain::epoch() const {
-    return writer ? writer->owner_ : 0;
+    return writer ? writer->owner_ : reader ? reader->owner_ : 0;
 }
 
 void Domain::lock() {
@@ -972,8 +973,12 @@ Domain::~Domain() {
         auto& b = *backing();
         if (!b.writeback.lock())
             debug::panic("file-cache", "domain detach context");
-        b.owned_sectors = nullptr;
-        b.mask_context = nullptr;
+        if (writer->volume_)
+            partition::volume_domain(*writer->volume_, nullptr);
+        else {
+            b.owned_sectors = nullptr;
+            b.mask_context = nullptr;
+        }
         b.writeback.unlock();
         writer->files = nullptr;
     }
@@ -986,12 +991,16 @@ void Domain::bind(partition::WritableView& view, thread::Mutex& reservation) {
     auto& b = *backing();
     if (!b.writeback.lock())
         debug::panic("file-cache", "domain bind context");
-    if (b.mask_context)
-        debug::panic("file-cache", "duplicate writable domain");
-    b.mask_context = this;
-    b.owned_sectors = [](void* p, uint64_t page) {
-        return static_cast<Domain*>(p)->owned_mask(page);
-    };
+    if (view.volume_)
+        partition::volume_domain(*view.volume_, this);
+    else {
+        if (b.mask_context)
+            debug::panic("file-cache", "duplicate writable domain");
+        b.mask_context = this;
+        b.owned_sectors = [](void* p, uint64_t page) {
+            return static_cast<Domain*>(p)->owned_mask(page);
+        };
+    }
     b.writeback.unlock();
 }
 

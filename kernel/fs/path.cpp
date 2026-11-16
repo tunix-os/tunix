@@ -20,6 +20,17 @@ bool decrement(unsigned& count) {
 }
 }
 
+uint64_t new_filesystem_identity() {
+    static uint64_t next = uint64_t(1) << 32;
+    auto value = __atomic_load_n(&next, __ATOMIC_RELAXED);
+    do {
+        if (value == UINT64_MAX)
+            return 0;
+    } while (!__atomic_compare_exchange_n(&next, &value, value + 1, false, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
+    return value;
+}
+
 void retain(Mount& mount) {
     increment(mount.references);
 }
@@ -39,9 +50,14 @@ void release(MountView* view) {
         auto* covered_view = view->covered.view_;
         view->covered.entry_ = nullptr;
         view->covered.view_ = nullptr;
+        const auto notify = view->backing->view_retired;
+        if (!__atomic_fetch_sub(&view->backing->retained_views, 1u, __ATOMIC_ACQ_REL))
+            debug::panic("vfs", "mount view accounting underflow");
         view->destroy(view);
         release(root);
         release(covered_entry);
+        if (notify)
+            notify();
         view = covered_view;
     }
 }

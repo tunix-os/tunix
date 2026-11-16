@@ -155,8 +155,8 @@ callbacks must provide their own external-content stability.
 The block adapter returns one shared, boot-owned metadata identity per registered
 device. It copies whole 4-KiB pages through the kernel block API and propagates
 ATA cache flush. Its freeze callbacks acquire/release physical-media read leases;
-`ReadOnlyView` and its slices hold frozen owners. Device sector counts must be
-page-aligned. Writable mounts acquire exclusive whole-medium epochs and share
+Whole-disk `ReadOnlyView` and its slices hold frozen owners; selected partition
+views share the medium session. Device sector counts must be page-aligned. Writable volumes acquire disjoint leases within a shared medium epoch and share
 the physical cache identity; see [writable filesystems](writable-filesystems.md).
 This adapter grants no userspace raw disk authority.
 

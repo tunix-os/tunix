@@ -1,4 +1,5 @@
 #include <kernel/file_pages.hpp>
+#include <kernel/block_observation.hpp>
 #include <kernel/metadata_cache.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/buffered_io.hpp>
@@ -57,6 +58,8 @@ struct State {
     file_pages::Domain files;
     uint8_t write_buffer[65536]{}; // Serialized by mutations; never a kernel-stack allocation.
     bool writable = false;
+    bool free_valid = false;
+    uint32_t readonly_free = 0;
     power::Storage power_storage{this};
     bool power_ready = false;
     unsigned orphans = 0; // Retained unlinked inodes must retire before a clean power-off.
@@ -137,7 +140,6 @@ struct Exclusive {
     }
 };
 
-uint64_t next_device = 0x10000;
 
 struct Lock {
     thread::Mutex& mutex;
@@ -539,7 +541,9 @@ long make_path(State& s, const Entry& disk, const char* name, vfs::Dentry* paren
     }
     initialize_entry(*d, name, parent, *node);
     auto prepared = vfs::Path::adopt(&d->entry);
-    if (s.writable && parent) {
+    // Stable names are required for namespace covers on read-only media too.
+    // Short and long aliases converge on the same interned inode/dentry.
+    if (parent) {
         Lock lock(s.mutex);
         for (auto* p = s.entries; p; p = p->next)
             if (p->entry.parent == parent && p->entry.node == node) {
@@ -829,14 +833,63 @@ long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
     return 0;
 }
 
+long information(const vfs::Node& node, tunix_fs_info& out) {
+    auto& s = state(node);
+    Shared io(s);
+    Lock index(s.mutex);
+    if (!s.writable && !s.free_valid) {
+        if (auto error = s.volume().free_clusters(s.readonly_free))
+            return error;
+        s.free_valid = true;
+    }
+    out.block_bytes = out.fragment_bytes = s.volume().cluster_bytes();
+    out.blocks = s.volume().clusters();
+    out.blocks_free = out.blocks_available =
+        s.writable ? s.mutator.free_clusters() : s.readonly_free;
+    // FAT has no fixed inode pool. UINT64_MAX explicitly means unavailable,
+    // rather than inventing a zero-capacity pool or a Unix ownership model.
+    out.inodes = out.inodes_free = out.inodes_available = UINT64_MAX;
+    out.name_max = name_limit;
+    out.flags = s.writable ? 0 : TU_FS_READONLY;
+    __builtin_memcpy(out.type, "fat32", 6);
+    return 0;
+}
+
+long can_unmount(const vfs::Node& node) {
+    auto& s = state(node);
+    if (!s.mutex.try_lock())
+        return -TU_EBUSY;
+    long error =
+        __atomic_load_n(&s.mount.references, __ATOMIC_ACQUIRE) == s.count + 1 ? 0 : -TU_EBUSY;
+    for (auto* bucket : s.buckets)
+        for (auto* n = bucket; n; n = n->next) {
+            unsigned owners = 1 + unsigned(s.mount.root->node == &n->node);
+            for (auto* d = s.entries; d; d = d->next)
+                owners += d->entry.node == &n->node;
+            if (__atomic_load_n(&n->node.references, __ATOMIC_ACQUIRE) != owners)
+                error = -TU_EBUSY;
+        }
+    s.mutex.unlock();
+    return error;
+}
+
+long synchronize(const vfs::Node& node) {
+    auto& s = state(node);
+    Exclusive io(s);
+    return s.writable ? s.mutator.sync() : 0;
+}
+
 const vfs::Mutations mutations{create, remove, nullptr, rename, nullptr};
 const vfs::Filesystem operations{.name = "fat32",
                                  .lookup = lookup,
                                  .entry = enumerate,
                                  .mountable = true,
-                                 .mountpoints = false,
+                                 .mountpoints = true,
                                  .metadata = metadata,
-                                 .mutations = &mutations};
+                                 .mutations = &mutations,
+                                 .information = information,
+                                 .sync_backing = synchronize,
+                                 .can_unmount = can_unmount};
 }
 
 Filesystem::~Filesystem() {
@@ -850,8 +903,18 @@ long Filesystem::open(const partition::ReadOnlyView& disk, const partition::Entr
     if (!s)
         return -TU_ENOMEM;
     s->mount.attached = false;
+    s->mount.publication_changed = [](vfs::Mount& mount) {
+        block::observation::mounted(mount.storage_observation,
+                                    mount.published_views || mount.attached,
+                                    mount.published_roots || (mount.attached && !mount.covered));
+    };
     s->mount.filesystem = &operations;
-    s->mount.device = __atomic_fetch_add(&next_device, uint64_t(1), __ATOMIC_RELAXED);
+    s->mount.device = vfs::new_filesystem_identity();
+    if (!s->mount.device) {
+        s->~State();
+        memory::deallocate(s);
+        return -TU_EOVERFLOW;
+    }
     s->mount.destroy = [](vfs::Mount* mount) {
         auto* object = reinterpret_cast<State*>(mount);
         object->~State();
@@ -883,11 +946,21 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
     if (!s)
         return -TU_ENOMEM;
     s->mount.attached = false;
+    s->mount.publication_changed = [](vfs::Mount& mount) {
+        block::observation::mounted(mount.storage_observation,
+                                    mount.published_views || mount.attached,
+                                    mount.published_roots || (mount.attached && !mount.covered));
+    };
     s->policy = policy;
     s->mount.nosuid = true;
     s->mount.read_only = false;
     s->mount.filesystem = &operations;
-    s->mount.device = __atomic_fetch_add(&next_device, uint64_t(1), __ATOMIC_RELAXED);
+    s->mount.device = vfs::new_filesystem_identity();
+    if (!s->mount.device) {
+        s->~State();
+        memory::deallocate(s);
+        return -TU_EOVERFLOW;
+    }
     s->mount.destroy = [](vfs::Mount* p) {
         auto* s = reinterpret_cast<State*>(p);
         s->~State();
@@ -931,24 +1004,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
         return -TU_ENOSPC;
     }
 
-    struct Discovery {
-        partition::Workspace workspace;
-        partition::Catalog catalog;
-    };
-
-    auto* discovery = allocate<Discovery>();
-    long error = discovery ? s->writer.open_disk(device) : -TU_ENOMEM;
-    if (!error &&
-        s->writer.discover(discovery->workspace, discovery->catalog) != partition::Error::none)
-        error = -TU_EINVAL;
-    if (!error) {
-        const partition::Entry* selected = nullptr;
-        for (unsigned i = 0; i < discovery->catalog.count; ++i)
-            if (discovery->catalog.entries[i].number == number)
-                selected = &discovery->catalog.entries[i];
-        error = selected ? s->writer.select(*selected) : -TU_ENOENT;
-    }
-    memory::deallocate(discovery);
+    long error = s->writer.open_partition(device, number);
     if (!error)
         s->files.bind(s->writer, s->mutations);
     if (!error) {
@@ -985,6 +1041,19 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
         s->power_ready = true;
     }
     return 0;
+}
+
+long Filesystem::open_readonly(const block::Device& device, unsigned number) {
+    partition::ReadOnlyView view;
+    if (auto error = view.open_partition(device, number))
+        return error;
+    partition::Entry entry{};
+    entry.sectors = view.reader().sectors;
+    const auto error = open(view, entry);
+    if (!error)
+        state_->mount.storage_observation =
+            state_->view.describe_filesystem(TU_FS_FAT32, state_->mount.device);
+    return error;
 }
 
 long Filesystem::attach(const vfs::Path& covered) {

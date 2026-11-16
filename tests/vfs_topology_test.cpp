@@ -47,6 +47,7 @@ MountView* view(Backing& backing, const Path& covered, uint64_t identity) {
     result->backing = &backing.mount;
     result->root = &backing.root;
     retain(*result->root);
+    ++result->backing->retained_views;
     result->covered = covered;
     result->identity = identity;
     result->destroy = [](MountView* value) {

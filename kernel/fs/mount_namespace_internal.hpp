@@ -21,7 +21,7 @@ void unregister_space(MountNamespace&);
 void drop_groups(MountNamespace&);
 bool try_retain(MountNamespace&);
 MountView* make_view(const Path&, const Path&, unsigned restrictions);
-long attach(MountNamespace&, const Path&, const Path&, Path&, unsigned restrictions);
-long detach(MountNamespace&, const Path&);
+long attach(MountNamespace&, const Path&, const Path&, Path&, unsigned restrictions, const Path& boundary);
+long detach(MountNamespace&, const Path&, bool busy = false, const Path& boundary = {});
 }
 }

@@ -354,7 +354,8 @@ void observe_read(Object&, uint64_t start, uint64_t end, uint64_t limit, uint64_
 // Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
 // state, and retain the backend owner until clean final release. No implicit flush.
 long claim(Object&, uint64_t& owner);
-long unclaim(Object&, uint64_t owner);
+/// wait_writeback waits for the mutex only; pinned/dirty pages still refuse.
+long unclaim(Object&, uint64_t owner, bool wait_writeback = false);
 void poison(Object&, long error);
 // Admission returns EBUSY rather than waiting for a concurrent writeback owner.
 // First admission excludes backend mutations, refuses pinned/dirty/failed pages,

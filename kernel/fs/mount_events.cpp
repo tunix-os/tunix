@@ -240,6 +240,23 @@ long capture(Plan& plan, MountNamespace& source, const Path& path, bool attachin
     return 0;
 }
 
+bool beneath(const MountTopology& table, const Path& boundary, const Path& target) {
+    if (!boundary)
+        return true; // Trusted callers retain their existing API.
+    if (!table.contains(boundary.view()) || !table.contains(target.view()))
+        return false;
+    auto at = target;
+    for (unsigned depth = 0; at && depth < TU_PATH_MAX; ++depth) {
+        if (at.same_location(boundary))
+            return true;
+        auto parent = table.parent(at);
+        if (at.same_location(parent))
+            break;
+        at = static_cast<Path&&>(parent);
+    }
+    return false;
+}
+
 long validate(Plan& plan, bool attaching) {
     if (epoch != plan.captured_epoch)
         return -TU_EAGAIN;
@@ -274,7 +291,7 @@ long validate(Plan& plan, bool attaching) {
 }
 
 long attach(MountNamespace& source, const Path& covered, const Path& root, Path& result,
-            unsigned restrictions) {
+            unsigned restrictions, const Path& boundary) {
     if ((restrictions & ~mount_restriction_mask) || result || !covered || !root ||
         !directory(*root) || root.get() != root->node->mount->root)
         return -TU_EINVAL;
@@ -307,6 +324,8 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
         Locks locks(plan);
         if (auto error = validate(plan, true))
             return error;
+        if (!beneath(source.topology, boundary, covered))
+            return -TU_EPERM;
         unsigned built = 0;
         while (built < plan.group_count) {
             const auto before = built;
@@ -345,7 +364,7 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
     return 0;
 }
 
-long detach(MountNamespace& source, const Path& attachment) {
+long detach(MountNamespace& source, const Path& attachment, bool busy, const Path& boundary) {
     if (!attachment || !attachment.view() || attachment.get() != attachment.view()->root)
         return -TU_EINVAL;
     unsigned capacity;
@@ -368,6 +387,33 @@ long detach(MountNamespace& source, const Path& attachment) {
         Locks locks(plan);
         if (auto error = validate(plan, false))
             return error;
+        if (!beneath(source.topology, boundary, attachment))
+            return -TU_EPERM;
+        if (busy) {
+            for (unsigned i = 0; i < plan.count; ++i) {
+                auto* view = plan.members[i].location.view();
+                // Publication + plan + the caller's origin path. Extra pins
+                // include open descriptions, cwd, images and concurrent walks.
+                const unsigned expected = 2 + unsigned(i == plan.origin);
+                if (__atomic_load_n(&view->references, __ATOMIC_ACQUIRE) != expected)
+                    return -TU_EBUSY;
+            }
+        }
+        if (busy) {
+            auto* backing = attachment.view()->backing;
+            unsigned live = 0;
+            for (auto* space : spaces)
+                if (space)
+                    for (unsigned i = 0; i < MountTopology::capacity; ++i)
+                        if (auto* view = space->topology.borrow(i);
+                            view && view->backing == backing)
+                            ++live;
+            if (live == plan.count &&
+                __atomic_load_n(&backing->retained_views, __ATOMIC_ACQUIRE) == plan.count &&
+                backing->filesystem->can_unmount)
+                if (auto error = backing->filesystem->can_unmount(*attachment->node))
+                    return error;
+        }
         for (unsigned i = 0; i < plan.count; ++i) {
             auto& member = plan.members[i];
             auto* view = member.location.view();
@@ -539,5 +585,17 @@ bool namespace_has_backing(Mount& backing) {
                 if (auto* view = space->topology.borrow(i); view && view->backing == &backing)
                     return true;
     return false;
+}
+}
+
+namespace kernel::vfs {
+Path namespace_backing(uint64_t device) {
+    NamespaceRead admission;
+    for (auto* space : mount_detail::spaces)
+        if (space)
+            for (unsigned i = 0; i < MountTopology::capacity; ++i)
+                if (auto* view = space->topology.borrow(i); view && view->backing->device == device)
+                    return Path(view->root);
+    return {};
 }
 }

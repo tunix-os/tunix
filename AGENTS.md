@@ -1786,7 +1786,8 @@ acquires the block media read lease, refuses pinned/dirty/failed cache state, an
 invalidates clean pages before first publication. Further owners share the epoch;
 last-owner thaw releases admission. Keep derived inode/file/cache backing's view
 alive until final reclamation. All partitions share the physical-disk gate;
-read-only aliases may coexist; writable mounts exclusively own the whole medium.
+whole-disk read-only aliases may coexist; selected filesystem volumes instead
+share one physical epoch through nonoverlapping leases (docs/mount-filesystems.md).
 The gate cannot constrain external host writers or replace hardware isolation.
 
 `MediaGate` lives in the registered block layer. Write/flush admission is charged
@@ -2887,3 +2888,25 @@ get_transfer/drop_transfer balance both; move the owning record into a queue,
 and drop leases outside transport/table locks. Receiver installation adds its
 own descriptor owner; peek retains the queued original. Operation pins still do
 not delay close_last. Preserve this distinction for PTY/network endpoint lifetime.
+
+## Native filesystem administration
+
+Read docs/mount-filesystems.md before changing TU_MOUNT_CONTROL, fstab or df.
+Mount grants are separate from TU_NAMESPACE inspect/copy/join handles. Preserve
+namespace/subtree/volume attenuation, additive restrictions, mandatory CLOEXEC
+and outer FD rights through delegation/SCM_RIGHTS. Recheck target ancestry inside
+publication, after fallible preparation outside topology locks. Source probing is
+an explicit administrative action; passive hardware queries never scan disks.
+Selected partition leases share a single physical cache/epoch and aggregate
+canonical-sector masks across inode domains. Raw whole-disk claims still exclude
+selected volumes. Compatible attachments share one filesystem instance. Normal
+unmount checks each propagated view; final backing checks include inode/VM pins.
+Retained foreign directory views must keep lookup working after namespace exit;
+collect managed owners only after retained_views reaches zero. Final reclamation
+and disk IO run outside topology exclusion on migratable work. Keep cache/media
+claims on uncertain cleanup, but do not poison media for parser/OOM/transient
+admission failures. Init and mount -a use the same fully preflighted six-field
+fstab parser. Root rows validate the selected boot root. df observes without sync;
+FAT inode counts are explicitly unavailable. Run test-fstab, test-partition-io,
+test-mount-fs[-uefi] with both IOMMU vendors, host/native userspace, required/AUTO/
+masked service profiles, LTO mount coverage and root/power regressions sequentially.

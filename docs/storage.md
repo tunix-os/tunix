@@ -136,7 +136,8 @@ reader. The caller supplies scratch storage. A production `ReadOnlyView` enforce
 stable media during discovery; other reader providers must supply equivalent
 stability. Only a complete successful scan replaces the output catalog; errors
 leave the prior result intact. A catalog is descriptive and grants no device or
-mount authority. Normal boot does not automatically scan or mount data disks.
+mount authority. Normal boot selects its configured root; userspace can explicitly probe/mount
+additional volumes or apply `/etc/fstab` through [mount administration](mount-filesystems.md).
 
 The supported profile is four primary MBR entries or GPT 1.0 with 92-byte headers,
 128-byte entries and at most 128 slots. Logical sectors may be 512 or 4096 bytes.
@@ -180,14 +181,17 @@ epoch without invalidating pages again. Cached writable pointers are denied whil
 frozen; `cache::flush` returns EROFS without recording a sticky failure. Closing
 the last owner thaws the cache and releases media admission. All file/inode/cache
 backing derived from a mounted filesystem must retain its owning view until
-final reclamation. The gate currently covers the entire disk, so even disjoint
-partition writes are excluded. Multiple read-only views may coexist.
+final reclamation. Whole-disk frozen views still exclude writes to every partition. Selected
+`open_partition` views instead use shared-medium sessions, allowing readonly and
+writable filesystems on disjoint extents without duplicate physical caches.
 
-These views expose no writes, raw userspace handles or filesystem mounts. They do
-enforce raw block/cache write exclusion for their lifetime. WritableView now supplies exclusive whole-medium writable admission and partition
-selection. Concurrent disjoint writable partitions, external media replacement and
-hotplug remain future work. Hardware ownership/IOMMU isolation must already be
-established; a software read lease cannot constrain an external host writer.
+WritableView::open_disk retains exclusive whole-medium admission for trusted raw
+fixtures. Filesystem factories use selected volume leases and aggregate inode
+sector masks across domains, including shared boundary pages. See
+[mount administration](mount-filesystems.md) for authority, instance lifetime and
+normal unmount. These APIs expose no raw userspace handles. External media
+replacement and hotplug remain future work. Hardware ownership/IOMMU isolation
+must already be established; software leases cannot constrain an external writer.
 
 `make test-partition` runs the production parser with ASan/UBSan and kernel flags,
 using independent Python/zlib fixtures, malformed tables, checksummed semantic

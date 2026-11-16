@@ -10,7 +10,8 @@ typedef uint64_t fsfilcnt_t;
 
 /** Current allocation counts. f_bavail excludes filesystem-reserved blocks even
  * for root. Namespace restrictions are additive; queries do not synchronize IO.
- * Unknown backends fail with ENOTSUP rather than inventing free-space counts. */
+ * Unknown backends fail with ENOTSUP rather than inventing free-space counts.
+ * Filesystems without fixed inode pools use UINT64_MAX for inode counts. */
 struct statvfs {
     unsigned long f_bsize, f_frsize;
     fsblkcnt_t f_blocks, f_bfree, f_bavail;

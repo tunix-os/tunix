@@ -1,5 +1,6 @@
 #include <kernel/storage_profile.hpp>
 #include <kernel/file_pages.hpp>
+#include <kernel/block_observation.hpp>
 #include <kernel/metadata_cache.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/buffered_io.hpp>
@@ -127,7 +128,6 @@ struct Exclusive {
     }
 };
 
-uint64_t next_device = 0x20000;
 
 struct Lock {
     thread::Mutex& mutex;
@@ -964,7 +964,9 @@ long make_path(State& s, const Inode& disk, const char* name, vfs::Dentry* paren
     }
     initialize_entry(*d, name, parent, *node);
     auto prepared = vfs::Path::adopt(&d->entry);
-    if (s.writable && parent) {
+    // Read-only mounts need the same stable name identity as writable ones:
+    // namespace covers and retained directory FDs must find the same dentry.
+    if (parent) {
         Lock lock(s.mutex);
         for (auto* p = s.entries; p; p = p->next)
             if (p->entry.parent == parent && same_name(p->name, name)) {
@@ -1303,6 +1305,30 @@ long acl(vfs::Node& target, bool defaults, security::PosixAcl& value, bool set, 
     return 0;
 }
 
+long can_unmount(const vfs::Node& node) {
+    auto& s = state(node);
+    if (!s.mutex.try_lock())
+        return -TU_EBUSY;
+    long error =
+        __atomic_load_n(&s.mount.references, __ATOMIC_ACQUIRE) == s.count + 1 ? 0 : -TU_EBUSY;
+    for (auto* bucket : s.buckets)
+        for (auto* n = bucket; n; n = n->next) {
+            unsigned owners = 1 + unsigned(s.mount.root->node == &n->node);
+            for (auto* d = s.entries; d; d = d->next)
+                owners += d->entry.node == &n->node;
+            if (__atomic_load_n(&n->node.references, __ATOMIC_ACQUIRE) != owners)
+                error = -TU_EBUSY;
+        }
+    s.mutex.unlock();
+    return error;
+}
+
+long synchronize(const vfs::Node& node) {
+    auto& s = state(node);
+    Exclusive io(s);
+    return s.writable ? s.mutator.sync() : 0;
+}
+
 const vfs::Mutations mutations{create, remove, link, rename, attributes};
 
 long information(const vfs::Node& node, tunix_fs_info& out) {
@@ -1346,12 +1372,12 @@ long information(const vfs::Node& node, tunix_fs_info& out) {
     return 0;
 }
 
-const vfs::Filesystem operations{"ext2",    lookup,     enumerate, true,       false,
-                                 authorize, metadata,   readlink,  image_read, image_begin,
-                                 image_end, &mutations, acl, information};
-const vfs::Filesystem writable_operations{"ext2",    lookup,     enumerate, true,       true,
-                                          authorize, metadata,   readlink,  image_read, image_begin,
-                                          image_end, &mutations, acl, information};
+const vfs::Filesystem operations{
+    "ext2",     lookup,      enumerate, true,       true, authorize,   metadata,    readlink,
+    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount};
+const vfs::Filesystem writable_operations{
+    "ext2",     lookup,      enumerate, true,       true, authorize,   metadata,    readlink,
+    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount};
 }
 
 Filesystem::~Filesystem() {
@@ -1365,8 +1391,18 @@ long Filesystem::open(const partition::ReadOnlyView& disk, const partition::Entr
     if (!s)
         return -TU_ENOMEM;
     s->mount.attached = false;
+    s->mount.publication_changed = [](vfs::Mount& mount) {
+        block::observation::mounted(mount.storage_observation,
+                                    mount.published_views || mount.attached,
+                                    mount.published_roots || (mount.attached && !mount.covered));
+    };
     s->mount.filesystem = &operations;
-    s->mount.device = __atomic_fetch_add(&next_device, uint64_t(1), __ATOMIC_RELAXED);
+    s->mount.device = vfs::new_filesystem_identity();
+    if (!s->mount.device) {
+        s->~State();
+        memory::deallocate(s);
+        return -TU_EOVERFLOW;
+    }
     s->mount.destroy = [](vfs::Mount* p) {
         auto* s = reinterpret_cast<State*>(p);
         s->~State();
@@ -1401,10 +1437,20 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
     if (!s)
         return -TU_ENOMEM;
     s->mount.attached = false;
+    s->mount.publication_changed = [](vfs::Mount& mount) {
+        block::observation::mounted(mount.storage_observation,
+                                    mount.published_views || mount.attached,
+                                    mount.published_roots || (mount.attached && !mount.covered));
+    };
     s->mount.nosuid = nosuid;
     s->mount.read_only = false;
     s->mount.filesystem = &writable_operations;
-    s->mount.device = __atomic_fetch_add(&next_device, uint64_t(1), __ATOMIC_RELAXED);
+    s->mount.device = vfs::new_filesystem_identity();
+    if (!s->mount.device) {
+        s->~State();
+        memory::deallocate(s);
+        return -TU_EOVERFLOW;
+    }
     s->mount.destroy = [](vfs::Mount* p) {
         auto* s = reinterpret_cast<State*>(p);
         s->~State();
@@ -1447,24 +1493,7 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
         return -TU_ENOSPC;
     }
 
-    struct Discovery {
-        partition::Workspace workspace;
-        partition::Catalog catalog;
-    };
-
-    auto* discovery = allocate<Discovery>();
-    long error = discovery ? s->writer.open_disk(device) : -TU_ENOMEM;
-    if (!error &&
-        s->writer.discover(discovery->workspace, discovery->catalog) != partition::Error::none)
-        error = -TU_EINVAL;
-    if (!error) {
-        const partition::Entry* selected = nullptr;
-        for (unsigned i = 0; i < discovery->catalog.count; ++i)
-            if (discovery->catalog.entries[i].number == number)
-                selected = &discovery->catalog.entries[i];
-        error = selected ? s->writer.select(*selected) : -TU_ENOENT;
-    }
-    memory::deallocate(discovery);
+    long error = s->writer.open_partition(device, number);
     if (!error) {
         s->files.bind(s->writer, s->mutations);
         s->files.metadata_dependencies = !TUNIX_FS_SYNC;
@@ -1516,6 +1545,21 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
         s->power_ready = true;
     }
     return 0;
+}
+
+long Filesystem::open_readonly(const block::Device& device, unsigned number, bool nosuid) {
+    partition::ReadOnlyView view;
+    if (auto error = view.open_partition(device, number))
+        return error;
+    partition::Entry entry{};
+    entry.sectors = view.reader().sectors;
+    const auto error = open(view, entry);
+    if (!error)
+        state_->mount.nosuid = nosuid;
+    if (!error)
+        state_->mount.storage_observation =
+            state_->view.describe_filesystem(TU_FS_EXT2, state_->mount.device);
+    return error;
 }
 
 long Filesystem::attach(const vfs::Path& covered) {

@@ -2,6 +2,7 @@
 #include <kernel/vfs_path.hpp>
 #include <stddef.h>
 #include <tunix/abi.h>
+#include <tunix/fs_info.h>
 
 namespace kernel::thread {
 class Mutex;
@@ -48,6 +49,10 @@ struct Mount {
     Mount* legacy_next = nullptr;     ///< Borrowed legacy publication registry; ancestry protected.
     bool nosuid = true; ///< Privileged exec needs explicit mount policy, never stored bits alone.
     MountAncestry* ancestry = nullptr; ///< Lazily published before the first scoped view.
+    unsigned retained_views = 0; ///< Atomic: published, detached and prepared attachment objects.
+    void (*view_retired)() = nullptr; ///< Optional nonblocking reclamation hint; no borrowed arguments.
+    unsigned published_views = 0, published_roots = 0; ///< Ancestry-protected observation counts.
+    void (*publication_changed)(Mount&) = nullptr; ///< Nonblocking observation only; no IO/allocation.
 
 };
 
@@ -59,7 +64,27 @@ enum MountRestriction : unsigned {
     mount_restriction_mask = 15
 };
 
+/** Translate the internal attachment policy to the shared native/statvfs flag
+ * layout. Keep this conversion explicit: internal noexec/nodev bit order differs. */
+constexpr unsigned mount_information_flags(unsigned policy) {
+    return ((policy & mount_readonly) ? unsigned(TU_FS_READONLY) : 0u) |
+           ((policy & mount_nosuid) ? unsigned(TU_FS_NOSUID) : 0u) |
+           ((policy & mount_nodev) ? unsigned(TU_FS_NODEV) : 0u) |
+           ((policy & mount_noexec) ? unsigned(TU_FS_NOEXEC) : 0u);
+}
+
+/// Decode native/statvfs flags into the internal attachment policy.
+constexpr unsigned mount_policy_flags(unsigned flags) {
+    return ((flags & TU_FS_READONLY) ? unsigned(mount_readonly) : 0u) |
+           ((flags & TU_FS_NOSUID) ? unsigned(mount_nosuid) : 0u) |
+           ((flags & TU_FS_NODEV) ? unsigned(mount_nodev) : 0u) |
+           ((flags & TU_FS_NOEXEC) ? unsigned(mount_noexec) : 0u);
+}
+
 unsigned mount_restrictions(const Path&);
+/// Nonrecycled dynamic backing identity; zero means exhaustion. Boot fixtures
+/// use the reserved low 32-bit range. Attachments/clones reuse backing identity.
+uint64_t new_filesystem_identity();
 
 /**
  * One attachment can outlive its namespace publication through an open Path.
@@ -67,6 +92,9 @@ unsigned mount_restrictions(const Path&);
  * the exact parent attachment, not just its dentry. These ownership edges are
  * immutable after construction; a publisher separately owns visibility/state.
  * Legacy boot construction uses Mount's topology fields; process traversal uses views.
+ *
+ * Factories retain root and charge backing.retained_views exactly once before
+ * publication; final release balances both even for unpublished preparations.
  *
  * One exact namespace attachment, independently retained by paths and files.
  * Detach ends visibility, not object lifetime. A retired view is never republished

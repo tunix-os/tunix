@@ -1,7 +1,10 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/partition_media.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
 #include <tunix/abi.h>
+#include <kernel/heap.hpp>
+#include <new>
 
 namespace kernel::partition {
 ReadOnlyView::~ReadOnlyView() {
@@ -9,17 +12,24 @@ ReadOnlyView::~ReadOnlyView() {
 }
 
 void ReadOnlyView::reset() {
-    block::observation::withdraw(observation_);
-    observation_ = 0;
+    if (volume_) {
+        if (auto error = release_volume(*volume_)) {
+            abandon_volume(*volume_, error);
+        }
+        volume_ = nullptr;
+    } else {
+        block::observation::withdraw(observation_);
+        if (backing_) {
+            cache::drain_readahead(*backing_);
+            cache::thaw(*backing_);
+        }
+    }
+    observation_ = owner_ = selected_observation_ = 0;
     device_ = nullptr;
     auto* old = backing_;
     backing_ = nullptr;
     extent_ = {};
     sector_bytes_ = 0;
-    if (old) {
-        cache::drain_readahead(*old);
-        cache::thaw(*old);
-    }
     cache::release(old);
 }
 
@@ -45,8 +55,51 @@ long ReadOnlyView::open_disk(const block::Device& device) {
     return 0;
 }
 
+long ReadOnlyView::open_partition(const block::Device& device, unsigned number) {
+    if (backing_)
+        return -TU_EBUSY;
+    if (!device.geometry.writable || !device.geometry.flush) {
+        ReadOnlyView disk;
+        if (auto error = disk.open_disk(device))
+            return error;
+
+        struct Discovery {
+            Workspace work;
+            Catalog catalog;
+        };
+
+        void* storage = memory::allocate(sizeof(Discovery), alignof(Discovery));
+        if (!storage)
+            return -TU_ENOMEM;
+        auto* scratch = new (storage) Discovery{};
+        auto& catalog = scratch->catalog;
+        const auto found = disk.discover(scratch->work, catalog);
+        long result = found == Error::none ? -TU_ENOENT : -TU_EINVAL;
+        if (found == Error::none)
+            for (unsigned i = 0; i < catalog.count; ++i)
+                if (catalog.entries[i].number == number)
+                    result = disk.slice(catalog.entries[i], *this);
+        scratch->~Discovery();
+        memory::deallocate(scratch);
+        return result;
+    }
+    const auto error = acquire_volume(device, number, false, volume_, backing_, extent_, owner_,
+                                      observation_, selected_observation_);
+    if (!error) {
+        device_ = &device;
+        sector_bytes_ = device.geometry.sector_bytes;
+    }
+    return error;
+}
+
+uint64_t ReadOnlyView::describe_filesystem(unsigned type, uint64_t device) {
+    block::observation::filesystem(selected_observation_, type, device);
+    return selected_observation_;
+}
+
 Error ReadOnlyView::discover(Workspace& scratch, Catalog& output) {
-    if (!backing_ || extent_.offset || extent_.bytes != device_->geometry.sectors * sector_bytes_)
+    if (!backing_ || volume_ || extent_.offset ||
+        extent_.bytes != device_->geometry.sectors * sector_bytes_)
         return Error::invalid; // A slice is not the whole-disk discovery source.
     const auto error = partition::discover(reader(), scratch, output);
     uint64_t next = 0;
@@ -70,10 +123,11 @@ long ReadOnlyView::slice(const Entry& entry, ReadOnlyView& output) const {
     uint64_t absolute;
     if (!translate(extent_, relative.offset, relative.bytes, absolute))
         return -TU_EINVAL;
-    const auto error = cache::freeze(*backing_);
-    if (error)
+    if (volume_)
+        retain_volume(*volume_);
+    else if (const auto error = cache::freeze(*backing_))
         return error;
-    if (observation_ && !block::observation::retain(observation_)) {
+    if (!volume_ && observation_ && !block::observation::retain(observation_)) {
         cache::thaw(*backing_);
         return -TU_EOVERFLOW;
     }
@@ -83,6 +137,9 @@ long ReadOnlyView::slice(const Entry& entry, ReadOnlyView& output) const {
     output.backing_ = backing_;
     output.device_ = device_;
     output.observation_ = observation_;
+    output.volume_ = volume_;
+    output.owner_ = owner_;
+    output.selected_observation_ = selected_observation_;
     return 0;
 }
 
@@ -90,7 +147,7 @@ long ReadOnlyView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    return cache::read(*backing_, absolute, output, bytes, 0, extent_.offset + extent_.bytes);
+    return cache::read(*backing_, absolute, output, bytes, owner_, extent_.offset + extent_.bytes);
 }
 
 Reader ReadOnlyView::reader() const {
@@ -103,11 +160,16 @@ Reader ReadOnlyView::reader() const {
 
 namespace kernel::partition {
 WritableView::~WritableView() {
-    if (backing_ && close()) {
-        // A failed/uncertain writer is not a read-only mount. The boot-owned
-        // cache identity keeps the exclusive epoch and all dirty bytes retained.
-        cache::poison(*backing_, -TU_EIO);
-        block::observation::failed(observation_);
+    if (!backing_)
+        return;
+    if (const auto error = close()) {
+        if (volume_)
+            abandon_volume(*volume_, error);
+        else {
+            // Legacy abandoned whole-disk writers retain their uncertain epoch.
+            cache::poison(*backing_, error);
+            block::observation::failed(observation_);
+        }
         cache::release(backing_);
     }
 }
@@ -135,6 +197,19 @@ long WritableView::open_disk(const block::Device& device) {
     extent_ = {0, g.sectors * g.sector_bytes};
     sector_bytes_ = g.sector_bytes;
     return 0;
+}
+
+long WritableView::open_partition(const block::Device& device, unsigned number) {
+    if (backing_)
+        return -TU_EBUSY;
+    const auto error = acquire_volume(device, number, true, volume_, backing_, extent_, owner_,
+                                      observation_, selected_observation_);
+    if (!error) {
+        selected_ = true;
+        device_ = &device;
+        sector_bytes_ = device.geometry.sector_bytes;
+    }
+    return error;
 }
 
 Error WritableView::discover(Workspace& scratch, Catalog& output) {
@@ -174,7 +249,8 @@ long WritableView::read(uint64_t offset, void* output, size_t bytes) const {
     uint64_t absolute;
     if (!backing_ || (!output && bytes) || !translate(extent_, offset, bytes, absolute))
         return -TU_EINVAL;
-    if (files) return files->route_read(offset, output, bytes);
+    if (files)
+        return files->route_read(offset, output, bytes);
     return cache::read(*backing_, absolute, output, bytes, owner_, extent_.offset + extent_.bytes);
 }
 
@@ -194,7 +270,7 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes,
     if (files && files->metadata_dependencies && bytes) {
         if (dependency_owner && dependency_owner->domain == files) {
             dependency_owner->sync_ranges.add(absolute / 4096,
-                                               (absolute % 4096 + bytes + 4095) / 4096);
+                                              (absolute % 4096 + bytes + 4095) / 4096);
         } else {
             __atomic_store_n(&files->full_sync_required, true, __ATOMIC_RELEASE);
         }
@@ -207,7 +283,8 @@ long WritableView::begin_edit(unsigned pages) {
     if (pages > cache::maximum_capacity)
         return -TU_E2BIG;
     // A filesystem block may straddle two physical cache pages.
-    if (files) return files->reserve(pages * (extent_.offset % cache::page_size ? 2 : 1));
+    if (files)
+        return files->reserve(pages * (extent_.offset % cache::page_size ? 2 : 1));
     return backing_ ? cache::begin_publication(
                           *backing_, pages * (extent_.offset % cache::page_size ? 2 : 1), owner_)
                     : -TU_EINVAL;
@@ -229,9 +306,25 @@ long WritableView::close() {
     if (files)
         return -TU_EBUSY;
     cache::drain_readahead(*backing_);
-    if (auto error = flush()) {
+    const auto first = extent_.offset / 4096;
+    const auto count = (extent_.offset + extent_.bytes + 4095) / 4096 - first;
+    if (auto error = volume_ ? cache::flush_range(*backing_, first, count, owner_) : flush()) {
         block::observation::failed(observation_);
         return error;
+    }
+    if (volume_) {
+        if (auto error = release_volume(*volume_))
+            return error;
+        volume_ = nullptr;
+        auto* old = backing_;
+        backing_ = nullptr;
+        owner_ = observation_ = selected_observation_ = 0;
+        extent_ = {};
+        sector_bytes_ = 0;
+        selected_ = false;
+        device_ = nullptr;
+        cache::release(old);
+        return 0;
     }
     // Clear descriptive claims before another writer can acquire this medium.
     block::observation::withdraw(observation_);

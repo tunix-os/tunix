@@ -136,6 +136,7 @@ struct RealTimer {
 FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
 long enter_fs_context(FsContext&);
+long mount_control(uintptr_t request);
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output);
 void release_fs_context(FsContext*);
 

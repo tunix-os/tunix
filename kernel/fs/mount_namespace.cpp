@@ -94,6 +94,7 @@ MountView* allocate_view(const Path& root, const Path& covered, unsigned restric
     view->root = root.get();
     view->backing = root->node->mount;
     retain(*view->root);
+    __atomic_add_fetch(&view->backing->retained_views, 1u, __ATOMIC_RELEASE);
     view->covered = covered;
     view->destroy = [](MountView* value) {
         value->~MountView();
@@ -274,12 +275,66 @@ Path namespace_root(MountNamespace& space) {
 }
 
 long namespace_attach(MountNamespace& space, const Path& covered, const Path& root, Path& result,
-                      unsigned restrictions) {
-    return mount_detail::attach(space, covered, root, result, restrictions);
+                      unsigned restrictions, const Path& boundary) {
+    return mount_detail::attach(space, covered, root, result, restrictions, boundary);
 }
 
 long namespace_detach(MountNamespace& space, const Path& attachment) {
     return mount_detail::detach(space, attachment);
+}
+
+long namespace_unmount(MountNamespace& space, const Path& path, const Path& boundary) {
+    return mount_detail::detach(space, path, true, boundary);
+}
+
+bool namespace_beneath(MountNamespace& space, const Path& boundary, const Path& target) {
+    NamespaceRead lease(&space, boundary, target);
+    const auto& table = namespace_topology_locked(space);
+    if (!table.contains(boundary.view()) || !table.contains(target.view()))
+        return false;
+    auto at = target;
+    for (unsigned depth = 0; at && depth < TU_PATH_MAX; ++depth) {
+        if (at.same_location(boundary))
+            return true;
+        auto parent = table.parent(at);
+        if (at.same_location(parent))
+            break;
+        at = static_cast<Path&&>(parent);
+    }
+    return false;
+}
+
+long namespace_snapshot(MountNamespace& space, tunix_mount_record* rows, unsigned capacity,
+                        unsigned& count) {
+    // Caller allocates storage before taking the namespace lease. No backend IO
+    // or retained Path escapes this capture; reading the resulting FD is inert.
+    NamespaceRead lease(&space);
+    const auto& table = namespace_topology_locked(space);
+    if (capacity < table.size())
+        return -TU_ENOSPC;
+    count = 0;
+    for (unsigned i = 0; i < MountTopology::capacity; ++i) {
+        auto* view = table.borrow(i);
+        if (!view)
+            continue;
+        auto& row = rows[count++];
+        row = {};
+        row.namespace_id = namespace_identity(space);
+        row.attachment = view->identity;
+        row.filesystem = view->backing->device;
+        row.parent = view->covered ? view->covered.view()->identity : 0;
+        const Path root(*view, view->root);
+        row.options = mount_information_flags(mount_restrictions(root));
+        const auto* name = view->backing->filesystem->name;
+        unsigned n = 0;
+        while (name[n] && n + 1 < sizeof(row.type)) {
+            row.type[n] = name[n];
+            ++n;
+        }
+        if (auto bytes = path_scoped_locked(table, root, row.target, sizeof(row.target)); bytes < 0)
+            return bytes;
+    }
+    return 0;
 }
 
 long namespace_resolve(MountNamespace& space, const Path& base, const char* name, Path& result,

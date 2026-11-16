@@ -73,6 +73,10 @@ unsigned MountTopology::drain(MountView** retired) {
                 debug::panic("vfs", "mountpoint drain underflow");
             --slot.view->covered->mount_views;
         }
+        --slot.view->backing->published_views;
+        slot.view->backing->published_roots -= !slot.view->covered;
+        if (auto notify = slot.view->backing->publication_changed)
+            notify(*slot.view->backing);
         slot.view->publication = nullptr;
         retired[count++] = slot.view;
         slot = {};
@@ -147,6 +151,10 @@ long MountTopology::insert(MountView& view) {
     } else {
         root_ = &view;
     }
+    ++view.backing->published_views;
+    view.backing->published_roots += !view.covered;
+    if (auto notify = view.backing->publication_changed)
+        notify(*view.backing);
     ++count_;
     ++revision_;
     return 0;
@@ -185,6 +193,10 @@ long MountTopology::remove(MountView& view, MountView*& retired, bool final_reti
     --count_;
     if (revision_ != UINT64_MAX)
         ++revision_;
+    --view.backing->published_views;
+    view.backing->published_roots -= !view.covered;
+    if (auto notify = view.backing->publication_changed)
+        notify(*view.backing);
     view.publication = nullptr;
     retired = &view;
     return 0;

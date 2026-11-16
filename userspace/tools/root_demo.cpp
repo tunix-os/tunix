@@ -4,7 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
+extern "C" void mount_storage_tests();
+
 int main() {
+    mount_storage_tests();
     if (tunix_service_role() != TU_ROLE_NONE)
         return 1;
     struct stat root, dev;

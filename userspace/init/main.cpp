@@ -23,6 +23,8 @@ extern "C" void service_launch_tests();
 #include "../services/supervisor.hpp"
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
+extern "C" void mount_capability_tests();
+int mount_fstab(bool boot);
 extern "C" void compatibility_service_tests();
 extern "C" void service_stream_tests();
 extern "C" void sync_tests();
@@ -936,6 +938,7 @@ void vfs_tests() {
     }
     filesystem_context_tests();
     mount_namespace_tests();
+    mount_capability_tests();
     struct stat status;
     check(stat("/", &status) == 0 && S_ISDIR(status.st_mode), "root stat");
     check(stat("/dev/tty0", &status) == 0 && S_ISCHR(status.st_mode) && status.st_rdev,
@@ -1593,6 +1596,12 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
     print("power-test: invalid arguments and unprivileged/confined callers rejected\n");
 #endif
+    // Root selection is complete. Additional mounts precede services so each
+    // service captures the intended filesystem view. Keep PID 1 alive on errors
+    // and report the applied prefix for an administrator to repair explicitly.
+    const bool filesystems_ready = !mount_fstab(true);
+    if (!filesystems_ready)
+        print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
     auto terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
     check(terminal_pid > 0, "terminal service launch");
     unsigned terminal_wait = 0;
@@ -1645,7 +1654,7 @@ extern "C" int main(int argc, char** argv, char**) {
     struct stat disk_root;
     const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
 #if TUNIX_ROOT_BOOT_TEST
-    if (disk_root_active) {
+    if (disk_root_active && filesystems_ready) {
         auto child = fork();
         check(child >= 0, "root demo fork");
         if (!child) {
@@ -1813,10 +1822,10 @@ extern "C" int main(int argc, char** argv, char**) {
     service::Supervisor nic(TU_ROLE_NIC);
     bool nic_running = false;
 #if !TUNIX_IOMMU_USER_LAB
-    nic_running = !nic.start(5000);
+    nic_running = filesystems_ready && !nic.start(5000);
     if (nic_running) {
         print("init: signed NIC service ready; private ethernet directory available\n");
-    } else if (errno != ENODEV) {
+    } else if (filesystems_ready && errno != ENODEV) {
         printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
     }
 #endif
@@ -1832,7 +1841,7 @@ extern "C" int main(int argc, char** argv, char**) {
                                              0,
                                              {nic_running ? nic.scope() : -1, -1},
                                              0};
-    if (!tunix_service_start_network(&network_input, &network)) {
+    if (filesystems_ready && !tunix_service_start_network(&network_input, &network)) {
         pollfd ready{network.ready, POLLIN, 0};
         char marker = 0;
         network_running = poll(&ready, 1, 10000) == 1 && read(network.ready, &marker, 1) == 1 &&
@@ -1897,7 +1906,7 @@ extern "C" int main(int argc, char** argv, char**) {
                                   : "init: network context ready; loopback only\n")
                     : "init: network configuration failed; inspect with ip, no automatic retry\n");
         }
-    } else
+    } else if (filesystems_ready)
         printf("init: network launch failed errno=%d\n", errno);
 #endif
 #if TUNIX_N100_NIC_TEST
@@ -1912,17 +1921,17 @@ extern "C" int main(int argc, char** argv, char**) {
     service::Supervisor compatibility(TU_ROLE_COMPATIBILITY);
     bool compatibility_running = false;
 #if TUNIX_COMPAT_FS
-    compatibility_running = !compatibility.start(5000);
+    compatibility_running = filesystems_ready && !compatibility.start(5000);
     if (compatibility_running)
         print("init: signed compatibility service ready; views require compat-run\n");
-    else
+    else if (filesystems_ready)
         printf("init: compatibility startup failed errno=%d\n", errno);
 #endif
 #if TUNIX_LOG_DISK && TUNIX_ROOT_DISK
     // Exclusive numbered files retain previous boots, including the last log
     // after a forced reset. At most sixteen 4-MiB collectors' files are kept;
     // Linux or an administrator archives/removes them explicitly.
-    if (access("/etc/tunix-root", F_OK) == 0 && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
+    if (filesystems_ready && access("/etc/tunix-root", F_OK) == 0 && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
         char log_path[64]{};
         bool available = false;
         for (unsigned slot = 0; slot < 16; ++slot) {
@@ -1983,14 +1992,14 @@ extern "C" int main(int argc, char** argv, char**) {
         char* zsh_arguments[] = {zsh, interactive, nullptr};
         environment[1] = zsh_home;
         environment[environment_count++] = zsh_shell;
-        execve(zsh, zsh_arguments, environment);
+        if (filesystems_ready) execve(zsh, zsh_arguments, environment);
         if (errno != ENOENT)
             print("init: disk zsh refused; using bootstrap shell\n");
         environment[1] = home;
         environment[--environment_count] = nullptr;
 #endif
         char* arguments[] = {name, interactive, nullptr};
-        execve(name, arguments, environment);
+        execve(filesystems_ready ? name : "/recovery/bin/sh", arguments, environment);
 #if TUNIX_ROOT_DISK
         // Existing data images are never rewritten by a build. An older root
         // without sh can still reach the embedded recovery command suite.
@@ -2011,11 +2020,11 @@ extern "C" int main(int argc, char** argv, char**) {
         if (nic_running) environment[environment_count++] = ethernet;
         if (compatibility_running) environment[environment_count++] = compatibility_scope;
         char* arguments[] = {name, profile, rc, interactive, nullptr};
-        execve(name, arguments, environment);
+        execve(filesystems_ready ? name : "/recovery/bin/bash", arguments, environment);
 #else
         char name[] = "/bin/keytest";
         char* arguments[] = {name, nullptr};
-        execve(name, arguments, nullptr);
+        execve(filesystems_ready ? name : "/recovery/bin/keytest", arguments, nullptr);
 #endif
         fail("interactive process exec");
     }

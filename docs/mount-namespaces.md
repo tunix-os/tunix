@@ -23,6 +23,9 @@ indexes up to 64 attachments. Detached views remain charged while paths retain
 them. Namespace/view identities never recycle. Final release runs in sleepable
 context without external topology locks; backing pins drop after locks release.
 
+Native disk administration uses separate [mount capabilities](mount-filesystems.md);
+namespace handles alone retain no mount-management rights.
+
 ## Authority and process entry
 
 TU_NAMESPACE exposes OPEN/CLONE/ENTER/QUERY/NARROW through descriptor-backed

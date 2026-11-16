@@ -80,6 +80,11 @@ struct Filesystem {
      * May sleep; no descriptor/namespace locks are held. Missing means ENOTSUP.
      * VFS adds the selected attachment's restrictions after the callback. */
     long (*information)(const Node&, tunix_fs_info&) = nullptr;
+    /// Explicit backing synchronization; no topology or descriptor locks held.
+    long (*sync_backing)(const Node&) = nullptr;
+    /// Nonblocking final-attachment admission under ancestry exclusion. No IO,
+    /// allocation or waits: EBUSY permits retry after orphan/VM retirement.
+    long (*can_unmount)(const Node&) = nullptr;
 };
 
 /**
