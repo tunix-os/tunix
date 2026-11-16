@@ -7,6 +7,7 @@ import struct
 import time
 from iommu_test import qmp_commands
 from smoke import SGR
+from terminal_fixture import has_shell_prompt
 
 PAYLOAD = bytes(range(256)) * 32768  # 8 MiB: far beyond every TCP/shared queue.
 CHUNKED = bytes(range(256)) * 19
@@ -117,7 +118,7 @@ def guest_command(qmp, serial, line, expected=None, profile_large=False):
     deadline = time.monotonic() + (300 if profile_large else 150)
     while time.monotonic() < deadline:
         text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
-        if 'tunix$ ' in text:
+        if has_shell_prompt(text):
             if expected and expected not in text:
                 raise RuntimeError('HTTP guest command failed: ' + text)
             if '[panic]' in text or 'FAILED' in text:

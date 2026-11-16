@@ -154,6 +154,11 @@ static void basic(void) {
     clear_history();
     CHECK(!strcmp(rl_library_version, "8.3"));
 
+    CHECK(!execute("/usr/bin/zsh", "-fc", "source /etc/zsh/zshrc; print -P -- \"$PROMPT\"; alias ls; alias u; "
+                   "[[ $COLORTERM == tunix ]] || exit 1; cd /home; eval u; [[ $PWD == / ]] || exit 2"));
+    CHECK(strstr(output, "root@tunix") && strstr(output, "\033[32m") && strstr(output, "\033[36m"));
+    CHECK(strstr(output, "ls='ls --color=auto'") && strstr(output, "u='cd ..'"));
+
     CHECK(!execute("/usr/bin/zsh", "-fc", "a=(one two three); [[ ${#a} == 3 ]] && print -r -- ${a[2]}; print $((2.0 ** 10)); print $((17 % 5)); print pipeline | /bin/cat; sleep 0 & wait"));
     CHECK(strstr(output, "two\n") && strstr(output, "1024") && strstr(output, "2\n") && strstr(output, "pipeline\n"));
     CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/parameter; zmodload zsh/stat; zmodload zsh/datetime; print -r -- modules-ok; ulimit -s"));

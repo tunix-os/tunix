@@ -3,7 +3,7 @@ import json
 import re
 import time
 from smoke import SGR
-from terminal_fixture import Keyboard, verify_display
+from terminal_fixture import Keyboard, verify_display, has_shell_prompt
 
 
 def exercise(qmp, serial, *, uefi=False):
@@ -16,16 +16,16 @@ def exercise(qmp, serial, *, uefi=False):
             text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
             if any(error in text for error in ('Vim failure', 'Vim child status=', '[panic]')):
                 raise RuntimeError('Native Vim fixture failed: ' + text)
-            if marker in text:
+            if (has_shell_prompt(text) if marker is None else marker in text):
                 return text
             time.sleep(.03)
-        raise RuntimeError('Vim timeout waiting for ' + marker + ': ' + text)
+        raise RuntimeError('Vim timeout waiting for ' + (marker or 'shell prompt') + ': ' + text)
 
     def command(value, marker):
         start = serial.stat().st_size
         type_text(value + '\n')
         text = wait(marker, start)
-        wait('tunix$ ', start)
+        wait(None, start)
         return text
 
     from cursor_fixture import exercise as exercise_cursor
@@ -55,7 +55,7 @@ def exercise(qmp, serial, *, uefi=False):
     verify_display(qmp, serial, 'Hello', uefi=uefi, row=0, column=0)
     start = serial.stat().st_size
     key('ctrl-z')
-    wait('tunix$ ', start)
+    wait(None, start)
     jobs = command('jobs', 'vim')
     if not any(state in jobs.lower() for state in ('suspended', 'stopped')):
         raise RuntimeError('zsh did not retain the suspended Vim job: ' + jobs)
@@ -99,7 +99,7 @@ def exercise(qmp, serial, *, uefi=False):
     time.sleep(.1)
     start = serial.stat().st_size
     type_text(':wq\n')
-    results.append(wait('tunix$ ', start))
+    results.append(wait(None, start))
     results.append(command('/usr/bin/vim-smoke verify', 'Vim interactive file and terminal restoration passed'))
     joined = '\n'.join(results)
     counters = re.search(r'Vim direct requests=(\d+) completed=(\d+) reads=(\d+) waits=(\d+)', direct)

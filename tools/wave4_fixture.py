@@ -1,6 +1,7 @@
 """Exercise the installed userland through PS/2 reports and terminal-srv."""
 import time
-from terminal_fixture import Keyboard, verify_display
+import re
+from terminal_fixture import Keyboard, verify_display, has_shell_prompt
 from smoke import SGR
 
 
@@ -15,18 +16,31 @@ def exercise(qmp, serial, *, uefi=False):
             text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
             if any(error in text for error in ('Wave4 failure', '[panic]', 'Wave4 child status=')):
                 raise RuntimeError('Wave4 fixture failed: ' + text)
-            if marker in text and (not prompt or 'tunix$ ' in text):
+            found = has_shell_prompt(text) if marker is None else marker in text
+            if found and (not prompt or has_shell_prompt(text)):
                 return text
             time.sleep(.03)
-        raise RuntimeError('Wave4 timeout waiting for ' + marker + ': ' + text)
+        raise RuntimeError('Wave4 timeout waiting for ' + (marker or 'shell prompt') + ': ' + text)
 
     def command(value, marker):
         start = serial.stat().st_size
         type_text(value + '\n')
         return wait(marker, start, True)
 
-
-    results = [command('print -r -- $ZSH_VERSION', '5.9.2')]
+    # Check the real system prompt, including its physical foreground palette.
+    # The trailing input cursor is outside the sampled glyphs.
+    results = [command("printf '\\033[H\\033[2J'", 'root@tunix:/$ ')]
+    verify_display(qmp, serial, 'root@tunix:/$', uefi=uefi, row=0, column=0,
+                   attributes=[10] * 10 + [7, 11, 7])
+    results.append(command('cd /home', 'root@tunix:/home$ '))
+    results.append(command('u', 'root@tunix:/$ '))
+    for line, colored in [('ls -d /home', True), ('ls -d /home | cat', False)]:
+        start = serial.stat().st_size
+        results.append(command(line, '/home'))
+        emitted = serial.read_bytes()[start:]
+        if bool(re.search(rb'\x1b\[[0-9;]*m/home', emitted)) != colored:
+            raise RuntimeError('ls --color=auto did not respect terminal/pipe output')
+    results.append(command('print -r -- $ZSH_VERSION', '5.9.2'))
     results.append(command('/usr/bin/wave4-smoke', 'Wave4 native terminal/library/shell suite passed:'))
 
     start = serial.stat().st_size
@@ -56,7 +70,7 @@ def exercise(qmp, serial, *, uefi=False):
     type_text('2^64\n')
     wait('18446744073709551616', start)
     type_text('quit\n')
-    results.append(wait('tunix$ ', start))
+    results.append(wait(None, start))
 
     start = serial.stat().st_size
     type_text('print -r -- edit-ox')
@@ -77,7 +91,7 @@ def exercise(qmp, serial, *, uefi=False):
     type_text('cat\n')
     time.sleep(.2)
     key('ctrl-z')
-    wait('tunix$ ', start)
+    wait(None, start)
     jobs = command('jobs', 'cat')
     if not any(state in jobs.lower() for state in ('suspended', 'stopped')):
         raise RuntimeError('zsh did not retain its stopped foreground job: ' + jobs)
@@ -85,13 +99,13 @@ def exercise(qmp, serial, *, uefi=False):
     type_text('fg\n')
     time.sleep(.2)
     key('ctrl-c')
-    results.append(wait('tunix$ ', start))
+    results.append(wait(None, start))
     results.append(command('print -r -- foreground-restored', '\nforeground-restored'))
     start = serial.stat().st_size
     type_text('/usr/bin/wave4-smoke suspend\n')
     wait('wave4-suspend> ', start)
     key('ctrl-z')
-    wait('tunix$ ', start)
+    wait(None, start)
     start = serial.stat().st_size
     type_text('fg\n')
     # Readline need not repaint its unchanged prompt until the next input.

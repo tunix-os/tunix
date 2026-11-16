@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from smoke import LOCAL_QEMU, SGR
+from terminal_fixture import has_shell_prompt, shell_prompt_count
 from iommu_test import qmp_commands
 import pci_group_fixture
 import partition_fixture
@@ -175,9 +176,9 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
             if any(failure in observed for failure in failures):
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
-            if 'tunix$ ' in observed and marker not in observed:
+            if has_shell_prompt(observed) and marker not in observed:
                 raise RuntimeError('SDK program exited without its success marker: ' + observed)
-            if marker in observed and 'tunix$ ' in observed:
+            if marker in observed and has_shell_prompt(observed):
                 print('PASS: native SDK ' + program)
                 for line in observed.splitlines():
                     if line.startswith(marker) or line.startswith("Wave3 benchmark "):
@@ -210,7 +211,7 @@ def exercise_network_shell(qmp, serial, recovery=False):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace').replace('\r', '')
-            if 'tunix$ ' in text:
+            if has_shell_prompt(text):
                 if expected and expected not in text:
                     raise RuntimeError('network shell command failed: ' + text)
                 if 'network:' in text or 'ip:' in text or 'not found' in text:
@@ -261,7 +262,7 @@ def exercise_compatibility_shell(qmp, serial):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         observed = text()[start:]
-        if 'tunix$ ' in observed:
+        if has_shell_prompt(observed):
             if '\nTunix\n' not in observed:
                 raise RuntimeError('compatibility shell command failed: ' + observed)
             return
@@ -490,13 +491,13 @@ def run(args):
                                     'image-test: lazy fork/split backing, detached media, budgets and reclamation passed' in text)
                     busybox_ready = (not args.busybox_default or
                                      'userspace: native BusyBox FAT32 commands/persistence passed' in text)
-                    prompt = 'tunix$ ' if args.shell or args.busybox_default else 'keytest: ready>'
-                    if args.compatibility and not exercised_compatibility and 'tunix$ ' in text:
+                    prompt_ready = has_shell_prompt(text) if args.shell or args.busybox_default else 'keytest: ready>' in text
+                    if args.compatibility and not exercised_compatibility and has_shell_prompt(text):
                         if 'init: signed compatibility service ready; views require compat-run' not in text:
                             raise RuntimeError('optional provider was not started/delegated by init')
                         exercise_compatibility_shell(qmp, serial)
                         exercised_compatibility = True
-                    if (marker in text and prompt in text and nic_ready and cache_ready and
+                    if (marker in text and prompt_ready and nic_ready and cache_ready and
                             reserve_ready and media_ready and images_ready and busybox_ready and
                             (not args.compatibility or 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' in text)):
                         if not exercised_input:
@@ -516,7 +517,7 @@ def run(args):
                                 time.sleep(.025)
                             exercised_input = True
                         if args.shell:
-                            input_done = text.count('tunix$ ') >= (3 if args.compatibility else 2)
+                            input_done = shell_prompt_count(text) >= (3 if args.compatibility else 2)
                         elif args.busybox_default:
                             input_done = '\nstorage\n' in text.replace('\r', '')
                         else:

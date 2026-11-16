@@ -1,0 +1,3 @@
+# Interactive defaults; ~/.zshrc may override them.
+alias ls='ls --color=auto'
+alias u='cd ..'

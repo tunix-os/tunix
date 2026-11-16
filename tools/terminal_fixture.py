@@ -6,6 +6,19 @@ from pathlib import Path
 from iommu_test import qmp_commands
 
 
+# Match both the bootstrap shell and the disk-default user@host:cwd prompt.
+# Callers strip SGR first; the directory may change between commands.
+SHELL_PROMPT = re.compile(r'(?:tunix|[\w.-]+@[\w.-]+:[^\r\n]*?)\$ ')
+
+
+def shell_prompt_count(text):
+    return len(SHELL_PROMPT.findall(text))
+
+
+def has_shell_prompt(text):
+    return SHELL_PROMPT.search(text) is not None
+
+
 class Keyboard:
     def __init__(self, qmp):
         self.qmp = qmp
@@ -36,8 +49,10 @@ class Keyboard:
             self.key(code)
 
 
-def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3):
-    """Check cyan-on-black text cells/pixels; retain JSON and delete captures."""
+def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attributes=None):
+    """Check physical text/colors (default cyan); retain JSON, delete captures."""
+    attributes = [3] * len(expected) if attributes is None else attributes
+    assert len(attributes) == len(expected)
     capture = serial.resolve().with_suffix('.screen.ppm' if uefi else '.vga.bin')
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
@@ -61,15 +76,19 @@ def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3):
                             lit = bool(glyphs[ord(character)][y] & (1 << x))
                             assert bool(red or green or blue) == lit
                             if lit:
-                                assert red < 16 and green > 100 and blue > 100
+                                color = attributes[col - column] & 15
+                                rgb = tuple((170 if color & bit else 0) + (85 if color & 8 else 0)
+                                            for bit in (4, 2, 1))
+                                if color == 6: rgb = (170, 85, 0)
+                                assert (red, green, blue) == rgb
             else:
                 qmp_commands(qmp, [('human-monitor-command', {
                     'command-line': f'pmemsave 0xb8000 4000 "{capture}"'})])
                 data = capture.read_bytes()[(row * 80 + column) * 2:][:len(expected) * 2]
-                assert data[::2] == expected.encode() and all(value == 3 for value in data[1::2])
+                assert data[::2] == expected.encode() and list(data[1::2]) == attributes
             serial.with_suffix('.display.json').write_text(json.dumps(
                 dict(transport='GOP' if uefi else 'VGA', row=row, column=column,
-                     text=expected, color='cyan on black', verified=True), indent=2) + '\n')
+                     text=expected, attributes=attributes, verified=True), indent=2) + '\n')
             return
         except AssertionError:
             time.sleep(.03) # Serial emission can precede the final row paint.

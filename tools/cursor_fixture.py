@@ -69,6 +69,6 @@ def exercise(qmp, serial, keyboard, wait, *, uefi=False):
         records.append(dict(shape=shape, blinking=blinking, hidden=hidden, phases=sorted(seen)))
         keyboard.key('spc')
     wait('Cursor shapes, blink phases and glyph restoration passed', start)
-    wait('tunix$ ', start)
+    wait(None, start)
     serial.with_suffix('.cursor.json').write_text(json.dumps(dict(
         display='GOP' if uefi else 'VGA', stages=records), indent=2) + '\n')

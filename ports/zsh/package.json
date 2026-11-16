@@ -38,6 +38,12 @@
       "-Dm644",
       "{recipe}/zshrc",
       "{destdir}/etc/zsh/zshrc"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/aliases",
+      "{destdir}/etc/zsh/aliases"
     ]
   ]
 }

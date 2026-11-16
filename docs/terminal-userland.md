@@ -12,6 +12,12 @@ ports. Missing zsh falls back to BusyBox, including `/recovery/bin/sh` when the
 disk root lacks a bootstrap shell. Explicit Bash builds retain their selection.
 `/etc/zsh/zshrc` supplies the prompt, Emacs editing, upstream completion and
 bounded on-disk history; users can override it in `~/.zshrc`.
+The default prompt is `user@hostname:cwd$ `, with bright green user/hostname,
+bright cyan full working directory, and white `:` and `$`. It uses the existing
+basic palette plus bold, with Zsh prompt escapes tracking display width.
+`/etc/zsh/aliases` supplies `ls='ls --color=auto'` and `u='cd ..'`.
+For `TERM=tunix`, the profile defaults `COLORTERM=tunix` so GNU tools recognize
+color support; it does not advertise truecolor or extra terminal capabilities.
 
 ## Terminal contract
 
