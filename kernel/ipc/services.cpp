@@ -77,6 +77,7 @@ struct Directory {
     uint64_t incarnation, image;
     service_instance::DeviceIdentity device{}; // Immutable supervised hardware binding.
     int32_t recipient = 0;
+    service_image::Role recipient_role = service_image::Role::none;
     uint64_t recipient_incarnation = 0, recipient_image = 0;
 };
 
@@ -248,12 +249,12 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             if (rights != TU_RIGHT_LOOKUP || directory.recipient != recipient.pid ||
                 directory.recipient_incarnation != recipient.incarnation ||
                 directory.recipient_image != __atomic_load_n(&recipient.image_epoch, __ATOMIC_ACQUIRE) ||
-                user::active_service_role(recipient) != service_image::Role::network) {
+                user::active_service_role(recipient) != directory.recipient_role) {
                 vfs::put(file); file = nullptr;
                 return -TU_EPERM;
             }
             if (delegated)
-                *delegated = {TU_ROLE_NETWORK, TUNIX_SERVICE_PEER_DELEGATED,
+                *delegated = {uint32_t(directory.recipient_role), TUNIX_SERVICE_PEER_DELEGATED,
                               recipient.incarnation, directory.recipient_image, 0};
         }
         auto* current = current_scope(directory);
@@ -263,7 +264,8 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             directory.image == __atomic_load_n(&caller.image_epoch, __ATOMIC_ACQUIRE) &&
             user::active_service_role(caller) == service_image::Role::init &&
             (static_cast<Scope*>(current->context)->role == service_image::Role::network ||
-             static_cast<Scope*>(current->context)->role == service_image::Role::users))
+             static_cast<Scope*>(current->context)->role == service_image::Role::users ||
+             static_cast<Scope*>(current->context)->role == service_image::Role::storage))
             *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR,
                           caller.incarnation, directory.image, 0};
         vfs::put(file);
@@ -341,13 +343,14 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
     return 0;
 }
 
-long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*& result,
-                           service_instance::DeviceIdentity& device) {
+static long create_delegation(user::Process& recipient, int descriptor, vfs::File*& result,
+                              service_image::Role recipient_role, service_image::Role provider_role,
+                              service_instance::DeviceIdentity* device) {
     result = nullptr;
-    device = {};
+    if (device) *device = {};
     auto& caller = *user::current_task()->process;
     if (user::active_service_role(caller) != service_image::Role::init ||
-        user::active_service_role(recipient) != service_image::Role::network)
+        user::active_service_role(recipient) != recipient_role)
         return -TU_EPERM;
     vfs::File* source = nullptr;
     if (auto error = vfs::get(*caller.files, descriptor, TU_RIGHT_LOOKUP, source))
@@ -358,13 +361,14 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
     }
     auto& original = *static_cast<Directory*>(source->context);
     if (original.supervisor != caller.pid || original.incarnation != caller.incarnation ||
-        original.image != caller.image_epoch || !original.device.valid()) {
+        original.image != caller.image_epoch ||
+        (provider_role == service_image::Role::nic_driver ? !original.device.valid() : !original.device.empty())) {
         vfs::put(source);
         return -TU_EPERM;
     }
     auto* snapshot = current_scope(original);
     auto& scope = *static_cast<Scope*>(snapshot->context);
-    if (scope.role != service_image::Role::nic_driver || !publisher_live(scope)) {
+    if (scope.role != provider_role || !publisher_live(scope)) {
         vfs::put(snapshot); vfs::put(source);
         return -TU_ECONNREFUSED;
     }
@@ -377,14 +381,26 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
     auto* directory = new (storage) Directory{};
     directory->current = snapshot;
     directory->device = original.device;
-    device = original.device;
+    if (device) *device = original.device;
     directory->recipient = recipient.pid;
+    directory->recipient_role = recipient_role;
     directory->recipient_incarnation = recipient.incarnation;
     directory->recipient_image = recipient.image_epoch;
     // No supervisor fields: this snapshot cannot replace or follow its provider.
     vfs::put(source);
     result = file;
     return 0;
+}
+
+long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*& result,
+                           service_instance::DeviceIdentity& device) {
+    return create_delegation(recipient, descriptor, result, service_image::Role::network,
+                             service_image::Role::nic_driver, &device);
+}
+
+long create_user_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+    return create_delegation(recipient, descriptor, result, service_image::Role::storage,
+                             service_image::Role::users, nullptr);
 }
 
 long prepare_service_restart(int descriptor, uint32_t role, vfs::File*& retained,
@@ -711,9 +727,13 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             break;
         set_peer(*endpoints[0], listener->identity);
         set_login_peer(*endpoints[0], listener->login);
-        if (delegated.flags) {
+        if (delegated.flags || scope.role == service_image::Role::storage) {
+            // Keep the accepted transport private. Storage snapshots these
+            // immutable identities into a transferable leaf proof for user-srv;
+            // the endpoint itself never enters the account-service FD graph.
             set_service_peer(*endpoints[1], delegated);
-            bind_service_transport(*endpoints[0]);
+            if (delegated.flags)
+                bind_service_transport(*endpoints[0]);
         }
         if (listener->scope->publisher) {
             bind_service_transport(*endpoints[1]);

@@ -101,6 +101,11 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         '# disk0p2 /mnt/shared fat32 rw,nosuid,nodev,noexec,nofail 0 0\n'
         '# dump/pass are retained metadata; automatic fsck is not implemented.\n')
     (tree / 'etc/fstab').chmod(0o644)
+    (tree / 'etc/storage-srv.conf').write_text(
+        '# Startup ceilings; user-srv authentication and kernel grants also apply.\n'
+        '# Decimal rights: PROBE=1 READ=2 WRITE=4 LAYOUT=8 LAYOUT_META=32.\n'
+        'workers=2\nroot_rights=47\nadmin_rights=47\n')
+    (tree / 'etc/storage-srv.conf').chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     if packages:
@@ -116,7 +121,8 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
                 ('input', 4, '/nonexistent', '/usr/sbin/nologin'),
                 ('compat', 5, '/nonexistent', '/usr/sbin/nologin'),
                 ('stream', 6, '/nonexistent', '/usr/sbin/nologin'),
-                ('network', 7, '/nonexistent', '/usr/sbin/nologin')]
+                ('network', 7, '/nonexistent', '/usr/sbin/nologin'),
+                ('storage', 8, '/nonexistent', '/usr/sbin/nologin')]
     (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
     (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
     (tree / 'etc/shadow').write_text(''.join(f'{name}:!:::::::\n' for name, *_ in accounts))

@@ -286,7 +286,20 @@ class Ports:
                 if kind == 'archive':
                     unpack = temporary / 'unpack'
                     unpack.mkdir()
-                    with tarfile.open(archive) as data:
+                    # GNU ed distributes lzip-compressed tar files. Decode with
+                    # an explicit host tool, then apply the same safe tar filter
+                    # as every other archive; never run target extraction tools.
+                    decoded = archive
+                    with archive.open('rb') as stream:
+                        lzip = stream.read(4) == b'LZIP'
+                    if lzip:
+                        tool = shutil.which('lzip')
+                        if not tool:
+                            raise ValueError('missing build-host tool: lzip')
+                        decoded = temporary / 'decoded.tar'
+                        with decoded.open('wb') as output:
+                            subprocess.run([tool, '-dc', str(archive)], stdout=output, check=True)
+                    with tarfile.open(decoded) as data:
                         data.extractall(unpack, filter='data')
                     members = list(unpack.iterdir())
                     original = members[0] if len(members) == 1 and members[0].is_dir() else unpack
@@ -390,6 +403,13 @@ class Ports:
             host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
             run([str((output if system == 'configure-in-tree' else source) / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
                  '--prefix=/usr', '--bindir=/usr/bin', '--sbindir=/usr/sbin', '--libdir=/usr/lib',
+                 *recipe.get('configure_args', [])])
+        elif system == 'configure-simple':
+            # GNU ed's small configure consumes assignments as arguments and
+            # deliberately resets environment CC/CFLAGS. Do not use host gcc.
+            run([str(source / 'configure'), '--prefix=/usr', '--bindir=/usr/bin',
+                 *[key + '=' + environment.get(key, '')
+                   for key in ('CC', 'CPPFLAGS', 'CFLAGS', 'LDFLAGS')],
                  *recipe.get('configure_args', [])])
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',

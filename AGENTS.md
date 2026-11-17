@@ -1764,7 +1764,8 @@ has 32 ordinary request slots plus two writeback slots with boot-allocated 4-KiB
 staging; both classes retain one FIFO. Block-cache reads/writes/flush use reserved
 submission without runtime staging allocation. Prepare the shared per-device
 metadata identity before memory pressure. Exhausted reserves return EAGAIN;
-there is no background retry or raw userspace disk access.
+there is no background retry. Raw userspace IO uses the separately admitted
+scoped storage descriptors described below.
 `test-vfs-path` is a sanitizer host test in `make test`. SELF_TESTS covers dynamic
 namespace reclamation, concurrent lookup/mutation and getcwd/rename, copied
 enumeration, mount-cycle rejection and cache concurrency/pressure/failure.
@@ -2234,7 +2235,8 @@ retire. Register MSI-X handlers on the owning CPU through the BSP control API
 before changing hardware destinations; retired vectors never migrate.
 Remapping slots 48..55 are reserved for NVMe. Run test-block-order and
 test-block-large, and require actual completion IRQ CPU masks in live tests.
-No automatic reset/replay, hotplug or raw userspace disk authority is implemented.
+No automatic reset/replay or storage hotplug is implemented. Raw userspace
+storage authority is provided through the scoped kernel descriptors below.
 
 Run test-nvme[-uefi] with both IOMMU vendors and the fault/refusal profiles in
 docs/nvme.md; include two-controller/four-CPU and single-queue coverage.
@@ -2955,3 +2957,47 @@ account/config/home/auth tests, test-userspace, test-user-service[-uefi] and typ
 test-login[-uefi], plus required/AUTO/masked service profiles after lifecycle work.
 Privileged su/sudo execution and PAM ABI are follow-on work, not implemented
 credential-elevation APIs.
+
+
+## Scoped storage and Wave 7 utilities
+
+Read `docs/storage-capabilities.md` before changing disk grants, layout edits or
+storage-srv. The native FD API separates PROBE, raw READ/WRITE, LAYOUT,
+LAYOUT_META and DELEGATE; existing outer FD rights are an independent ceiling.
+Handles and table revisions never retarget a reused partition slot. Mount grants
+capture the table generation and final backing admission takes the same
+per-device administration gate as commit. No namespace or descriptor-table lock
+may span that admission or device IO. Raw writers reuse existing backing owners,
+refuse mounted overlaps, and cannot overwrite boot code or table windows.
+
+Layout sessions stage privately without exclusive media ownership. COMMIT
+validates the proposal, obtains whole-medium admission, rechecks the original,
+advances the generation before effects and explicitly flushes. A consumed session
+never replays. Public fsync does not silently commit staging; table-only PROBE
+views cannot write or commit. Initial layouts are four primary MBR slots or
+canonical GPT 1.0 with 128 entries, on 512/4096-byte sectors. Keep uncertain
+backing retained after partial IO failures; no crash-atomic update is promised.
+
+storage-srv is software-only role 10, UID/GID 8, at `/sbin/storage-srv`. Init
+supplies kernel grants plus a process-bound delegated account-provider snapshot.
+user-srv authorizes the actual caller using a kernel-made leaf proof stamped from
+the accepted endpoint. Proofs hold values, not transport references; do not make
+ordinary endpoints transferable or introduce reference cycles. Nonroot access
+requires a current administrator/password decision. Issued data IO stays in
+kernelspace without broker RPC. Account replacement restarts the broker; issued
+descriptors retain their existing authority and lifetime. Do not pin workers.
+
+Pinned less 710, GNU ed 1.22.5 and selected util-linux 2.42.4 install under /usr;
+BusyBox recovery remains independent. Native fdisk/sfdisk/cfdisk use explicit
+`tunix:diskN` broker objects and final validated commit; blkid -p may open an
+explicit partition reader. Regular image paths retain upstream file behavior.
+No ambient raw /dev/diskN nodes, Linux block ioctl emulation or fake flock locks.
+Native table-only handles cannot erase filesystem signatures. Read
+`docs/wave7-tools.md` for libc/SDK additions and the tool profile.
+
+Run test-storage-layout, test-storage-broker-policy and test-service-signing, then
+sequential test-storage-tools[-uefi] with STORAGE_TEST_TRANSPORT=ahci/nvme and
+STORAGE_TEST_VENDOR=intel/amd. Include test-wave7-tools[-uefi], test-userspace,
+required/AUTO/masked service profiles and LTO/non-LTO qualification after ABI or
+service-lifetime changes. Fixtures use disposable image files only; N100 native
+testing is deferred until requested.

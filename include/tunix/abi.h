@@ -25,6 +25,7 @@ enum tunix_syscall {
     TU_NAMESPACE = 552,
     TU_MOUNT_CONTROL = 558,
     TU_LOGIN_CONTROL = 559,
+    TU_STORAGE_CONTROL = 560,
     TU_COMPATIBILITY = 553,
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
@@ -206,6 +207,7 @@ enum tunix_errno {
     TU_ENOMEM = 12,
     TU_EACCES = 13,
     TU_EFAULT = 14,
+    TU_ENOTBLK = 15,
     TU_EBUSY = 16,
     TU_EXDEV = 18,
     TU_ENOTEMPTY = 39,
@@ -454,6 +456,7 @@ enum {
     TU_S_IFREG = 0100000,
     TU_S_IFDIR = 0040000,
     TU_S_IFCHR = 0020000,
+    TU_S_IFBLK = 0060000,
     TU_S_IFLNK = 0120000
 };
 

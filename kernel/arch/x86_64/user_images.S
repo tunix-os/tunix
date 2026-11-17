@@ -186,3 +186,14 @@ tunix_service_user_record_end:
 tunix_login_start:
 .incbin TUNIX_LOGIN_ELF
 tunix_login_end:
+
+.balign 16
+.global tunix_storage_start, tunix_storage_end
+tunix_storage_start:
+.incbin TUNIX_STORAGE_ELF
+tunix_storage_end:
+.balign 16
+.global tunix_service_storage_record_start, tunix_service_storage_record_end
+tunix_service_storage_record_start:
+.incbin TUNIX_SERVICE_STORAGE_RECORD
+tunix_service_storage_record_end:

@@ -19,6 +19,10 @@ def main():
     parser.add_argument('--utilities', action='store_true')
     parser.add_argument('--utilities-benchmark', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
+    parser.add_argument('--wave7-tools', action='store_true')
+    parser.add_argument('--storage-tools', action='store_true')
+    parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
+    parser.add_argument('--vendor', choices=('amd', 'intel'), default='amd')
     parser.add_argument('--vim', action='store_true')
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
@@ -27,7 +31,7 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools)) > 1:
         parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
@@ -41,7 +45,7 @@ def main():
             raise RuntimeError('coreutils test payload differs from the reviewed command profile')
     vm = build / 'ports-vm'
     subprocess.run(['make', 'disk', 'disk-uefi', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
-                    'ROOT_DISK=1', 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
+                    'ROOT_DISK=1', 'ROOT_TRANSPORT=' + args.transport, 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     root = vm / 'sdk-root.img'
     if args.https_tools:
@@ -79,7 +83,8 @@ def main():
         root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=build / 'ports-root', size_mb=512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
-                    '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--root-source', str(root),
+                    '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
+                    '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),
                     '--executables', str(vm / 'userspace'), '--disk',
                     str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
                     '--output', str(vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')),
@@ -88,6 +93,8 @@ def main():
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--utilities'] if args.utilities else []),
                     *(['--terminal-tools'] if args.terminal_tools else []),
+                    *(['--wave7-tools'] if args.wave7_tools else []),
+                    *(['--storage-tools'] if args.storage_tools else []),
                     *(['--vim'] if args.vim else []),
                     *(['--utilities-benchmark', '--vcpu-pins', args.vcpu_pins,
                        '--helper-cpus', args.helper_cpus] if args.utilities_benchmark else [])], check=True)

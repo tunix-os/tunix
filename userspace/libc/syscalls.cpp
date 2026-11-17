@@ -12,6 +12,8 @@
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/mount.h>
+#include <tunix/storage.h>
+#include <tunix/storage_service.h>
 #include <tunix/hardware_info.h>
 #include <tunix/kernel_log.h>
 #include <sys/shm.h>
@@ -1498,6 +1500,15 @@ extern "C" int setitimer(int which, const struct itimerval* value, struct itimer
 
 extern "C" unsigned alarm(unsigned seconds) {
     return unsigned(call(TU_ALARM, seconds));
+}
+
+extern "C" int tunix_service_start_storage(const tunix_storage_launch* request, tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_STORAGE, TU_ROLE_STORAGE,
+                    pointer(output), pointer(request)));
+}
+
+extern "C" int tunix_storage_control(const tunix_storage_request* request) {
+    return int(call(TU_STORAGE_CONTROL, pointer(request)));
 }
 
 extern "C" int tunix_mount_control(const tunix_mount_request* request) {

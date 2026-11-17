@@ -16,7 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size-mb", type=int, default=64)
+    parser.add_argument("--size-mb", type=int, default=128)
     parser.add_argument("--grub-dir", type=Path, default=Path("/usr/lib/grub/i386-pc"))
     parser.add_argument("--grub-mkimage", default="grub-mkimage")
     args = parser.parse_args()

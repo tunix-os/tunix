@@ -128,6 +128,9 @@ struct Operations {
     /// release() must reclaim partial state on any failure. Unlike opened(), this
     /// runs before the descriptor is visible and cannot report success early.
     long (*open_unlocked)(File&, unsigned, const security::Credentials&) = nullptr;
+    /// Anonymous byte objects explicitly opt into cursor seeking. This does not
+    /// create pathname, image, mmap or directory authority for the descriptor.
+    bool seekable = false;
 };
 
 struct File {

@@ -8,7 +8,8 @@ Records carry CPU, local sequence, severity, component, message, timestamp valid
 truncation and loss. Writers allocate nothing and never acquire a reader-owned
 lock: a contended ring drops the record and counts the loss. Console mirroring
 remains separate; existing fatal/NMI output never waits on ordinary log state.
-Early messages and unqualified clocks carry an explicit unknown timestamp.
+The native API keeps timestamp validity explicit. `dmesg` displays untimed
+early-boot messages as `[0.000000]`; other unqualified clocks display `[time unknown]`.
 Qualified common-TSC time permits approximate merge order, not causality.
 
 A native root-only open returns a read-only, mandatory-CLOEXEC descriptor. Reads
@@ -64,6 +65,15 @@ records; timestamp ties use ring/sequence/arrival order. Later batches below the
 emitted timestamp watermark are marked `[late]`. Control bytes and non-ASCII
 bytes are escaped, so messages cannot inject terminal commands. Filtering and
 JSON output are not implemented.
+
+Severity tags use the same palette as kernel console output: bright red errors,
+yellow warnings, light cyan information, light green debug and dark gray trace.
+Colors default on for terminal output. `--color=always` preserves them through a
+pipe (for example `dmesg --color=always | less -R`); `--color=never` disables them.
+Only trusted severity tags emit SGR codes; component/message controls remain
+escaped. `--record FILE` always writes plain text, including with a color option.
+The early-boot zero display does not mark the underlying timestamp as valid or
+change merge ordering.
 
 ## Validation
 

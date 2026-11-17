@@ -378,7 +378,10 @@ def run(args):
                 path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed, block=args.ext2_block_bytes))
             if args.profile in ('root', 'root-recovery'):
                 path.unlink()
-                if n == 0 and args.root_source:
+                if n == 1 and args.storage_tools:
+                    with path.open('wb') as disk:
+                        disk.truncate(32 << 20)
+                elif n == 0 and args.root_source:
                     path.write_bytes(args.root_source.read_bytes())
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
@@ -549,7 +552,13 @@ def run(args):
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                if args.https_tools:
+                                if args.storage_tools:
+                                    import storage_fixture
+                                    observed = storage_fixture.exercise(qmp, serial)
+                                elif args.wave7_tools:
+                                    import wave7_fixture
+                                    observed = wave7_fixture.exercise(qmp, serial, uefi=args.uefi)
+                                elif args.https_tools:
                                     import https_fixture
                                     observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port)
                                 elif args.vim:
@@ -585,7 +594,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim and not args.https_tools:
+                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -666,6 +675,10 @@ def run(args):
                                 assert result.stdout == b'alpha\ngamma\n', repr(result.stdout)
                         continue
                     if args.profile in ('ext2-write', 'root'):
+                        if n and args.storage_tools:
+                            import storage_fixture
+                            storage_fixture.verify(path)
+                            continue
                         if n:
                             assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n]
                         else:
@@ -701,6 +714,9 @@ def run(args):
                                 assert checked.returncode == 0, 'repaired filesystem inconsistent'
                             else:
                                 assert result.returncode == 0, 'writable filesystem consistency failure'
+                            if args.wave7_tools:
+                                import wave7_fixture
+                                wave7_fixture.verify(raw)
                             if args.utilities:
                                 import userland_fixture
                                 userland_fixture.verify(raw)
@@ -816,6 +832,8 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-profile', action='store_true')
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
+    parser.add_argument('--wave7-tools', action='store_true')
+    parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
     parser.add_argument('--https-benchmark', action='store_true')
@@ -854,7 +872,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim or args.wave7_tools or args.storage_tools
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

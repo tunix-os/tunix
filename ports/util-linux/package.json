@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "util-linux",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.4.tar.xz",
+    "sha256": "fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "patch",
+    "cp"
+  ],
+  "dependencies": [
+    "ncurses"
+  ],
+  "configure_args": [
+    "--disable-all-programs",
+    "--enable-libuuid",
+    "--enable-libsmartcols",
+    "--enable-libblkid",
+    "--enable-libfdisk",
+    "--enable-uuidgen",
+    "--enable-blkid",
+    "--disable-nls",
+    "--without-python",
+    "--without-systemd",
+    "--without-udev",
+    "--without-selinux",
+    "--without-smack",
+    "--disable-use-tty-group",
+    "--disable-rpath",
+    "--disable-makeinstall-chown",
+    "--disable-makeinstall-setuid",
+    "--disable-bash-completion",
+    "--enable-fdisks"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/README.licensing",
+      "{destdir}/usr/share/licenses/util-linux/README.licensing"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/Documentation/licenses/.",
+      "{destdir}/usr/share/licenses/util-linux/"
+    ]
+  ]
+}

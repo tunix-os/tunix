@@ -1,0 +1,439 @@
+--- a/lib/blkdev.c
++++ b/lib/blkdev.c
+@@ -4,6 +4,7 @@
+  *
+  * Written by Karel Zak <kzak@redhat.com>
+  */
++#include "tunix-storage.h"
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #ifndef __tunix__
+@@ -94,6 +95,13 @@
+ int
+ blkdev_get_size(int fd, unsigned long long *bytes)
+ {
++#ifdef __tunix__
++	struct tunix_storage_geometry g;
++	if (tu_storage_geometry(fd, &g)) {
++		if (!g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes) { errno = EOVERFLOW; return -1; }
++		*bytes = g.sectors * g.sector_bytes; return 0;
++	}
++#endif
+ #ifdef DKIOCGETBLOCKCOUNT
+ 	/* Apple Darwin */
+ 	if (ioctl(fd, DKIOCGETBLOCKCOUNT, bytes) >= 0) {
+@@ -213,6 +221,10 @@
+ #else
+ int blkdev_get_sector_size(int fd __attribute__((__unused__)), int *sector_size)
+ {
++#ifdef __tunix__
++	struct tunix_storage_geometry g;
++	if (tu_storage_geometry(fd, &g)) { *sector_size = g.sector_bytes; return 0; }
++#endif
+ 	*sector_size = DEFAULT_SECTOR_SIZE;
+ 	return 0;
+ }
+--- a/libfdisk/src/context.c
++++ b/libfdisk/src/context.c
+@@ -2,6 +2,7 @@
+ # include <blkid.h>
+ #endif
+ 
++#include "tunix-storage.h"
+ #include "cctype.h"
+ #include "blkdev.h"
+ #ifdef __linux__
+@@ -713,6 +714,15 @@
+ 		flags |= (O_RDWR | O_EXCL);
+ 
+ 	errno = 0;
++	#ifdef __tunix__
++	if (!strncmp(fname, "tunix:disk", 10)) {
++		fd = tu_storage_open(fname, readonly ? TU_STORAGE_BROKER_LAYOUT_READ : TU_STORAGE_BROKER_EDIT);
++		if (fd < 0) return -errno;
++		rc = fdisk_assign_fd(cxt, fd, fname, readonly, 1, 0);
++		if (rc) close(fd);
++		return rc;
++	}
++#endif
+ 	fd = open(fname,flags);
+ 	if (fd < 0 && errno == EBUSY && (flags & O_EXCL)) {
+ 		flags &= ~O_EXCL;
+@@ -784,7 +794,7 @@
+ 	if (cxt->readonly && cxt->is_priv)
+ 		close(cxt->dev_fd);
+ 	else {
+-		if (fsync(cxt->dev_fd)) {
++		if (tu_storage_sync(cxt->dev_fd)) {
+ 			fdisk_warn(cxt, _("%s: fsync device failed"),
+ 					cxt->dev_path);
+ 			return -errno;
+@@ -862,6 +872,8 @@
+  */
+ int fdisk_reread_partition_table(struct fdisk_context *cxt)
+ {
++	/* COMMIT invalidates the native catalog; fresh grants parse the new table. */
++	if (cxt && tu_storage_layout(cxt->dev_fd)) return 0;
+ 	int i = 0;
+ 
+ 	assert(cxt);
+@@ -871,7 +883,7 @@
+ 		return 0;
+ 
+ 	DBG(CXT, ul_debugobj(cxt, "calling re-read ioctl"));
+-	if (fsync(cxt->dev_fd)) return -errno;
++	if (tu_storage_sync(cxt->dev_fd)) return -errno;
+ #ifdef BLKRRPART
+ 	fdisk_info(cxt, _("Calling ioctl() to re-read partition table."));
+ 	i = ioctl(cxt->dev_fd, BLKRRPART);
+--- a/libfdisk/src/label.c
++++ b/libfdisk/src/label.c
+@@ -1,4 +1,5 @@
+ 
++#include "tunix-storage.h"
+ #include "fdiskP.h"
+ #include "cctype.h"
+ 
+@@ -260,8 +261,11 @@
+ 	if (!cxt->label->op->write)
+ 		return -ENOSYS;
+ 
+-	fdisk_do_wipe(cxt);
+-	return cxt->label->op->write(cxt);
++	int rc = fdisk_do_wipe(cxt);
++	if (rc) return rc;
++	rc = cxt->label->op->write(cxt);
++	if (!rc && tu_storage_commit(cxt->dev_fd)) rc = -errno;
++	return rc;
+ }
+ 
+ /**
+--- a/libfdisk/src/gpt.c
++++ b/libfdisk/src/gpt.c
+@@ -6,6 +6,7 @@
+  * Chapter 5: GUID Partition Table (GPT) Disk Layout (Jun 27th, 2012).
+  * Some ideas and inspiration from GNU parted and gptfdisk.
+  */
++#include "tunix-storage.h"
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+@@ -2058,7 +2059,7 @@
+ 	if (write_all(cxt->dev_fd, buf, count))
+ 		return -errno;
+ 
+-	if (fsync(cxt->dev_fd) != 0)
++	if (tu_storage_sync(cxt->dev_fd) != 0)
+ 		return -errno;
+ 
+ 	DBG(GPT, ul_debug("  write OK [offset=%zu, size=%zu]",
+--- a/libfdisk/src/bsd.c
++++ b/libfdisk/src/bsd.c
+@@ -8,6 +8,7 @@
+  *    Arnaldo Carvalho de Melo <acme@conectiva.com.br>, March 1999
+  *    David Huggins-Daines <dhuggins@linuxcare.com>, January 2000
+  */
++#include "tunix-storage.h"
+ #include <unistd.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -918,7 +919,7 @@
+ static void sync_disks(struct fdisk_context *cxt)
+ {
+ 	fdisk_info(cxt, _("Syncing disks."));
+-	if (fsync(cxt->dev_fd)) fdisk_warn(cxt, _("fsync device failed"));
++	if (tu_storage_sync(cxt->dev_fd)) fdisk_warn(cxt, _("fsync device failed"));
+ }
+ 
+ static int bsd_translate_fstype (int linux_type)
+--- a/libfdisk/src/wipe.c
++++ b/libfdisk/src/wipe.c
+@@ -1,3 +1,4 @@
++#include "tunix-storage.h"
+ #include "c.h"
+ #include "strutils.h"
+ 
+@@ -116,6 +117,8 @@
+ 	if (list_empty(&cxt->wipes))
+ 		return 0;
+ 
++	/* Layout authority never authorizes erasing filesystem signatures. */
++	if (tu_storage_layout(cxt->dev_fd)) return -ENOTSUP;
+ 	pr = blkid_new_probe();
+ 	if (!pr)
+ 		return -ENOMEM;
+@@ -158,6 +161,8 @@
+ #else
+ int fdisk_check_collisions(struct fdisk_context *cxt)
+ {
++	/* Table snapshots deliberately omit arbitrary partition contents. */
++	if (tu_storage_layout(cxt->dev_fd)) return 0;
+ 	int rc = 0;
+ 	blkid_probe pr;
+ 
+--- a/libfdisk/src/partition.c
++++ b/libfdisk/src/partition.c
+@@ -1,4 +1,5 @@
+ 
++#include "tunix-storage.h"
+ #include "c.h"
+ #include "strutils.h"
+ 
+@@ -778,6 +779,7 @@
+ 
+ static int probe_partition_content(struct fdisk_context *cxt, struct fdisk_partition *pa)
+ {
++	if (tu_storage_layout(cxt->dev_fd)) return 1;
+ 	int rc = 1;	/* nothing */
+ 
+ 	DBG(PART, ul_debugobj(pa, "start probe #%zu partition [cxt %p] >>>", pa->partno, cxt));
+--- a/misc-utils/blkid.c
++++ b/misc-utils/blkid.c
+@@ -9,6 +9,7 @@
+  * %End-Header%
+  */
+ 
++#include "tunix-storage.h"
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -528,6 +529,10 @@
+ 	int rc = 0;
+ 	static int first = 1;
+ 
++	#ifdef __tunix__
++	if (!strncmp(devname, "tunix:disk", 10)) fd = tu_storage_open(devname, TU_STORAGE_BROKER_DATA);
++	else
++#endif
+ 	fd = open(devname, O_RDONLY|O_CLOEXEC|O_NONBLOCK);
+ 	if (fd < 0) {
+ 		warn(_("error: %s"), devname);
+@@ -862,6 +867,14 @@
+ 			char *dev = argv[optind++];
+ 			struct stat sb;
+ 
++#ifdef __tunix__
++            if (!strncmp(dev, "tunix:disk", 10)) {
++                if (!ctl.lowprobe || ctl.lowprobe_topology)
++                    errx(BLKID_EXIT_OTHER, "Native storage requires explicit -p content probing.");
++                devices[numdev++] = dev;
++                continue;
++            }
++#endif
+ 			if (stat(dev, &sb) != 0)
+ 				continue;
+ 			else if (S_ISBLK(sb.st_mode))
+--- a/disk-utils/sfdisk.c
++++ b/disk-utils/sfdisk.c
+@@ -21,6 +21,7 @@
+  * in 2014.
+  */
+ 
++#include "tunix-storage.h"
+ #include <unistd.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1895,7 +1896,9 @@
+ 				  "Be careful before using the write command.\n"));
+ 	}
+ 
+-	if (!sf->noact && !sf->noreread) {
++	if (tu_storage_layout(fdisk_get_devfd(sf->cxt)))
++		fdisk_info(sf->cxt, "Native backing exclusion is checked at commit.");
++	else if (!sf->noact && !sf->noreread) {
+ 		if (!sf->quiet)
+ 			fputs(_("Checking that no-one is using this disk right now ..."), stdout);
+ 		if (fdisk_device_is_used(sf->cxt)) {
+--- a/disk-utils/fdisk.c
++++ b/disk-utils/fdisk.c
+@@ -11,6 +11,7 @@
+  *
+  * Copyright (C) 2007-2013 Karel Zak <kzak@redhat.com>
+  */
++#include "tunix-storage.h"
+ #include <unistd.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1385,7 +1386,9 @@
+ 		if (rc)
+ 			err(EXIT_FAILURE, _("cannot open %s"), devname);
+ 
+-		if (fdisk_device_is_used(cxt))
++		if (tu_storage_layout(fdisk_get_devfd(cxt)))
++			fdisk_info(cxt, "Native backing exclusion is checked at commit.");
++		else if (fdisk_device_is_used(cxt))
+ 			fdisk_warnx(cxt, _(
+ 			"This disk is currently in use - repartitioning is probably a bad idea.\n"
+ 			"It's recommended to umount all file systems, and swapoff all swap\n"
+@@ -1417,7 +1420,7 @@
+ 
+ 		if (!fdisk_is_readonly(cxt)) {
+ 			fdisk_get_partitions(cxt, &original_layout);
+-			device_is_used = fdisk_device_is_used(cxt);
++			device_is_used = !tu_storage_layout(fdisk_get_devfd(cxt)) && fdisk_device_is_used(cxt);
+ 		}
+ 
+ 		while (1)
+--- a/disk-utils/cfdisk.c
++++ b/disk-utils/cfdisk.c
+@@ -14,6 +14,7 @@
+  *     The original cfdisk was inspired by the fdisk program
+  *           by A. V. Le Blanc (leblanc@mcc.ac.uk.
+  */
++#include "tunix-storage.h"
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <errno.h>
+@@ -2628,6 +2629,8 @@
+ 
+ 	if (fdisk_is_readonly(cf->cxt))
+ 		ui_warnx(_("Device is open in read-only mode. Changes will remain in memory only."));
++	else if (tu_storage_layout(fdisk_get_devfd(cf->cxt)))
++		ui_info("Native backing exclusion is checked at commit.");
+ 	else if (cf->device_is_used)
+ 		ui_warnx(_("Device is currently in use, repartitioning is probably a bad idea."));
+ 	else if (cf->wrong_order)
+@@ -2841,7 +2844,7 @@
+ 		if (blkdev_lock(fdisk_get_devfd(cf->cxt), diskpath, lockmode) != 0)
+ 			return EXIT_FAILURE;
+ 
+-		cf->device_is_used = fdisk_device_is_used(cf->cxt);
++		cf->device_is_used = !tu_storage_layout(fdisk_get_devfd(cf->cxt)) && fdisk_device_is_used(cf->cxt);
+ 		fdisk_get_partitions(cf->cxt, &cf->original_layout);
+ 	}
+ 
+--- /dev/null
++++ b/include/tunix-storage.h
+@@ -0,0 +1,132 @@
++/* Tunix native storage adapter. Names select objects; inherited discovery,
++ * authenticated broker policy and immutable kernel grants confer authority.
++ * Image paths continue to use upstream regular-file behavior. */
++#ifndef UTIL_LINUX_TUNIX_STORAGE_H
++#define UTIL_LINUX_TUNIX_STORAGE_H
++#ifdef __tunix__
++#include <tunix/storage_service.h>
++#include <sys/ioctl.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <signal.h>
++#include <termios.h>
++#include <unistd.h>
++
++static inline int tu_storage_geometry(int fd, struct tunix_storage_geometry *g)
++{
++    int saved = errno, rc = ioctl(fd, TUNIX_STORAGE_GEOMETRY, g);
++    errno = saved;
++    return !rc && g->version == TUNIX_STORAGE_VERSION && g->size == sizeof(*g);
++}
++static inline int tu_storage_layout(int fd)
++{
++    struct tunix_storage_geometry g;
++    return tu_storage_geometry(fd, &g) && (g.flags & TU_STORAGE_GEOMETRY_LAYOUT);
++}
++/* A staging barrier publishes no media state. Only COMMIT flushes the disk. */
++static inline int tu_storage_sync(int fd)
++{
++    return tu_storage_layout(fd) ? 0 : fsync(fd);
++}
++static inline int tu_storage_commit(int fd)
++{
++    struct tunix_storage_request r = {0};
++    if (!tu_storage_layout(fd)) return 0;
++    r.version = TUNIX_STORAGE_VERSION; r.size = sizeof(r);
++    r.operation = TU_STORAGE_COMMIT; r.handle = fd;
++    return tunix_storage_control(&r);
++}
++static volatile sig_atomic_t tu_storage_interrupted;
++static void tu_storage_interrupt(int signo) { tu_storage_interrupted = signo; }
++/* Read the controlling terminal, not sfdisk's script stdin. Restore echo and
++ * original signal dispositions before propagating cancellation. */
++static inline int tu_storage_password(char *out, size_t capacity)
++{
++    const int signals[] = {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP};
++    struct sigaction saved[5], action = {0};
++    struct termios original, hidden;
++    size_t length = 0, installed = 0;
++    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC), error = 0, overflow = 0, signo;
++    if (fd < 0) return -1;
++    if (tcgetattr(fd, &original)) { error = errno; goto done; }
++    hidden = original; hidden.c_lflag &= ~(ECHO | ECHONL);
++    action.sa_handler = tu_storage_interrupt; sigemptyset(&action.sa_mask);
++    tu_storage_interrupted = 0;
++    for (; installed < 5; ++installed)
++        if (sigaction(signals[installed], &action, &saved[installed])) { error = errno; goto restore_signals; }
++    if (tcsetattr(fd, TCSAFLUSH, &hidden)) { error = errno; goto restore_signals; }
++    if (write(fd, "Storage administration password: ", 33) != 33) error = EIO;
++    while (!error && !tu_storage_interrupted) {
++        char byte;
++        ssize_t n = read(fd, &byte, 1);
++        if (n < 0 && errno == EINTR) continue;
++        if (n != 1) { error = n < 0 ? errno : ENODATA; break; }
++        if (byte == '\n') break;
++        if (!byte || length + 1 >= capacity) overflow = 1;
++        else out[length++] = byte;
++    }
++    while (tcsetattr(fd, TCSANOW, &original)) {
++        if (errno == EINTR) continue;
++        if (!error) error = errno;
++        break;
++    }
++    (void) write(fd, "\n", 1);
++    if (overflow) error = E2BIG;
++restore_signals:
++    signo = tu_storage_interrupted;
++    while (installed) { --installed; sigaction(signals[installed], &saved[installed], NULL); }
++    if (signo) { error = EINTR; raise(signo); }
++done:
++    close(fd);
++    if (error) { explicit_bzero(out, capacity); errno = error; return -1; }
++    out[length] = 0;
++    return 0;
++}
++static inline int tu_storage_number(const char **text, uint64_t *value)
++{
++    const char *s = *text;
++    uint64_t n = 0;
++    if (*s < '0' || *s > '9') return -1;
++    do {
++        unsigned digit = (unsigned)(*s++ - '0');
++        if (n > (UINT64_MAX - digit) / 10) return -1;
++        n = n * 10 + digit;
++    } while (*s >= '0' && *s <= '9');
++    *text = s; *value = n; return 0;
++}
++static inline int tu_storage_open(const char *name, unsigned kind)
++{
++    const char *p = name + 10, *scope_text = getenv("TUNIX_STORAGE_FD");
++    uint64_t device, partition = 0, scope;
++    struct tunix_storage_service_request r = {0};
++    struct tunix_storage_service_reply reply;
++    int fd = -1, rc, error;
++    if (strncmp(name, "tunix:disk", 10)) { errno = EINVAL; return -1; }
++    if (tu_storage_number(&p, &device) || device == UINT64_MAX) goto invalid;
++    if (*p == 'p') { ++p; if (tu_storage_number(&p, &partition) || !partition || partition > 128) goto invalid; }
++    if (*p || (partition && kind != TU_STORAGE_BROKER_DATA)) goto invalid;
++    if (!scope_text || tu_storage_number(&scope_text, &scope) || *scope_text || scope > 0x7fffffff) {
++        errno = ENOTCONN; return -1;
++    }
++    r.operation = TU_STORAGE_BROKER_OPEN; r.kind = kind;
++    r.device = device + 1; r.partition = partition;
++    if (kind == TU_STORAGE_BROKER_EDIT) r.slots[0] = r.slots[1] = UINT64_MAX;
++    if (kind == TU_STORAGE_BROKER_DATA) r.access = TU_STORAGE_READ;
++    if (geteuid() && tu_storage_password(r.password, sizeof(r.password))) return -1;
++    rc = tunix_storage_service_call((int)scope, &r, &reply, -1, &fd);
++    error = rc ? errno : reply.error;
++    explicit_bzero(r.password, sizeof(r.password));
++    if (error) { if (fd >= 0) close(fd); errno = error; return -1; }
++    return fd;
++invalid:
++    errno = EINVAL; return -1;
++}
++#else
++#define tu_storage_layout(fd) 0
++#define tu_storage_sync(fd) fsync(fd)
++#define tu_storage_commit(fd) 0
++#endif
++#endif

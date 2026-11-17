@@ -80,7 +80,9 @@ TZCNT. No workload speedup over another sort has been measured.
 
 ## Calendar adaptation
 
-`time/` imports the Gregorian conversion helpers and strftime from src/time.
+`time/` imports the Gregorian conversion helpers, strftime and strptime from src/time.
+strptime uses the same private C-locale text table and accepts UTC/GMT for %Z;
+other named timezones are refused because Tunix has no zone database yet.
 Original file hashes and adapted-file names are in upstream.json. Private symbol
 names come from the local time_impl.h; the year/month helpers add that include.
 The tm-to-seconds helper widens `tm_mday - 1` before subtraction so INT_MIN can
@@ -122,3 +124,8 @@ instruction policy, with no new CPU capability dispatch or performance claim.
 public math/stdint headers. It preserves signed zero, infinities and NaNs through
 IEEE-754 bit decomposition; no rounding-mode change, SIMD dispatch, syscall or
 host libm is needed. This does not introduce a complete libm.
+
+The scan adapter also accepts native FILE callbacks. The existing musl scanf
+parser and numeric conversions remain shared with sscanf; native stdio owns
+locking, buffering, EOF/error and the one-byte scanf lookahead. String-to-number
+conversion retains its independent string-only rollback semantics.

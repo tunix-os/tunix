@@ -62,7 +62,11 @@ def main():
                         '-o', str(loader), f'boot/grub/grub.cfg={config}',
                         f'boot/tunix.elf={args.kernel.resolve()}', *extra_files], check=True)
         partition = work / 'esp.img'
-        partition_bytes = 64 << 20
+        # The GRUB standalone file embeds the complete kernel/recovery payload.
+        # Grow in 16-MiB steps, retaining room for FAT metadata and future edits;
+        # a fixed 64-MiB ESP no longer fits the expanded signed service set.
+        unit = 16 << 20
+        partition_bytes = max(64 << 20, (loader.stat().st_size + unit + unit - 1) // unit * unit)
         with partition.open('wb') as file:
             file.truncate(partition_bytes)
         subprocess.run(['mkfs.fat', '-F', '32', '-n', 'TUNIXEFI', str(partition)], check=True)

@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "less",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.greenwoodsoftware.com/less/less-710.tar.gz",
+    "sha256": "d1008fb78dcae1323ddab664bcb352a61f022b1b131bd8018548e021d975ec7a"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "ncurses"
+  ],
+  "configure_args": [
+    "--with-regex=posix",
+    "--with-editor=vi"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/less/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/less/COPYING"
+    ]
+  ]
+}

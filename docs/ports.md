@@ -19,7 +19,8 @@ make demo PORTS="bash"
 Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
 including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
-[terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), by default. Disk startup prefers
+[terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), and the
+[Wave 7 pager/editor/disk utilities](wave7-tools.md), by default. Disk startup prefers
 zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
@@ -109,7 +110,8 @@ provenance record.
 `patches/series` lists local patches in order, one filename per line. Blank lines
 and comments are allowed. Apply patches to a prepared source copy with no fuzz;
 failure stops preparation. Downloads are checksum-verified before publication,
-and reused cache entries are verified. Release trees are never patched in place.
+and reused cache entries are verified. Lzip releases require the host `lzip`
+decoder; decoded tar data passes through the same safe extraction filter. Release trees are never patched in place.
 Modified prepared trees are refused and preserved: export changes into the patch
 series, then move the edited tree aside before preparing the new source identity.
 
@@ -120,7 +122,7 @@ Other recipe fields:
 | `dependencies` | Target package names, built in dependency order |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `openssl` for its native Perl Configure, or copied `make` tree |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, or copied `make` tree |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

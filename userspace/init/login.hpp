@@ -7,14 +7,17 @@ namespace login {
  * retains only exact process identities and connection directories. */
 class Manager {
 public:
-    Manager() : users_(TU_ROLE_USER) {}
+    Manager() : users_(TU_ROLE_USER), storage_(TU_ROLE_STORAGE) {}
 
     bool start(int nic, int compatibility);
     void collected(int pid, int status);
     void tick();
 
 private:
-    service::Supervisor users_;
+    service::Supervisor users_, storage_;
+    uint64_t storage_retry_ = 0;
+    unsigned storage_attempts_ = 0;
+    bool storage_running_ = false;
 
     struct Console {
         int child = -1;

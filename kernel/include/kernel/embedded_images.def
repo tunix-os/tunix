@@ -81,3 +81,5 @@ IMAGE(85, 142, 63, "userdel", tunix_process, "process.elf")
 IMAGE(86, 143, 63, "groupadd", tunix_process, "process.elf")
 IMAGE(87, 144, 63, "groupmod", tunix_process, "process.elf")
 IMAGE(88, 145, 63, "groupdel", tunix_process, "process.elf")
+
+IMAGE(89, 146, 60, "storage-srv", tunix_storage, "storage-srv.elf")

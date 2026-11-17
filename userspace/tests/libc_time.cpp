@@ -88,6 +88,16 @@ extern "C" void libc_time_tests() {
           "difference without signed overflow or early rounding");
     check(saved ? !setenv("TZ", saved, 1) : !unsetenv("TZ"), "restore timezone");
     free(saved);
+    tm parsed{};
+    const char* tail = strptime("2026-11-17 21:45:03 UTC!", "%F %T %Z", &parsed);
+    check(tail && !strcmp(tail, "!") && parsed.tm_year == 126 && parsed.tm_mon == 10 &&
+              parsed.tm_mday == 17 && parsed.tm_hour == 21 && parsed.tm_min == 45 &&
+              parsed.tm_sec == 3 && parsed.tm_gmtoff == 0, "strptime numeric UTC");
+    check(!strptime("2026-13-01", "%F", &parsed) &&
+              !strptime("PST", "%Z", &parsed), "strptime invalid ranges and named zones");
+    tail = strptime("Tuesday November 17 2026", "%A %B %d %Y", &parsed);
+    check(tail && !*tail && parsed.tm_mon == 10 && parsed.tm_wday == 2,
+          "strptime C-locale names");
     constexpr char marker[] = "userspace: libc UTC calendar/formatting passed\n";
     write(1, marker, sizeof(marker) - 1);
 }

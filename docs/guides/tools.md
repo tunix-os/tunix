@@ -3,6 +3,7 @@
 Terminal behavior, native command ports and read-only system observation
 interfaces.
 
+- @subpage userland_waves "Userland profiles and packaging choices"
 - @subpage md_docs_2job-control "Job control and the userspace terminal service"
 - @subpage native_ptys "Pseudo-terminals and terminal emulation"
 - @subpage md_docs_2terminal-direct "Direct terminal transport integration"
@@ -14,6 +15,7 @@ interfaces.
 - @subpage archive_tools "Archive, compression and supporting utilities"
 - @subpage terminal_userland "Terminal libraries, bc and zsh"
 - @subpage vim_port "Native Vim editor"
+- @subpage wave7_tools "Pager, line editor and disk utilities"
 - @subpage https_ports "OpenSSL, certificate trust and HTTPS clients"
 - @subpage md_docs_2hardware-observation "Native hardware observation"
 - @subpage md_docs_2kernel-log "Structured kernel log delivery"

@@ -5,7 +5,7 @@
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network, Role::users};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network, Role::users, Role::storage};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{
@@ -17,6 +17,8 @@ constexpr uint64_t nic_dma_max = device::nic::virtio_policy.limits.dma_bytes >
     device::nic::rtl8169_policy.limits.dma_bytes;
 constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
+    {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",
+     "storage", 0},
     {Role::users, 0, 0, 0077, "/sbin/user-srv", "--service-bootstrap", "--service-provider",
      "users", 0},
     {Role::network, 7, 7, 0077, "/sbin/network-srv", "--service-bootstrap", "--service-provider",
@@ -40,6 +42,9 @@ constexpr Launch launches[]{
 #endif
 };
 constexpr Profile profiles[]{
+    // No ambient UID0, MMIO/DMA, device, launch or mount authority. Disk grants
+    // arrive explicitly from init; account authorization uses one delegated peer.
+    {Role::storage, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     // One privileged account writer. Root DAC/credential authority is explicit;
     // no device, raw-input, service-launch or filesystem-provider capabilities.
     {Role::users, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -313,7 +318,7 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
     if (!entry.device_policy)
         return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
                                          profile.role == Role::compatibility || profile.role == Role::stream ||
-                                         profile.role == Role::network || profile.role == Role::users);
+                                         profile.role == Role::network || profile.role == Role::users || profile.role == Role::storage);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

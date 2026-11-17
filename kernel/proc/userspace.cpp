@@ -34,6 +34,7 @@
 #include <tunix/elf_properties.hpp>
 #include <tunix/tls_layout.hpp>
 #include <tunix/service.h>
+#include <tunix/storage_service.h>
 
 extern "C" [[noreturn]] void x86_enter_user(kernel::x86::InterruptFrame*);
 
@@ -87,7 +88,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::compatibility) == TU_ROLE_COMPATIBILITY &&
               uint32_t(service_image::Role::stream) == TU_ROLE_STREAM &&
               uint32_t(service_image::Role::network) == TU_ROLE_NETWORK &&
-              uint32_t(service_image::Role::users) == TU_ROLE_USER);
+              uint32_t(service_image::Role::users) == TU_ROLE_USER &&
+              uint32_t(service_image::Role::storage) == TU_ROLE_STORAGE);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -1413,6 +1415,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         const auto* profile = service_policy::lookup(service_role(parent));
         if (profile && (profile->device_count || profile->role == service_image::Role::network ||
                         profile->role == service_image::Role::users ||
+                        profile->role == service_image::Role::storage ||
                         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
             // Hardware and network roles use threads or authorized launches.
@@ -1874,7 +1877,7 @@ void service_release_charge(service_instance::Charge& charge) {
 // All outputs remain unpublished until the caller's final descriptor commit.
 long service_startup_files(Process& parent, Process& child, uintptr_t output,
                            vfs::File* replacement, int scope_descriptor,
-                           const tunix_network_launch* network = nullptr) {
+                           const tunix_network_launch* network = nullptr, int user_scope = -1) {
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
@@ -1899,10 +1902,11 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
     if (!error)
         error = ipc::create_transport(0, ipc::TransportKind::pipe, files.ready);
     service_instance::DeviceIdentity devices[2]{};
-    const unsigned delegates = network ? network->count : 0;
+    const unsigned delegates = network ? network->count : user_scope >= 0 ? 1 : 0;
     for (unsigned i = 0; !error && i < delegates; ++i) {
-        error =
-            ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i]);
+        error = network
+            ? ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i])
+            : ipc::create_user_delegation(child, user_scope, files.delegated[i]);
         if (!error && i && devices[0] == devices[1])
             error = -TU_EINVAL;
     }
@@ -2029,15 +2033,28 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return terminal::service::control(target, output);
     }
     auto& parent = *current_task()->process;
-    const bool restart =
-        operation == TU_SERVICE_RESTART_DEVICE || operation == TU_SERVICE_RESTART_PROVIDER;
+    const bool storage_start = operation == TU_SERVICE_START_STORAGE;
+    tunix_storage_launch storage{};
+    if (storage_start) {
+        if (!copy_from(*parent.space, &storage, scope, sizeof(storage)))
+            return -TU_EFAULT;
+        if (target != TU_ROLE_STORAGE || storage.version != TUNIX_STORAGE_SERVICE_VERSION ||
+            storage.size != sizeof(storage) || storage.user_scope < 0 ||
+            storage.user_scope >= int(vfs::max_descriptors) || storage.replacement_scope < -1 ||
+            storage.replacement_scope >= int(vfs::max_descriptors))
+            return -TU_EINVAL;
+    }
+    const bool restart = operation == TU_SERVICE_RESTART_DEVICE ||
+        operation == TU_SERVICE_RESTART_PROVIDER || (storage_start && storage.replacement_scope >= 0);
     const bool network_start = operation == TU_SERVICE_START_NETWORK;
-    const bool provider = network_start || operation == TU_SERVICE_START_PROVIDER ||
+    const bool provider = storage_start || network_start || operation == TU_SERVICE_START_PROVIDER ||
                           operation == TU_SERVICE_RESTART_PROVIDER;
+    const int restart_scope = storage_start ? storage.replacement_scope : int(scope);
     const bool hardware =
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!restart && !network_start && scope) || (restart && scope >= vfs::max_descriptors)) {
+    if ((!restart && !network_start && !storage_start && scope) ||
+        (restart && (restart_scope < 0 || unsigned(restart_scope) >= vfs::max_descriptors))) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_QUERY) {
@@ -2065,9 +2082,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) ||
-        (provider && !network_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
-        (role == Role::users && !provider)) {
+    if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
+        (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
+        (role == Role::users && !provider) || (role == Role::storage && !storage_start)) {
         return -TU_EPERM;
     }
 
@@ -2092,7 +2109,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
 
     service_instance::DeviceIdentity restart_device{};
     if (restart) {
-        const auto error = ipc::prepare_service_restart(int(scope), uint32_t(role),
+        const auto error = ipc::prepare_service_restart(restart_scope, uint32_t(role),
                                                         replacement.file, restart_device);
         if (error) {
             return error;
@@ -2194,8 +2211,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         }
         if (!error) {
             error = service_startup_files(parent, *child, output, replacement.file,
-                                          network_start ? 0 : int(scope),
-                                          network_start ? &network : nullptr);
+                                          storage_start ? restart_scope : network_start ? 0 : int(scope),
+                                          network_start ? &network : nullptr,
+                                          storage_start ? storage.user_scope : -1);
         }
         if (error) {
             KLOG(warning, "service-launch", "controlled role=%u device/startup errno=%u", uint64_t(role), uint64_t(-error));

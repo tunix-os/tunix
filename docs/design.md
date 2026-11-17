@@ -531,7 +531,8 @@ installation is involved. GRUB's embedded blocklist names the kernel's sectors.
 This remains the default BIOS image, `images/tunix.img`.
 
 `make disk-uefi` separately produces `images/tunix-uefi.img`: an MBR with a
-64-MiB FAT32 EFI System Partition (type 0xef) starting at LBA 2048. It contains
+FAT32 EFI System Partition (at least 64 MiB, sized to the embedded payload in
+16-MiB steps) (type 0xef) starting at LBA 2048. It contains
 `EFI/BOOT/BOOTX64.EFI`, built by `grub-mkstandalone` with the kernel and GRUB
 configuration embedded. Firmware/GRUB read FAT; tunix needs no disk filesystem.
 OVMF runners use a private temporary variable store and the ordinary disk boot

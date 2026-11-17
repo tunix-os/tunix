@@ -48,6 +48,9 @@ extern "C" char* strerror(int error) {
     case EACCES:
         message = "Permission denied";
         break;
+    case ENOTBLK:
+        message = "Block device required";
+        break;
     case EFAULT:
         message = "Bad address";
         break;

@@ -1,8 +1,7 @@
-# Userland waves 6–7 {#userland_waves}
+# Userland profiles 6–7 {#userland_waves}
 
 Userland sequence, following the completed ports/SDK, core utilities,
-archive/text tools, terminal libraries/zsh and Vim waves. This page describes
-the remaining designs; the Wave 6 implementation is documented separately.
+archive/text tools, terminal libraries/zsh and Vim waves. The implementation contracts live in the linked subsystem guides.
 
 | Wave | Scope |
 | --- | --- |
@@ -27,3 +26,28 @@ PAM/module ABI, sudoers grammar and directory accounts are not implemented.
 Those extensions must bind exact executable/argv/environment, caller incarnation,
 namespace/confinement and terminal-child lifecycle, rather than treating a
 successful password check as transferable credential authority.
+
+## Wave 7: pager, editor and scoped storage
+
+The [pager/editor/utility profile](wave7-tools.md) supplies upstream less, GNU ed
+and selected util-linux libraries and tools. Image-file partition editing uses
+ordinary VFS permissions. [Native storage authority](storage-capabilities.md)
+separates bounded probing, scoped raw content IO and validated table commits,
+using the existing FD capability/transfer machinery. Mount namespace authority
+remains independent.
+
+Init enrolls explicit grants into the signed storage-srv, which obtains
+requester-bound administrator decisions from user-srv. Tools receive attenuated
+kernel descriptors; data IO stays in kernel VFS/cache/block code. The libfdisk
+adapter stages table writes privately and explicitly commits once. Interactive
+planning takes no exclusive whole-medium lease. No ambient raw device nodes,
+client-reported authentication results or per-read service proxy are involved.
+
+Demo installs the ports under /usr and retains the independent BusyBox embedded
+root. BIOS/UEFI disposable-disk fixtures exercise image tools and native
+AHCI/NVMe administration, permissions, authentication, replacement and persistent
+bytes. Physical media qualification remains separate.
+
+Use pinned archives and small patches first; substantial adaptations can move to
+maintained forks. Native CPU/CET/IFUNC policy and the Make jobserver remain intact.
+All 9950X builds use -j32. Native N100 qualification remains deferred until requested.

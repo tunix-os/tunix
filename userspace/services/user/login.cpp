@@ -109,17 +109,19 @@ bool terminal_owner(const tunix_user_reply& reply) {
     const bool nic = getenv("TUNIX_ETHERNET_FD") != nullptr;
     const bool compatibility = getenv("TUNIX_COMPAT_FD") != nullptr;
     const bool users = getenv("TUNIX_USER_FD") != nullptr;
+    const bool storage = getenv("TUNIX_STORAGE_FD") != nullptr;
     if (clearenv() || setenv("HOME", account.home, 1) || setenv("USER", account.name, 1) ||
         setenv("LOGNAME", account.name, 1) || setenv("SHELL", account.shell, 1) ||
         setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", 1) ||
         setenv("TERM", "tunix", 1) || setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
         (nic && setenv("TUNIX_ETHERNET_FD", "3", 1)) ||
         (compatibility && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
-        (users && setenv("TUNIX_USER_FD", "5", 1))) {
+        (users && setenv("TUNIX_USER_FD", "5", 1)) ||
+        (storage && setenv("TUNIX_STORAGE_FD", "6", 1))) {
         perror("login environment");
         _exit(1);
     }
-    for (int fd = 6; fd < TU_OPEN_MAX; ++fd)
+    for (int fd = storage ? 7 : 6; fd < TU_OPEN_MAX; ++fd)
         close(fd);
     // Check every credential step, including saved IDs; no shell may run after
     // a partially successful drop. Existing kernel W^X/CET/exec policy applies.

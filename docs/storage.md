@@ -1,8 +1,9 @@
 # Kernel block I/O, AHCI and NVMe
 
 Kernel block requests and the bounded AHCI and [NVMe](nvme.md) backends support [FAT32](fat32.md)
-and [ext2](ext2.md) through explicit VFS mounts. Raw userspace disk descriptors
-are not exposed. See [writable filesystems](writable-filesystems.md) for writable
+and [ext2](ext2.md) through explicit VFS mounts. Raw userspace IO is available only through explicit
+[scoped storage descriptors](storage-capabilities.md); registry names are not
+ambient device nodes. See [writable filesystems](writable-filesystems.md) for writable
 mount admission, ACL changes, privileged execution, durability and disk root.
 
 The native BLOCK observation query and `lsblk` list registered whole-device geometry

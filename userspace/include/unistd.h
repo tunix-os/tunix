@@ -20,6 +20,8 @@
 // Available pages are an observation, not a reservation or reclaim forecast.
 #define _SC_PHYS_PAGES 14
 #define _SC_AVPHYS_PAGES 15
+#define _SC_HOST_NAME_MAX 16
+#define _POSIX_VDISABLE 0
 #define _PC_NAME_MAX 1
 #define _PC_PATH_MAX 2
 #define _PC_NO_TRUNC 3
@@ -63,6 +65,7 @@ unsigned sleep(unsigned);
 unsigned alarm(unsigned);
 int usleep(unsigned);
 int getpagesize(void);
+int gethostname(char*, size_t);
 char* ttyname(int);
 char* getlogin(void);
 int getlogin_r(char*, size_t);

@@ -1,5 +1,7 @@
 #pragma once
 #include <tunix.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define CLONE_NEWNS TU_CLONE_NEWNS
 #define CLONE_FS 0x200
@@ -21,6 +23,36 @@ static inline int CPU_ISSET(unsigned cpu, const cpu_set_t* set) {
 static inline int CPU_COUNT(const cpu_set_t* set) { return __builtin_popcountll(set->__bits); }
 static inline int CPU_EQUAL(const cpu_set_t* a, const cpu_set_t* b) {
     return a->__bits == b->__bits;
+}
+/** Dynamically sized masks are userspace bit arrays. Actual affinity requests
+ * still enforce the native CPU ceiling; allocating a mask grants no authority. */
+static inline size_t CPU_ALLOC_SIZE(size_t count) {
+    return count > SIZE_MAX - 63 ? 0 : ((count + 63) / 64) * sizeof(uint64_t);
+}
+static inline cpu_set_t* CPU_ALLOC(size_t count) {
+    const size_t bytes = CPU_ALLOC_SIZE(count);
+    if (!bytes) { errno = EINVAL; return NULL; }
+    return (cpu_set_t*)calloc(1, bytes);
+}
+static inline void CPU_FREE(cpu_set_t* set) { free(set); }
+static inline void CPU_ZERO_S(size_t bytes, cpu_set_t* set) { memset(set, 0, bytes); }
+static inline void CPU_SET_S(size_t cpu, size_t bytes, cpu_set_t* set) {
+    if (cpu / 8 < bytes) ((unsigned char*)set)[cpu / 8] |= (unsigned char)(1u << (cpu % 8));
+}
+static inline void CPU_CLR_S(size_t cpu, size_t bytes, cpu_set_t* set) {
+    if (cpu / 8 < bytes) ((unsigned char*)set)[cpu / 8] &= (unsigned char)~(1u << (cpu % 8));
+}
+static inline int CPU_ISSET_S(size_t cpu, size_t bytes, const cpu_set_t* set) {
+    return cpu / 8 < bytes && (((const unsigned char*)set)[cpu / 8] & (1u << (cpu % 8)));
+}
+static inline int CPU_EQUAL_S(size_t bytes, const cpu_set_t* a, const cpu_set_t* b) {
+    return !memcmp(a, b, bytes);
+}
+static inline int CPU_COUNT_S(size_t bytes, const cpu_set_t* set) {
+    int count = 0;
+    for (size_t i = 0; i < bytes; ++i)
+        count += __builtin_popcount(((const unsigned char*)set)[i]);
+    return count;
 }
 #ifdef __cplusplus
 extern "C" {

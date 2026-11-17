@@ -56,6 +56,54 @@ void* writer(void*) {
 }
 
 extern "C" void libc_stdio_tests() {
+    char* memory = nullptr;
+    size_t memory_size = 0;
+    FILE* growing = open_memstream(&memory, &memory_size);
+    check(growing && fileno(growing) == -1 && errno == EBADF, "memory stream has no fd");
+    check(fputs("abcdef", growing) >= 0 && !fflush(growing) && memory_size == 6 &&
+              !strcmp(memory, "abcdef"), "publish memory output");
+    check(!fseek(growing, 2, SEEK_SET) && fputc('X', growing) == 'X' &&
+              !fseek(growing, 0, SEEK_END) && ftell(growing) == 6,
+          "memory overwrite retains suffix and length");
+    check(!fseek(growing, 8192, SEEK_SET) && fputc('Z', growing) == 'Z' &&
+              !fflush(nullptr) && memory_size == 8193 && memory[2] == 'X' &&
+              memory[3] == 'd' && memory[8191] == 0 && memory[8192] == 'Z' &&
+              memory[8193] == 0, "grow memory with zero-filled hole and terminator");
+    check(fread(&memory_size, 1, 1, growing) == 0 && ferror(growing) && errno == EBADF,
+          "memory output stream rejects reads");
+    clearerr(growing);
+    check(fseek(growing, -1, SEEK_SET) == -1 && errno == EINVAL &&
+              ftell(growing) == 8193 && !fclose(growing), "invalid memory seek is unchanged");
+    check(memory_size == 8193 && memory[8192] == 'Z', "caller owns closed memory stream");
+    free(memory);
+    char fixed[] = {'A', 0, 'B', 'C'};
+    FILE* bounded = fmemopen(fixed, sizeof(fixed), "r+");
+    check(bounded && fgetc(bounded) == 'A' && fgetc(bounded) == 0 &&
+              ungetc('X', bounded) == 'X' && ftell(bounded) == 1 &&
+              !fseek(bounded, 0, SEEK_CUR) && fgetc(bounded) == 0,
+          "fixed memory reads embedded NUL and reconciles pushback");
+    check(!fseek(bounded, 1, SEEK_SET) && fputs("xy", bounded) >= 0 && !fflush(bounded) &&
+              fixed[0] == 'A' && fixed[1] == 'x' && fixed[2] == 'y' && !fixed[3] &&
+              fseek(bounded, 5, SEEK_SET) == -1 && errno == EINVAL && !fclose(bounded),
+          "fixed memory borrows caller storage and enforces bounds");
+    char small[4]{};
+    bounded = fmemopen(small, sizeof(small), "w");
+    check(bounded && fwrite("longer", 1, 6, bounded) == 4 && ferror(bounded) && errno == ENOSPC &&
+              !fclose(bounded) && !strcmp(small, "lon"), "fixed memory overflow and final NUL");
+    bounded = fmemopen(nullptr, 16, "w+");
+    check(bounded && fputs("owned", bounded) >= 0 && !fseek(bounded, 0, SEEK_SET) &&
+              fgetc(bounded) == 'o' && !fclose(bounded), "internally allocated memory stream");
+    int scan_pipe[2];
+    check(!pipe(scan_pipe), "scan pipe");
+    check(write(scan_pipe[1], "17 fe 1.25!", 11) == 11 && !close(scan_pipe[1]), "scan input");
+    FILE* scanner = fdopen(scan_pipe[0], "r");
+    int decimal = 0, count = 0;
+    unsigned hexadecimal = 0;
+    double fraction = 0;
+    check(scanner && fscanf(scanner, "%d %x %lf%n", &decimal, &hexadecimal, &fraction, &count) == 3 &&
+              decimal == 17 && hexadecimal == 254 && fraction == 1.25 && count == 10 &&
+              fgetc(scanner) == '!' && fscanf(scanner, "%d", &decimal) == EOF && feof(scanner) &&
+              !fclose(scanner), "shared parser scans a pipe without losing lookahead");
     check(!popen("true", "r+") && errno == EINVAL &&
               !popen("true", "xe") && errno == EINVAL,
           "popen rejects unsupported modes before creating a child");

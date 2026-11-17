@@ -3,11 +3,14 @@
 #include <utime.h>
 #include <time.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <fcntl.h>
 #include <string.h>
 #include <limits.h>
 #include <tunix/sysctl.h>
 #include <stdarg.h>
+#include <stdio.h>
+#include <err.h>
 
 namespace {
 const char* program_name = "";
@@ -27,6 +30,83 @@ bool exec_arguments(char* (&args)[65], const char* first, va_list& list) {
 }
 
 extern "C" {
+void vwarnx(const char* format, va_list args) {
+    const int saved = errno;
+    flockfile(stderr);
+    fprintf(stderr, "%s: ", getprogname());
+    if (format)
+        vfprintf(stderr, format, args);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+    errno = saved;
+}
+
+void vwarn(const char* format, va_list args) {
+    const int saved = errno;
+    flockfile(stderr);
+    fprintf(stderr, "%s: ", getprogname());
+    if (format) {
+        vfprintf(stderr, format, args);
+        fputs(": ", stderr);
+    }
+    fprintf(stderr, "%s\n", strerror(saved));
+    funlockfile(stderr);
+    errno = saved;
+}
+
+void warn(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    vwarn(format, args);
+    va_end(args);
+}
+
+void warnx(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    vwarnx(format, args);
+    va_end(args);
+}
+
+void verr(int status, const char* format, va_list args) {
+    vwarn(format, args);
+    exit(status);
+}
+
+void verrx(int status, const char* format, va_list args) {
+    vwarnx(format, args);
+    exit(status);
+}
+
+void err(int status, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    verr(status, format, args);
+}
+
+void errx(int status, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    verrx(status, format, args);
+}
+
+int gethostname(char* output, size_t capacity) {
+    struct utsname identity;
+    if (uname(&identity))
+        return -1;
+    const size_t length = strlen(identity.nodename) + 1;
+    if (capacity < length) {
+        // POSIX leaves termination unspecified on truncation; Linux reports
+        // ENAMETOOLONG. Never overrun a short caller allocation.
+        if (capacity)
+            memcpy(output, identity.nodename, capacity);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(output, identity.nodename, length);
+    return 0;
+}
+
 int abs(int value) {
     return value < 0 ? -value : value;
 }

@@ -20,7 +20,7 @@ inline bool canonical(const char* text, size_t size) {
 
 inline bool valid(const tunix_user_request& request, uint64_t sequence) {
     if (request.version != TUNIX_USER_VERSION || request.size != sizeof(request) || !sequence ||
-        request.sequence != sequence || request.operation > TU_USER_SESSION_RESTORE)
+        request.sequence != sequence || request.operation > TU_USER_STORAGE_AUTHORIZE)
         return false;
     for (auto byte : request.reserved)
         if (byte)

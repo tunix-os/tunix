@@ -29,6 +29,7 @@ time_t timegm(struct tm*);
 time_t mktime(struct tm*);
 double difftime(time_t, time_t);
 size_t strftime(char*, size_t, const char*, const struct tm*);
+char* strptime(const char*, const char*, struct tm*);
 void tzset(void);
 #ifdef __cplusplus
 }

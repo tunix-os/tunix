@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tarfile
 import tempfile
 
@@ -113,6 +114,22 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert not (prepared_d / 'generated').exists()
     assert not (source_d / 'generated').exists()
     assert list((ports.work / 'build').glob('d-*/generated'))
+
+    # Small configure scripts (ed) ignore environment assignments. Pass the
+    # SDK compiler explicitly without Autoconf's unsupported triplet options.
+    simple, simple_source, simple_value = recipe('simple')
+    simple_value['build_system'] = 'configure-simple'
+    (simple_source / 'configure').write_text(
+        '#!/bin/sh\n'
+        'for arg do case "$arg" in --host=*|--build=*) exit 1;; esac; done\n'
+        'printf "%s\\n" "$@" > configured\n'
+        'cp "$(dirname "$0")/Makefile" "$(dirname "$0")/data" .\n')
+    (simple_source / 'configure').chmod(0o755)
+    (simple / 'package.json').write_text(json.dumps(simple_value))
+    ports.execute('build', ['simple'])
+    configured = next((ports.work / 'build').glob('simple-*/configured')).read_text()
+    assert 'CC=x86_64-unknown-tunix-gcc' in configured
+    assert '--prefix=/usr' in configured
 
     # OpenSSL uses Perl Configure and install_sw, not Autoconf/install.
     e, source_e, value_e = recipe('e')
@@ -226,6 +243,19 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     (c / 'package.json').write_text(json.dumps(value_c))
     tree, _ = ports.prepare('c')
     assert (tree / 'data').read_text() == 'changed\n'
+    # Lzip releases use the same checksum and safe extraction policy.
+    compressed_lzip = base / 'source.tar.lz'
+    raw_tar = base / 'source.tar'
+    with tarfile.open(raw_tar, 'w') as data:
+        data.add(source_b, arcname='release')
+    with compressed_lzip.open('wb') as output:
+        subprocess.run(['lzip', '-c', str(raw_tar)], stdout=output, check=True)
+    lz, _, value_lz = recipe('lzip')
+    value_lz['source'] = dict(kind='archive', url=compressed_lzip.as_uri(),
+                             sha256=hashlib.sha256(compressed_lzip.read_bytes()).hexdigest())
+    (lz / 'package.json').write_text(json.dumps(value_lz))
+    lz_tree, _ = ports.prepare('lzip')
+    assert (lz_tree / 'data').read_text() == 'changed\n'
     # Corrupted cache contents cannot silently become a different source tree.
     cached = ports.build / 'distfiles' / (value_c['source']['sha256'] + '.tar')
     cached.write_bytes(b'wrong archive')

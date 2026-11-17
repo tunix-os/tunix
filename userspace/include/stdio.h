@@ -29,10 +29,21 @@ int vsprintf(char*, const char*, va_list);
  * Locale-sensitive conversions currently use the C/POSIX character repertoire. */
 int sscanf(const char*, const char*, ...);
 int vsscanf(const char*, const char*, va_list);
+int vfscanf(FILE*, const char*, va_list);
+int fscanf(FILE*, const char*, ...);
+int scanf(const char*, ...);
 void perror(const char*);
 extern FILE* stdin;
 extern FILE* stdout;
 extern FILE* stderr;
+/** Anonymous read/write scratch stream, removed automatically on final close. */
+FILE* tmpfile(void);
+/** Growable, seekable output in RAM. fflush/fclose publish the buffer and size;
+ * after fclose the caller frees the buffer. No file descriptor or IPC is used. */
+FILE* open_memstream(char**, size_t*);
+/** Fixed-size byte stream. NULL buffer allocates private storage; caller buffers
+ * are borrowed through fclose. Reads include NUL bytes. Writes never grow it. */
+FILE* fmemopen(void*, size_t, const char*);
 FILE* fopen(const char*, const char*);
 FILE* freopen(const char*, const char*, FILE*);
 FILE* fdopen(int, const char*);

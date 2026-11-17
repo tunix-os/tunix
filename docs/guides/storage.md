@@ -11,6 +11,7 @@ backing.
 - @subpage md_docs_2vfs-foundations "VFS ownership and cache foundations"
 - @subpage md_docs_2mount-filesystems "Mount administration, fstab and disk space"
 - @subpage md_docs_2mount-namespaces "Process mount namespaces"
+- @subpage storage_capabilities "Scoped storage authority"
 - @subpage md_docs_2storage "Kernel block I/O, AHCI and NVMe"
 - @subpage md_docs_2nvme "NVMe queues, admission and failure handling"
 - @subpage md_docs_2fat32 "FAT32"

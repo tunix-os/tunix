@@ -19,6 +19,14 @@ int main() {
     assert(rtl && rtl->policy == &device::nic::rtl8169_policy);
     assert(lookup(Role::nic_driver)->per_instance.dma_bytes >= rtl->limits.dma_bytes);
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
+    const auto& storage = *lookup(Role::storage);
+    const auto& storage_launch = *launch(Role::storage);
+    assert(storage.instances == 1 && !storage.device_count && !storage.launch_count &&
+           !storage.endpoint_count && !storage.total.device_grants && !storage.total.dma_bytes &&
+           !storage.total.filesystem_instances && valid_launch(storage, storage_launch));
+    assert(storage_launch.uid == 8 && storage_launch.gid == 8 &&
+           !strcmp(storage_launch.executable, "/sbin/storage-srv"));
+    assert(!may_launch(storage, Role::users) && !may_launch(storage, Role::storage));
     const auto& users = *lookup(Role::users);
     auto user_entry = *launch(Role::users);
     assert(valid_launch(users, user_entry) && users.instances == 1 &&
@@ -31,7 +39,7 @@ int main() {
     nonroot_entry.uid = 0;
     assert(!valid_launch(*lookup(Role::terminal), nonroot_entry));
     auto init = *lookup(Role::init);
-    assert(may_launch(init, Role::users) && !may_launch(users, Role::users));
+    assert(may_launch(init, Role::users) && may_launch(init, Role::storage) && !may_launch(users, Role::users));
     assert(may_launch(init, Role::nic_driver));
     assert(valid_launch(*lookup(Role::nic_driver), *launch(Role::nic_driver)));
     assert(may_launch(init, Role::terminal));

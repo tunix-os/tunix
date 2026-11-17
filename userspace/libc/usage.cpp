@@ -51,6 +51,8 @@ extern "C" long sysconf(int name) {
         return 100;
     case _SC_PAGESIZE:
         return 4096;
+    case _SC_HOST_NAME_MAX:
+        return 64;
     case _SC_OPEN_MAX:
         return TU_OPEN_MAX;
     case _SC_NGROUPS_MAX:

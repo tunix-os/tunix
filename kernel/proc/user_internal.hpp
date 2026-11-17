@@ -138,6 +138,7 @@ FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
 long enter_fs_context(FsContext&);
 long mount_control(uintptr_t request);
+long storage_control(uintptr_t request);
 void login_peer_snapshot(Process&, tunix_login_peer&);
 long login_control(uint64_t operation, uintptr_t request);
 long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);

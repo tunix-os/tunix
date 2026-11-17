@@ -1,4 +1,5 @@
 #include <tunix/kernel_log.h>
+#include <tunix/log_style.hpp>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,9 +65,8 @@ bool valid(const tunix_log_record& r) {
            !(r.flags & ~(TU_LOG_TIMESTAMP | TU_LOG_TRUNCATED | TU_LOG_LOSS | TU_LOG_EARLY));
 }
 
-bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording) {
+bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording, bool color = false) {
     qsort(entries, count, sizeof(*entries), compare);
-    constexpr const char* levels[]{"error", "warn", "info", "debug", "trace"};
     for (unsigned i = 0; i < count; ++i) {
         // The worst escaped native record fits within 2048 bytes. Stop before
         // exceeding the file budget; never truncate or recycle another boot log.
@@ -93,9 +93,13 @@ bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, boo
                    r.timestamp_ns < watermark ? " [late]" : "");
             if (r.timestamp_ns > watermark)
                 watermark = r.timestamp_ns;
-        } else
+        } else if (r.flags & TU_LOG_EARLY)
+            fputs("[0.000000] ", output); // Display convention; timestamp validity/order stay unchanged.
+        else
             fputs("[time unknown] ", output);
-        fprintf(output, "cpu=%u [%s] ", r.cpu, levels[r.level]);
+        const auto& style = tunix::log_style::levels[r.level];
+        fprintf(output, "cpu=%u %s%s%s ", r.cpu, color ? style.sgr : "", style.tag,
+                color ? "\033[0m" : "");
         escaped(output, r.component, r.component_bytes);
         fputs(": ", output);
         escaped(output, r.text, r.text_bytes);
@@ -114,15 +118,29 @@ bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, boo
 int kernel_log_main(int argc, char** argv) {
     bool follow = false;
     const char* destination = nullptr;
-    if (argc == 2 && (!strcmp(argv[1], "-w") || !strcmp(argv[1], "--follow")))
-        follow = true;
-    else if (argc == 3 && !strcmp(argv[1], "--record")) {
-        follow = true;
-        destination = argv[2];
-    } else if (argc != 1) {
-        fputs("usage: dmesg [-w|--follow | --record FILE]\n", stderr);
-        return 2;
+    enum class Color { automatic, always, never };
+    Color coloring = Color::automatic;
+    for (int i = 1; i < argc; ++i) {
+        if ((!strcmp(argv[i], "-w") || !strcmp(argv[i], "--follow")) && !follow)
+            follow = true;
+        else if (!strcmp(argv[i], "--record") && !follow && i + 1 < argc) {
+            follow = true;
+            destination = argv[++i];
+        } else if (!strcmp(argv[i], "--color") || !strcmp(argv[i], "--color=always"))
+            coloring = Color::always;
+        else if (!strcmp(argv[i], "--color=auto"))
+            coloring = Color::automatic;
+        else if (!strcmp(argv[i], "--color=never"))
+            coloring = Color::never;
+        else {
+            fputs("usage: dmesg [-w|--follow | --record FILE] [--color=auto|always|never]\n", stderr);
+            return 2;
+        }
     }
+    // Persisted diagnostics remain plain text. Pipelines may request SGR tags
+    // explicitly (e.g. dmesg --color=always | less -R); ordinary redirection is plain.
+    const bool color = !destination && (coloring == Color::always ||
+                                       (coloring == Color::automatic && isatty(STDOUT_FILENO)));
     const int fd = tunix_log_open(follow ? TU_LOG_FOLLOW | TU_LOG_NONBLOCK : 0);
     if (fd < 0) {
         perror("dmesg");
@@ -174,7 +192,7 @@ int kernel_log_main(int argc, char** argv) {
         tunix_log_record record{};
         const auto size = read(fd, &record, sizeof(record));
         if (size == 0) {
-            return emit(entries, count, watermark, output, destination != nullptr) ? 0 : 1;
+            return emit(entries, count, watermark, output, destination != nullptr, color) ? 0 : 1;
         }
         if (size > 0) {
             if (size != sizeof(record) || !valid(record)) {
@@ -186,7 +204,7 @@ int kernel_log_main(int argc, char** argv) {
                     fputs("dmesg: snapshot capacity exceeded\n", stderr);
                     return 1;
                 }
-                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -196,7 +214,7 @@ int kernel_log_main(int argc, char** argv) {
                 started = now();
             entries[count++] = {record, ordinal++};
             if (follow && (count == capacity || now() - started >= reorder_ns)) {
-                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -216,7 +234,7 @@ int kernel_log_main(int argc, char** argv) {
         if (count) {
             const auto elapsed = now() - started;
             if (elapsed >= reorder_ns) {
-                if (!emit(entries, count, watermark, output, destination != nullptr)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }

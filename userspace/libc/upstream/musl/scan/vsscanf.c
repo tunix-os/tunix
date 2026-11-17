@@ -346,3 +346,12 @@ int sscanf(const char *restrict text, const char *restrict format, ...)
     va_end(args);
     return result;
 }
+
+/* Native FILE adapter shares the parser and bounded field arithmetic. Numeric
+ * scanf uses pok=0, so one-character pushback is sufficient (unlike strtod). */
+int __tunix_scan_stream(void *context, int (*get)(void *), void (*put_back)(void *, int),
+                        const char *format, va_list args)
+{
+    FILE input = {.scanning = 1, .context = context, .get = get, .put_back = put_back};
+    return scan_string(&input, format, args);
+}

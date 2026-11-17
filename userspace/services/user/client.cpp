@@ -1,5 +1,6 @@
 #include "client.hpp"
 #include "protocol.hpp"
+#include "../control_packet.hpp"
 #include <tunix/ipc.h>
 #include <tunix/login.h>
 #include <tunix/service.h>
@@ -87,7 +88,7 @@ int Client::connect(int scope, unsigned timeout_ms) {
     return 0;
 }
 
-int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned timeout_ms) {
+int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned timeout_ms, int requester_proof) {
     if (fd_ < 0 || !next_ || !timeout_ms) {
         errno = fd_ < 0 ? ENOTCONN : EOVERFLOW;
         return -1;
@@ -97,7 +98,7 @@ int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned 
     request.sequence = next_++;
     const uint64_t until = now() + uint64_t(timeout_ms) * 1000000;
     for (;;) {
-        const auto sent = send(fd_, &request, sizeof(request), MSG_DONTWAIT | MSG_NOSIGNAL);
+        const auto sent = control::send(fd_, &request, sizeof(request), requester_proof);
         if (sent == sizeof(request))
             break;
         if (sent < 0 && (errno == EAGAIN || errno == EINTR)) {

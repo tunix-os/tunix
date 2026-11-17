@@ -37,6 +37,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `stream-srv` | Service-backed stream qualification provider | 7 |
 | `network-srv` | IPv4/IPv6 network stack and interface management | 8 |
 | `user-srv` | Local accounts, password policy and login roster | 9 |
+| `storage-srv` | Authenticated scoped disk grants and layout sessions | 10 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `nic-drv` | Reviewed Intel/virtio NIC driver | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
@@ -64,7 +65,7 @@ original names.
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
    identity. Implemented for embedded init, EDU, NIC, terminal-srv, input-srv,
-   compat-srv, stream-srv, network-srv and user-srv images. All are checked
+   compat-srv, stream-srv, network-srv, user-srv and storage-srv images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.

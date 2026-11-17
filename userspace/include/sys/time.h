@@ -1,7 +1,5 @@
 #pragma once
-#include <tunix.h>
-
-typedef long suseconds_t;
+#include <sys/types.h>
 
 struct timeval {
     time_t tv_sec;

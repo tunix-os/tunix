@@ -1,7 +1,10 @@
 #include "runtime.hpp"
+#include "../control_packet.hpp"
 #include "config.hpp"
 #include "sessions.hpp"
 #include <tunix/network_service.h>
+#include <tunix/storage.h>
+#include <sys/ioctl.h>
 #include "../shared_event.hpp"
 #include <tunix/ipc.h>
 #include <pthread.h>
@@ -24,6 +27,7 @@ enum class Phase : uint32_t { free, reading, queued, executing, complete, replyi
 
 struct Conversation {
     int fd = -1;
+    int requester_proof = -1; ///< Immutable kernel-made storage requester proof.
     Phase phase = Phase::free;
     tunix_login_peer peer{};
     tunix_service_peer service_peer{};
@@ -86,6 +90,9 @@ struct Runtime {
 void wipe(Conversation& conversation) {
     if (conversation.fd >= 0)
         close(conversation.fd);
+    if (conversation.requester_proof >= 0)
+        close(conversation.requester_proof);
+    conversation.requester_proof = -1;
     explicit_bzero(&conversation.request, sizeof(conversation.request));
     conversation.fd = -1;
     conversation.peer = {};
@@ -207,6 +214,21 @@ bool administrator_ready(const Database& db) {
     return false;
 }
 
+bool storage_requester(const Runtime& runtime, const Conversation& client, tunix_login_peer& requester) {
+    const auto& service = client.service_peer;
+    if (service.role != TU_ROLE_STORAGE || service.flags != TUNIX_SERVICE_PEER_DELEGATED ||
+        !service.incarnation || !service.image || service.provider != runtime.incarnation ||
+        client.requester_proof < 0)
+        return false;
+    tunix_storage_requester proof{};
+    if (ioctl(client.requester_proof, TUNIX_STORAGE_REQUESTER, &proof) ||
+        proof.version != TUNIX_STORAGE_VERSION || proof.size != sizeof(proof) ||
+        proof.provider != service.incarnation || proof.image != service.image)
+        return false;
+    requester = proof.requester;
+    return requester.version == TUNIX_LOGIN_VERSION && requester.size == sizeof(requester) && requester.process;
+}
+
 void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authenticator& auth,
              Password& password) {
     auto& request = client.request;
@@ -230,6 +252,42 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
                       (needs_setup > 0 ? uint32_t(TU_USER_NEEDS_SETUP) : 0u);
         if (needs_setup < 0)
             reply.error = -needs_setup;
+        return;
+    }
+    if (request.operation == TU_USER_STORAGE_AUTHORIZE) {
+        tunix_login_peer principal{};
+        if (degraded || request.flags || request.purpose ||
+            !storage_requester(runtime, client, principal)) {
+            reply.error = degraded ? EIO : EPERM;
+            return;
+        }
+        const Context context{principal.uid, client.context.connection, principal.terminal,
+                              principal.generation, principal.login.identity, false};
+        RecentAuthentication recent{};
+        if (principal.uid) {
+            const auto decision = auth.authenticate(snapshot, context, Purpose::elevate, "root",
+                                                    request.password, now(), utc_day(), &recent);
+            describe(reply, decision);
+            if (decision.error) return;
+        }
+        runtime.lock();
+        if (runtime.database.revision != snapshot.revision || runtime.degraded)
+            reply.error = ESTALE;
+        else if (!Authenticator::administration_allowed(runtime.database, context, recent, now(), utc_day()))
+            reply.error = EPERM;
+        else {
+            reply = {};
+            reply.version = TUNIX_USER_VERSION;
+            reply.size = sizeof(reply);
+            reply.sequence = request.sequence;
+            reply.revision = runtime.database.revision;
+            reply.uid = principal.uid;
+            reply.gid = principal.gid;
+            reply.session = principal.process;
+            reply.terminal = principal.terminal;
+            reply.generation = principal.generation;
+        }
+        runtime.unlock();
         return;
     }
     if (request.operation == TU_USER_SESSION_NEXT) {
@@ -590,6 +648,8 @@ void* worker(void* context) {
         if (stop)
             break;
         execute(runtime, *job, *snapshot, auth, password);
+        if (job->requester_proof >= 0) close(job->requester_proof);
+        job->requester_proof = -1;
         explicit_bzero(snapshot, sizeof(*snapshot));
         explicit_bzero(&job->request.password, sizeof(job->request.password));
         explicit_bzero(&job->request.new_password, sizeof(job->request.new_password));
@@ -770,23 +830,30 @@ int run(uint64_t incarnation) {
                 continue;
             }
             if (phase == Phase::reading && (event & POLLIN)) {
-                const auto bytes = recv(client.fd, &client.request, sizeof(client.request),
-                                        MSG_DONTWAIT | MSG_TRUNC);
+                control::Received received;
+                const auto bytes = control::receive(client.fd, &client.request, sizeof(client.request), received);
                 if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
                     continue;
-                if (bytes != sizeof(client.request) || !valid(client.request, client.next)) {
+                if (bytes != sizeof(client.request) || !valid(client.request, client.next) ||
+                    received.count != (client.request.operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u)) {
                     wipe(client);
                     continue;
                 }
+                client.requester_proof = received.take();
                 ++client.next; // Exhaustion closes the next request; never wrap and reuse.
+                tunix_login_peer requester{};
+                const bool broker = client.request.operation == TU_USER_STORAGE_AUTHORIZE &&
+                                    storage_requester(runtime, client, requester);
+                const auto rate_uid = broker ? requester.uid : client.peer.uid;
                 if (client.request.operation == TU_USER_AUTHENTICATE ||
-                    client.request.operation == TU_USER_PASSWORD) {
+                    client.request.operation == TU_USER_PASSWORD ||
+                    (client.request.operation == TU_USER_STORAGE_AUTHORIZE && rate_uid)) {
                     // Rate state is dispatcher-owned. Bound costly work before
                     // entering the shared worker queue; reconnect cannot reset it.
                     Runtime::Rate* rate = nullptr;
                     const auto time = now();
                     for (auto& candidate : runtime.rates)
-                        if (candidate.uid == client.peer.uid) {
+                        if (candidate.uid == rate_uid) {
                             rate = &candidate;
                             break;
                         }
@@ -795,11 +862,11 @@ int run(uint64_t incarnation) {
                             if (candidate.uid == UINT32_MAX ||
                                 time - candidate.since >= runtime.config.rate_window) {
                                 rate = &candidate;
-                                candidate = {client.peer.uid, 0, time};
+                                candidate = {rate_uid, 0, time};
                                 break;
                             }
                     if (rate && time - rate->since >= runtime.config.rate_window)
-                        *rate = {client.peer.uid, 0, time};
+                        *rate = {rate_uid, 0, time};
                     if (!rate || rate->attempts >= runtime.config.attempts) {
                         client.reply = {};
                         client.reply.version = TUNIX_USER_VERSION;
@@ -807,6 +874,8 @@ int run(uint64_t incarnation) {
                         client.reply.sequence = client.request.sequence;
                         client.reply.error = EAGAIN;
                         client.reply_after = time + runtime.config.denied_delay;
+                        if (client.requester_proof >= 0) close(client.requester_proof);
+                        client.requester_proof = -1;
                         explicit_bzero(&client.request, sizeof(client.request));
                         __atomic_store_n(&client.phase, Phase::replying, __ATOMIC_RELEASE);
                         continue;

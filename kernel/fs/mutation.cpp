@@ -246,21 +246,20 @@ long truncate(File& file, uint64_t size) {
 }
 
 long sync(File& file, SyncIntent intent) {
-    if (!file.node)
-        return -TU_EINVAL;
-    return file.operations->sync         ? file.operations->sync(file, intent)
-           : file.node->mount->read_only ? 0
-                                         : -TU_EINVAL;
+    if (file.operations->sync)
+        return file.operations->sync(file, intent);
+    return file.node && file.node->mount->read_only ? 0 : -TU_EINVAL;
 }
 
 long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bool writing) {
     if (size > INT64_MAX || offset > INT64_MAX)
         return -TU_EINVAL;
-    if (!file.node || (file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
+    if ((!file.node && !file.operations->seekable) ||
+        (file.node && (file.node->mode & TU_S_IFMT) == TU_S_IFCHR))
         return -TU_ESPIPE;
-    if (directory(*file.node))
+    if (file.node && directory(*file.node))
         return -TU_EISDIR;
-    if (writing && (mount_restrictions(file.entry) & mount_readonly))
+    if (writing && file.node && (mount_restrictions(file.entry) & mount_readonly))
         return -TU_EROFS;
     const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
     if (mode == (writing ? TU_O_RDONLY : TU_O_WRONLY))

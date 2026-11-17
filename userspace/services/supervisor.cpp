@@ -1,3 +1,4 @@
+#include <tunix/storage_service.h>
 #include "supervisor.hpp"
 #include <errno.h>
 #include <poll.h>
@@ -99,14 +100,16 @@ int Supervisor::stop(unsigned grace_ms) {
     return 0;
 }
 
-int Supervisor::start(unsigned timeout_ms) {
+int Supervisor::start(unsigned timeout_ms, int user_scope) {
     if (launch_.pid >= 0) {
         return fail(EBUSY);
     }
     const auto deadline = now() + uint64_t(timeout_ms) * 1000000;
     tunix_service_launch next{};
     for (;;) {
-        const auto result = (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER)
+        const tunix_storage_launch storage{TUNIX_STORAGE_SERVICE_VERSION, sizeof(storage), user_scope, launch_.scope};
+        const auto result = role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
+            : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER)
             ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
                                 : tunix_service_restart_provider(role_, launch_.scope, &next))
             : (launch_.scope < 0 ? tunix_service_start_device(role_, &next)

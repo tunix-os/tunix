@@ -1,0 +1,182 @@
+--- a/include/ttyutils.h
++++ b/include/ttyutils.h
+@@ -97,6 +97,7 @@
+ #define UL_TTY_KEEPCFLAGS	(1 << 1)
+ #define UL_TTY_UTF8		(1 << 2)
+ 
++#ifndef __tunix__ /* Tunix does not expose the Linux console-reset policy. */
+ static inline void reset_virtual_console(struct termios *tp, int flags)
+ {
+ 	/* Use defaults of <sys/ttydefaults.h> for base settings */
+@@ -211,6 +212,8 @@
+ 	tp->c_cc[VEOL2]    = _POSIX_VDISABLE;
+ }
+ 
++#endif /* !__tunix__ */
++
+ #define UL_OSC8		"\033]8"	/* operating system command) */
+ #define UL_ST		"\033\\"	/* string terminator */
+ 
+--- a/lib/configs.c
++++ b/lib/configs.c
+@@ -1,9 +1,7 @@
+ /*
+  * configs_file.c instantiates functions defined and described in configs_file.h
+  */
+-#include <err.h>
+ #include <errno.h>
+-#include <sys/syslog.h>
+ #include <sys/stat.h>
+ #include <stdarg.h>
+ #include <stdbool.h>
+--- a/lib/fileutils.c
++++ b/lib/fileutils.c
+@@ -11,7 +11,9 @@
+ #include <unistd.h>
+ #include <sys/time.h>
+ #include <sys/resource.h>
++#ifndef __tunix__
+ #include <sys/syscall.h>
++#endif
+ #include <string.h>
+ #include <sys/wait.h>
+ #include <fcntl.h>
+--- a/lib/env.c
++++ b/lib/env.c
+@@ -262,7 +262,7 @@
+ {
+ 	if (is_privileged_execution())
+ 		return NULL;
+-#ifdef HAVE_PRCTL
++#if defined(HAVE_PRCTL) && !defined(__tunix__)
+ 	if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0)
+ 		return NULL;
+ #else
+--- a/include/strutils.h
++++ b/include/strutils.h
+@@ -5,6 +5,7 @@
+ #ifndef UTIL_LINUX_STRUTILS
+ #define UTIL_LINUX_STRUTILS
+ 
++#include <sys/time.h>
+ #include <stdlib.h>
+ #include <inttypes.h>
+ #include <string.h>
+--- a/lib/blkdev.c
++++ b/lib/blkdev.c
+@@ -6,7 +6,9 @@
+  */
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#ifndef __tunix__
+ #include <sys/file.h>
++#endif
+ #include <sys/ioctl.h>
+ #include <errno.h>
+ #include <unistd.h>
+@@ -378,6 +380,16 @@
+ /* return 0 on success */
+ int blkdev_lock(int fd, const char *devname, const char *lockmode)
+ {
++#ifdef __tunix__
++    (void)fd;
++    (void)devname;
++    if (!lockmode) lockmode = getenv("LOCK_BLOCK_DEVICE");
++    if (!lockmode || !strcmp(lockmode, "no") || !strcmp(lockmode, "0")) return 0;
++    /* Kernel storage edit sessions provide exclusion on native handles.
++     * Advisory flock on regular files is not implemented: never claim a lock. */
++    errno = ENOSYS;
++    return -1;
++#else
+ 	int oper, rc, msg = 0;
+ 
+ 	if (!lockmode)
+@@ -423,6 +435,7 @@
+ 	} else if (msg)
+ 		fprintf(stderr, _("OK\n"));
+ 	return rc;
++#endif
+ }
+ 
+ #ifdef HAVE_LINUX_BLKZONED_H
+--- a/libfdisk/src/context.c
++++ b/libfdisk/src/context.c
+@@ -796,7 +796,7 @@
+ 		}
+ 		if (S_ISBLK(cxt->dev_st.st_mode) && !nosync) {
+ 			fdisk_info(cxt, _("Syncing disks."));
+-			sync();
++/* The exact descriptor was fsynced above; no unrelated global sync. */
+ 		}
+ 	}
+ 
+@@ -871,7 +871,7 @@
+ 		return 0;
+ 
+ 	DBG(CXT, ul_debugobj(cxt, "calling re-read ioctl"));
+-	sync();
++	if (fsync(cxt->dev_fd)) return -errno;
+ #ifdef BLKRRPART
+ 	fdisk_info(cxt, _("Calling ioctl() to re-read partition table."));
+ 	i = ioctl(cxt->dev_fd, BLKRRPART);
+--- a/libfdisk/src/bsd.c
++++ b/libfdisk/src/bsd.c
+@@ -918,7 +918,7 @@
+ static void sync_disks(struct fdisk_context *cxt)
+ {
+ 	fdisk_info(cxt, _("Syncing disks."));
+-	sync();
++	if (fsync(cxt->dev_fd)) fdisk_warn(cxt, _("fsync device failed"));
+ }
+ 
+ static int bsd_translate_fstype (int linux_type)
+--- a/libuuid/src/gen_uuid.c
++++ b/libuuid/src/gen_uuid.c
+@@ -223,6 +223,13 @@
+ 
+ static int state_fd_init(const char *clock_file, FILE **fp)
+ {
++#ifdef __tunix__
++    /* No cross-process flock exists yet. Keep the upstream unsafe-time UUID
++     * fallback and its error result, rather than sharing unlocked clock state. */
++    (void)clock_file;
++    (void)fp;
++    return STATE_FD_ERROR;
++#else
+ 	mode_t save_umask;
+ 	int state_fd;
+ 	FILE *state_f;
+@@ -239,6 +246,7 @@
+ 			*fp = state_f;
+ 	}
+ 	return state_fd;
++#endif
+ }
+ 
+ /* Assume that the gettimeofday() has microsecond granularity */
+@@ -269,6 +277,7 @@
+ 
+ 	if (state_fd >= 0) {
+ 		rewind(state_f);
++#ifndef __tunix__
+ 		while (flock(state_fd, LOCK_EX) < 0) {
+ 			if ((errno == EAGAIN) || (errno == EINTR))
+ 				continue;
+@@ -278,6 +287,7 @@
+ 			ret = -1;
+ 			break;
+ 		}
++#endif
+ 	} else
+ 		ret = -1;
+ 
+@@ -348,7 +358,9 @@
+ 			      clock_seq, (long)last.tv_sec, (long)last.tv_usec, adjustment);
+ 		fflush(state_f);
+ 		rewind(state_f);
++#ifndef __tunix__
+ 		flock(state_fd, LOCK_UN);
++#endif
+ 	}
+ 
+ 	*clock_high = clock_reg >> 32;

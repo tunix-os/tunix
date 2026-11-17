@@ -197,7 +197,7 @@ On Debian/Ubuntu:
 
 ```sh
 sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc-bin python3 python3-venv \
-  curl xz-utils ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+  curl xz-utils lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
 git submodule update --init -- busybox
 make qemu-build
 make check-tools
@@ -385,7 +385,7 @@ Ordinary kernel C++ uses general registers plus modern scalar instructions;
 explicit SIMD code and opted-in handlers retain eager state preservation.
 
 Outputs live under `build/`: kernel ELF with symbols, link map, and a raw
-`tunix.img` disk (64 MiB by default). The kernel starts at LBA 2048 without a
+`tunix.img` disk (128 MiB by default). The kernel starts at LBA 2048 without a
 filesystem; space after it is reserved for future disk contents.
 
 ## Kernel console

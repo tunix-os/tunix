@@ -1,4 +1,5 @@
 #include <kernel/debug.hpp>
+#include <tunix/log_style.hpp>
 #include <kernel/log.hpp>
 #include <kernel/console.hpp>
 #include <kernel/cpu.hpp>
@@ -6,16 +7,6 @@
 #include <stdarg.h>
 
 namespace kernel::debug {
-namespace {
-#if TUNIX_LOG_MIRROR
-using console::Color;
-constexpr const char* tags[] = {"[error]", "[warn]", "[info]", "[debug]", "[trace]"};
-constexpr Color colors[] = {
-    Color::light_red, Color::yellow, Color::light_cyan, Color::light_green, Color::dark_gray,
-};
-#endif
-}
-
 // One console record covers both the scoped colored tag and its ordinary body.
 // Shared printf output uses the same lock, so records cannot interleave on SMP.
 void log(Level level, const char* component, const char* format, ...) {
@@ -30,7 +21,8 @@ void log(Level level, const char* component, const char* format, ...) {
     va_end(retained);
 #if TUNIX_LOG_MIRROR
     console::Record record;
-    console::write(tags[unsigned(level)], colors[unsigned(level)]);
+    const auto& style = tunix::log_style::levels[unsigned(level)];
+    console::write(style.tag, console::Color(style.foreground));
     record.printf(" cpu=%u %s: ", uint64_t(x86::current_cpu().id.value), component);
     console::vprintf(format, args);
     console::write("\n");

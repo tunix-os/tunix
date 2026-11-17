@@ -35,6 +35,7 @@ extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
+extern "C" const uint8_t tunix_storage_start[], tunix_storage_end[];
 extern "C" const uint8_t tunix_login_start[], tunix_login_end[];
 extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
 extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
@@ -1622,9 +1623,10 @@ void position_end(File& file, int64_t position) {
 }
 
 long seek(File& file, int64_t offset, int origin) {
-    if (!file.node || (file.node->mode & TU_S_IFMT) == TU_S_IFCHR)
+    if ((!file.node && !file.operations->seekable) ||
+        (file.node && (file.node->mode & TU_S_IFMT) == TU_S_IFCHR))
         return -TU_ESPIPE;
-    if (directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
+    if (file.node && directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
         return -TU_EINVAL;
     int64_t old;
     if (!position_begin(file, old))

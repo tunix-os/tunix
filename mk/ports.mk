@@ -3,7 +3,7 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget less ed util-linux,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -92,3 +92,15 @@ test-https test-https-uefi: sdk
 .PHONY: benchmark-https
 benchmark-https:
 	+$(MAKE) test-https HTTPS_BENCHMARK=1 LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
+
+.PHONY: test-wave7-tools test-wave7-tools-uefi
+test-wave7-tools test-wave7-tools-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port wave7-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --wave7-tools $(if $(filter %-uefi,$@),--uefi)
+
+STORAGE_TEST_TRANSPORT ?= ahci
+STORAGE_TEST_VENDOR ?= $(IOMMU_TEST_VENDOR)
+.PHONY: test-storage-tools test-storage-tools-uefi
+test-storage-tools test-storage-tools-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port storage-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --storage-tools --transport "$(STORAGE_TEST_TRANSPORT)" --vendor "$(STORAGE_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)

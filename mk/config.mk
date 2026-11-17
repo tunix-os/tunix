@@ -225,7 +225,7 @@ GRUB_FILE ?= grub-file
 GRUB_MKIMAGE ?= grub-mkimage
 GRUB_DIR ?= /usr/lib/grub/i386-pc
 BUILD_DIR ?= build
-DISK_SIZE_MB ?= 64
+DISK_SIZE_MB ?= 128
 
 CPPFLAGS += -Iinclude -Ikernel/include
 

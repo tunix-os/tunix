@@ -12,3 +12,7 @@ void __assert_fail(const char*, const char*, unsigned, const char*) __attribute_
 #endif
 #define assert(condition) ((condition) ? (void)0 : __assert_fail(#condition, __FILE__, __LINE__, __func__))
 #endif
+
+#if !defined(__cplusplus) && !defined(static_assert)
+#define static_assert _Static_assert
+#endif

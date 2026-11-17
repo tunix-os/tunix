@@ -22,12 +22,31 @@ typedef struct {
     int nul;
     size_t limit;
     int scanning, blocked;
+    void* context;
+    int (*get)(void*);
+    void (*put_back)(void*, int);
+    int last;
+
 } FILE;
 
 /* String conversion preserves musl's NUL pseudo-stream convention. scanf uses
  * EOF/field-width stops instead, which must not consume or unget an extra byte.
  * Neither mode dereferences beyond NUL, including malformed input. */
 static inline int shgetc(FILE* input) {
+    if (input->get) {
+        if (input->blocked || (input->limit && input->position - input->origin >= input->limit)) {
+            input->blocked = 1;
+            return -1;
+        }
+        int c = input->get(input->context);
+        if (c < 0) {
+            input->blocked = 1;
+            return -1;
+        }
+        input->last = c;
+        ++input->position;
+        return c;
+    }
     if (input->scanning) {
         if (input->blocked || (input->limit && input->position - input->origin >= input->limit) ||
             !input->text[input->position]) {
@@ -46,8 +65,11 @@ static inline int shgetc(FILE* input) {
 static inline void shunget(FILE* input) {
     if (input->scanning && input->blocked)
         return;
-    if (input->position)
+    if (input->position) {
+        if (input->put_back)
+            input->put_back(input->context, input->last);
         --input->position;
+    }
     input->nul = 0;
 }
 

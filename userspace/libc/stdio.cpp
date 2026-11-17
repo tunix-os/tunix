@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include "wait_internal.hpp"
 #include "format_internal.h"
+#include "scan_internal.h"
 
 namespace {
 // A TLS address identifies the logical caller without a clock/TID syscall and
@@ -79,6 +80,16 @@ struct StreamLock {
 };
 }
 
+/** Private growable stream state; the published allocation belongs to the
+ * caller after fclose. Ordinary descriptors pay only one null pointer. */
+struct MemoryStream {
+    char** output;
+    size_t* size;
+    char* data;
+    size_t allocated, length, offset;
+    bool owns_data = false, append = false;
+};
+
 struct tunix_file {
     StreamLock lock;
     FILE* next;
@@ -91,6 +102,7 @@ struct tunix_file {
     unsigned char* buffer;
     size_t capacity, position, end;
     bool terminal;
+    MemoryStream* memory; ///< Non-null for memory-backed streams; no kernel FD.
 };
 
 namespace {
@@ -144,6 +156,16 @@ int fail(FILE* file, int error) {
 // Retain an unwritten suffix after short writes or EAGAIN/EINTR. Clearerr and
 // fflush can retry it without duplicating bytes already accepted by the kernel.
 int flush_output(FILE* file) {
+    if (auto* memory = file->memory) {
+        if (memory->output) {
+            *memory->output = memory->data;
+            *memory->size = memory->offset < memory->length ? memory->offset : memory->length;
+        } else if (file->direction == 2 && memory->allocated) {
+            const size_t at = memory->offset < memory->allocated ? memory->offset : memory->allocated - 1;
+            memory->data[at] = 0;
+        }
+        return 0;
+    }
     if (file->direction != 2) {
         return 0;
     }
@@ -191,6 +213,13 @@ size_t unread(FILE* file) {
 }
 
 int synchronize(FILE* file) {
+    if (auto* memory = file->memory) {
+        if (file->pushed != EOF) {
+            if (memory->offset) --memory->offset;
+            file->pushed = EOF;
+        }
+        return flush_output(file);
+    }
     if (flush_output(file)) {
         return EOF;
     }
@@ -208,7 +237,7 @@ int synchronize(FILE* file) {
 
 int prepare_read(FILE* file) {
     file->used = true;
-    if (!file->readable || file->fd < 0) {
+    if (!file->readable || (file->fd < 0 && !file->memory)) {
         return fail(file, EBADF);
     }
     if (file->direction == 2) {
@@ -230,6 +259,13 @@ int read_character(FILE* file) {
         file->pushed = EOF;
         return result;
     }
+    if (auto* memory = file->memory) {
+        if (memory->offset >= memory->length) {
+            file->eof = true;
+            return EOF;
+        }
+        return static_cast<unsigned char>(memory->data[memory->offset++]);
+    }
     if (file->position != file->end) {
         return file->buffer[file->position++];
     }
@@ -249,9 +285,47 @@ int read_character(FILE* file) {
 
 size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
     file->used = true;
-    if (!file->writable || file->fd < 0) {
+    if (!file->writable || (file->fd < 0 && !file->memory)) {
         fail(file, EBADF);
         return 0;
+    }
+    if (auto* memory = file->memory) {
+        if (file->direction == 1 && synchronize(file))
+            return 0;
+        if (memory->append)
+            memory->offset = memory->length;
+        const size_t requested = size;
+        if (!memory->output && (memory->offset > memory->allocated || size > memory->allocated - memory->offset)) {
+            size = memory->offset < memory->allocated ? memory->allocated - memory->offset : 0;
+            fail(file, ENOSPC);
+        }
+        size_t end;
+        if (__builtin_add_overflow(memory->offset, size, &end) || end >= size_t(INT64_MAX)) {
+            fail(file, EOVERFLOW);
+            return 0;
+        }
+        if (memory->output && end + 1 > memory->allocated) {
+            size_t capacity = memory->allocated > (end + 1) / 2 ? memory->allocated * 2 : end + 1;
+            auto* data = static_cast<char*>(realloc(memory->data, capacity));
+            if (!data) {
+                file->error = true;
+                return 0;
+            }
+            memory->data = data;
+            memory->allocated = capacity;
+        }
+        if (!size && requested)
+            return 0;
+        if (memory->offset > memory->length)
+            memset(memory->data + memory->length, 0, memory->offset - memory->length);
+        memcpy(memory->data + memory->offset, source, size);
+        memory->offset = end;
+        if (end > memory->length)
+            memory->length = end;
+        if (memory->output)
+            memory->data[memory->length] = 0;
+        file->direction = 2;
+        return size;
     }
     if (file->direction == 1 && synchronize(file)) {
         return 0;
@@ -372,10 +446,38 @@ FILE* stdin = &input_stream;
 FILE* stdout = &output_stream;
 FILE* stderr = &error_stream;
 
+int vfscanf(FILE* file, const char* format, va_list args) {
+    flush_prompts(file);
+    Guard guard(file);
+    return __tunix_scan_stream(file,
+        [](void* context) { return read_character(static_cast<FILE*>(context)); },
+        [](void* context, int value) {
+            auto* input = static_cast<FILE*>(context);
+            input->pushed = value;
+            input->eof = false;
+        }, format, args);
+}
+
+int fscanf(FILE* file, const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int result = vfscanf(file, format, args);
+    va_end(args);
+    return result;
+}
+
+int scanf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    int result = vfscanf(stdin, format, args);
+    va_end(args);
+    return result;
+}
+
 int vfprintf(FILE* file, const char* text, va_list args) {
     const int saved = errno;
     Guard guard(file);
-    if (!file->writable || file->fd < 0) {
+    if (!file->writable || (file->fd < 0 && !file->memory)) {
         fail(file, EBADF);
         return -1;
     }
@@ -428,6 +530,73 @@ FILE* fdopen(int fd, const char* text) {
     return file;
 }
 
+FILE* open_memstream(char** output, size_t* length) {
+    if (!output || !length) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE) + BUFSIZ));
+    auto* memory = static_cast<MemoryStream*>(calloc(1, sizeof(MemoryStream)));
+    char* data = static_cast<char*>(calloc(1, 1));
+    if (!file || !memory || !data) {
+        free(file);
+        free(memory);
+        free(data);
+        return nullptr;
+    }
+    *memory = {output, length, data, 1, 0, 0};
+    file->memory = memory;
+    file->fd = -1;
+    file->writable = true;
+    file->pushed = EOF;
+    file->buffer = reinterpret_cast<unsigned char*>(file + 1);
+    file->capacity = BUFSIZ;
+    file->buffering = _IOFBF;
+    *output = data;
+    *length = 0;
+    stream_list.lock();
+    file->next = streams;
+    streams = file;
+    stream_list.unlock();
+    return file;
+}
+
+FILE* fmemopen(void* buffer, size_t size, const char* text) {
+    Mode mode;
+    if (!parse_mode(text, mode))
+        return nullptr;
+    if (mode.cloexec || (mode.flags & O_EXCL)) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE) + BUFSIZ));
+    auto* memory = static_cast<MemoryStream*>(calloc(1, sizeof(MemoryStream)));
+    auto* data = buffer ? static_cast<char*>(buffer) : static_cast<char*>(calloc(1, size ? size : 1));
+    if (!file || !memory || !data) {
+        free(file);
+        free(memory);
+        if (!buffer) free(data);
+        return nullptr;
+    }
+    size_t length = *text == 'r' ? size : *text == 'a' ? strnlen(data, size) : 0;
+    *memory = {nullptr, nullptr, data, size, length, mode.append ? length : 0, !buffer, mode.append};
+    file->memory = memory;
+    file->fd = -1;
+    file->readable = mode.read;
+    file->writable = mode.write;
+    file->pushed = EOF;
+    file->buffer = reinterpret_cast<unsigned char*>(file + 1);
+    file->capacity = BUFSIZ;
+    file->buffering = _IOFBF;
+    if (*text == 'w' && size)
+        data[0] = 0;
+    stream_list.lock();
+    file->next = streams;
+    streams = file;
+    stream_list.unlock();
+    return file;
+}
+
 FILE* fopen(const char* path, const char* text) {
     Mode mode;
     if (!parse_mode(text, mode)) {
@@ -446,12 +615,38 @@ FILE* fopen(const char* path, const char* text) {
     return file;
 }
 
+/** Create an anonymous read/write scratch stream. The exclusive name is removed
+ * before publication; fclose/exit releases the last reference and its storage. */
+FILE* tmpfile(void) {
+    char name[] = "/tmp/tunix-stream-XXXXXX";
+    const int fd = mkstemp(name);
+    if (fd < 0)
+        return nullptr;
+    if (unlink(name)) {
+        const int error = errno;
+        close(fd);
+        errno = error;
+        return nullptr;
+    }
+    FILE* file = fdopen(fd, "w+");
+    if (!file) {
+        const int error = errno;
+        close(fd);
+        errno = error;
+    }
+    return file;
+}
+
 FILE* freopen(const char* path, const char* text, FILE* file) {
     Mode mode;
     const bool valid = parse_mode(text, mode);
     Guard guard(file);
     // POSIX reopening closes the old association even when the new open fails.
     flush_output(file);
+    if (file->memory && file->memory->owns_data)
+        free(file->memory->data);
+    free(file->memory);
+    file->memory = nullptr;
     if (file->fd >= 0)
         close(file->fd);
     file->fd = -1;
@@ -488,7 +683,7 @@ int fflush(FILE* file) {
             continue;
         }
         Guard guard(current);
-        if (current->fd >= 0 && flush_output(current)) {
+        if ((current->fd >= 0 || current->memory) && flush_output(current)) {
             result = EOF;
         }
     }
@@ -501,7 +696,7 @@ int fclose(FILE* file) {
     {
         Guard guard(file, true);
         result = flush_output(file);
-        if (close(file->fd)) {
+        if (!file->memory && close(file->fd)) {
             result = EOF;
         }
         // Registry walkers can encounter this entry until it is removed.
@@ -516,6 +711,9 @@ int fclose(FILE* file) {
         }
         *link = file->next;
         stream_list.unlock();
+        if (file->memory && file->memory->owns_data)
+            free(file->memory->data);
+        free(file->memory);
         free(file);
     }
     return result;
@@ -747,6 +945,8 @@ void clearerr(FILE* file) {
 
 int fileno(FILE* file) {
     Guard guard(file);
+    if (file->fd < 0)
+        errno = EBADF;
     return file->fd;
 }
 
@@ -774,10 +974,29 @@ int fseeko(FILE* file, off_t offset, int origin) {
     if (flush_output(file)) {
         return -1;
     }
-    if (origin == SEEK_CUR && file->direction == 1 &&
+    if (!file->memory && origin == SEEK_CUR && file->direction == 1 &&
         __builtin_sub_overflow(offset, off_t(unread(file)), &offset)) {
         errno = EOVERFLOW;
         return -1;
+    }
+    if (auto* memory = file->memory) {
+        off_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? off_t(memory->offset) - (file->pushed != EOF)
+                                 : origin == SEEK_END ? off_t(memory->length) : -1;
+        off_t next;
+        if (base < 0 || __builtin_add_overflow(base, offset, &next) || next < 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (!memory->output && uint64_t(next) > memory->allocated) {
+            errno = EINVAL;
+            return -1;
+        }
+        memory->offset = size_t(next);
+        file->pushed = EOF;
+        file->eof = false;
+        file->direction = 0;
+        file->used = true;
+        return 0;
     }
     if (lseek(file->fd, offset, origin) < 0) {
         return -1;
@@ -796,6 +1015,8 @@ int fseek(FILE* file, long offset, int origin) {
 
 off_t ftello(FILE* file) {
     Guard guard(file);
+    if (file->memory)
+        return off_t(file->memory->offset) - (file->pushed != EOF);
     off_t position = lseek(file->fd, 0, SEEK_CUR), result;
     if (position < 0) {
         return -1;
@@ -900,6 +1121,8 @@ void clearerr_unlocked(FILE* file) {
 }
 
 int fileno_unlocked(FILE* file) {
+    if (file->fd < 0)
+        errno = EBADF;
     return file->fd;
 }
 

@@ -48,6 +48,14 @@ static unsigned long long now(void) {
 }
 
 int main(void) {
+    FILE* scratch = tmpfile();
+    struct stat scratch_stat;
+    CHECK(scratch && !fstat(fileno(scratch), &scratch_stat));
+    CHECK(scratch_stat.st_nlink == 0 && (scratch_stat.st_mode & 0777) == 0600);
+    CHECK(fputs("anonymous scratch", scratch) >= 0 && !fseek(scratch, 0, SEEK_SET));
+    char scratch_text[32];
+    CHECK(fgets(scratch_text, sizeof(scratch_text), scratch) &&
+          !strcmp(scratch_text, "anonymous scratch") && !fclose(scratch));
     CHECK(library_errno() == &errno);
     void* memory = library_allocate();
     CHECK(memory);

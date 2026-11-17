@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/partition_media.hpp>
+#include <kernel/storage_control.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/fat32_vfs.hpp>
@@ -91,9 +92,10 @@ void volume_name(char* out, unsigned disk, unsigned part) {
 struct Volume {
     const block::Device* device = nullptr;
     unsigned partition = 0;
+    uint64_t generation = 0; ///< Captured inside media admission; slot names cannot retarget.
 
     bool same(const Volume& b) const {
-        return device == b.device && partition == b.partition;
+        return device == b.device && partition == b.partition && generation == b.generation;
     }
 };
 
@@ -277,7 +279,7 @@ long probe(void* context, const partition::Reader& reader, const partition::Cata
         if (match) {
             if (search.found.device)
                 search.ambiguous = true;
-            search.found = {search.device, entry.number};
+            search.found = {search.device, entry.number, storage::revision(*search.device)};
         }
     }
     return 0;
@@ -644,6 +646,13 @@ long mount_control(uintptr_t address) {
         return error;
     if (parent->source.device && !parent->source.same(volume))
         return -TU_EPERM;
+    // Close the table-probe -> retained-backing admission race with layout
+    // commits. A mounted instance then supplies its own media lease.
+    storage::Administration storage_admission(*volume.device);
+    if (!storage_admission.held)
+        return -TU_EINTR;
+    if (volume.generation != storage::revision(*volume.device))
+        return -TU_ESTALE;
     const auto observed = filesystem(volume);
     if (observed.error)
         return observed.error;

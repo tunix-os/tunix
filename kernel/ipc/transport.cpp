@@ -612,6 +612,17 @@ void set_login_peer(vfs::File& file, const tunix_login_peer& peer) {
     static_cast<Endpoint*>(file.context)->login_peer = peer;
 }
 
+bool snapshot_service_peer(const vfs::File& file, tunix_login_peer& login, tunix_service_peer& service) {
+    if (file.operations != &service_operations)
+        return false;
+    const auto& endpoint = *static_cast<const Endpoint*>(file.context);
+    // Both records are immutable after endpoint publication. The owning File
+    // pin supplies lifetime; no queue lock or process lookup is needed.
+    login = endpoint.login_peer;
+    service = endpoint.service_peer;
+    return true;
+}
+
 void set_service_peer(vfs::File& file, const tunix_service_peer& peer) {
     static_cast<Endpoint*>(file.context)->service_peer = peer;
 }

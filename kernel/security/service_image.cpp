@@ -3,6 +3,8 @@
 #include <kernel/service_policy.hpp>
 
 extern "C" {
+extern const uint8_t tunix_storage_start[], tunix_storage_end[];
+extern const uint8_t tunix_service_storage_record_start[], tunix_service_storage_record_end[];
 extern const uint8_t tunix_user_start[], tunix_user_end[];
 extern const uint8_t tunix_service_user_record_start[], tunix_service_user_record_end[];
 extern const uint8_t tunix_network_start[], tunix_network_end[];
@@ -32,6 +34,8 @@ struct Entry {
 };
 
 const Entry entries[] = {
+    {tunix_storage_start, tunix_storage_end, tunix_service_storage_record_start,
+     tunix_service_storage_record_end, Role::storage},
     {tunix_user_start, tunix_user_end, tunix_service_user_record_start,
      tunix_service_user_record_end, Role::users},
     {tunix_network_start, tunix_network_end, tunix_service_network_record_start,

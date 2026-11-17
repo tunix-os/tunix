@@ -32,7 +32,10 @@ enum tunix_user_operation {
     TU_USER_LOOKUP = 14,
     TU_GROUP_LOOKUP = 15,
     TU_USER_SESSION_RESTORE =
-        16 ///< Init reconciles a live kernel identity after provider replacement.
+        16, ///< Init reconciles a live kernel identity after provider replacement.
+    TU_USER_STORAGE_AUTHORIZE = 17 ///< Attested storage peer + one kernel-made requester proof FD.
+        // Reply.session identifies the checked requester process; uid is its
+        // principal. This reply is bound to the conversation, never a bearer cap.
 };
 
 enum tunix_user_status { TU_USER_DEGRADED = 1, TU_USER_NEEDS_SETUP = 2 };

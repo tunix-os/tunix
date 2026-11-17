@@ -186,3 +186,15 @@ AUTO and masked fallback; AMD BIOS and Intel UEFI USB shells; GNU coreutils
 Default-cost yescrypt generation was approximately 17 ms in a functional VM run,
 not a pinned performance comparison. N100 hardware testing is explicitly deferred;
 no physical deployment or installed-account changes occurred in this work.
+
+## Storage authorization
+
+The [scoped storage broker](storage-capabilities.md) delegates account policy to
+user-srv without issuing a transferable login/authentication token. Its init-bound
+connection must match the kernel-made proof of the actual storage requester and
+the exact broker incarnation/image. A nonroot administrator verifies their own
+password under the same account expiry, login/terminal and revision rules as
+account administration. Root uses its existing administration authority. Clients
+cannot substitute a UID or a password-success flag for that proof. The returned
+decision applies only to this conversation; kernel storage grants enforce the
+resulting descriptor's scope independently of both services.

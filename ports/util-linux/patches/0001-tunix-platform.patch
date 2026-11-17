@@ -1,0 +1,5 @@
+--- a/config/config.sub
++++ b/config/config.sub
+@@ -2013 +2013 @@
+-	| fiwix* \
++	| tunix* | fiwix* \

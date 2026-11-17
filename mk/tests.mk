@@ -159,11 +159,11 @@ test: $(BUILD_DIR)/tests/ldso_test $(BUILD_DIR)/tests/user_regions_test $(BUILD_
 	$(BUILD_DIR)/tests/timer_test
 
 $(BUILD_DIR)/tests/console_test: tests/console_test.cpp kernel/console.cpp kernel/debug.cpp kernel/include/kernel/format.hpp kernel/include/kernel/log.hpp \
-  kernel/include/kernel/diagnostic.hpp \
+  kernel/include/kernel/diagnostic.hpp include/tunix/log_style.hpp include/tunix/terminal_cursor.h \
   kernel/include/kernel/console.hpp kernel/include/kernel/color.hpp kernel/include/kernel/debug.hpp \
   kernel/include/kernel/cpu.hpp kernel/include/kernel/spinlock.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -DTUNIX_SCHED_DEBUG=0 -DTUNIX_LOG_LEVEL=4 -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all tests/console_test.cpp kernel/console.cpp kernel/debug.cpp -pthread -o "$@"
 
@@ -1248,7 +1248,7 @@ test: test-partition
 test-partition: $(BUILD_DIR)/tests/partition_test $(BUILD_DIR)/kernel/block/partition.o $(BUILD_DIR)/kernel/fs/partition_view.o
 	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/partitions"
 	"$(BUILD_DIR)/tests/partition_test" "$(BUILD_DIR)/tests/partitions"
-$(BUILD_DIR)/tests/partition_test: tests/partition_test.cpp kernel/block/partition.cpp kernel/include/kernel/partition.hpp
+$(BUILD_DIR)/tests/partition_test: tests/partition_test.cpp tests/partition_fixture.hpp kernel/block/partition.cpp kernel/include/kernel/partition.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/partition_test.cpp kernel/block/partition.cpp -o "$@"
 
@@ -1786,7 +1786,7 @@ test-kernel-log test-kernel-log-uefi:
 test: test-kernel-log-command
 test-kernel-log-command: $(BUILD_DIR)/tests/kernel_log_command_test
 	"$<"
-$(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp userspace/tools/kernel_log.cpp include/tunix/kernel_log.h
+$(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp userspace/tools/kernel_log.cpp include/tunix/kernel_log.h include/tunix/log_style.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 
@@ -2910,3 +2910,21 @@ $(BUILD_DIR)/tests/user_home_test: tests/user_home_test.cpp userspace/services/u
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $< userspace/services/user/home.cpp -o "$@"
 test: test-user-home
+
+.PHONY: test-storage-layout
+test: test-storage-layout
+test-storage-layout: $(BUILD_DIR)/tests/storage_layout_test
+	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/partitions"
+	$(BUILD_DIR)/tests/storage_layout_test "$(BUILD_DIR)/tests/partitions"
+STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
+$(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) tests/partition_fixture.hpp kernel/include/kernel/storage_layout.hpp include/tunix/storage.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(STORAGE_LAYOUT_TEST_SOURCES) -o "$@"
+
+.PHONY: test-storage-broker-policy
+test: test-storage-broker-policy
+test-storage-broker-policy: $(BUILD_DIR)/tests/storage_broker_policy_test
+	$(BUILD_DIR)/tests/storage_broker_policy_test
+$(BUILD_DIR)/tests/storage_broker_policy_test: tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp userspace/services/storage/policy.hpp userspace/services/storage/protocol.hpp include/tunix/storage_service.h include/tunix/storage.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp -o "$@"

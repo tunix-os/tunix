@@ -101,7 +101,8 @@
     "src/math/ldexp.c": "702b608d3a5cf9c5d26c26ef2c528a3003555ee48ececec3b817c817d297bfe8",
     "src/math/copysign.c": "7a5ae1fbedc6da808c69b1769f21624c20709c93eaa846fdf89546ab6bccecae",
     "src/math/log_data.h": "a8dced6f0821f30cad040ba326b03e419fbe0a750ed8f3b0d7145992bee4bccc",
-    "src/math/x86_64/sqrt.c": "9f1c582b8190d858b69406f231dca9d441a987a5c5822ee0bd47e6d4089480b4"
+    "src/math/x86_64/sqrt.c": "9f1c582b8190d858b69406f231dca9d441a987a5c5822ee0bd47e6d4089480b4",
+    "src/time/strptime.c": "9d3eb656b897a82c3b43a6ef973239a014ee9ee89361c1b308b0a2429a4766ff"
   },
   "adapted_files": [
     "src/malloc/mallocng/malloc.c",
@@ -134,6 +135,7 @@
     "src/math/exp_data.h",
     "src/internal/libm.h",
     "src/math/log_data.h",
-    "src/math/__rem_pio2_large.c"
+    "src/math/__rem_pio2_large.c",
+    "src/time/strptime.c"
   ]
 }
