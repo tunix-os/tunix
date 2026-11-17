@@ -18,7 +18,47 @@ SAVEHIST=2000
 setopt APPEND_HISTORY
 bindkey -e
 
-# Use upstream ZLE/completion in userspace. Cache completion discovery in HOME;
-# the usual user ~/.zshrc can override any of these defaults.
+# Keep the usual audit for fresh caches and custom completion paths. The fast
+# cache is only for the stock layout and lives in the user's own home.
 autoload -Uz compinit
-compinit -i -d ${HOME}/.zcompdump
+() {
+  local stock=/usr/share/zsh
+  local dump=$HOME/.zcompdump-tunix-$ZSH_VERSION
+  local directory input
+  local -A metadata
+  local -a stock_paths=( "$stock/site-functions" "$stock/$ZSH_VERSION/functions" )
+  local signature="${(F)fpath}"
+  local expected="${(F)stock_paths}"
+  local local_site=/usr/local/share/zsh/site-functions
+  local with_local="$local_site"$'\n'"$expected"
+
+  if [[ $signature != $expected && $signature != $with_local ]] ||
+     [[ -e $local_site || -L $local_site ]] ||
+     ! zmodload -F zsh/stat b:zstat || [[ ! -O $HOME || -L $HOME ]] ||
+     ! zstat -H metadata -- "$HOME" || (( metadata[mode] & 8#22 )); then
+    compinit -i -d "$HOME/.zcompdump"
+    return
+  fi
+
+  local -i current=1
+  for directory in /usr /usr/share "$stock" "$stock/$ZSH_VERSION" "${stock_paths[@]}"; do
+    if [[ ! -d $directory || -L $directory ]] ||
+       ! zstat -H metadata -- "$directory" || (( metadata[uid] || (metadata[mode] & 8#22) )); then
+      compinit -i -d "$HOME/.zcompdump"
+      return
+    fi
+    [[ $directory -nt $dump ]] && current=0
+  done
+  for input in /etc/zsh/zshrc /var/lib/tpkg/installed.db /var/lib/tpkg/installed.db-wal; do
+    [[ -e $input && $input -nt $dump ]] && current=0
+  done
+
+  if (( current )) && [[ -f $dump && -O $dump && ! -L $dump && ! -e $dump.zwc &&
+                         ! -L $dump.zwc ]] &&
+     zstat -H metadata -- "$dump" && (( !(metadata[mode] & 8#22) )); then
+    compinit -C -d "$dump"
+  else
+    command rm -f -- "$dump" "$dump.zwc" || return
+    compinit -i -d "$dump"
+  fi
+}

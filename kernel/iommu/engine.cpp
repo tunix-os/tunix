@@ -606,10 +606,22 @@ bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
             dt[ioapic_requester_ * 4 + 2] = interrupts_ | (2ull << 60) | (8 << 1) | 1;
         }
         publish(dt, 512 * 4096);
-        for (unsigned i = 0; i < 65536; ++i) {
-            if (!command((2ull << 60) | i, 0) || !command((5ull << 60) | i, 0) ||
-                ((i & 63) == 63 && !complete())) {
+        constexpr unsigned extended_features = 0x30;
+        constexpr uint64_t invalidate_all_supported = 1ull << 6;
+        constexpr uint64_t invalidate_all_command = 8ull << 60;
+        if (read64(extended_features) & invalidate_all_supported) {
+            // IASup covers both cached DTEs and interrupt mappings. Wait
+            // for completion before making any remapped source visible.
+            if (!command(invalidate_all_command, 0) || !complete()) {
                 return false;
+            }
+            console::write("iommu: AMD interrupt setup used global invalidation\n");
+        } else {
+            for (unsigned i = 0; i < 65536; ++i) {
+                if (!command((2ull << 60) | i, 0) || !command((5ull << 60) | i, 0) ||
+                    ((i & 63) == 63 && !complete())) {
+                    return false;
+                }
             }
         }
         interrupt_ready_ = true;

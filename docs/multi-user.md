@@ -91,8 +91,10 @@ Success still requires current policy and a matching account revision.
 Fresh normal images create locked root/service accounts and an explicit
 first-boot marker. The first console creates a regular administrator, private
 group/home and password; direct root password login remains locked. `make demo`
-explicitly selects root autologin with `ROOT_LOGIN_POLICY=autologin`. Existing
-images are preserved. A truly legacy image lacking all three account files is
+selects `ROOT_LOGIN_POLICY=demo` for its fresh image. At the console, enter
+`root` and press Enter at the password prompt. The demo image uses the normal
+authenticated login path with an empty root password. Normal image creation
+preserves existing disks. A truly legacy image lacking all three account files is
 migrated once with explicit root-console autologin; partial existing databases
 fail validation. Missing login policy on an existing account installation selects
 authenticated login.

@@ -38,7 +38,7 @@ def debugfs_path(value):
 
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None):
     """Populate a fresh OS tree from the shared recovery inventory."""
-    if login not in ("firstboot", "autologin"):
+    if login not in ("firstboot", "autologin", "demo"):
         raise ValueError("unsupported root login policy")
     if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
@@ -141,7 +141,12 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
                 ('storage', 8, '/nonexistent', '/usr/sbin/nologin')]
     (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
     (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
-    (tree / 'etc/shadow').write_text(''.join(f'{name}:!:::::::\n' for name, *_ in accounts))
+    # Public libxcrypt yescrypt test vector for the empty password. Use the
+    # normal authentication path and keep service accounts locked.
+    demo_root_hash = '$y$j75$.......$/FQush7wojITE6a6KwAF4pUyKZAyYRCYJdWcgqjTeS7'
+    (tree / 'etc/shadow').write_text(''.join(
+        f'{name}:{demo_root_hash if login == "demo" and name == "root" else "!"}:::::::\n'
+        for name, *_ in accounts))
     (tree / 'etc/shadow').chmod(0o600)
     for name in ('passwd', 'group'):
         (tree / 'etc' / name).chmod(0o644)
@@ -150,7 +155,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     if login == 'firstboot':
         (tree / 'etc/tunix-users/firstboot').write_text('tunix first-boot setup v1\n')
         (tree / 'etc/tunix-users/firstboot').chmod(0o600)
-    (tree / 'etc/login.conf').write_text('mode=' + login + '\n')
+    (tree / 'etc/login.conf').write_text('mode=' + ('login' if login == 'demo' else login) + '\n')
     (tree / 'etc/login.conf').chmod(0o644)
     (tree / 'etc/skel').mkdir(mode=0o755, exist_ok=True)
     if assembly is not None:
@@ -335,7 +340,7 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, default=128)
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
-    parser.add_argument('--login', choices=('firstboot', 'autologin'), default='firstboot')
+    parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')

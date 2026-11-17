@@ -69,7 +69,8 @@ with writable filesystems frozen and flushed before reset or S5.
 Persistent roots support [local accounts and authenticated console logins](docs/multi-user.md)
 through signed `user-srv` and a clean init-started login worker. Fresh normal
 images provision an administrator with direct root login locked; `make demo`
-retains explicit root autologin. Alt-F1–F4 selects four independent text VTs.
+prompts for login. Enter `root` and press Enter at the password prompt.
+Alt-F1–F4 selects four independent text VTs.
 
 Pseudo-terminals use `/dev/ptmx` and `/dev/pts/N`; `ptyrun [program]` runs an
 independent shell/application terminal through `terminal-srv`. See [PTYs](docs/pty.md).

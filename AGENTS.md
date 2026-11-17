@@ -2971,7 +2971,7 @@ admission; never replay unknown mutation outcomes. UID alone does not establish
 provider or login-worker authority. Ordinary name lookup reads caller-namespace
 files; authentication uses the provider's private canonical snapshot.
 Fresh normal images provision a regular admin and locked direct root login;
-demo selects explicit autologin. Preserve existing images/accounts. Logout retires
+demo prompts for login with a blank root password. Preserve existing images/accounts. Logout retires
 ordinary physical descriptions/direct mappings before the next login. Four VTs
 share one terminal/input pair, with trusted Alt-F1..F4 and scheduler-managed
 workers. Keep login identity distinct from POSIX SID and effective UID. Run host

@@ -6,12 +6,17 @@ licenses and manuals accompany the installed files. Libraries and shell modules
 use `/usr/lib`, headers `/usr/include`, and functions/data `/usr/share`.
 They share Tunix's libc, CET, compiler ISA baseline and optional GCC LTO.
 
-`make demo` includes these packages and starts `/usr/bin/zsh`. `/bin/sh` remains
+`make demo` includes these packages and starts `/usr/bin/zsh` after login. `/bin/sh` remains
 BusyBox for scripts; the embedded boot/recovery image remains independent of
 ports. Missing zsh falls back to BusyBox, including `/recovery/bin/sh` when the
 disk root lacks a bootstrap shell. Explicit Bash builds retain their selection.
 `/etc/zsh/zshrc` supplies the prompt, Emacs editing, upstream completion and
 bounded on-disk history; users can override it in `~/.zshrc`.
+The first login runs the normal completion audit and saves a versioned dump
+in the user's home. Later logins reuse the dump for the stock completion
+paths while it remains current. That cache is refreshed when the completion
+directories, system startup file or package database change. Custom function
+paths use the regular `compinit` audit.
 The default prompt is `user@hostname:cwd$ `, with bright green user/hostname,
 bright cyan full working directory, and white `:` and `$`. It uses the existing
 basic palette plus bold, with Zsh prompt escapes tracking display width.

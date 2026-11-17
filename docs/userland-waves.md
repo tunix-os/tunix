@@ -18,7 +18,7 @@ already meet the need. New ports use the existing pinned-source SDK workflow.
 provisioning policy, private canonical database, authentication/admission
 boundaries, native tools and four VTs. Existing installations keep their
 accounts; fresh normal images create a regular administrator and locked root,
-while demo explicitly selects root autologin. BusyBox recovery stays independent.
+while demo prompts for login with a blank root password. BusyBox recovery stays independent.
 
 The same user-srv owns future PAM-like adapters and account-switching policy.
 Privileged `su`/`sudo` execution/frontends follow the qualified login path; full

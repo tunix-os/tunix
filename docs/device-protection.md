@@ -482,6 +482,11 @@ establish AMD MWAITX execution,
 physical isolation-group correctness or real-device reset behavior. MWAITX passthrough is an
 independent emulator/CPU feature.
 
+AMD-Vi boot publishes the default-deny device and interrupt tables before
+invalidating cached entries. A unit advertising `IASup` uses
+`INVALIDATE_IOMMU_ALL` and an ordered completion before route publication.
+Units without the capability retain the per-requester sweep.
+
 ## DMA and MMIO contracts
 
 ### Dedicated DMA arenas
