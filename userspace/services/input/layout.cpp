@@ -11,6 +11,8 @@ bool Layout::emit(unsigned key, Emit output, void* context) {
     const bool shift = keys_.contains(0xe1) || keys_.contains(0xe5);
     const bool control = keys_.contains(0xe0) || keys_.contains(0xe4);
     const bool alt = keys_.contains(0xe2) || keys_.contains(0xe6);
+    if (alt && key >= 58 && key <= 61 && switch_console)
+        return switch_console(context, key - 58);
     uint8_t data[8];
     unsigned size = 0;
     if (alt)

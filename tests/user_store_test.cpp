@@ -1,0 +1,103 @@
+#include "../userspace/services/user/store.hpp"
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+
+namespace {
+std::string read(const std::string& path) {
+    std::ifstream file(path);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void write(const std::string& path, const std::string& text, mode_t mode = 0644) {
+    std::ofstream file(path);
+    file << text;
+    file.close();
+    assert(file.good() && !chmod(path.c_str(), mode));
+}
+}
+
+int main() {
+    using namespace service::users;
+    char path[] = "/tmp/tunix-user-store-XXXXXX";
+    assert(mkdtemp(path));
+    const std::string etc(path);
+    write(etc + "/passwd",
+          "root:x:0:0:root:/root:/bin/sh\nold:x:1234:1234:Existing:/home/old:/bin/sh\n");
+    write(etc + "/group", "root:x:0:\nold:x:1234:old\n");
+    write(etc + "/shadow",
+          "root:!:::::::\nold:existing-locked-or-supported-hash:20000:0:99999:7:::\n", 0600);
+    auto db = std::make_unique<Database>();
+    auto loaded = std::make_unique<Database>();
+    {
+        Store store;
+        assert(!store.open(path, getuid()));
+        assert(!store.load(*db));
+        assert(!db->validate() && db->accounts[db->user("old")].uid == 1234);
+        assert(db->accounts[db->user("old")].aging[0] == 20000 && db->next_uid == 1235);
+        assert(!strcmp(db->accounts[db->user("old")].hash, "existing-locked-or-supported-hash"));
+        assert(read(etc + "/passwd").find("existing-locked") == std::string::npos);
+        struct stat info{};
+        assert(!stat((etc + "/shadow").c_str(), &info) && (info.st_mode & 0777) == 0600);
+        assert(!stat((etc + "/tunix-users/accounts").c_str(), &info) &&
+               (info.st_mode & 0777) == 0600);
+        const int group = db->add_group("admin");
+        const int user =
+            db->add_user("alice", db->groups[group].gid, "/home/alice", "/usr/bin/zsh");
+        assert(group >= 0 && user >= 0);
+        ++db->revision;
+        int error = 0;
+        assert(store.commit(*db, error) == Store::Commit::complete && !error);
+        const std::string canonical = read(etc + "/tunix-users/accounts");
+        db->accounts[user].uid = 0;
+        assert(store.commit(*db, error) == Store::Commit::unchanged && error);
+        assert(read(etc + "/tunix-users/accounts") == canonical);
+        db->accounts[user].uid = 1235;
+        // Force failure AFTER canonical publication, before public projections.
+        // The result must distinguish it from a mutation with no effects.
+        assert(!mkdir((etc + "/.passwd.tunix-new").c_str(), 0700));
+        assert(!db->rename_user("alice", "renamed"));
+        ++db->revision;
+        assert(store.commit(*db, error) == Store::Commit::repair_required && error);
+        assert(read(etc + "/passwd").find("alice:") != std::string::npos);
+        assert(!rmdir((etc + "/.passwd.tunix-new").c_str()));
+    }
+    {
+        Store reopened;
+        assert(!reopened.open(path, getuid()) && !reopened.load(*loaded));
+        assert(loaded->revision == db->revision && loaded->user("alice") < 0 &&
+               loaded->user("renamed") >= 0);
+        assert(read(etc + "/passwd").find("renamed:") != std::string::npos);
+        assert(loaded->accounts[loaded->user("old")].aging[2] == 99999);
+        // Public files are projections after the initial import. A stale edit
+        // cannot override the private canonical credentials on the next load.
+        write(etc + "/passwd", "attacker:x:0:0::/:/bin/sh\n");
+        assert(!reopened.load(*loaded) && loaded->user("attacker") < 0);
+        assert(read(etc + "/passwd").find("attacker") == std::string::npos);
+    }
+    assert(!chmod((etc + "/tunix-users/accounts").c_str(), 0644));
+    {
+        Store bad;
+        assert(!bad.open(path, getuid()) && bad.load(*loaded) == EPERM);
+    }
+    assert(!chmod((etc + "/tunix-users/accounts").c_str(), 0600));
+    write(etc + "/tunix-users/accounts",
+          "tunix-accounts:1:2:1000:1000\np:root:x:0:0::/:/bin/sh\ng:root:x:0:\n", 0600);
+    {
+        Store bad;
+        assert(!bad.open(path, getuid()) && bad.load(*loaded) == EINVAL);
+    }
+    std::filesystem::remove_all(etc);
+    explicit_bzero(db.get(), sizeof(Database));
+    explicit_bzero(loaded.get(), sizeof(Database));
+    puts(
+        "PASS: canonical accounts, existing import, shadow aging/privacy, commit recovery and projection repair");
+}

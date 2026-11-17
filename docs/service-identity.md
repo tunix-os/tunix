@@ -35,7 +35,8 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `input-srv` | Central input handling, HID decoding, layout, repeat and LEDs | 5 |
 | `compat-srv` | Optional observation compatibility views | 6 |
 | `stream-srv` | Service-backed stream qualification provider | 7 |
-| `network-srv` | IPv4 network stack and interface management | 8 |
+| `network-srv` | IPv4/IPv6 network stack and interface management | 8 |
+| `user-srv` | Local accounts, password policy and login roster | 9 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `nic-drv` | Reviewed Intel/virtio NIC driver | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
@@ -63,7 +64,7 @@ original names.
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
    identity. Implemented for embedded init, EDU, NIC, terminal-srv, input-srv,
-   compat-srv, stream-srv and network-srv images. All are checked
+   compat-srv, stream-srv, network-srv and user-srv images. All are checked
    in ordinary kernel thread context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
@@ -114,7 +115,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
@@ -154,6 +155,7 @@ up a signed executable or a profile does not create such an instance.
 | NIC driver | 2 | One reviewed 82574L grant, 32 KiB DMA, one DMA object, one IRQ route | Two grants, 64 KiB DMA, two DMA objects, two IRQ routes | None | None |
 | Terminal service | 1 | No device grants | No device grants | None | None |
 | Input service | 1 | No device grants | No device grants | None | None |
+| Account service | 1 | No device grants | No device grants | Explicit root software-provider exception | Private account listener |
 
 Two EDU instances allow the existing independent-device/unit fixtures without
 giving either process two devices. This is an initial explicit ceiling, not a
@@ -559,3 +561,6 @@ scope snapshots and immutable accepted-peer attestation supply NIC access withou
 trusting a numeric UID. Fork is refused; threads remain supported. See the
 [delegation contract](nic.md#delegation-and-replacement) for descriptor,
 exec, rollback and provider-loss semantics. Normal boot does not start this service.
+
+Role 9 account-service trust, login admission and conventional root-file authority
+are described in [accounts and console logins](multi-user.md).

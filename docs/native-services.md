@@ -125,3 +125,12 @@ cleanup. Use the reference service demo and tests as executable examples; neithe
 its echo/transform protocols nor the signed stream fixture are general networking
 or hardware-driver APIs. Keep native hardware and performance claims separate
 from emulator functional results.
+
+
+## Account control
+
+The root singleton [user-srv](multi-user.md) owns canonical account/password
+policy and copied control conversations. Inherit its connect-only directory via
+`TUNIX_USER_FD`; it conveys discovery, not permission to edit accounts or establish
+credentials. Peer stamps, revisions and exact login/process incarnations bind
+admission. It has no part in steady-state terminal/network data transport.

@@ -93,6 +93,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (c || d || e || frame.r9)
             return -TU_EINVAL;
         return thread_affinity(a, b);
+    case TU_LOGIN_CONTROL:
+        if (c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return login_control(a, b);
     case TU_CLOCK_REFERENCE:
         if (c || d || e || frame.r9)
             return -TU_EINVAL;

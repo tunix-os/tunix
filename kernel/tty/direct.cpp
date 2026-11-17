@@ -13,6 +13,8 @@ long attach(vfs::File& file, uint64_t identity, uint64_t incarnation,
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_ATTACH;
     pty::address(file, message);
+    if (!pty::matches(file))
+        message.terminal = wire(instance(file));
     message.token = identity;
     const tunix_terminal_attachment mapping{addresses[0], addresses[1], addresses[2]};
     __builtin_memcpy(message.data, &mapping, sizeof(mapping));
@@ -24,6 +26,8 @@ bool detach(vfs::File& file, uint64_t identity, uint64_t incarnation) {
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_DETACH;
     pty::address(file, message);
+    if (!pty::matches(file))
+        message.terminal = wire(instance(file));
     message.token = identity;
     return service::call(message, incarnation) == 0;
 }
@@ -42,7 +46,7 @@ const service_binding::Backend backend{
     unlock_authority,
     vfs::terminal_file,
     [](user::Process&, vfs::File& file) {
-        return pty::matches(file) ? pty::eligible(file) : direct_allowed();
+        return pty::matches(file) ? pty::eligible(file) : description_live(file) && direct_allowed(instance(file));
     },
     [](vfs::File& file, uint64_t& incarnation) {
         return pty::matches(file) ? pty::pin_owner(file, incarnation)
@@ -60,7 +64,7 @@ const service_binding::Backend backend{
     },
     true,
     [](const vfs::File& file) {
-        return pty::matches(file) ? instance(file).authority.device_id : uint64_t(0);
+        return pty::matches(file) ? instance(file).authority.device_id : wire(instance(file));
     },
     service::kick_direct_for};
 }

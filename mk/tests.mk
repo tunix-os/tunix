@@ -71,6 +71,8 @@ test-userspace test-user-irqs:
 	  --require 'userspace: libc UTC calendar/formatting passed' \
 	  --require 'userspace: libc path access/real IDs/confinement passed' \
 	  --require 'userspace: libc account/sleep/terminal/abort passed' \
+	  --require 'userspace: stable login identity, credential separation and fork/exec passed' \
+	  --require 'native salt/KAT/workers passed' \
 	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: libc sorting/search passed' \
 	  --require 'userspace: libc CET nonlocal jumps/signals passed' \
@@ -2820,3 +2822,91 @@ test-mount-fs test-mount-fs-uefi: root-test-images test-fstab
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --mount-fs \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/mount-results"
+
+.PHONY: test-account-records
+test-account-records: $(BUILD_DIR)/tests/account_records_test
+	$<
+$(BUILD_DIR)/tests/account_records_test: tests/account_records_test.cpp include/tunix/accounts/records.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
+test: test-account-records
+
+.PHONY: test-account-database
+test-account-database: $(BUILD_DIR)/tests/account_database_test
+	$<
+
+$(BUILD_DIR)/tests/account_database_test: tests/account_database_test.cpp userspace/libc/account.cpp include/tunix/accounts/records.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Iinclude "$<" -o "$@"
+
+test: test-account-database
+
+.PHONY: test-user-password
+test-user-password: $(BUILD_DIR)/tests/user_password_test
+	$<
+
+$(BUILD_DIR)/tests/user_password_test: tests/user_password_test.cpp userspace/services/user/password.cpp userspace/services/user/password.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Iinclude -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include tests/user_password_test.cpp userspace/services/user/password.cpp -l:libcrypt.so.1 -o "$@"
+
+.PHONY: test-user-database
+test-user-database: $(BUILD_DIR)/tests/user_database_test
+	$<
+
+$(BUILD_DIR)/tests/user_database_test: tests/user_database_test.cpp userspace/services/user/database.cpp userspace/services/user/database.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/user_database_test.cpp userspace/services/user/database.cpp -o "$@"
+
+test: test-user-database
+
+.PHONY: test-user-store
+test-user-store: $(BUILD_DIR)/tests/user_store_test
+	$<
+
+$(BUILD_DIR)/tests/user_store_test: tests/user_store_test.cpp userspace/services/user/home.cpp userspace/services/user/home.hpp userspace/services/user/store.cpp userspace/services/user/store.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp include/tunix/accounts/records.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude tests/user_store_test.cpp userspace/services/user/home.cpp userspace/services/user/store.cpp userspace/services/user/database.cpp -o "$@"
+
+test: test-user-store
+
+.PHONY: test-user-auth
+test-user-auth: $(BUILD_DIR)/tests/user_auth_test
+	$<
+
+$(BUILD_DIR)/tests/user_auth_test: tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/auth.hpp userspace/services/user/password.cpp userspace/services/user/password.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/password.cpp userspace/services/user/database.cpp -l:libcrypt.so.1 -o "$@"
+
+.PHONY: user-test-images test-user-service test-user-service-uefi
+user-test-images: check-qemu
+	+$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/user-test" USER_TEST=1 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+
+test-user-service test-user-service-uefi: user-test-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --user-service --shell --shell-kind busybox --one-disk \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/user-test/userspace" --disk "$(BUILD_DIR)/user-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/user-test/results$(if $(filter %-uefi,$@),-uefi)"
+
+.PHONY: login-test-images test-login test-login-uefi
+login-test-images: check-qemu
+	+$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/login-test" USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+
+test-login test-login-uefi: login-test-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --login-fixture --shell --shell-kind busybox --one-disk \
+	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --executables "$(BUILD_DIR)/login-test/userspace" --disk "$(BUILD_DIR)/login-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/login-test/results$(if $(filter %-uefi,$@),-uefi)"
+
+.PHONY: test-user-config
+test-user-config: $(BUILD_DIR)/tests/user_config_test
+	$<
+$(BUILD_DIR)/tests/user_config_test: tests/user_config_test.cpp userspace/services/user/config.cpp userspace/services/user/config.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $< userspace/services/user/config.cpp -o "$@"
+test: test-user-config
+
+.PHONY: test-user-home
+test-user-home: $(BUILD_DIR)/tests/user_home_test
+	$<
+$(BUILD_DIR)/tests/user_home_test: tests/user_home_test.cpp userspace/services/user/home.cpp userspace/services/user/home.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $< userspace/services/user/home.cpp -o "$@"
+test: test-user-home

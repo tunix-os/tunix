@@ -1,0 +1,154 @@
+"""Keyboard-driven fresh-image provisioning/login, using disposable test phrases."""
+from terminal_fixture import Keyboard, has_shell_prompt, verify_display
+
+
+class LoginFixture:
+    def __init__(self, qmp, serial, uefi=False):
+        self.keyboard = Keyboard(qmp)
+        self.qmp, self.serial, self.uefi = qmp, serial, uefi
+        self.vt = 1
+        self.interrupted_password = False
+        self.stage = 0
+        self.after = 0
+        self.done = False
+        self.password = 'gui-fixture-phrase'
+
+    def advance(self, text, fragment, value):
+        if fragment not in text[self.after:]:
+            return False
+        self.after = len(text)
+        self.keyboard.type_text(value + '\n')
+        self.stage += 1
+        return True
+
+    def tick(self, text):
+        if self.done:
+            return
+        phases = [
+            ('Administrator name: ', 'tester'),
+            ('New password: ', self.password),
+            ('Retype password: ', self.password),
+            (' login: ', 'tester'),
+            ('Password: ', 'wrong-fixture-phrase'),
+            (' login: ', 'tester'),
+            ('Password: ', self.password),
+        ]
+        if self.stage < len(phases):
+            if self.stage == 5 and 'Login incorrect.' not in text[self.after:]:
+                return
+            self.advance(text, *phases[self.stage])
+            return
+        observed = text[self.after:].replace('\r', '')
+        if self.stage == 7 and has_shell_prompt(observed):
+            self.after = len(text)
+            self.keyboard.type_text('ps -p $$ -o uid=; pwd; echo identity:$USER:$LOGNAME\n')
+            self.stage += 1
+        elif self.stage == 8 and has_shell_prompt(observed):
+            if not any(line.strip() == '1000' for line in observed.splitlines()) or '\n/home/tester\n' not in observed or '\nidentity:tester:tester\n' not in observed:
+                raise RuntimeError('login credentials/environment mismatch: ' + observed)
+            self.after = len(text)
+            self.keyboard.type_text('if cat /etc/shadow; then echo PRIVACY-FAILED; else echo privacy-ok; fi\n')
+            self.stage += 1
+        elif self.stage == 9 and has_shell_prompt(observed):
+            if '\nprivacy-ok\n' not in observed or '\nPRIVACY-FAILED\n' in observed:
+                raise RuntimeError('nonroot shadow access check failed')
+            self.after = len(text)
+            self.keyboard.type_text('exit\n')
+            self.stage += 1
+        elif self.stage == 10:
+            self.advance(text, ' login: ', 'tester')
+        elif self.stage == 11:
+            self.advance(text, 'Password: ', self.password)
+        elif self.stage == 12 and has_shell_prompt(observed):
+            if self.password in text or 'wrong-fixture-phrase' in text:
+                raise RuntimeError('password was echoed into terminal output')
+            self.after = len(text)
+            self.keyboard.type_text('passwd\n')
+            self.stage = 20
+        elif self.stage == 20 and 'Current password: ' in observed:
+            self.after = len(text)
+            if not self.interrupted_password:
+                self.interrupted_password = True
+                self.keyboard.type_text('sensitive-fragment')
+                self.keyboard.key('ctrl-c')
+                self.stage = 24
+            else:
+                self.keyboard.type_text(self.password + '\n')
+                self.stage = 21
+        elif self.stage == 21:
+            if self.advance(text, 'New password: ', 'changed-fixture-phrase'):
+                self.stage = 22
+        elif self.stage == 22:
+            if self.advance(text, 'Retype password: ', 'changed-fixture-phrase'):
+                self.stage = 23
+        elif self.stage == 23 and has_shell_prompt(observed):
+            if 'Password updated.' not in observed:
+                raise RuntimeError('own password change did not complete: ' + observed)
+            self.password = 'changed-fixture-phrase'
+            self.after = len(text)
+            self.keyboard.type_text('groupadd gui-admin-check; echo admin-result:$?; ps -p $$ -o uid=\n')
+            self.stage = 26
+        elif self.stage == 26:
+            if self.advance(text, 'Administrator password: ', self.password):
+                self.stage = 27
+        elif self.stage == 27 and has_shell_prompt(observed):
+            if '\nadmin-result:0\n' not in observed or not any(line.strip() == '1000' for line in observed.splitlines()):
+                raise RuntimeError('account administration did not retain nonroot credentials: ' + observed)
+            self.after = len(text)
+            self.keyboard.type_text('export VT_MARK=first; echo vt-one-ready\n')
+            self.stage = 13
+        elif self.stage == 24 and has_shell_prompt(observed):
+            if 'sensitive-fragment' in text:
+                raise RuntimeError('interrupted password was echoed')
+            self.after = len(text)
+            self.keyboard.type_text('echo echo-restored\n')
+            self.stage = 25
+        elif self.stage == 25 and has_shell_prompt(observed):
+            if '\necho-restored\n' not in observed:
+                raise RuntimeError('echo was not restored after interrupted password')
+            self.after = len(text)
+            self.keyboard.type_text('passwd\n')
+            self.stage = 20
+        elif self.stage == 13 and '\nvt-one-ready\n' in observed and has_shell_prompt(observed):
+            self.after = len(text)
+            self.keyboard.key('alt-f2')
+            self.stage = 14
+        elif self.stage == 14:
+            if self.advance(text, ' login: ', 'tester'):
+                self.stage = 15
+        elif self.stage == 15:
+            if self.advance(text, 'Password: ', self.password):
+                self.stage = 16
+        elif self.stage == 16 and has_shell_prompt(observed):
+            self.after = len(text)
+            label = f'VT{self.vt + 1} alive'
+            self.keyboard.type_text("printf '\\033[2J\\033[3;4H" + label + "\\n'; ps -p $$ -o tty=; who; echo marker:${VT_MARK:-empty}\n")
+            self.stage = 17
+        elif self.stage == 17 and has_shell_prompt(observed):
+            if not any(line.strip() == f'tty{self.vt}' for line in observed.splitlines()) or '\nmarker:empty\n' not in observed:
+                raise RuntimeError('VT routing or shell isolation failed: ' + observed)
+            if sum('pid=' in line for line in observed.splitlines()) != self.vt + 1:
+                raise RuntimeError('simultaneous VT roster mismatch: ' + observed)
+            verify_display(self.qmp, self.serial, f'VT{self.vt + 1} alive', uefi=self.uefi,
+                           attributes=[7] * len(f'VT{self.vt + 1} alive'))
+            self.after = len(text)
+            if self.vt < 3:
+                self.vt += 1
+                self.keyboard.key(f'alt-f{self.vt + 1}')
+                self.stage = 14
+            else:
+                self.keyboard.key('alt-f1')
+                self.keyboard.type_text('echo first:$VT_MARK; ps -p $$ -o tty=\n')
+                self.stage = 18
+        elif self.stage == 18 and has_shell_prompt(observed):
+            if '\nfirst:first\n' not in observed or not any(line.strip() == 'tty0' for line in observed.splitlines()):
+                raise RuntimeError('original VT shell state was not retained: ' + observed)
+            if any(secret in text for secret in ('gui-fixture-phrase', 'changed-fixture-phrase',
+                                                'wrong-fixture-phrase', 'sensitive-fragment')):
+                raise RuntimeError('password was echoed during VT login')
+            self.done = True
+
+    def report(self):
+        return dict(provisioned=True, uid=1000, wrong_password_rejected=True,
+                    shadow_denied=True, logout_respawn=True, persistent_relogin=True,
+                    password_echo=False, own_password_change=True, nonroot_account_admin=True, interrupted_echo_restored=True, simultaneous_vts=4, trusted_keyboard_switch=True, screens_verified=True)

@@ -246,3 +246,25 @@ direction sends, competing reads return EAGAIN, and copied controls wait only af
 an explicit no-effect rejection. The reply's owner sequence prevents lost wakeups;
 ACK/cancel does not need the mediated operation mutex. Disconnected provider slots
 remain claimed until role retirement so reuse cannot resurrect a prior incarnation.
+
+## Local account/login integration
+
+[Account control](multi-user.md) reuses numeric credentials, process incarnations,
+scoped local IPC and per-process filesystem views. Namespace-local passwd/group
+records are descriptive; the provider authenticates against its own private
+canonical store. Connection-time peer stamps retain descriptor authority rather
+than continuously tracking credentials, so privileged login conversations close
+before the shell receives its final IDs. Administrator authorization is checked
+inside user-srv; successful account edits do not elevate the client process.
+
+Role 9 is an explicit singleton root exception for conventional account files,
+with no device/input/general-launch grants. This is broad trusted DAC authority,
+not fine-grained filesystem confinement. Login identity is separate from POSIX
+SID and effective UID, so account switching, detached jobs and simultaneous
+logins do not share a per-UID logout identity.
+
+The audit found that a foreign session could retain an ordinary physical TTY FD
+across logout. Physical terminal descriptions now capture a separate hangup
+epoch; logout withdraws bindings, resets devfs ownership and retires that epoch
+before the next session. Foreground job changes retain descriptions. Native
+regressions cover stale reads/writes/control/poll and immutable kernel boot sinks.

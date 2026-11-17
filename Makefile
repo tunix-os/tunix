@@ -46,7 +46,9 @@ help:
 	  'make run-uefi         Boot through OVMF (also run-uefi-headless/debug-uefi)' \
 	  'make test-uefi        Validate OVMF boot through the userspace prompt' \
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
-	  'make demo             Production BusyBox/ext2 experience, without boot tests' \
+	  'make test-login[-uefi]  Type first-boot setup, password changes and four VT logins' \
+	  'make test-user-service[-uefi]  Check native account/auth/store lifecycle' \
+	  'make demo             Production userland/ext2 experience, explicit root autologin' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \
 	  'make root-check / root-repair  Check or explicitly repair an offline root image' \

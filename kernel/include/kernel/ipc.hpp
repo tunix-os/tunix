@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/poll.hpp>
+#include <tunix/login.h>
 #include <tunix/network_service.h>
 #include <kernel/service_device_identity.hpp>
 #include <kernel/vfs.hpp>
@@ -34,6 +35,7 @@ long network_delegate(uintptr_t);
 long nic_queue_control(unsigned, uintptr_t);
 void nic_queues_retire(user::Process&);
 long service_peer(int descriptor, tunix_service_peer&);
+void set_login_peer(vfs::File& unpublished, const tunix_login_peer&);
 void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer);
 // Before publication only. Server endpoints of a controlled service cannot
 // survive exec; anonymous transports already prohibit descriptor transfer.

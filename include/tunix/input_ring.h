@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #define TU_INPUT_RING_CAPACITY 128
+enum { TU_INPUT_TEXT = 0, TU_INPUT_VT_SELECT = 1 };
 
 struct tunix_input_ring_control {
     uint32_t open, version;

@@ -1,0 +1,278 @@
+#include "client.hpp"
+#include "prompt.hpp"
+#include <tunix/login.h>
+#include <tunix/capability.h>
+#include <tunix.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#include <initializer_list>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+namespace {
+using service::users::Client;
+using service::users::interrupted;
+using service::users::response;
+using service::users::signals;
+
+bool reset_terminal() {
+    termios sane{};
+    sane.c_iflag = ICRNL;
+    sane.c_oflag = OPOST | ONLCR;
+    sane.c_cflag = CS8 | CREAD | CLOCAL;
+    sane.c_lflag = ICANON | ISIG | IEXTEN | ECHO | ECHOE | ECHOK | ECHOCTL;
+    sane.c_ispeed = sane.c_ospeed = B38400;
+    sane.c_cc[VINTR] = 3;
+    sane.c_cc[VQUIT] = 28;
+    sane.c_cc[VSUSP] = 26;
+    sane.c_cc[VEOF] = 4;
+    sane.c_cc[VERASE] = 127;
+    sane.c_cc[VKILL] = 21;
+    sane.c_cc[VLNEXT] = 22;
+    sane.c_cc[VMIN] = 1;
+    return !tcsetattr(0, TCSAFLUSH, &sane);
+}
+
+int scope() {
+    const char* value = getenv("TUNIX_USER_FD");
+    if (!value || !*value)
+        return -1;
+    char* end = nullptr;
+    const long fd = strtol(value, &end, 10);
+    return end && !*end && fd >= 3 && fd < TU_OPEN_MAX ? int(fd) : -1;
+}
+
+bool exchange(Client& client, tunix_user_request& request, tunix_user_reply& reply) {
+    if (client.call(request, reply)) {
+        dprintf(2, "login: account service unavailable (%d)\n", errno);
+        return false;
+    }
+    return true;
+}
+
+bool setup(Client& client, uint64_t revision) {
+    tunix_user_request request{};
+    request.operation = TU_USER_SETUP;
+    request.revision = revision;
+    dprintf(1,
+            "Create the first administrator account. Direct root password login stays locked.\n");
+    bool ready =
+        response("Administrator name: ", request.name, sizeof(request.name), false) &&
+        response("New password: ", request.password, sizeof(request.password), true) &&
+        response("Retype password: ", request.new_password, sizeof(request.new_password), true);
+    if (!ready) {
+        explicit_bzero(&request, sizeof(request));
+        return false;
+    }
+    if (!request.password[0] || strcmp(request.password, request.new_password)) {
+        dprintf(1, "Passwords must be nonempty and match.\n");
+        explicit_bzero(&request, sizeof(request));
+        errno = EINVAL;
+        return false;
+    }
+    tunix_user_reply reply{};
+    const bool transported = exchange(client, request, reply);
+    explicit_bzero(&request, sizeof(request));
+    if (!transported)
+        return false;
+    if (reply.error) {
+        dprintf(2, "login: account setup failed (%d)%s\n", reply.error,
+                reply.flags & TU_USER_DEGRADED ? "; committed state needs repair" : "");
+        errno = reply.error;
+        return false;
+    }
+    dprintf(1, "Administrator created. Please log in.\n\n");
+    return true;
+}
+
+bool terminal_owner(const tunix_user_reply& reply) {
+    tunix_login_terminal owner{TUNIX_LOGIN_VERSION, sizeof(owner),   reply.uid, reply.gid, 0600, 0,
+                               reply.terminal,      reply.generation};
+    if (!ioctl(0, TUNIX_TTY_SET_OWNER, &owner))
+        return true;
+    if (errno != ENOTSUP)
+        return false;
+    return !fchown(0, reply.uid, reply.gid) && !fchmod(0, 0600);
+}
+
+[[noreturn]] void shell(const tunix_user_reply& account) {
+    // The provider chose these strings; never inherit a privileged environment
+    // (LD_*, IFS, PATH overrides, BASH_ENV, etc.) into the new account's shell.
+    // Selected connection directories are explicit descriptor capabilities.
+    const bool nic = getenv("TUNIX_ETHERNET_FD") != nullptr;
+    const bool compatibility = getenv("TUNIX_COMPAT_FD") != nullptr;
+    const bool users = getenv("TUNIX_USER_FD") != nullptr;
+    if (clearenv() || setenv("HOME", account.home, 1) || setenv("USER", account.name, 1) ||
+        setenv("LOGNAME", account.name, 1) || setenv("SHELL", account.shell, 1) ||
+        setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", 1) ||
+        setenv("TERM", "tunix", 1) || setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
+        (nic && setenv("TUNIX_ETHERNET_FD", "3", 1)) ||
+        (compatibility && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
+        (users && setenv("TUNIX_USER_FD", "5", 1))) {
+        perror("login environment");
+        _exit(1);
+    }
+    for (int fd = 6; fd < TU_OPEN_MAX; ++fd)
+        close(fd);
+    // Check every credential step, including saved IDs; no shell may run after
+    // a partially successful drop. Existing kernel W^X/CET/exec policy applies.
+    if (tunix_device_rights_limit(0) || setgroups(account.group_count, account.groups) ||
+        setresgid(account.gid, account.gid, account.gid) ||
+        setresuid(account.uid, account.uid, account.uid) || chdir(account.home) || interrupted) {
+        perror("login account setup");
+        _exit(1);
+    }
+    umask(0022);
+    struct sigaction action{};
+    action.sa_handler = SIG_DFL;
+    sigemptyset(&action.sa_mask);
+    for (int signal : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP})
+        if (sigaction(signal, &action, nullptr))
+            _exit(1);
+    const char* name = strrchr(account.shell, '/');
+    name = name ? name + 1 : account.shell;
+    char login_name[258];
+    snprintf(login_name, sizeof(login_name), "-%s", name);
+    char* arguments[]{login_name, nullptr};
+    execve(account.shell, arguments, environ);
+    perror("login shell");
+    _exit(1);
+}
+}
+
+extern "C" int main(int argc, char** argv) {
+    const bool autologin = argc == 2 && !strcmp(argv[1], "--autologin=root");
+    if ((argc != 1 && !autologin) || getuid() || geteuid() || getgid() || scope() < 0)
+        return 77;
+    if ((getsid(0) != getpid() && setsid() != getpid()) ||
+        (tcgetsid(0) != getpid() && ioctl(0, TIOCSCTTY, 0)) || !signals() || !reset_terminal()) {
+        perror("login terminal");
+        return 1;
+    }
+    for (;;) {
+        interrupted = 0;
+        Client client;
+        if (client.connect(scope())) {
+            perror("login service");
+            return 1;
+        }
+        tunix_user_request request{};
+        tunix_user_reply reply{};
+        request.operation = TU_USER_STATUS;
+        if (!exchange(client, request, reply) || reply.error || (reply.flags & TU_USER_DEGRADED))
+            return 1;
+        if (!autologin && (reply.flags & TU_USER_NEEDS_SETUP)) {
+            const bool created = setup(client, reply.revision);
+            if (interrupted && interrupted != SIGINT)
+                return 1;
+            if (!created && (errno == ENODATA || errno == EIO || errno == ECONNRESET))
+                return 1;
+            continue;
+        }
+        request = {};
+        request.operation = autologin ? TU_USER_LOOKUP : TU_USER_AUTHENTICATE;
+        if (autologin) {
+            strcpy(request.name, "root");
+        } else {
+            utsname host{};
+            char prompt[96];
+            snprintf(prompt, sizeof(prompt), "%s login: ", !uname(&host) ? host.nodename : "tunix");
+            if (!response(prompt, request.name, sizeof(request.name), false) ||
+                !response("Password: ", request.password, sizeof(request.password), true)) {
+                explicit_bzero(&request, sizeof(request));
+                if (interrupted == SIGINT)
+                    continue;
+                return 1;
+            }
+            request.purpose = TU_USER_LOGIN;
+        }
+        char attempted_name[33];
+        strcpy(attempted_name, request.name);
+        const bool transported = exchange(client, request, reply);
+        explicit_bzero(&request, sizeof(request));
+        if (!transported)
+            return 1;
+        if (interrupted)
+            continue;
+        if (reply.password_change_required && !autologin) {
+            dprintf(1, "Password change required.\n");
+            tunix_user_request change{};
+            change.operation = TU_USER_PASSWORD;
+            change.revision = reply.revision;
+            strcpy(change.name, attempted_name);
+            const bool entered =
+                response("New password: ", change.new_password, sizeof(change.new_password),
+                         true) &&
+                response("Retype password: ", change.password, sizeof(change.password), true);
+            bool changed = false;
+            if (entered && change.new_password[0] &&
+                !strcmp(change.password, change.new_password)) {
+                tunix_user_reply result{};
+                changed = exchange(client, change, result) && !result.error;
+            }
+            explicit_bzero(&change, sizeof(change));
+            dprintf(1,
+                    changed ? "Password updated. Please log in.\n" : "Password change failed.\n");
+            if (interrupted && interrupted != SIGINT)
+                return 1;
+            continue;
+        }
+        if (reply.error || !reply.group_count || reply.uid == UINT32_MAX ||
+            reply.gid == UINT32_MAX) {
+            dprintf(1, "Login incorrect.\n");
+            continue;
+        }
+        tunix_login_identity identity{};
+        identity.version = TUNIX_LOGIN_VERSION;
+        identity.size = sizeof(identity);
+        identity.uid = reply.uid;
+        strcpy(identity.name, reply.name);
+        if (tunix_login_control(TU_LOGIN_SET, &identity)) {
+            perror("login identity");
+            return 1;
+        }
+        auto established = tunix_login_identity{};
+        established.version = TUNIX_LOGIN_VERSION;
+        established.size = sizeof(established);
+        if (tunix_login_control(TU_LOGIN_GET, &established))
+            return 1;
+        tunix_user_request registration{};
+        registration.operation = TU_USER_SESSION_OPEN;
+        registration.revision = reply.revision;
+        auto& record = registration.session_record;
+        record.identity = established.identity;
+        record.terminal = established.terminal;
+        record.generation = established.generation;
+        record.pid = getpid();
+        record.uid = reply.uid;
+        strcpy(record.name, reply.name);
+        char terminal_name[64];
+        if (ttyname_r(0, terminal_name, sizeof(terminal_name))) {
+            strcpy(record.terminal_name, "console");
+        } else {
+            const char* name =
+                !strncmp(terminal_name, "/dev/", 5) ? terminal_name + 5 : terminal_name;
+            snprintf(record.terminal_name, sizeof(record.terminal_name), "%s", name);
+        }
+        tunix_user_reply admission{};
+        if (!exchange(client, registration, admission) || admission.error ||
+            admission.session != established.identity || admission.uid != reply.uid ||
+            !admission.group_count || interrupted) {
+            dprintf(2, "login: session admission failed (%d)\n", admission.error);
+            return 1;
+        }
+        if (!terminal_owner(admission)) {
+            perror("login terminal ownership");
+            return 1;
+        }
+        client.close();
+        shell(admission);
+    }
+}

@@ -35,8 +35,10 @@ def debugfs_path(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None):
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot"):
     """Populate a fresh OS tree from the shared recovery inventory."""
+    if login not in ("firstboot", "autologin"):
+        raise ValueError("unsupported root login policy")
     if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
     programs, tree = Path(programs), Path(tree)
@@ -55,6 +57,9 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         target.parent.mkdir(parents=True, exist_ok=True)
         if kind == 'LINK':
             target.symlink_to(source)
+        elif kind == 'TEXT':
+            target.write_text(source)
+            target.chmod(0o644)
         elif source != 'busybox.elf':
             shutil.copyfile(programs / source, target)
             target.chmod(0o755)
@@ -101,10 +106,35 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     if packages:
         from ports import merge
         merge(Path(packages), tree)
+    # Only fresh trees receive account defaults. create() returns before staging
+    # existing images; update-tools never replaces identity/configuration files.
+    shell_path = '/usr/bin/zsh' if (tree / 'usr/bin/zsh').is_file() else '/bin/bash' if shell == 'bash' else '/bin/sh'
+    accounts = [('root', 0, '/root', shell_path),
+                ('edu', 1, '/nonexistent', '/usr/sbin/nologin'),
+                ('nic', 2, '/nonexistent', '/usr/sbin/nologin'),
+                ('terminal', 3, '/nonexistent', '/usr/sbin/nologin'),
+                ('input', 4, '/nonexistent', '/usr/sbin/nologin'),
+                ('compat', 5, '/nonexistent', '/usr/sbin/nologin'),
+                ('stream', 6, '/nonexistent', '/usr/sbin/nologin'),
+                ('network', 7, '/nonexistent', '/usr/sbin/nologin')]
+    (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
+    (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
+    (tree / 'etc/shadow').write_text(''.join(f'{name}:!:::::::\n' for name, *_ in accounts))
+    (tree / 'etc/shadow').chmod(0o600)
+    for name in ('passwd', 'group'):
+        (tree / 'etc' / name).chmod(0o644)
+    (tree / 'etc/tunix-users').mkdir(mode=0o700)
+    (tree / 'etc/tunix-users').chmod(0o700)
+    if login == 'firstboot':
+        (tree / 'etc/tunix-users/firstboot').write_text('tunix first-boot setup v1\n')
+        (tree / 'etc/tunix-users/firstboot').chmod(0o600)
+    (tree / 'etc/login.conf').write_text('mode=' + login + '\n')
+    (tree / 'etc/login.conf').chmod(0o644)
+    (tree / 'etc/skel').mkdir(mode=0o755, exist_ok=True)
     return inventory
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot"):
     """Caller holds the image lock; replacement publishes only after verification."""
     if not 128 <= size_mb <= 32768:
         raise ValueError("root size must be 128..32768 MiB")
@@ -119,7 +149,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        inventory = stage_tree(programs, tree, shell, include_bash, network, packages)
+        inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)
@@ -267,6 +297,7 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, default=128)
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
+    parser.add_argument('--login', choices=('firstboot', 'autologin'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
     args=parser.parse_args()
@@ -276,7 +307,7 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

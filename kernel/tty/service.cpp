@@ -27,15 +27,19 @@ constinit Slot requests[slots];
 // before entering here. Never hold this lock across user copy, output or signals.
 SpinLock lock;
 thread::WaitQueue events[TU_TERMINAL_PTY_LANES + 1], completions;
-ipc::PollSource poll;
+ipc::PollSource polls[TU_TERMINAL_VT_COUNT];
+void notify() { for (auto& poll : polls) poll.notify(); }
 user::Process* owner = nullptr;
 uint64_t next_id = 1;
 unsigned pending[TU_TERMINAL_PTY_LANES + 1]{}, cursor[TU_TERMINAL_PTY_LANES + 1]{}, used_count = 0;
-uint64_t incarnation = 0, access_epoch = 1;
+uint64_t incarnation = 0;
+uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{1, 1, 1, 1};
+unsigned active_vt = 0, visited_vts = 1;
 uint8_t input_bytes[input_capacity];
 unsigned input_head = 0, input_size = 0;
 bool direct_kicked[TU_TERMINAL_PTY_LANES + 1]{};
-bool lost = false, ready = false, connected = false, tostop = false;
+bool lost = false, connected = false;
+bool ready[TU_TERMINAL_VT_COUNT]{}, tostop[TU_TERMINAL_VT_COUNT]{};
 
 bool work(void* pointer) {
     const auto lane = unsigned(reinterpret_cast<uintptr_t>(pointer));
@@ -54,7 +58,8 @@ void disconnect_locked() {
     direct::disconnected();
     owner = nullptr;
     __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
-    __atomic_store_n(&ready, false, __ATOMIC_RELEASE);
+    for (auto& value : ready)
+        __atomic_store_n(&value, false, __ATOMIC_RELEASE);
     for (auto& count : pending)
         __atomic_store_n(&count, 0u, __ATOMIC_RELEASE);
     input_head = 0;
@@ -73,12 +78,12 @@ bool online() {
     return __atomic_load_n(&connected, __ATOMIC_ACQUIRE);
 }
 
-bool stop_output() {
-    return __atomic_load_n(&tostop, __ATOMIC_ACQUIRE);
+bool stop_output(unsigned vt) {
+    return __atomic_load_n(&tostop[vt], __ATOMIC_ACQUIRE);
 }
 
-bool readable() {
-    return __atomic_load_n(&ready, __ATOMIC_ACQUIRE);
+bool readable(unsigned vt) {
+    return __atomic_load_n(&ready[vt], __ATOMIC_ACQUIRE);
 }
 
 bool diagnostic() {
@@ -89,36 +94,40 @@ bool diagnostic() {
     return role == service_image::Role::init || role == service_image::Role::terminal;
 }
 
-uint64_t authority_epoch() {
-    return __atomic_load_n(&access_epoch, __ATOMIC_ACQUIRE);
+uint64_t authority_epoch(unsigned vt) {
+    return __atomic_load_n(&access_epochs[vt], __ATOMIC_ACQUIRE);
 }
 
-void authority_changed() {
-    __atomic_add_fetch(&access_epoch, uint64_t(1), __ATOMIC_ACQ_REL);
+void authority_changed(unsigned vt) {
+    __atomic_add_fetch(&access_epochs[vt], uint64_t(1), __ATOMIC_ACQ_REL);
     completions.wake_all();
-    poll.notify();
+    notify();
 }
 
-void discard_input() {
+void discard_input(unsigned vt) {
     LockedIrq guard(lock);
+    if (vt != active_vt)
+        return;
     input_head = 0;
     __atomic_store_n(&input_size, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
 }
 
-long wait_input(uint64_t epoch) {
+long wait_input(uint64_t epoch, unsigned vt) {
+    struct Wait { uint64_t epoch; unsigned vt; } context{epoch, vt};
     user::InterruptWait registration(completions);
     const auto predicate = [](void* pointer) {
-        return !online() || readable() || authority_epoch() != *static_cast<uint64_t*>(pointer);
+        const auto& wait = *static_cast<Wait*>(pointer);
+        return !online() || readable(wait.vt) || authority_epoch(wait.vt) != wait.epoch;
     };
-    const auto result = completions.wait(predicate, &epoch, UINT64_MAX, true);
+    const auto result = completions.wait(predicate, &context, UINT64_MAX, true);
     if (result == thread::WaitResult::interrupted)
         return -TU_EINTR;
     return online() ? 0 : -TU_EIO;
 }
 
-ipc::PollSource* poll_source() {
-    return &poll;
+ipc::PollSource* poll_source(unsigned vt) {
+    return &polls[vt];
 }
 
 void output(const uint8_t* bytes, size_t size) {
@@ -197,14 +206,14 @@ void kick_direct() {
 }
 
 void kick_direct_for(uint64_t terminal) {
-    const auto lane = terminal ? 1 + unsigned((terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
+    const auto lane = !tunix_terminal_is_vt(terminal) ? 1 + unsigned((terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
     __atomic_store_n(&direct_kicked[lane], true, __ATOMIC_RELEASE);
     events[lane].wake_one();
 }
 
 long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
     message.lane =
-        message.terminal ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
+        !tunix_terminal_is_vt(message.terminal) ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
     Slot* slot = nullptr;
     uint64_t admitted_incarnation = 0;
     const auto deadline = clock::now() + 5000000000ull;
@@ -259,7 +268,7 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
     }
     completions.wake_all();
     direct::wake();
-    poll.notify();
+    notify();
     if (!online())
         pty::provider_lost(admitted_incarnation);
     return status;
@@ -279,7 +288,7 @@ void retire(user::Process& process) {
         event.wake_all();
     completions.wake_all();
     direct::wake();
-    poll.notify();
+    notify();
 }
 
 long control(uint64_t operation, uintptr_t buffer) {
@@ -289,8 +298,26 @@ long control(uint64_t operation, uintptr_t buffer) {
     auto& process = *task->process;
     if (operation == TU_TERMINAL_STATUS)
         return buffer ? -TU_EINVAL : long(online() && pty::plane_ready());
+    if (operation == TU_TERMINAL_VT_VISITED) {
+        if (buffer || user::active_service_role(process) != service_image::Role::init)
+            return -TU_EPERM;
+        return __atomic_load_n(&visited_vts, __ATOMIC_ACQUIRE);
+    }
     if (user::active_service_role(process) != service_image::Role::terminal)
         return -TU_EPERM;
+    if (operation == TU_TERMINAL_VT_SELECT) {
+        tunix_terminal_message selection{};
+        if (!user::copy_from(*process.space, &selection, buffer, sizeof(selection)))
+            return -TU_EFAULT;
+        if (selection.argument >= TU_TERMINAL_VT_COUNT)
+            return -TU_EINVAL;
+        LockedIrq guard(lock);
+        if (owner != &process || !connected)
+            return -TU_EIO;
+        active_vt = selection.argument;
+        __atomic_fetch_or(&visited_vts, 1u << active_vt, __ATOMIC_RELEASE);
+        return 0;
+    }
     if (operation == TU_TERMINAL_PTY_STATE)
         return pty::enroll_plane(process, buffer);
     if (operation == TU_TERMINAL_BIND) {
@@ -324,7 +351,7 @@ long control(uint64_t operation, uintptr_t buffer) {
         return -TU_EINVAL;
     if (message.size > TU_TERMINAL_TRANSFER || message.readable > 0x55)
         return -TU_EINVAL;
-    if (operation == TU_TERMINAL_REPLY && message.terminal) {
+    if (operation == TU_TERMINAL_REPLY && !tunix_terminal_is_vt(message.terminal)) {
         {
             LockedIrq guard(lock);
             if (owner != &process || !connected)
@@ -360,9 +387,10 @@ long control(uint64_t operation, uintptr_t buffer) {
                     found = true;
                 if (!found)
                     return -TU_EINVAL;
-                if (!message.terminal && !message.lane) {
-                    __atomic_store_n(&ready, bool(message.readable), __ATOMIC_RELEASE);
-                    __atomic_store_n(&tostop, bool(message.settings.c_lflag & TU_TOSTOP),
+                if (tunix_terminal_is_vt(message.terminal) && !message.lane) {
+                    const auto vt = tunix_terminal_vt_index(message.terminal);
+                    __atomic_store_n(&ready[vt], bool(message.readable), __ATOMIC_RELEASE);
+                    __atomic_store_n(&tostop[vt], bool(message.settings.c_lflag & TU_TOSTOP),
                                      __ATOMIC_RELEASE);
                 }
             } else {
@@ -378,6 +406,7 @@ long control(uint64_t operation, uintptr_t buffer) {
                     break;
                 }
                 if (!found && !lane && lost) {
+                    message.terminal = tunix_terminal_vt_wire(active_vt);
                     message.operation = TU_TERMINAL_LOST;
                     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
                     found = true;
@@ -387,6 +416,7 @@ long control(uint64_t operation, uintptr_t buffer) {
                     __atomic_store_n(&direct_kicked[lane], false, __ATOMIC_RELEASE);
                     found = true;
                 } else if (!found && !lane && input_size) {
+                    message.terminal = tunix_terminal_vt_wire(active_vt);
                     message.operation = TU_TERMINAL_INPUT;
                     message.size = input_size < TU_TERMINAL_TRANSFER
                                        ? input_size
@@ -410,10 +440,10 @@ long control(uint64_t operation, uintptr_t buffer) {
                 if (message.argument != TU_SIGINT && message.argument != TU_SIGQUIT &&
                     message.argument != TU_SIGTSTP)
                     return -TU_EINVAL;
-                if (message.terminal)
+                if (!tunix_terminal_is_vt(message.terminal))
                     pty::signal(message.terminal, int(message.argument));
                 else
-                    signal_foreground(int(message.argument));
+                    signal_foreground(int(message.argument), tunix_terminal_vt_index(message.terminal));
             } else if (operation == TU_TERMINAL_CELLS) {
                 if (message.size % 2 || message.argument > 2000 ||
                     message.size / 2 > 2000 - message.argument || message.token > 2000 ||
@@ -430,7 +460,7 @@ long control(uint64_t operation, uintptr_t buffer) {
                 output(message.data, message.size);
             } else {
                 completions.wake_all();
-                poll.notify();
+                notify();
             }
             return 0;
         }

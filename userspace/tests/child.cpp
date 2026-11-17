@@ -1,3 +1,4 @@
+#include <tunix/login.h>
 #include <tunix/mount_namespace.h>
 #include <stdlib.h>
 #include <tunix/checked_copy.h>
@@ -52,6 +53,16 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && !strcmp(argv[1], "login-identity")) {
+        tunix_login_identity identity{};
+        identity.version = TUNIX_LOGIN_VERSION;
+        identity.size = sizeof(identity);
+        char name[33];
+        return getuid() != 1000 || tunix_login_control(TU_LOGIN_GET, &identity) ||
+               identity.uid != 1000 || !identity.identity ||
+               getlogin_r(name, sizeof(name)) || strcmp(name, "alice") ? 96 : 0;
+    }
+
     if (argc == 2 && (!strcmp(argv[1], "--stack-limit") ||
                       !strcmp(argv[1], "--stack-unlimited"))) {
         const bool unlimited = !strcmp(argv[1], "--stack-unlimited");

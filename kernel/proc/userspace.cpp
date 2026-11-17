@@ -86,7 +86,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::input) == TU_ROLE_INPUT &&
               uint32_t(service_image::Role::compatibility) == TU_ROLE_COMPATIBILITY &&
               uint32_t(service_image::Role::stream) == TU_ROLE_STREAM &&
-              uint32_t(service_image::Role::network) == TU_ROLE_NETWORK);
+              uint32_t(service_image::Role::network) == TU_ROLE_NETWORK &&
+              uint32_t(service_image::Role::users) == TU_ROLE_USER);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -316,6 +317,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         {
             LockedIrq guard(parent->authority_lock);
             p->credentials = parent->credentials;
+            p->login = parent->login;
             p->resource_limits = parent->resource_limits;
             p->capability_mode = parent->capability_mode;
             p->no_new_privileges = parent->no_new_privileges;
@@ -1410,6 +1412,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     if (!same_process) {
         const auto* profile = service_policy::lookup(service_role(parent));
         if (profile && (profile->device_count || profile->role == service_image::Role::network ||
+                        profile->role == service_image::Role::users ||
                         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
             // Hardware and network roles use threads or authorized launches.
@@ -2063,7 +2066,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
     if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) ||
-        (provider && !network_start && role != Role::compatibility && role != Role::stream)) {
+        (provider && !network_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
+        (role == Role::users && !provider)) {
         return -TU_EPERM;
     }
 

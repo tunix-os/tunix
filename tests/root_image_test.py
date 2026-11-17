@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as name:
     programs.mkdir()
     inventory = module.recovery_manifest.entries('busybox', include_bash=True)
     assert 'sbin/terminal-srv' in inventory and 'bin/lsblk' in inventory
+    assert all(path in inventory for path in ('sbin/user-srv', 'usr/bin/login', 'usr/bin/passwd',
+                                             'usr/bin/who', 'usr/sbin/useradd', 'usr/sbin/groupadd'))
     assert 'sbin/input-srv' in inventory and 'usr/libexec/drivers/nic-drv' in inventory
     policy = (source.parents[1] / 'kernel/security/service_policy.cpp').read_text()
     import re
@@ -96,6 +98,11 @@ with tempfile.TemporaryDirectory() as name:
             (programs / source).write_bytes(('fixture ' + source).encode())
     for extra in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
         (programs / (extra + '.elf')).write_bytes(extra.encode())
+    autologin = directory / 'autologin-tree'
+    module.stage_tree(programs, autologin, shell='busybox', login='autologin')
+    assert (autologin / 'etc/login.conf').read_text() == 'mode=autologin\n'
+    assert not (autologin / 'etc/tunix-users/firstboot').exists()
+    assert (autologin / 'etc/shadow').stat().st_mode & 0o777 == 0o600
     image = directory / 'root.img'
     image.write_bytes(b'old demo data')
     packages = directory / 'packages'
@@ -129,6 +136,13 @@ with tempfile.TemporaryDirectory() as name:
         disk.seek(module.FIRST)
         volume = directory / 'volume'
         volume.write_bytes(disk.read())
+    login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
+    assert login == b'mode=firstboot\n'
+    public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout
+    shadow = module.command('debugfs', '-R', 'cat /etc/shadow', str(volume)).stdout
+    assert b'root:x:0:0:root:/root:' in public and b'root:!:' in shadow
+    metadata = module.command('debugfs', '-R', 'stat /etc/shadow', str(volume)).stdout
+    assert b'Mode:  0600' in metadata
     policy = module.command('debugfs', '-R', 'cat /etc/network/interfaces', str(volume)).stdout
     assert b'auto en525400123456\n' in policy and b'    address 10.0.2.15/24\n' in policy
     assert b'    gateway 10.0.2.2\n' in policy
@@ -159,6 +173,13 @@ with tempfile.TemporaryDirectory() as name:
     module.create(image, programs, 'busybox', replace=True)
     old = image.read_bytes()
     volume.write_bytes(old[module.FIRST:])
+    login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
+    assert login == b'mode=firstboot\n'
+    public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout
+    shadow = module.command('debugfs', '-R', 'cat /etc/shadow', str(volume)).stdout
+    assert b'root:x:0:0:root:/root:' in public and b'root:!:' in shadow
+    metadata = module.command('debugfs', '-R', 'stat /etc/shadow', str(volume)).stdout
+    assert b'Mode:  0600' in metadata
     policy = module.command('debugfs', '-R', 'cat /etc/network/interfaces', str(volume)).stdout
     assert b'\nauto en525400123456\n' not in policy
     assert b'auto lo\n' in policy

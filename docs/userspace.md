@@ -937,15 +937,18 @@ concurrent callers, context forwarding, absent keys, odd record strides and
 large records adjacent to guard pages. Preserve the marker
 `userspace: libc sorting/search passed`.
 
-The initial account metadata consists of one bootstrap root record: UID/GID 0,
-home `/`, shell `/bin/sh`, and password marker `!`. getpwuid/getpwnam return
-per-thread storage; the `_r` variants use caller storage, return ERANGE without
-publication on short buffers, and return success with a null result for unknown
-accounts. No other UID is mapped to root. This is descriptive bootstrap metadata,
-not an authentication mechanism or a mutable account database. Kernel credential
-changes do not create records. Account enumeration, password authentication,
-passwd files and user management remain future work. The default image embeds the named shell;
-`BASH=0` selects the keytest profile.
+Account lookup reads the caller's namespace-local `/etc/passwd` and `/etc/group`.
+The immutable bootstrap image contains a locked root description (home `/`, shell
+`/bin/sh`); writable roots may supply different records. Names never grant numeric
+credentials. `getpw*`/`getgr*` use per-thread result buffers with pthread-key cleanup;
+the `_r` interfaces use caller storage, preserve errno and publish a null result
+for absent records. Short buffers return ERANGE without publishing a record.
+Enumeration uses process-wide byte cursors and separate per-call streams, with no
+account lock across I/O or fork. Restart enumeration after replacing a database.
+Malformed records are skipped; records over 64 KiB report EOVERFLOW. `getgrouplist`
+deduplicates IDs and reports the required count; `initgroups` rejects overflow of
+the kernel's 16-group limit before changing credentials. Authentication and account
+mutation use the separate [account service and console login](multi-user.md).
 
 sleep/usleep use nanosleep and the existing monotonic kernel wait; interrupted
 sleep rounds the remaining fraction upward. getpagesize reports the native

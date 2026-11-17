@@ -52,7 +52,7 @@ def main():
                 overlay = Path(work) / 'packages'
                 shutil.copytree(build / 'ports-root', overlay, symlinks=True)
                 (overlay / 'etc/ssl/test-peer.pem').write_bytes(cert.read_bytes())
-                root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512)
                 subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',
                     '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',
@@ -73,10 +73,10 @@ def main():
             overlay = Path(work) / 'packages'
             shutil.copytree(build / 'ports-root', overlay, symlinks=True)
             userland_fixture.prepare(overlay / 'usr/share/wave3-tests')
-            root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+            root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                               packages=overlay, size_mb=512)
     else:
-        root_image.create(root, vm / 'userspace', 'busybox', replace=True,
+        root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=build / 'ports-root', size_mb=512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--root-source', str(root),

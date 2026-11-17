@@ -28,7 +28,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fixture-', dir=output) as temporary:
         temporary = Path(temporary)
         image = temporary / 'root.img'
-        root_image.create(image, build / 'userspace')
+        root_image.create(image, build / 'userspace', login='autologin')
         volume = temporary / 'volume'
         with image.open('rb') as source, volume.open('wb') as target:
             source.seek(root_image.FIRST)

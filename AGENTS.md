@@ -392,7 +392,7 @@ active-role dlopen refusal is libc policy; native VM still allows anonymous
 executable mappings under W^X. Privileged operations must always enforce kernel
 role/grant ceilings independently of which code a service executes.
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
-stream=7 and network=8. The network bootstrap receives process/image-bound NIC
+stream=7, network=8 and users=9. The network bootstrap receives process/image-bound NIC
 scopes through START_NETWORK, never device grants. Read docs/nic.md and docs/nic-notifications.md before changing
 its delegated-peer attestation, mandatory CLOEXEC or fork refusal. Queue CREATE/
 ATTACH binds six disjoint components in two kernel-created objects with immutable per-peer mapping ceilings;
@@ -1589,10 +1589,14 @@ build objects are invalidated when patches, native flags, headers or wrappers
 change. Read docs/bash-port.md before extending the reduced profile.
 
 Preserve `userspace: libc sorting/search passed` and
-`userspace: libc account/sleep/terminal/abort passed`. Account lookup currently has
-one descriptive bootstrap root record; other UIDs are not aliases for root.
-It is not an authentication or mutable account service. No new libc lock domain is introduced;
-account/terminal return buffers use the existing compiler TLS lifecycle.
+`userspace: libc account/sleep/terminal/abort passed`. Account lookup reads namespace-local /etc/passwd and /etc/group; the embedded
+image supplies real public bootstrap files. Keep caller-buffer publication and
+errno rules for `_r`, aligned gr_mem tables, bounded 64-KiB records and explicit
+supplementary-group overflow. Enumeration uses atomic byte cursors with private
+per-call streams, without a lock spanning I/O/fork. Nonreentrant output buffers
+use pthread-key cleanup. Run test-account-records, test-account-database,
+test-root-image-tools and test-userspace after changes. Authentication is separate
+from these descriptive records; follow docs/multi-user.md.
 
 
 Path access queries use real UID/GID by default, effective IDs only with
@@ -2931,3 +2935,23 @@ uses production LTO, two pinned guest vCPUs and helper placement appropriate for
 the current host; USER_TEST_CPU_PM=1 enables the 9950X MWAITX backend. Run no
 concurrent builds/stress. Compare HTTPS with plain HTTP and record Linux client
 versions/placement; bare-host loopback is not equivalent to an emulated-NIC VM.
+
+
+## Local accounts and console login
+
+Read docs/multi-user.md before changing user-srv, login, account files or physical
+TTY ownership. Role 9 is an explicit singleton root software-provider exception,
+without device/input/launch grants. Keep hashes/private canonical data out of
+public metadata and login-worker inheritance. Recheck account revision at final
+admission; never replay unknown mutation outcomes. UID alone does not establish
+provider or login-worker authority. Ordinary name lookup reads caller-namespace
+files; authentication uses the provider's private canonical snapshot.
+Fresh normal images provision a regular admin and locked direct root login;
+demo selects explicit autologin. Preserve existing images/accounts. Logout retires
+ordinary physical descriptions/direct mappings before the next login. Four VTs
+share one terminal/input pair, with trusted Alt-F1..F4 and scheduler-managed
+workers. Keep login identity distinct from POSIX SID and effective UID. Run host
+account/config/home/auth tests, test-userspace, test-user-service[-uefi] and typed
+test-login[-uefi], plus required/AUTO/masked service profiles after lifecycle work.
+Privileged su/sudo execution and PAM ABI are follow-on work, not implemented
+credential-elevation APIs.

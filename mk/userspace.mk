@@ -10,6 +10,7 @@ endif
 USER_ELFS += $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
+USER_ELFS += $(BUILD_DIR)/userspace/login.elf $(BUILD_DIR)/userspace/user-srv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/compat-run.elf
 USER_ELFS += $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf
@@ -97,11 +98,11 @@ endif
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) COMPAT_FS=$(COMPAT_FS) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) USER_TEST=$(USER_TEST) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) COMPAT_FS=$(COMPAT_FS) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk userspace/include/stdint.h
 	@mkdir -p "$(@D)"
-	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) -DTUNIX_STREAM_TEST=$(STREAM_TEST) -DTUNIX_COMPAT_TEST=$(COMPAT_TEST) -DTUNIX_COMPAT_FS=$(COMPAT_FS) -DTUNIX_LOG_TEST=$(LOG_TEST) -DTUNIX_LOG_DISK=$(LOG_DISK) -DTUNIX_PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) -DTUNIX_POWER_TEST=$(POWER_TEST) -DTUNIX_USB_BOOT=$(USB_BOOT) -DTUNIX_USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) -DTUNIX_ROOT_DISK=$(ROOT_DISK) -DTUNIX_ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) -DTUNIX_FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) -DTUNIX_PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) -DTUNIX_EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_N100_NIC_TEST=$(N100_NIC_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_MULTI_TEST=$(NIC_MULTI_TEST) -DTUNIX_NETWORK_OWNERS=$(NETWORK_OWNERS) -DTUNIX_NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) -DTUNIX_NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) -DTUNIX_NIC_BATCH=$(NIC_BATCH) -DTUNIX_NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) -DTUNIX_NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) -DTUNIX_NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) -DTUNIX_NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_BUSYBOX=$(BUSYBOX) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_EXTRA_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CXX) -Iuserspace/include -Iinclude -DTUNIX_SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) -DTUNIX_STREAM_TEST=$(STREAM_TEST) -DTUNIX_COMPAT_TEST=$(COMPAT_TEST) -DTUNIX_COMPAT_FS=$(COMPAT_FS) -DTUNIX_LOG_TEST=$(LOG_TEST) -DTUNIX_LOG_DISK=$(LOG_DISK) -DTUNIX_PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) -DTUNIX_POWER_TEST=$(POWER_TEST) -DTUNIX_USB_BOOT=$(USB_BOOT) -DTUNIX_USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) -DTUNIX_ROOT_DISK=$(ROOT_DISK) -DTUNIX_ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) -DTUNIX_USER_TEST=$(USER_TEST) -DTUNIX_FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) -DTUNIX_PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) -DTUNIX_EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) -DTUNIX_DISK_EXEC_TEST=$(DISK_EXEC_TEST) -DTUNIX_EXT2_TEST=$(EXT2_TEST) -DTUNIX_FAT32_TEST=$(FAT32_TEST) -DTUNIX_N100_NIC_TEST=$(N100_NIC_TEST) -DTUNIX_NIC_BOOT_TEST=$(NIC_BOOT_TEST) -DTUNIX_NIC_MULTI_TEST=$(NIC_MULTI_TEST) -DTUNIX_NETWORK_OWNERS=$(NETWORK_OWNERS) -DTUNIX_NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) -DTUNIX_NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) -DTUNIX_NIC_BATCH=$(NIC_BATCH) -DTUNIX_NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) -DTUNIX_NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) -DTUNIX_NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) -DTUNIX_NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) -DTUNIX_NIC_LAB=$(NIC_LAB) -DTUNIX_IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) -DTUNIX_IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) -DTUNIX_IOMMU_USER_LAB=$(IOMMU_USER_LAB) -DTUNIX_BASH=$(BASH) -DTUNIX_BUSYBOX=$(BUSYBOX) -DTUNIX_SERVICE_DEMO=$(SERVICE_DEMO) -DTUNIX_SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) -DTUNIX_SELF_TESTS=$(SELF_TESTS) -DTUNIX_PERF_TESTS=$(PERF_TESTS) -DTUNIX_IPC_BENCHMARK=$(IPC_BENCHMARK) -DTUNIX_TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) -DTUNIX_TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS) $(SERVICE_TEST_CPPFLAGS) $(USER_EXTRA_CPPFLAGS) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.S mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CC) -m64 -g -c "$<" -o "$@"
@@ -114,7 +115,7 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/tuning.o $(BUILD_D
   $(BUILD_DIR)/userspace/tests/sync.o $(BUILD_DIR)/userspace/tests/wait.o $(BUILD_DIR)/userspace/tests/fork.o $(BUILD_DIR)/userspace/tests/capability.o $(BUILD_DIR)/userspace/tests/credentials.o $(BUILD_DIR)/userspace/tests/ipc.o $(BUILD_DIR)/userspace/tests/ipc_rights.o $(BUILD_DIR)/userspace/tests/services.o $(BUILD_DIR)/userspace/tests/shared_memory.o $(BUILD_DIR)/userspace/tests/pshared.o $(BUILD_DIR)/userspace/tests/event_wait.o $(BUILD_DIR)/userspace/tests/ring.o $(BUILD_DIR)/userspace/tests/resources.o $(BUILD_DIR)/userspace/tests/stacks.o $(BUILD_DIR)/userspace/tests/identity.o $(BUILD_DIR)/userspace/tests/checked_copy_x86.o $(BUILD_DIR)/userspace/tests/checked_copy.o $(BUILD_DIR)/userspace/tests/fast_clock.o $(BUILD_DIR)/userspace/tests/terminal_direct.o $(BUILD_DIR)/userspace/tests/terminal_control.o $(BUILD_DIR)/userspace/tests/sysv_sem.o $(BUILD_DIR)/userspace/tests/sysv_msg.o $(BUILD_DIR)/userspace/tests/mqueue.o $(BUILD_DIR)/userspace/tests/named_memory.o $(BUILD_DIR)/userspace/tests/sysv_memory.o $(BUILD_DIR)/userspace/bench/tasks.o $(BUILD_DIR)/userspace/bench/sync.o $(BUILD_DIR)/userspace/bench/service.o $(BUILD_DIR)/userspace/bench/ipc.o
 endif
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/mount_control.o $(BUILD_DIR)/userspace/tools/mount.o $(USER_COMMON) userspace/linker.ld mk/userspace.mk $(BUILD_DIR)/userspace/flags
-	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^) $(USER_EXTRA_LIBRARIES)
 $(BUILD_DIR)/userspace/tests/shared.o: userspace/tests/shared.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
@@ -134,14 +135,14 @@ $(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
-SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record)
+SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record)
 .PHONY: force-service-signing
-$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf tools/sign_services.py force-service-signing
-	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --nic "$(BUILD_DIR)/userspace/nic-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf"
+$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --nic "$(BUILD_DIR)/userspace/nic-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf"
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES)
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_LOGIN_ELF='"$(abspath $(BUILD_DIR)/userspace/login.elf)"' -DTUNIX_USER_ELF='"$(abspath $(BUILD_DIR)/userspace/user-srv.elf)"' -DTUNIX_SERVICE_USER_RECORD='"$(abspath $(BUILD_DIR)/service-signing/user.record)"' -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_OBSERVESO_ELF='"$(abspath $(BUILD_DIR)/userspace/libtunix-observe.so)"' -DTUNIX_LOADERSO_ELF='"$(abspath $(BUILD_DIR)/userspace/libloader.so)"' -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \
@@ -344,6 +345,7 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/mount.o $(BUILD_DIR)/userspace/tools/ptyrun.o $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
@@ -536,3 +538,52 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 -include $(BUILD_DIR)/userspace/tools/mount.d
 
 -include $(BUILD_DIR)/userspace/tests/mount_control.d
+
+# Password hashing is an upstream native library, separate from kernel crypto.
+# The SDK contains libc/loader only, so this dependency cannot recurse through
+# the service image that eventually embeds the archive.
+USER_CRYPT_ARCHIVE := $(BUILD_DIR)/packages/libxcrypt/root/usr/lib/libcrypt.a
+USER_CRYPT_HEADER := $(BUILD_DIR)/packages/libxcrypt/root/usr/include/crypt.h
+$(USER_CRYPT_ARCHIVE) $(USER_CRYPT_HEADER) &: sdk ports/libxcrypt/package.json $(wildcard ports/libxcrypt/patches/*)
+	+$(PYTHON) tools/ports.py build --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+
+$(BUILD_DIR)/userspace/services/user/password.o: $(USER_CRYPT_HEADER)
+$(BUILD_DIR)/userspace/services/user/password.o: private USER_FLAGS += -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include
+-include $(BUILD_DIR)/userspace/services/user/password.d
+
+ifeq ($(SELF_TESTS),1)
+ifneq ($(DIAGNOSTIC_BOOT),1)
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/user_password.o $(BUILD_DIR)/userspace/services/user/password.o $(USER_CRYPT_ARCHIVE)
+$(BUILD_DIR)/userspace/init.elf: private USER_EXTRA_LIBRARIES += $(USER_CRYPT_ARCHIVE)
+endif
+endif
+-include $(BUILD_DIR)/userspace/tests/user_password.d
+
+ifneq ($(DIAGNOSTIC_BOOT),1)
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/login.o
+endif
+-include $(BUILD_DIR)/userspace/tests/login.d
+
+USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o config.o home.o database.o store.o password.o auth.o sessions.o)
+$(BUILD_DIR)/userspace/user-srv.elf: $(USER_ACCOUNT_OBJECTS) $(USER_COMMON) $(USER_CRYPT_ARCHIVE)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^) $(USER_CRYPT_ARCHIVE)
+-include $(USER_ACCOUNT_OBJECTS:.o=.d) $(BUILD_DIR)/userspace/services/user/client.d
+
+ifneq ($(DIAGNOSTIC_BOOT),1)
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/user_service.o $(BUILD_DIR)/userspace/services/user/client.o
+endif
+-include $(BUILD_DIR)/userspace/tests/user_service.d
+
+$(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/prompt.o
+$(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/login.o $(BUILD_DIR)/userspace/services/user/client.o $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(BUILD_DIR)/userspace/services/user/login.d
+
+ifneq ($(DIAGNOSTIC_BOOT),1)
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/login.o
+endif
+-include $(BUILD_DIR)/userspace/init/login.d
+
+-include $(BUILD_DIR)/userspace/services/user/prompt.d $(BUILD_DIR)/userspace/tools/user_admin.d
+
+$(BUILD_DIR)/tests/user_auth_test $(BUILD_DIR)/tests/user_password_test: $(USER_CRYPT_HEADER)

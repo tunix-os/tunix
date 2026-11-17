@@ -10,7 +10,7 @@ struct passwd {
 #ifdef __cplusplus
 extern "C" {
 #endif
-/** Enumerate the same bootstrap root metadata as keyed lookup. */
+/** Enumerate namespace-local /etc/passwd; this describes IDs, not authority. */
 void setpwent(void);
 void endpwent(void);
 struct passwd* getpwent(void);

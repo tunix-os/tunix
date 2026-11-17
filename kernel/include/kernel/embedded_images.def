@@ -56,3 +56,28 @@ IMAGE(70, 127, 1, "ptyrun", tunix_process, "process.elf")
 IMAGE(71, 128, 1, "mount", tunix_process, "process.elf")
 IMAGE(72, 129, 1, "umount", tunix_process, "process.elf")
 IMAGE(73, 130, 1, "df", tunix_process, "process.elf")
+
+// Public bootstrap metadata; password verification belongs to user-srv. Disk
+// installers may replace configuration while preserving every recovery program.
+DIRECTORY(74, 131, 0, "etc")
+#if TUNIX_BASH
+TEXT(75, 132, 74, "passwd", "root:!:0:0:root:/:/bin/bash\n")
+#else
+TEXT(75, 132, 74, "passwd", "root:!:0:0:root:/:/bin/sh\n")
+#endif
+TEXT(76, 133, 74, "group", "root:!:0:\n")
+
+IMAGE(77, 134, 60, "user-srv", tunix_user, "user-srv.elf")
+IMAGE(78, 135, 62, "login", tunix_login, "login.elf")
+
+// Native account administration; executable paths carry no privilege.
+IMAGE(79, 136, 62, "userctl", tunix_process, "process.elf")
+IMAGE(80, 137, 62, "passwd", tunix_process, "process.elf")
+IMAGE(81, 138, 62, "who", tunix_process, "process.elf")
+IMAGE(82, 139, 62, "users", tunix_process, "process.elf")
+IMAGE(83, 140, 63, "useradd", tunix_process, "process.elf")
+IMAGE(84, 141, 63, "usermod", tunix_process, "process.elf")
+IMAGE(85, 142, 63, "userdel", tunix_process, "process.elf")
+IMAGE(86, 143, 63, "groupadd", tunix_process, "process.elf")
+IMAGE(87, 144, 63, "groupmod", tunix_process, "process.elf")
+IMAGE(88, 145, 63, "groupdel", tunix_process, "process.elf")

@@ -110,10 +110,11 @@ a separate process-ceiling-constrained query; GNU nproc uses that mask by defaul
 
 `getprogname` returns a borrowed basename of startup argv[0]. `setprogname` retains
 a borrowed name; callers synchronize mutation and preserve its storage. Group
-enumeration returns the same bootstrap root metadata as keyed lookup, with a
-process-wide atomic cursor and per-thread result storage. Passwd enumeration
-uses the same rule and the same bootstrap root entry as getpwuid/getpwnam. It does not invent
-root records for other UIDs or load an authentication database.
+enumeration and keyed account lookup read namespace-local passwd/group files.
+Enumeration shares an atomic byte cursor and returns per-thread storage; `_r`
+variants pack records into caller storage. Supplementary-group discovery uses
+exact member names and deduplicated GIDs; credential changes remain kernel checks.
+These public files describe identities, not authentication authority.
 
 Legacy `strtok` uses per-thread cursor state; `strtok_r` is preferred for nested
 parsers. `getdtablesize` returns the native descriptor ceiling. Integer absolute

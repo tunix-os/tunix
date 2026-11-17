@@ -65,6 +65,8 @@
 #define ELOOP 40
 #define ETIMEDOUT 110
 #define EALREADY 114
+#define ESTALE 116
+#define ENODATA 61
 #define ECANCELED 125
 
 #define EOPNOTSUPP ENOTSUP

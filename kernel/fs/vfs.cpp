@@ -34,6 +34,8 @@ extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
+extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
+extern "C" const uint8_t tunix_login_start[], tunix_login_end[];
 extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
 extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
 
@@ -46,10 +48,12 @@ constexpr unsigned image_slots[]{
 #define DIRECTORY(slot, inode, parent, name) slot,
 #define IMAGE(slot, inode, parent, name, symbol, artifact) slot,
 #define LINK(slot, inode, parent, name, target) slot,
+#define TEXT(slot, inode, parent, name, text) slot,
 #include <kernel/embedded_images.def>
 #undef DIRECTORY
 #undef IMAGE
 #undef LINK
+#undef TEXT
 };
 constexpr unsigned base_nodes = [] {
     unsigned count = 35 + TUNIX_BASH; // Includes the fixed directory slots.
@@ -66,8 +70,8 @@ constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_
 #else
 constexpr unsigned busybox_names_count = 0;
 #endif
-constinit Node nodes[base_nodes + busybox_names_count + 4]{};
-constinit Dentry dentries[base_nodes + busybox_names_count + 4]{};
+constinit Node nodes[base_nodes + busybox_names_count + 7]{};
+constinit Dentry dentries[base_nodes + busybox_names_count + 7]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -172,16 +176,17 @@ long discard(File&, Transfer&, size_t bytes) {
 }
 
 long tty_read(File& file, Transfer& transfer, size_t bytes) {
-    return terminal::read(transfer, bytes,
-                          __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK);
+    return terminal::read(terminal::instance(file), transfer, bytes,
+                          __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK,
+                          terminal::description_epoch(file));
 }
 
-long tty_write(File&, Transfer& transfer, size_t bytes) {
-    return terminal::write(transfer, bytes);
+long tty_write(File& file, Transfer& transfer, size_t bytes) {
+    return terminal::write(terminal::instance(file), transfer, bytes, terminal::description_epoch(file));
 }
 
-long tty_ioctl(File&, uint64_t command, Transfer& transfer, uint64_t argument) {
-    return terminal::ioctl(command, transfer, argument);
+long tty_ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t argument) {
+    return terminal::ioctl(terminal::instance(file), command, transfer, argument, false, terminal::description_epoch(file));
 }
 
 long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset);
@@ -244,32 +249,39 @@ const Operations null_ops{null_read, discard, nullptr, nullptr};
 const Operations zero_ops{zero_read, discard, nullptr, nullptr};
 
 unsigned tty_ready(File& file) {
+    if (!terminal::description_live(file))
+        return TU_POLLHUP;
     const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
     const unsigned allowed =
         (mode != TU_O_WRONLY ? TU_POLLIN : 0) | (mode != TU_O_RDONLY ? TU_POLLOUT : 0);
-    return terminal::readiness() & (allowed | TU_POLLHUP | TU_POLLERR);
+    return terminal::readiness(terminal::instance(file)) & (allowed | TU_POLLHUP | TU_POLLERR);
 }
 
-ipc::PollSource* tty_source(File&) {
-    return terminal::poll_source();
+ipc::PollSource* tty_source(File& file) {
+    return terminal::poll_source(terminal::instance(file));
 }
 
-long tty_alias_open(File& file, unsigned flags, const security::Credentials&) {
+long tty_alias_open(File& file, unsigned flags, const security::Credentials& credentials) {
     auto* target = user::pin_terminal_instance();
     if (!target)
         return -TU_ENXIO;
-    const auto result = target == &terminal::console()
-                            ? terminal::open_alias()
+    const auto result = terminal::physical(*target)
+                            ? terminal::open_description(file, *target, flags, credentials, true)
                             : terminal::pty::open_alias(file, flags, *target);
     terminal::release(*target);
     return result;
 }
 
-void tty_opened(File&, unsigned flags) {
-    terminal::opened(flags);
+void tty_opened(File& file, unsigned flags) {
+    terminal::opened(terminal::instance(file), flags);
 }
 
-constexpr Operations tty_ops{tty_read, tty_write, tty_ioctl, nullptr, tty_ready, tty_source};
+long tty_open(File& file, unsigned flags, const security::Credentials& credentials) {
+    return terminal::open_description(file, terminal::console(file.node->device >> 32 == 4 ? unsigned(file.node->device) : 0), flags, credentials);
+}
+constexpr Operations tty_ops{.read = tty_read, .write = tty_write, .ioctl = tty_ioctl,
+                             .release = terminal::close_description, .ready = tty_ready,
+                             .source = tty_source, .open_unlocked = tty_open};
 
 constexpr Operations make_tty_ops(bool alias) {
     auto operations = tty_ops;
@@ -350,7 +362,25 @@ long immutable_readlink(const Node& node, char* target, size_t bytes) {
 }
 const Filesystem embedded_fs{"embedded", immutable_lookup, immutable_entry, false, true,
                              nullptr, nullptr, immutable_readlink};
-const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false, true};
+// Static devices keep their immutable metadata. Physical terminal ownership is
+// published by its retained instance, so stat/open see coherent UID/GID/mode
+// without changing the immutable bootstrap node table or a global devfs lock.
+void device_metadata(const Node& node, tunix_stat& result) {
+    if (node.operations == &tty_device_ops || node.operations == &tty_ops)
+        terminal::metadata(terminal::console(node.device >> 32 == 4 ? unsigned(node.device) : 0), result);
+}
+
+bool device_authorize(const Node& node, const security::Credentials& credentials, unsigned access) {
+    tunix_stat status{};
+    status.st_mode = node.mode;
+    status.st_uid = node.uid;
+    status.st_gid = node.gid;
+    device_metadata(node, status);
+    return credentials.allows(status.st_mode, status.st_uid, status.st_gid, access);
+}
+
+const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false, true,
+                        device_authorize, device_metadata};
 
 struct Device {
     const char* name;
@@ -362,6 +392,9 @@ struct Device {
 const Device devices[] = {
     {"console", 5, 1, &tty_ops, 6},
     {"tty0", 4, 0, &tty_device_ops, 7},
+    {"tty1", 4, 1, &tty_device_ops, base_nodes + busybox_names_count + 4},
+    {"tty2", 4, 2, &tty_device_ops, base_nodes + busybox_names_count + 5},
+    {"tty3", 4, 3, &tty_device_ops, base_nodes + busybox_names_count + 6},
     {"null", 1, 3, &null_ops, 8},
     {"zero", 1, 5, &zero_ops, 9},
     {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH},
@@ -474,6 +507,10 @@ bool initialize() {
     nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0555, 0, symbol##_start, \
                    size_t(symbol##_end - symbol##_start), &regular_ops}; \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
+#define TEXT(slot, inode, parent, name, text) \
+    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0444, 0, \
+                   reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1, &regular_ops}; \
+    dentries[slot] = {name, &dentries[parent], &nodes[slot]};
 #define LINK(slot, inode, parent, name, target) \
     nodes[slot] = {&root_mount, inode, TU_S_IFLNK | 0777, 0, \
                    reinterpret_cast<const uint8_t*>(target), sizeof(target) - 1, &regular_ops}; \
@@ -482,6 +519,7 @@ bool initialize() {
 #undef DIRECTORY
 #undef IMAGE
 #undef LINK
+#undef TEXT
 #if TUNIX_BUSYBOX
     // Immutable hard-link aliases share one inode and one ELF backing. argv[0]
     // selects the applet; no duplicate binary payloads or runtime installation.
@@ -947,12 +985,22 @@ void release(Files* files) {
 
 bool attach_console(Files& files, MountNamespace* space) {
     auto base = space ? namespace_root(*space) : root();
-    return open(files, base, "/dev/console", TU_O_RDONLY, nullptr, false, 0666, 0022, false,
+    const bool opened = open(files, base, "/dev/console", TU_O_RDONLY, nullptr, false, 0666, 0022, false,
                 space) == 0 &&
            open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
                 space) == 1 &&
            open(files, base, "/dev/console", TU_O_WRONLY, nullptr, false, 0666, 0022, false,
                 space) == 2;
+    if (!opened)
+        return false;
+    for (int fd = 0; fd < 3; ++fd) {
+        File* file = nullptr;
+        if (get(files, fd, 0, file))
+            return false;
+        terminal::bootstrap_description(*file);
+        put(file);
+    }
+    return true;
 }
 
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer) {

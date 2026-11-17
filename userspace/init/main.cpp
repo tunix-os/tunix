@@ -5,6 +5,7 @@ extern "C" void nic_native_tests();
 extern "C" void network_native_tests();
 extern "C" void network_benchmarks();
 extern "C" void service_launch_tests();
+extern "C" void user_service_tests();
 #include <tunix.h>
 #include <poll.h>
 #include <tunix/futex_hash.hpp>
@@ -21,6 +22,7 @@ extern "C" void service_launch_tests();
 #include <sys/time.h>
 #include <string.h>
 #include "../services/supervisor.hpp"
+#include "login.hpp"
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
 extern "C" void mount_capability_tests();
@@ -49,6 +51,7 @@ extern "C" void checked_copy_tests();
 extern "C" void fast_clock_tests();
 extern "C" void terminal_service_tests(pid_t*);
 extern "C" void pty_tests();
+extern "C" void login_identity_tests();
 extern "C" void libc_string_tests();
 extern "C" void libc_expansion_tests();
 extern "C" void libc_io_tests();
@@ -77,6 +80,7 @@ extern "C" void libc_scan_tests();
 extern "C" void libc_jump_tests();
 extern "C" void libc_sort_tests();
 extern "C" void libc_posix_tests();
+extern "C" void user_password_tests();
 extern "C" void libc_itimer_tests();
 extern "C" int tunix_libc_port_test();
 extern "C" void libc_time_tests();
@@ -1017,13 +1021,14 @@ void vfs_tests() {
     auto* directory = opendir("/dev");
     check(directory != nullptr, "opendir");
     unsigned count = 0;
-    bool found = false;
+    unsigned consoles = 0;
     while (auto* entry = readdir(directory)) {
         ++count;
-        if (strlen(entry->d_name) == 4 && entry->d_name[0] == 't')
-            found = true;
+        if (!strncmp(entry->d_name, "tty", 3) && entry->d_name[3] >= '0' &&
+            entry->d_name[3] <= '3' && !entry->d_name[4])
+            consoles |= 1u << unsigned(entry->d_name[3] - '0');
     }
-    check(count == 11 && found, "devfs enumeration");
+    check(count == 14 && consoles == 15, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");
@@ -1653,6 +1658,10 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_ROOT_DISK
     struct stat disk_root;
     const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
+#if TUNIX_USER_TEST
+    if (disk_root_active && filesystems_ready)
+        user_service_tests();
+#endif
 #if TUNIX_ROOT_BOOT_TEST
     if (disk_root_active && filesystems_ready) {
         auto child = fork();
@@ -1731,6 +1740,7 @@ extern "C" int main(int argc, char** argv, char**) {
         libc_jump_tests();
         libc_sort_tests();
         libc_posix_tests();
+        user_password_tests();
         libc_itimer_tests();
         if (tunix_libc_port_test()) {
             puts("userspace: FAILED native port libc helpers");
@@ -1769,6 +1779,7 @@ extern "C" int main(int argc, char** argv, char**) {
         terminal_direct_tests();
         terminal_service_tests(&terminal_pid);
         pty_tests();
+        login_identity_tests();
         stack_tests();
         resource_tests();
         sysv_message_tests();
@@ -1961,72 +1972,82 @@ extern "C" int main(int argc, char** argv, char**) {
             print("init: kernel log slots full; archive logs before next boot\n");
     }
 #endif
-    const auto interactive_child = fork();
-    check(interactive_child >= 0, "interactive process fork");
-    if (!interactive_child) {
-        check(setsid() == getpid() && ioctl(0, TU_TIOCSCTTY, 0) == 0,
-              "interactive controlling terminal");
-        // Give the interactive child only connection authority. Operating,
-        // publication and supervision descriptors retain mandatory CLOEXEC.
-        if (nic_running) {
-            check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
-                  "NIC connection directory inheritance");
-        }
-        if (compatibility_running) {
-            check(dup2(compatibility.scope(), 4) == 4 && !fcntl(4, F_SETFD, 0),
-                  "compatibility connection directory inheritance");
-        }
-#if TUNIX_BUSYBOX
-        char name[] = "/bin/sh", interactive[] = "-i";
-        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
-        char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
-        char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
-        char* environment[9] = {path, home, term, prompt, zone};
-        unsigned environment_count = 5;
-        if (nic_running) environment[environment_count++] = ethernet;
-        if (compatibility_running) environment[environment_count++] = compatibility_scope;
-#if TUNIX_ROOT_DISK
-        // The full disk environment uses zsh. /bin/sh remains BusyBox for
-        // scripts, and the embedded recovery image has no ports dependency.
-        char zsh[] = "/usr/bin/zsh", zsh_home[] = "HOME=/root", zsh_shell[] = "SHELL=/usr/bin/zsh";
-        char* zsh_arguments[] = {zsh, interactive, nullptr};
-        environment[1] = zsh_home;
-        environment[environment_count++] = zsh_shell;
-        if (filesystems_ready) execve(zsh, zsh_arguments, environment);
-        if (errno != ENOENT)
-            print("init: disk zsh refused; using bootstrap shell\n");
-        environment[1] = home;
-        environment[--environment_count] = nullptr;
+    login::Manager logins;
+    bool managed_login = false;
+#if TUNIX_ROOT_DISK && (TUNIX_BUSYBOX || TUNIX_BASH)
+    if (filesystems_ready && disk_root_active)
+        managed_login = logins.start(nic_running ? nic.scope() : -1,
+                                    compatibility_running ? compatibility.scope() : -1);
 #endif
-        char* arguments[] = {name, interactive, nullptr};
-        execve(filesystems_ready ? name : "/recovery/bin/sh", arguments, environment);
+    pid_t interactive_child = -1;
+    if (!managed_login) {
+        interactive_child = fork();
+        check(interactive_child >= 0, "interactive process fork");
+        if (!interactive_child) {
+            check(setsid() == getpid() && ioctl(0, TU_TIOCSCTTY, 0) == 0,
+                  "interactive controlling terminal");
+            // Give the interactive child only connection authority. Operating,
+            // publication and supervision descriptors retain mandatory CLOEXEC.
+            if (nic_running) {
+                check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
+                      "NIC connection directory inheritance");
+            }
+            if (compatibility_running) {
+                check(dup2(compatibility.scope(), 4) == 4 && !fcntl(4, F_SETFD, 0),
+                      "compatibility connection directory inheritance");
+            }
+#if TUNIX_BUSYBOX
+            char name[] = "/bin/sh", interactive[] = "-i";
+            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
+            char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
+            char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
+            char* environment[9] = {path, home, term, prompt, zone};
+            unsigned environment_count = 5;
+            if (nic_running) environment[environment_count++] = ethernet;
+            if (compatibility_running) environment[environment_count++] = compatibility_scope;
 #if TUNIX_ROOT_DISK
-        // Existing data images are never rewritten by a build. An older root
-        // without sh can still reach the embedded recovery command suite.
-        if (errno == ENOENT) {
-            print("init: disk sh absent; using embedded recovery shell\n");
-            execve("/recovery/bin/sh", arguments, environment);
-        }
+            // The full disk environment uses zsh. /bin/sh remains BusyBox for
+            // scripts, and the embedded recovery image has no ports dependency.
+            char zsh[] = "/usr/bin/zsh", zsh_home[] = "HOME=/root", zsh_shell[] = "SHELL=/usr/bin/zsh";
+            char* zsh_arguments[] = {zsh, interactive, nullptr};
+            environment[1] = zsh_home;
+            environment[environment_count++] = zsh_shell;
+            if (filesystems_ready) execve(zsh, zsh_arguments, environment);
+            if (errno != ENOENT)
+                print("init: disk zsh refused; using bootstrap shell\n");
+            environment[1] = home;
+            environment[--environment_count] = nullptr;
+#endif
+            char* arguments[] = {name, interactive, nullptr};
+            execve(filesystems_ready ? name : "/recovery/bin/sh", arguments, environment);
+#if TUNIX_ROOT_DISK
+            // Existing data images are never rewritten by a build. An older root
+            // without sh can still reach the embedded recovery command suite.
+            if (errno == ENOENT) {
+                print("init: disk sh absent; using embedded recovery shell\n");
+                execve("/recovery/bin/sh", arguments, environment);
+            }
 #endif
 #elif TUNIX_BASH
-        char name[] = "/bin/bash";
-        char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
-        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/", term[] = "TERM=dumb";
-        char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
-        char ethernet[] = "TUNIX_ETHERNET_FD=3";
-        char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
-        char* environment[9] = {path, home, term, prompt, zone};
-        unsigned environment_count = 5;
-        if (nic_running) environment[environment_count++] = ethernet;
-        if (compatibility_running) environment[environment_count++] = compatibility_scope;
-        char* arguments[] = {name, profile, rc, interactive, nullptr};
-        execve(filesystems_ready ? name : "/recovery/bin/bash", arguments, environment);
+            char name[] = "/bin/bash";
+            char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
+            char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/", term[] = "TERM=dumb";
+            char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
+            char ethernet[] = "TUNIX_ETHERNET_FD=3";
+            char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
+            char* environment[9] = {path, home, term, prompt, zone};
+            unsigned environment_count = 5;
+            if (nic_running) environment[environment_count++] = ethernet;
+            if (compatibility_running) environment[environment_count++] = compatibility_scope;
+            char* arguments[] = {name, profile, rc, interactive, nullptr};
+            execve(filesystems_ready ? name : "/recovery/bin/bash", arguments, environment);
 #else
-        char name[] = "/bin/keytest";
-        char* arguments[] = {name, nullptr};
-        execve(filesystems_ready ? name : "/recovery/bin/keytest", arguments, nullptr);
+            char name[] = "/bin/keytest";
+            char* arguments[] = {name, nullptr};
+            execve(filesystems_ready ? name : "/recovery/bin/keytest", arguments, nullptr);
 #endif
-        fail("interactive process exec");
+            fail("interactive process exec");
+        }
     }
     pid_t button_child = -1;
     // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
@@ -2034,6 +2055,7 @@ extern "C" int main(int argc, char** argv, char**) {
         int status;
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
+            logins.collected(child, status);
             if (child == button_child) {
                 button_child = -1;
                 print("init: power-button reboot returned; press again to retry\n");
@@ -2089,6 +2111,7 @@ extern "C" int main(int argc, char** argv, char**) {
             if (button_child < 0)
                 perror("init power-button fork");
         }
+        logins.tick();
         delay(100000000);
     }
 }

@@ -275,6 +275,8 @@ def exercise_compatibility_shell(qmp, serial):
 def expected_marker(args):
     if args.profile == 'root-recovery':
         return 'using embedded recovery'
+    if args.user_service:
+        return 'user-service: native accounts, credentials, authentication, rights and restart passed'
     if args.profile == 'root':
         return 'disk-root: disk executable, devfs, recovery and persistent write passed'
     if args.production:
@@ -379,7 +381,7 @@ def run(args):
                 if n == 0 and args.root_source:
                     path.write_bytes(args.root_source.read_bytes())
                 else:
-                    root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest',
+                    root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
                                       network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget else 'isolated',
                                       size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
@@ -457,8 +459,11 @@ def run(args):
                     pin_helpers(process, affinity)
                     monitor.close()
                 qmp_commands(qmp, [('cont', {})])
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + (420 if args.login_fixture else 90)
                 exercised_input = False
+                input_prompt_count = 0
+                from login_fixture import LoginFixture
+                login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
                 exercised_busybox = False
                 exercised_compatibility = False
                 marker = expected_marker(args)
@@ -470,6 +475,8 @@ def run(args):
                         raise RuntimeError('guest panic; see serial')
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited; see stderr')
+                    if login:
+                        login.tick(text)
                     if getattr(args, 'busybox_input', False) and not exercised_busybox and 'busybox-test$ ' in text:
                         exercise_busybox(qmp, serial)
                         exercised_busybox = True
@@ -494,6 +501,8 @@ def run(args):
                     busybox_ready = (not args.busybox_default or
                                      'userspace: native BusyBox FAT32 commands/persistence passed' in text)
                     prompt_ready = has_shell_prompt(text) if args.shell or args.busybox_default else 'keytest: ready>' in text
+                    if login and not login.done:
+                        prompt_ready = False
                     if args.compatibility and not exercised_compatibility and has_shell_prompt(text):
                         if 'init: signed compatibility service ready; views require compat-run' not in text:
                             raise RuntimeError('optional provider was not started/delegated by init')
@@ -507,9 +516,11 @@ def run(args):
                             # storage/keyboard fixture running; power_test.py
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
+                                input_prompt_count = shell_prompt_count(text)
+                                destination = '/home/tester/shellroot' if login else '/var/shellroot'
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
                                         'slash' if c == '/' else c
-                                        for c in 'echo shellroot > /var/shellroot'] + ['ret']
+                                        for c in 'echo shellroot > ' + destination] + ['ret']
                             elif args.busybox_default:
                                 keys = list('echo') + ['spc'] + list('storage') + ['ret']
                             else:
@@ -519,7 +530,7 @@ def run(args):
                                 time.sleep(.025)
                             exercised_input = True
                         if args.shell:
-                            input_done = shell_prompt_count(text) >= (3 if args.compatibility else 2)
+                            input_done = shell_prompt_count(text) >= max(input_prompt_count + 1, 3 if args.compatibility else 2)
                         elif args.busybox_default:
                             input_done = '\nstorage\n' in text.replace('\r', '')
                         else:
@@ -574,7 +585,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim and not args.https_tools:
+                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -666,6 +677,9 @@ def run(args):
                                 mount_fixture.verify(path, args.output)
                             if args.profile == 'root':
                                 (args.output / (label + '.data.img')).write_bytes(path.read_bytes())
+                            if login:
+                                assert login.done
+                                (args.output / (label + '.login.json')).write_text(json.dumps(login.report(), indent=2))
                             result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
                             (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
                             if args.fsbench_crash:
@@ -693,7 +707,7 @@ def run(args):
                             result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
                             assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
                             if args.shell:
-                                result = subprocess.run(['debugfs','-R','cat /var/shellroot',str(raw)],capture_output=True,check=True)
+                                result = subprocess.run(['debugfs','-R','cat /home/tester/shellroot' if login else 'cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
                                 if args.fsbench:
                                     names = (tuple('streams.' + str(i) for i in range(args.fsbench_streams))
@@ -774,6 +788,8 @@ if __name__ == '__main__':
     parser.add_argument('--executables', type=Path)
     parser.add_argument('--root-source', type=Path)
     parser.add_argument('--mount-fs', action='store_true')
+    parser.add_argument('--user-service', action='store_true')
+    parser.add_argument('--login-fixture', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')

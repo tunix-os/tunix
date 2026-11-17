@@ -39,7 +39,7 @@ def run(args, action):
         if args.programs:
             root_disk = work / 'root.img'
             command += ['-S', '-qtest', f'unix:{work}/qtest,server=on,wait=off']
-            root_image.create(root_disk, args.programs, 'busybox')
+            root_image.create(root_disk, args.programs, 'busybox', login='autologin')
             command += ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
                         '-drive', f'file={root_disk},format=raw,if=none,id=data,cache=writeback']
             if args.transport == 'nvme':

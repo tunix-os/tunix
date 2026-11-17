@@ -1,3 +1,4 @@
+#include <tunix/login.h>
 #include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
 #include <tunix/network_context.h>
@@ -1501,4 +1502,12 @@ extern "C" unsigned alarm(unsigned seconds) {
 
 extern "C" int tunix_mount_control(const tunix_mount_request* request) {
     return int(call(TU_MOUNT_CONTROL, pointer(request)));
+}
+
+extern "C" int tunix_login_control(unsigned operation, tunix_login_identity* identity) {
+    return call(TU_LOGIN_CONTROL, operation, pointer(identity));
+}
+
+extern "C" int tunix_login_inspect(tunix_login_query* query) {
+    return call(TU_LOGIN_CONTROL, TU_LOGIN_INSPECT, pointer(query));
 }

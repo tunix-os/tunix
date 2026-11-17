@@ -11,6 +11,13 @@ extern "C" {
 #endif
 struct group* getgrgid(gid_t);
 struct group* getgrnam(const char*);
+/** Namespace-local public group metadata. These calls never grant credentials. */
+int getgrgid_r(gid_t, struct group*, char*, size_t, struct group**);
+int getgrnam_r(const char*, struct group*, char*, size_t, struct group**);
+/** Include the primary group once; report the full required count on overflow. */
+int getgrouplist(const char*, gid_t, gid_t*, int*);
+/** Privileged credential change; rejects lists exceeding the kernel limit. */
+int initgroups(const char*, gid_t);
 void setgrent(void);
 struct group* getgrent(void);
 void endgrent(void);

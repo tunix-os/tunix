@@ -119,6 +119,7 @@ struct Listener {
     uint32_t uid;
     char name[64]{};
     tunix_ucred identity;
+    tunix_login_peer login;
     TransportKind kind;
     SpinLock lock;
     bool closed = false, accepting = false;
@@ -261,7 +262,8 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             directory.incarnation == caller.incarnation &&
             directory.image == __atomic_load_n(&caller.image_epoch, __ATOMIC_ACQUIRE) &&
             user::active_service_role(caller) == service_image::Role::init &&
-            static_cast<Scope*>(current->context)->role == service_image::Role::network)
+            (static_cast<Scope*>(current->context)->role == service_image::Role::network ||
+             static_cast<Scope*>(current->context)->role == service_image::Role::users))
             *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR,
                           caller.incarnation, directory.image, 0};
         vfs::put(file);
@@ -586,8 +588,9 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     listener.scope = &scope;
     __atomic_add_fetch(&scope.references, 1u, __ATOMIC_RELAXED);
     listener.uid = uid;
-    listener.identity = {int32_t(process.pid), credentials.user.effective,
-                         credentials.group.effective};
+    user::login_peer_snapshot(process, listener.login);
+    listener.identity = {int32_t(process.pid), listener.login.uid,
+                         listener.login.gid};
     listener.kind = type == TU_SOCK_STREAM ? TransportKind::stream : TransportKind::packet;
     listener.backlog = backlog;
     for (unsigned i = 0; (listener.name[i] = name[i]); ++i) {
@@ -707,6 +710,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         if (result)
             break;
         set_peer(*endpoints[0], listener->identity);
+        set_login_peer(*endpoints[0], listener->login);
         if (delegated.flags) {
             set_service_peer(*endpoints[1], delegated);
             bind_service_transport(*endpoints[0]);

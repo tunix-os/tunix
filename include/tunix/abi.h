@@ -24,6 +24,7 @@ enum tunix_syscall {
     TU_LOG_OPEN = 551,
     TU_NAMESPACE = 552,
     TU_MOUNT_CONTROL = 558,
+    TU_LOGIN_CONTROL = 559,
     TU_COMPATIBILITY = 553,
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
@@ -247,6 +248,8 @@ enum tunix_errno {
     TU_ELOOP = 40,
     TU_ETIMEDOUT = 110,
     TU_EALREADY = 114,
+    TU_ESTALE = 116,
+    TU_ENODATA = 61,
     TU_ECANCELED = 125
 };
 

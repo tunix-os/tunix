@@ -64,6 +64,8 @@ unsigned alarm(unsigned);
 int usleep(unsigned);
 int getpagesize(void);
 char* ttyname(int);
+char* getlogin(void);
+int getlogin_r(char*, size_t);
 int ttyname_r(int, char*, size_t);
 #ifdef __cplusplus
 }

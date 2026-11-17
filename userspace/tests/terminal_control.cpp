@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <tunix.h>
 #include <termios.h>
 #include <sys/ioctl.h>
@@ -28,7 +29,10 @@ void check(bool okay, const char* message) {
 
 void reap(pid_t child) {
     int status;
-    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status), "reap");
+    const auto result = waitpid(child, &status, 0);
+    if (result != child || !WIFEXITED(status) || WEXITSTATUS(status))
+        dprintf(2, "terminal-control: child=%d result=%d status=%x errno=%d\n", child, result, unsigned(status), errno);
+    check(result == child && WIFEXITED(status) && !WEXITSTATUS(status), "reap");
 }
 
 void data_access_tests(int fd) {
@@ -309,9 +313,9 @@ extern "C" void terminal_control_tests() {
             hangup_report = report[1];
             signal(SIGHUP, hangup);
             raise(SIGSTOP);
-            check(tcgetsid(fd) == -1 && errno == ENOTTY, "hangup removes controlling ownership");
+            check(tcgetsid(fd) == -1 && errno == EIO, "hangup retires terminal description");
             char byte;
-            check(read(fd, &byte, 1) == -1 && errno == EIO, "hangup closes input");
+            check(read(fd, &byte, 1) == 0, "hangup closes input with EOF");
             check(write(fd, "x", 1) == -1 && errno == EIO, "hangup closes output");
             _exit(0);
         }

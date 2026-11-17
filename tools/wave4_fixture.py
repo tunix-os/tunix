@@ -29,7 +29,7 @@ def exercise(qmp, serial, *, uefi=False):
 
     # Check the real system prompt, including its physical foreground palette.
     # The trailing input cursor is outside the sampled glyphs.
-    results = [command("printf '\\033[H\\033[2J'", 'root@tunix:/$ ')]
+    results = [command("cd /; printf '\\033[H\\033[2J'", 'root@tunix:/$ ')]
     verify_display(qmp, serial, 'root@tunix:/$', uefi=uefi, row=0, column=0,
                    attributes=[10] * 10 + [7, 11, 7])
     results.append(command('cd /home', 'root@tunix:/home$ '))

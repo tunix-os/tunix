@@ -44,6 +44,11 @@ uint64_t now() {
     return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
 
+bool switch_console(void*, unsigned index) {
+    const uint8_t value = index;
+    return terminal_link.emit(&value, 1, TU_INPUT_VT_SELECT);
+}
+
 bool emit(void*, const uint8_t* data, size_t bytes) {
     return terminal_link.emit(data, bytes);
 }
@@ -97,6 +102,7 @@ void merge() {
         if (d.active)
             for (unsigned i = 0; i < 4; ++i)
                 keys.words[i] |= d.keys.words[i];
+    layout.switch_console = switch_console;
     if (!layout.update(keys, now(), emit, nullptr))
         lose();
 }

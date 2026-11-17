@@ -29,7 +29,7 @@ struct Link {
         return control && __atomic_load_n(&control->open, __ATOMIC_ACQUIRE);
     }
 
-    bool emit(const uint8_t* bytes, size_t size) {
+    bool emit(const uint8_t* bytes, size_t size, uint32_t kind = TU_INPUT_TEXT) {
         if (!open() || size > 8)
             return false;
         const auto tail = __atomic_load_n(&producer->tail, __ATOMIC_RELAXED);
@@ -40,6 +40,7 @@ struct Link {
         }
         auto& record = producer->records[tail % TU_INPUT_RING_CAPACITY];
         record = {};
+        record.kind = kind;
         record.bytes = size;
         memcpy(record.data, bytes, size);
         __atomic_store_n(&producer->tail, tail + 1, __ATOMIC_RELEASE);

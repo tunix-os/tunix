@@ -102,6 +102,7 @@ struct Endpoint {
     Queue* output;
     tunix_ucred peer{};
     tunix_service_peer service_peer{};
+    tunix_login_peer login_peer{};
 };
 
 struct Transport {
@@ -565,13 +566,19 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     transport.charged_uid = authority.user.real;
     transport.gid = authority.group.effective;
     transport.kind = kind;
+    tunix_login_peer login{};
     const bool pipe = kind == TransportKind::pipe;
+    if (!pipe)
+        user::login_peer_snapshot(process, login);
     transport.endpoints[0] = {&transport, pipe ? &transport.queues[0] : &transport.queues[1],
                               pipe ? nullptr : &transport.queues[0]};
     transport.endpoints[1] = {&transport, pipe ? nullptr : &transport.queues[0],
                               pipe ? &transport.queues[0] : &transport.queues[1]};
-    for (auto& endpoint : transport.endpoints)
-        endpoint.peer = {int32_t(process.pid), authority.user.effective, authority.group.effective};
+    for (auto& endpoint : transport.endpoints) {
+        endpoint.peer = {int32_t(process.pid), pipe ? authority.user.effective : login.uid,
+                         pipe ? authority.group.effective : login.gid};
+        endpoint.login_peer = login;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         auto* buffer = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
         if (!buffer)
@@ -599,6 +606,10 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
 
 void set_peer(vfs::File& file, const tunix_ucred& peer) {
     static_cast<Endpoint*>(file.context)->peer = peer;
+}
+
+void set_login_peer(vfs::File& file, const tunix_login_peer& peer) {
+    static_cast<Endpoint*>(file.context)->login_peer = peer;
 }
 
 void set_service_peer(vfs::File& file, const tunix_service_peer& peer) {
@@ -707,7 +718,7 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
             result = -TU_ENOPROTOOPT;
             if (level == TU_SOL_SOCKET &&
                 (option == TU_SO_PEERCRED || option == TU_SO_TYPE || option == TU_SO_ERROR ||
-                 option == TUNIX_SO_SERVICE_PEER)) {
+                 option == TUNIX_SO_SERVICE_PEER || option == TUNIX_SO_LOGIN_PEER)) {
                 const int integer = option != TU_SO_TYPE                        ? 0
                                     : transport.kind == TransportKind::stream   ? TU_SOCK_STREAM
                                     : transport.kind == TransportKind::datagram ? TU_SOCK_DGRAM
@@ -719,6 +730,10 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
                 if (option == TUNIX_SO_SERVICE_PEER) {
                     data = &endpoint.service_peer;
                     size = sizeof(endpoint.service_peer);
+                }
+                if (option == TUNIX_SO_LOGIN_PEER) {
+                    data = &endpoint.login_peer;
+                    size = sizeof(endpoint.login_peer);
                 }
                 uint32_t supplied;
                 result = -TU_EFAULT;

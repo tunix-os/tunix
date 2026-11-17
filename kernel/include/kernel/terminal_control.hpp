@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <tunix/login.h>
 
 namespace kernel::terminal {
 struct Instance;
@@ -24,6 +25,8 @@ struct TerminalAuthority {
         nullptr; ///< Stable provider object; session association pins its owner.
 };
 
+long login_terminal_owner(terminal::Instance&, const tunix_login_terminal&);
+long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);
 long terminal_acquire(TerminalAuthority&, bool explicit_request);
 long terminal_alias(TerminalAuthority&);
 long terminal_observe(TerminalAuthority&, unsigned command);

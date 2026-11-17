@@ -32,6 +32,18 @@ int main() {
         state.report(bytes);
         assert(bytes[2] == 0);
     }
+    // All function keys preserve their USB HID identities, including the
+    // trusted Alt-F1..F4 switch chords interpreted only by input-srv.
+    constexpr uint8_t functions[]{0x05,0x06,0x04,0x0c,0x03,0x0b,0x83,0x0a,0x01,0x09,0x78,0x07};
+    for (unsigned i = 0; i < sizeof(functions); ++i) {
+        state.reset();
+        assert(state.feed(functions[i]));
+        state.report(bytes);
+        assert(bytes[2] == 58 + i);
+        assert(!state.feed(0xf0) && state.feed(functions[i]));
+        state.report(bytes);
+        assert(!bytes[2]);
+    }
     state.reset();
     for (auto code : {0x1c, 0x32, 0x21, 0x23, 0x24, 0x2b, 0x34})
         assert(state.feed(code));

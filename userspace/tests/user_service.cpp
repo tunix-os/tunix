@@ -1,0 +1,270 @@
+#include "../services/user/client.hpp"
+#include "../services/supervisor.hpp"
+#include <tunix/service.h>
+#include <tunix/login.h>
+#include <tunix/capability.h>
+#include <tunix.h>
+#include <pty.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#if TUNIX_USER_TEST
+namespace {
+using service::users::Client;
+
+void check(bool value, const char* reason) {
+    if (!value) {
+        dprintf(2, "user-service: FAIL %s errno=%d\n", reason, errno);
+        _exit(96);
+    }
+}
+
+tunix_user_reply call(Client& client, unsigned operation, const char* name = "",
+                      uint64_t revision = 0) {
+    tunix_user_request request{};
+    request.operation = operation;
+    request.revision = revision;
+    strcpy(request.name, name);
+    tunix_user_reply reply{};
+    check(!client.call(request, reply), "control transport");
+    return reply;
+}
+
+void tool(int scope, const char* path, const char* first, const char* second = nullptr,
+          const char* third = nullptr, const char* fourth = nullptr) {
+    const auto child = fork();
+    check(child >= 0, "account tool fork");
+    if (!child) {
+        const int retained = fcntl(scope, F_DUPFD, 32);
+        check(retained >= 0, "tool connection scope");
+        char environment[48];
+        snprintf(environment, sizeof(environment), "TUNIX_USER_FD=%d", retained);
+        char* arguments[]{const_cast<char*>(path),   const_cast<char*>(first),
+                          const_cast<char*>(second), const_cast<char*>(third),
+                          const_cast<char*>(fourth), nullptr};
+        char* variables[]{environment, nullptr};
+        execve(path, arguments, variables);
+        _exit(95);
+    }
+    int result;
+    check(waitpid(child, &result, 0) == child && WIFEXITED(result) && !WEXITSTATUS(result),
+          "native account tool status");
+}
+
+}
+#endif
+
+extern "C" void user_service_tests() {
+#if TUNIX_USER_TEST
+    service::Supervisor users(TU_ROLE_USER);
+    check(!users.start(10000), "controlled root account provider");
+    Client client;
+    check(!client.connect(users.scope()), "attested account provider");
+    auto status = call(client, TU_USER_STATUS);
+    check(!status.error && !status.flags && status.revision, "canonical store ready");
+    auto group = call(client, TU_GROUP_LOOKUP, "staff");
+    if (group.error == ENOENT) {
+        auto added = call(client, TU_GROUP_ADD, "staff", status.revision);
+        check(!added.error, "create group");
+        status = added;
+        group = call(client, TU_GROUP_LOOKUP, "staff");
+    }
+    check(!group.error && group.gid == 1000, "persistent canonical group");
+    auto account = call(client, TU_USER_LOOKUP, "alice");
+    if (account.error == ENOENT) {
+        tunix_user_request request{};
+        request.operation = TU_USER_ADD;
+        request.revision = status.revision;
+        request.gid = group.gid;
+        strcpy(request.name, "alice");
+        strcpy(request.home, "/home/alice");
+        strcpy(request.shell, "/bin/sh");
+        tunix_user_reply added{};
+        check(!client.call(request, added) && !added.error, "create locked account");
+        status = added;
+        request = {};
+        request.operation = TU_USER_PASSWORD;
+        request.revision = status.revision;
+        strcpy(request.name, "alice");
+        strcpy(request.new_password, "disposable-test-phrase");
+        check(!client.call(request, added) && !added.error,
+              "set password without argv/log exposure");
+        status = added;
+        account = call(client, TU_USER_LOOKUP, "alice");
+    }
+    check(!account.error && account.uid == 1000 && account.gid == 1000 && account.group_count == 1,
+          "persistent canonical account");
+    auto stale = call(client, TU_USER_DELETE, "alice", status.revision + 1);
+    check(stale.error == ESTALE && !call(client, TU_USER_LOOKUP, "alice").error,
+          "stale mutation has no effects");
+    check(!mkdir("/etc/skel/.config", 0755), "skeleton directory");
+    const int skeleton = open("/etc/skel/.config/welcome", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    check(skeleton >= 0 && write(skeleton, "welcome\n", 8) == 8 && !close(skeleton) &&
+              !symlink(".config/welcome", "/etc/skel/welcome"),
+          "skeleton file and literal symlink");
+    const int firstboot = open("/etc/tunix-users/firstboot", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    check(firstboot >= 0 && write(firstboot, "setup\n", 6) == 6 && !fsync(firstboot) &&
+              !close(firstboot),
+          "explicit provisioning marker");
+    auto setup_status = call(client, TU_USER_STATUS);
+    check(!setup_status.error && (setup_status.flags & TU_USER_NEEDS_SETUP), "first-boot status");
+    client.close();
+    // A privileged worker owns prompting/session setup; the password service
+    // itself never forks a process carrying its verifier/database heap.
+    const auto worker = fork();
+    check(worker >= 0, "login worker fork");
+    if (!worker) {
+        int master, slave;
+        check(setsid() == getpid() && !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
+                  !ioctl(slave, TU_TIOCSCTTY, 0),
+              "worker controlling terminal");
+        Client auth;
+        check(!auth.connect(users.scope()), "worker private conversation");
+        tunix_user_request request{};
+        request.operation = TU_USER_SETUP;
+        request.revision = setup_status.revision;
+        strcpy(request.name, "firstadmin");
+        strcpy(request.password, "disposable-setup-phrase");
+        strcpy(request.new_password, "disposable-setup-phrase");
+        tunix_user_reply setup{};
+        const int setup_transport = auth.call(request, setup);
+        if (setup_transport || setup.error)
+            dprintf(2, "user-service: setup transport=%d error=%d revision=%llu flags=%u\n",
+                    setup_transport, setup.error, (unsigned long long)setup.revision, setup.flags);
+        check(!setup_transport && !setup.error, "first-boot administrator transaction");
+        auto administrator = call(auth, TU_USER_LOOKUP, "firstadmin");
+        check(!administrator.error && administrator.uid == 1001 && administrator.group_count == 2,
+              "regular admin and supplementary policy group");
+        struct stat home{};
+        check(!stat("/home/firstadmin", &home) && home.st_uid == 1001 &&
+                  (home.st_mode & 0777) == 0700,
+              "private home ownership after commit");
+        check(!stat("/home/firstadmin/.config/welcome", &home) && home.st_uid == 1001 &&
+                  home.st_size == 8,
+              "skeleton bytes and nested ownership");
+        char link[64]{};
+        check(readlink("/home/firstadmin/welcome", link, sizeof(link)) == 15 &&
+                  !memcmp(link, ".config/welcome", 15),
+              "skeleton link remains literal");
+        check(!(call(auth, TU_USER_STATUS).flags & TU_USER_NEEDS_SETUP), "setup marker retired");
+        explicit_bzero(&request, sizeof(request));
+        request.operation = TU_USER_AUTHENTICATE;
+        request.purpose = TU_USER_LOGIN;
+        strcpy(request.name, "alice");
+        strcpy(request.password, "wrong");
+        tunix_user_reply reply{};
+        check(!auth.call(request, reply) && reply.error == EACCES && !reply.uid &&
+                  !reply.group_count,
+              "wrong password exposes no credential result");
+        memset(request.password, 0, sizeof(request.password));
+        strcpy(request.password, "disposable-test-phrase");
+        check(!auth.call(request, reply) && !reply.error && reply.uid == 1000 && reply.gid == 1000,
+              "canonical authenticated credentials");
+        explicit_bzero(&request, sizeof(request));
+        tunix_login_identity identity{};
+        identity.version = TUNIX_LOGIN_VERSION;
+        identity.size = sizeof(identity);
+        identity.uid = reply.uid;
+        strcpy(identity.name, reply.name);
+        check(!tunix_login_control(TU_LOGIN_SET, &identity), "worker establishes login");
+        identity = {};
+        identity.version = TUNIX_LOGIN_VERSION;
+        identity.size = sizeof(identity);
+        check(!tunix_login_control(TU_LOGIN_GET, &identity), "registered login identity");
+        tunix_user_request registration{};
+        registration.operation = TU_USER_SESSION_OPEN;
+        registration.revision = reply.revision;
+        registration.session_record = {identity.identity,
+                                       identity.terminal,
+                                       identity.generation,
+                                       0,
+                                       getpid(),
+                                       reply.uid,
+                                       {},
+                                       {},
+                                       {}};
+        strcpy(registration.session_record.name, reply.name);
+        strcpy(registration.session_record.terminal_name, "pty-test");
+        tunix_user_reply admitted{};
+        check(!auth.call(registration, admitted) && !admitted.error &&
+                  admitted.session == identity.identity,
+              "final attempt-bound admission and session roster");
+        auth.close();
+        check(!tunix_device_rights_limit(0) && !setgroups(reply.group_count, reply.groups) &&
+                  !setgid(reply.gid) && !setuid(reply.uid),
+              "drop all credential sets");
+        check(open("/etc/shadow", O_RDONLY) == -1 && errno == EACCES &&
+                  open("/etc/tunix-users/accounts", O_RDONLY) == -1 && errno == EACCES,
+              "nonroot cannot read password verifiers");
+        check(open("/home/firstadmin/.config/welcome", O_RDONLY) == -1 && errno == EACCES,
+              "another account's private home is inaccessible");
+        Client ordinary;
+        check(!ordinary.connect(users.scope()), "ordinary account connection");
+        auto denied = call(ordinary, TU_GROUP_ADD, "forbidden", reply.revision);
+        check(denied.error == EPERM, "nonroot cannot administer accounts");
+        auto uid = call(ordinary, TU_USER_LOOKUP, "alice");
+        check(!uid.error && uid.uid == 1000 && !strcmp(getlogin(), "alice"),
+              "ordinary metadata and login");
+        tunix_user_request change{};
+        change.operation = TU_USER_PASSWORD;
+        change.revision = uid.revision;
+        strcpy(change.name, "alice");
+        strcpy(change.password, "wrong-current-phrase");
+        strcpy(change.new_password, "disposable-replacement-phrase");
+        tunix_user_reply changed{};
+        check(!ordinary.call(change, changed) && changed.error == EACCES,
+              "own password change requires current password");
+        memset(change.password, 0, sizeof(change.password));
+        strcpy(change.password, "disposable-test-phrase");
+        check(!ordinary.call(change, changed) && !changed.error && changed.revision > uid.revision,
+              "nonroot own password change");
+        explicit_bzero(&change, sizeof(change));
+        ordinary.close();
+        close(slave);
+        close(master);
+        _exit(0);
+    }
+    int result;
+    check(waitpid(worker, &result, 0) == worker && WIFEXITED(result) && !WEXITSTATUS(result),
+          "worker credential/isolation checks");
+    check(!client.connect(users.scope()), "supervisor roster connection");
+    auto session = call(client, TU_USER_SESSION_NEXT);
+    check(!session.error && session.session_record.identity &&
+              session.session_record.pid == worker && session.session_record.uid == 1000 &&
+              !strcmp(session.session_record.name, "alice"),
+          "login roster independent of current credentials");
+    tunix_user_request retirement{};
+    retirement.operation = TU_USER_SESSION_CLOSE;
+    retirement.session_record.identity = session.session_record.identity;
+    tunix_user_reply retired{};
+    check(!client.call(retirement, retired) && !retired.error,
+          "exact supervisor session retirement");
+    check(!call(client, TU_USER_SESSION_NEXT).session_record.identity, "retired roster empty");
+    client.close();
+    check(!users.stop() && !users.start(10000), "provider clean replacement");
+    check(!client.connect(users.scope()), "fresh provider enrollment");
+    account = call(client, TU_USER_LOOKUP, "alice");
+    check(!account.error && account.uid == 1000, "canonical accounts survive restart");
+    client.close();
+    tool(users.scope(), "/usr/sbin/groupadd", "toolgroup");
+    tool(users.scope(), "/usr/sbin/useradd", "-m", "tooluser");
+    tool(users.scope(), "/usr/sbin/usermod", "-c", "Tool User", "tooluser");
+    tool(users.scope(), "/usr/bin/userctl", "member", "toolgroup", "tooluser", "add");
+    check(!client.connect(users.scope()), "tool result query");
+    auto created = call(client, TU_USER_LOOKUP, "tooluser");
+    struct stat home{};
+    check(!created.error && created.uid > 1001 && created.gid > 1001 && created.group_count == 2 &&
+              !stat("/home/tooluser", &home) && home.st_uid == created.uid &&
+              (home.st_mode & 0777) == 0700,
+          "native useradd private group and prepared home");
+    client.close();
+    tool(users.scope(), "/usr/sbin/userdel", "tooluser");
+    tool(users.scope(), "/usr/sbin/groupdel", "tooluser");
+    tool(users.scope(), "/usr/sbin/groupdel", "toolgroup");
+    check(!users.stop(), "account provider retirement");
+    puts("user-service: native accounts, credentials, authentication, rights and restart passed");
+#endif
+}

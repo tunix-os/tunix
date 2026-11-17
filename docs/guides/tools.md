@@ -19,3 +19,5 @@ interfaces.
 - @subpage md_docs_2kernel-log "Structured kernel log delivery"
 - @subpage md_docs_2observation-compatibility "Optional observation source adapters"
 - @subpage md_docs_2runtime-tuning "Runtime kernel and service tuning"
+
+- @subpage multi_user "Accounts, authentication and console logins"

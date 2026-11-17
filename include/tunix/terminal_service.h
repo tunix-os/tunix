@@ -24,6 +24,9 @@ enum {
     TU_TERMINAL_PTY_NOWAIT = 14,
     TU_TERMINAL_PTY_STATE = 15, // Signed owner: output is a tunix_pty_plane.
     TU_TERMINAL_PTY_BLOCK = 16, // Indefinite NEXT when no direct client needs expiry scans.
+    TU_TERMINAL_VT_SELECT = 18, // Signed terminal owner: argument=physical VT index.
+    TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
+    TU_TERMINAL_VT_COUNT = 4,
     TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.
     TU_TERMINAL_INPUT = 1,
@@ -48,7 +51,7 @@ enum {
 
 struct tunix_terminal_message {
     uint64_t id, token;
-    uint64_t terminal;   // Kernel-derived endpoint identity; zero is the physical console.
+    uint64_t terminal;   // Kernel-derived endpoint identity; zero is tty0; high-bit IDs select other physical VTs.
     uint32_t peer, lane; // 0 slave, 1 master; logical worker, never a CPU number.
     int64_t result;
     uint32_t operation, size, argument, readable;
@@ -64,3 +67,17 @@ long tunix_terminal_service(unsigned operation, struct tunix_terminal_message* m
 #ifdef __cplusplus
 }
 #endif
+
+/* Physical VTs have boot-lifetime identities disjoint from allocated PTYs.
+ * tty0 preserves its original wire identity for existing service clients. */
+#define TU_TERMINAL_VT_BASE UINT64_C(0x8000000000000000)
+static inline uint64_t tunix_terminal_vt_wire(unsigned index) {
+    return index ? TU_TERMINAL_VT_BASE | index : 0;
+}
+static inline int tunix_terminal_is_vt(uint64_t terminal) {
+    return !terminal || (terminal > TU_TERMINAL_VT_BASE &&
+                        terminal < TU_TERMINAL_VT_BASE + TU_TERMINAL_VT_COUNT);
+}
+static inline unsigned tunix_terminal_vt_index(uint64_t terminal) {
+    return (unsigned)(terminal & ~TU_TERMINAL_VT_BASE);
+}

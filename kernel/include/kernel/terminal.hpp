@@ -12,11 +12,26 @@ struct Instance {
     void* owner = nullptr; ///< Stable backend object; console has boot lifetime.
     void (*retain_owner)(void*) = nullptr;
     void (*release_owner)(void*) = nullptr;
+    SpinLock metadata_lock{}; ///< Physical devfs ownership, independent of session/FD authority.
+    uint32_t inode_uid = 0, inode_gid = 0, inode_mode = 0600;
+    uint64_t open_epoch = 1; ///< Retires descriptions only on hangup, not foreground changes.
 };
 
-Instance& console();
+/** Boot-lifetime physical VT. User-visible descriptions remain revocable;
+ * these kernel objects are never freed or retargeted on logout. */
+Instance& console(unsigned index = 0);
+bool physical(const Instance&);
+unsigned console_index(const Instance&);
+uint64_t wire(const Instance&);
 Instance& instance(const vfs::File&);
 Instance& instance(user::TerminalAuthority&);
+void metadata(Instance&, tunix_stat&);
+long open_description(vfs::File&, Instance&, unsigned flags, const security::Credentials&, bool alias = false);
+void close_description(vfs::File&);
+void bootstrap_description(vfs::File&); // Kernel-created console sinks only; never a user ioctl.
+uint64_t description_epoch(const vfs::File&);
+bool description_live(const vfs::File&);
+void retire_description_epoch(Instance&); // Caller holds this endpoint's Transition.
 void retain(Instance&);
 void release(Instance&);
 
@@ -45,15 +60,15 @@ bool direct_allowed();
 bool direct_allowed(Instance&);
 void hangup();
 void hangup(Instance&);
-void signal_foreground(int);
+void signal_foreground(int, unsigned index = 0);
 long open_alias();
-void opened(unsigned flags); // Only after successful tty0 descriptor publication.
+void opened(Instance&, unsigned flags); // Only after successful physical terminal descriptor publication.
 void input(char value); // Ordinary kernel thread context, not hard IRQ context.
 void lost_input();      // Discard an unfinished line after keyboard queue overflow.
-unsigned readiness();
-ipc::PollSource* poll_source();
-long read(vfs::Transfer& transfer, size_t bytes, bool nonblocking);
-long write(vfs::Transfer& transfer, size_t bytes);
-long ioctl(Instance&, uint64_t command, vfs::Transfer&, uint64_t argument, bool master = false);
-long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument);
+unsigned readiness(Instance&);
+ipc::PollSource* poll_source(Instance&);
+long read(Instance&, vfs::Transfer& transfer, size_t bytes, bool nonblocking, uint64_t epoch = 0);
+long write(Instance&, vfs::Transfer& transfer, size_t bytes, uint64_t epoch = 0);
+long ioctl(Instance&, uint64_t command, vfs::Transfer&, uint64_t argument, bool master = false, uint64_t epoch = 0);
+long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument, uint64_t epoch = 0);
 }

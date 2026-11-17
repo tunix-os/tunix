@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "libxcrypt",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/besser82/libxcrypt/releases/download/v4.5.2/libxcrypt-4.5.2.tar.xz",
+    "sha256": "71513a31c01a428bccd5367a32fd95f115d6dac50fb5b60c779d5c7942aec071"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-shared",
+    "--enable-static",
+    "--disable-symvers",
+    "--disable-obsolete-api",
+    "--enable-hashes=yescrypt,sha512crypt,bcrypt,bcrypt_a,bcrypt_y"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING.LIB",
+      "{destdir}/usr/share/licenses/libxcrypt/COPYING.LIB"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSING",
+      "{destdir}/usr/share/licenses/libxcrypt/LICENSING"
+    ]
+  ],
+  "make_args": [
+    "libcrypt.la"
+  ],
+  "install_files": [
+    {
+      "from": ".libs/libcrypt.a",
+      "to": "usr/lib/libcrypt.a"
+    },
+    {
+      "from": "crypt.h",
+      "to": "usr/include/crypt.h"
+    },
+    {
+      "from": "libxcrypt.pc",
+      "to": "usr/lib/pkgconfig/libxcrypt.pc"
+    }
+  ]
+}

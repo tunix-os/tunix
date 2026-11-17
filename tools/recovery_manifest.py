@@ -2,6 +2,7 @@
 """Read the inventory also compiled into the immutable kernel VFS."""
 from pathlib import Path
 import re
+import ast
 import busybox_manifest
 
 MANIFEST = Path(__file__).resolve().parents[1] / 'kernel/include/kernel/embedded_images.def'
@@ -20,6 +21,9 @@ def entries(shell, include_bash=False):
         if line == '#if TUNIX_BASH':
             enabled = include_bash or shell == 'bash'
             continue
+        if line == '#else':
+            enabled = not enabled
+            continue
         if line == '#endif':
             enabled = True
             continue
@@ -31,20 +35,25 @@ def entries(shell, include_bash=False):
             directories[slot] = '/'.join(filter(None, (directories[parent], name)))
             continue
         match = re.fullmatch(
-            r'(IMAGE|LINK)\([0-9 +A-Z_]+, [0-9]+, ([0-9]+), "([a-z0-9.-]+)", (.*)\)', line)
+            r'(IMAGE|LINK|TEXT)\([0-9 +A-Z_]+, [0-9]+, ([0-9]+), "([a-z0-9.-]+)", (.*)\)', line)
         if not match:
             raise ValueError(f'unsupported recovery inventory entry: {line}')
         kind, parent, name, tail = match.groups()
-        source = re.fullmatch(r'tunix_[a-z_]+, "([a-z0-9.-]+)"', tail) if kind == 'IMAGE' else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
-        if not source:
-            raise ValueError(f'invalid recovery source: {line}')
+        if kind == 'TEXT':
+            source = ast.literal_eval(tail)
+            if not isinstance(source, str) or '\0' in source:
+                raise ValueError(f'invalid recovery text: {line}')
+        else:
+            source = re.fullmatch(r'tunix_[a-z_]+, "([a-z0-9.-]+)"', tail) if kind == 'IMAGE' else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
+            if not source:
+                raise ValueError(f'invalid recovery source: {line}')
         if enabled:
             if parent not in directories:
                 raise ValueError(f'unknown recovery parent: {line}')
             path = directories[parent] + '/' + name
             if path in result:
                 raise ValueError(f'duplicate recovery path: {path}')
-            result[path] = (kind, source[1])
+            result[path] = (kind, source if kind == 'TEXT' else source[1])
     if shell == 'busybox':
         for name in ['busybox', *busybox_manifest.aliases()]:
             path = 'bin/' + name

@@ -173,6 +173,7 @@ int rank(const void* a, const void* b) {
 }
 
 int posix_ps(int, char**);
+int user_admin_main(int, char**);
 int mount_main(int, char**);
 int df_main(int, char**);
 
@@ -190,6 +191,11 @@ int hardware_main(int, char**, unsigned);
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+    if (!strcmp(name, "userctl") || !strcmp(name, "passwd") || !strcmp(name, "who") ||
+        !strcmp(name, "users") || !strcmp(name, "useradd") || !strcmp(name, "usermod") ||
+        !strcmp(name, "userdel") || !strcmp(name, "groupadd") || !strcmp(name, "groupmod") ||
+        !strcmp(name, "groupdel"))
+        return user_admin_main(argc, argv);
     if (!strcmp(name, "mount") || !strcmp(name, "umount")) return mount_main(argc, argv);
     if (!strcmp(name, "df")) return df_main(argc, argv);
     if (!strcmp(name, "ip") || !strcmp(name, "ifup") || !strcmp(name, "ifdown"))

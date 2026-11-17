@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/login.h>
 #include "internal.hpp"
 #include <kernel/user_memory.hpp>
 #include <kernel/userspace.hpp>
@@ -137,6 +138,9 @@ FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
 long enter_fs_context(FsContext&);
 long mount_control(uintptr_t request);
+void login_peer_snapshot(Process&, tunix_login_peer&);
+long login_control(uint64_t operation, uintptr_t request);
+long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output);
 void release_fs_context(FsContext*);
 
@@ -196,6 +200,7 @@ struct Process {
     FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
     SpinLock authority_lock;
     security::Credentials credentials;
+    tunix_login_identity login{}; // authority_lock; inherited, never changed by exec/setuid.
     bool no_new_privileges = false, secure_exec = false;
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.

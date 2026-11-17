@@ -186,6 +186,12 @@ extern "C" char* strerror(int error) {
     case EALREADY:
         message = "Operation already in progress";
         break;
+    case ENODATA:
+        message = "No data available";
+        break;
+    case ESTALE:
+        message = "Stale identity or state";
+        break;
     case ECANCELED:
         message = "Operation canceled";
         break;

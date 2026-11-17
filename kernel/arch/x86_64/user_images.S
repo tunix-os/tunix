@@ -169,3 +169,20 @@ tunix_network_end:
 tunix_service_network_record_start:
 .incbin TUNIX_SERVICE_NETWORK_RECORD
 tunix_service_network_record_end:
+
+.balign 16
+.global tunix_user_start, tunix_user_end
+tunix_user_start:
+.incbin TUNIX_USER_ELF
+tunix_user_end:
+.balign 16
+.global tunix_service_user_record_start, tunix_service_user_record_end
+tunix_service_user_record_start:
+.incbin TUNIX_SERVICE_USER_RECORD
+tunix_service_user_record_end:
+
+.balign 16
+.global tunix_login_start, tunix_login_end
+tunix_login_start:
+.incbin TUNIX_LOGIN_ELF
+tunix_login_end:

@@ -42,5 +42,18 @@ int main() {
     layout.reset();
     auto size = text.size();
     assert(layout.tick(9000000000, emit, &text) && text.size() == size);
+    layout.reset();
+    unsigned selected = 99;
+    layout.switch_console = [](void* context, unsigned index) {
+        *static_cast<unsigned*>(context) = index;
+        return true;
+    };
+    keys = {};
+    keys.set(0xe2);
+    keys.set(61);
+    assert(layout.update(keys, 0, emit, &selected) && selected == 3);
+    // A repeated key report does not create a second seat transition.
+    selected = 99;
+    assert(layout.update(keys, 1, emit, &selected) && selected == 99);
     puts("PASS: merged-key US layout, locks, control signals, cursor keys and bounded repeat");
 }

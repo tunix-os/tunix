@@ -1,3 +1,6 @@
+#include <tunix/login.h>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal.hpp>
 #include <kernel/terminal_control.hpp>
@@ -7,10 +10,21 @@
 
 namespace kernel::terminal {
 namespace {
-constinit Instance console_instance{{nullptr, nullptr, 1, 1, "tty0", &console_instance}};
+constinit Instance consoles[TU_TERMINAL_VT_COUNT]{
+    {{nullptr, nullptr, 1, 1, "tty0", &consoles[0]}},
+    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 1, "tty1", &consoles[1]}},
+    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 2, "tty2", &consoles[2]}},
+    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 3, "tty3", &consoles[3]}}};
+auto& console_instance = consoles[0];
 // Serializes mapping enrollment/lifecycle, never ordinary endpoint data calls.
 thread::RwLock binding_gate;
 auto& authority = console_instance.authority;
+/** Per-open physical terminal identity. Dup/fork retain this epoch; only
+ * kernel-created boot sinks use zero, never ordinary user opens. */
+struct Description {
+    Instance* target;
+    uint64_t epoch;
+};
 
 class Admission {
     Instance& instance_;
@@ -48,19 +62,106 @@ void unlock_authority() {
     binding_gate.unlock();
 }
 
-Instance& console() {
-    return console_instance;
+Instance& console(unsigned index) {
+    return consoles[index < TU_TERMINAL_VT_COUNT ? index : 0];
+}
+
+bool physical(const Instance& target) {
+    for (const auto& candidate : consoles)
+        if (&candidate == &target)
+            return true;
+    return false;
+}
+
+unsigned console_index(const Instance& target) {
+    for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
+        if (&consoles[i] == &target)
+            return i;
+    debug::panic("tty", "physical index requested for PTY");
+}
+
+uint64_t wire(const Instance& target) {
+    return tunix_terminal_vt_wire(console_index(target));
 }
 
 Instance& instance(const vfs::File& file) {
     auto* endpoint = pty::endpoint(file);
-    return endpoint ? *endpoint : console_instance;
+    return endpoint ? *endpoint : file.context ? *static_cast<Description*>(file.context)->target : console_instance;
 }
 
 Instance& instance(user::TerminalAuthority& target) {
     if (!target.endpoint)
         debug::panic("tty", "terminal authority has no endpoint");
     return *target.endpoint;
+}
+
+uint64_t description_epoch(const vfs::File& file) {
+    return file.context ? static_cast<const Description*>(file.context)->epoch : 0;
+}
+
+bool description_live(const vfs::File& file) {
+    const auto epoch = description_epoch(file);
+    return !epoch || epoch == __atomic_load_n(&instance(file).open_epoch, __ATOMIC_ACQUIRE);
+}
+
+void bootstrap_description(vfs::File& file) {
+    if (file.context)
+        static_cast<Description*>(file.context)->epoch = 0;
+}
+
+void close_description(vfs::File& file) {
+    if (file.context)
+        memory::deallocate(file.context);
+    file.context = nullptr;
+}
+
+long open_description(vfs::File& file, Instance& target, unsigned flags,
+                      const security::Credentials& credentials, bool alias) {
+    auto* memory = kernel::memory::allocate(sizeof(Description), alignof(Description));
+    if (!memory)
+        return -TU_ENOMEM;
+    long error = 0;
+    uint64_t epoch = 0;
+    {
+        Admission admission(target);
+        if (alias)
+            error = user::terminal_alias(target.authority);
+        if (!error) {
+            LockedIrq guard(target.metadata_lock);
+            const auto access = flags & TU_O_ACCMODE;
+            const unsigned wanted = (access != TU_O_WRONLY ? 4u : 0u) | (access != TU_O_RDONLY ? 2u : 0u);
+            if (!alias && !credentials.allows(TU_S_IFCHR | target.inode_mode,
+                                              target.inode_uid, target.inode_gid, wanted))
+                error = -TU_EACCES;
+            epoch = target.open_epoch;
+            if (epoch == UINT64_MAX)
+                error = -TU_ENFILE;
+        }
+    }
+    if (error) {
+        kernel::memory::deallocate(memory);
+        return error;
+    }
+    file.context = new (memory) Description{&target, epoch};
+    return 0;
+}
+
+void retire_description_epoch(Instance& target) {
+    if (!physical(target))
+        return;
+    LockedIrq guard(target.metadata_lock);
+    target.inode_uid = target.inode_gid = 0;
+    target.inode_mode = 0600;
+    const auto epoch = __atomic_load_n(&target.open_epoch, __ATOMIC_RELAXED);
+    if (epoch != UINT64_MAX)
+        __atomic_store_n(&target.open_epoch, epoch + 1, __ATOMIC_RELEASE);
+}
+
+void metadata(Instance& target, tunix_stat& result) {
+    LockedIrq guard(target.metadata_lock);
+    result.st_uid = target.inode_uid;
+    result.st_gid = target.inode_gid;
+    result.st_mode = TU_S_IFCHR | target.inode_mode;
 }
 
 void retain(Instance& target) {
@@ -115,23 +216,24 @@ bool direct_allowed() {
 }
 
 void hangup(Instance& target) {
-    if (&target != &console_instance) {
+    if (!physical(target)) {
         pty::reset(target);
         return;
     }
-    service::discard_input();
+    service::discard_input(console_index(target));
     tunix_terminal_message message{};
+    message.terminal = wire(target);
     message.operation = TU_TERMINAL_RESET;
     service::call(message);
-    service::authority_changed();
+    service::authority_changed(console_index(target));
 }
 
 void hangup() {
     hangup(console_instance);
 }
 
-void signal_foreground(int signo) {
-    user::terminal_signal(authority, signo);
+void signal_foreground(int signo, unsigned index) {
+    user::terminal_signal(console(index).authority, signo);
 }
 
 void input(char value) {
@@ -142,26 +244,29 @@ void lost_input() {
     service::lost_input();
 }
 
-ipc::PollSource* poll_source() {
-    return service::poll_source();
+ipc::PollSource* poll_source(Instance& target) {
+    return service::poll_source(console_index(target));
 }
 
-unsigned readiness() {
-    if (user::terminal_hung_up(authority))
+unsigned readiness(Instance& target) {
+    if (user::terminal_hung_up(target.authority))
         return TU_POLLHUP;
-    return service::online() ? TU_POLLOUT | (service::readable() ? TU_POLLIN : 0) : TU_POLLHUP;
+    return service::online() ? TU_POLLOUT | (service::readable(console_index(target)) ? TU_POLLIN : 0) : TU_POLLHUP;
 }
 
-long read(vfs::Transfer& transfer, size_t bytes, bool nonblocking) {
+long read(Instance& target, vfs::Transfer& transfer, size_t bytes, bool nonblocking, uint64_t epoch) {
     if (!bytes)
         return 0;
     for (;;) {
-        Admission admission;
-        const auto epoch = service::authority_epoch();
-        const auto access = user::terminal_access(authority, user::TerminalAccess::read);
+        Admission admission(target);
+        if (epoch && epoch != __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE))
+            return 0;
+        const auto input_epoch = service::authority_epoch(console_index(target));
+        const auto access = user::terminal_access(target.authority, user::TerminalAccess::read);
         if (access)
             return access;
         tunix_terminal_message message{};
+        message.terminal = wire(target);
         message.operation = TU_TERMINAL_READ;
         message.size = bytes < TU_TERMINAL_TRANSFER ? bytes : size_t(TU_TERMINAL_TRANSFER);
         const auto result = service::call(message);
@@ -169,7 +274,7 @@ long read(vfs::Transfer& transfer, size_t bytes, bool nonblocking) {
             if (nonblocking)
                 return result;
             admission.release();
-            const auto wait = service::wait_input(epoch);
+            const auto wait = service::wait_input(input_epoch, console_index(target));
             if (wait)
                 return wait;
             continue;
@@ -181,6 +286,7 @@ long read(vfs::Transfer& transfer, size_t bytes, bool nonblocking) {
         const bool copied =
             !result || transfer.out(transfer.context, 0, message.data, size_t(result));
         tunix_terminal_message acknowledgment{};
+        acknowledgment.terminal = wire(target);
         acknowledgment.operation = TU_TERMINAL_ACK;
         acknowledgment.token = message.token;
         acknowledgment.argument = copied;
@@ -193,15 +299,18 @@ long read(vfs::Transfer& transfer, size_t bytes, bool nonblocking) {
     }
 }
 
-long write(vfs::Transfer& transfer, size_t bytes) {
+long write(Instance& target, vfs::Transfer& transfer, size_t bytes, uint64_t epoch) {
     size_t done = 0;
     while (done < bytes) {
-        Admission admission;
+        Admission admission(target);
+        if (epoch && epoch != __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE))
+            return done ? long(done) : -TU_EIO;
         const auto access =
-            user::terminal_access(authority, user::TerminalAccess::write, service::stop_output());
+            user::terminal_access(target.authority, user::TerminalAccess::write, service::stop_output(console_index(target)));
         if (access)
             return done ? long(done) : access;
         tunix_terminal_message message{};
+        message.terminal = wire(target);
         message.operation = TU_TERMINAL_WRITE;
         message.size =
             bytes - done < TU_TERMINAL_TRANSFER ? bytes - done : size_t(TU_TERMINAL_TRANSFER);
@@ -231,35 +340,52 @@ long open_alias() {
     return user::terminal_alias(authority);
 }
 
-void opened(unsigned flags) {
+void opened(Instance& target, unsigned flags) {
     if (!(flags & TU_O_NOCTTY)) {
-        Transition transition(console_instance);
-        user::terminal_acquire(authority, false);
-        service::authority_changed();
+        Transition transition(target);
+        user::terminal_acquire(target.authority, false);
+        service::authority_changed(console_index(target));
     }
 }
 
-long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument) {
-    return ioctl(console_instance, command, transfer, argument);
+long ioctl(uint64_t command, vfs::Transfer& transfer, uint64_t argument, uint64_t epoch) {
+    return ioctl(console_instance, command, transfer, argument, false, epoch);
 }
 
 long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t argument,
-           bool master) {
+           bool master, uint64_t epoch) {
+    auto live = [&] { return !epoch || epoch == __atomic_load_n(&target.open_epoch, __ATOMIC_ACQUIRE); };
+    if (!live())
+        return -TU_EIO;
     auto& authority = target.authority;
-    const bool physical = &target == &console_instance;
+    const bool physical = terminal::physical(target);
+    if (command == TUNIX_TTY_SET_OWNER) {
+        tunix_login_terminal owner{};
+        if (!transfer.in(transfer.context, 0, &owner, sizeof(owner)))
+            return -TU_EFAULT;
+        if (owner.version != TUNIX_LOGIN_VERSION || owner.size != sizeof(owner) || owner.reserved ||
+            owner.uid == UINT32_MAX || owner.gid == UINT32_MAX || (owner.mode & ~0777u))
+            return -TU_EINVAL;
+        return user::login_terminal_owner(target, owner);
+    }
+
     auto call = [&](tunix_terminal_message& message) {
         message.peer = master; // Trusted side from this file description, never caller bytes.
+        if (physical)
+            message.terminal = wire(target);
         return physical ? service::call(message) : pty::call(target, message);
     };
     if (command == TU_TIOCSCTTY) {
         if (master)
             return -TU_ENOTTY;
         Transition transition(target);
+        if (!live())
+            return -TU_EIO;
         const auto result =
             argument ? -TU_EINVAL : user::terminal_control(authority, unsigned(command));
         if (!result) {
             if (physical)
-                service::authority_changed();
+                service::authority_changed(console_index(target));
             else
                 pty::changed(target);
         }
@@ -270,16 +396,21 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         if (!transfer.in(transfer.context, 0, &group, sizeof(group)))
             return -TU_EFAULT;
         Transition transition(target);
+        if (!live())
+            return -TU_EIO;
         const auto result = user::terminal_control(authority, unsigned(command), group);
         if (!result) {
             if (physical)
-                service::authority_changed();
+                service::authority_changed(console_index(target));
             else
                 pty::changed(target);
         }
         return result;
     }
     if (command == TU_TIOCGPGRP || command == TU_TIOCGSID) {
+        Admission admission(target);
+        if (!live())
+            return -TU_EIO;
         const auto value = master ? user::terminal_observe(authority, unsigned(command))
                                   : user::terminal_control(authority, unsigned(command));
         if (value < 0)
@@ -293,6 +424,8 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         // peer or resizable viewport. Recognize requests without claiming a
         // successful state change; tty authority still precedes control work.
         Admission admission(target);
+        if (!live())
+            return -TU_EIO;
         const auto access = user::terminal_access(authority, user::TerminalAccess::control);
         if (access)
             return access;
@@ -323,6 +456,8 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         return -TU_ENOTTY;
     }
     Admission admission(target);
+    if (!live())
+        return -TU_EIO;
     if (!master && command != TU_TCGETS && command != TU_TIOCGWINSZ) {
         const auto access = user::terminal_access(authority, user::TerminalAccess::control);
         if (access)

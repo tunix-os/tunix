@@ -726,6 +726,21 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
     return 0;
 }
 
+// The caller retains its process and holds terminal transition admission when
+// establishing identity. This is descriptive login metadata, not an FD grant.
+long login_terminal_snapshot(Process& process, tunix_login_identity& result, bool leader) {
+    LockedIrq guard(relationships);
+    if (!process.group_owner)
+        return -TU_ENOTTY;
+    const auto* session = process.group_owner->session;
+    if (!session || !session->terminal || session->terminal_hung_up ||
+        (leader && session->identity.number != uint32_t(process.pid)))
+        return -TU_ENOTTY;
+    result.terminal = session->terminal->device_id;
+    result.generation = session->terminal->generation;
+    return 0;
+}
+
 long terminal_observe(TerminalAuthority& terminal, unsigned command) {
     LockedIrq guard(relationships);
     if (!terminal.owner)
@@ -812,6 +827,9 @@ terminal::Instance* pin_terminal_instance() {
 }
 
 void terminal_disconnect(TerminalAuthority& authority) {
+    // Revoke all ordinary descriptions before exposing an unowned endpoint.
+    // A foreign session's previously opened FD must not reach the next login.
+    terminal::retire_description_epoch(terminal::instance(authority));
     Session* released = nullptr;
     Group* foreground = nullptr;
     {

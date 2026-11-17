@@ -4,6 +4,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Clear bytes even when subsequent ordinary reads are optimized away. */
+void explicit_bzero(void*, size_t);
 char* strerror(int);
 /** POSIX integer-returning form; never the GNU pointer-returning variant. */
 int strerror_r(int, char*, size_t);

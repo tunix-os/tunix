@@ -63,3 +63,10 @@ extern "C" char* strtok(char* text, const char* separators) {
     static thread_local char* cursor;
     return strtok_r(text, separators, &cursor);
 }
+
+extern "C" void explicit_bzero(void* memory, size_t size) {
+    memset(memory, 0, size);
+    // Keep the selected fast memset while making its stores observable to the
+    // optimizer, including GCC full LTO. This does not promise cache eviction.
+    asm volatile("" : : "r"(memory) : "memory");
+}

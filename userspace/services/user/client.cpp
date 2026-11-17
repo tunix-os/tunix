@@ -1,0 +1,141 @@
+#include "client.hpp"
+#include "protocol.hpp"
+#include <tunix/ipc.h>
+#include <tunix/login.h>
+#include <tunix/service.h>
+#include <errno.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+namespace service::users {
+namespace {
+uint64_t now() {
+    timespec value{};
+    if (clock_gettime(CLOCK_MONOTONIC, &value))
+        return 0;
+    return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
+}
+
+int wait(int fd, short events, uint64_t until) {
+    for (;;) {
+        const uint64_t time = now();
+        if (!time || time >= until) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        const uint64_t remaining = (until - time + 999999) / 1000000;
+        pollfd item{fd, events, 0};
+        const int result = poll(&item, 1, remaining > INT32_MAX ? INT32_MAX : int(remaining));
+        if (result < 0 && errno == EINTR)
+            continue;
+        if (result > 0 && (item.revents & events))
+            return 0;
+        errno = result == 0 ? ETIMEDOUT : result < 0 ? errno : ECONNRESET;
+        return -1;
+    }
+}
+}
+
+Client::~Client() {
+    close();
+}
+
+void Client::close() {
+    if (fd_ >= 0)
+        ::close(fd_);
+    fd_ = -1;
+}
+
+int Client::connect(int scope, unsigned timeout_ms) {
+    if (fd_ >= 0) {
+        errno = EISCONN;
+        return -1;
+    }
+    tunix_service_endpoint expected{};
+    if (tunix_service_query(scope, &expected))
+        return -1;
+    if (expected.uid != 0 || !expected.instance || !timeout_ms) {
+        errno = EPERM;
+        return -1;
+    }
+    const uint64_t until = now() + uint64_t(timeout_ms) * 1000000;
+    do {
+        fd_ = tunix_service_connect(scope, "users", SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd_ >= 0)
+            break;
+        if (errno != EAGAIN && errno != EINTR)
+            return -1;
+        const timespec delay{0, 1000000};
+        nanosleep(&delay, nullptr);
+    } while (now() < until);
+    if (fd_ < 0) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    tunix_login_peer peer{};
+    socklen_t size = sizeof(peer);
+    if (getsockopt(fd_, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &size) || size != sizeof(peer) ||
+        peer.version != TUNIX_LOGIN_VERSION || peer.size != sizeof(peer) || peer.uid ||
+        peer.pid != expected.pid || peer.process != expected.instance) {
+        close();
+        errno = EPERM;
+        return -1;
+    }
+    next_ = 1;
+    return 0;
+}
+
+int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned timeout_ms) {
+    if (fd_ < 0 || !next_ || !timeout_ms) {
+        errno = fd_ < 0 ? ENOTCONN : EOVERFLOW;
+        return -1;
+    }
+    request.version = TUNIX_USER_VERSION;
+    request.size = sizeof(request);
+    request.sequence = next_++;
+    const uint64_t until = now() + uint64_t(timeout_ms) * 1000000;
+    for (;;) {
+        const auto sent = send(fd_, &request, sizeof(request), MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent == sizeof(request))
+            break;
+        if (sent < 0 && (errno == EAGAIN || errno == EINTR)) {
+            if (!wait(fd_, POLLOUT, until))
+                continue;
+        }
+        const int error = errno ? errno : EIO;
+        close();
+        errno = error;
+        return -1;
+    }
+    for (;;) {
+        const auto bytes = recv(fd_, &reply, sizeof(reply), MSG_DONTWAIT | MSG_TRUNC);
+        if (bytes == sizeof(reply) && reply.version == TUNIX_USER_VERSION &&
+            reply.size == sizeof(reply) && reply.sequence == request.sequence && reply.error >= 0 &&
+            reply.error <= 4095 && reply.password_change_required <= 1 &&
+            reply.group_count <= TUNIX_USER_GROUPS && canonical(reply.name, sizeof(reply.name)) &&
+            canonical(reply.home, sizeof(reply.home)) &&
+            canonical(reply.shell, sizeof(reply.shell)) &&
+            canonical(reply.session_record.name, sizeof(reply.session_record.name)) &&
+            canonical(reply.session_record.terminal_name,
+                      sizeof(reply.session_record.terminal_name))) {
+            bool padding = false;
+            for (auto byte : reply.reserved)
+                padding |= byte != 0;
+            for (auto byte : reply.session_record.reserved)
+                padding |= byte != 0;
+            if (!padding)
+                return 0;
+        }
+        if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) {
+            if (!wait(fd_, POLLIN, until))
+                continue;
+        }
+        const int error = bytes >= 0 ? EPROTO : errno;
+        close();
+        errno = error;
+        return -1;
+    }
+}
+}

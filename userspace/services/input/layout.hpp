@@ -11,6 +11,8 @@ public:
     bool update(const hid::Keys&, uint64_t now, Emit, void*);
     bool tick(uint64_t now, Emit, void*);
     void reset();
+    // Optional trusted seat action; applications never receive this chord.
+    bool (*switch_console)(void*, unsigned) = nullptr;
 
     uint8_t leds() const {
         return locks_;

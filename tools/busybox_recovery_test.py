@@ -19,10 +19,10 @@ def main():
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='legacy-', dir=output) as temporary:
         source = Path(temporary) / 'root.img'
-        root_image.create(source, build / 'userspace', 'keytest')
+        root_image.create(source, build / 'userspace', 'keytest', login='autologin')
         before = hashlib.sha256(source.read_bytes()).hexdigest()
         # This is what an ordinary rebuild does when a user already has a disk.
-        root_image.create(source, build / 'userspace', 'busybox')
+        root_image.create(source, build / 'userspace', 'busybox', login='autologin')
         assert hashlib.sha256(source.read_bytes()).hexdigest() == before
         subprocess.run([sys.executable, str(Path(__file__).with_name('ahci_test.py')),
                         '--profile', 'root', '--shell', '--shell-kind', 'busybox', '--one-disk',

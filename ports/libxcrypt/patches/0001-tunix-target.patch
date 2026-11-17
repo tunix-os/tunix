@@ -1,0 +1,11 @@
+--- a/build-aux/m4-autogen/config.sub
++++ b/build-aux/m4-autogen/config.sub
+@@ -2004,7 +2004,7 @@
+ 	| emscripten* \
+ 	| emx* \
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \
