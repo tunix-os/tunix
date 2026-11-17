@@ -80,8 +80,12 @@ def main():
             shutil.copytree(build / 'ports-root', overlay, symlinks=True)
             tpkg_fixture.prepare(work, overlay)
             with tpkg_fixture.repository_server(work, overlay):
+                seed = work / 'registration.json'
                 root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
-                                  packages=overlay, network='user', size_mb=256)
+                                  packages=overlay, network='user', size_mb=512, package_seed=seed)
+                shutil.copyfile(seed, overlay / 'usr/share/tpkg-test/registration.json')
+                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+                                  packages=overlay, network='user', size_mb=512)
                 subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                                 '--shell-kind', 'busybox', '--one-disk', '--nic', '--tpkg-tools',
                                 '--transport', args.transport, '--vendor', args.vendor,

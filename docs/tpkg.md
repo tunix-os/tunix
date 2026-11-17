@@ -26,8 +26,8 @@ references. Workspace payloads live under `BUILD_DIR/packages`. Reuse
 from another workspace verifies the archive digest, then checks its path
 graph and payload against the manifest in a private staging directory.
 The cache is for artifacts built under the same host trust policy. Digests
-detect damage and identify bytes. Repository authentication is a separate
-future contract.
+identify exact bytes. Signed binary repositories authenticate releases across
+trust boundaries.
 
 ## Metadata and selection
 
@@ -74,9 +74,80 @@ profile when requirements change. Bump package policy when a global packaging
 or toolchain change requires rebuilding otherwise compatible binaries.
 Package-specific rebuilds should increment that recipe's packaging revision.
 An unchanged epoch is a compatibility decision that requires review of
-the affected kernel and runtime interfaces. Stage 1 compares contract values
-for equality and supports one current ABI profile. Native base-system probing
-and versioned dependency resolution belong to later stages.
+the affected kernel and runtime interfaces. The host cache and native installer
+compare the current target contract for equality. The solver compares package
+versions only after target admission.
+
+## Source commands and lockfiles
+
+Run the host frontend from a Tunix checkout with Python, the normal host build
+tools and a native SDK exported by `make -j32 sdk`. Use `LTO_DEFAULT=1` when
+exporting the SDK for a lockfile you intend to replay with `make demo`.
+
+```sh
+python3 tools/tpkg.py ports list
+python3 tools/tpkg.py ports sync less tpkg
+python3 tools/tpkg.py build -j32 less tpkg
+python3 tools/tpkg.py build -j32 --feature zstd.legacy=on zstd
+python3 tools/tpkg.py lock create -j32 demo.lock less tpkg
+python3 tools/tpkg.py lock show demo.lock
+python3 tools/tpkg.py lock stage demo.lock
+python3 tools/tpkg.py repo create my-repo --key repo-private.pem --lock demo.lock
+make -j32 demo TPKG_LOCK=demo.lock
+```
+
+`ports sync` prepares the pinned source closure selected in the local recipes.
+Prepared trees are separate from developer checkouts. The source, patch and
+build cache rules are the same as the Make targets. `build` and `lock create`
+accept repeatable `--feature port.feature=on|off` arguments for Boolean options
+declared by a recipe. The resolved choices affect artifact selection and are
+recorded in the manifest and lockfile. Supported feature overrides append
+configure arguments, Make arguments or compiler flags. A repository snapshot
+contains one variant per package version.
+
+A lockfile records the selected roots, exact artifact SHA-256 digests and
+manifest hashes, source archive or Git pins, patch hashes, feature choices and
+SDK runtime identity. It keeps build-only provenance as well as the runtime
+selection. `lock create --binary-only` uses the cache and refuses missing
+compatible artifacts. `lock stage` and `TPKG_LOCK` replay the exact runtime
+archives from the cache with the matching SDK runtime. They need no source
+recipes or builds. Transfer the cache objects and matching SDK alongside a
+lockfile when moving between hosts. In Make, `TPKG_LOCK` takes precedence over
+`PORTS` for both staging and image creation. Set `TPKG_REPLAY_SDK` to use a
+retained SDK snapshot independently of the local SDK for base-system builds.
+
+Host-backed source builds are the supported production workflow. Native
+source builds depend on a future self-hosted compiler and build-tool
+environment.
+
+## Image inventory
+
+`make demo` includes the native manager. A fresh ext2 root assembled with the
+ports stage receives the installed SQLite database before formatting. The
+image builder registers the selected runtime packages and marks explicitly
+selected ports as manual. Build-only dependencies do not enter the inventory.
+Recovery files, loaders, generated metadata and shared files that cannot be
+assigned to a single port are registered under the protected `tunix-base`
+entry. Updates to protected files use coordinated boot image tooling.
+The image builder continues checking the full recovery inventory.
+
+For an older matching image, export a trusted registration seed while creating
+a separate reference image. Use the same base output, assembled ports,
+network and login profile as the original image. The seed output and reference
+image paths must be new when using `create`.
+
+```sh
+python3 tools/root_image.py create --image build/reference.img --programs build/userspace \
+    --shell busybox --packages build/ports-root --package-seed build/registration.json
+# On the older Tunix root, with tpkg installed
+tpkg register /home/registration.json
+```
+
+Registration requires an empty package inventory and checks non-configuration
+file bytes, modes and symlink targets before publishing ownership. Existing
+configuration edits or intentional deletions retain the vendor comparison
+baseline. The database transaction rejects the entire seed if a required file
+differs. Registering unmanaged files is always explicit on an existing root.
 
 ## Installed database
 
@@ -184,10 +255,9 @@ accepts either provider and `abi-token=2` declares an exact capability.
 Optional `provides`, `conflicts`, `replaces` and `config_files` are arrays.
 Existing plain runtime dependency names work without a recipe change.
 
-Image inventory registration, multi-repository policy and persistent catalog
-caching, generated-file triggers, unified source commands and native source
-builds are future work. Until image registration, the live manager protects
-preinstalled files as unmanaged paths.
+Each operation uses the explicitly chosen repository. Multi-repository policy,
+persistent catalog caching and live generated-file triggers are future
+extensions. The image builder regenerates the Info index during assembly.
 
 ## Native libraries
 

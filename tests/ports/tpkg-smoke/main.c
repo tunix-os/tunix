@@ -157,6 +157,12 @@ static void solver_test(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "forget-image-inventory")) {
+        // The disposable fixture models an older root with identical files.
+        sqlite3 *db = connect_db("/var/lib/tpkg/installed.db");
+        sql(db, "BEGIN; DELETE FROM owned; DELETE FROM packages; COMMIT");
+        return sqlite3_close(db) != SQLITE_OK;
+    }
     if (argc > 1 && !strncmp(argv[1], "wal-", 4))
         return wal_child(argc, argv);
     if (argc == 2) {

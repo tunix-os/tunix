@@ -8,23 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-static void schema(sqlite3 *db)
-{
-    query(db,
-        "CREATE TABLE IF NOT EXISTS packages(name TEXT PRIMARY KEY,manifest TEXT NOT NULL,"
-        " manual INTEGER NOT NULL,held INTEGER NOT NULL DEFAULT 0);"
-        "CREATE TABLE IF NOT EXISTS owned(path TEXT PRIMARY KEY,name TEXT NOT NULL,"
-        " kind TEXT NOT NULL,hash TEXT NOT NULL,target TEXT NOT NULL,"
-        " mode INTEGER NOT NULL,config INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS owner_name ON owned(name);"
-        "CREATE TABLE IF NOT EXISTS incoming(name TEXT PRIMARY KEY,manifest TEXT,manual INTEGER);"
-        "CREATE TABLE IF NOT EXISTS outgoing(name TEXT PRIMARY KEY,purge INTEGER);"
-        "CREATE TABLE IF NOT EXISTS planned(path TEXT,name TEXT,kind TEXT,hash TEXT,target TEXT,"
-        " slot TEXT,mode INTEGER,config INTEGER,PRIMARY KEY(name,path));"
-        "CREATE TABLE IF NOT EXISTS actions(path TEXT PRIMARY KEY,name TEXT,kind TEXT,hash TEXT,"
-        " target TEXT,slot TEXT,mode INTEGER,config INTEGER);"
-        "CREATE TABLE IF NOT EXISTS pending(singleton INTEGER PRIMARY KEY CHECK(singleton=1));");
-}
+#include "schema.h"
 
 void transaction_lock(struct transaction *tx, int acquire)
 {
@@ -50,7 +34,7 @@ void transaction_open(struct transaction *tx, sqlite3 *db)
     int result = tpkg_database_configure(db);
     if (result != SQLITE_OK)
         fail(sqlite3_errcode(db) != SQLITE_OK ? sqlite3_errmsg(db) : sqlite3_errstr(result));
-    schema(db);
+    query(db, tpkg_schema);
     if (mkdirat(tx->state, "stage", 0700) && errno != EEXIST)
         io_check(0, "create package staging directory");
     tx->stage = openat(tx->state, "stage", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

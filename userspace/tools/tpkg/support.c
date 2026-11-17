@@ -108,8 +108,10 @@ int path_parent(int root, const char *path, char *leaf)
         }
         struct stat status;
         io_check(!fstat(child, &status), "inspect payload directory");
-        if (status.st_uid != 0 || (status.st_mode & 0022))
-            fail("payload directory is writable by an unprivileged user");
+        if (status.st_uid != 0 || (status.st_mode & 0022)) {
+            fprintf(stderr, "tpkg: untrusted ancestor %s in /%s\n", part, path);
+            exit(1);
+        }
         dir = child;
     }
     strcpy(leaf, part);

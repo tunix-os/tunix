@@ -3,10 +3,12 @@ SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
 TPKG_BINARY_ONLY ?= 0
 TPKG_EXACT ?= 0
+TPKG_REPLAY_SDK ?= $(SDK_DIR)
+TPKG_LOCK ?=
 export TPKG_CACHE_DIR
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget less ed util-linux,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget less ed util-linux tpkg,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -16,12 +18,17 @@ port-fetch:
 	$(PYTHON) tools/ports.py fetch --port "$(PORT)" --build-dir "$(BUILD_DIR)"
 port-build port-test: sdk
 	+$(PYTHON) tools/ports.py $(if $(filter port-test,$@),test,build) --port "$(PORT)" --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+ifneq ($(strip $(TPKG_LOCK)),)
+ports-stage:
+	+$(PYTHON) tools/tpkg.py lock stage --build-dir "$(BUILD_DIR)" --sdk "$(TPKG_REPLAY_SDK)" "$(TPKG_LOCK)"
+else
 ports-stage: sdk
 	+$(PYTHON) tools/ports.py stage $(if $(filter 1,$(TPKG_BINARY_ONLY)),--binary-only) $(if $(filter 1,$(TPKG_EXACT)),--exact) $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+endif
 test-ports:
 	$(PYTHON) tests/ports_test.py
 test: test-ports
-ifneq ($(strip $(PORTS)),)
+ifneq ($(strip $(PORTS) $(TPKG_LOCK)),)
 root-image root-reset: ports-stage
 endif
 .PHONY: test-sdk test-sdk-uefi test-sdk-tools

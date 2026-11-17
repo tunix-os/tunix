@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -229,7 +230,14 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     inspect = commands.add_parser('inspect', help='print the archive manifest')
     inspect.add_argument('archive', type=Path)
+    if __name__ == '__main__':
+        sys.modules['tpkg'] = sys.modules[__name__]
+    import tpkg_workflow
+    tpkg_workflow.add_commands(commands)
     args = parser.parse_args()
+    if args.command != 'inspect':
+        tpkg_workflow.run(args)
+        return
     with subprocess.Popen(['zstd', '-qdc', '--', str(args.archive)],
                           stdout=subprocess.PIPE) as process:
         try:
@@ -251,5 +259,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
+            subprocess.CalledProcessError) as error:
         raise SystemExit('tpkg: ' + str(error))

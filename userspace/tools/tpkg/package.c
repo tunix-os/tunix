@@ -58,7 +58,26 @@ static void write_payload(struct transaction *tx, struct archive *reader, const 
 {
     int fd = openat(tx->stage, slot, O_RDWR | O_EXCL | O_CREAT | O_NOFOLLOW, 0600);
     io_check(fd >= 0, "create staged payload");
-    archive_check(reader, archive_read_data_into_fd(reader, fd) == ARCHIVE_OK);
+    // Keep each write within the native filesystem's bounded I/O window.
+    // libarchive's fd helper can pass its entire decompression block to write().
+    const size_t capacity = 64 * 1024;
+    char *buffer = malloc(capacity);
+    if (!buffer)
+        fail("allocate archive payload buffer");
+    for (;;) {
+        la_ssize_t count = archive_read_data(reader, buffer, capacity);
+        archive_check(reader, count >= 0);
+        if (!count)
+            break;
+        for (size_t offset = 0; offset < (size_t)count;) {
+            ssize_t done = write(fd, buffer + offset, (size_t)count - offset);
+            if (done < 0 && errno == EINTR)
+                continue;
+            io_check(done > 0, "write staged package payload");
+            offset += (size_t)done;
+        }
+    }
+    free(buffer);
     char digest[65];
     hash_fd(fd, digest);
     if (strcmp(digest, expected))
@@ -101,6 +120,8 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
     bind_text(meta, 1, manifest);
     row(meta);
     const char *name = column(meta, 0);
+    if (!strcmp(name, "tunix-base"))
+        fail("the base package is managed by the boot image");
 
     sqlite3_stmt *previous = statement(db, "SELECT manual FROM packages WHERE name=?");
     bind_text(previous, 1, name);

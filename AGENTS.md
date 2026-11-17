@@ -1545,7 +1545,11 @@ Native tpkg transaction, repository and record-lock contracts live in docs/tpkg.
 and docs/vfs.md. Publish staged inodes after the durable intent and retain their
 staging links through replay. Finalize package inventory after filesystem
 synchronization. Verify the signed catalog, length and object digest before
-installation. Preserve unmanaged paths until image inventory registration.
+installation. Protect unmanaged paths and the registered tunix-base inventory. Register
+fresh roots from the assembled runtime manifests. Existing roots require
+an explicit seed and verification. Shared image metadata such as the Info
+menu stays base-owned. Test host source features, exact lockfile replay,
+and signed publication with test-ports. Native packages still use the host SDK.
 Run test-tpkg-tools[-uefi] on disposable images. The fixture verifies actual
 SQLite rollback, WAL reader snapshots and checkpoints, writer exclusion, process
 and VM crash recovery, archive decoding, solver decisions and record-lock

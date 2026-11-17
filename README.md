@@ -81,6 +81,11 @@ the conventional `d` suffix. Core services install in `/sbin`, device drivers in
 See [service naming](docs/service-identity.md#executable-naming)
 for the complete inventory and existing-root upgrade notes.
 
+[Tpkg](docs/tpkg.md) manages live package transactions and signed repositories.
+Fresh demo images include tpkg and register the base and selected ports.
+The host frontend builds from pinned sources, replays exact binary lockfiles,
+and publishes signed repository snapshots.
+
 The [native ports framework and C SDK](docs/ports.md) build selected packages
 against Tunix's static/shared libc. `make sdk` exports relocatable target tools,
 headers and libraries; `make port-build PORT=bash` builds the existing reduced

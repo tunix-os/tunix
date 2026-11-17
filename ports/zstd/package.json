@@ -17,8 +17,7 @@
   "make_args": [
     "-C",
     "lib",
-    "libzstd.a",
-    "ZSTD_LEGACY_SUPPORT=0"
+    "libzstd.a"
   ],
   "install_files": [
     {
@@ -51,5 +50,20 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/zstd/COPYING"
     ]
-  ]
+  ],
+  "features": {
+    "legacy": {
+      "default": false,
+      "on": {
+        "make_args": [
+          "ZSTD_LEGACY_SUPPORT=4"
+        ]
+      },
+      "off": {
+        "make_args": [
+          "ZSTD_LEGACY_SUPPORT=0"
+        ]
+      }
+    }
+  }
 }

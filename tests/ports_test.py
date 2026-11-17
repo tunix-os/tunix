@@ -10,10 +10,14 @@ import sys
 import subprocess
 import tarfile
 import tempfile
+import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from ports import Ports, inventory, merge, generate_info_index
+import tpkg
+import tpkg_image
+import tpkg_workflow
 
 
 def rejected(operation, exception=ValueError):
@@ -330,4 +334,63 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     (c / 'package.json').write_text(json.dumps(value_c))
     rejected(lambda: ports.prepare('c'), tarfile.TarError)
     assert not (base / 'outside').exists()
+
+    # Build one feature profile, lock the exact archive and replay it in a
+    # separate workspace without its recipes or source tree.
+    feature, feature_source, feature_recipe = recipe('feature', ['a'])
+    feature_recipe['features'] = {
+        'extra': {'default': False, 'on': {'make_args': ['PAYLOAD=extra']}}}
+    (feature_source / 'Makefile').write_text(
+        'PAYLOAD=default\nall:\n\tprintf "%s" "$(PAYLOAD)" > data\n'
+        'install:\n\tmkdir -p $(DESTDIR)/usr/share/feature\n'
+        '\tcp data $(DESTDIR)/usr/share/feature/data\n')
+    (feature / 'package.json').write_text(json.dumps(feature_recipe))
+    meta = json.loads((sdk / 'sdk.json').read_text())
+    meta['tpkg_target'] = json.loads(tpkg_image.TARGET.read_text())
+    (sdk / 'sdk.json').write_text(json.dumps(meta))
+    script = [sys.executable, ROOT / 'tools/tpkg.py']
+    cache = base / 'workflow-cache'
+    lockfile = base / 'packages.lock'
+    original = base / 'lock-source'
+    restored = base / 'lock-destination'
+    opts = ['--sdk', sdk, '--cache-dir', cache]
+    subprocess.run([*script, 'ports', 'sync', '--build-dir', original,
+                    '--recipes', recipes, 'feature'], check=True)
+    subprocess.run([*script, 'lock', 'create', *opts, '--recipes', recipes,
+                    '--build-dir', original, '--feature', 'feature.extra=on', lockfile, 'feature'],
+                   check=True)
+    record, lookup = tpkg_workflow.read_lock(lockfile)
+    assert record['requested'] == ['feature'] and record['runtime'] == ['a', 'feature']
+    assert lookup['feature']['features'] == {'extra': True}
+    assert lookup['a']['patches'][0]['name'] == '0001-data.patch'
+    assert subprocess.check_output([*script, 'lock', 'show', lockfile]).strip()
+    replay = [*script, 'lock', 'stage', *opts, '--build-dir', restored, lockfile]
+    subprocess.run(replay, check=True)
+    output = restored / 'ports-root'
+    assert (output / 'usr/share/feature/data').read_text() == 'extra'
+    assert not (restored / 'ports/sources').exists()
+
+    # The image database uses the actual merged paths and native WAL schema.
+    (output / 'var').mkdir()
+    assembly = json.loads((output / tpkg_image.ASSEMBLY).read_bytes())
+    seed = tpkg_image.seed(output, assembly, {'usr/share/a/data'}, inventory)
+    tpkg_image.write_database(output, seed)
+    with sqlite3.connect(output / tpkg_image.STATE / 'installed.db') as db:
+        assert db.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+        assert db.execute('SELECT name,manual,held FROM packages ORDER BY name').fetchall() == [
+            ('a', 0, 0), ('feature', 1, 0), ('tunix-base', 1, 1)]
+        assert db.execute("SELECT name FROM owned WHERE path='usr/share/a/data'").fetchone() == (
+            'tunix-base',)
+    key = base / 'key.pem'
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
+    snapshot = base / 'repo'
+    subprocess.run([*script, 'repo', 'create', snapshot, '--key', key,
+                    '--cache-dir', cache, '--lock', lockfile], check=True)
+    assert len(list((snapshot / 'objects').glob('*.tpkg'))) == 2
+    assert (snapshot / 'catalog.sig').stat().st_size == 64
+    object_path = tpkg.Cache(cache).blob(lookup['feature']['sha256'])
+    object_path.write_bytes(b'corrupt')
+    rejected(lambda: subprocess.run(replay, check=True), subprocess.CalledProcessError)
+    assert (output / 'usr/share/feature/data').read_text() == 'extra'
+
 print('PASS: pinned archives, ordered patches, source preservation, dependency caches, manifests and staging exclusion')

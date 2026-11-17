@@ -62,6 +62,10 @@ def prepare(work, overlay):
                                  files=ports.inventory(tree)), tree)
         return archive
 
+    assembly = json.loads((overlay / '.tpkg-assembly.json').read_bytes())
+    manager = next(manifest for manifest in assembly['packages'] if manifest['name'] == 'tpkg')
+    package('tpkg', 1, {'usr/bin/tpkg': (overlay / 'usr/bin/tpkg').read_bytes()},
+            manager['runtime_dependencies'])
     native = (overlay / 'usr/bin/tpkg-interrupt').read_bytes()
     app1 = package('app', 1, {'usr/share/tpkg-app/value': 'version1', 'etc/tpkg-test.conf': 'vendor1',
                                'usr/share/tpkg-app/probe': native},
@@ -93,6 +97,17 @@ def prepare(work, overlay):
 
     (fixtures / 'install-test.sh').write_text("""set -eu
 cd /usr/share/tpkg-test
+[ "$(tpkg owner /bin/sh)" = tunix-base ]
+[ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
+tpkg unhold tunix-base && exit 9
+tpkg remove tunix-base && exit 10
+tpkg register registration.json && exit 11
+/usr/bin/tpkg-smoke forget-image-inventory
+tpkg register registration.json
+[ "$(tpkg owner /bin/sh)" = tunix-base ]
+[ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
+tpkg add --replace tpkg-1.tpkg
+[ "$(tpkg info tpkg)" = 'tpkg 1-0' ]
 tpkg add app-1.tpkg && exit 2
 tpkg add app-1.tpkg example-1.tpkg
 [ "$(tpkg owner /usr/share/tpkg-app/value)" = app ]
@@ -151,6 +166,12 @@ tpkg repair
 tpkg remove interrupted
 echo 'tpkg: local and signed repository transactions passed'
 """)
+
+    # Match the reviewed port install umask for the host-created fixture.
+    fixtures.chmod(0o755)
+    for path in fixtures.rglob('*'):
+        if path.is_dir():
+            path.chmod(0o755)
 
 
 @contextmanager

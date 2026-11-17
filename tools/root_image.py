@@ -2,6 +2,7 @@
 """Create/check a regular-file ext2 data image without mounts or loop devices."""
 import argparse
 import fcntl
+import json
 import os
 import re
 from pathlib import Path
@@ -35,7 +36,7 @@ def debugfs_path(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot"):
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None):
     """Populate a fresh OS tree from the shared recovery inventory."""
     if login not in ("firstboot", "autologin"):
         raise ValueError("unsupported root login policy")
@@ -108,9 +109,24 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/storage-srv.conf').chmod(0o644)
     (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
+    assembly = None
     if packages:
         from ports import merge
-        merge(Path(packages), tree)
+        from tpkg_image import ASSEMBLY, STATE
+        metadata = Path(packages) / ASSEMBLY
+        if metadata.is_file():
+            assembly = json.loads(metadata.read_bytes())
+            if assembly.get('version') != 1:
+                raise ValueError('unsupported assembled package inventory')
+        if any((Path(packages) / relative).is_symlink()
+               for relative in ('var', 'var/lib', STATE)):
+            raise ValueError('package overlay redirects the package state directory')
+        state = Path(packages) / STATE
+        if state.is_dir() and any(state.iterdir()):
+            raise ValueError('package overlay supplies live package state')
+        base = {str(path.relative_to(tree)) for path in tree.rglob('*')}
+        merge(Path(packages), tree, exclude=(ASSEMBLY,))
+
     # Only fresh trees receive account defaults. create() returns before staging
     # existing images; update-tools never replaces identity/configuration files.
     shell_path = '/usr/bin/zsh' if (tree / 'usr/bin/zsh').is_file() else '/bin/bash' if shell == 'bash' else '/bin/sh'
@@ -137,10 +153,17 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/login.conf').write_text('mode=' + login + '\n')
     (tree / 'etc/login.conf').chmod(0o644)
     (tree / 'etc/skel').mkdir(mode=0o755, exist_ok=True)
+    if assembly is not None:
+        from ports import inventory as scan
+        import tpkg_image
+        record = tpkg_image.seed(tree, assembly, base, scan)
+        tpkg_image.write_database(tree, record)
+        if package_seed is not None:
+            package_seed.write_text(json.dumps(record, sort_keys=True) + "\n")
     return inventory
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot"):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot", package_seed=None):
     """Caller holds the image lock; replacement publishes only after verification."""
     if not 128 <= size_mb <= 32768:
         raise ValueError("root size must be 128..32768 MiB")
@@ -151,11 +174,14 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         if not replace:
             print(f'Preserving existing root image: {path}')
             return
+    if package_seed and (Path(package_seed).resolve() == path.resolve() or os.path.lexists(package_seed)):
+        raise ValueError('package seed output must be a new path distinct from the image')
     programs = Path(programs)
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
-        inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login)
+        inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
+                               tmp / 'seed.json' if package_seed else None)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)
@@ -178,6 +204,12 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             out.flush()
             os.fsync(out.fileno())
         result.chmod(0o600)
+        if package_seed:
+            if not (tmp / 'seed.json').is_file():
+                raise ValueError('package seed export requires staged package inventory')
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            with os.fdopen(os.open(package_seed, flags, 0o600), 'wb') as out:
+                out.write((tmp / 'seed.json').read_bytes())
         # Publish only a complete, verified image. Ordinary creation refuses
         # races; explicit reset atomically replaces the old regular file.
         if replace:
@@ -305,6 +337,7 @@ def main():
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--login', choices=('firstboot', 'autologin'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
+    parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
@@ -313,7 +346,7 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

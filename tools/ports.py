@@ -78,7 +78,7 @@ def inventory(tree):
     return result
 
 
-def merge(payload, destination, owners=None, owner='package', *, skip_info_index=False):
+def merge(payload, destination, owners=None, owner='package', *, skip_info_index=False, exclude=()):
     """Merge a package into host staging, refusing conflicting content or modes.
 
     Parent symlinks are never install destinations. Absolute target symlinks
@@ -87,6 +87,8 @@ def merge(payload, destination, owners=None, owner='package', *, skip_info_index
     manifest = inventory(payload)
     owners = owners if owners is not None else {}
     for relative, entry in manifest.items():
+        if relative in exclude:
+            continue
         source, target = payload / relative, destination / relative
         if skip_info_index and relative == 'usr/share/info/dir':
             if entry['kind'] != 'file':
@@ -190,13 +192,25 @@ def audit_payload(payload):
 
 class Ports:
     """One serialized build workspace; independent Make builds use distinct roots."""
-    def __init__(self, build, sdk=None, recipes=None, cache=None):
+    def __init__(self, build, sdk=None, recipes=None, cache=None, features=()):
         self.build = Path(build).resolve()
         self.sdk = Path(sdk).resolve() if sdk else self.build / 'sdk'
         self.recipes = Path(recipes).resolve() if recipes else ROOT / 'ports'
         self.cache = tpkg.Cache(cache) if cache is not None else None
         self.work = self.build / 'ports'
         self.work.mkdir(parents=True, exist_ok=True)
+        self.features = {}
+        for value in features:
+            match = re.fullmatch(r'([a-z0-9][a-z0-9+_.-]*)\.([a-z0-9_-]+)=(on|off)', value)
+            if not match:
+                raise ValueError('expected PORT.FEATURE=on or PORT.FEATURE=off')
+            port, feature, state = match.groups()
+            if (port, feature) in self.features:
+                raise ValueError('duplicate port feature: ' + value)
+            self.features[port, feature] = state == 'on'
+        for port, feature in self.features:
+            if feature not in self.recipe(port)[0].get('features', {}):
+                raise ValueError(f'unknown port feature: {port}.{feature}')
 
     def recipe(self, name):
         if not re.fullmatch(r'[a-z0-9][a-z0-9+_.-]*', name):
@@ -390,6 +404,19 @@ class Ports:
 
     def build_port(self, name, sdk, prefer_binary=False, binary_only=False):
         recipe, directory = self.recipe(name)
+        enabled = {}
+        for name_feature, options in sorted(recipe.get('features', {}).items()):
+            default = options['default']
+            if type(default) is not bool:
+                raise ValueError('invalid feature default: ' + name_feature)
+            enabled[name_feature] = self.features.get((name, name_feature), default)
+            choice = options.get('on' if enabled[name_feature] else 'off', {})
+            for field, arguments in choice.items():
+                if (field not in ('configure_args', 'make_args', 'cflags') or
+                        not isinstance(arguments, list) or
+                        not all(isinstance(item, str) for item in arguments)):
+                    raise ValueError('unsupported feature arguments: ' + name_feature)
+                recipe[field] = recipe.get(field, []) + arguments
         inputs = self.source_inputs(recipe, directory)
         source_spec, source_key, patches = inputs
         roots = tpkg.dependencies(recipe, 'runtime_dependencies') + tpkg.dependencies(recipe, 'build_dependencies')
@@ -402,6 +429,8 @@ class Ports:
         selection = dict(format=tpkg.FORMAT, source=source_key,
                          recipe=build_recipe, supplemental=digest(directory, skip=directory / 'package.json'),
                          dependencies=dependencies, target=sdk['target'], profile=sdk['profile'])
+        if enabled:
+            selection['features'] = enabled
         selection_key = tpkg.key(selection)
         static_key = tpkg.key(dict(selection=selection_key, runtime=sdk['static_runtime']))
         host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
@@ -575,7 +604,7 @@ class Ports:
                             profile=sdk['profile'], tool_inputs=tool_inputs, runtime_dependencies=tpkg.dependencies(recipe, 'runtime_dependencies'),
                             build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
                             dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
-                            files=files)
+                            features=enabled, files=files)
             for field in ('runtime_requirements', 'provides', 'conflicts', 'replaces', 'config_files'):
                 if field not in recipe:
                     continue
@@ -595,12 +624,65 @@ class Ports:
             stage.rename(package)
         print('Packaged native port: ' + name)
 
+    def assemble(self, runtime, selected):
+        packages = self.build / 'packages'
+        self.assemble_payloads({
+            name: (json.loads((packages / name / 'manifest.json').read_text()),
+                   packages / name / 'root') for name in runtime
+        }, selected)
+
+    def assemble_payloads(self, runtime, selected):
+        stage = self.build / 'ports-root'
+        with tempfile.TemporaryDirectory(dir=self.build) as temporary:
+            assembled = Path(temporary) / 'root'
+            assembled.mkdir()
+            owners = {}
+            # Static recovery does not depend on these runtime libraries.
+            # Dynamic disk applications use the SDK's matching interpreter.
+            (assembled / 'lib').mkdir()
+            (assembled / 'lib').chmod(0o755)
+            owners['lib'] = ['@sdk']
+            for name in ('ld-tunix.so', 'libc.so.1'):
+                artifact = self.sdk / 'sysroot/lib' / name
+                if artifact.exists():
+                    shutil.copyfile(artifact, assembled / 'lib' / name)
+                    (assembled / 'lib' / name).chmod(0o755)
+                    owners['lib/' + name] = ['@sdk']
+            license_tree = self.sdk / 'sysroot/usr/share/licenses/tunix-runtime'
+            if license_tree.exists():
+                target = assembled / 'usr/share/licenses/tunix-runtime'
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(license_tree, target)
+                for parent in target.parents:
+                    if parent == assembled:
+                        break
+                    parent.chmod(0o755)
+                for path in target.rglob('*'):
+                    owners[str(path.relative_to(assembled))] = ['@sdk']
+            for name, (manifest, root) in runtime.items():
+                merge(root, assembled, owners, name,
+                      skip_info_index=True)
+            generate_info_index(assembled, owners)
+            from tpkg_image import ASSEMBLY
+            if os.path.lexists(assembled / ASSEMBLY):
+                raise ValueError('package uses the reserved image inventory path')
+            atomic_json(assembled / ASSEMBLY,
+                        dict(version=1, owners=owners, requested=selected,
+                             packages=[manifest for manifest, _ in runtime.values()]))
+            if stage.exists():
+                shutil.rmtree(stage)
+            assembled.rename(stage)
+            atomic_json(self.build / 'ports-ownership.json', owners)
+        print('Assembled selected ports: ' + str(stage))
+
     def execute(self, action, names, binary_only=False, exact=False):
         selected = list(names)
         if action == 'test':
             for name in names:
                 selected.extend(tpkg.dependencies(self.recipe(name)[0], 'test_dependencies'))
         order = self.plan(selected)
+        if set(name for name, _ in self.features) - set(order):
+            raise ValueError('feature override does not apply to the selected ports')
         if action == 'fetch':
             for name in order:
                 source, _ = self.prepare(name)
@@ -612,45 +694,10 @@ class Ports:
             raise ValueError('missing build-host tool: zstd (required for .tpkg artifacts)')
         sdk = self.sdk_inputs()
         for name in order:
-            self.build_port(name, sdk, prefer_binary=action == 'stage' and not exact,
+            self.build_port(name, sdk, prefer_binary=action in ('stage', 'resolve') and not exact,
                             binary_only=binary_only)
         if action in ('stage', 'test'):
-            stage = self.build / 'ports-root'
-            with tempfile.TemporaryDirectory(dir=self.build) as temporary:
-                assembled = Path(temporary) / 'root'
-                assembled.mkdir()
-                owners = {}
-                # Static recovery does not depend on these runtime libraries.
-                # Dynamic disk applications use the SDK's matching interpreter.
-                (assembled / 'lib').mkdir()
-                (assembled / 'lib').chmod(0o755)
-                owners['lib'] = ['@sdk']
-                for name in ('ld-tunix.so', 'libc.so.1'):
-                    artifact = self.sdk / 'sysroot/lib' / name
-                    if artifact.exists():
-                        shutil.copyfile(artifact, assembled / 'lib' / name)
-                        (assembled / 'lib' / name).chmod(0o755)
-                        owners['lib/' + name] = ['@sdk']
-                license_tree = self.sdk / 'sysroot/usr/share/licenses/tunix-runtime'
-                if license_tree.exists():
-                    target = assembled / 'usr/share/licenses/tunix-runtime'
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(license_tree, target)
-                    for parent in target.parents:
-                        if parent == assembled:
-                            break
-                        parent.chmod(0o755)
-                    for path in target.rglob('*'):
-                        owners[str(path.relative_to(assembled))] = ['@sdk']
-                for name in self.plan(selected, runtime_only=True):
-                    merge(self.build / 'packages' / name / 'root', assembled, owners, name,
-                          skip_info_index=True)
-                generate_info_index(assembled, owners)
-                if stage.exists():
-                    shutil.rmtree(stage)
-                assembled.rename(stage)
-                atomic_json(self.build / 'ports-ownership.json', owners)
-            print('Assembled selected ports: ' + str(stage))
+            self.assemble(self.plan(selected, runtime_only=True), selected)
         if action == 'test':
             for name in names:
                 recipe, _ = self.recipe(name)
@@ -667,6 +714,7 @@ def main():
     parser.add_argument('--port', action='append', default=[])
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--sdk', type=Path)
+    parser.add_argument('--feature', action='append', default=[])
     cache_home = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
     parser.add_argument('--cache-dir', type=Path, default=os.environ.get('TPKG_CACHE_DIR') or cache_home / 'tunix/tpkg')
     parser.add_argument('--binary-only', action='store_true', help='stage using compatible cached packages')
@@ -674,7 +722,7 @@ def main():
     args = parser.parse_args()
     if (args.binary_only or args.exact) and args.action != 'stage':
         parser.error('--binary-only and --exact require stage')
-    ports = Ports(args.build_dir, args.sdk, cache=args.cache_dir)
+    ports = Ports(args.build_dir, args.sdk, cache=args.cache_dir, features=args.feature)
     if args.action == 'list':
         for path in sorted(ports.recipes.glob('*/package.json')):
             print(path.parent.name)
