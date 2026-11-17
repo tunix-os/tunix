@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
@@ -808,6 +809,15 @@ int tunix_fd_rights_limit(int fd, uint64_t rights) {
 }
 
 int fcntl(int fd, int op, ...) {
+    static_assert(sizeof(flock) == sizeof(tunix_flock));
+    static_assert(__builtin_offsetof(flock, l_start) == __builtin_offsetof(tunix_flock, start));
+    if (op == F_GETLK || op == F_SETLK || op == F_SETLKW) {
+        va_list ap;
+        va_start(ap, op);
+        auto* lock = va_arg(ap, struct flock*);
+        va_end(ap);
+        return call(TU_FCNTL, fd, op, pointer(lock));
+    }
     unsigned arg = 0;
     if (op == F_SETFD || op == F_SETFL || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
         va_list ap;

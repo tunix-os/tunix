@@ -1,3 +1,4 @@
+#include <kernel/record_locks.hpp>
 #include <kernel/pager.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/cpu_features.h>
@@ -1139,6 +1140,7 @@ void reap_task(Task& task) {
     device::owner_lost(p);
     ipc::semaphore_exit(p);
     auto* files = p.files;
+    vfs::record_exit(*files, {p.incarnation, p.pid});
     p.files = nullptr;
     release_files(files);
     set_directory(p, {});
@@ -1786,6 +1788,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     p.observed_args_flags = observed_flags;
     if (replacement_files) {
         auto* old_files = p.files;
+        vfs::record_exec(*old_files, *replacement_files, {p.incarnation, p.pid}, identity.secure);
         p.files = replacement_files;
         release_files(old_files);
     }

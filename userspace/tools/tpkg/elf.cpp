@@ -1,0 +1,118 @@
+#include <string.h>
+#include <sys/stat.h>
+#include <tunix/elf_properties.hpp>
+#include <unistd.h>
+
+using tunix::elf::little;
+
+namespace {
+struct Program {
+    uint32_t type;
+    uint64_t offset, address, size;
+};
+
+bool segment_contains(const Program& program, uint64_t address, uint64_t length)
+{
+    return address >= program.address && address - program.address <= program.size &&
+           length <= program.size - (address - program.address);
+}
+}
+
+extern "C" int tpkg_elf_compatible(int fd)
+{
+    struct stat status{};
+    if (fstat(fd, &status) || status.st_size < 0)
+        return false;
+    uint64_t bytes = status.st_size;
+    uint8_t header[64];
+    if (bytes < 4)
+        return true;
+    auto read = [&](uint64_t offset, void* dest, size_t size) {
+        return offset <= bytes && size <= bytes - offset &&
+               pread(fd, dest, size, offset) == static_cast<ssize_t>(size);
+    };
+    if (!read(0, header, 4))
+        return false;
+    if (memcmp(header, "\177ELF", 4))
+        return true;
+    if (!read(0, header, sizeof(header)) || header[4] != 2 || header[5] != 1 ||
+        header[6] != 1 || little(header + 16, 2) != 3 || little(header + 18, 2) != 62)
+        return false;
+    const uint64_t table = little(header + 32, 8);
+    const unsigned stride = little(header + 54, 2), count = little(header + 56, 2);
+    if (count > 128 || !tunix::elf::shadow_stack_property_read(read, bytes, table, count, stride))
+        return false;
+
+    Program loads[128]{};
+    unsigned nloads = 0;
+    Program dynamic{};
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t entry[56];
+        if (!read(table + i * stride, entry, sizeof(entry)))
+            return false;
+        Program p{static_cast<uint32_t>(little(entry, 4)), little(entry + 8, 8),
+                  little(entry + 16, 8), little(entry + 32, 8)};
+        if (p.offset > bytes || p.size > bytes - p.offset)
+            return false;
+        if (p.type == 1)
+            loads[nloads++] = p;
+        if (p.type == 2)
+            dynamic = p;
+        if (p.type == 3) {
+            static constexpr char interp[] = "/lib/ld-tunix.so";
+            char name[sizeof(interp)];
+            if (p.size != sizeof(name) || !read(p.offset, name, sizeof(name)) ||
+                memcmp(name, interp, sizeof(name)))
+                return false;
+        }
+    }
+
+    uint64_t strings = 0, string_bytes = 0, needed[256];
+    unsigned nneeded = 0;
+    if (dynamic.size > 65536 || dynamic.size % 16)
+        return false;
+    for (uint64_t at = 0; at < dynamic.size; at += 16) {
+        uint8_t entry[16];
+        if (!read(dynamic.offset + at, entry, sizeof(entry)))
+            return false;
+        auto tag = little(entry, 8), value = little(entry + 8, 8);
+        if (!tag)
+            break;
+        switch (tag) {
+        case 1: // DT_NEEDED
+            if (nneeded == 256)
+                return false;
+            needed[nneeded++] = value;
+            break;
+        case 5: strings = value; break;
+        case 10: string_bytes = value; break;
+        case 16: // DT_SYMBOLIC
+        case 0x6ffffffc: // DT_VERDEF
+        case 0x6ffffffe: // DT_VERNEED
+            return false;
+        case 30:
+            if (value & 2) // DF_SYMBOLIC
+                return false;
+        }
+    }
+    if (!nneeded)
+        return true;
+    for (unsigned i = 0; i < nloads; ++i) {
+        const auto& load = loads[i];
+        if (!segment_contains(load, strings, string_bytes))
+            continue;
+        for (unsigned j = 0; j < nneeded; ++j) {
+            char name[256];
+            if (needed[j] >= string_bytes)
+                return false;
+            uint64_t size = string_bytes - needed[j];
+            if (size > sizeof(name))
+                size = sizeof(name);
+            if (!read(load.offset + (strings - load.address) + needed[j], name, size) ||
+                !memchr(name, 0, size) || !*name || strchr(name, '/') || !strcmp(name, "libc.so.6"))
+                return false;
+        }
+        return true;
+    }
+    return false;
+}

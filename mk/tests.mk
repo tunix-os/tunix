@@ -2914,8 +2914,8 @@ test: test-user-home
 .PHONY: test-storage-layout
 test: test-storage-layout
 test-storage-layout: $(BUILD_DIR)/tests/storage_layout_test
-	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/partitions"
-	$(BUILD_DIR)/tests/storage_layout_test "$(BUILD_DIR)/tests/partitions"
+	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/storage-layout-fixtures"
+	$(BUILD_DIR)/tests/storage_layout_test "$(BUILD_DIR)/tests/storage-layout-fixtures"
 STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
 $(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) tests/partition_fixture.hpp kernel/include/kernel/storage_layout.hpp include/tunix/storage.h
 	@mkdir -p "$(@D)"

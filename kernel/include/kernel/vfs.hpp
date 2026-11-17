@@ -167,6 +167,7 @@ struct Descriptor {
 
 struct Files {
     thread::Mutex enrollment_gate;
+    unsigned record_activity = 0; ///< Active record locks and waiters, published by their registry.
     unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.

@@ -122,7 +122,7 @@ Other recipe fields:
 | `dependencies` | Target package names, built in dependency order |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, or copied `make` tree |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), or copied `make` tree |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

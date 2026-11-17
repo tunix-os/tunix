@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
+#include <kernel/record_locks.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_mutation.hpp>
 #include <kernel/ipc.hpp>
@@ -445,8 +446,23 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EBADF;
         return vfs::duplicate(files, int(a), 0, int(b), false);
     }
-    if (operation == TU_FCNTL)
-        return vfs::fcntl(files, int(a), int(b), c);
+    if (operation == TU_FCNTL) {
+        if (b != TU_F_GETLK && b != TU_F_SETLK && b != TU_F_SETLKW)
+            return vfs::fcntl(files, int(a), int(b), c);
+        Pin pin{};
+        if (auto error = vfs::get(files, int(a), TU_RIGHT_LOCK, pin.file))
+            return error;
+        tunix_flock range{};
+        if (!copy_from(*process.space, &range, c, sizeof(range)))
+            return -TU_EFAULT;
+        range.reserved = range.padding = 0;
+        if (auto error = vfs::record_lock(files, int(a), *pin.file,
+                                          {process.incarnation, process.pid}, int(b), range))
+            return error;
+        if (b == TU_F_GETLK && !copy_to(*process.space, c, &range, sizeof(range)))
+            return -TU_EFAULT;
+        return 0;
+    }
     if (operation == TU_FD_RIGHTS_LIMIT)
         return vfs::rights_limit(files, int(a), b);
     if (operation == TU_FD_RIGHTS_GET) {

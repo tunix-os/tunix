@@ -1,3 +1,4 @@
+#include <kernel/record_locks.hpp>
 #include <kernel/random.hpp>
 #include <kernel/pty.hpp>
 #include <kernel/mount_namespace.hpp>
@@ -1414,15 +1415,19 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
 long close(Files& files, int fd) {
     service_binding::FilesChange enrollment(files, fd);
     File* old;
+    bool notify;
     {
         LockedIrq guard(files.lock);
         if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
             return -TU_EBADF;
         old = files.entries[fd].file;
+        notify = record_close(files, old);
         drop_slot(old);
         files.entries[fd] = {};
     }
     enrollment.release();
+    if (notify)
+        record_notify();
     put(old); // Final release may block; both descriptor gates are unlocked.
     return 0;
 }
@@ -1431,16 +1436,20 @@ void close_exec(Files& files) {
     service_binding::FilesChange enrollment(files);
     File* retired[max_descriptors]{};
     unsigned count = 0;
+    bool notify = false;
     {
         LockedIrq guard(files.lock);
         for (unsigned i = 0; i < files.capacity; ++i)
             if (files.entries[i].close_on_exec) {
                 retired[count++] = files.entries[i].file;
+                notify |= record_close(files, files.entries[i].file);
                 drop_slot(files.entries[i].file);
                 files.entries[i] = {};
             }
     }
     enrollment.release();
+    if (notify)
+        record_notify();
     for (unsigned i = 0; i < count; ++i)
         put(retired[i]);
 }
@@ -1449,6 +1458,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
     service_binding::FilesChange enrollment(files, target >= 0 ? target : int(max_descriptors));
     for (;;) {
         File* retired = nullptr;
+        bool notify = false;
         unsigned needed = 0;
         int selected = target;
         {
@@ -1478,6 +1488,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
                 copy_slot(*files.entries[fd].file);
                 retain_file(*files.entries[fd].file);
                 retired = files.entries[selected].file;
+                notify = record_close(files, retired);
                 drop_slot(retired);
                 files.entries[selected] = files.entries[fd];
                 files.entries[selected].close_on_exec =
@@ -1486,6 +1497,8 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
         }
         if (!needed) {
             enrollment.release();
+            if (notify)
+                record_notify();
             put(retired);
             return selected;
         }

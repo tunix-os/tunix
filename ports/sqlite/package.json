@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "sqlite",
+  "package_version": "3.54.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+    "sha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "patch"
+  ],
+  "configure_args": [
+    "--disable-readline",
+    "--disable-load-extension",
+    "--disable-shared",
+    "--disable-math"
+  ],
+  "cflags": [
+    "-DSQLITE_DEFAULT_SYNCHRONOUS=2"
+  ],
+  "install_files": [
+    {
+      "from": "libsqlite3.a",
+      "to": "usr/lib/libsqlite3.a",
+      "mode": "644"
+    },
+    {
+      "from": "sqlite3.h",
+      "source": true,
+      "to": "usr/include/sqlite3.h",
+      "mode": "644"
+    },
+    {
+      "from": "sqlite3ext.h",
+      "source": true,
+      "to": "usr/include/sqlite3ext.h",
+      "mode": "644"
+    }
+  ],
+  "make_args": [
+    "libsqlite3.a"
+  ]
+}

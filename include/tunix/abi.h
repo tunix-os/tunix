@@ -241,6 +241,7 @@ enum tunix_errno {
     TU_ENFILE = 23,
     TU_EROFS = 30,
     TU_EDEADLK = 35,
+    TU_ENOLCK = 37,
     TU_ERANGE = 34,
     TU_EILSEQ = 84,
     TU_ENOSYS = 38,
@@ -443,6 +444,12 @@ enum {
     TU_F_SETFD = 2,
     TU_F_GETFL = 3,
     TU_F_SETFL = 4,
+    TU_F_GETLK = 5,
+    TU_F_SETLK = 6,
+    TU_F_SETLKW = 7,
+    TU_F_RDLCK = 0,
+    TU_F_WRLCK = 1,
+    TU_F_UNLCK = 2,
     TU_F_DUPFD_CLOEXEC = 1030,
     TU_AT_FDCWD = -100,
     TU_AT_REMOVEDIR = 0x200,
@@ -461,6 +468,15 @@ enum {
 };
 
 /* Fixed-width tunix layout, not a claim of Linux struct/binary compatibility. */
+/** Fixed native fcntl range record. Padding fields are ignored on input. */
+struct tunix_flock {
+    int16_t type, whence;
+    uint32_t reserved;
+    int64_t start, length;
+    int32_t pid;
+    uint32_t padding;
+};
+
 struct tunix_stat {
     uint64_t st_dev, st_ino, st_nlink, st_rdev;
     uint32_t st_mode, st_uid, st_gid, reserved;
@@ -591,7 +607,8 @@ enum tunix_fd_right {
     TU_RIGHT_METADATA = 1ull << 19,
     TU_RIGHT_SYNC = 1ull << 20,
     TU_RIGHT_PTY_PEER = 1ull << 21, // Grant/unlock or derive a PTY slave from its master.
-    TU_RIGHT_ALL = (1ull << 22) - 1
+    TU_RIGHT_LOCK = 1ull << 22,
+    TU_RIGHT_ALL = (1ull << 23) - 1
 };
 
 #define TU_IOV_MAX 16

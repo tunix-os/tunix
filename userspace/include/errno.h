@@ -57,6 +57,7 @@
 #define ENFILE 23
 #define EROFS 30
 #define EDEADLK 35
+#define ENOLCK 37
 #define ERANGE 34
 #define EILSEQ 84
 #define ENOSYS 38

@@ -1,0 +1,291 @@
+"""Generate a host package and verify the native tpkg prerequisites."""
+
+from contextlib import closing, contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import json
+import shutil
+import ssl
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+
+import ports
+import tpkg
+import tpkg_repo
+from httpget_fixture import guest_command
+from iommu_test import qmp_commands
+from pci_group_fixture import configure
+from smoke import SGR
+from terminal_fixture import Keyboard, has_shell_prompt
+
+DATABASE = '/home/tpkg-test.db'
+WAL_DB = '/var/lib/tpkg/installed.db'
+
+
+def prepare(work, overlay):
+    payload = work / 'payload'
+    payload.mkdir()
+    (payload / 'payload').write_bytes(b'Tunix package\0')
+    fixtures = overlay / 'usr/share/tpkg-test'
+    fixtures.mkdir(parents=True)
+    manifest = dict(version=tpkg.FORMAT, format='tpkg', name='fixture',
+                    files=ports.inventory(payload))
+    tpkg.pack(fixtures / 'fixture.tpkg', manifest, payload)
+
+
+    target = json.loads(Path(__file__).with_name('tpkg-target.json').read_bytes())
+
+    def package(name, version, paths, requires=(), links=()):
+        tree = work / f'{name}-{version}'
+        tree.mkdir()
+        for relative, value in paths.items():
+            location = tree / relative
+            location.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(value, bytes):
+                location.write_bytes(value)
+                location.chmod(0o755)
+            else:
+                location.write_text(value + '\n')
+        for directory in tree.rglob("*"):
+            if directory.is_dir():
+                directory.chmod(0o755)
+        for relative, link in links:
+            (tree / relative).symlink_to(link)
+        archive = fixtures / f'{tree.name}.tpkg'
+        tpkg.pack(archive, dict(version=tpkg.FORMAT, format='tpkg', name=name,
+                                 package_version=str(version), package_epoch=0, package_revision=0,
+                                 runtime_dependencies=list(requires), target=target,
+                                 files=ports.inventory(tree)), tree)
+        return archive
+
+    native = (overlay / 'usr/bin/tpkg-interrupt').read_bytes()
+    app1 = package('app', 1, {'usr/share/tpkg-app/value': 'version1', 'etc/tpkg-test.conf': 'vendor1',
+                               'usr/share/tpkg-app/probe': native},
+                   ['example>=1'], [('usr/share/tpkg-app/alias', 'value')])
+    app2 = package('app', 2, {'usr/share/tpkg-app/value': 'version2', 'etc/tpkg-test.conf': 'vendor2',
+                               'usr/share/tpkg-app/probe': native},
+                   ['example>=1'])
+    dependency = package('example', 1, {'usr/share/tpkg-example/value': 'library'})
+    package('interrupted', 1, {f'usr/share/tpkg-interrupted/{i:03d}': 'replayed'
+                               for i in range(192)})
+    package('foreign', 1, {'usr/share/tpkg-foreign/program': b'\x7fELF'})
+    package('collision', 1, {'usr/share/tpkg-app/value': 'overwrite'})
+    key = work / 'repo-private.pem'
+    public = fixtures / 'repo.pem'
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
+    subprocess.run(['openssl', 'pkey', '-in', key, '-pubout', '-out', public], check=True)
+    tpkg_repo.publish(fixtures / 'repo', key, [app1, app2, dependency])
+    bad = fixtures / 'bad'
+    bad.mkdir()
+    shutil.copyfile(fixtures / 'repo/catalog.json', bad / 'catalog.json')
+    (bad / 'catalog.sig').write_bytes(bytes(64))
+    corrupt = fixtures / 'bad-object'
+    shutil.copytree(fixtures / 'repo', corrupt)
+    for artifact in (corrupt / 'objects').iterdir():
+        with artifact.open('r+b') as stream:
+            first = stream.read(1)
+            stream.seek(0)
+            stream.write(bytes([first[0] ^ 1]))
+
+    (fixtures / 'install-test.sh').write_text("""set -eu
+cd /usr/share/tpkg-test
+tpkg add app-1.tpkg && exit 2
+tpkg add app-1.tpkg example-1.tpkg
+[ "$(tpkg owner /usr/share/tpkg-app/value)" = app ]
+[ "$(cat /usr/share/tpkg-app/alias)" = version1 ]
+tpkg add collision-1.tpkg && exit 3
+tpkg add foreign-1.tpkg && exit 7
+tpkg remove example && exit 4
+echo edited > /etc/tpkg-test.conf
+tpkg install bad repo.pem app && exit 5
+tpkg hold app
+tpkg upgrade repo repo.pem
+[ "$(cat /usr/share/tpkg-app/value)" = version1 ]
+tpkg unhold app
+tpkg upgrade --dry-run repo repo.pem
+[ "$(cat /usr/share/tpkg-app/value)" = version1 ]
+/usr/share/tpkg-app/probe --hold-probe /home/tpkg-continue > /home/tpkg-lease &
+old=$!
+for wait in 1 2 3 4 5; do
+    grep -q 'old image running' /home/tpkg-lease && break
+    sleep 1
+done
+grep -q 'old image running' /home/tpkg-lease
+tpkg upgrade repo repo.pem
+[ "$(/usr/share/tpkg-app/probe --probe)" = 'native packaged ELF' ]
+echo resume > /home/tpkg-continue
+wait "$old"
+grep -q 'old image resumed' /home/tpkg-lease
+[ "$(cat /usr/share/tpkg-app/value)" = version2 ]
+[ "$(cat /etc/tpkg-test.conf)" = edited ]
+[ "$(cat /etc/tpkg-test.conf.tpkg-new)" = vendor2 ]
+tpkg remove app
+[ -f /etc/tpkg-test.conf ]
+[ ! -e /etc/tpkg-test.conf.tpkg-new ]
+tpkg purge app
+[ ! -e /etc/tpkg-test.conf ]
+tpkg remove example
+tpkg install bad-object repo.pem app && exit 6
+[ ! -e /usr/share/tpkg-app/value ]
+tpkg install repo repo.pem app
+[ "$(cat /usr/share/tpkg-example/value)" = library ]
+[ "$(cat /usr/share/tpkg-app/value)" = version2 ]
+tpkg autoremove
+[ -f /usr/share/tpkg-example/value ]
+tpkg remove app
+tpkg autoremove
+[ ! -e /usr/share/tpkg-example/value ]
+tpkg purge app
+/usr/bin/tpkg-interrupt
+tpkg autoremove --dry-run
+tpkg owner /usr/share/tpkg-interrupted/191 && exit 8
+tpkg repair
+tpkg repair
+[ "$(tpkg owner /usr/share/tpkg-interrupted/191)" = interrupted ]
+[ "$(cat /usr/share/tpkg-interrupted/000)" = replayed ]
+[ "$(cat /usr/share/tpkg-interrupted/191)" = replayed ]
+tpkg remove interrupted
+echo 'tpkg: local and signed repository transactions passed'
+""")
+
+
+@contextmanager
+def repository_server(work, overlay):
+    fixtures = overlay / 'usr/share/tpkg-test'
+    cert, key = work / 'https.pem', work / 'https.key'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+                    '-subj', '/CN=Tunix package fixture', '-addext', 'subjectAltName=IP:10.0.2.2',
+                    '-keyout', key, '-out', cert], check=True, capture_output=True)
+    ca = overlay / 'etc/ssl/certs/ca-certificates.crt'
+    with ca.open('ab') as store:
+        store.write(b'\n' + cert.read_bytes())
+
+    class QuietHandler(SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+    handler = partial(QuietHandler, directory=str(fixtures / 'repo'))
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        script = fixtures / 'install-test.sh'
+        script.write_text(script.read_text().replace(
+            'tpkg install repo repo.pem app', f'tpkg install https://10.0.2.2:{server.server_port} repo.pem app'))
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def exercise(qmp, serial):
+    guest_command(qmp, serial, 'tpkg init-db',
+                  f'tpkg: WAL database ready at {WAL_DB}')
+    guest_command(qmp, serial, 'tpkg init-db',
+                  f'tpkg: WAL database ready at {WAL_DB}')
+    text = guest_command(qmp, serial, '/usr/bin/tpkg-smoke', 'tpkg native prerequisites passed')
+    if 'tpkg: WAL readers, checkpoint and process recovery passed' not in text:
+        raise RuntimeError('tpkg WAL fixture did not finish')
+    print('PASS: native POSIX locks, SQLite rollback/WAL, zstd/libarchive and libsolv')
+    return text
+
+
+def crash_point(qmp, serial):
+    start = serial.stat().st_size
+    Keyboard(qmp).type_text('/usr/bin/tpkg-smoke wal-crash\n')
+    wait_for_output(serial, start, lambda text: 'tpkg: WAL ready for abrupt VM stop' in text)
+
+
+def wait_for_output(serial, start, ready, process=None):
+    deadline = time.monotonic() + 90
+    text = ''
+    while time.monotonic() < deadline and (process is None or process.poll() is None):
+        if serial.exists():
+            text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+        if ready(text):
+            return
+        if 'tpkg fixture failure:' in text or '[panic]' in text:
+            break
+        time.sleep(.05)
+    raise RuntimeError('tpkg guest output missing: ' + text[-3000:])
+
+
+def verify(raw, *, checkpointed=False):
+    with tempfile.TemporaryDirectory(prefix='tpkg-db-') as temp:
+        database = Path(temp) / 'db'
+
+        def dump(guest, host):
+            subprocess.run(['debugfs', '-R', f'dump {guest} {host}', str(raw)],
+                           check=True, capture_output=True)
+            if not host.is_file():
+                raise RuntimeError(f'Cannot extract {guest} from test image')
+
+        if not checkpointed:
+            dump(DATABASE, database)
+            inspect(database, 2)
+            database.unlink()
+        dump(WAL_DB, database)
+        # Read the main file first so the test proves the commit is only in WAL.
+        inspect(database, 4 if checkpointed else 3, immutable=True)
+        if not checkpointed:
+            wal = database.with_name('db-wal')
+            dump(WAL_DB + '-wal', wal)
+            assert wal.stat().st_size > 32, 'missing WAL frames on crashed disk'
+            inspect(database, 4)
+            print('PASS: Linux SQLite recovered WAL from the crashed ext2 image')
+        else:
+            print('PASS: host verified the database checkpointed by the rebooted Tunix guest')
+
+
+def inspect(path, version, *, immutable=False):
+    uri = path.as_uri() + ('?immutable=1' if immutable else '?mode=rw')
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert db.execute('SELECT COUNT(*), MIN(version), MAX(version) FROM installed').fetchone() == (
+            24, version, version)
+
+
+def check_before_reboot(raw, disk, report):
+    # Ext2 marks writable mounts dirty. Tunix expects a normal offline check
+    # before readmitting the volume after power loss. Keep the crash copy intact.
+    with tempfile.TemporaryDirectory(prefix='tpkg-fsck-') as temp:
+        checked = shutil.copyfile(raw, Path(temp) / 'root.raw')
+        result = subprocess.run(['e2fsck', '-fp', checked], capture_output=True)
+        report.write_bytes(result.stdout + result.stderr)
+        if result.returncode not in (0, 1):
+            raise RuntimeError('Offline ext2 check failed before the WAL recovery boot')
+        with checked.open('rb') as source, disk.open('r+b') as target:
+            target.seek(2048 * 512)
+            shutil.copyfileobj(source, target)
+
+
+def reboot(command, qmp, qtest, serial, nic):
+    # Reuse the checked crash disk with its original database and sidecars.
+    serial = serial.with_suffix('.wal-reboot.serial')
+    serial.unlink(missing_ok=True)
+    qmp.unlink(missing_ok=True)
+    qtest.unlink(missing_ok=True)
+    command = command.copy()
+    command[command.index('-serial') + 1] = f'file:{serial}'
+    command[command.index('-trace') + 1] = f'enable=ide_bus_exec_cmd,file={serial.with_suffix(".trace")}'
+    with serial.with_suffix('.stderr').open('w') as errors:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=errors, stderr=errors)
+        try:
+            configure(qtest, True, ports=(3, 5) if nic else (5,))
+            qmp_commands(qmp, [('cont', {})])
+            wait_for_output(serial, 0, has_shell_prompt, process)
+            guest_command(qmp, serial, '/usr/bin/tpkg-smoke wal-recover',
+                          'tpkg: recovered WAL after abrupt VM stop')
+            guest_command(qmp, serial, '/bin/sh /usr/share/tpkg-test/install-test.sh',
+                          'tpkg: local and signed repository transactions passed')
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)

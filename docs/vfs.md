@@ -118,6 +118,22 @@ their persisted timestamps.
 
 ## File and process semantics
 
+Regular files support process-owned advisory byte-range locks via
+`fcntl(F_GETLK/F_SETLK/F_SETLKW)`. These locks identify the VFS inode and
+process incarnation. Hardlink aliases share the same lock state. A conflicting
+nonblocking request returns EAGAIN. Blocked requests park interruptibly, and
+detected wait cycles return EDEADLK. Ranges support SEEK_SET/CUR/END, backwards
+lengths and zero-length locks through future EOF. Access mode and the descriptor's
+LOCK right govern acquisition.
+
+Closing any descriptor for the inode, including a dup2 replacement or a
+close-on-exec descriptor, releases that process's locks on the inode. Fork
+does not inherit locks. Independently shared CLONE_FILES tables release locks
+associated with that table when a slot closes. Descriptors retained across exec
+preserve their locks. Exit releases the process's locks regardless of table
+sharing. The registry is bounded to 2,048 ranges and 128 simultaneous waiters.
+Exhaustion returns ENOLCK. Ordinary IO continues under advisory locking.
+
 Libc supplies open/openat, read/write, close, dup/dup2, fcntl, stat/fstat/fstatat,
 lseek, chdir/fchdir/getcwd and opendir/readdir/rewinddir/closedir/dirfd. Directory
 reads use a tunix fixed-record getdents extension internally; ordinary read on

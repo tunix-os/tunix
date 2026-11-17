@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--terminal-tools', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
+    parser.add_argument('--tpkg-tools', action='store_true')
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
     parser.add_argument('--vendor', choices=('amd', 'intel'), default='amd')
     parser.add_argument('--vim', action='store_true')
@@ -31,7 +32,7 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools, args.tpkg_tools)) > 1:
         parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
@@ -71,7 +72,25 @@ def main():
                                          'https-uefi-results' if args.uefi else 'https-results')),
                     *(['--uefi'] if args.uefi else [])], check=True)
         return
-    if args.utilities:
+    if args.tpkg_tools:
+        import tpkg_fixture
+        with tempfile.TemporaryDirectory(prefix='tpkg-root-', dir=build) as work:
+            work = Path(work)
+            overlay = work / 'packages'
+            shutil.copytree(build / 'ports-root', overlay, symlinks=True)
+            tpkg_fixture.prepare(work, overlay)
+            with tpkg_fixture.repository_server(work, overlay):
+                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+                                  packages=overlay, network='user', size_mb=256)
+                subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
+                                '--shell-kind', 'busybox', '--one-disk', '--nic', '--tpkg-tools',
+                                '--transport', args.transport, '--vendor', args.vendor,
+                                '--root-source', str(root), '--executables', str(vm / 'userspace'),
+                                '--disk', str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
+                                '--output', str(vm / ('tpkg-uefi-results' if args.uefi else 'tpkg-results')),
+                                *(['--uefi'] if args.uefi else [])], check=True)
+        return
+    elif args.utilities:
         import userland_fixture
         with tempfile.TemporaryDirectory(prefix='wave3-root-', dir=build) as work:
             overlay = Path(work) / 'packages'

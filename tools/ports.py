@@ -509,6 +509,21 @@ class Ports:
                  *[key + '=' + environment.get(key, '')
                    for key in ('CC', 'CPPFLAGS', 'CFLAGS', 'LDFLAGS')],
                  *recipe.get('configure_args', [])])
+        elif system == 'cmake':
+            # Cross-configure with the SDK, and search for headers and
+            # libraries only in the isolated dependency view.
+            run(['cmake', '-S', str(source), '-B', '.', '-G', 'Unix Makefiles',
+                 '-DCMAKE_SYSTEM_NAME=Tunix', '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
+                 '-DCMAKE_AR=' + str(view / 'bin' / environment['AR']),
+                 '-DCMAKE_RANLIB=' + str(view / 'bin' / environment['RANLIB']),
+                 '-DCMAKE_FIND_ROOT_PATH=' + environment['TUNIX_SYSROOT'],
+                 '-DCMAKE_PREFIX_PATH=/usr',
+                 '-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER',
+                 '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY',
+                 '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY',
+                 '-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY',
+                 '-DCMAKE_INSTALL_PREFIX=/usr', '-DCMAKE_INSTALL_LIBDIR=lib',
+                 *recipe.get('configure_args', [])])
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
@@ -561,6 +576,16 @@ class Ports:
                             build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
                             dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
                             files=files)
+            for field in ('runtime_requirements', 'provides', 'conflicts', 'replaces', 'config_files'):
+                if field not in recipe:
+                    continue
+                values = recipe[field]
+                if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+                    raise ValueError('invalid package metadata ' + field)
+                if field == 'config_files':
+                    if any(files.get(v, {}).get('kind') != 'file' for v in values):
+                        raise ValueError('config_files must name regular payload files')
+                manifest['runtime_dependencies' if field == 'runtime_requirements' else field] = values
             if self.cache:
                 artifact = self.cache.publish(manifest, payload, bool(sdk['target']))
                 print('Published tpkg: ' + str(self.cache.blob(artifact)))

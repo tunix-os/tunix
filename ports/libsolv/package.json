@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "name": "libsolv",
+  "package_version": "0.7.35",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/openSUSE/libsolv/tar.gz/refs/tags/0.7.35",
+    "sha256": "e6ef552846f908beb3bbf6ca718b6dd431bd8a281086d82af9a6d2a3ba919be5"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "cmake",
+    "patch"
+  ],
+  "build_system": "cmake",
+  "runtime_dependencies": [
+    "zlib"
+  ],
+  "configure_args": [
+    "-DDISABLE_SHARED=ON",
+    "-DWITHOUT_COOKIEOPEN=ON"
+  ],
+  "make_args": [
+    "libsolv"
+  ],
+  "install_files": [
+    {
+      "from": "src/libsolv.a",
+      "to": "usr/lib/libsolv.a"
+    },
+    {
+      "from": "src/bitmap.h",
+      "to": "usr/include/solv/bitmap.h",
+      "source": true
+    },
+    {
+      "from": "src/evr.h",
+      "to": "usr/include/solv/evr.h",
+      "source": true
+    },
+    {
+      "from": "src/hash.h",
+      "to": "usr/include/solv/hash.h",
+      "source": true
+    },
+    {
+      "from": "src/policy.h",
+      "to": "usr/include/solv/policy.h",
+      "source": true
+    },
+    {
+      "from": "src/poolarch.h",
+      "to": "usr/include/solv/poolarch.h",
+      "source": true
+    },
+    {
+      "from": "src/poolvendor.h",
+      "to": "usr/include/solv/poolvendor.h",
+      "source": true
+    },
+    {
+      "from": "src/pool.h",
+      "to": "usr/include/solv/pool.h",
+      "source": true
+    },
+    {
+      "from": "src/poolid.h",
+      "to": "usr/include/solv/poolid.h",
+      "source": true
+    },
+    {
+      "from": "src/pooltypes.h",
+      "to": "usr/include/solv/pooltypes.h",
+      "source": true
+    },
+    {
+      "from": "src/queue.h",
+      "to": "usr/include/solv/queue.h",
+      "source": true
+    },
+    {
+      "from": "src/solvable.h",
+      "to": "usr/include/solv/solvable.h",
+      "source": true
+    },
+    {
+      "from": "src/solver.h",
+      "to": "usr/include/solv/solver.h",
+      "source": true
+    },
+    {
+      "from": "src/solverdebug.h",
+      "to": "usr/include/solv/solverdebug.h",
+      "source": true
+    },
+    {
+      "from": "src/repo.h",
+      "to": "usr/include/solv/repo.h",
+      "source": true
+    },
+    {
+      "from": "src/repodata.h",
+      "to": "usr/include/solv/repodata.h",
+      "source": true
+    },
+    {
+      "from": "src/repo_solv.h",
+      "to": "usr/include/solv/repo_solv.h",
+      "source": true
+    },
+    {
+      "from": "src/repo_write.h",
+      "to": "usr/include/solv/repo_write.h",
+      "source": true
+    },
+    {
+      "from": "src/util.h",
+      "to": "usr/include/solv/util.h",
+      "source": true
+    },
+    {
+      "from": "src/selection.h",
+      "to": "usr/include/solv/selection.h",
+      "source": true
+    },
+    {
+      "from": "src/strpool.h",
+      "to": "usr/include/solv/strpool.h",
+      "source": true
+    },
+    {
+      "from": "src/dirpool.h",
+      "to": "usr/include/solv/dirpool.h",
+      "source": true
+    },
+    {
+      "from": "src/knownid.h",
+      "to": "usr/include/solv/knownid.h",
+      "source": true
+    },
+    {
+      "from": "src/transaction.h",
+      "to": "usr/include/solv/transaction.h",
+      "source": true
+    },
+    {
+      "from": "src/rules.h",
+      "to": "usr/include/solv/rules.h",
+      "source": true
+    },
+    {
+      "from": "src/problems.h",
+      "to": "usr/include/solv/problems.h",
+      "source": true
+    },
+    {
+      "from": "src/chksum.h",
+      "to": "usr/include/solv/chksum.h",
+      "source": true
+    },
+    {
+      "from": "src/dataiterator.h",
+      "to": "usr/include/solv/dataiterator.h",
+      "source": true
+    },
+    {
+      "from": "src/solvversion.h",
+      "to": "usr/include/solv/solvversion.h",
+      "source": false
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE.BSD",
+      "{destdir}/usr/share/licenses/libsolv/LICENSE.BSD"
+    ]
+  ]
+}

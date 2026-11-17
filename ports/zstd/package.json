@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "name": "zstd",
+  "package_version": "1.5.7",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
+    "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "patch"
+  ],
+  "build_system": "make",
+  "make_args": [
+    "-C",
+    "lib",
+    "libzstd.a",
+    "ZSTD_LEGACY_SUPPORT=0"
+  ],
+  "install_files": [
+    {
+      "from": "lib/libzstd.a",
+      "to": "usr/lib/libzstd.a"
+    },
+    {
+      "from": "lib/zstd.h",
+      "to": "usr/include/zstd.h"
+    },
+    {
+      "from": "lib/zstd_errors.h",
+      "to": "usr/include/zstd_errors.h"
+    },
+    {
+      "from": "lib/zdict.h",
+      "to": "usr/include/zdict.h"
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/zstd/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/zstd/COPYING"
+    ]
+  ]
+}

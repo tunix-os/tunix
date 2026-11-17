@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "tpkg",
+  "source": {"kind": "local", "path": "userspace/tools/tpkg"},
+  "build_system": "make",
+  "host_tools": ["make", "install"],
+  "build_dependencies": ["sqlite", "libarchive", "libsolv"],
+  "runtime_dependencies": ["curl", "ca-certificates", "openssl"]
+}

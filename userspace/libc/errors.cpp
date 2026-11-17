@@ -114,6 +114,9 @@ extern "C" char* strerror(int error) {
     case ENAMETOOLONG:
         message = "File name too long";
         break;
+    case ENOLCK:
+        message = "No locks available";
+        break;
     case ENOSYS:
         message = "Function not implemented";
         break;

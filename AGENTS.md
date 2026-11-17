@@ -1541,6 +1541,21 @@ live/canonical counters without forcing writeback. CPU counts come from readonly
 auxiliary metadata independently of TSC qualification; they confer no affinity
 authority. Preserve kernel GPR-only code and optional libc IFUNC/SIMD dispatch.
 
+Native tpkg transaction, repository and record-lock contracts live in docs/tpkg.md
+and docs/vfs.md. Publish staged inodes after the durable intent and retain their
+staging links through replay. Finalize package inventory after filesystem
+synchronization. Verify the signed catalog, length and object digest before
+installation. Preserve unmanaged paths until image inventory registration.
+Run test-tpkg-tools[-uefi] on disposable images. The fixture verifies actual
+SQLite rollback, WAL reader snapshots and checkpoints, writer exclusion, process
+and VM crash recovery, archive decoding, solver decisions and record-lock
+lifecycle. Tpkg initializes its local ext2 database in WAL mode with FULL
+synchronization. Preserve SQLite's real POSIX locking, file-backed shared
+mappings and fsync. Files::lock precedes the record-lock registry. Release both locks before
+waking a waiter or using any file backend. Keep lock ownership bound to the
+process incarnation and canonical inode when descriptors alias or exec changes
+the table.
+
 ## Native Bash port
 
 Read `docs/bash-port.md` for the accepted scope and current status. `make bash-source`

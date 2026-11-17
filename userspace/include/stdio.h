@@ -5,6 +5,7 @@
 
 #define EOF (-1)
 #define BUFSIZ 4096
+#define FILENAME_MAX TU_PATH_MAX
 #define _IOFBF 0
 #define _IOLBF 1
 #define _IONBF 2

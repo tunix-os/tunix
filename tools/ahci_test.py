@@ -416,7 +416,7 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget or args.dhcp_peer or args.https_tools:
+        if args.httpget or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
             command[-1] += ',netdev=httpwire'
             command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
             if args.httpget_profile or args.httpget_capture:
@@ -552,7 +552,10 @@ def run(args):
                                     from qemu_affinity import pin_helpers, verify_affinity
                                     pin_helpers(process, affinity)
                                     affinity['measurement_start'] = verify_affinity(process, affinity)
-                                if args.storage_tools:
+                                if args.tpkg_tools:
+                                    import tpkg_fixture
+                                    observed = tpkg_fixture.exercise(qmp, serial)
+                                elif args.storage_tools:
                                     import storage_fixture
                                     observed = storage_fixture.exercise(qmp, serial)
                                 elif args.wave7_tools:
@@ -594,7 +597,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.vim and not args.https_tools:
+                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -634,6 +637,8 @@ def run(args):
                             if args.fsbench_crash:
                                 import httpget_fixture
                                 httpget_fixture.crash_point(qmp, serial)
+                            if args.tpkg_tools:
+                                tpkg_fixture.crash_point(qmp, serial)
                             break
                     time.sleep(.05)
                 else:
@@ -714,6 +719,9 @@ def run(args):
                                 assert checked.returncode == 0, 'repaired filesystem inconsistent'
                             else:
                                 assert result.returncode == 0, 'writable filesystem consistency failure'
+                            if args.tpkg_tools:
+                                import tpkg_fixture
+                                tpkg_fixture.verify(raw)
                             if args.wave7_tools:
                                 import wave7_fixture
                                 wave7_fixture.verify(raw)
@@ -764,6 +772,14 @@ def run(args):
                 if args.profile == 'normal' and not args.production:
                     trace = (args.output / (label + '.trace')).read_text()
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
+                if args.tpkg_tools:
+                    tpkg_fixture.check_before_reboot(raw, data[0],
+                                                     args.output / (label + '.wal-reboot.fsck.txt'))
+                    tpkg_fixture.reboot(command, qmp, qtest, serial, args.nic)
+                    with tempfile.TemporaryDirectory(prefix='tpkg-reboot-') as recovered:
+                        root = Path(recovered) / 'root.raw'
+                        root.write_bytes(data[0].read_bytes()[2048 * 512:])
+                        tpkg_fixture.verify(root, checkpointed=True)
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
                 elif args.profile in ('ext2-write','root'):
@@ -834,6 +850,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
+    parser.add_argument('--tpkg-tools', action='store_true')
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
     parser.add_argument('--https-benchmark', action='store_true')
@@ -872,7 +889,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim or args.wave7_tools or args.storage_tools
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim or args.wave7_tools or args.storage_tools or args.tpkg_tools
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

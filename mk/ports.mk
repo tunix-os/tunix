@@ -107,3 +107,8 @@ STORAGE_TEST_VENDOR ?= $(IOMMU_TEST_VENDOR)
 test-storage-tools test-storage-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port storage-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --storage-tools --transport "$(STORAGE_TEST_TRANSPORT)" --vendor "$(STORAGE_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)
+
+.PHONY: test-tpkg-tools test-tpkg-tools-uefi
+test-tpkg-tools test-tpkg-tools-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --exact --port tpkg-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --tpkg-tools $(if $(filter %-uefi,$@),--uefi)

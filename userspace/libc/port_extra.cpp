@@ -107,6 +107,18 @@ int gethostname(char* output, size_t capacity) {
     return 0;
 }
 
+div_t div(int numerator, int denominator) {
+    return {numerator / denominator, numerator % denominator};
+}
+
+ldiv_t ldiv(long numerator, long denominator) {
+    return {numerator / denominator, numerator % denominator};
+}
+
+lldiv_t lldiv(long long numerator, long long denominator) {
+    return {numerator / denominator, numerator % denominator};
+}
+
 int abs(int value) {
     return value < 0 ? -value : value;
 }

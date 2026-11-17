@@ -1,0 +1,7 @@
+--- a/autosetup/autosetup-config.sub
++++ b/autosetup/autosetup-config.sub
+@@ -2006,3 +2006,3 @@
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \

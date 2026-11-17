@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "libarchive",
+  "package_version": "3.8.11",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz",
+    "sha256": "a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "patch"
+  ],
+  "runtime_dependencies": [
+    "zstd",
+    "openssl"
+  ],
+  "configure_args": [
+    "--disable-shared",
+    "--disable-bsdtar",
+    "--disable-bsdcpio",
+    "--disable-bsdcat",
+    "--disable-bsdunzip",
+    "--disable-acl",
+    "--disable-xattr",
+    "--without-expat",
+    "--without-xml2",
+    "--without-iconv",
+    "--without-lz4",
+    "--without-lzo2",
+    "--without-libb2",
+    "--without-nettle",
+    "--without-mbedtls",
+    "--without-md",
+    "--with-zstd",
+    "--without-bz2lib",
+    "--without-lzma",
+    "--without-zlib"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libarchive/COPYING"
+    ]
+  ]
+}

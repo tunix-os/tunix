@@ -1,0 +1,7 @@
+--- a/build/autoconf/config.sub
++++ b/build/autoconf/config.sub
+@@ -2006,3 +2006,3 @@
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
