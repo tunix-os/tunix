@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real source preparation, dependency caches and package ownership."""
 import hashlib
+import gzip
 import io
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from ports import Ports, inventory, merge
+from ports import Ports, inventory, merge, generate_info_index
 
 
 def rejected(operation, exception=ValueError):
@@ -148,6 +149,73 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     destination2.mkdir()
     (destination2 / 'usr').symlink_to(base / 'elsewhere')
     rejected(lambda: merge(payload, destination2))
+
+    # Per-package Info menus differ legitimately. Assemble manual payloads,
+    # regenerate their shared menu, and retain strict conflicts elsewhere.
+    info_root = base / 'info-root'
+    info_root.mkdir()
+    ownership = {}
+    for name in ('alpha', 'beta'):
+        package = base / ('info-' + name)
+        info = package / 'usr/share/info'
+        info.mkdir(parents=True)
+        (info / 'dir').write_text('package-local menu for ' + name)
+        (info / (name + '.info')).write_text(
+            'INFO-DIR-SECTION Tunix tests\nSTART-INFO-DIR-ENTRY\n'
+            f'* {name}: ({name}). Test manual.\nEND-INFO-DIR-ENTRY\n'
+            f'\x1f\nFile: {name}.info, Node: Top\nTest manual.\n')
+        merge(package, info_root, ownership, name, skip_info_index=True)
+    compressed = info_root / 'usr/share/info/gamma.info.gz'
+    compressed.write_bytes(gzip.compress(
+        b'INFO-DIR-SECTION Tunix tests\nSTART-INFO-DIR-ENTRY\n'
+        b'* gamma: (gamma). Compressed manual.\nEND-INFO-DIR-ENTRY\n'
+        b'\x1f\nFile: gamma.info, Node: Top\nCompressed manual.\n', mtime=0))
+    (info_root / 'usr/share/info/gamma.info-1').write_text('split continuation without a header')
+    (info_root / 'usr/share/info/link.info').symlink_to('/nonexistent/target-side-manual')
+    assert not (info_root / 'usr/share/info/dir').exists()
+    generate_info_index(info_root, ownership)
+    menu = (info_root / 'usr/share/info/dir').read_bytes()
+    assert b'* alpha: (alpha).' in menu and b'* beta: (beta).' in menu and b'* gamma: (gamma).' in menu
+    assert b'package-local' not in menu
+    assert ownership['usr/share/info/dir'] == ['@generated:install-info']
+    assert (info_root / 'usr/share/info/dir').stat().st_mode & 0o777 == 0o644
+    # Root-image merging copies the already-assembled menu normally.
+    copy = base / 'info-copy'
+    copy.mkdir()
+    merge(info_root, copy)
+    assert (copy / 'usr/share/info/dir').read_bytes() == menu
+    # Neither an existing index nor a symlink supplied as a package menu can
+    # redirect the host tool or silently disable normal collision checks.
+    rejected(lambda: generate_info_index(info_root, ownership))
+    bad = base / 'info-bad/usr/share/info'
+    bad.mkdir(parents=True)
+    (bad / 'dir').symlink_to('/tmp/foreign-info-index')
+    rejected(lambda: merge(base / 'info-bad', info_root, skip_info_index=True))
+
+    redirected = base / 'info-redirected'
+    redirected.mkdir()
+    (redirected / 'usr').symlink_to(info_root / 'usr')
+    rejected(lambda: generate_info_index(redirected, {}))
+
+    for name, dependencies in (('infoalpha', ()), ('infobeta', ('infoalpha',))):
+        location, source, value = recipe(name, dependencies)
+        (source / 'manual.info').write_text(
+            'INFO-DIR-SECTION Integration\nSTART-INFO-DIR-ENTRY\n'
+            f'* {name}: ({name}). Integration manual.\nEND-INFO-DIR-ENTRY\n'
+            f'\x1f\nFile: {name}.info, Node: Top\nIntegration manual.\n')
+        (source / 'dir').write_text('generated per-package menu: ' + name)
+        value['install_files'] = [
+            dict(**{'from': 'manual.info'}, to=f'usr/share/info/{name}.info'),
+            dict(**{'from': 'dir'}, to='usr/share/info/dir')]
+        (location / 'package.json').write_text(json.dumps(value))
+    ports.execute('stage', ['infobeta'])
+    index = ports.build / 'ports-root/usr/share/info/dir'
+    assert b'* infoalpha:' in index.read_bytes() and b'* infobeta:' in index.read_bytes()
+    owner_map = json.loads((ports.build / 'ports-ownership.json').read_text())
+    assert owner_map['usr/share/info/dir'] == ['@generated:install-info']
+    # Replacing a selection regenerates the index without stale menu entries.
+    ports.execute('stage', ['infoalpha'])
+    assert b'* infoalpha:' in index.read_bytes() and b'* infobeta:' not in index.read_bytes()
 
     archive = base / 'source.tar.gz'
     with tarfile.open(archive, 'w:gz') as data:

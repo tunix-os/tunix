@@ -200,3 +200,11 @@ The SDK hosted/builtin policy follows [GCC's C dialect options](https://gcc.gnu.
 explicit freestanding opt-out and native static-runtime archives. The native
 SDK fixture also runs a static pthread/TLS/memory consumer, rather than only
 checking its ELF headers.
+
+
+GNU Info manuals share `/usr/share/info/dir`. Package assembly ignores each
+package's generated menu and uses the host `install-info` tool to generate one
+index from the installed primary `.info` manuals (including compressed manuals).
+Package ownership records mark this index as generated. Ordinary file/mode
+collisions remain errors; root-image staging copies the assembled index normally.
+Install `install-info` on the build host when selecting ports with Info manuals.

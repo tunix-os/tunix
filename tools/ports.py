@@ -76,7 +76,7 @@ def inventory(tree):
     return result
 
 
-def merge(payload, destination, owners=None, owner='package'):
+def merge(payload, destination, owners=None, owner='package', *, skip_info_index=False):
     """Merge a package into host staging, refusing conflicting content or modes.
 
     Parent symlinks are never install destinations. Absolute target symlinks
@@ -86,6 +86,10 @@ def merge(payload, destination, owners=None, owner='package'):
     owners = owners if owners is not None else {}
     for relative, entry in manifest.items():
         source, target = payload / relative, destination / relative
+        if skip_info_index and relative == 'usr/share/info/dir':
+            if entry['kind'] != 'file':
+                raise ValueError('package Info index must be a regular file')
+            continue  # Aggregate metadata is regenerated after all packages merge.
         for parent in target.parents:
             if parent == destination:
                 break
@@ -111,6 +115,37 @@ def merge(payload, destination, owners=None, owner='package'):
                 target.chmod(entry['mode'])
         owners.setdefault(relative, []).append(owner)
     return owners
+
+
+def generate_info_index(tree, owners):
+    """Build one shared Info menu from installed manuals, never package menus.
+
+    install-info is a host data tool. Only primary regular manuals are inputs;
+    split continuations and target symlinks must not become host file reads.
+    """
+    directory = tree / 'usr/share/info'
+    for path in (tree / 'usr', tree / 'usr/share', directory):
+        if path.is_symlink():
+            raise ValueError('Info index parent must not be a symlink: ' + str(path))
+    if not directory.is_dir():
+        return
+    manuals = sorted(path for path in directory.iterdir()
+                     if not path.is_symlink() and path.is_file()
+                     and re.fullmatch(r'.+\.info(?:\.(?:gz|bz2|xz))?', path.name))
+    if not manuals:
+        return
+    tool = shutil.which('install-info')
+    if not tool:
+        raise ValueError('missing build-host tool: install-info (required for Info indexes)')
+    index = directory / 'dir'
+    if os.path.lexists(index):
+        raise ValueError('Info index must be generated into a fresh assembly')
+    for manual in manuals:
+        subprocess.run([tool, '--dir-file=' + str(index), str(manual)], check=True,
+                       env=dict(os.environ, LC_ALL='C', LANGUAGE='C', TZ='UTC'), umask=0o022)
+    if index.exists():
+        index.chmod(0o644)
+        owners['usr/share/info/dir'] = ['@generated:install-info']
 
 
 def inventory_one(path):
@@ -332,7 +367,8 @@ class Ports:
         view.parent.mkdir(exist_ok=True)
         shutil.copytree(self.sdk, view, symlinks=True)
         for dependency in dependency_records:
-            merge(self.build / 'packages' / dependency['name'] / 'root', view / 'sysroot')
+            merge(self.build / 'packages' / dependency['name'] / 'root', view / 'sysroot',
+                  skip_info_index=True)
         environment = self.environment(recipe, directory, view)
         output = self.work / 'build' / (name + '-' + key[:20])
         if output.exists():
@@ -444,7 +480,9 @@ class Ports:
                     for path in target.rglob('*'):
                         owners[str(path.relative_to(assembled))] = ['@sdk']
                 for name in order:
-                    merge(self.build / 'packages' / name / 'root', assembled, owners, name)
+                    merge(self.build / 'packages' / name / 'root', assembled, owners, name,
+                          skip_info_index=True)
+                generate_info_index(assembled, owners)
                 if stage.exists():
                     shutil.rmtree(stage)
                 assembled.rename(stage)
