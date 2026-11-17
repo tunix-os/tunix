@@ -1,8 +1,8 @@
 # Reboot and shutdown
 
 `reboot` immediately requests an ACPI reset. `shutdown` immediately requests ACPI
-S5 (soft off). Both accept no arguments, require effective UID 0 outside capability
-mode, and are Tunix utilities rather than BusyBox applets. They are available in
+S5 (soft off). Both take no arguments. The kernel admits unconfined effective
+root in ordinary processes and signed init. They are available in
 embedded `/bin` and newly created ext2 roots. Existing disk images are preserved;
 use `/recovery/bin/reboot` or `/recovery/bin/shutdown` there, or copy the new tools
 from `/recovery/bin` into the disk root.

@@ -67,12 +67,12 @@ int policy(bool& autologin) {
     return EINVAL;
 }
 
-[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index, int storage) {
+[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index, int storage, int admission) {
     // Duplicate all inputs before closing or renumbering: source numbers may
     // overlap the destination layout. Only connect-only directories survive.
-    const int sources[]{nic, compatibility, scope, storage};
-    int saved[4]{-1, -1, -1, -1};
-    for (unsigned i = 0; i < 4; ++i)
+    const int sources[]{nic, compatibility, scope, storage, admission};
+    int saved[5]{-1, -1, -1, -1, -1};
+    for (unsigned i = 0; i < 5; ++i)
         if (sources[i] >= 0 && (saved[i] = fcntl(sources[i], F_DUPFD_CLOEXEC, 32)) < 0)
             _exit(1);
     char device[] = "/dev/tty0";
@@ -84,9 +84,9 @@ int policy(bool& autologin) {
         if (dup2(terminal, fd) != fd)
             _exit(1);
     for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
-        if (fd != saved[0] && fd != saved[1] && fd != saved[2] && fd != saved[3])
+        if (fd != saved[0] && fd != saved[1] && fd != saved[2] && fd != saved[3] && fd != saved[4])
             close(fd);
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < 5; ++i)
         if (saved[i] >= 0 &&
             (dup2(saved[i], int(i + 3)) != int(i + 3) || fcntl(int(i + 3), F_SETFD, 0)))
             _exit(1);
@@ -96,8 +96,9 @@ int policy(bool& autologin) {
     char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", term[] = "TERM=tunix";
     char users[] = "TUNIX_USER_FD=5", ethernet[] = "TUNIX_ETHERNET_FD=3",
          compat[] = "TUNIX_COMPAT_FD=4", disk[] = "TUNIX_STORAGE_FD=6";
-    char* environment[7]{path, term, users, nullptr, nullptr, nullptr, nullptr};
-    unsigned count = 3;
+    char admitted[] = "TUNIX_LOGIN_NOTIFY_FD=7";
+    char* environment[8]{path, term, users, admitted};
+    unsigned count = 4;
     if (nic >= 0)
         environment[count++] = ethernet;
     if (compatibility >= 0)
@@ -130,16 +131,24 @@ bool Manager::start(int nic, int compatibility) {
 
 void Manager::spawn(unsigned index) {
     auto& console = consoles_[index];
-    if (!running_ || console.child >= 0 || now() < console.retry)
+    if (!running_ || console.child >= 0 || console.closing || now() < console.retry)
         return;
+    int endpoints[2];
+    if (pipe2(endpoints, O_NONBLOCK | O_CLOEXEC)) {
+        console.retry = now() + 1000000000;
+        return;
+    }
     console.child = fork();
     if (!console.child)
-        worker(users_.scope(), nic_, compatibility_, autologin_, index, storage_running_ ? storage_.scope() : -1);
+        worker(users_.scope(), nic_, compatibility_, autologin_, index, storage_running_ ? storage_.scope() : -1, endpoints[1]);
+    close(endpoints[1]);
     if (console.child < 0) {
+        close(endpoints[0]);
         console.retry = now() + 1000000000;
         perror("init login fork");
         return;
     }
+    console.admission = endpoints[0];
     struct tunix_process_query query{};
     query.version = TU_PROCESS_INFO_VERSION;
     query.bytes = sizeof(query);
@@ -153,51 +162,49 @@ void Manager::spawn(unsigned index) {
     }
 }
 
-void Manager::retire(uint64_t identity) {
-    if (!running_ || !identity)
-        return;
-    service::users::Client client;
-    if (client.connect(users_.scope()))
+void Manager::reconcile(Console& console) {
+    if (!running_ || now() < console.reconcile_after)
         return;
     tunix_user_request request{};
-    request.operation = TU_USER_SESSION_CLOSE;
-    request.session_record.identity = identity;
-    tunix_user_reply reply{};
-    if (client.call(request, reply) || (reply.error && reply.error != ENOENT))
-        printf("init: login roster retirement deferred\n");
-}
-
-void Manager::restore(unsigned index) {
-    auto& console = consoles_[index];
-    if (console.child < 0 || !console.incarnation)
+    if (console.closing) {
+        request.operation = TU_USER_SESSION_CLOSE;
+        request.session_record.identity = console.closing;
+    } else if (console.restore_pending && console.child >= 0) {
+        // The worker writes a single record after admission, then closes the
+        // pipe before handing control to the shell. This also covers a provider
+        // dying between SESSION_OPEN and the worker's next instruction.
+        if (!console.admitted.identity) {
+            if (console.admission < 0)
+                return;
+            tunix_user_session record{};
+            const auto bytes = read(console.admission, &record, sizeof(record));
+            if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) {
+                console.reconcile_after = now() + 1000000000;
+                return;
+            }
+            close(console.admission);
+            console.admission = -1;
+            if (bytes != sizeof(record) || record.identity != console.incarnation ||
+                record.pid != console.child) {
+                console.restore_pending = false;
+                return;
+            }
+            console.admitted = record;
+        }
+        request.operation = TU_USER_SESSION_RESTORE;
+        request.session_record = console.admitted;
+    } else {
         return;
-    tunix_login_query query{};
-    query.version = TUNIX_LOGIN_VERSION;
-    query.size = sizeof(query);
-    query.pid = console.child;
-    query.process = console.incarnation;
-    if (tunix_login_inspect(&query) || !query.login.identity)
-        return;
+    }
     service::users::Client client;
-    if (client.connect(users_.scope()))
-        return;
-    tunix_user_request request{};
-    request.operation = TU_USER_SESSION_RESTORE;
-    request.session_record = {query.login.identity,
-                              query.login.terminal,
-                              query.login.generation,
-                              0,
-                              console.child,
-                              query.login.uid,
-                              {},
-                              {},
-                              {}};
-    strcpy(request.session_record.name, query.login.name);
-    strcpy(request.session_record.terminal_name, "tty0");
-    request.session_record.terminal_name[3] += index;
     tunix_user_reply reply{};
-    if (client.call(request, reply) || reply.error)
-        printf("init: live login roster restoration failed\n");
+    if (client.connect(users_.scope(), 100) || client.call(request, reply, 100) ||
+        (reply.error && !(console.closing && reply.error == ENOENT))) {
+        console.reconcile_after = now() + 1000000000;
+        return;
+    }
+    console.closing = 0;
+    console.restore_pending = false;
 }
 
 void Manager::collected(int pid, int status) {
@@ -219,7 +226,13 @@ void Manager::collected(int pid, int status) {
     for (auto& console : consoles_) {
         if (pid != console.child)
             continue;
-        retire(console.incarnation);
+        console.closing = console.incarnation;
+        console.reconcile_after = 0;
+        console.admitted = {};
+        console.restore_pending = false;
+        if (console.admission >= 0)
+            close(console.admission);
+        console.admission = -1;
         console.child = -1;
         console.incarnation = 0;
         console.retry = now() + 1000000000;
@@ -232,6 +245,11 @@ void Manager::collected(int pid, int status) {
 void Manager::tick() {
     if (!managed_ || !configured_ || now() < retry_)
         return;
+    constexpr uint64_t healthy_interval = 60000000000ull;
+    if (running_ && now() - started_ >= healthy_interval)
+        attempts_ = 0;
+    if (storage_running_ && now() - storage_started_ >= healthy_interval)
+        storage_attempts_ = 0;
     if (!running_) {
         if (attempts_ == 3)
             return;
@@ -242,8 +260,9 @@ void Manager::tick() {
             return;
         }
         running_ = true;
-        for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
-            restore(i);
+        started_ = now();
+        for (auto& console : consoles_)
+            console.restore_pending = console.child >= 0;
         printf("init: signed account service ready; %s\n",
                autologin_ ? "explicit root autologin" : "authenticated login");
     }
@@ -255,12 +274,15 @@ void Manager::tick() {
             storage_retry_ = now() + 5000000000;
             printf("init: storage broker startup failed error=%d attempt=%u\n", error, storage_attempts_);
         } else {
+            storage_started_ = now();
             storage_running_ = true;
             printf("init: signed storage broker ready; scoped kernel IO\n");
         }
     }
     // Control-plane discovery shares init's existing maintenance cadence. No
     // per-byte RPC, new polling thread or permanent per-VT worker is introduced.
+    for (auto& console : consoles_)
+        reconcile(console);
     const long visited = tunix_terminal_service(TU_TERMINAL_VT_VISITED, nullptr);
     if (visited > 0)
         for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)

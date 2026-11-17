@@ -28,6 +28,11 @@ uint32_t stop, ready;
 int explicit_lock_busy;
 uint32_t closing_fork_ready;
 
+void* flush_all(void*) {
+    check(!fflush(nullptr), "blocked global flush completed");
+    return nullptr;
+}
+
 void* try_stream(void* pointer) {
     auto* file = static_cast<FILE*>(pointer);
     explicit_lock_busy = ftrylockfile(file);
@@ -178,6 +183,8 @@ extern "C" void libc_stdio_tests() {
     while (!__atomic_load_n(&closing_fork_ready, __ATOMIC_ACQUIRE))
         sched_yield();
     usleep(10000);
+    auto* unrelated = fopen("/dev/null", "w");
+    check(unrelated && !fclose(unrelated), "unrelated open while fork waits for stream");
     check(!fclose(file), "close retires explicit nesting before registry withdrawal");
     check(!pthread_join(contender, nullptr), "fork completes after close");
     check(read(descriptors[0], explicit_bytes, sizeof(explicit_bytes)) == 5 &&
@@ -273,14 +280,24 @@ extern "C" void libc_stdio_tests() {
     output = fdopen(descriptors[1], "w");
     check(output && fwrite("retry", 1, 5, output) == 5, "buffer pending suffix");
     check(fflush(output) == EOF && ferror(output) && errno == EAGAIN, "flush error");
+    clearerr(output);
+    check(!fcntl(descriptors[1], F_SETFL, 0), "restore blocking output");
+    check(!pthread_create(&contender, nullptr, flush_all, nullptr), "start global pipe flush");
+    // Observe the walker holding this full pipe before trying the registry.
+    // Only this thread can drain the pipe and let the walk advance.
+    while (!ftrylockfile(output)) {
+        funlockfile(output);
+        sched_yield();
+    }
+    unrelated = fopen("/dev/null", "w");
+    check(unrelated && !fclose(unrelated), "unrelated stream open during blocked global flush");
     while (queued) {
         const auto count =
             read(descriptors[0], bytes, queued < sizeof(bytes) ? queued : sizeof(bytes));
         check(count > 0, "drain full pipe");
         queued -= size_t(count);
     }
-    clearerr(output);
-    check(!fflush(output) && !ferror(output), "retry buffered suffix");
+    check(!pthread_join(contender, nullptr) && !ferror(output), "retry buffered suffix");
     check(read(descriptors[0], line, sizeof(line)) == 5 && !memcmp(line, "retry", 5),
           "retry bytes preserved");
     check(!fclose(output), "close retry stream");

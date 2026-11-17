@@ -87,7 +87,7 @@ queues, not every device or protocol loop.
 ## Authority and API
 
 `<tunix/sysctl.h>` defines versioned READ, WRITE and NEXT requests. Kernel reads
-require an unconfined process; writes additionally require effective UID zero.
+require an unconfined process; writes additionally require effective UID zero in an ordinary process or signed init.
 Unknown names return ENOENT, invalid values ERANGE, stale nonzero generations
 EAGAIN. A zero write generation selects an unconditional update. Initialize a fresh
 request for each operation: returned flags and metadata are output, not inputs.

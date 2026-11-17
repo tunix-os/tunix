@@ -23,9 +23,13 @@ template <class Wire> struct StreamAdapter {
         }();
         for (unsigned spin = 0; spin < attempts && opened(control) &&
                                 __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence;
-             ++spin)
+             ++spin) {
+            if constexpr (requires { response->owner_armed; })
+                if (__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE))
+                    break;
             tunix::sync::brief_wait(const_cast<uint32_t*>(&response->sequence),
                                     __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE));
+        }
         if (opened(control) && __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence) {
             tunix_service_binding wait{1,
                                        sizeof(tunix_service_binding),
@@ -50,7 +54,14 @@ template <class Wire> struct StreamAdapter {
             1, sizeof(tunix_service_binding), Wire::interface, 0, int32_t(fd), 0, 0, 0, 0, 0};
         if (tunix_service_binding_control(TU_BINDING_ENROLL, &message))
             return nullptr;
-        return reinterpret_cast<void*>(message.control);
+        auto* control = reinterpret_cast<tunix_service_control_page*>(message.control);
+        if constexpr (requires (typename Wire::Request& page) { page.wake_capable; }) {
+            if (opened(control)) {
+                auto* request = reinterpret_cast<typename Wire::Request*>(control->request_address);
+                if (request) __atomic_store_n(&request->wake_capable, 1u, __ATOMIC_RELEASE);
+            }
+        }
+        return control;
     }
 
     static Result write(void* binding, const void* source, size_t bytes) {

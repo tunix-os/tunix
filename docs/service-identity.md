@@ -116,7 +116,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service, 10 = storage broker |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
@@ -339,6 +339,14 @@ or caller descriptors and retires all prepared authority. Output descriptor valu
 are tentative until successful syscall return. As with ordinary Unix creation,
 a concurrently terminating caller may leave an orphan; ordinary process reparenting
 and endpoint closure handle supervision. No automatic restart policy is added.
+
+Private discovery quotas and controlled discovery quotas are independent.
+Each controlled role reserves scopes and listeners for twice its compiled
+instance count so the current and retiring generations can overlap. Final
+object release returns the charge. The signed account writer retains root DAC
+for its store and home creation. Its process cannot exec another image or
+mint ambient machine-management authority for power, tuning writes, raw
+storage, mount or network configuration.
 
 Each publication scope stores the exact publisher PID, incarnation, image epoch and
 role. Publication and accept check that owner, and connection refuses a retired

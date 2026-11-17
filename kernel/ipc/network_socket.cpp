@@ -742,8 +742,8 @@ long open_management(unsigned rights) {
     auto& process = *user::current_task()->process;
     if (!(rights & TUNIX_NET_INSPECT) || rights & ~(TUNIX_NET_INSPECT | TUNIX_NET_CONFIGURE))
         return -TU_EINVAL;
-    if (user::capability_mode(process) ||
-        ((rights & TUNIX_NET_CONFIGURE) && user::credentials(process).user.effective != 0))
+    if (rights & TUNIX_NET_CONFIGURE ? !user::may_administer_machine(process)
+                                     : user::capability_mode(process))
         return -TU_EPERM;
     const auto identity = __atomic_load_n(&process.network_context, __ATOMIC_ACQUIRE);
     {

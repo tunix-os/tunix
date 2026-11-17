@@ -111,8 +111,7 @@ calls remain unsupported. FAT32/ext2 use the bounded shared block cache
 for file data and metadata over the opt-in [kernel block/AHCI backend](storage.md);
 embedded reads still use permanent bytes directly. Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
-Console/tty nodes are 0600, while null/zero are 0666. Persistent account databases
-remain unsupported; ext2 supports mutable ownership and modes. Major/minor device IDs use `(major << 32) | minor` in tunix's
+Console/tty nodes are 0600, while null/zero are 0666. Persistent roots provide [local account databases](multi-user.md). Ext2 enforces mutable ownership and modes. Major/minor device IDs use `(major << 32) | minor` in tunix's
 own ABI. Immutable embedded files report zero timestamps; disk backends supply
 their persisted timestamps.
 
@@ -132,7 +131,11 @@ does not inherit locks. Independently shared CLONE_FILES tables release locks
 associated with that table when a slot closes. Descriptors retained across exec
 preserve their locks. Exit releases the process's locks regardless of table
 sharing. The registry is bounded to 2,048 ranges and 128 simultaneous waiters.
-Exhaustion returns ENOLCK. Ordinary IO continues under advisory locking.
+Range lookup follows the inode's own range list. Only contended inodes occupy
+a wait channel. Updates publish a per-inode sequence before notifying waiters
+outside descriptor and registry locks. A shared owner graph still detects
+cycles spanning different inodes. Exhaustion returns ENOLCK. Ordinary I/O
+continues under advisory locking.
 
 Libc supplies open/openat, read/write, close, dup/dup2, fcntl, stat/fstat/fstatat,
 lseek, chdir/fchdir/getcwd and opendir/readdir/rewinddir/closedir/dirfd. Directory

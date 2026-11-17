@@ -19,7 +19,18 @@ struct Record {
     Node* node;
     RecordOwner owner;
     Range range;
+    uint16_t previous = 0, next = 0;
 };
+
+// Only contended inodes need a wait channel. Slots have permanent queue
+// storage; a delivery pin prevents reuse until wake_all returns.
+struct Channel {
+    thread::WaitQueue queue;
+    unsigned users = 0, deliveries = 0;
+    uint64_t sequence = 0;
+};
+Channel channels[wait_capacity];
+uint64_t pending[wait_capacity / 64]{};
 
 struct Waiter {
     Files* files;
@@ -27,6 +38,7 @@ struct Waiter {
     RecordOwner owner;
     Range range;
     Waiter* next = nullptr;
+    Channel* channel = nullptr;
 };
 
 SpinLock gate;
@@ -35,7 +47,8 @@ SpinLock gate;
 // a few simultaneous locks, so a lookup need not scan the capacity reserve.
 struct Registry {
     Record slots[lock_capacity]{};
-    unsigned limit = 0;
+    unsigned limit = 0, count = 0;
+    uint64_t allocated[lock_capacity / 64]{};
 
     Record* begin() {
         return slots;
@@ -49,11 +62,38 @@ struct Registry {
 Registry records;
 Waiter* waiters;
 unsigned waiting;
-uint64_t change;
-thread::WaitQueue changed;
+Channel* subscribe(Node& node) {
+    if (node.record_channel) {
+        auto& ch = channels[node.record_channel - 1];
+        ++ch.users;
+        return &ch;
+    }
+    for (unsigned i = 0; i < wait_capacity; ++i) {
+        auto& ch = channels[i];
+        if (!ch.users && !ch.deliveries) {
+            node.record_channel = i + 1;
+            ch.users = 1;
+            return &ch;
+        }
+    }
+    return nullptr;
+}
 
-void publish_change() {
-    __atomic_add_fetch(&change, uint64_t(1), __ATOMIC_RELEASE);
+void unsubscribe(Node& node) {
+    const unsigned index = node.record_channel - 1;
+    if (!--channels[index].users) {
+        pending[index / 64] &= ~(uint64_t(1) << (index % 64));
+        node.record_channel = 0;
+    }
+}
+
+bool publish_change(Node* node) {
+    if (!node->record_channel)
+        return false;
+    const unsigned index = node->record_channel - 1;
+    __atomic_add_fetch(&channels[index].sequence, uint64_t(1), __ATOMIC_RELEASE);
+    pending[index / 64] |= uint64_t(1) << (index % 64);
+    return true;
 }
 
 // The registry gate serializes charges. The descriptor close fast path only
@@ -67,6 +107,15 @@ void uncharge(Files& files) {
 }
 
 void retire(Record& record) {
+    if (record.previous)
+        records.slots[record.previous - 1].next = record.next;
+    else
+        record.node->record_head = record.next;
+    if (record.next)
+        records.slots[record.next - 1].previous = record.previous;
+    const unsigned offset = unsigned(&record - records.slots);
+    records.allocated[offset / 64] &= ~(uint64_t(1) << (offset % 64));
+    --records.count;
     uncharge(*record.files);
     record = {};
     while (records.limit && !records.slots[records.limit - 1].node)
@@ -80,9 +129,12 @@ bool conflicts(const Record& record, Node* node, RecordOwner owner, const Range&
 }
 
 const Record* blocker(Node* node, RecordOwner owner, const Range& range) {
-    for (const auto& record : records)
+    for (unsigned id = node->record_head; id;) {
+        const auto& record = records.slots[id - 1];
         if (conflicts(record, node, owner, range))
             return &record;
+        id = record.next;
+    }
     return nullptr;
 }
 
@@ -95,7 +147,9 @@ bool deadlock(const Waiter& caller) {
         for (auto* waiter = waiters; waiter; waiter = waiter->next) {
             if (waiter->owner.identity != owner)
                 continue;
-            for (const auto& other : records) {
+            for (unsigned id = waiter->node->record_head; id;) {
+                const auto& other = records.slots[id - 1];
+                id = other.next;
                 if (!conflicts(other, waiter->node, waiter->owner, waiter->range))
                     continue;
                 const auto identity = other.owner.identity;
@@ -123,7 +177,9 @@ long update(Files& files, Node& node, RecordOwner owner, Range range) {
     };
     if (range.type != TU_F_UNLCK) {
         // Existing ranges of this owner are disjoint and already coalesced.
-        for (const auto& record : records)
+        for (unsigned id = node.record_head; id;) {
+            const auto& record = records.slots[id - 1];
+            id = record.next;
             if (belongs(record) && record.range.type == range.type &&
                 record.range.first <= range.end && range.first <= record.range.end) {
                 if (record.range.first < range.first)
@@ -131,6 +187,7 @@ long update(Files& files, Node& node, RecordOwner owner, Range range) {
                 if (record.range.end > range.end)
                     range.end = record.range.end;
             }
+        }
     }
     const auto overlaps = [&](const Record& record) {
         return belongs(record) && record.range.first < range.end && range.first < record.range.end;
@@ -138,26 +195,40 @@ long update(Files& files, Node& node, RecordOwner owner, Range range) {
     const auto contained = [&](const Record& record) {
         return record.range.first >= range.first && record.range.end <= range.end;
     };
-    unsigned available = lock_capacity - records.limit;
+    unsigned available = lock_capacity - records.count;
     unsigned needed = range.type != TU_F_UNLCK;
-    for (const auto& record : records) {
-        available += !record.node || (overlaps(record) && contained(record));
+    for (unsigned id = node.record_head; id;) {
+        const auto& record = records.slots[id - 1];
+        id = record.next;
+        available += overlaps(record) && contained(record);
         needed +=
             overlaps(record) && record.range.first < range.first && record.range.end > range.end;
     }
     if (needed > available)
         return -TU_ENOLCK;
     auto insert = [](const Record& value) {
-        auto* slot = records.begin();
-        while (slot != records.end() && slot->node)
-            ++slot;
-        if (slot == records.end())
-            ++records.limit; // The earlier admission reserves room for both inserts.
-        *slot = value;
+        unsigned word = 0;
+        while (records.allocated[word] == UINT64_MAX)
+            ++word; // Admission reserved capacity for this edit under the gate.
+        const unsigned bit = __builtin_ctzll(~records.allocated[word]);
+        const unsigned id = 64 * word + bit + 1;
+        records.allocated[word] |= uint64_t(1) << bit;
+        if (id > records.limit)
+            records.limit = id;
+        ++records.count;
+        auto& slot = records.slots[id - 1];
+        slot = value;
+        slot.previous = 0;
+        slot.next = value.node->record_head;
+        if (slot.next)
+            records.slots[slot.next - 1].previous = id;
+        value.node->record_head = id;
         charge(*value.files);
     };
     Record suffix{};
-    for (auto& record : records) {
+    for (unsigned id = node.record_head; id;) {
+        auto& record = records.slots[id - 1];
+        id = record.next; // Save before retirement clears the links.
         if (!overlaps(record))
             continue;
         if (contained(record)) {
@@ -176,7 +247,6 @@ long update(Files& files, Node& node, RecordOwner owner, Range range) {
         insert(suffix);
     if (range.type != TU_F_UNLCK)
         insert({&files, &node, owner, range});
-    publish_change();
     return 0;
 }
 
@@ -238,6 +308,7 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
     for (;;) {
         uint64_t observed = 0;
         long applied = 1;
+        bool notify = false;
         {
             // Slot replacement and lock admission share this order. No wait
             // or backend call runs under either spinlock.
@@ -266,10 +337,14 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
             }
             if (!other) {
                 applied = update(files, *file.node, owner, caller.range);
+                notify = !applied && publish_change(file.node);
             } else if (command != TU_F_SETLKW)
                 return -TU_EAGAIN;
             else {
                 if (waiting == wait_capacity)
+                    return -TU_ENOLCK;
+                caller.channel = subscribe(*file.node);
+                if (!caller.channel)
                     return -TU_ENOLCK;
                 charge(files);
                 caller.next = waiters;
@@ -279,29 +354,33 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
                     waiters = caller.next;
                     --waiting;
                     uncharge(files);
+                    unsubscribe(*file.node);
                     return -TU_EDEADLK;
                 }
-                observed = __atomic_load_n(&change, __ATOMIC_RELAXED);
+                observed = __atomic_load_n(&caller.channel->sequence, __ATOMIC_RELAXED);
             }
         }
         if (applied <= 0) {
-            if (!applied)
+            if (notify)
                 record_notify();
             return applied;
         }
-        user::InterruptWait interrupt(changed);
-        const auto result = changed.wait(
-            [](void* context) {
-                return __atomic_load_n(&change, __ATOMIC_ACQUIRE) !=
-                       *static_cast<uint64_t*>(context);
-            },
-            &observed, UINT64_MAX, true);
+        struct Sample { Channel& channel; uint64_t observed; } sample{*caller.channel, observed};
+        thread::WaitResult result;
+        {
+            user::InterruptWait interrupt(sample.channel.queue);
+            result = sample.channel.queue.wait([](void* context) {
+                auto& s = *static_cast<Sample*>(context);
+                return __atomic_load_n(&s.channel.sequence, __ATOMIC_ACQUIRE) != s.observed;
+            }, &sample, UINT64_MAX, true);
+        }
         {
             LockedIrq locked(gate);
             auto** link = &waiters;
             while (*link != &caller)
                 link = &(*link)->next;
             *link = caller.next;
+            unsubscribe(*file.node);
             --waiting;
             uncharge(files);
         }
@@ -315,20 +394,43 @@ bool record_close(Files& files, File* file) {
         return false;
     LockedIrq locked(gate);
     bool notify = false;
-    for (auto& record : records)
-        if (record.files == &files && record.node == file->node) {
+    for (unsigned id = file->node->record_head; id;) {
+        auto& record = records.slots[id - 1];
+        id = record.next;
+        if (record.files == &files) {
             retire(record);
             notify = true;
         }
+    }
     for (auto* waiter = waiters; !notify && waiter; waiter = waiter->next)
         notify = waiter->files == &files && waiter->node == file->node;
-    if (notify)
-        publish_change();
-    return notify;
+    return notify && publish_change(file->node);
 }
 
 void record_notify() {
-    changed.wake_all();
+    for (unsigned word = 0; word < wait_capacity / 64; ++word) {
+        uint64_t mask;
+        {
+            LockedIrq locked(gate);
+            mask = pending[word];
+        }
+        while (mask) {
+            const unsigned bit = __builtin_ctzll(mask);
+            const auto flag = uint64_t(1) << bit;
+            mask &= ~flag;
+            auto& ch = channels[word * 64 + bit];
+            {
+                LockedIrq locked(gate);
+                if (!(pending[word] & flag))
+                    continue;
+                pending[word] &= ~flag;
+                ++ch.deliveries;
+            }
+            ch.queue.wake_all();
+            LockedIrq locked(gate);
+            --ch.deliveries;
+        }
+    }
 }
 
 void record_exit(Files& files, RecordOwner owner) {
@@ -339,11 +441,9 @@ void record_exit(Files& files, RecordOwner owner) {
         LockedIrq locked(gate);
         for (auto& record : records)
             if (record.owner.identity == owner.identity) {
+                retired |= publish_change(record.node);
                 retire(record);
-                retired = true;
             }
-        if (retired)
-            publish_change();
     }
     if (retired)
         record_notify();
@@ -383,16 +483,14 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
                 }
             }
             if (released) {
+                retired |= publish_change(record.node);
                 retire(record);
-                retired = true;
             } else {
                 uncharge(*record.files);
                 record.files = &replacement;
                 charge(replacement);
             }
         }
-        if (retired)
-            publish_change();
     }
     if (retired)
         record_notify();

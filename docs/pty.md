@@ -119,6 +119,13 @@ serial termios and login-accounting databases are not implemented.
 [Vim's native port](vim-port.md) enables `:terminal` and job/channel APIs. Zsh's
 optional PTY module still requires separate port-profile work.
 
+Idle PTY owners arm each open direct client and rescan its request sequence
+before parking. A libc client that sees an armed owner uses the existing
+binding wait to latch a wake on its lane. Copied requests also wake their lane.
+The nearest exposed read lease sets the absolute wake deadline. A client
+using the original polling protocol keeps the one-millisecond fallback on its
+lane. Owners and queues remain scheduler-managed.
+
 ## Validation
 
 - `make test-pty-status`: production publication helper under ASan/UBSan,

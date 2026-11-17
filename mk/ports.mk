@@ -43,6 +43,7 @@ test-sdk test-sdk-uefi test-compression-pressure: sdk
 .PHONY: shared-libc force-shared-libc
 shared-libc: $(BUILD_DIR)/userspace/libc.so.1
 $(BUILD_DIR)/userspace/libc.so.1: force-shared-libc
+	@mkdir -p "$(@D)"
 	+$(MAKE) native-libc BUILD_DIR="$(BUILD_DIR)/shared-libc" USER_LIBC_PIC=1
 	+$(CC) -nostdlib -shared -fPIC $(if $(filter 1,$(USER_LTO_ENABLED)),-flto=jobserver) \
 	  -Wl,-z,shstk,-z,now,-z,relro,-z,max-page-size=4096,--hash-style=sysv,-soname,libc.so.1 \
@@ -119,3 +120,9 @@ test-storage-tools test-storage-tools-uefi: sdk
 test-tpkg-tools test-tpkg-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port tpkg-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --tpkg-tools $(if $(filter %-uefi,$@),--uefi)
+
+# Exercise crash boundaries in the production replay function, using a disposable
+# user namespace for the installer's root-owned destination checks.
+.PHONY: test-tpkg-fences
+test-tpkg-fences:
+	unshare -Ur $(PYTHON) tests/tpkg/fences.py

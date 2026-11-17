@@ -54,10 +54,48 @@ int64_t utc_day() {
     return clock_gettime(CLOCK_REALTIME, &value) || value.tv_sec < 0 ? -1 : value.tv_sec / 86400;
 }
 
+// Publication owns one reference. Workers hash against immutable revisions;
+// only an editor allocates a private candidate. The last reader wipes hashes.
+struct Version {
+    unsigned references = 1;
+    Database data;
+
+    static Version* create(const Database* base = nullptr) {
+        void* memory = malloc(sizeof(Version));
+        if (!memory)
+            return nullptr;
+        return base ? new (memory) Version{1, *base} : new (memory) Version{};
+    }
+
+    void retain() { __atomic_add_fetch(&references, 1u, __ATOMIC_RELAXED); }
+    void release() {
+        if (__atomic_sub_fetch(&references, 1u, __ATOMIC_ACQ_REL))
+            return;
+        explicit_bzero(&data, sizeof(data));
+        this->~Version();
+        free(this);
+    }
+};
+
+struct VersionPin {
+    Version* version;
+    ~VersionPin() { if (version) version->release(); }
+};
+
+struct Lock {
+    pthread_mutex_t& mutex;
+    explicit Lock(pthread_mutex_t& m) : mutex(m) { pthread_mutex_lock(&mutex); }
+    ~Lock() { pthread_mutex_unlock(&mutex); }
+};
+
 struct Runtime {
     Config config;
     Store store;
-    Database database;
+    Version* current = nullptr;
+    int needs_setup = 0;
+    // Serialize edits and final authorization checks. Ordinary status and
+    // roster queries can observe the prior revision throughout store I/O.
+    pthread_mutex_t publication = PTHREAD_MUTEX_INITIALIZER;
     Sessions sessions;
     uint64_t incarnation = 0;
     bool autologin = false;
@@ -124,9 +162,7 @@ void describe(tunix_user_reply& reply, const Decision& decision) {
     strcpy(reply.shell, decision.shell);
 }
 
-int mutation(Database& db, const tunix_user_request& request, bool authorized) {
-    if (!authorized)
-        return EPERM;
+int mutation(Database& db, const tunix_user_request& request) {
     const int slot = db.user(request.name);
     switch (request.operation) {
     case TU_USER_ADD: {
@@ -229,7 +265,7 @@ bool storage_requester(const Runtime& runtime, const Conversation& client, tunix
     return requester.version == TUNIX_LOGIN_VERSION && requester.size == sizeof(requester) && requester.process;
 }
 
-void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authenticator& auth,
+void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
              Password& password) {
     auto& request = client.request;
     auto& reply = client.reply;
@@ -238,22 +274,24 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
     reply.size = sizeof(reply);
     reply.sequence = request.sequence;
     runtime.lock();
-    snapshot = runtime.database;
+    reply.revision = runtime.current->data.revision;
     const bool degraded = runtime.degraded;
-    const int needs_setup = runtime.store.needs_setup();
-    runtime.unlock();
-    reply.revision = snapshot.revision;
-    if (request.operation == TU_USER_STATUS) {
-        if (request.flags || request.purpose) {
+    const int needs_setup = runtime.needs_setup;
+    if (request.operation == TU_USER_STATUS || request.operation == TU_USER_SESSION_NEXT) {
+        if (request.flags || request.purpose)
             reply.error = EINVAL;
-            return;
-        }
-        reply.flags = (degraded ? uint32_t(TU_USER_DEGRADED) : 0u) |
-                      (needs_setup > 0 ? uint32_t(TU_USER_NEEDS_SETUP) : 0u);
-        if (needs_setup < 0)
-            reply.error = -needs_setup;
+        else if (request.operation == TU_USER_STATUS)
+            reply.flags = (degraded ? uint32_t(TU_USER_DEGRADED) : 0u) |
+                          (needs_setup ? uint32_t(TU_USER_NEEDS_SETUP) : 0u);
+        else if (runtime.sessions.next(request.session_record.identity, reply.session_record))
+            reply.session = reply.session_record.identity;
+        runtime.unlock();
         return;
     }
+    VersionPin pin{runtime.current};
+    pin.version->retain();
+    runtime.unlock();
+    const auto& published = pin.version->data;
     if (request.operation == TU_USER_STORAGE_AUTHORIZE) {
         tunix_login_peer principal{};
         if (degraded || request.flags || request.purpose ||
@@ -265,39 +303,29 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
                               principal.generation, principal.login.identity, false};
         RecentAuthentication recent{};
         if (principal.uid) {
-            const auto decision = auth.authenticate(snapshot, context, Purpose::elevate, "root",
+            const auto decision = auth.authenticate(published, context, Purpose::elevate, "root",
                                                     request.password, now(), utc_day(), &recent);
             describe(reply, decision);
             if (decision.error) return;
         }
+        Lock commit(runtime.publication);
         runtime.lock();
-        if (runtime.database.revision != snapshot.revision || runtime.degraded)
+        if (runtime.current->data.revision != published.revision || runtime.degraded)
             reply.error = ESTALE;
-        else if (!Authenticator::administration_allowed(runtime.database, context, recent, now(), utc_day()))
+        else if (!Authenticator::administration_allowed(runtime.current->data, context, recent, now(), utc_day()))
             reply.error = EPERM;
         else {
             reply = {};
             reply.version = TUNIX_USER_VERSION;
             reply.size = sizeof(reply);
             reply.sequence = request.sequence;
-            reply.revision = runtime.database.revision;
+            reply.revision = runtime.current->data.revision;
             reply.uid = principal.uid;
             reply.gid = principal.gid;
             reply.session = principal.process;
             reply.terminal = principal.terminal;
             reply.generation = principal.generation;
         }
-        runtime.unlock();
-        return;
-    }
-    if (request.operation == TU_USER_SESSION_NEXT) {
-        if (request.flags || request.purpose) {
-            reply.error = EINVAL;
-            return;
-        }
-        runtime.lock();
-        if (runtime.sessions.next(request.session_record.identity, reply.session_record))
-            reply.session = reply.session_record.identity;
         runtime.unlock();
         return;
     }
@@ -327,9 +355,10 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
             reply.error = EPERM;
             return;
         }
+        Lock commit(runtime.publication);
         runtime.lock();
-        if (runtime.degraded || request.revision != runtime.database.revision ||
-            client.pending.revision != runtime.database.revision) {
+        if (runtime.degraded || request.revision != runtime.current->data.revision ||
+            client.pending.revision != runtime.current->data.revision) {
             reply.error = ESTALE;
         } else {
             auto accepted = record;
@@ -359,26 +388,26 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
             return;
         }
         if (request.operation == TU_GROUP_LOOKUP) {
-            const int slot = snapshot.group(request.name);
+            const int slot = published.group(request.name);
             if (slot < 0) {
                 reply.error = ENOENT;
                 return;
             }
-            reply.gid = snapshot.groups[slot].gid;
-            strcpy(reply.name, snapshot.groups[slot].name);
+            reply.gid = published.groups[slot].gid;
+            strcpy(reply.name, published.groups[slot].name);
             return;
         }
-        const int slot = snapshot.user(request.name);
+        const int slot = published.user(request.name);
         if (slot < 0) {
             reply.error = ENOENT;
             return;
         }
-        const auto& account = snapshot.accounts[slot];
+        const auto& account = published.accounts[slot];
         Decision description{};
-        description.revision = snapshot.revision;
+        description.revision = published.revision;
         description.uid = account.uid;
         description.gid = account.gid;
-        const int count = snapshot.credentials(unsigned(slot), description.groups);
+        const int count = published.credentials(unsigned(slot), description.groups);
         if (count < 0) {
             reply.error = -count;
             return;
@@ -407,35 +436,36 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
             return;
         }
         const auto decision =
-            auth.authenticate(snapshot, client.context, Purpose(request.purpose), request.name,
+            auth.authenticate(published, client.context, Purpose(request.purpose), request.name,
                               request.password, now(), utc_day(), &client.recent);
         describe(reply, decision);
         if (!decision.error) {
             reply.terminal = client.context.terminal;
             reply.generation = client.context.generation;
         }
+        Lock commit(runtime.publication);
         runtime.lock();
-        if (runtime.database.revision != snapshot.revision || runtime.degraded) {
+        if (runtime.current->data.revision != published.revision || runtime.degraded) {
             reply = {};
             reply.version = TUNIX_USER_VERSION;
             reply.size = sizeof(reply);
             reply.sequence = request.sequence;
             reply.error = ESTALE;
-            reply.revision = runtime.database.revision;
+            reply.revision = runtime.current->data.revision;
             client.recent = {};
         }
         if (!decision.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
-            runtime.database.revision == snapshot.revision) {
+            runtime.current->data.revision == published.revision) {
             client.pending = decision;
             client.pending_until = now() + 30000000000ull;
         } else {
             client.pending = {};
             client.pending_until = 0;
         }
-        if (!runtime.degraded && runtime.database.revision == snapshot.revision &&
+        if (!runtime.degraded && runtime.current->data.revision == published.revision &&
             decision.password_change_required && request.purpose == TU_USER_LOGIN) {
             client.change_uid = decision.subject;
-            client.change_revision = snapshot.revision;
+            client.change_revision = published.revision;
             client.change_until = now() + 30000000000ull;
         } else {
             client.change_uid = UINT32_MAX;
@@ -444,11 +474,24 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
         runtime.unlock();
         return;
     }
-    if (!request.revision || request.revision != snapshot.revision) {
+    if (!request.revision || request.revision != published.revision) {
         reply.error = ESTALE;
         return;
     }
     const bool setup = request.operation == TU_USER_SETUP;
+    const bool password_edit = request.operation == TU_USER_PASSWORD;
+    const bool admin = !setup && Authenticator::administration_allowed(
+                                     published, client.context, client.recent, now(), utc_day());
+    if (!setup && !password_edit && !admin) {
+        reply.error = EPERM;
+        return;
+    }
+    VersionPin candidate{Version::create(&published)};
+    if (!candidate.version) {
+        reply.error = ENOMEM;
+        return;
+    }
+    auto& snapshot = candidate.version->data;
     const bool create_home =
         request.operation == TU_USER_ADD && (request.flags & TU_USER_CREATE_HOME);
     int created = -1;
@@ -504,7 +547,7 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
             return;
         }
         snapshot.accounts[created].aging[0] = day;
-    } else if (request.operation == TU_USER_PASSWORD) {
+    } else if (password_edit) {
         const int slot = snapshot.user(request.name);
         if (request.flags || slot < 0 || !request.new_password[0]) {
             reply.error = slot < 0 ? ENOENT : EINVAL;
@@ -517,9 +560,7 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
             reply.error = EPERM;
             return;
         }
-        delegated_edit = client.context.uid &&
-                         Authenticator::administration_allowed(snapshot, client.context,
-                                                               client.recent, now(), utc_day());
+        delegated_edit = client.context.uid && admin;
         if (client.context.uid != 0 && !delegated_edit) {
             const auto decision =
                 auth.authenticate(snapshot, client.context, Purpose::change_password, request.name,
@@ -541,9 +582,7 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
         }
         snapshot.accounts[slot].aging[0] = day;
     } else {
-        reply.error = mutation(snapshot, request,
-                               Authenticator::administration_allowed(
-                                   snapshot, client.context, client.recent, now(), utc_day()));
+        reply.error = mutation(snapshot, request);
         if (reply.error)
             return;
         delegated_edit = client.context.uid != 0;
@@ -555,52 +594,52 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
         return;
     }
     ++snapshot.revision;
-    runtime.lock();
-    if (runtime.database.revision != request.revision || runtime.degraded) {
+    Lock writer(runtime.publication);
+    // With the writer gate held, current, the setup marker and degraded
+    // state can only be changed here. Readers pin current under account_lock.
+    if (runtime.current != pin.version || runtime.degraded) {
         reply.error = ESTALE;
     } else if (delegated_edit &&
-               !Authenticator::administration_allowed(runtime.database, client.context,
+               !Authenticator::administration_allowed(published, client.context,
                                                       client.recent, now(), utc_day())) {
-        reply.error = EPERM; // Recheck expiry/policy at final publication, not only preparation.
+        reply.error = EPERM;
     } else {
         int error = 0;
-        if (setup || create_home) {
+        const bool home = setup || create_home;
+        if (home) {
             if (setup && runtime.store.needs_setup() != 1)
                 error = EPERM;
             else
                 error = runtime.store.prepare_home(snapshot.accounts[created]);
-            if (error) {
-                // Preparation may have created private skeleton files. Recover
-                // against the unchanged canonical database before another edit.
-                if (runtime.store.recover_home(runtime.database))
-                    runtime.degraded = true;
-                reply.error = error;
-                reply.flags = runtime.degraded ? TU_USER_DEGRADED : 0;
-                runtime.unlock();
-                return;
+        }
+        auto commit = Store::Commit::unchanged;
+        if (!error)
+            commit = runtime.store.commit(snapshot, error);
+        bool damaged = commit == Store::Commit::repair_required;
+        if (home && (!error || commit == Store::Commit::unchanged)) {
+            int recovery = runtime.store.recover_home(commit == Store::Commit::unchanged
+                                                       ? published : snapshot);
+            if (!recovery && !error && setup)
+                recovery = runtime.store.finish_setup();
+            if (recovery) {
+                damaged = true;
+                if (!error) error = recovery;
             }
         }
-        const auto commit = runtime.store.commit(snapshot, error);
+
+        runtime.lock();
         if (commit != Store::Commit::unchanged) {
-            runtime.database = snapshot;
-            runtime.degraded = commit == Store::Commit::repair_required;
-            if ((setup || create_home) && !error) {
-                error = runtime.store.recover_home(runtime.database);
-                if (!error && setup)
-                    error = runtime.store.finish_setup();
-                if (error)
-                    runtime.degraded = true;
-            }
-        } else if (setup || create_home) {
-            const int recovery = runtime.store.recover_home(runtime.database);
-            if (recovery)
-                runtime.degraded = true;
+            runtime.current = candidate.version;
+            candidate.version = nullptr; // Transfer the editor's reference.
+            pin.version->release(); // The worker's read pin still owns the old revision.
+            if (!error && setup) runtime.needs_setup = 0;
         }
+        runtime.degraded = damaged;
         reply.error = error;
-        reply.flags = runtime.degraded ? 1u : 0u;
-        reply.revision = runtime.database.revision;
+        reply.flags = damaged ? TU_USER_DEGRADED : 0;
+        reply.revision = runtime.current->data.revision;
+        runtime.unlock();
     }
-    runtime.unlock();
     client.recent = {};
     client.change_uid = UINT32_MAX;
     client.change_revision = client.change_until = 0;
@@ -608,13 +647,10 @@ void execute(Runtime& runtime, Conversation& client, Database& snapshot, Authent
 
 void* worker(void* context) {
     auto& runtime = *static_cast<Runtime*>(context);
-    auto* snapshot = static_cast<Database*>(malloc(sizeof(Database)));
     Authenticator auth;
     Password password;
-    int startup = snapshot ? 0 : ENOMEM;
-    if (snapshot)
-        new (snapshot) Database{};
-    if (!startup && auth.initialize(runtime.config.password_cost))
+    int startup = 0;
+    if (auth.initialize(runtime.config.password_cost))
         startup = errno ? errno : EIO;
     pthread_mutex_lock(&runtime.queue_lock);
     if (startup && !runtime.startup_error)
@@ -623,7 +659,6 @@ void* worker(void* context) {
     pthread_cond_broadcast(&runtime.available);
     pthread_mutex_unlock(&runtime.queue_lock);
     if (startup) {
-        free(snapshot);
         return reinterpret_cast<void*>(uintptr_t(startup));
     }
     for (;;) {
@@ -647,18 +682,15 @@ void* worker(void* context) {
         pthread_mutex_unlock(&runtime.queue_lock);
         if (stop)
             break;
-        execute(runtime, *job, *snapshot, auth, password);
+        execute(runtime, *job, auth, password);
         if (job->requester_proof >= 0) close(job->requester_proof);
         job->requester_proof = -1;
-        explicit_bzero(snapshot, sizeof(*snapshot));
         explicit_bzero(&job->request.password, sizeof(job->request.password));
         explicit_bzero(&job->request.new_password, sizeof(job->request.new_password));
         job->reply_after = job->reply.error == EACCES ? now() + runtime.config.denied_delay : now();
         __atomic_store_n(&job->phase, Phase::complete, __ATOMIC_RELEASE);
         tunix::service::SharedEvent{*runtime.completion}.publish();
     }
-    explicit_bzero(snapshot, sizeof(*snapshot));
-    free(snapshot);
     return nullptr;
 }
 }
@@ -677,18 +709,20 @@ int run(uint64_t incarnation) {
         ~Cleanup() {
             for (auto& client : state.clients)
                 explicit_bzero(&client.request, sizeof(client.request));
-            explicit_bzero(&state.database, sizeof(state.database));
+            if (state.current) state.current->release();
             state.~Runtime();
             free(&state);
         }
     } cleanup{runtime};
 
     runtime.incarnation = incarnation;
+    runtime.current = Version::create();
+    if (!runtime.current) return ENOMEM;
     int error = runtime.config.load();
     if (!error)
         error = runtime.store.open("/etc");
     if (!error)
-        error = runtime.store.load(runtime.database);
+        error = runtime.store.load(runtime.current->data);
     if (!error) {
         const int autologin = runtime.store.autologin();
         if (autologin < 0)
@@ -696,8 +730,15 @@ int run(uint64_t incarnation) {
         else
             runtime.autologin = autologin != 0;
     }
-    if (!error && runtime.store.needs_setup() > 0 && administrator_ready(runtime.database))
-        error = runtime.store.finish_setup();
+    if (!error) {
+        runtime.needs_setup = runtime.store.needs_setup();
+        if (runtime.needs_setup < 0)
+            error = -runtime.needs_setup;
+        else if (runtime.needs_setup && administrator_ready(runtime.current->data)) {
+            error = runtime.store.finish_setup();
+            if (!error) runtime.needs_setup = 0;
+        }
+    }
     if (error)
         return error;
     const int shared = tunix_shm_create(4096, O_CLOEXEC);

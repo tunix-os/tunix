@@ -17,8 +17,9 @@ is the sole source of mapping addresses and live binding identity. Peer response
 carry bounded bytes and tokens, never trusted application pointers. A numeric
 interface ID chooses a protocol; it grants no authority.
 
-Negative enrollment results are hints; libc descriptor/control wrappers clear
-these hints. Raw changes can leave a thread using mediated I/O longer, without
+The first probe claims an attempted bit atomically for signal reentry. Repeated
+negative probes only load that bit. Scalar, vectored and message socket I/O
+share one socket row. Libc descriptor/control wrappers reset negative hints. Raw changes can leave a thread using mediated I/O longer, without
 changing correctness. Positive entries check their control word every time.
 Fork inherits permanently closed pages at the same virtual addresses, including
 when the caller bypasses libc's fork wrapper. Exec starts a fresh cache and VM.

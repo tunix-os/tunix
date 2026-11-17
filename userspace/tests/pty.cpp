@@ -206,6 +206,17 @@ void shared_roundtrips() {
         check(write(master, input, sizeof(input)) == sizeof(input) &&
                   read(slave, output, sizeof(output)) == sizeof(output),
               "warm shared endpoints");
+        tunix_service_binding binding{
+            1, sizeof(binding), TU_INTERFACE_TERMINAL, 0, master, 0, 0, 0, 0, 0};
+        check(!tunix_service_binding_control(TU_BINDING_ENROLL, &binding), "inspect parked PTY");
+        auto* control = reinterpret_cast<const tunix_terminal_control_page*>(binding.control);
+        auto* response = reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
+        for (unsigned i = 0; i < 500 && !__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE); ++i)
+            usleep(1000);
+        check(__atomic_load_n(&response->owner_armed, __ATOMIC_ACQUIRE), "idle direct owner armed");
+        usleep(25000);
+        check(write(master, "a", 1) == 1 && read(slave, output, 1) == 1 && output[0] == 'a',
+              "first byte wakes an idle PTY");
         tunix_terminal_direct_stats before{}, after{};
         timespec start{}, finish{};
         tunix_terminal_direct_statistics(&before);
@@ -223,6 +234,27 @@ void shared_roundtrips() {
         dprintf(2, "pty: 1000 shared 256-byte roundtrips ns=%lld parks=%llu\n",
                 static_cast<long long>(elapsed),
                 static_cast<unsigned long long>(after.waits - before.waits));
+        // Leave an exposed read unacknowledged. No client kicks after the
+        // offer: the owner's lease deadline must restore readiness for byte 2.
+        binding = {1, sizeof(binding), TU_INTERFACE_TERMINAL, 0, slave, 0, 0, 0, 0, 0};
+        check(!tunix_service_binding_control(TU_BINDING_ENROLL, &binding), "borrow slave binding");
+        control = reinterpret_cast<const tunix_terminal_control_page*>(binding.control);
+        auto* request = reinterpret_cast<tunix_terminal_request_page*>(control->request_address);
+        response = reinterpret_cast<const tunix_terminal_response_page*>(control->response_address);
+        check(write(master, "xy", 2) == 2, "queue bytes for lease expiry");
+        const auto sequence = __atomic_load_n(&request->sequence, __ATOMIC_RELAXED) + 1;
+        request->operation = TU_TERMINAL_READ;
+        request->size = 1;
+        __atomic_store_n(&request->sequence, sequence, __ATOMIC_RELEASE);
+        tunix_service_binding wait{1, sizeof(wait), TU_INTERFACE_TERMINAL, 0, -1, 0,
+                                   control->identity, 0, sequence, 0};
+        check(!tunix_service_binding_control(TU_BINDING_WAIT, &wait) &&
+                  response->sequence == sequence && response->result == 1 && response->data[0] == 'x',
+              "expose read without acknowledgement");
+        pollfd readable{slave, POLLIN, 0};
+        check(!poll(&readable, 1, 0) && poll(&readable, 1, 8000) == 1 &&
+                  (readable.revents & POLLIN) && read(slave, output, 1) == 1 && output[0] == 'y',
+              "idle PTY read lease expires and republishes remaining input");
         close(slave);
         close(master);
         _exit(0);

@@ -21,8 +21,11 @@ fork calls do not run these libc hooks. Explicit input ownership suppresses
 implicit cross-stream prompt flushing to avoid registry/stream lock inversion;
 flush prompts before acquiring input ownership. Ordinary terminal reads retain
 automatic line-buffered prompt flushing.
-Closing a stream consumes the caller's remaining lock nesting before registry
-withdrawal, so a peer fork cannot prevent that same close from completing.
+Global flush and prompt walks pin one stream at a time. They release the
+registry before acquiring its stream lock or writing. New opens go ahead of
+the walk and cannot extend it. Close withdraws the association immediately.
+The last walker releases the allocation. Fork retries its registry freeze
+after waiting outside the registry for a busy stream.
 
 Unlocked byte/status functions require caller exclusion when the stream is
 shared. `stdio_ext.h` publishes pending output, unread input (including ungetc),

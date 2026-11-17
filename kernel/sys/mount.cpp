@@ -534,12 +534,7 @@ long mount_control(uintptr_t address) {
     if (request.operation == TU_MOUNT_OPEN) {
         if (request.handle != -1 || request.type[0] || request.options)
             return -TU_EINVAL;
-        LockedIrq authority(process.authority_lock);
-        if (process.capability_mode || process.credentials.user.effective != 0)
-            return -TU_EPERM;
-        // Services cannot turn their launch identity/UID into ambient disk authority.
-        const auto role = active_service_role(process);
-        if (role != service_image::Role::none && role != service_image::Role::init)
+        if (!may_administer_machine(process))
             return -TU_EPERM;
     } else {
         vfs::Descriptor descriptor;

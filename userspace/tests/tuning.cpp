@@ -168,14 +168,22 @@ extern "C" void tuning_tests() {
         ++count;
     }
     check(count >= 5);
+    // An unknown operation safely distinguishes passing the root admission gate
+    // (EINVAL) from rejection by that gate (EPERM), without a power transition.
+    const auto probe_power = [] {
+        return tunix_syscall6(TU_POWER_CONTROL, UINT32_MAX, 0, 0, 0, 0, 0);
+    };
+    check(probe_power() == -EINVAL);
     for (unsigned confined = 0; confined < 2; ++confined) {
         const auto child = fork();
         check(child >= 0);
         if (!child) {
+            check(probe_power() == -EINVAL);
             if (confined)
                 check(!tunix_cap_enter());
             else
                 check(!setuid(1001));
+            check(probe_power() == -EPERM);
             r = request(TU_SYSCTL_WRITE, "vm.readahead_pages");
             r.value = original;
             check(tunix_sysctl(&r) == -1 && errno == EPERM);

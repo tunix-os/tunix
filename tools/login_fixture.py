@@ -1,4 +1,7 @@
 """Keyboard-driven fresh-image provisioning/login, using disposable test phrases."""
+import re
+import time
+
 from terminal_fixture import Keyboard, has_shell_prompt, verify_display
 
 
@@ -95,6 +98,18 @@ class LoginFixture:
             if '\nadmin-result:0\n' not in observed or not any(line.strip() == '1000' for line in observed.splitlines()):
                 raise RuntimeError('account administration did not retain nonroot credentials: ' + observed)
             self.after = len(text)
+            self.keyboard.type_text('passwd root\n')
+            self.stage = 28
+        elif self.stage == 28 and self.advance(text, 'Administrator password: ', self.password):
+            self.stage = 29
+        elif self.stage == 29 and self.advance(text, 'New password: ', 'fixture-root-phrase'):
+            self.stage = 30
+        elif self.stage == 30 and self.advance(text, 'Retype password: ', 'fixture-root-phrase'):
+            self.stage = 31
+        elif self.stage == 31 and has_shell_prompt(observed):
+            if 'Password updated.' not in observed:
+                raise RuntimeError('machine administrator could not set the locked root password')
+            self.after = len(text)
             self.keyboard.type_text('export VT_MARK=first; echo vt-one-ready\n')
             self.stage = 13
         elif self.stage == 24 and has_shell_prompt(observed):
@@ -114,10 +129,10 @@ class LoginFixture:
             self.keyboard.key('alt-f2')
             self.stage = 14
         elif self.stage == 14:
-            if self.advance(text, ' login: ', 'tester'):
+            if self.advance(text, ' login: ', 'root' if self.vt == 3 else 'tester'):
                 self.stage = 15
         elif self.stage == 15:
-            if self.advance(text, 'Password: ', self.password):
+            if self.advance(text, 'Password: ', 'fixture-root-phrase' if self.vt == 3 else self.password):
                 self.stage = 16
         elif self.stage == 16 and has_shell_prompt(observed):
             self.after = len(text)
@@ -137,18 +152,43 @@ class LoginFixture:
                 self.keyboard.key(f'alt-f{self.vt + 1}')
                 self.stage = 14
             else:
-                self.keyboard.key('alt-f1')
-                self.keyboard.type_text('echo first:$VT_MARK; ps -p $$ -o tty=\n')
-                self.stage = 18
+                self.roster = sorted(line.strip() for line in observed.splitlines() if 'pid=' in line)
+                self.keyboard.type_text('ps -e -o pid,comm\n')
+                self.stage = 32
+        elif self.stage == 32 and has_shell_prompt(observed):
+            providers = re.findall(r'^\s*(\d+)\s+(?:\S*/)?user-srv\s*$', observed, re.M)
+            if len(providers) != 1:
+                raise RuntimeError('expected one live account provider: ' + observed)
+            self.after = len(text)
+            self.keyboard.type_text('kill -9 ' + providers[0] + '\n')
+            self.stage = 33
+        elif self.stage == 33 and 'init: signed account service ready' in observed:
+            self.after = len(text)
+            self.restore_until = time.monotonic() + 10
+            self.keyboard.type_text('who\n')
+            self.stage = 34
+        elif self.stage == 34 and has_shell_prompt(observed):
+            restored = sorted(line.strip() for line in observed.splitlines() if 'pid=' in line)
+            if restored != self.roster and time.monotonic() < self.restore_until:
+                self.after = len(text)
+                self.keyboard.type_text('who\n')
+                return
+            if restored != self.roster:
+                raise RuntimeError('restored roster differs from admitted sessions: ' + observed)
+            self.after = len(text)
+            self.keyboard.key('alt-f1')
+            self.keyboard.type_text('echo first:$VT_MARK; ps -p $$ -o tty=\n')
+            self.stage = 18
         elif self.stage == 18 and has_shell_prompt(observed):
             if '\nfirst:first\n' not in observed or not any(line.strip() == 'tty0' for line in observed.splitlines()):
                 raise RuntimeError('original VT shell state was not retained: ' + observed)
             if any(secret in text for secret in ('gui-fixture-phrase', 'changed-fixture-phrase',
-                                                'wrong-fixture-phrase', 'sensitive-fragment')):
+                                                'wrong-fixture-phrase', 'fixture-root-phrase', 'sensitive-fragment')):
                 raise RuntimeError('password was echoed during VT login')
             self.done = True
 
     def report(self):
         return dict(provisioned=True, uid=1000, wrong_password_rejected=True,
                     shadow_denied=True, logout_respawn=True, persistent_relogin=True,
-                    password_echo=False, own_password_change=True, nonroot_account_admin=True, interrupted_echo_restored=True, simultaneous_vts=4, trusted_keyboard_switch=True, screens_verified=True)
+                    password_echo=False, own_password_change=True, nonroot_account_admin=True, interrupted_echo_restored=True, simultaneous_vts=4, trusted_keyboard_switch=True, screens_verified=True,
+                    admin_reset_locked_root=True, four_sessions_restored=True)

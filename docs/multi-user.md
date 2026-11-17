@@ -37,9 +37,10 @@ before dropping privileges and execing a shell. The inherited connect-only
 account directory allows discovery; each connection is authorized independently.
 Other service operating descriptors and inherited device ceilings are removed.
 
-The service serializes canonical mutations under its account mutex, while hash
-work runs on private snapshots outside that mutex. Each mutation/admission
-rechecks the revision. `/etc/tunix-users/accounts` is the authoritative root-only
+One writer gate serializes canonical replacements and final admissions. Readers
+briefly lock the published account state to pin an immutable revision, then
+release the lock before hashing. Editors copy a private candidate and recheck
+its base revision at commit. The last reader wipes a retired revision. `/etc/tunix-users/accounts` is the authoritative root-only
 store; `/etc/passwd`, `/etc/group` and `/etc/shadow` are projections. Canonical
 replacement precedes projection. A failure after that publication reports a
 possibly committed/degraded result; clients must not blindly replay it. Restart
@@ -47,7 +48,7 @@ repairs projections from the canonical store. Initial import preserves existing
 IDs, locked hashes and shadow aging. Once canonical data exists, offline edits to
 projections are not an online account-management interface.
 
-Root is UID/GID 0. Existing service UID/GIDs 1–7 stay reserved. New human IDs start
+Root is UID/GID 0. Service UID/GIDs 1–8 are reserved, including 8 for the storage broker. New human IDs start
 at 1000 and advance monotonically; deletion does not automatically reuse IDs,
 remove homes, revoke existing descriptors or rewrite live process credentials.
 Limits are 256 accounts, 256 groups and 16 distinct credential groups including
@@ -89,8 +90,13 @@ Success still requires current policy and a matching account revision.
 ## Boot, logout and VTs
 
 Fresh normal images create locked root/service accounts and an explicit
-first-boot marker. The first console creates a regular administrator, private
-group/home and password; direct root password login remains locked. `make demo`
+first-boot marker. The provider reads the marker during startup, checks it again
+at setup commit and clears its cached flag after successful provisioning. Restart
+the provider after provisioning an image externally. Status and roster reads use
+in-memory state and can observe the prior complete revision during store I/O.
+
+The first console provisions a named member of the `admin` group with a
+private group, home and password. Direct root password login starts locked. `make demo`
 selects `ROOT_LOGIN_POLICY=demo` for its fresh image. At the console, enter
 `root` and press Enter at the password prompt. The demo image uses the normal
 authenticated login path with an empty root password. Normal image creation
@@ -108,8 +114,10 @@ authentication barrier.
 After final attempt-bound admission, login publishes terminal ownership, closes
 its auth connection, installs a clean environment/home/umask, removes unrelated
 FDs/device rights, sets all groups/GIDs/UIDs and execs the configured login shell.
-Init supervises exact process incarnations and restores live roster entries after
-user-srv replacement. Service failure refuses new authentication without breaking
+Login sends init a single admission record before handing control to the shell.
+Init retries an exact session close until acknowledged or already absent, then
+reuses that VT. A replacement provider receives only confirmed admissions from
+surviving workers, including their original terminal generation and start time. Service failure refuses new authentication without breaking
 existing shell data paths. Provider restart is bounded; startup errors leave PID 1
 alive for diagnostics/power control rather than unlocking a console.
 
@@ -139,12 +147,16 @@ is user-owned, recovery does not recurse into it or give it to a replacement UID
 
 ## Native tools and service API
 
-`passwd [USER]` prompts without exposing phrases. Root may set another account's
-password; ordinary users authenticate their own existing password. Members of
-`admin` may authenticate their own password to authorize account edits and password
-resets inside user-srv. Authority is bound to that connection, login, terminal,
-expiry and account revision, then rechecked at publication. Tools never change
-the invoking process's IDs, and an account edit invalidates the cached admission. `useradd`,
+`passwd [USER]` prompts without exposing phrases. Ordinary users authenticate
+with their own password to change it. Root can set another account's password.
+Members of `admin` are trusted as machine administrators. After authenticating
+with their own password, they can authorize account edits through `user-srv`,
+including setting a password for root. The service binds authorization to the
+connection, login, terminal, expiry and account revision. It rechecks authority
+at publication. An edit invalidates the cached authorization. The invoking
+process retains its numeric credentials.
+
+`useradd`,
 `usermod`, `userdel`, `groupadd`, `groupmod`, `groupdel` and `userctl member` are
 small native administration frontends, with explicitly supported options in
 usage output. `useradd -m NAME` creates a private group/home in the same account

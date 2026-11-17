@@ -60,8 +60,7 @@ struct StreamLock {
 
     void retire() {
         // fclose consumes the FILE, including explicit caller nesting. Drop
-        // all of it before taking the registry to withdraw/free the object:
-        // prefork may own that registry while waiting for this gate.
+        // all nesting at withdrawal so a pinned walker can observe retirement.
         if (!owned() || !depth)
             __builtin_trap();
         depth = 1;
@@ -93,6 +92,8 @@ struct MemoryStream {
 struct tunix_file {
     StreamLock lock;
     FILE* next;
+    unsigned pins;      // Registry walkers keep a closed node linked until they advance.
+    bool retired;
     int fd;
     pid_t pipe_child; ///< 0: ordinary stream; -1: preparing popen; positive: child PID.
     bool readable, writable, permanent;
@@ -133,17 +134,13 @@ tunix::sync::Lock stream_list;
 
 struct Guard {
     FILE* file;
-    bool closing;
 
-    explicit Guard(FILE* value, bool retire = false) : file(value), closing(retire) {
+    explicit Guard(FILE* value) : file(value) {
         file->lock.lock();
     }
 
     ~Guard() {
-        if (closing)
-            file->lock.retire();
-        else
-            file->lock.unlock();
+        file->lock.unlock();
     }
 };
 
@@ -187,24 +184,64 @@ int flush_output(FILE* file) {
     return 0;
 }
 
-// Acquire registry/other stream locks before the input stream lock. This makes
-// prompts visible without introducing an input -> output lock-order inversion.
-void flush_prompts(FILE* input) {
-    if (!input->terminal || input->lock.owned()) {
-        return;
-    }
-    const int saved = errno;
+// The list is newest first. A pinned cursor stays linked even after fclose,
+// so advancing under the registry lock skips concurrent opens and tolerates
+// removal of any later stream. No allocation is needed for a flush.
+struct Cursor {
+    FILE* file;
+    Cursor* previous;
+};
+thread_local Cursor* local_cursors;
+
+void reclaim_stream(FILE* file) {
+    FILE** link = &streams;
+    while (*link != file)
+        link = &(*link)->next;
+    *link = file->next;
+    if (file->memory && file->memory->owns_data)
+        free(file->memory->data);
+    free(file->memory);
+    free(file);
+}
+
+// Caller holds stream_list. The cursor itself lives on its owner's stack.
+void move_cursor(Cursor& cursor, FILE* next) {
+    if (next)
+        ++next->pins;
+    auto* old = cursor.file;
+    cursor.file = next;
+    if (old && !--old->pins && !old->permanent && old->retired)
+        reclaim_stream(old);
+}
+
+int flush_streams(FILE* input) {
+    int result = 0;
     stream_list.lock();
-    for (auto* file = streams; file; file = file->next) {
-        if (file == input || !file->writable) {
-            continue;
+    Cursor cursor{nullptr, local_cursors};
+    local_cursors = &cursor;
+    move_cursor(cursor, streams);
+    while (auto* file = cursor.file) {
+        stream_list.unlock();
+        if (file != input && __atomic_load_n(&file->writable, __ATOMIC_RELAXED)) {
+            Guard guard(file);
+            if (!file->retired && file->writable &&
+                (input ? file->fd >= 0 && file->buffering == _IOLBF : file->fd >= 0 || file->memory) &&
+                flush_output(file))
+                result = EOF;
         }
-        Guard guard(file);
-        if (file->fd >= 0 && file->buffering == _IOLBF) {
-            flush_output(file);
-        }
+        stream_list.lock();
+        move_cursor(cursor, file->next);
     }
+    local_cursors = cursor.previous;
     stream_list.unlock();
+    return result;
+}
+
+void flush_prompts(FILE* input) {
+    if (!input->terminal || input->lock.owned())
+        return;
+    const int saved = errno;
+    flush_streams(input);
     errno = saved;
 }
 
@@ -663,7 +700,9 @@ FILE* freopen(const char* path, const char* text, FILE* file) {
         return nullptr;
     file->fd = fd;
     file->readable = mode.read;
-    file->writable = mode.write;
+    __atomic_store_n(&file->writable, mode.write, __ATOMIC_RELAXED);
+    if (file->permanent)
+        file->retired = false;
     file->used = false;
     const int saved = errno;
     file->terminal = isatty(fd);
@@ -676,47 +715,22 @@ int fflush(FILE* file) {
         Guard guard(file);
         return synchronize(file);
     }
-    int result = 0;
-    stream_list.lock();
-    for (auto* current = streams; current; current = current->next) {
-        if (!current->writable) {
-            continue;
-        }
-        Guard guard(current);
-        if ((current->fd >= 0 || current->memory) && flush_output(current)) {
-            result = EOF;
-        }
-    }
-    stream_list.unlock();
-    return result;
+    return flush_streams(nullptr);
 }
 
 int fclose(FILE* file) {
-    int result;
-    {
-        Guard guard(file, true);
-        result = flush_output(file);
-        if (!file->memory && close(file->fd)) {
-            result = EOF;
-        }
-        // Registry walkers can encounter this entry until it is removed.
-        file->fd = -1;
-        file->position = file->end = 0;
-    }
-    if (!file->permanent) {
-        stream_list.lock();
-        FILE** link = &streams;
-        while (*link != file) {
-            link = &(*link)->next;
-        }
-        *link = file->next;
-        stream_list.unlock();
-        if (file->memory && file->memory->owns_data)
-            free(file->memory->data);
-        free(file->memory);
-        free(file);
-    }
-    return result;
+    file->lock.lock();
+    const int result = flush_output(file);
+    const bool close_failed = !file->memory && close(file->fd);
+    file->fd = -1;
+    file->position = file->end = 0;
+    stream_list.lock();
+    file->retired = true;
+    file->lock.retire();
+    if (!file->permanent && !file->pins)
+        reclaim_stream(file);
+    stream_list.unlock();
+    return close_failed ? EOF : result;
 }
 
 FILE* popen(const char* command, const char* mode) {
@@ -1170,9 +1184,29 @@ void __fseterr(FILE* file) {
 }
 
 void __tunix_stdio_prefork() {
-    stream_list.lock();
-    for (auto* file = streams; file; file = file->next) {
-        file->lock.lock();
+    for (;;) {
+        stream_list.lock();
+        auto* busy = streams;
+        while (busy && busy->lock.try_lock())
+            busy = busy->next;
+        if (!busy)
+            return;
+        for (auto* file = streams; file != busy; file = file->next)
+            file->lock.unlock();
+
+        // A caller holding flockfile may need the registry to open/close
+        // another stream. Pin the contended object, wait outside, then retry
+        // the current membership before freezing it across fork.
+        Cursor cursor{nullptr, local_cursors};
+        local_cursors = &cursor;
+        move_cursor(cursor, busy);
+        stream_list.unlock();
+        busy->lock.lock();
+        busy->lock.unlock();
+        stream_list.lock();
+        move_cursor(cursor, nullptr);
+        local_cursors = cursor.previous;
+        stream_list.unlock();
     }
 }
 
@@ -1195,6 +1229,18 @@ void __tunix_stdio_postfork(long result, bool close_pipe_streams) {
         }
     }
     if (!result) {
+        // Other walkers vanished. Only cursors on this thread can resume.
+        for (auto* file = streams; file; file = file->next)
+            file->pins = 0;
+        for (auto* cursor = local_cursors; cursor; cursor = cursor->previous)
+            if (cursor->file)
+                ++cursor->file->pins;
+        for (auto* file = streams; file;) {
+            auto* next = file->next;
+            if (file->retired && !file->permanent && !file->pins)
+                reclaim_stream(file);
+            file = next;
+        }
         __atomic_store_n(&stream_list.state, 0, __ATOMIC_RELEASE);
     } else {
         stream_list.unlock();

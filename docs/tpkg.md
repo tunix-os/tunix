@@ -202,7 +202,11 @@ The writer holds a process-owned lock. It synchronizes staged inodes and commits
 the publication plan to SQLite before touching installed paths. Each file
 publication uses a same-filesystem link and rename of a new inode. The saved
 intent and staging links make replay idempotent. Package database updates
-commit after the filesystem edits are synchronized. Query commands can read
+commit after the filesystem edits are synchronized. Publication and replay
+retain up to eight distinct parent directory descriptors at a time. Siblings
+share a directory fence, including replay of an already published name.
+Creating a directory also retains its parent. A full batch is synchronized
+before reuse and the last batch finishes before intent retirement. Query commands can read
 the last committed package inventory while a writer works. After an abrupt
 machine stop, run the normal offline ext2 check before mounting the disk, then
 run `tpkg repair`. Mutating commands also replay a pending intent before
@@ -284,3 +288,10 @@ payload integrity, handle holds and conffiles, and run autoremove. They kill the
 installer after its durable intent, then check that repeated repair completes
 publication and records file ownership. The lock fixture covers hardlink aliases,
 negative ranges, blocking acquisition, signals, fork and retirement.
+
+
+`make test-tpkg-fences` runs the production replay routine against a disposable
+directory tree and SQLite database in a host user namespace. It interrupts
+replay immediately before and after every destination fence and checks the
+pending intent, contents, inventory and a second repair. The native guest suite
+also exercises WAL recovery and offline ext2 verification.

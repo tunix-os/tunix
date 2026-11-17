@@ -347,12 +347,33 @@ void* worker(void* pointer) {
             idle = 0;
         tunix_terminal_message m{};
         m.argument = owner.lane;
-        // Without shared clients, copied requests supply their own kernel
-        // wakeups. Park indefinitely rather than run an idle 1-ms polling loop.
-        const auto operation = !has_clients ? TU_TERMINAL_PTY_BLOCK
-                               : idle < 64  ? TU_TERMINAL_PTY_NOWAIT
-                                            : TU_TERMINAL_PTY_NEXT;
-        if (tunix_terminal_service(operation, &m) < 0) {
+        auto operation = has_clients ? TU_TERMINAL_PTY_NOWAIT : TU_TERMINAL_PTY_BLOCK;
+        const bool parking = has_clients && idle >= 64 && !progress;
+        if (parking) {
+            // Arm before the final sequence check. A publication racing that check
+            // either gets scanned here or latches its lane wake through binding WAIT.
+            bool legacy = false, pending = false;
+            for (auto* e = owner.endpoints; e; e = e->next)
+                for (auto* c = e->clients; c; c = c->next) {
+                    if (c->token && (!m.token || c->deadline < m.token))
+                        m.token = c->deadline;
+                    if (!__atomic_load_n(&c->control->open, __ATOMIC_ACQUIRE))
+                        continue;
+                    if (!__atomic_load_n(&c->request->wake_capable, __ATOMIC_ACQUIRE))
+                        legacy = true;
+                    else
+                        __atomic_store_n(&c->response->owner_armed, 1u, __ATOMIC_SEQ_CST);
+                    pending |= __atomic_load_n(&c->request->sequence, __ATOMIC_ACQUIRE) > c->seen;
+                }
+            if (!pending)
+                operation = legacy ? TU_TERMINAL_PTY_NEXT : TU_TERMINAL_PTY_BLOCK;
+        }
+        const long fetched = tunix_terminal_service(operation, &m);
+        if (parking)
+            for (auto* e = owner.endpoints; e; e = e->next)
+                for (auto* c = e->clients; c; c = c->next)
+                    __atomic_store_n(&c->response->owner_armed, 0u, __ATOMIC_RELEASE);
+        if (fetched < 0) {
             if (errno == EAGAIN || errno == EINTR) {
                 if (progress)
                     idle = 0;

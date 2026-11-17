@@ -392,7 +392,7 @@ active-role dlopen refusal is libc policy; native VM still allows anonymous
 executable mappings under W^X. Privileged operations must always enforce kernel
 role/grant ceilings independently of which code a service executes.
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
-stream=7, network=8 and users=9. The network bootstrap receives process/image-bound NIC
+stream=7, network=8, users=9 and storage=10. The network bootstrap receives process/image-bound NIC
 scopes through START_NETWORK, never device grants. Read docs/nic.md and docs/nic-notifications.md before changing
 its delegated-peer attestation, mandatory CLOEXEC or fork refusal. Queue CREATE/
 ATTACH binds six disjoint components in two kernel-created objects with immutable per-peer mapping ceilings;

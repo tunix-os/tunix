@@ -1,10 +1,10 @@
 #pragma once
 #include "../services/supervisor.hpp"
-#include <stdint.h>
+#include <tunix/user_service.h>
 
 namespace login {
 /** Init-owned login lifecycle. Passwords stay in the worker/user-srv; init
- * retains only exact process identities and connection directories. */
+ * retains the admitted public session record and an exact pending close per VT. */
 class Manager {
 public:
     Manager() : users_(TU_ROLE_USER), storage_(TU_ROLE_STORAGE) {}
@@ -15,21 +15,23 @@ public:
 
 private:
     service::Supervisor users_, storage_;
-    uint64_t storage_retry_ = 0;
+    uint64_t storage_retry_ = 0, storage_started_ = 0;
     unsigned storage_attempts_ = 0;
     bool storage_running_ = false;
 
     struct Console {
-        int child = -1;
+        int child = -1, admission = -1;
+        tunix_user_session admitted{};
+        bool restore_pending = false;
+        uint64_t closing = 0, reconcile_after = 0;
         uint64_t incarnation = 0, retry = 0;
     } consoles_[4]{};
 
     int nic_ = -1, compatibility_ = -1;
-    uint64_t retry_ = 0;
+    uint64_t retry_ = 0, started_ = 0;
     unsigned attempts_ = 0;
     bool managed_ = false, running_ = false, autologin_ = false, configured_ = false;
     void spawn(unsigned);
-    void restore(unsigned);
-    void retire(uint64_t);
+    void reconcile(Console&);
 };
 }

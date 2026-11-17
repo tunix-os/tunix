@@ -9,5 +9,5 @@ namespace tunix::dispatch {
 Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
                       socklen_t* address_length = nullptr, bool descriptor_io = false);
 extern const Adapter socket_adapter;
-void socket_reset(int fd);
+void* socket_binding(int fd);
 }

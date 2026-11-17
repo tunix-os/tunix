@@ -38,21 +38,21 @@ static void test_interrupt(int fd)
     CHECK(waitpid(child, &status, 0) == child && status == 0);
 }
 
-static void test_deadlock(int fd)
+static void test_deadlock(int first, int second)
 {
     struct flock a = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 1};
     struct flock b = a;
     b.l_start = 1;
-    CHECK(!fcntl(fd, F_SETLK, &a));
+    CHECK(!fcntl(first, F_SETLK, &a));
     int ready[2];
     CHECK(!pipe(ready));
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
         CHECK(!close(ready[0]));
-        CHECK(!fcntl(fd, F_SETLK, &b));
+        CHECK(!fcntl(second, F_SETLK, &b));
         CHECK(write(ready[1], "r", 1) == 1);
-        if (fcntl(fd, F_SETLKW, &a) < 0) {
+        if (fcntl(first, F_SETLKW, &a) < 0) {
             CHECK(errno == EDEADLK);
             _exit(2);
         }
@@ -63,11 +63,11 @@ static void test_deadlock(int fd)
     CHECK(read(ready[0], &marker, 1) == 1 && marker == 'r');
     // Either side can close the cycle. The other side must make progress once
     // the loser releases its original lock.
-    int result = fcntl(fd, F_SETLKW, &b);
+    int result = fcntl(second, F_SETLKW, &b);
     CHECK(result == 0 || errno == EDEADLK);
     a.l_type = F_UNLCK;
     a.l_len = 0;
-    CHECK(!fcntl(fd, F_SETLK, &a));
+    CHECK(!fcntl(first, F_SETLK, &a));
     int status;
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == (result == 0 ? 2 : 0));
@@ -119,7 +119,13 @@ void record_locks(void)
     int status;
     CHECK(waitpid(child, &status, 0) == child && status == 0);
     CHECK(!fcntl(fd, F_SETLK, &lock)); // The child's process exit released its ranges.
-    test_deadlock(fd);
+    test_deadlock(fd, fd);
+    // Per-inode notification still needs a process-wide dependency graph:
+    // A waits for B on one inode while B waits for A on the other.
+    int second = open("/home/record-second", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(second >= 0);
+    test_deadlock(fd, second);
+    CHECK(!close(second) && !unlink("/home/record-second"));
     CHECK(!close(fd));
     CHECK(!close(event[0]));
     CHECK(!unlink(alias) && !unlink(path));

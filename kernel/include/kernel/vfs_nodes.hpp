@@ -136,6 +136,8 @@ struct Node {
     file_pages::Source* file_source = nullptr; ///< Canonical regular-file residency, owned by inode.
     Directory* children = nullptr;
     uint64_t links = 0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
+    uint16_t record_channel = 0; ///< One-based wait channel while an advisory lock is contended.
+    uint16_t record_head = 0; ///< One-based advisory range index, protected by the record-lock gate.
 };
 
 /** Name-to-inode link; retained references may outlive unlink or mount detachment.

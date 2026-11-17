@@ -34,7 +34,8 @@ int usage(const char* name) {
             "  useradd [-m] [-g GROUP] [-d HOME] [-s SHELL] [-c DESCRIPTION] NAME\n"
             "  usermod [-l NAME] [-g GROUP] [-d HOME] [-s SHELL] [-c DESCRIPTION] [-L|-U] USER\n"
             "  userdel USER; groupadd GROUP; groupmod -n NAME GROUP; groupdel GROUP\n"
-            "  passwd [USER]; who; users\n",
+            "  passwd [USER]; who; users\n"
+            "Members of admin can manage all local accounts, including root.\n",
             name);
     return 2;
 }

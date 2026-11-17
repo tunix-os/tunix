@@ -9,7 +9,11 @@ typedef struct tunix_service_control_page tunix_terminal_control_page;
 struct tunix_terminal_request_page {
     uint32_t busy, sequence, operation, size;
     uint64_t token;
-    uint32_t argument, reserved;
+    uint32_t argument;
+    union {
+        uint32_t reserved;     // Zero in polling clients.
+        uint32_t wake_capable; // Client uses binding WAIT to wake a parked PTY owner.
+    };
     uint8_t data[TU_TERMINAL_TRANSFER];
 };
 
@@ -17,7 +21,11 @@ struct tunix_terminal_response_page {
     uint32_t sequence, size;
     int64_t result;
     uint64_t token;
-    uint32_t argument, reserved;
+    uint32_t argument;
+    union {
+        uint32_t reserved;    // Zero for a polling client.
+        uint32_t owner_armed; // Skip the spin phase and notify the parked owner.
+    };
     uint8_t data[TU_TERMINAL_TRANSFER];
 };
 

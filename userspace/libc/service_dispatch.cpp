@@ -6,15 +6,20 @@ namespace {
 // Built-in fallback. A provider cannot install callbacks in its client's libc.
 // Kernel enrollment validates the actual description and protocol-specific policy;
 // these interfaces select trusted local implementations, never authority.
-constinit const tunix::dispatch::Adapter* const adapters[]{&tunix::dispatch::terminal_adapter,
-                                                           &tunix::dispatch::stream_adapter,
-                                                           &tunix::dispatch::socket_adapter};
-__thread tunix::dispatch::Dispatcher<3> cache;
+constexpr const tunix::dispatch::Adapter* adapters[]{
+    &tunix::dispatch::terminal_adapter, &tunix::dispatch::stream_adapter,
+    &tunix::dispatch::socket_adapter};
+constexpr unsigned socket_index = 2;
+static_assert(adapters[socket_index] == &tunix::dispatch::socket_adapter);
+__thread tunix::dispatch::Dispatcher<sizeof(adapters) / sizeof(*adapters)> cache;
 }
 
 extern "C" void __tunix_service_reset(int fd) {
     cache.reset(fd);
-    tunix::dispatch::socket_reset(fd);
+}
+
+void* tunix::dispatch::socket_binding(int fd) {
+    return cache.binding(socket_index, fd, socket_adapter);
 }
 
 extern "C" long __tunix_service_read(int fd, void* buffer, size_t bytes) {

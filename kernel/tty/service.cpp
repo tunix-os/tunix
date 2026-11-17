@@ -347,6 +347,7 @@ long control(uint64_t operation, uintptr_t buffer) {
     if ((!next || pty_next) && !user::copy_from(*process.space, &message, buffer, sizeof(message)))
         return -TU_EFAULT;
     const unsigned lane = pty_next ? message.argument : 0;
+    const auto park_until = operation == TU_TERMINAL_PTY_BLOCK && message.token ? message.token : UINT64_MAX;
     if (lane > TU_TERMINAL_PTY_LANES || (pty_next && !lane))
         return -TU_EINVAL;
     if (message.size > TU_TERMINAL_TRANSFER || message.readable > 0x55)
@@ -469,7 +470,7 @@ long control(uint64_t operation, uintptr_t buffer) {
         const auto deadline =
             (operation == TU_TERMINAL_NEXT_TIMED || operation == TU_TERMINAL_PTY_NEXT)
                 ? clock::now() + 1000000
-                : UINT64_MAX;
+                : park_until;
         user::InterruptWait registration(events[lane]);
         const auto waited =
             events[lane].wait(work, reinterpret_cast<void*>(uintptr_t(lane)), deadline, true);

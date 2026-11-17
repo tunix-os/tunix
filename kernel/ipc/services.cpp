@@ -16,9 +16,21 @@ struct Budget {
 SpinLock budget_lock;
 Budget budgets[64];
 unsigned scope_count, listener_count;
+// Each controlled instance has a publication and one named listener. Reserve
+// another generation per role while supervised directories still pin old scopes.
+struct ControlledUsage { unsigned scopes, listeners; };
+ControlledUsage controlled[service_image::role_count + 1]{};
 
-bool charge(uint32_t uid, bool scope) {
+bool charge(uint32_t uid, bool scope, service_image::Role role = service_image::Role::none) {
     LockedIrq guard(budget_lock);
+    if (role != service_image::Role::none) {
+        auto& usage = controlled[unsigned(role)];
+        auto& used = scope ? usage.scopes : usage.listeners;
+        if (used >= 2 * service_policy::lookup(role)->instances)
+            return false;
+        ++used;
+        return true;
+    }
     auto& total = scope ? scope_count : listener_count;
     if (total == (scope ? 16u : 64u))
         return false;
@@ -42,8 +54,16 @@ bool charge(uint32_t uid, bool scope) {
     return true;
 }
 
-void uncharge(uint32_t uid, bool scope) {
+void uncharge(uint32_t uid, bool scope, service_image::Role role = service_image::Role::none) {
     LockedIrq guard(budget_lock);
+    if (role != service_image::Role::none) {
+        auto& usage = controlled[unsigned(role)];
+        auto& used = scope ? usage.scopes : usage.listeners;
+        if (!used)
+            debug::panic("ipc", "missing supervised charge");
+        --used;
+        return;
+    }
     for (auto& budget : budgets)
         if ((budget.scopes || budget.listeners) && budget.uid == uid) {
             --(scope ? budget.scopes : budget.listeners);
@@ -132,15 +152,15 @@ struct Listener {
 
 void put(Scope& scope) {
     if (!__atomic_sub_fetch(&scope.references, 1u, __ATOMIC_ACQ_REL)) {
-        uncharge(scope.uid, true);
+        uncharge(scope.uid, true, scope.role);
         memory::deallocate(&scope);
     }
 }
 
 void put(Listener& listener) {
     if (!__atomic_sub_fetch(&listener.references, 1u, __ATOMIC_ACQ_REL)) {
+        uncharge(listener.uid, false, listener.scope->role);
         put(*listener.scope);
-        uncharge(listener.uid, false);
         memory::deallocate(&listener);
     }
 }
@@ -294,12 +314,12 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
         return -TU_EPERM;
     }
     const auto uid = user::credentials(p).user.real;
-    if (!charge(uid, true)) {
+    if (!charge(uid, true, role)) {
         return -TU_ENFILE;
     }
     auto* storage = memory::allocate(sizeof(Scope), alignof(Scope));
     if (!storage) {
-        uncharge(uid, true);
+        uncharge(uid, true, role);
         return -TU_ENOMEM;
     }
     auto& scope = *new (storage) Scope{};
@@ -590,13 +610,13 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     auto& process = *user::current_task()->process;
     const auto credentials = user::credentials(process);
     const auto uid = credentials.user.real;
-    if (!charge(uid, false)) {
+    if (!charge(uid, false, scope.role)) {
         vfs::put(scope_file);
         return -TU_ENFILE;
     }
     auto* storage = memory::allocate(sizeof(Listener), alignof(Listener));
     if (!storage) {
-        uncharge(uid, false);
+        uncharge(uid, false, scope.role);
         vfs::put(scope_file);
         return -TU_ENOMEM;
     }

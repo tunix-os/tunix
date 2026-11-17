@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tunix.h>
 #include <unistd.h>
 
 void fail(const char *message)

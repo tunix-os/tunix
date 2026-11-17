@@ -23,7 +23,7 @@ enum {
     TU_TERMINAL_PTY_NEXT = 13, // argument selects a logical owner lane (1..2).
     TU_TERMINAL_PTY_NOWAIT = 14,
     TU_TERMINAL_PTY_STATE = 15, // Signed owner: output is a tunix_pty_plane.
-    TU_TERMINAL_PTY_BLOCK = 16, // Indefinite NEXT when no direct client needs expiry scans.
+    TU_TERMINAL_PTY_BLOCK = 16, // token is an absolute monotonic deadline in ns, or zero to park indefinitely.
     TU_TERMINAL_VT_SELECT = 18, // Signed terminal owner: argument=physical VT index.
     TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
     TU_TERMINAL_VT_COUNT = 4,

@@ -1675,6 +1675,9 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         return -TU_EAGAIN;
     if (capability_mode(p))
         return -TU_EPERM; // Descriptor-based exec is a later explicit capability API.
+    // The root account writer cannot shed its role while retaining its DAC identity.
+    if (service_role(p) == service_image::Role::users || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
+        return -TU_EPERM;
     const auto authority = credentials(p);
     char name[TU_PATH_MAX];
     const auto path_error = string(*p.space, path, name, sizeof(name));
@@ -1853,6 +1856,15 @@ bool service_device_charge(Process& p, uint64_t policy, service_instance::Device
 service_instance::DeviceIdentity service_device_identity(Process& p) {
     LockedIrq guard(service_lock);
     return service_ledger.device(p.service);
+}
+
+bool may_administer_machine(Process& p) {
+    LockedIrq guard(p.authority_lock);
+    if (p.capability_mode || p.credentials.user.effective != 0)
+        return false;
+    const auto role = service_role(p);
+    return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) &&
+           (role == service_image::Role::none || role == service_image::Role::init);
 }
 
 service_image::Role active_service_role(Process& p) {

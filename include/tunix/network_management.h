@@ -139,7 +139,7 @@ extern "C" {
 #endif
 /** Open against the process's selected network context. New admission requires
  * ambient (non-confined) authority; configure additionally requires effective
- * UID 0. A retained descriptor can be attenuated through ordinary FD rights and
+ * UID 0 in an ordinary process or signed init. A retained descriptor can be attenuated through ordinary FD rights and
  * explicitly delegated into confinement. The result starts CLOEXEC.
  */
 int tunix_network_management_open(unsigned rights);

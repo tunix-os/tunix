@@ -33,7 +33,6 @@ struct Wire {
 };
 
 using Shared = StreamAdapter<Wire>;
-__thread Dispatcher<1> sockets;
 
 Result unknown(tunix_service_control_page* control, unsigned line) {
 #if TUNIX_NETWORK_BENCHMARK
@@ -269,14 +268,10 @@ const Adapter socket_adapter{
         return scalar(p, const_cast<void*>(data), bytes, true);
     }};
 
-void socket_reset(int fd) {
-    sockets.reset(fd);
-}
-
 Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
                       socklen_t* address_length, bool descriptor_io) {
     const int saved = errno;
-    auto* binding = sockets.binding(0, fd, socket_adapter);
+    auto* binding = socket_binding(fd);
     const auto result =
         binding ? transfer(binding, message, flags, sending, address_length, descriptor_io)
                 : Result{};

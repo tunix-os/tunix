@@ -48,6 +48,7 @@ void check(bool okay, const char* why) {
 }
 
 #if TUNIX_NIC_MULTI_TEST
+#include "discovery_pressure.hpp"
 #include "network_udp_live.hpp"
 #include "network_direct_live.hpp"
 #include "network_tcp_live.hpp"
@@ -324,6 +325,7 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
 }
 
 void multi_nic_tests() {
+    DiscoveryPressure drivers(2), network(7);
     service::Supervisor first(TU_ROLE_NIC), second(TU_ROLE_NIC);
     check(!first.start(5000) && !second.start(5000), "two independent NIC drivers");
     const auto a = device_mac(first), b = device_mac(second);

@@ -61,6 +61,10 @@ template <size_t Count> class Dispatcher {
             __atomic_store_n(&cache.controls[fd], static_cast<void*>(nullptr), __ATOMIC_RELEASE);
             __atomic_fetch_and(&cache.attempted[fd / 32], ~mask, __ATOMIC_RELAXED);
         }
+        // Warm negative hits are reads, including ordinary disk descriptors.
+        // The atomic claim below arbitrates the first probe with signal reentry.
+        if (__atomic_load_n(&cache.attempted[fd / 32], __ATOMIC_RELAXED) & mask)
+            return nullptr;
         // Mark before enrollment: an interrupting signal handler can use the
         // mediated path rather than recursively enrolling this same descriptor.
         if (__atomic_fetch_or(&cache.attempted[fd / 32], mask, __ATOMIC_RELAXED) & mask)

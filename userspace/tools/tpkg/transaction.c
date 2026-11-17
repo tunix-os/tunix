@@ -200,15 +200,48 @@ static int same_inode(const struct stat *a, const struct stat *b)
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
+/* Keep the actual parent inodes alive through the fence. A repeated pathname
+ * lookup could reach a different directory after a rename. A full batch is
+ * safe to flush early because the WAL intent and staging links are still live. */
+struct directory_batch {
+    struct { dev_t dev; ino_t ino; int fd; } parents[8];
+    unsigned count;
+};
+
+static void flush_directories(struct directory_batch *batch)
+{
+    for (unsigned i = 0; i < batch->count; ++i) {
+        io_check(!fsync(batch->parents[i].fd), "sync package destination directory");
+        io_check(!close(batch->parents[i].fd), "close synced package directory");
+    }
+    batch->count = 0;
+}
+
+static void retain_directory(struct directory_batch *batch, int fd)
+{
+    struct stat status;
+    io_check(!fstat(fd, &status), "identify package destination parent");
+    for (unsigned i = 0; i < batch->count; ++i) {
+        if (batch->parents[i].dev == status.st_dev && batch->parents[i].ino == status.st_ino) {
+            io_check(!close(fd), "close duplicate package directory");
+            return;
+        }
+    }
+    if (batch->count == sizeof(batch->parents) / sizeof(batch->parents[0]))
+        flush_directories(batch);
+    unsigned slot = batch->count++;
+    batch->parents[slot].dev = status.st_dev;
+    batch->parents[slot].ino = status.st_ino;
+    batch->parents[slot].fd = fd;
+}
+
 static void publish_file(struct transaction *tx, int dir, const char *leaf, const char *slot)
 {
     struct stat source, destination, temp;
     io_check(!fstatat(tx->stage, slot, &source, AT_SYMLINK_NOFOLLOW), "inspect staged file");
     if (!fstatat(dir, leaf, &destination, AT_SYMLINK_NOFOLLOW) &&
-        same_inode(&source, &destination)) {
-        io_check(!fsync(dir), "sync replayed destination directory");
+        same_inode(&source, &destination))
         return;
-    }
     char temporary[48];
     snprintf(temporary, sizeof(temporary), ".tpkg-%s", slot);
     if (linkat(tx->stage, slot, dir, temporary, 0)) {
@@ -217,8 +250,6 @@ static void publish_file(struct transaction *tx, int dir, const char *leaf, cons
             io_check(0, "publish staged inode link");
     }
     io_check(!renameat(dir, temporary, dir, leaf), "publish replacement inode");
-    // The filesystem must persist the new name before we discard the intent.
-    io_check(!fsync(dir), "sync package destination directory");
 }
 
 void transaction_recover(struct transaction *tx)
@@ -230,6 +261,7 @@ void transaction_recover(struct transaction *tx)
     if (!active)
         return;
     sqlite3_stmt *work = statement(db, "SELECT path,kind,slot,mode FROM actions ORDER BY path");
+    struct directory_batch batch = {0};
     while (row(work)) {
         const char *path = column(work, 0), *kind = column(work, 1);
         if (!strcmp(kind, "keep-config"))
@@ -252,16 +284,15 @@ void transaction_recover(struct transaction *tx)
             io_check(!fstatat(dir, leaf, &status, AT_SYMLINK_NOFOLLOW) &&
                      S_ISDIR(status.st_mode) && !status.st_uid && !(status.st_mode & 0022),
                      "validate package directory");
-            io_check(!fsync(dir), "sync package directory name");
         } else if (!strcmp(kind, "delete")) {
             if (unlinkat(dir, leaf, 0) && errno != ENOENT)
                 io_check(0, "remove installed file");
-            io_check(!fsync(dir), "sync removed package name");
         } else {
             publish_file(tx, dir, leaf, column(work, 2));
         }
-        close(dir);
+        retain_directory(&batch, dir);
     }
+    flush_directories(&batch);
     finish(work);
     query(db, "BEGIN IMMEDIATE;"
               "DELETE FROM owned WHERE path IN (SELECT path FROM actions);"

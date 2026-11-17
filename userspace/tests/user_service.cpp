@@ -1,6 +1,8 @@
 #include "../services/user/client.hpp"
 #include "../services/supervisor.hpp"
 #include <tunix/service.h>
+#include <tunix/ipc.h>
+#include <sys/socket.h>
 #include <tunix/login.h>
 #include <tunix/capability.h>
 #include <tunix.h>
@@ -21,6 +23,8 @@ void check(bool value, const char* reason) {
         _exit(96);
     }
 }
+
+#include "discovery_pressure.hpp"
 
 tunix_user_reply call(Client& client, unsigned operation, const char* name = "",
                       uint64_t revision = 0) {
@@ -109,6 +113,11 @@ extern "C" void user_service_tests() {
     check(firstboot >= 0 && write(firstboot, "setup\n", 6) == 6 && !fsync(firstboot) &&
               !close(firstboot),
           "explicit provisioning marker");
+    // Image provisioning precedes provider startup. Restart on this newly
+    // provisioned store just as init would on its first boot.
+    client.close();
+    check(!users.stop() && !users.start(10000) && !client.connect(users.scope()),
+          "load provisioned store on startup");
     auto setup_status = call(client, TU_USER_STATUS);
     check(!setup_status.error && (setup_status.flags & TU_USER_NEEDS_SETUP), "first-boot status");
     client.close();
@@ -242,9 +251,41 @@ extern "C" void user_service_tests() {
     tunix_user_reply retired{};
     check(!client.call(retirement, retired) && !retired.error,
           "exact supervisor session retirement");
+    check(!client.call(retirement, retired) && retired.error == ENOENT,
+          "retirement retry after lost acknowledgement converges");
     check(!call(client, TU_USER_SESSION_NEXT).session_record.identity, "retired roster empty");
+    // Replay a retained supervisor record twice per incarnation. Reusing the
+    // PID must not let a delayed close remove the next occupant of the VT.
+    tunix_user_request restore{};
+    restore.operation = TU_USER_SESSION_RESTORE;
+    restore.session_record = session.session_record;
+    for (unsigned i = 0; i < 130; ++i) {
+        ++restore.session_record.identity;
+        ++restore.session_record.generation;
+        check(!client.call(restore, retired) && !retired.error &&
+                  !client.call(restore, retired) && !retired.error,
+              "retry restored admission after lost reply");
+        check(!client.call(retirement, retired) && retired.error == ENOENT,
+              "delayed close cannot retire reused PID");
+        const auto current = call(client, TU_USER_SESSION_NEXT);
+        check(current.session_record.identity == restore.session_record.identity &&
+                  current.session_record.started_ns == session.session_record.started_ns,
+              "restore preserved exact public record");
+        retirement.session_record.identity = restore.session_record.identity;
+        check(!client.call(retirement, retired) && !retired.error, "release roster capacity");
+    }
     client.close();
-    check(!users.stop() && !users.start(10000), "provider clean replacement");
+    {
+        // Four distinct UIDs also fill the global 16-scope/64-listener pool.
+        DiscoveryPressure accounts(0), disks(8), extra_a(20), extra_b(21);
+        check(!users.stop() && !users.start(10000), "account restart under quota pressure");
+        service::Supervisor storage(TU_ROLE_STORAGE);
+        check(!storage.start(10000, users.scope()) && !storage.stop() &&
+                  !storage.start(10000, users.scope()) && !storage.stop(),
+              "storage publication and replacement under quota pressure");
+    }
+    // Refill after the holders exited to check exact recovery on final close.
+    { DiscoveryPressure recovered(0); }
     check(!client.connect(users.scope()), "fresh provider enrollment");
     account = call(client, TU_USER_LOOKUP, "alice");
     check(!account.error && account.uid == 1000, "canonical accounts survive restart");
@@ -265,6 +306,19 @@ extern "C" void user_service_tests() {
     tool(users.scope(), "/usr/sbin/groupdel", "tooluser");
     tool(users.scope(), "/usr/sbin/groupdel", "toolgroup");
     check(!users.stop(), "account provider retirement");
+    // A separate directory pins its own retired scope. Two generations fill
+    // the user-role reserve even after the provider processes have exited.
+    service::Supervisor fresh(TU_ROLE_USER);
+    {
+        service::Supervisor retained(TU_ROLE_USER);
+        check(!retained.start(10000) && !retained.stop(), "pin second user scope");
+        check(fresh.start(10000) == -1 && errno == ENFILE, "bound retained generations");
+    }
+    check(!fresh.start(10000), "recover role charge on final directory release");
+    Client old;
+    check(old.connect(users.scope(), 100) == -1,
+          "retired directory cannot connect to independent provider");
+    check(!fresh.stop(), "release independent provider");
     puts("user-service: native accounts, credentials, authentication, rights and restart passed");
 #endif
 }

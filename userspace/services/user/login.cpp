@@ -62,7 +62,7 @@ bool setup(Client& client, uint64_t revision) {
     request.operation = TU_USER_SETUP;
     request.revision = revision;
     dprintf(1,
-            "Create the first administrator account. Direct root password login stays locked.\n");
+            "Create the first administrator account. Root login starts locked. This administrator can set the root password.\n");
     bool ready =
         response("Administrator name: ", request.name, sizeof(request.name), false) &&
         response("New password: ", request.password, sizeof(request.password), true) &&
@@ -273,6 +273,18 @@ extern "C" int main(int argc, char** argv) {
         if (!terminal_owner(admission)) {
             perror("login terminal ownership");
             return 1;
+        }
+        if (getenv("TUNIX_LOGIN_NOTIFY_FD")) {
+            // One atomic record to the supervising init. The shell never
+            // inherits the write end, even when it is a root login shell.
+            static_assert(sizeof(admission.session_record) <= 512);
+            ssize_t sent;
+            do {
+                sent = write(7, &admission.session_record, sizeof(admission.session_record));
+            } while (sent < 0 && errno == EINTR);
+            close(7);
+            if (sent != sizeof(admission.session_record))
+                return 1;
         }
         client.close();
         shell(admission);

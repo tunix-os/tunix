@@ -60,12 +60,8 @@ long dispatch(x86::InterruptFrame& frame) {
         tunix_sysctl_request request;
         if (!copy_from(*p.space, &request, a, sizeof(request)))
             return -TU_EFAULT;
-        {
-            LockedIrq guard(p.authority_lock);
-            if (p.capability_mode ||
-                (request.operation == TU_SYSCTL_WRITE && p.credentials.user.effective != 0))
-                return -TU_EPERM;
-        }
+        if (request.operation == TU_SYSCTL_WRITE ? !may_administer_machine(p) : capability_mode(p))
+            return -TU_EPERM;
         if (auto error = tuning::control(request))
             return error;
         return copy_to(*p.space, a, &request, sizeof(request)) ? 0 : -TU_EFAULT;
@@ -130,11 +126,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_POWER_CONTROL: {
         if (b || c || d || e || frame.r9 || a > UINT32_MAX)
             return -TU_EINVAL;
-        {
-            LockedIrq guard(p.authority_lock);
-            if (p.credentials.user.effective != 0 || p.capability_mode)
-                return -TU_EPERM;
-        }
+        if (!may_administer_machine(p))
+            return -TU_EPERM;
         if (a == TU_POWER_TAKE_BUTTON)
             return p.pid == 1 ? long(power::take_button()) : -TU_EPERM;
         return power::request(unsigned(a));
