@@ -1,6 +1,9 @@
 # Opt-in native SDK and package workflow. Existing boot targets remain independent.
 SDK_DIR ?= $(abspath $(BUILD_DIR)/sdk)
 PORT ?=
+TPKG_BINARY_ONLY ?= 0
+TPKG_EXACT ?= 0
+export TPKG_CACHE_DIR
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
 PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc zsh vim openssl ca-certificates curl wget less ed util-linux,)
@@ -14,7 +17,7 @@ port-fetch:
 port-build port-test: sdk
 	+$(PYTHON) tools/ports.py $(if $(filter port-test,$@),test,build) --port "$(PORT)" --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 ports-stage: sdk
-	+$(PYTHON) tools/ports.py stage $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage $(if $(filter 1,$(TPKG_BINARY_ONLY)),--binary-only) $(if $(filter 1,$(TPKG_EXACT)),--exact) $(foreach port,$(PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 test-ports:
 	$(PYTHON) tests/ports_test.py
 test: test-ports
@@ -25,7 +28,7 @@ endif
 test-sdk-tools: sdk
 	$(PYTHON) tests/sdk_test.py --sdk "$(SDK_DIR)"
 test-sdk test-sdk-uefi test-compression-pressure: sdk
-	+$(PYTHON) tools/ports.py stage --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure)
 
 # PIC and executable objects have independent flag stamps and build directories.
@@ -52,7 +55,7 @@ $(BUILD_DIR)/tests/image_layout_test: tests/image_layout_test.cpp include/tunix/
 
 .PHONY: test-terminal-tools test-terminal-tools-uefi
 test-terminal-tools test-terminal-tools-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port wave4-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port wave4-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --terminal-tools $(if $(filter %-uefi,$@),--uefi)
 
 # Both paths execute the actual packaged profile in Tunix, never on Linux.
@@ -60,12 +63,12 @@ test-terminal-tools test-terminal-tools-uefi: sdk
 test-coreutils: sdk
 	+$(PYTHON) tools/ports.py test --port coreutils --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 test-coreutils-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port coreutils --port coreutils-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port coreutils --port coreutils-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --coreutils --uefi
 
 .PHONY: test-userland-tools test-userland-tools-uefi
 test-userland-tools test-userland-tools-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities $(if $(filter %-uefi,$@),--uefi)
 
 # Select pins for the current host; the defaults below describe the 9950X only.
@@ -75,18 +78,18 @@ USERLAND_BENCH_HELPERS ?= 0,8,16,24
 benchmark-userland:
 	+$(MAKE) userland-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
 userland-benchmark-run: sdk
-	+$(PYTHON) tools/ports.py stage --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities-benchmark \
 	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)"
 
 .PHONY: test-vim test-vim-uefi
 test-vim test-vim-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port vim-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port vim-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --vim $(if $(filter %-uefi,$@),--uefi)
 
 .PHONY: test-https test-https-uefi
 test-https test-https-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port wave6-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port wave6-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark) $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm)
 
 .PHONY: benchmark-https
@@ -95,12 +98,12 @@ benchmark-https:
 
 .PHONY: test-wave7-tools test-wave7-tools-uefi
 test-wave7-tools test-wave7-tools-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port wave7-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port wave7-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --wave7-tools $(if $(filter %-uefi,$@),--uefi)
 
 STORAGE_TEST_TRANSPORT ?= ahci
 STORAGE_TEST_VENDOR ?= $(IOMMU_TEST_VENDOR)
 .PHONY: test-storage-tools test-storage-tools-uefi
 test-storage-tools test-storage-tools-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port storage-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --exact --port storage-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --storage-tools --transport "$(STORAGE_TEST_TRANSPORT)" --vendor "$(STORAGE_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)

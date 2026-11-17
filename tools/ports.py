@@ -16,19 +16,21 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 from port_sources import fetch_file
+import tpkg
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def digest(path):
+def digest(path, *, skip=None):
     """Hash file contents, or a tree's names, modes, links and file contents."""
     result = hashlib.sha256()
     paths = sorted(path.rglob('*')) if path.is_dir() else [path]
     for item in paths:
-        if '.git' in item.relative_to(path if path.is_dir() else path.parent).parts:
+        if item == skip or '.git' in item.relative_to(path if path.is_dir() else path.parent).parts:
             continue
         result.update(str(item.relative_to(path) if path.is_dir() else item.name).encode())
         result.update(str(stat.S_IMODE(item.lstat().st_mode)).encode())
@@ -64,7 +66,7 @@ def inventory(tree):
         elif path.is_dir():
             entry.update(kind='directory')
         elif path.is_file():
-            entry.update(kind='file', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            entry.update(kind='file', sha256=tpkg.file_hash(path))
             identity = (info.st_dev, info.st_ino)
             if identity in inodes:
                 entry['hardlink'] = inodes[identity]
@@ -156,12 +158,13 @@ def inventory_one(path):
     if path.is_dir():
         return dict(item, kind='directory')
     if path.is_file():
-        return dict(item, kind='file', sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        return dict(item, kind='file', sha256=tpkg.file_hash(path))
     raise ValueError('unsupported existing file: ' + str(path))
 
 
 def audit_payload(payload):
     """Reject accidental host ELFs and loader conventions not yet supported."""
+    static_runtime = False
     for path in sorted(payload.rglob('*')):
         if path.is_symlink() or not path.is_file():
             continue
@@ -179,14 +182,19 @@ def audit_payload(payload):
             raise ValueError('foreign interpreter in package: ' + str(path))
         if any('/' in name for name in re.findall(r'\(NEEDED\).*?\[([^]]+)\]', report)):
             raise ValueError('package dependency needs a basename SONAME, not a build path: ' + str(path))
+        entry = re.search(r'Entry point address:\s*(0x[0-9a-fA-F]+)', report)
+        if 'INTERP' not in report and entry and int(entry[1], 16):
+            static_runtime = True
+    return static_runtime
 
 
 class Ports:
     """One serialized build workspace; independent Make builds use distinct roots."""
-    def __init__(self, build, sdk=None, recipes=None):
+    def __init__(self, build, sdk=None, recipes=None, cache=None):
         self.build = Path(build).resolve()
         self.sdk = Path(sdk).resolve() if sdk else self.build / 'sdk'
         self.recipes = Path(recipes).resolve() if recipes else ROOT / 'ports'
+        self.cache = tpkg.Cache(cache) if cache is not None else None
         self.work = self.build / 'ports'
         self.work.mkdir(parents=True, exist_ok=True)
 
@@ -199,7 +207,7 @@ class Ports:
             raise ValueError('unsupported/mismatched recipe: ' + str(path))
         return value, path.parent
 
-    def plan(self, names):
+    def plan(self, names, runtime_only=False):
         result, visiting, complete = [], set(), set()
         def visit(name):
             if name in visiting:
@@ -208,7 +216,10 @@ class Ports:
                 return
             recipe, _ = self.recipe(name)
             visiting.add(name)
-            for dependency in recipe.get('dependencies', []):
+            dependencies = tpkg.dependencies(recipe, 'runtime_dependencies')
+            if not runtime_only:
+                dependencies += tpkg.dependencies(recipe, 'build_dependencies')
+            for dependency in dependencies:
                 visit(dependency)
             visiting.remove(name)
             complete.add(name)
@@ -236,8 +247,7 @@ class Ports:
             source = dict(source, commit=fields[1])
         return source
 
-    def prepare(self, name):
-        recipe, directory = self.recipe(name)
+    def source_inputs(self, recipe, directory):
         source = self.source_spec(recipe, directory)
         kind = source['kind']
         fingerprint = hashlib.sha256(b'prepared-source-v1\0' + json.dumps(source, sort_keys=True).encode())
@@ -259,20 +269,28 @@ class Ports:
             if kind == 'submodule':
                 revision = subprocess.check_output(['git', '-C', str(original), 'rev-parse', 'HEAD'], text=True).strip()
                 if revision != source['commit']:
-                    raise ValueError('submodule revision differs from recipe: ' + name)
+                    raise ValueError('submodule revision differs from recipe: ' + recipe['name'])
                 fingerprint.update(revision.encode())
             fingerprint.update(digest(original).encode())
         elif kind == 'archive':
             checksum = source['sha256']
             if not re.fullmatch('[0-9a-f]{64}', checksum):
                 raise ValueError('invalid archive checksum')
-            cache = self.build / 'distfiles'
-            cache.mkdir(exist_ok=True)
-            archive = cache / (checksum + '.tar')
-            fetch_file(source['url'], archive, checksum)
         else:
             raise ValueError('unsupported source kind: ' + kind)
-        key = fingerprint.hexdigest()
+        return source, fingerprint.hexdigest(), patches
+
+    def prepare(self, name, inputs=None):
+        if inputs is None:
+            inputs = self.source_inputs(*self.recipe(name))
+        source, key, patches = inputs
+        kind = source['kind']
+        if kind in ('local', 'submodule'):
+            original = (ROOT / source['path']).resolve()
+        else:
+            checksum = source['sha256']
+            archive = self.build / 'distfiles' / (checksum + '.tar')
+            fetch_file(source['url'], archive, checksum)
         destination = self.work / 'sources' / (name + '-' + key[:20])
         record = destination.with_name(destination.name + '.json')
         if destination.exists():
@@ -354,24 +372,104 @@ class Ports:
                 raise ValueError('missing build-host tool: ' + tool)
         return environment
 
-    def build_port(self, name):
+    def sdk_inputs(self):
+        metadata = json.loads((self.sdk / 'sdk.json').read_text())
+        # SDK export and the port workflow hold the existing SDK lock. Record
+        # one exact snapshot per command, even when building a whole closure.
+        runtime = [self.sdk / 'sysroot/usr/lib' / name for name in ('libc.a', 'crt1.o')]
+        return {
+            'exact': digest(self.sdk),
+            'target': metadata.get('tpkg_target'),
+            'tools': {name: metadata[name] for name in ('cc', 'ld', 'ar', 'ranlib', 'nm', 'strip', 'readelf')
+                      if name in metadata},
+            'profile': dict(target=metadata['target'], flags=metadata.get('flags', []),
+                            compiler=metadata.get('compiler_version'),
+                            binutils=metadata.get('tool_versions', {})),
+            'static_runtime': tpkg.key([tpkg.file_hash(path) for path in runtime if path.is_file()]),
+        }
+
+    def build_port(self, name, sdk, prefer_binary=False, binary_only=False):
         recipe, directory = self.recipe(name)
-        source, source_key = self.prepare(name)
+        inputs = self.source_inputs(recipe, directory)
+        source_spec, source_key, patches = inputs
+        roots = tpkg.dependencies(recipe, 'runtime_dependencies') + tpkg.dependencies(recipe, 'build_dependencies')
         dependency_records = [json.loads((self.build / 'packages' / d / 'manifest.json').read_text())
-                              for d in self.plan(recipe.get('dependencies', []))]
-        host_tools = {name: dict(path=shutil.which(name), mtime=Path(shutil.which(name)).stat().st_mtime_ns)
-                      for name in recipe.get('host_tools', ['make']) if shutil.which(name)}
-        key = hashlib.sha256((source_key + digest(directory) + digest(self.sdk) +
-                              digest(Path(__file__)) + digest(Path(__file__).with_name('port_sources.py')) +
-                              json.dumps(host_tools, sort_keys=True) + os.environ.get('HOST_CC', 'gcc') +
-                              json.dumps(dependency_records, sort_keys=True)).encode()).hexdigest()
+                              for d in self.plan(roots)]
+        dependencies = {record['name']: tpkg.key(record['files']) for record in dependency_records}
+        # Exclude test orchestration from artifact identity. The runner still
+        # picks up these changes on the next port-test invocation.
+        build_recipe = {k: v for k, v in recipe.items() if k not in ('guest_test', 'test_dependencies')}
+        selection = dict(format=tpkg.FORMAT, source=source_key,
+                         recipe=build_recipe, supplemental=digest(directory, skip=directory / 'package.json'),
+                         dependencies=dependencies, target=sdk['target'], profile=sdk['profile'])
+        selection_key = tpkg.key(selection)
+        static_key = tpkg.key(dict(selection=selection_key, runtime=sdk['static_runtime']))
+        host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
+                      for name in recipe.get('host_tools', ['make']) if (path := shutil.which(name))}
+        host_cc = os.environ.get('HOST_CC', 'gcc')
+        sdk_tools = dict(sdk['tools'])
+        if 'TUNIX_CC' in os.environ:
+            sdk_tools['cc'] = os.environ['TUNIX_CC']
+        tool_inputs = {'HOST_CC': host_cc, **sdk_tools}
+        for role, command in tool_inputs.items():
+            words = shlex.split(command)
+            path = shutil.which(words[0]) if words else None
+            tool_inputs[role] = dict(command=command, path=path,
+                                     sha256=tpkg.file_hash(Path(path)) if path else None)
+        key = tpkg.key(dict(selection=selection_key, sdk=sdk['exact'], host_tools=host_tools,
+                             tools=tool_inputs,
+                             framework=[tpkg.file_hash(Path(__file__)),
+                                        tpkg.file_hash(Path(__file__).with_name('port_sources.py'))]))
         package = self.build / 'packages' / name
         record = package / 'manifest.json'
+        compatible = prefer_binary and bool(sdk['target'])
+
+        def matches(candidate):
+            return (candidate['name'] == name and candidate['target'] == sdk['target']
+                    and (candidate['build_key'] == key
+                         or (compatible and ((candidate.get('static_runtime') is None
+                                              and candidate['selection_key'] == selection_key)
+                                             or (candidate.get('static_runtime') == sdk['static_runtime']
+                                                 and candidate['selection_key'] == static_key)))))
+
         if record.exists():
             previous = json.loads(record.read_text())
-            if previous['build_key'] == key and previous['files'] == inventory(package / 'root'):
-                print('Port unchanged: ' + name)
+            if (previous.get('format') == 'tpkg' and matches(previous)
+                    and previous['files'] == inventory(package / 'root')):
+                if self.cache and not self.cache.lookup('build', previous['build_key']):
+                    self.cache.publish(previous, package / 'root', bool(sdk['target']))
+                reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
+                print(f'Port unchanged: {name} ({reason})')
                 return
+        search = [('build', key)]
+        if compatible:
+            search.extend([('selection', selection_key), ('selection', static_key)])
+        if self.cache:
+            for group, reference in search:
+                try:
+                    cached = self.cache.lookup(group, reference)
+                    if not cached:
+                        continue
+                    checksum, archive = cached
+                    if tpkg.file_hash(archive) != checksum:
+                        raise ValueError('artifact digest mismatch')
+                    package.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temp:
+                        stage = Path(temp) / 'package'
+                        stage.mkdir()
+                        restored = tpkg.unpack(archive, stage, matches, inventory)
+                        atomic_json(stage / 'manifest.json', restored)
+                        if package.exists():
+                            package.rename(Path(temp) / 'previous')
+                        stage.rename(package)
+                    reason = 'exact build' if group == 'build' else 'compatible binary'
+                    print(f'Reused tpkg: {name} ({reason}) {archive}')
+                    return
+                except (OSError, tarfile.TarError, ValueError, KeyError, TypeError) as error:
+                    print(f'Ignoring unusable tpkg cache entry for {name}: {error}', file=sys.stderr)
+        if binary_only:
+            raise ValueError('no compatible binary package for ' + name)
+        source, _ = self.prepare(name, inputs)
         # Each port gets an isolated dependency view. Adding a later port must
         # not change an earlier port's cache key or retain obsolete libraries.
         view = self.work / 'sdk' / name
@@ -446,21 +544,37 @@ class Ports:
                 if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
                     raise ValueError('invalid install command: ' + name)
                 run([argument.format_map(substitutions) for argument in command])
-            audit_payload(payload)
+            # The Info menu is an assembly output, never owned by a package.
+            info_index = payload / 'usr/share/info/dir'
+            if not any(parent.is_symlink() for parent in info_index.parents if parent != payload):
+                if info_index.is_file() and not info_index.is_symlink():
+                    info_index.unlink()
+            static_runtime = audit_payload(payload)
             files = inventory(payload)
-            atomic_json(stage / 'manifest.json', dict(version=1, name=name, build_key=key,
-                source_key=source_key, source=self.source_spec(recipe, directory),
-                recipe=recipe, host_tools=host_tools, files=files))
+            manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(recipe),
+                            build_key=key, selection_key=static_key if static_runtime else selection_key,
+                            static_runtime=sdk['static_runtime'] if static_runtime else None,
+                            source_key=source_key, source=source_spec,
+                            patches=[dict(name=patch.name, sha256=tpkg.file_hash(patch)) for patch in patches],
+                            target=sdk['target'],
+                            profile=sdk['profile'], tool_inputs=tool_inputs, runtime_dependencies=tpkg.dependencies(recipe, 'runtime_dependencies'),
+                            build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
+                            dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
+                            files=files)
+            if self.cache:
+                artifact = self.cache.publish(manifest, payload, bool(sdk['target']))
+                print('Published tpkg: ' + str(self.cache.blob(artifact)))
+            atomic_json(stage / 'manifest.json', manifest)
             if package.exists():
                 shutil.rmtree(package)
             stage.rename(package)
         print('Packaged native port: ' + name)
 
-    def execute(self, action, names):
+    def execute(self, action, names, binary_only=False, exact=False):
         selected = list(names)
         if action == 'test':
             for name in names:
-                selected.extend(self.recipe(name)[0].get('test_dependencies', []))
+                selected.extend(tpkg.dependencies(self.recipe(name)[0], 'test_dependencies'))
         order = self.plan(selected)
         if action == 'fetch':
             for name in order:
@@ -469,8 +583,12 @@ class Ports:
             return
         if not (self.sdk / 'sdk.json').exists():
             raise ValueError('build the SDK first: make sdk')
+        if order and self.cache and not shutil.which('zstd'):
+            raise ValueError('missing build-host tool: zstd (required for .tpkg artifacts)')
+        sdk = self.sdk_inputs()
         for name in order:
-            self.build_port(name)
+            self.build_port(name, sdk, prefer_binary=action == 'stage' and not exact,
+                            binary_only=binary_only)
         if action in ('stage', 'test'):
             stage = self.build / 'ports-root'
             with tempfile.TemporaryDirectory(dir=self.build) as temporary:
@@ -499,7 +617,7 @@ class Ports:
                         parent.chmod(0o755)
                     for path in target.rglob('*'):
                         owners[str(path.relative_to(assembled))] = ['@sdk']
-                for name in order:
+                for name in self.plan(selected, runtime_only=True):
                     merge(self.build / 'packages' / name / 'root', assembled, owners, name,
                           skip_info_index=True)
                 generate_info_index(assembled, owners)
@@ -524,8 +642,14 @@ def main():
     parser.add_argument('--port', action='append', default=[])
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--sdk', type=Path)
+    cache_home = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    parser.add_argument('--cache-dir', type=Path, default=os.environ.get('TPKG_CACHE_DIR') or cache_home / 'tunix/tpkg')
+    parser.add_argument('--binary-only', action='store_true', help='stage using compatible cached packages')
+    parser.add_argument('--exact', action='store_true', help='stage only exact SDK and toolchain builds')
     args = parser.parse_args()
-    ports = Ports(args.build_dir, args.sdk)
+    if (args.binary_only or args.exact) and args.action != 'stage':
+        parser.error('--binary-only and --exact require stage')
+    ports = Ports(args.build_dir, args.sdk, cache=args.cache_dir)
     if args.action == 'list':
         for path in sorted(ports.recipes.glob('*/package.json')):
             print(path.parent.name)
@@ -539,7 +663,7 @@ def main():
         else:
             with ports.sdk.with_name(ports.sdk.name + '.lock').open('a') as sdk_lock:
                 fcntl.flock(sdk_lock, fcntl.LOCK_SH)
-                ports.execute(args.action, args.port)
+                ports.execute(args.action, args.port, args.binary_only, args.exact)
 
 
 if __name__ == '__main__':

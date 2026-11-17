@@ -1503,6 +1503,9 @@ resident growth; retain the strict equality checks.
 ## Native ports and SDK
 
 Read docs/ports.md before changing package recipes or target toolchain wrappers.
+Read docs/tpkg.md before changing package identity, archive reuse or public ABI
+epochs. Keep incompatible kernel/runtime changes and tpkg-target.json in sync.
+Test source builds and cross-workspace binary staging with test-ports.
 `make sdk` exports a compiler-version-qualified, relocatable C SDK; shared libc
 is a startup dependency, with initial-exec internal TLS and one runtime per
 process. The interpreter forwards runtime TLS identities to libc after its

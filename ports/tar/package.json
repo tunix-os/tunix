@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "1.35",
   "name": "tar",
   "source": {
     "kind": "archive",

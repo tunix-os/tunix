@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Host-side v1 Tunix package archives and a local, content-addressed cache."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tarfile
+import tempfile
+
+FORMAT = 1
+TOKEN = re.compile(r'[a-z0-9][a-z0-9+_.-]*')
+VERSION = re.compile(r'[0-9][A-Za-z0-9.+_~-]*')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+def json_bytes(value):
+    return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()
+
+
+def key(value):
+    return hashlib.sha256(json_bytes(value)).hexdigest()
+
+
+def file_hash(path):
+    with path.open('rb') as data:
+        return hashlib.file_digest(data, 'sha256').hexdigest()
+
+
+def identity(recipe):
+    """The recipe schema version is independent of the packaged version."""
+    version = recipe.get('package_version', '0')
+    revision = recipe.get('package_revision', 0)
+    epoch = recipe.get('package_epoch', 0)
+    if (not isinstance(version, str) or not VERSION.fullmatch(version)
+            or any(type(number) is not int or not 0 <= number <= 0x7fffffff
+                   for number in (epoch, revision))):
+        raise ValueError('invalid package version for ' + recipe['name'])
+    return dict(name=recipe['name'], package_version=version,
+                package_revision=revision, package_epoch=epoch)
+
+
+def dependencies(recipe, kind):
+    if 'dependencies' in recipe and kind != 'test_dependencies':
+        if 'build_dependencies' in recipe or 'runtime_dependencies' in recipe:
+            raise ValueError('legacy dependencies cannot be combined with split dependencies')
+        kind = 'dependencies'
+    values = recipe.get(kind, [])
+    if not isinstance(values, list) or any(not isinstance(name, str) or
+                                           not TOKEN.fullmatch(name) for name in values):
+        raise ValueError('invalid ' + kind)
+    return list(dict.fromkeys(values))
+
+
+def payload_entries(manifest):
+    """Validate the complete path graph before interpreting any archive entry."""
+    files = manifest['files']
+    if not isinstance(files, dict):
+        raise ValueError('invalid package file manifest')
+    for name, entry in sorted(files.items()):
+        path = PurePosixPath(name)
+        if (path.is_absolute() or not path.parts or '..' in path.parts or
+                name != path.as_posix() or '\x00' in name):
+            raise ValueError('invalid package path: ' + name)
+        for parent in path.parents:
+            if parent != PurePosixPath('.') and files.get(str(parent), {}).get('kind') != 'directory':
+                raise ValueError('package parent is not a directory: ' + name)
+        if type(entry['mode']) is not int or not 0 <= entry['mode'] <= 0o1777:
+            raise ValueError('invalid package mode: ' + name)
+        kind = entry['kind']
+        if kind == 'link':
+            if not entry['target'] or '\x00' in entry['target']:
+                raise ValueError('invalid symlink: ' + name)
+        elif kind == 'file':
+            if not SHA256.fullmatch(entry['sha256']):
+                raise ValueError('invalid file hash: ' + name)
+            if 'hardlink' in entry:
+                target = entry['hardlink']
+                origin = files.get(target, {})
+                verified = dict(entry)
+                del verified['hardlink']
+                if target >= name or origin != verified:
+                    raise ValueError('invalid package hard link: ' + name)
+        elif kind != 'directory':
+            raise ValueError('invalid package entry: ' + name)
+    return sorted(files.items())
+
+
+def pack(path, manifest, root):
+    data = json_bytes(manifest)
+    entries = payload_entries(manifest)
+    with path.open('wb') as output, subprocess.Popen(
+            ['zstd', '-q', '-3', '-c'], stdin=subprocess.PIPE, stdout=output) as compressor:
+        with tarfile.open(fileobj=compressor.stdin, mode='w|', format=tarfile.PAX_FORMAT) as archive:
+            info = tarfile.TarInfo('+MANIFEST.json')
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+            for name, entry in entries:
+                info = tarfile.TarInfo('root/' + name)
+                info.mode = entry['mode']
+                if entry['kind'] == 'directory':
+                    info.type = tarfile.DIRTYPE
+                    archive.addfile(info)
+                elif entry['kind'] == 'link':
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = entry['target']
+                    archive.addfile(info)
+                elif 'hardlink' in entry:
+                    info.type = tarfile.LNKTYPE
+                    info.linkname = 'root/' + entry['hardlink']
+                    archive.addfile(info)
+                else:
+                    with (root / name).open('rb') as source:
+                        info.size = os.fstat(source.fileno()).st_size
+                        archive.addfile(info, source)
+        compressor.stdin.close()
+        if compressor.wait():
+            raise ValueError('zstd package compression failed')
+
+
+def read_manifest(archive):
+    header = archive.next()
+    if (header is None or header.name != '+MANIFEST.json' or not header.isfile()
+            or not 0 < header.size <= 16 * 1024 * 1024):
+        raise ValueError('invalid package manifest header')
+    manifest = json.load(archive.extractfile(header))
+    if manifest['version'] != FORMAT or manifest['format'] != 'tpkg':
+        raise ValueError('unsupported package format')
+    return manifest
+
+
+def unpack(path, destination, accept, inventory):
+    """Extract into an empty private tree. Manifest links are never followed."""
+    with subprocess.Popen(['zstd', '-qdc', '--', str(path)], stdout=subprocess.PIPE) as decompressor:
+        try:
+            with tarfile.open(fileobj=decompressor.stdout, mode='r|') as archive:
+                manifest = read_manifest(archive)
+                if not accept(manifest):
+                    raise ValueError('package does not match its cache reference')
+                root = destination / 'root'
+                root.mkdir()
+                directories = []
+                for name, entry in payload_entries(manifest):
+                    member = archive.next()
+                    if member is None or member.name != 'root/' + name or member.mode != entry['mode']:
+                        raise ValueError('package entry differs from manifest: ' + name)
+                    target = root / name
+                    kind = entry['kind']
+                    if kind == 'directory' and member.isdir():
+                        target.mkdir(mode=0o700)
+                        directories.append((target, member.mode))
+                    elif kind == 'link' and member.issym() and member.linkname == entry['target']:
+                        target.symlink_to(entry['target'])
+                    elif ('hardlink' in entry and member.islnk()
+                          and member.linkname == 'root/' + entry['hardlink']):
+                        os.link(root / entry['hardlink'], target)
+                    elif kind == 'file' and 'hardlink' not in entry and member.isfile():
+                        with target.open('xb') as output:
+                            source = archive.extractfile(member)
+                            while data := source.read(1024 * 1024):
+                                output.write(data)
+                        target.chmod(member.mode)
+                    else:
+                        raise ValueError('package entry type differs from manifest: ' + name)
+                if archive.next() is not None:
+                    raise ValueError('unlisted package entry')
+                for directory, mode in reversed(directories):
+                    directory.chmod(mode)
+                if inventory(root) != manifest['files']:
+                    raise ValueError('restored package payload differs from manifest')
+            # Consume tar padding and check that decompression completed.
+            while decompressor.stdout.read(1024 * 1024):
+                pass
+            if decompressor.wait():
+                raise ValueError('zstd package decompression failed')
+            return manifest
+        except BaseException:
+            decompressor.kill()
+            raise
+
+
+class Cache:
+    def __init__(self, directory):
+        self.directory = Path(directory).resolve()
+
+    def blob(self, digest):
+        return self.directory / 'objects' / (digest + '.tpkg')
+
+    def ref(self, kind, digest):
+        return self.directory / kind / digest
+
+    def lookup(self, kind, digest):
+        reference = self.ref(kind, digest)
+        try:
+            value = reference.read_text().strip()
+        except FileNotFoundError:
+            return None
+        if not SHA256.fullmatch(value):
+            raise ValueError('invalid cache reference: ' + str(reference))
+        return value, self.blob(value)
+
+    def publish(self, manifest, root, compatible):
+        objects = self.directory / 'objects'
+        objects.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=objects) as temporary:
+            archive = Path(temporary) / 'package'
+            pack(archive, manifest, root)
+            digest = file_hash(archive)
+            archive.replace(self.blob(digest))
+        identities = [('build', manifest['build_key'])]
+        if compatible:
+            identities.append(('selection', manifest['selection_key']))
+        for kind, identity in identities:
+            reference = self.ref(kind, identity)
+            reference.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode='w', dir=reference.parent,
+                                             delete=False) as output:
+                output.write(digest + '\n')
+            Path(output.name).replace(reference)
+        return digest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    inspect = commands.add_parser('inspect', help='print the archive manifest')
+    inspect.add_argument('archive', type=Path)
+    args = parser.parse_args()
+    with subprocess.Popen(['zstd', '-qdc', '--', str(args.archive)],
+                          stdout=subprocess.PIPE) as process:
+        try:
+            with tarfile.open(fileobj=process.stdout, mode='r|') as archive:
+                manifest = read_manifest(archive)
+                payload_entries(manifest)
+            # Inspect prints metadata; consume the stream to detect a broken
+            # compressed archive without requiring a temporary output file.
+            while process.stdout.read(1024 * 1024):
+                pass
+            if process.wait():
+                raise ValueError('zstd package decompression failed')
+        except BaseException:
+            process.kill()
+            raise
+    print(json.dumps(manifest, indent=2, sort_keys=True))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
+        raise SystemExit('tpkg: ' + str(error))

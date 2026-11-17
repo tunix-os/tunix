@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "5.8.4",
   "name": "xz",
   "source": {
     "kind": "archive",

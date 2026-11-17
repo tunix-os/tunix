@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "1.22.5",
   "name": "ed",
   "source": {
     "kind": "archive",

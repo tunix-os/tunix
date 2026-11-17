@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "4.11.0",
   "name": "findutils",
   "source": {
     "kind": "archive",

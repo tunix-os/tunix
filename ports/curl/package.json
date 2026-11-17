@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "8.23.0",
   "name": "curl",
   "source": {
     "kind": "archive",

@@ -103,6 +103,68 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     ports.execute('stage', ['a'])
     assert not (ports.build / 'ports-root/usr/share/b').exists()
 
+    # A real archive is shared across independent build workspaces. Split
+    # build requirements feed the compiler but stay out of the installed tree.
+    binary, source_binary, value = recipe('binary')
+    value.pop('dependencies')
+    value.update(package_version='1.2', package_revision=3, build_dependencies=['a'],
+                 runtime_dependencies=[])
+    (binary / 'package.json').write_text(json.dumps(value))
+    (source_binary / 'Makefile').write_text(
+        (source_binary / 'Makefile').read_text()
+        + '\tln $(DESTDIR)/usr/share/binary/data $(DESTDIR)/usr/share/binary/linked\n'
+          '\tln -s /usr/share/binary/data $(DESTDIR)/usr/share/binary/symlink\n')
+    sdk_meta = sdk / 'sdk.json'
+    sdk_value = json.loads(sdk_meta.read_text())
+    sdk_value['tpkg_target'] = json.loads((ROOT / 'tools/tpkg-target.json').read_text())
+    sdk_meta.write_text(json.dumps(sdk_value))
+    cache = base / 'tpkg'
+    producer = Ports(base / 'producer', sdk, recipes, cache=cache)
+    producer.execute('build', ['binary'])
+    receipt = json.loads((producer.build / 'packages/binary/manifest.json').read_text())
+    assert receipt['package_version'] == '1.2' and receipt['package_revision'] == 3
+    assert receipt['build_dependencies'] == ['a'] and not receipt['runtime_dependencies']
+
+    consumer = Ports(base / 'consumer', sdk, recipes, cache=cache)
+    consumer.execute('stage', ['binary'], binary_only=True, exact=True)
+    assert not (consumer.work / 'sources').exists()
+    path = consumer.build / 'ports-root/usr/share/binary'
+    assert (path / 'data').stat().st_ino == (path / 'linked').stat().st_ino
+    assert os.readlink(path / 'symlink') == '/usr/share/binary/data'
+    assert not (consumer.build / 'ports-root/usr/share/a').exists()
+
+    # A changed SDK or test harness changes neither the reviewed target ABI
+    # nor the package request. Exact builds still reject the old artifact.
+    value['guest_test'] = ['true']
+    (binary / 'package.json').write_text(json.dumps(value))
+    (sdk / 'sysroot/usr/lib/implementation-only').write_text('new SDK artifact')
+    compatible = Ports(base / 'compatible', sdk, recipes, cache=cache)
+    rejected(lambda: compatible.execute('stage', ['binary'], binary_only=True, exact=True))
+    compatible.execute('stage', ['binary'], binary_only=True)
+    assert not (compatible.work / 'sources').exists()
+    assert json.loads((compatible.build / 'packages/binary/manifest.json').read_text()) == receipt
+
+    # A changed reviewed ABI must refuse both references in a fresh consumer.
+    sdk_value['tpkg_target']['kernel_abi'] += 1
+    sdk_meta.write_text(json.dumps(sdk_value))
+    mismatch = Ports(base / 'mismatch', sdk, recipes, cache=cache)
+    rejected(lambda: mismatch.execute('stage', ['binary'], binary_only=True))
+    sdk_value['tpkg_target']['kernel_abi'] -= 1
+    sdk_meta.write_text(json.dumps(sdk_value))
+
+    checksum, archive = producer.cache.lookup('build', receipt['build_key'])
+    archive.write_bytes(b'damaged blob')
+    corrupt = Ports(base / 'corrupt', sdk, recipes, cache=cache)
+    rejected(lambda: corrupt.execute('stage', ['binary'], binary_only=True))
+    assert not (corrupt.build / 'ports-root').exists()
+    assert not (corrupt.build / 'packages/binary').exists()
+    # A source build replaces the damaged content-addressed object and the
+    # subsequent consumer uses the newly verified artifact.
+    corrupt.execute('build', ['binary'])
+    restored = Ports(base / 'restored', sdk, recipes, cache=cache)
+    restored.execute('stage', ['binary'], binary_only=True)
+    assert (restored.build / 'ports-root/usr/share/binary/data').read_text() == 'original\n'
+
     # Source-layout configure must run only in a private writable build copy.
     d, source_d, value_d = recipe('d')
     value_d['build_system'] = 'configure-in-tree'

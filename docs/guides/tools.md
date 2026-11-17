@@ -10,6 +10,7 @@ interfaces.
 - @subpage md_docs_2terminal-screen "Userspace terminal screen"
 - @subpage md_docs_2busybox-port "Native BusyBox port"
 - @subpage md_docs_2bash-port "Native Bash port"
+- @subpage tpkg "Tunix packages and binary artifacts"
 - @subpage native_ports "Ports framework and native C SDK"
 - @subpage coreutils_port "GNU coreutils userland"
 - @subpage archive_tools "Archive, compression and supporting utilities"

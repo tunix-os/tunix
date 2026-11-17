@@ -3,7 +3,7 @@
 Tunix ports are source builds against Tunix's own libc, CRT and kernel ABI.
 They do not provide Linux binary compatibility. Compilation and build tools run
 on the development host; target programs run in Tunix. Port tooling requires
-Python 3.12 or later for safe archive extraction. No container is required.
+Python 3.12 or later for safe archive extraction and host `zstd` for packages. No container is required.
 
 ## Commands
 
@@ -161,10 +161,10 @@ Prepared sources and builds live under `BUILD_DIR/ports`; downloads under
 has a `root` payload and `manifest.json` recording resolved source provenance,
 build key, recipe, host tools, file hashes, modes, symlinks and hard links.
 
-Build keys include prepared source, recipe, framework, SDK, dependency manifests
-and declared host tool identities. Cache reuse also verifies the installed
-payload. Each port snapshots the base SDK and its dependency closure into a
-private sysroot view: later packages cannot contaminate an earlier build.
+The [tpkg artifact cache](tpkg.md) keeps verified binary packages across build
+directories. Staging prefers compatible artifacts. Source builds and port tests
+use exact build keys. Each port snapshots the base SDK and its dependency closure
+into a private sysroot view so later packages cannot contaminate an earlier build.
 SDK publication and port snapshots synchronize through an SDK lock; builds in
 one workspace serialize through its workflow lock. Upstream Make compilation
 uses the inherited jobserver without Tunix's command-line variable overrides.

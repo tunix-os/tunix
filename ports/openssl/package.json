@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "3.5.9",
   "name": "openssl",
   "source": {
     "kind": "archive",

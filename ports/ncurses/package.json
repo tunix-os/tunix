@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "6.6",
   "name": "ncurses",
   "source": {
     "kind": "archive",

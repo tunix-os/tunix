@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "target": "x86_64-unknown-tunix",
+  "kernel_abi": 1,
+  "runtime_abi": 1,
+  "cpu_profile": "zen3-tigerlake-cet-v1",
+  "package_policy": 1
+}

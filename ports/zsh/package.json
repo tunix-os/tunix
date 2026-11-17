@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "5.9.2",
   "name": "zsh",
   "source": {
     "kind": "archive",

@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "9.12",
   "name": "coreutils",
   "source": {
     "kind": "archive",

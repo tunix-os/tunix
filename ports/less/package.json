@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "710",
   "name": "less",
   "source": {
     "kind": "archive",

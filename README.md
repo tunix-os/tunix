@@ -197,7 +197,7 @@ On Debian/Ubuntu:
 
 ```sh
 sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc-bin python3 python3-venv \
-  curl xz-utils lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+  curl xz-utils zstd lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
 git submodule update --init -- busybox
 make qemu-build
 make check-tools

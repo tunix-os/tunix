@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "1.25.0",
   "name": "wget",
   "source": {
     "kind": "archive",

@@ -62,6 +62,7 @@ def _export(build, output, cc, ar, ranlib):
         metadata = dict(version=1, target='x86_64-unknown-tunix', cc=cc, ar=ar,
                         ranlib=ranlib, flags=flags,
                         compiler_version=subprocess.check_output(shlex.split(cc) + ['--version'], text=True).splitlines()[0])
+        metadata['tpkg_target'] = json.loads((root / 'tools/tpkg-target.json').read_text())
         metadata['ld'] = subprocess.check_output(shlex.split(cc) + ['-print-prog-name=ld'], text=True).strip()
         metadata['tool_versions'] = {tool: subprocess.check_output(shlex.split(command) + ['--version'], text=True).splitlines()[0]
                                      for tool, command in [('ld', metadata['ld']), ('ar', ar), ('ranlib', ranlib),
