@@ -86,6 +86,7 @@ struct Connection {
     // Written at acceptance under the ledger lock, preserved across unpublished
     // retries, and overwritten only on a newly accepted slot incarnation.
     uint64_t accepted_ns[max_slots]{};
+    bool all_busy[max_slots]{};
 #endif
 };
 
@@ -119,6 +120,9 @@ struct Server {
     unsigned next_dispatch{};
     uint64_t next_identity{1};
     Statistics statistics{};
+#if TUNIX_PERF_TESTS
+    unsigned executing = 0;
+#endif
     Continuation continuations[max_slots]{};
     unsigned dependencies{};
     unsigned next_dependency{};
@@ -319,6 +323,24 @@ void* worker(void* pointer) {
             server.notify();
             continue;
         }
+#if TUNIX_PERF_TESTS
+        if (server.config.profile_worker_queue) {
+            ++server.executing;
+            const auto slot = request.key.slot;
+            const auto accepted = selected->accepted_ns[slot];
+            const auto claimed_at = monotonic_ns();
+            tunix_wake_interval last{};
+            require(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_LAST_WAKE, uintptr_t(&last), 0, 0, 0, 0));
+            const auto begin = accepted > last.notification_ns ? accepted : last.notification_ns;
+            const auto end = claimed_at < last.dispatch_ns ? claimed_at : last.dispatch_ns;
+            ++server.statistics.worker_claims;
+            server.statistics.workers_busy_at_accept += selected->all_busy[slot];
+            server.statistics.worker_queue_ns += claimed_at - accepted;
+            // Lower bound: earlier wakes of this same worker can overlap admission too.
+            if (end > begin)
+                server.statistics.worker_wake_overlap_ns += end - begin;
+        }
+#endif
         server.unlock();
         fire(server.config, Gate::claimed, request.identity, request.key);
 
@@ -354,6 +376,10 @@ void* worker(void* pointer) {
         __atomic_thread_fence(__ATOMIC_RELEASE);
         fire(server.config, Gate::committed, request.identity, request.key);
         server.lock();
+#if TUNIX_PERF_TESTS
+        if (server.config.profile_worker_queue)
+            --server.executing;
+#endif
         require(selected->ledger->finish(request.key, outcome, output_size) == Result::ok);
         ++server.statistics.completed;
         server.unlock();
@@ -446,6 +472,7 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
         require(c.ledger->accept(request.key) == Result::ok);
 #if TUNIX_PERF_TESTS
         c.accepted_ns[request.key.slot] = monotonic_ns();
+        c.all_busy[request.key.slot] = s.executing == s.config.workers;
 #endif
         ++s.statistics.accepted;
         const uint64_t used = s.budget.usage().requests;
@@ -453,8 +480,10 @@ bool handle_record(Server& s, Connection& c, const uint8_t* bytes, size_t size) 
             s.statistics.peak_requests = used;
         }
         s.unlock();
+        // One local admission creates one claim. Each worker rechecks every
+        // connection before sleeping; shutdown separately wakes the whole pool.
         if (!s.config.transform_dependency || request.code != uint32_t(Operation::transform))
-            require(!pthread_cond_broadcast(&s.work));
+            require(!pthread_cond_signal(&s.work));
         fire(s.config, Gate::accepted, request.identity, request.key);
         return true;
     }

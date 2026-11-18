@@ -69,10 +69,15 @@ one console seat; this is not a public input subscription mechanism. Ordinary
 applications cannot enroll. Common service mapping limits also bound repeated
 service reconnects; no unbounded address-space or backing growth is promised.
 
-The input service polls its bounded kernel report API and private link on a
-1-ms sleep cadence. Shared input delivery itself needs no syscall per character.
-The terminal still publishes readiness and emits output/signals through its
-existing kernel API. This is functional coverage, not a latency benchmark.
+The input owner observes a kernel change sequence before scanning reports,
+peer state and LED completions. A full batch rescans immediately. Otherwise
+the owner waits for a sequence change or the next key-repeat deadline. Link
+enrollment and retirement also advance the sequence. The physical terminal
+arms its shared consumer word, then rescans the producer and loss counters.
+A racing publisher sees the armed word and latches a VT-lane kick. Direct
+clients use their existing binding wait handshake. Cursor phases and exposed
+read leases supply absolute deadlines. Older producers that lack the wake
+handshake retain the bounded 1 ms fallback.
 
 ## Keyboard behavior
 

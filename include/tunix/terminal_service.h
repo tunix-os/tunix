@@ -26,6 +26,7 @@ enum {
     TU_TERMINAL_PTY_BLOCK = 16, // token is an absolute monotonic deadline in ns, or zero to park indefinitely.
     TU_TERMINAL_VT_SELECT = 18, // Signed terminal owner: argument=physical VT index.
     TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
+    TU_TERMINAL_VT_BLOCK = 20, // Physical owner: same deadline convention as PTY_BLOCK.
     TU_TERMINAL_VT_COUNT = 4,
     TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.

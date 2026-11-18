@@ -35,6 +35,8 @@ per-edit durability by default.
   The user has approved comparing bounded LLC peer assistance against shared-LLC
   EEVDF. Follow docs/scheduler-plan.md and docs/scheduler-comparison.md for the
   remaining work, accounting gates and pinned benchmarks.
+- For interactive scheduler or terminal-owner changes, read docs/scheduler-interactive.md.
+  Use known guest/host topology and sequential benchmark-interactive placements.
 - Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
   filesystem for normal boot. Opt-in kernel AHCI and writable FAT32/ext2 data

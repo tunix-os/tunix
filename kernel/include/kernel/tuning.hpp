@@ -89,6 +89,9 @@ enum Key : unsigned {
     compression_worker_cpu_ns,
     physical_pages,
     free_pages,
+    scheduler_request,
+    scheduler_adaptive,
+    scheduler_idle_wake,
 
     count
 };

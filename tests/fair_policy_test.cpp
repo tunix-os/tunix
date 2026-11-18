@@ -288,6 +288,31 @@ void retirement_reclamation() {
     }
 }
 
+static uint64_t next_request;
+static bool renewal_short;
+
+void renewal() {
+    FairPolicy policy{[](bool short_burst) {
+        renewal_short = short_burst;
+        return next_request;
+    }};
+    FairTask task;
+    FairTask* selected;
+    assert(task.initialize(1, 1024, 1000) && policy.admit(task, 0));
+    assert(policy.begin(0, selected) && selected == &task);
+    next_request = 500;
+    assert(policy.stop(700, FairStop::blocked));
+    assert(task.account().remaining() == 300 && task.account().request() == 1000);
+    assert(policy.wake(task, 800) && policy.begin(800, selected));
+    assert(policy.stop(1100, FairStop::ready));
+    assert(renewal_short && task.account().remaining() == 500);
+    next_request = 250;
+    assert(policy.begin(1100, selected) && policy.stop(2230, FairStop::ready));
+    assert(task.account().remaining() == 120 && task.account().request() == 250);
+    assert(policy.begin(2230, selected) && policy.stop(2000000, FairStop::retired));
+    assert(!renewal_short);
+}
+
 void randomized_transitions() {
     FairPolicy policies[2];
     std::array<FairTask, 16> tasks;
@@ -416,6 +441,7 @@ int main(int argc, char** argv) {
     protected_arrival_storm();
     protected_weighted_service();
     retirement_reclamation();
+    renewal();
     randomized_transitions();
     puts(
         "Fair policy: lifecycle leases, tickless events, weighted service and 30000 transitions passed");

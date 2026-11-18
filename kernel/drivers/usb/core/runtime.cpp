@@ -1,4 +1,5 @@
 #include <kernel/usb/runtime.hpp>
+#include <kernel/interactive_profile.hpp>
 #include <kernel/debug.hpp>
 #include <tunix/abi.h>
 
@@ -8,6 +9,16 @@ constinit SpinLock lock;
 constinit thread::WaitQueue changed;
 constinit Registry registry;
 constinit Outputs outputs;
+uint64_t generation = 0;
+}
+
+uint64_t sequence() {
+    return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
+}
+
+void notify_change() {
+    __atomic_add_fetch(&generation, 1, __ATOMIC_RELEASE);
+    changed.wake_all();
 }
 
 bool publish(unsigned index, const Description& description, Handle& handle) {
@@ -16,7 +27,7 @@ bool publish(unsigned index, const Description& description, Handle& handle) {
         if (!registry.publish(index, description, handle))
             return false;
     }
-    changed.wake_all();
+    notify_change();
     return true;
 }
 
@@ -29,7 +40,7 @@ void withdraw(Handle handle) {
         if (!registry.withdraw(handle))
             debug::panic("usb", "report sequence exhausted");
     }
-    changed.wake_all();
+    notify_change();
 }
 
 bool report(Handle handle, const uint8_t* bytes, size_t size) {
@@ -37,8 +48,11 @@ bool report(Handle handle, const uint8_t* bytes, size_t size) {
         LockedIrq held(lock);
         if (!registry.report(handle, bytes, size))
             return false;
+#if TUNIX_SCHED_WAKE_PROFILE
+        thread::interactive::event(registry.last_sequence(), thread::interactive::report);
+#endif
     }
-    changed.wake_all();
+    notify_change();
     return true;
 }
 
@@ -84,14 +98,23 @@ bool output_take(unsigned first, unsigned end, Output& request) {
 }
 
 void output_complete(uint64_t ticket, long result) {
-    LockedIrq held(lock);
-    if (!outputs.complete(ticket, result))
-        debug::panic("usb", "unknown output completion");
+    {
+        LockedIrq held(lock);
+        if (!outputs.complete(ticket, result))
+            debug::panic("usb", "unknown output completion");
+    }
+    notify_change();
 }
 
 bool output_collect(uint64_t owner, uint64_t ticket, long& result) {
-    LockedIrq held(lock);
-    return outputs.collect(owner, ticket, result);
+    {
+        LockedIrq held(lock);
+        if (!outputs.collect(owner, ticket, result))
+            return false;
+    }
+    // A different interface may have been waiting for this ledger slot.
+    notify_change();
+    return true;
 }
 
 void output_retire(uint64_t owner) {

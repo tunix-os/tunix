@@ -40,6 +40,7 @@ public:
     bool next_interface(unsigned&, Description&) const;
     bool next(Event&);
     bool live(Handle) const;
+    uint64_t last_sequence() const { return sequence_; }
     void discard_events() { head_ = 0; __atomic_store_n(&count_, 0u, __ATOMIC_RELEASE); }
 
     bool pending() const {

@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include <kernel/interactive_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/spinlock.hpp>
@@ -37,7 +38,11 @@ struct Scheduler {
     SpinLock lock;
     FifoPolicy policy;
 #if TUNIX_SCHED_EEVDF
-    sched::FairPolicy fair;
+    sched::FairPolicy fair{[](bool short_burst) {
+        const auto request = tuning::get(tuning::scheduler_request);
+        constexpr uint64_t cap = sched::FairPolicy::short_burst_ns;
+        return short_burst && request > cap && tuning::get(tuning::scheduler_adaptive) ? cap : request;
+    }};
     Thread *ready_head = nullptr, *ready_tail = nullptr;
     uint64_t fair_clock = 0;
 #if TUNIX_SCHED_LLC_ASSIST
@@ -229,6 +234,9 @@ void kick(x86::CpuId cpu) {
     if (!__atomic_exchange_n(&schedulers[cpu.value].ipi_pending, true, __ATOMIC_ACQ_REL)) {
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.remote_ipis;
+#endif
+#if TUNIX_SCHED_WAKE_PROFILE
+        interactive::sent_ipi();
 #endif
         if (!apic::send(x86::cpu_at(cpu).apic_id, apic::call_vector))
             debug::panic("scheduler", "reschedule IPI failed");
@@ -719,7 +727,7 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     t.state = State::constructing;
     t.identity = {charge.identity()};
 #if TUNIX_SCHED_EEVDF
-    fair_check(t.fair.initialize(t.identity.value, 1024, 5000000));
+    fair_check(t.fair.initialize(t.identity.value, 1024, tuning::get(tuning::scheduler_request)));
 #elif TUNIX_SCHED_SHARED
     t.shared.thread = &t;
     shared_check(t.shared.initialize(t.identity.value, 1024, 5000000));
@@ -811,7 +819,7 @@ bool initial_weight(Thread& t, uint32_t weight) {
     if (t.state != State::constructing || !weight || weight > 65536)
         return false;
 #if TUNIX_SCHED_EEVDF
-    return t.fair.initialize(t.identity.value, weight, 5000000);
+    return t.fair.initialize(t.identity.value, weight, tuning::get(tuning::scheduler_request));
 #elif TUNIX_SCHED_SHARED
     return t.shared.initialize(t.identity.value, weight, 5000000);
 #else
@@ -882,11 +890,62 @@ void reschedule_if_needed() {
     reschedule();
 }
 
+#if TUNIX_SCHED_WAKE_PROFILE
+// Written by the notifying CPU with interrupts disabled. Read by the host only
+// while all vCPUs are stopped. Load and topology are hints, never placement authority.
+struct alignas(64) WakePlacement {
+    struct Sample { uint64_t total, movable, busy_owner, idle_core; } wait[2];
+};
+extern "C" {
+[[gnu::used]] WakePlacement tunix_wake_placement[x86::max_cpus]{};
+}
+#endif
+
+#if TUNIX_SCHED_EEVDF || TUNIX_SCHED_WAKE_PROFILE
+// Load is a routing hint. The caller holds the thread lock and enqueue revalidates affinity.
+static x86::CpuId idle_wake_target(const Thread& t) {
+    const auto home = x86::topology::get(t.cpu.value);
+    if (!home.core_known || !home.cache_known)
+        return automatic_cpu;
+    const auto online = smp::online_count();
+    const auto candidates = t.affinity & home.llc & ~home.siblings & ((uint64_t(1) << online) - 1);
+    return {sched::idle_peer_core(candidates,
+                                  [](unsigned i) { return x86::topology::get(i).siblings; },
+                                  [](unsigned i) { return __atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED); })};
+}
+#endif
+
 // A wake can race parking before the old stack stops executing. Record
 // wake intent in that case; do not publish an active stack to another CPU.
 void wake_locked(Thread& t) {
     if (__atomic_load_n(&t.state, __ATOMIC_ACQUIRE) != State::sleeping)
         debug::panic("wait", "wake of non-waiting thread");
+#if TUNIX_SCHED_WAKE_PROFILE
+    t.profile_pending = clock::now();
+#endif
+    x86::CpuId target = automatic_cpu;
+#if TUNIX_SCHED_WAKE_PROFILE || TUNIX_SCHED_EEVDF
+    const bool experiment = TUNIX_SCHED_EEVDF && !t.timed_park && tuning::get(tuning::scheduler_idle_wake);
+    if (TUNIX_SCHED_WAKE_PROFILE || experiment) {
+        const bool movable = !t.on_cpu && t.migration_pins == 1;
+        const bool busy = movable && __atomic_load_n(&schedulers[t.cpu.value].load, __ATOMIC_RELAXED);
+        const auto idle = busy ? idle_wake_target(t) : automatic_cpu;
+#if TUNIX_SCHED_WAKE_PROFILE
+        auto& row = tunix_wake_placement[x86::current_cpu().id.value].wait[t.timed_park];
+        ++row.total;
+        row.movable += movable;
+        row.busy_owner += busy;
+        row.idle_core += idle.value != automatic_cpu.value;
+#endif
+        if (experiment && idle.value != automatic_cpu.value) {
+            // No callback owns this stack. Transfer the wait's only pin before
+            // publishing it, and tell resumed cleanup that it has been released.
+            __atomic_sub_fetch(&t.migration_pins, 1u, __ATOMIC_RELAXED);
+            t.wait_pin_released = true;
+            target = idle;
+        }
+    }
+#endif
 #if TUNIX_PERF_TESTS
     // Capture notification, including the on-stack park race. Do not replace
     // this with enqueue time: publication may wait for the old stack to stop.
@@ -898,7 +957,7 @@ void wake_locked(Thread& t) {
     if (t.on_cpu)
         t.wake_pending = true;
     else
-        enqueue(t);
+        enqueue(t, target);
 }
 
 void park_current() {
@@ -1007,6 +1066,15 @@ bool run_one() {
         }
 #endif
         t->cpu = x86::current_cpu().id;
+#if TUNIX_SCHED_WAKE_PROFILE
+        interactive::dispatched();
+        if (t->profile_pending) {
+            t->profile_wake = t->profile_pending;
+            t->profile_dispatch = clock::now();
+            t->profile_pending = 0;
+            interactive::latency(interactive::wake_dispatch, t->profile_dispatch - t->profile_wake);
+        }
+#endif
         t->on_cpu = true;
         __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
     }
@@ -1050,6 +1118,8 @@ bool run_one() {
         const auto elapsed = t->execution_start >= t->wake_since
                                  ? t->execution_start - t->wake_since : 0;
         stats.clock_regressions += t->execution_start < t->wake_since;
+        stats.last_notification_ns = t->wake_since;
+        stats.last_dispatch_ns = t->execution_start;
         stats.wake_ns += elapsed;
         if (elapsed > stats.wake_max_ns)
             stats.wake_max_ns = elapsed;

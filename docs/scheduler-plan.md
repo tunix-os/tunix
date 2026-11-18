@@ -121,7 +121,8 @@ processes. Core scheduling/SMT isolation is a separate optional policy project.
 Further changes are evidence-driven: H2 churn/relocation and shared-lock cost, broader process
 hints, capacity weighting and NUMA. Dynamic H2 scaling would need incremental
 accounting and a new rational oracle; increasing arrays alone is insufficient.
-Burst-adaptive request lengths, scheduler handoff, donation, user weight APIs,
+The opt-in short-burst experiment and untimed wake placement are described in
+[scheduler interactive measurements](scheduler-interactive.md). Scheduler handoff, donation, user weight APIs,
 hierarchical group shares and realtime admission require separate designs.
 
 For each policy change, first specify accounting and ownership transitions, then

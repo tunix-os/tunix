@@ -262,3 +262,13 @@ or percentiles. They support retaining placement controls, but do not establish
 that scheduler donation or handoff would improve the workload. EEVDF admission,
 virtual deadlines and accounting remain unchanged. Per-request causal wake traces
 and payload-isolated experiments remain optional performance investigations.
+
+The warmed dependency fixture records a leaf worker's last wake interval
+overlapping each request's admission-to-claim interval. It counts arrivals
+with all local workers already executing prior claims. The totals include the
+leaf's warmup; frontend phase totals exclude warmup. Set
+`DEPENDENCY_COMPETITORS=6` on `benchmark-dependency` to run the chain beside
+six ordinary CPU-bound processes with scheduler-managed placement.
+`DEPENDENCY_REQUEST_NS` optionally sets the existing CPU-local scheduler sysctl
+from the benchmark launcher before either service is admitted. See
+[interactive scheduling](scheduler-interactive.md) for interpretation.

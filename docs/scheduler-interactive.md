@@ -1,0 +1,147 @@
+# Interactive scheduling
+
+Physical consoles use notification-driven input and terminal owners. Ordinary
+services, drivers and foreground applications share CPU-local EEVDF scheduling.
+Request length controls how long runnable tasks can wait between competing
+deadlines. Weight still determines fair service. Changing request length
+preserves a task's existing remainder, virtual lag and deadline until renewal.
+A task alone on a CPU can continue ticklessly.
+
+The optional short-burst policy caps a renewal at 1 ms after a short blocking
+burst while the current burst is also under 1 ms. Elapsed CPU service accumulates
+across yields, preemption and migration. A real block starts a new burst. The
+same classifier applies to applications and services. Initial requests use the
+configured length. See [runtime tuning](runtime-tuning.md).
+
+## Reproducing measurements
+
+Run `make -j32 benchmark-interactive IOMMU_TEST_VENDOR=amd USER_TEST_CPU_PM=1
+SERVICE_BENCH_VCPU_CPUS=1,2 SERVICE_BENCH_HELPER_CPUS=0,8,16,24` on the 9950X.
+Repeat with vCPUs 1,9 and a separate `INTERACTIVE_RESULTS` directory for split
+LLC. Guest LLC and sibling masks must match physical placement. On the N100,
+select the Intel IOMMU, vCPUs 1,2, helpers 0,3 and CPU PM 0. Keep unrelated
+builds and performance VMs out of the measurement interval.
+
+The test uses a disposable BusyBox/ext2 root. A producer sends numbered events
+through a raw controlling PTY. An independent consumer acknowledges each
+delivery through a pipe. Absolute 60/120 Hz releases avoid drift and charge
+every missed period. Each case retains 120 observations under zero, two and six
+migratable competitors, with aggregate iterations and least progress by any
+compute process. The mixed case replaces one of six spinners with buffered 64 KiB
+ext2 writes over a reusable 4 MiB file and counts completed writes. Separate pipe-driven synthetic frames wake a consumer to
+blend a moving 96×64 rectangle into a memory surface under load. QMP keyboard
+injections exercise the PS/2, input service,
+physical VT and echo path with six competitors. Host key-to-serial time includes
+QMP, virtual hardware, serial and host observation. It measures neither panel
+latency nor a graphics compositor.
+
+The runner rotates 1/2/5 ms requests, adaptive requests and the untimed
+same-LLC wake experiment. `INTERACTIVE_PLACEMENT=1` selects paired fixed-1-ms
+control and placement measurements. Every run verifies both vCPUs and helpers
+and saves its phases, frame skips, background work and placement in
+`scheduler.json`. Set `INTERACTIVE_RESULTS` to preserve independent runs. Run
+`python3 tools/interactive_fixture.py PATH/TO/scheduler.json` for a workload summary.
+
+Set `INTERACTIVE_DOWNLOAD=1 INTERACTIVE_PROFILE=0` with a separate results
+directory to compare fixed 5 ms and 1 ms requests during 64 MiB HTTP-to-ext2
+transfers. The guest runs two compute competitors and the 120 Hz raw PTY
+probe alongside its native HTTP client. A child timestamps fetch launch and
+completion. Each trial records the overlap between the client lifetime and
+the PTY probe, including worker startup and collection. The fixture checks
+the final saved payload offline after stopping the guest.
+The host serves the file on loopback through QEMU NAT. These results include
+virtual NIC, socket-service and ext2 work.
+
+## Attribution
+
+Profiling builds keep bounded per-CPU timer-expiry, deferred delivery and
+wake-to-dispatch histograms in log2 ns buckets (the final bucket saturates).
+Wake-placement counters separate timed and untimed, off-stack single-pin wakes,
+busy home CPUs, and available same-LLC idle physical cores. These are
+observations at notification. Another worker can occupy a candidate before
+dispatch. Unknown cache or SMT topology supplies no candidate.
+
+Per-CPU rows also report dispatches and remote reschedule IPIs. The latest
+256 input trace records per CPU retain an opaque report sequence,
+timestamps and the current worker's last notification and dispatch. The input
+owner stamps the sequence into its private terminal-ring record. For echoed
+input the host joins report publication, input fetch, shared-ring publication,
+terminal consumption and emitted output by sequence. Repeats lack an originating
+report and a coalesced output can represent several inputs. The fixture reads per-CPU trace cursors while the guest runs, injects 32
+isolated keys, then stops the guest to collect all 32 complete chains.
+Stopping the guest immediately before injection distorts the first keystrokes.
+Use `INTERACTIVE_KEYS=1` for a separate key-only sweep. No key values enter the trace. The
+instrumented image adds clock reads and diagnostic calls. Normal builds omit
+these probes. Set `INTERACTIVE_PROFILE=0` for the separate full-LTO performance
+image. It runs the same workloads and skips all host trace snapshots.
+
+The service dependency benchmark correlates a leaf request's admission-to-claim
+interval with its worker's most recent notification-to-dispatch interval. Only
+the intersection counts. It also records whether every worker was executing a
+previous claim at admission. These observations distinguish some scheduling
+delay from already-occupied workers. Neither classifies the entire remaining
+interval. The dispatcher rotates among clients, and workers rotate across
+connections and slots. An outstanding dependency occupies a bounded
+continuation. It grants no scheduling authority to the requester.
+
+## Ryzen 9950X qualification, 2026-11-18
+
+Two KVM vCPUs ran sequentially on separate physical cores. Guest cache
+topology matched host pins 1/2 or 1/9. Helpers used 0,8,16,24. The following
+are medians of three within-run 120 Hz round-trip p99s, in milliseconds.
+Each trial measured 120 completed releases and separately counted missed
+periods. The mixed case used five CPU competitors and one ext2 writer.
+These rows use the instrumented non-LTO image on both placements.
+
+| CPU-local policy | Same LLC, six CPU | Split LLC, six CPU | Same LLC, mixed | Split LLC, mixed | Same LLC, paint | Split LLC, paint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed 5 ms | 35.38 | 32.39 | 18.45 | 23.29 | 12.34 | 18.26 |
+| Fixed 2 ms | 15.66 | 14.50 | 15.13 | 14.41 | 9.18 | 7.27 |
+| Fixed 1 ms | 8.23 | 8.42 | 7.14 | 7.53 | 4.78 | 5.14 |
+| 5 ms with short bursts | 14.89 | 10.59 | 6.11 | 8.38 | 13.03 | 11.71 |
+| Fixed 1 ms with untimed idle-core wake | 8.29 | 9.04 | 6.81 | 8.48 | 5.00 | 4.11 |
+
+With six CPU competitors, changing 5 ms to 1 ms reduced median skipped
+periods per 120 completions from 83 to 1 on the same LLC and from 154 to 2
+across LLCs. Every competitor progressed. Median background iteration rate
+changed by +4.6% and −4.8% respectively. An earlier sweep observed −3% and
+−4%. Small throughput differences varied between runs. Unloaded round-trip
+p99 stayed below 0.2 ms for both fixed settings on both placements.
+
+The separate live-cursor keyboard sweep correlated all 960 injected keystrokes
+across 30 trials. At fixed 5 ms and 1 ms, median within-trial key-to-serial
+p95 fell from 12.56 to 3.86 ms on the same LLC and from 10.17 to 3.38 ms
+across LLCs. These timings include host observation and virtual device delivery.
+
+At fixed 1 ms with idle-core placement disabled, the median same-LLC trial
+observed 112 eligible untimed wakes out of 9,868. Split-LLC trials observed
+zero eligible peers. Turning placement on produced mixed results across
+workloads; fixed request length was the more consistent latency control.
+The experiment leaves timed waits, on-stack wake races, additional pins and
+unknown topology alone. The 5 ms boot setting and disabled experiments allow
+further workload and physical-machine qualification before choosing a desktop
+default. Physical N100 qualification was deferred.
+
+The full-LTO image with tracing disabled confirmed the same-LLC result.
+Reducing the request from 5 ms to 1 ms brought six-competitor p99 from
+40.20 to 8.86 ms and mixed-load p99 from 25.58 to 6.81 ms.
+
+During full-LTO 64 MiB downloads with two compute competitors, the same-LLC
+PTY p99 dropped from 5.48 to 2.32 ms with 1 ms requests. On split LLCs it
+dropped from 4.88 to 2.00 ms. Median client lifetimes were 3.60 and 2.79 s
+on the same LLC, and 3.62 and 3.21 s across LLCs. Every transfer overlapped
+at least one second of PTY work. Three transfers per setting support the
+latency comparison; throughput will also depend on the NIC and workload.
+
+The warmed reference chain completed 320 transforms with two leaf workers.
+In the single-worker notification run, queue time across claims totaled
+18.56 ms unloaded and 150.64 ms with six CPU competitors. Corresponding
+overlaps with the claiming worker's last wake were 14.58 ms and 109.05 ms.
+All workers were occupied at admission for 0 and 2 requests, respectively.
+A repeat of the unloaded run measured 14.90 ms total queue time and 9.89 ms
+of wake overlap, with 2 arrivals at full occupancy.
+With six competitors and 1 ms requests, total queue time fell to 54.67 ms,
+wake overlap fell to 40.53 ms, and no request arrived with both workers busy.
+Equal-weight workers delayed by CPU competition explain much of this queue
+time. These observations do not establish priority inversion. Admission
+signals one local worker per claimable request; teardown broadcasts to all.

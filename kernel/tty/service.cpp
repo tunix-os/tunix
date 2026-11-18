@@ -1,3 +1,4 @@
+#include <kernel/interactive_profile.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/terminal.hpp>
@@ -335,7 +336,8 @@ long control(uint64_t operation, uintptr_t buffer) {
         __atomic_store_n(&connected, true, __ATOMIC_RELEASE);
         return 0;
     }
-    const bool next = operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
+    const bool vt_block = operation == TU_TERMINAL_VT_BLOCK;
+    const bool next = vt_block || operation == TU_TERMINAL_NEXT || operation == TU_TERMINAL_NEXT_NOWAIT ||
                       operation == TU_TERMINAL_NEXT_TIMED || operation == TU_TERMINAL_PTY_NEXT ||
                       operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
     if (!next && operation != TU_TERMINAL_REPLY && operation != TU_TERMINAL_EMIT &&
@@ -344,14 +346,16 @@ long control(uint64_t operation, uintptr_t buffer) {
     tunix_terminal_message message{};
     const bool pty_next = operation == TU_TERMINAL_PTY_NEXT ||
                           operation == TU_TERMINAL_PTY_NOWAIT || operation == TU_TERMINAL_PTY_BLOCK;
-    if ((!next || pty_next) && !user::copy_from(*process.space, &message, buffer, sizeof(message)))
+    if ((!next || pty_next || vt_block) && !user::copy_from(*process.space, &message, buffer, sizeof(message)))
         return -TU_EFAULT;
     const unsigned lane = pty_next ? message.argument : 0;
-    const auto park_until = operation == TU_TERMINAL_PTY_BLOCK && message.token ? message.token : UINT64_MAX;
+    const auto park_until = (operation == TU_TERMINAL_PTY_BLOCK || vt_block) && message.token ? message.token : UINT64_MAX;
     if (lane > TU_TERMINAL_PTY_LANES || (pty_next && !lane))
         return -TU_EINVAL;
     if (message.size > TU_TERMINAL_TRANSFER || message.readable > 0x55)
         return -TU_EINVAL;
+    if (vt_block)
+        message = {}; // Only the deadline is input. Construct synthetic events from clean fields.
     if (operation == TU_TERMINAL_REPLY && !tunix_terminal_is_vt(message.terminal)) {
         {
             LockedIrq guard(lock);
@@ -411,7 +415,9 @@ long control(uint64_t operation, uintptr_t buffer) {
                     message.operation = TU_TERMINAL_LOST;
                     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
                     found = true;
-                } else if (!found && direct_kicked[lane]) {
+                } else if (!found && __atomic_load_n(&direct_kicked[lane], __ATOMIC_ACQUIRE)) {
+                    // A kick requests a full rescan. Publications coalesce until
+                    // the owner consumes it and rearms after scanning the ring.
                     message.operation = TU_TERMINAL_DIRECT_POLL;
                     message.lane = lane;
                     __atomic_store_n(&direct_kicked[lane], false, __ATOMIC_RELEASE);
@@ -459,6 +465,9 @@ long control(uint64_t operation, uintptr_t buffer) {
                            : -TU_EAGAIN;
             } else if (operation == TU_TERMINAL_EMIT) {
                 output(message.data, message.size);
+#if TUNIX_SCHED_WAKE_PROFILE
+                thread::interactive::event(message.id, thread::interactive::output);
+#endif
             } else {
                 completions.wake_all();
                 notify();

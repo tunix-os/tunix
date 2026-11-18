@@ -14,6 +14,8 @@ class CursorBlink {
 public:
     static constexpr uint64_t interval = 500000000; ///< Nanoseconds in each on/off phase.
 
+    uint64_t next_phase = UINT64_MAX; ///< Deadline corresponding to the last drawn phase.
+
     /// Return the current cell, or 2000 when hidden; never mutate canonical text.
     unsigned position(const Screen& screen, uint64_t now) {
         const auto position = screen.row * Screen::width + screen.column;
@@ -27,6 +29,7 @@ public:
             visible_ = screen.visible;
             blink_ = screen.cursor_blink;
         }
+        next_phase = visible_ && blink_ ? now + interval - (now - epoch_) % interval : UINT64_MAX;
         return !visible_ || (blink_ && ((now - epoch_) / interval & 1)) ? 2000 : position_;
     }
 };

@@ -174,3 +174,11 @@ unresolved. Native N100 coverage independently passed worker handoff, USB
 typing, ext2-backed HTTP transfer and clean reboot/checksum readback. See
 [N100 hardware](n100-hardware.md#scheduler-managed-kernel-workers-2026-11-09).
 Virtual USB hotplug tests do not imply a physical unplug/replug test.
+
+An untimed wait normally retains its migration pin through resumed cleanup.
+The CPU-local EEVDF `kern.sched.idle_wake` experiment may release that single
+pin under the thread lock after removal from the wait queue. The source stack
+must already be retired, and the thread must have an allowed idle core in the
+same known LLC. The resumed waiter records that its pin was already released.
+Other pins, the on-stack wake race and timed callback/cancel ownership retain
+their ordinary placement rules.

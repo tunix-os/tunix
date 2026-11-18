@@ -201,20 +201,28 @@ extern "C" int main() {
         return 8;
 #endif
     for (;;) {
+        tunix_input_wait observation{};
+        if (tunix_input_service(TU_INPUT_OBSERVE, &observation))
+            return 2;
         if (!terminal_link.connect())
             return 7;
+        __atomic_store_n(&terminal_link.producer->wake_capable, 1u, __ATOMIC_RELEASE);
         const bool connected = terminal_link.open();
         if (connected != had_peer) {
             lose();
             had_peer = connected;
         }
-        for (unsigned budget = 0; budget < 64; ++budget) {
+        unsigned drained = 0;
+        for (; drained < 64; ++drained) {
             tunix_input_event event{};
             if (tunix_input_service(TU_INPUT_NEXT, &event)) {
                 if (errno == EAGAIN)
                     break;
                 return 2;
             }
+#if TUNIX_SCHED_WAKE_PROFILE
+            terminal_link.trace_id = event.sequence;
+#endif
             if (event.kind == TU_INPUT_LOST) {
                 lose();
                 inventory();
@@ -256,11 +264,17 @@ extern "C" int main() {
 #endif
             }
         }
+#if TUNIX_SCHED_WAKE_PROFILE
+        terminal_link.trace_id = 0;
+#endif
         if (!outputs())
             return 6;
         if (!layout.tick(now(), emit, nullptr))
             lose();
-        const timespec delay{0, 1000000};
-        nanosleep(&delay, nullptr);
+        if (drained == 64)
+            continue;
+        observation.deadline_ns = layout.repeat_deadline();
+        if (tunix_input_service(TU_INPUT_WAIT, &observation) && errno != EINTR)
+            return 2;
     }
 }

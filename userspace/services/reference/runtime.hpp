@@ -49,6 +49,7 @@ struct Config {
     unsigned slots{max_slots};
     unsigned setup_timeout_ms{2000};
 #if TUNIX_PERF_TESTS
+    bool profile_worker_queue{}; ///< Benchmark exact request/claim and last worker wake overlap.
     uint64_t timing_skip_requests{}; ///< Per-connection request IDs; trusted benchmark configuration.
 #endif
     // Private worker -> dispatcher event; clients cannot access its state.
@@ -87,6 +88,7 @@ struct Statistics {
     tunix_wake_stats worker_wakes{}, dispatcher_wakes{};
     /// Whole-runtime samples, including warmup and teardown. Wall-clock intervals,
     /// not CPU time or scheduler wake-to-run latency.
+    uint64_t worker_claims{}, worker_queue_ns{}, worker_wake_overlap_ns{}, workers_busy_at_accept{};
     uint64_t dependency_queue_samples{}, dependency_queue_ns{}, dependency_queue_max_ns{};
     uint64_t dependency_publish_ns{}, dependency_publish_max_ns{};
     uint64_t dependency_samples{}, dependency_wait_ns{}, dependency_wait_max_ns{};

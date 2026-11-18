@@ -92,6 +92,8 @@ def parse_dependency(output, required):
             execution['front_hardware'] <= 0 or execution['leaf_hardware'] <= 0 or
             execution['pauses'] != 0):
         raise ValueError('unqualified dependency hardware execution')
+    if not 0 <= config.get('competitors', 0) <= 6:
+        raise ValueError('invalid competitor count')
     if (config['warmup'], config['measured']) not in ((0, 16), (32, 128)):
         raise ValueError('unsupported dependency workload')
     if queue['samples'] != 2 * config['measured'] or timing['samples'] != 2 * config['measured']:
@@ -102,6 +104,11 @@ def parse_dependency(output, required):
         for phase in phases:
             if not 0 <= record_[phase + '_max_ns'] <= record_[phase + '_ns']:
                 raise ValueError('invalid dependency timing')
+    worker = record('dependency-worker ')
+    if (worker['claims'] != 2 * (config['warmup'] + config['measured']) or
+        not 0 <= worker['last_wake_overlap_ns'] <= worker['queue_ns'] or
+        not 0 <= worker['busy_at_accept'] <= worker['claims']):
+        raise ValueError('invalid leaf worker attribution')
     wakes = []
     for line in output.splitlines():
         if line.startswith('dependency-wake '):
@@ -112,7 +119,7 @@ def parse_dependency(output, required):
             wakes.append(row)
     if sorted(row['participant'] for row in wakes) != [0, 1, 2, 3]:
         raise ValueError('missing/duplicate scheduler wake participants')
-    return config, [dict(execution=execution, queue=queue, timing=timing, wakes=wakes)]
+    return config, [dict(execution=execution, queue=queue, timing=timing, worker=worker, wakes=wakes)]
 
 
 def main():

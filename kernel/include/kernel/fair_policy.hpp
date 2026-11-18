@@ -11,7 +11,7 @@ enum class FairStop : uint8_t { ready, blocked, retired };
 // An owning lease spans ALL attached states, including neutral sleeping tasks.
 // The adapter retains its Thread before admit(). Retire returns that lease for
 // release; extract transfers it to the caller across migration/revalidation.
-// No callbacks, reclamation, or thread locks run under a policy lock.
+// Object reclamation and thread locks stay outside the policy lock.
 class FairTask {
 public:
     bool initialize(uint64_t identity, uint32_t weight, uint64_t request_ns);
@@ -42,6 +42,9 @@ private:
     } node_{this};
 
     FairEntity account_;
+    // Runtime since the last actual block, carried across preemption and migration.
+    uint32_t burst_ns_ = 0;
+    bool short_burst_ = false;
     FairPolicy* owner_ = nullptr;
     FairState state_ = FairState::detached;
 };
@@ -60,6 +63,11 @@ struct FairDecision {
 // Caller guarantees unique generation identities for tasks in this policy.
 class FairPolicy {
 public:
+    static constexpr uint32_t short_burst_ns = 1000000;
+
+    /// Optional lock-free tuning read at expiry. The callback must return a valid request length.
+    explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst) = nullptr)
+        : renewal_length_(renewal_length) {}
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
     // Selection is always strict. A bounded dispatch protection interval may
@@ -109,6 +117,7 @@ private:
     void unindex(FairTask& task);
     void index(FairTask& task);
 
+    uint64_t (*renewal_length_)(bool short_burst);
     FairAccount account_;
     FairQueue ready_;
     FairTask* current_ = nullptr;

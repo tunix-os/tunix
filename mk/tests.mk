@@ -2928,3 +2928,18 @@ test-storage-broker-policy: $(BUILD_DIR)/tests/storage_broker_policy_test
 $(BUILD_DIR)/tests/storage_broker_policy_test: tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp userspace/services/storage/policy.hpp userspace/services/storage/protocol.hpp include/tunix/storage_service.h include/tunix/storage.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp -o "$@"
+
+INTERACTIVE_PROFILE ?= 1
+INTERACTIVE_BUILD ?= $(BUILD_DIR)/interactive$(if $(filter 0,$(INTERACTIVE_PROFILE)),-perf)
+INTERACTIVE_PLACEMENT ?= 0
+INTERACTIVE_DOWNLOAD ?= 0
+INTERACTIVE_KEYS ?= 0
+INTERACTIVE_RESULTS ?= $(INTERACTIVE_BUILD)/results
+.PHONY: benchmark-interactive
+benchmark-interactive: check-qemu
+	+$(MAKE) disk sdk root-programs check-gpr BUILD_DIR="$(INTERACTIVE_BUILD)" SCHED_WAKE_PROFILE="$(INTERACTIVE_PROFILE)" LTO_DEFAULT=$(if $(filter 0,$(INTERACTIVE_PROFILE)),1,0) USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	"$(INTERACTIVE_BUILD)/sdk/bin/x86_64-unknown-tunix-cc" -O2 -Wall -Wextra -Werror userspace/bench/interactive.c -o "$(INTERACTIVE_BUILD)/probe"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk \
+	  $(if $(filter 1,$(INTERACTIVE_DOWNLOAD)),--nic --httpget --httpget-size-mib 64) $(if $(filter 0,$(INTERACTIVE_PROFILE)),--scheduler-no-trace) $(if $(filter 1,$(INTERACTIVE_PLACEMENT)),--scheduler-placement) $(if $(filter 1,$(INTERACTIVE_KEYS)),--scheduler-keys) --scheduler-probe "$(INTERACTIVE_BUILD)/probe" --disk "$(INTERACTIVE_BUILD)/images/tunix.img" \
+	  --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm) \
+	  --executables "$(INTERACTIVE_BUILD)/userspace" --output "$(INTERACTIVE_RESULTS)"

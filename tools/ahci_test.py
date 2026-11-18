@@ -385,8 +385,11 @@ def run(args):
                     path.write_bytes(args.root_source.read_bytes())
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
+                                      fixture_files=((args.scheduler_probe, 'bin/sched-interactive'),
+                                                     (args.executables / 'libc.so.1', 'lib/libc.so.1'))
+                                                    if args.scheduler_probe else (),
                                       network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget else 'isolated',
-                                      size_mb=max(128, args.fsbench_large + max(128, args.fsbench_large // 4),
+                                      size_mb=max(256 if args.scheduler_probe else 128, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             if args.mount_fs and n == 0:
                 import mount_fixture
@@ -411,6 +414,9 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.scheduler_probe:
+            import interactive_fixture
+            interactive_fixture.configure_topology(command, args.vcpu_pins)
         if args.https_cpu_pm:
             command += ['-overcommit', 'cpu-pm=on']
         if args.nic:
@@ -433,7 +439,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
+        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -453,7 +459,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
+                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -539,6 +545,10 @@ def run(args):
                         else:
                             input_done = 'keytest: received: storage' in text
                         if input_done:
+                            if args.scheduler_probe:
+                                import interactive_fixture
+                                interactive_fixture.exercise(qmp, qtest, serial, process, affinity, args.output, args.disk, args.scheduler_placement,
+                                                             not args.scheduler_no_trace, getattr(args, "http_port", None), args.scheduler_keys)
                             if args.sdk_smoke:
                                 if args.sysctl:
                                     from httpget_fixture import guest_command
@@ -597,7 +607,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -744,7 +754,10 @@ def run(args):
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
                                     import httpget_fixture
-                                    for file, expected in [('fetched.iso', httpget_fixture.PAYLOAD), ('chunked', httpget_fixture.CHUNKED)]:
+                                    files = [('fetched.iso', httpget_fixture.PAYLOAD), ('chunked', httpget_fixture.CHUNKED)]
+                                    if args.scheduler_probe:
+                                        files.append(('scheduler.iso', httpget_fixture.PAYLOAD))
+                                    for file, expected in files:
                                         saved = subprocess.run(['debugfs', '-R', 'cat /home/' + file, str(raw)], capture_output=True, check=True).stdout
                                         assert saved == expected, 'HTTP persistent payload mismatch: ' + file
                                     print('PASS: native httpget binary/chunked downloads persisted, truncated response preserved previous file')
@@ -854,6 +867,10 @@ if __name__ == '__main__':
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
     parser.add_argument('--https-benchmark', action='store_true')
+    parser.add_argument('--scheduler-no-trace', action='store_true')
+    parser.add_argument('--scheduler-keys', action='store_true')
+    parser.add_argument('--scheduler-placement', action='store_true')
+    parser.add_argument('--scheduler-probe', type=Path)
     parser.add_argument('--https-cpu-pm', action='store_true')
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)

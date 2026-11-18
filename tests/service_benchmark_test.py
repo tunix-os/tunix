@@ -64,6 +64,7 @@ class EvidenceTests(unittest.TestCase):
 class DependencyEvidence(unittest.TestCase):
     def test_gates(self):
         good = ('dependency-bench-config cpus=2 tsc_hz=1000 features=1 usable=1 warmup=0 measured=16\n'
+                'dependency-worker claims=32 queue_ns=100 last_wake_overlap_ns=20 busy_at_accept=4\n'
                 'dependency-bench-execution front_hardware=3 leaf_hardware=4 pauses=0\n'
                 'service-demo: dependency queue samples=32 queue_ns=100 queue_max_ns=50 publish_ns=40 publish_max_ns=20\n'
                 'service-demo: dependency timing samples=32 wait_ns=100 wait_max_ns=50 retire_ns=40 retire_max_ns=20\n'
@@ -72,6 +73,8 @@ class DependencyEvidence(unittest.TestCase):
         benchmark.parse_dependency(good, 'mwaitx')
         for old, new in [('usable=1', 'usable=0'), ('usable=1', 'usable=3'), ('pauses=0', 'pauses=1'),
                          ('front_hardware=3', 'front_hardware=0'),
+                         ('last_wake_overlap_ns=20', 'last_wake_overlap_ns=101'),
+                         ('busy_at_accept=4', 'busy_at_accept=33'),
                          ('leaf_hardware=4', 'leaf_hardware=0'), ('samples=32', 'samples=31'),
                          ('wait_max_ns=50', 'wait_max_ns=101'), ('queue_ns=100', 'queue_ns=-1'),
                          ('participant=3', 'participant=2'), ('runnable_samples=2', 'runnable_samples=0'),

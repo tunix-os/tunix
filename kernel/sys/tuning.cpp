@@ -102,7 +102,9 @@ Setting settings[] = {
     {"vm.compress.worker_cpu_ns", "ns", 0, UINT64_MAX, 0, 0, false},
     {"vm.physical_pages", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.free_pages", "pages", 0, UINT64_MAX, 0, 0, false},
-
+    {"kern.sched.request_ns", "ns", 250000, 20000000, 5000000, 5000000, bool(TUNIX_SCHED_EEVDF)},
+    {"kern.sched.short_bursts", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
+    {"kern.sched.idle_wake", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;

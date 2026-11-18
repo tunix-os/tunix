@@ -1,4 +1,6 @@
 #include <kernel/usb/input_link.hpp>
+#include <kernel/usb/runtime.hpp>
+#include <kernel/terminal_service.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/debug.hpp>
 #include <tunix/input_ring.h>
@@ -42,6 +44,8 @@ void close() {
     if (physical)
         memory::pages.release(physical, 3);
     physical = 0;
+    runtime::notify_change();
+    terminal::service::kick_direct_for(0);
 }
 }
 
@@ -122,6 +126,8 @@ long enroll(user::Process& process, uintptr_t output) {
     if (peers[0].process && peers[1].process) {
         auto* control = reinterpret_cast<tunix_input_ring_control*>(memory::direct_base + physical);
         __atomic_store_n(&control->open, 1u, __ATOMIC_RELEASE);
+        runtime::notify_change();
+        terminal::service::kick_direct_for(0);
     }
     return 0;
 }

@@ -16,10 +16,12 @@ struct tunix_input_ring_record {
 struct tunix_input_ring_producer {
     uint32_t tail, lost;
     struct tunix_input_ring_record records[TU_INPUT_RING_CAPACITY];
+    uint32_t wake_capable; /* Appended after v1 records. */
+    uint64_t trace_ids[TU_INPUT_RING_CAPACITY]; /* Used only in scheduler profiling images. */
 };
 
 struct tunix_input_ring_consumer {
-    uint32_t head, reserved;
+    uint32_t head, owner_armed;
 };
 
 struct tunix_input_ring_attachment {

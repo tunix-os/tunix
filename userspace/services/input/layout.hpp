@@ -9,6 +9,7 @@ using Emit = bool (*)(void*, const uint8_t*, size_t);
 class Layout {
 public:
     bool update(const hid::Keys&, uint64_t now, Emit, void*);
+    uint64_t repeat_deadline() const { return repeat_ ? next_ : UINT64_MAX; }
     bool tick(uint64_t now, Emit, void*);
     void reset();
     // Optional trusted seat action; applications never receive this chord.

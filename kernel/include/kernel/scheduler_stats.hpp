@@ -10,6 +10,7 @@ struct Thread;
  * bucket includes all larger values. Keep exact maxima alongside the buckets.
  */
 struct RunStatistics {
+    uint64_t last_notification_ns = 0, last_dispatch_ns = 0;
     uint64_t scheduled_ns = 0, dispatches = 0, preemptions = 0, migrations = 0, parks = 0;
     uint64_t runnable_ns = 0, runnable_max_ns = 0, runnable_samples = 0;
     uint64_t runnable_histogram[32]{};

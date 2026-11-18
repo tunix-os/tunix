@@ -1,6 +1,7 @@
 #include "../reference/client.hpp"
 #include <tunix/ipc.h>
 #include <tunix/sync.h>
+#include <tunix/sysctl.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -10,6 +11,12 @@
 
 #ifndef TUNIX_DEPENDENCY_WARM
 #define TUNIX_DEPENDENCY_WARM 0
+#endif
+#ifndef TUNIX_DEPENDENCY_COMPETITORS
+#define TUNIX_DEPENDENCY_COMPETITORS 0
+#endif
+#ifndef TUNIX_DEPENDENCY_REQUEST_NS
+#define TUNIX_DEPENDENCY_REQUEST_NS 0
 #endif
 namespace {
 using namespace service_reference;
@@ -63,6 +70,37 @@ void close_fd(int& fd) {
         fd = -1;
     }
 }
+
+#if TUNIX_PERF_TESTS
+// Spawn before creating either service so competitors inherit no service endpoints.
+struct Competitors {
+    static constexpr unsigned count = TUNIX_DEPENDENCY_COMPETITORS;
+    static_assert(count <= 6);
+    pid_t children[6]{};
+
+    bool start() {
+        for (unsigned i = 0; i < count; ++i) {
+            const pid_t child = fork();
+            if (child < 0)
+                return false;
+            if (!child)
+                for (;;)
+                    __asm__ volatile("" ::: "memory");
+            children[i] = child;
+        }
+        return true;
+    }
+
+    ~Competitors() {
+        for (auto child : children)
+            if (child > 0)
+                kill(child, SIGKILL);
+        for (auto child : children)
+            if (child > 0)
+                reap(child);
+    }
+};
+#endif
 
 struct Launcher {
     int scope{-1}, stop[2]{-1, -1}, published[2]{-1, -1}, report[2]{-1, -1};
@@ -178,6 +216,9 @@ bool start_leaf(Launcher& h) {
             child_fail("leaf confinement");
         Config config{};
         config.allowed_uid = geteuid();
+#if TUNIX_PERF_TESTS
+        config.profile_worker_queue = true;
+#endif
         const uint8_t byte = 1;
         if (write(h.published[1], &byte, 1) != 1)
             child_fail("leaf ready");
@@ -340,6 +381,16 @@ bool run(bool copied, bool shared) {
                    statistics.dependency_retire_ns >= statistics.dependency_retire_max_ns,
                "dependency phase sample accounting"))
         return false;
+    if (!check(leaf_statistics.worker_claims == count * transforms &&
+               leaf_statistics.worker_wake_overlap_ns <= leaf_statistics.worker_queue_ns &&
+               leaf_statistics.workers_busy_at_accept <= leaf_statistics.worker_claims,
+               "leaf request timing coverage"))
+        return false;
+    printf("dependency-worker claims=%llu queue_ns=%llu last_wake_overlap_ns=%llu busy_at_accept=%llu\n",
+           (unsigned long long)leaf_statistics.worker_claims,
+           (unsigned long long)leaf_statistics.worker_queue_ns,
+           (unsigned long long)leaf_statistics.worker_wake_overlap_ns,
+           (unsigned long long)leaf_statistics.workers_busy_at_accept);
     const tunix_wake_stats wakes[]{statistics.worker_wakes, statistics.dispatcher_wakes,
                                     leaf_statistics.worker_wakes, leaf_statistics.dispatcher_wakes};
     for (unsigned i = 0; i < 4; ++i) {
@@ -412,9 +463,20 @@ extern "C" int main(int argc, char** argv, char**) {
     if (!check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0),
                "wait qualification query"))
         return 1;
-    printf("dependency-bench-config cpus=%u tsc_hz=%llu features=%llu usable=%llu warmup=%u measured=%u\n",
+    tunix_sysctl_request quantum{};
+    quantum.version = TUNIX_SYSCTL_VERSION;
+    quantum.bytes = sizeof(quantum);
+    quantum.operation = TUNIX_DEPENDENCY_REQUEST_NS ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
+    quantum.value = TUNIX_DEPENDENCY_REQUEST_NS;
+    strcpy(quantum.name, "kern.sched.request_ns");
+    if (!check(!tunix_sysctl(&quantum), "dependency request length"))
+        return 1;
+    printf("dependency-bench-config cpus=%u tsc_hz=%llu features=%llu usable=%llu warmup=%u measured=%u competitors=%u request_ns=%llu\n",
            info.cpus, (unsigned long long)info.tsc_hz, (unsigned long long)info.features,
-           (unsigned long long)tunix_sync_usable_waits(), warmup, measured);
+           (unsigned long long)tunix_sync_usable_waits(), warmup, measured, Competitors::count, (unsigned long long)quantum.value);
+    Competitors load;
+    if (!check(load.start(), "start CPU competitors"))
+        return 1;
 #endif
     printf("service-demo: starting wait=AUTO self-tests=%d\n", TUNIX_SELF_TESTS);
     if (!run(copied, shared)) {

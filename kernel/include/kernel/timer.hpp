@@ -19,6 +19,9 @@ struct Timer {
     Timer& operator=(const Timer&) = delete;
     uint64_t deadline = 0;
     uint64_t period = 0;
+#if TUNIX_SCHED_WAKE_PROFILE
+    uint64_t profile_irq = 0;
+#endif
 
     // Tree absence does not imply deferred/callback quiescence.
     Queue* queue = nullptr;

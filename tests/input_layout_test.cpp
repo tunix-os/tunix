@@ -16,6 +16,7 @@ int main() {
     keys.set(4);
     assert(layout.update(keys, 0, emit, &text) && text == "a");
     assert(layout.update(keys, 1, emit, &text) && text == "a");
+    assert(layout.repeat_deadline() == 500000000);
     assert(layout.tick(499999999, emit, &text) && text == "a");
     assert(layout.tick(500000000, emit, &text) && text == "aa");
     assert(layout.tick(9000000000, emit, &text) && text == "aaa");
@@ -40,6 +41,7 @@ int main() {
     keys.set(82);
     assert(layout.update(keys, 0, emit, &text) && text.ends_with("\033[A"));
     layout.reset();
+    assert(layout.repeat_deadline() == UINT64_MAX);
     auto size = text.size();
     assert(layout.tick(9000000000, emit, &text) && text.size() == size);
     layout.reset();

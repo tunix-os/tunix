@@ -14,6 +14,15 @@ int main() {
     assert(place(cpus, 4, 15, 12, 3) == 3);
     cpus[2].load = cpus[3].load = 3;
     assert(place(cpus, 4, 15, 12, 3) == 0);
+    auto siblings = [&](unsigned cpu) { return cpus[cpu].siblings; };
+    auto busy = [&](unsigned cpu) { return cpus[cpu].load > 0; };
+    cpus[1].load = cpus[2].load = 0;
+    // Both eligible logical CPUs have a busy sibling outside the allowed mask.
+    assert(idle_peer_core(6, siblings, busy) == UINT32_MAX);
+    cpus[3].load = 0;
+    assert(idle_peer_core(6, siblings, busy) == 2);
+    assert(idle_peer_core(0, siblings, busy) == UINT32_MAX);
+    assert(idle_peer_core(6, [](unsigned) { return 0ull; }, busy) == UINT32_MAX);
     std::mt19937_64 random(902);
     for (unsigned i = 0; i < 10000; ++i) {
         for (auto& cpu : cpus)

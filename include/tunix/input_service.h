@@ -3,8 +3,8 @@
 #define TU_INPUT_MAX_INTERFACES 65
 
 /* Only the controlled signed input role can consume USB reports. Handles name
- * one interface generation, never MMIO, DMA or controller authority. All calls
- * are bounded/nonblocking; NEXT returns -1 with errno=EAGAIN when the queue is empty. */
+ * one interface generation, never MMIO, DMA or controller authority. Report operations
+ * are nonblocking; NEXT returns -1 with errno=EAGAIN when the queue is empty. */
 enum tunix_input_operation {
     TU_INPUT_BIND,
     TU_INPUT_ENUMERATE,
@@ -13,7 +13,11 @@ enum tunix_input_operation {
     TU_INPUT_OUTPUT,
     TU_INPUT_OUTPUT_RESULT,
     TU_INPUT_CONNECT,
-    TU_INPUT_STATUS
+    TU_INPUT_STATUS,
+    TU_INPUT_OBSERVE,
+    TU_INPUT_WAIT,
+    TU_INPUT_KICK_TERMINAL,
+    TU_INPUT_TRACE_PUBLISH, TU_INPUT_TRACE_CONSUME /* Profiling only; argument is a scalar sequence. */
 };
 
 enum tunix_input_event_kind {
@@ -21,6 +25,12 @@ enum tunix_input_event_kind {
     TU_INPUT_REPORT,
     TU_INPUT_DETACHED,
     TU_INPUT_LOST
+};
+
+/* Observe before scanning reports, peer state and LED completions. WAIT
+ * returns when the sequence changes or the absolute monotonic deadline passes. */
+struct tunix_input_wait {
+    uint64_t sequence, deadline_ns;
 };
 
 struct tunix_input_handle {

@@ -7,7 +7,6 @@
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
 #include <tunix/terminal_settings.hpp>
-#include "../../libc/wait_internal.hpp"
 #include <tunix/service.h>
 #include <errno.h>
 #include <unistd.h>
@@ -25,16 +24,23 @@ uint64_t now() {
 /** One physical console; only the console-owner thread touches these fields.
  * Inactive VTs retain line discipline, clients and screen without painting. */
 struct Console {
+#if TUNIX_SCHED_WAKE_PROFILE
+    uint64_t trace_id = 0;
+#endif
     unsigned index = 0;
     bool active = false;
     terminal_service::Line line;
     terminal_service::Screen screen;
     unsigned last_cursor = 2001, last_shape = TU_CURSOR_NONE;
     terminal_service::CursorBlink blink;
+    uint64_t cursor_retry = UINT64_MAX;
 
     bool drain() {
         tunix_terminal_message message{};
         while ((message.size = line.terminal.output(message.data, sizeof(message.data)))) {
+#if TUNIX_SCHED_WAKE_PROFILE
+            message.id = trace_id;
+#endif
             screen.feed(message.data, message.size);
             if (tunix_terminal_service(TU_TERMINAL_EMIT, &message) < 0 ||
                 !line.terminal.consume_output(message.size))
@@ -72,8 +78,10 @@ struct Console {
             tunix_terminal_service(TU_TERMINAL_CELLS, &message) < 0) {
             // A missed animation frame can wait for the next owner turn. Keep the
             // last acknowledged cursor so transient logger contention is retried.
+            cursor_retry = now() + 1000000;
             return errno == EAGAIN;
         }
+        cursor_retry = UINT64_MAX;
         last_cursor = message.token;
         last_shape = message.readable;
         return true;
@@ -196,15 +204,6 @@ struct Console {
         return true;
     }
 
-    void brief_idle() {
-        for (const auto& client : clients)
-            if (client.identity) {
-                auto* sequence = const_cast<uint32_t*>(&client.request->sequence);
-                tunix::sync::brief_wait(sequence, __atomic_load_n(sequence, __ATOMIC_ACQUIRE));
-                return;
-            }
-    }
-
     tunix_termios exported() {
         return line.exported();
     }
@@ -297,6 +296,10 @@ bool input_work(bool& progress) {
             if (record.bytes != 1 || !select_console(record.data[0]))
                 return false;
         } else if (record.kind == TU_INPUT_TEXT) {
+#if TUNIX_SCHED_WAKE_PROFILE
+            selected->trace_id = producer->trace_ids[head % TU_INPUT_RING_CAPACITY];
+            tunix_input_service(TU_INPUT_TRACE_CONSUME, reinterpret_cast<void*>(selected->trace_id));
+#endif
             changed |= 1u << active_vt;
             for (unsigned i = 0; i < record.bytes; ++i)
                 if (!selected->input_byte(record.data[i]))
@@ -315,6 +318,9 @@ bool input_work(bool& progress) {
             continue;
         if (!console.drain())
             return false;
+#if TUNIX_SCHED_WAKE_PROFILE
+        console.trace_id = 0;
+#endif
         tunix_terminal_message state{};
         state.terminal = tunix_terminal_vt_wire(console.index);
         state.readable = console.line.terminal.readable();
@@ -323,6 +329,47 @@ bool input_work(bool& progress) {
             return false;
     }
     return true;
+}
+
+long fetch_work(bool progress, tunix_terminal_message& m) {
+    if (progress)
+        return tunix_terminal_service(TU_TERMINAL_NEXT_NOWAIT, &m);
+    bool pending = false, legacy = false;
+    m.token = selected->blink.next_phase;
+    if (selected->cursor_retry < m.token)
+        m.token = selected->cursor_retry;
+    for (auto& console : consoles) {
+        for (auto& client : console.clients) {
+            if (!client.identity)
+                continue;
+            if (client.read_token && client.read_deadline < m.token)
+                m.token = client.read_deadline;
+            if (!__atomic_load_n(&client.control->open, __ATOMIC_ACQUIRE))
+                continue;
+            if (!__atomic_load_n(&client.request->wake_capable, __ATOMIC_ACQUIRE))
+                legacy = true;
+            __atomic_store_n(&client.response->owner_armed, 1u, __ATOMIC_SEQ_CST);
+            pending |= __atomic_load_n(&client.request->sequence, __ATOMIC_ACQUIRE) > client.seen;
+        }
+    }
+    // Ring close/replacement latches a kernel lane kick independently of this page.
+    if (input_link.open()) {
+        legacy |= !__atomic_load_n(&input_link.producer->wake_capable, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&input_link.consumer->owner_armed, 1u, __ATOMIC_SEQ_CST);
+        pending |= __atomic_load_n(&input_link.producer->tail, __ATOMIC_ACQUIRE) !=
+                   __atomic_load_n(&input_link.consumer->head, __ATOMIC_RELAXED);
+        pending |= __atomic_load_n(&input_link.producer->lost, __ATOMIC_ACQUIRE) != input_lost;
+    }
+    const auto next = pending ? TU_TERMINAL_NEXT_NOWAIT :
+                      legacy ? TU_TERMINAL_NEXT_TIMED : TU_TERMINAL_VT_BLOCK;
+    const long fetched = tunix_terminal_service(next, &m);
+    for (auto& console : consoles)
+        for (auto& client : console.clients)
+            if (client.identity)
+                __atomic_store_n(&client.response->owner_armed, 0u, __ATOMIC_RELEASE);
+    if (input_link.open())
+        __atomic_store_n(&input_link.consumer->owner_armed, 0u, __ATOMIC_RELEASE);
+    return fetched;
 }
 
 }
@@ -359,10 +406,7 @@ int run(int argc, char** argv) {
     for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
         consoles[i].index = i;
     consoles[0].active = true;
-    unsigned idle = 0;
     for (;;) {
-        // Reuse the existing owner wait/expiry cadence. A blink transition sends
-        // only a cursor-only update, never a whole row/frame or a new polling task.
         bool progress = false;
         for (auto& console : consoles) {
             bool changed = false;
@@ -372,20 +416,15 @@ int run(int argc, char** argv) {
         }
         if (!input_work(progress))
             return 8;
-        if (progress)
-            idle = 0;
         tunix_terminal_message m{};
-        const auto next = idle < 64 ? TU_TERMINAL_NEXT_NOWAIT : TU_TERMINAL_NEXT_TIMED;
-        if (tunix_terminal_service(next, &m) < 0) {
-            if (errno == EAGAIN || errno == EINTR) {
-                if (idle < 64)
-                    ++idle;
-                selected->brief_idle();
+        const long fetched = fetch_work(progress, m);
+        if (fetched < 0) {
+            if (errno == EAGAIN || errno == EINTR)
                 continue;
-            }
             return 2;
         }
-        idle = 0;
+        if (m.operation == TU_TERMINAL_DIRECT_POLL)
+            continue;
         if (!tunix_terminal_is_vt(m.terminal))
             return 11;
         auto& console = consoles[tunix_terminal_vt_index(m.terminal)];

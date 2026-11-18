@@ -110,6 +110,10 @@ struct Thread {
     Thread* wait_next = nullptr;
     Thread* wait_previous = nullptr;
     WaitQueue* wait_queue = nullptr;
+#if TUNIX_SCHED_WAKE_PROFILE
+    uint64_t profile_pending = 0, profile_wake = 0, profile_dispatch = 0;
+#endif
+    bool timed_park = false, wait_pin_released = false;
     WaitResult wait_result = WaitResult::invalid;
     bool waiting = false;
     WaitQueue joiners, sleep_queue;

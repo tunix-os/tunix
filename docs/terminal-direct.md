@@ -79,9 +79,9 @@ and triggers fresh enrollment. No process-global registry page is needed.
 
 Hardware waits reuse the qualified libc policy. After bounded spinning/wait hints,
 WAIT arms a kernel-owned waiter word and kicks the service. Publication precedes
-the service's waiter check, preventing lost wakeups. The worker polls a bounded
-number of times, then uses a one-millisecond timed broker wait while attachments
-exist. With no attachments it parks on the broker. Physical console output reaches
+the service's waiter check, preventing lost wakeups. The physical VT owner
+arms wake-capable producers, rescans their rings, then parks until a publication or the next cursor, lease or retry deadline. Legacy
+producers still require a one-millisecond timed wait. Physical console output reaches
 the kernel display/serial sink; PTY output remains a byte stream to its master.
 Direct transport removes client data copying through
 the kernel, not hardware mediation. No throughput claim is made here.

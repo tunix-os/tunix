@@ -1,3 +1,4 @@
+#include <kernel/interactive_profile.hpp>
 #include <kernel/timer.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
@@ -59,6 +60,10 @@ void interrupt(x86::InterruptFrame&) {
         const auto late = now - timer->deadline;
         if (late > cpu.timer_max_lateness)
             cpu.timer_max_lateness = late;
+#if TUNIX_SCHED_WAKE_PROFILE
+        timer->profile_irq = now;
+        thread::interactive::latency(thread::interactive::expiry_irq, late);
+#endif
         timer->queued = true;
         irq::defer(timer->work);
     }
@@ -80,6 +85,9 @@ void Timer::deliver(void* pointer) {
         timer.queued = false;
         if (timer.cancelled)
             return;
+#if TUNIX_SCHED_WAKE_PROFILE
+        thread::interactive::latency(thread::interactive::deferred_delivery, clock::now() - timer.profile_irq);
+#endif
         timer.running = true;
     }
     timer.callback(timer.context);

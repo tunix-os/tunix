@@ -1,0 +1,292 @@
+"""Pinned, sequential CPU-local request-length sweeps on a disposable disk."""
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess
+import time
+from iommu_test import qmp_commands
+from qemu_affinity import host_topology, pin_helpers, verify_affinity
+from terminal_fixture import Keyboard, has_shell_prompt
+
+
+def configure_topology(command, pins):
+    rows = {row['cpu']: row for row in host_topology()}
+    if len(pins) != 2 or pins[1] in rows[pins[0]]['siblings']:
+        raise ValueError('interactive benchmark needs two distinct physical cores')
+    same = pins[1] in rows[pins[0]]['llc_cpus']
+    command[command.index('-smp') + 1] = ('2,sockets=1,cores=2,threads=1' if same else
+                                           '2,sockets=2,cores=1,threads=1')
+    if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
+        command[command.index('-cpu') + 1] += ',topoext=on'
+
+
+@lru_cache(maxsize=4)
+def addresses(kernel):
+    symbols = subprocess.check_output(['nm', '-S', str(kernel)], text=True)
+    result = {}
+    for name, stride in [('wake_placement', 64), ('interactive_trace', 11072)]:
+        match = re.search(rf'^([0-9a-f]+) ([0-9a-f]+) B tunix_{name}$', symbols, re.M)
+        if not match or int(match[2], 16) != 32 * stride:
+            raise ValueError(f'unknown {name} profile layout')
+        base = int(match[1], 16) - 0xffffffff80000000
+        if not 0x100000 <= base < 0x10000000:
+            raise ValueError('unsupported kernel load address')
+        result[name] = base, stride
+    return result
+
+
+def read_physical(qtest, ranges):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(str(qtest))
+        with sock.makefile('rwb') as stream:
+            results = []
+            for base, size in ranges:
+                stream.write(f'read {base:#x} {size:#x}\n'.encode())
+                stream.flush()
+                reply = stream.readline().decode().split()
+                if len(reply) != 2 or reply[0] != 'OK':
+                    raise RuntimeError('scheduler profile read failed')
+                data = bytes.fromhex(reply[1].removeprefix('0x'))
+                if len(data) != size:
+                    raise ValueError('short scheduler profile read')
+                results.append(data)
+            return results
+
+
+def snapshot(qmp, qtest, kernel):
+    layout = addresses(kernel)
+    qmp_commands(qmp, [('stop', {})])
+    try:
+        rows = read_physical(qtest, [(base, 2*stride) for base, stride in layout.values()])
+        return dict(zip(layout, rows))
+    finally:
+        qmp_commands(qmp, [('cont', {})])
+
+
+def key_cursors(qtest, kernel):
+    # No input is injected until both cursors have been read. These aligned
+    # single-writer counters need no simultaneous snapshot. Stopping vCPUs
+    # here would distort the first keystrokes under CPU competition.
+    base, stride = addresses(kernel)['interactive_trace']
+    return [struct.unpack('<Q', value)[0] for value in
+            read_physical(qtest, [(base, 8), (base + stride, 8)])]
+
+
+def input_chains(cursors, trace):
+    events = {}
+    for cpu, cursor in enumerate(cursors):
+        offset = cpu * 11072
+        written, = struct.unpack_from('<Q', trace, offset)
+        for index in range(max(cursor, written-256), written):
+            key, when, wake, dispatch, phase, origin = struct.unpack_from(
+                '<4Q2I', trace, offset + 792 + (index % 256) * 40)
+            if origin != cpu or phase > 4:
+                raise ValueError('invalid sampled input event')
+            events.setdefault(key, {})[phase] = [when, cpu, wake, dispatch]
+    chains = []
+    for key, event in events.items():
+        if len(event) != 5:
+            continue
+        stages = [event[i] for i in range(5)]
+        if any(b[0] < a[0] for a, b in zip(stages, stages[1:])):
+            raise ValueError('nonmonotonic input trace')
+        chains.append(dict(sequence=key, stages=stages))
+    return chains
+
+
+def profile(before, after):
+    delta = [v-u for u, v in zip(struct.unpack('<16Q', before['wake_placement']),
+                                 struct.unpack('<16Q', after['wake_placement']))]
+    rows, cursors = [], []
+    for cpu in range(2):
+        offset = cpu * 11072
+        old = struct.unpack_from('<99Q', before['interactive_trace'], offset)
+        new = struct.unpack_from('<99Q', after['interactive_trace'], offset)
+        cursors.append(old[0])
+        diff = [v-u for u, v in zip(old, new)]
+        rows.append(dict(dispatches=diff[1], remote_ipis=diff[2], timer_lateness=diff[3:35],
+                         deferred_timer=diff[35:67], wake_dispatch=diff[67:99]))
+    return dict(wake_delta=delta, cpu=rows, input_chains=input_chains(cursors, after['interactive_trace']))
+
+
+def wait_for(serial, start, marker):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        text = serial.read_bytes()[start:]
+        if marker in text:
+            return text
+        time.sleep(.0001)
+    raise RuntimeError(f'missing console marker {marker!r}: {text[-200:]!r}')
+
+
+def type_command(qmp, line):
+    # HMP sendkey sleeps in the general display fixture. Native QMP gives each
+    # make/break pair a short gap without adding that delay to the benchmark.
+    for char in line + '\n':
+        key = Keyboard.punctuation.get(char, char)
+        keys = []
+        if char in Keyboard.shifted:
+            keys.append({'type': 'qcode', 'data': 'shift'})
+            key = Keyboard.shifted[char]
+        keys.append({'type': 'qcode', 'data': key})
+        qmp_commands(qmp, [('send-key', {'keys': keys, 'hold-time': 1})])
+        time.sleep(.009)
+
+
+def guest_command(qmp, serial, line, expected):
+    start = serial.stat().st_size
+    type_command(qmp, line)
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        text = serial.read_bytes()[start:].decode(errors='replace')
+        if has_shell_prompt(text):
+            if expected not in text:
+                raise RuntimeError('scheduler command failed: ' + text)
+            return text
+        time.sleep(.025)
+    raise RuntimeError('scheduler command timeout: ' + text[-800:])
+
+
+def key_echo(qmp, serial, qtest, kernel, tracing):
+    start = serial.stat().st_size
+    type_command(qmp, '/bin/sched-interactive echo')
+    wait_for(serial, start, b'echo probe ready')
+    previous = key_cursors(qtest, kernel) if tracing else None
+    times = []
+    for i in range(32):
+        key = 'x' if i % 2 else 'z'
+        start = serial.stat().st_size
+        begin = time.monotonic_ns()
+        qmp_commands(qmp, [('send-key', {'keys': [{'type': 'qcode', 'data': key}], 'hold-time': 1})])
+        wait_for(serial, start, key.encode())
+        times.append(time.monotonic_ns() - begin)
+        time.sleep(.015)
+    details = (dict(input_chains=input_chains(previous, snapshot(qmp, qtest, kernel)['interactive_trace']))
+               if tracing else None)
+    Keyboard(qmp).key('ret')
+    wait_for(serial, start, b'echo probe passed')
+    wait_for(serial, start, b'tunix$ ')
+    return times, details
+
+
+def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only=False, tracing=True, http_port=None, keys_only=False):
+    text = serial.read_text(errors='replace')
+    if 'clock: common source=validated-TSC' not in text:
+        raise RuntimeError('scheduler latency requires qualified common TSC')
+    host = {r['cpu']: r for r in host_topology()}
+    a, b = affinity['vcpu_cpus']
+    masks = [3, 3] if b in host[a]['llc_cpus'] else [1, 2]
+    for cpu, mask in enumerate(masks):
+        if not re.search(rf'topology: CPU={cpu} .*siblings=0x{1<<cpu:x} LLC=0x{mask:x} .*cache-known=1', text):
+            raise RuntimeError('guest topology differs from pinned host topology')
+    kernel = disk.parent.parent / 'kernel/tunix.elf'
+    from build_profile import capture
+    metadata = dict(build=capture(disk), kernel_sha256=hashlib.sha256(kernel.read_bytes()).hexdigest(),
+                    tracing=tracing, host=host_topology(), vcpus=affinity['vcpu_cpus'],
+                    helpers=affinity['helper_cpus'])
+    (output / 'scheduler-profile.json').write_text(json.dumps(metadata, indent=2))
+    pin_helpers(process, affinity)
+    backend = 'mwaitx' if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text() else 'waitpkg'
+    guest_command(qmp, serial, '/bin/sched-interactive qualify',
+                  'scheduler qualification passed backend=' + backend)
+    records = []
+    if http_port:
+        # Pair each policy with the same verified host payload and interleave
+        # trials to cover warm caches without always favoring one setting.
+        for ms in (5, 1, 1, 5, 5, 1):
+            before = verify_affinity(process, affinity)
+            guest_command(qmp, serial, f'sysctl kern.sched.request_ns={ms * 1000000}',
+                          f'kern.sched.request_ns = {ms * 1000000}')
+            text = guest_command(qmp, serial, '/bin/sched-interactive download '
+                                 f'http://10.0.2.2:{http_port}/image.iso',
+                                 'scheduler interactive probe passed')
+            rows = [line.strip() for line in text.splitlines() if line.startswith('sched-')]
+            if len(rows) != 5 or not rows[-1].startswith('sched-download'):
+                raise RuntimeError('missing transfer overlap measurements: ' + text)
+            records.append(dict(request_ns=ms * 1000000, rows=rows, before=before,
+                                after=verify_affinity(process, affinity)))
+            (output / 'scheduler-download.json').write_text(json.dumps(records, indent=2))
+        return
+    # Rotate all treatments; 0 denotes 5 ms with short-burst classification enabled.
+    orders = ((5, 2, 1, 0, -1), (2, 0, -1, 5, 1), (-1, 1, 5, 0, 2))
+    if placement_only:
+        orders = ((1, -1), (-1, 1), (1, -1))
+    for order in orders:
+        for ms in order:
+            ns = abs(ms or 5) * 1000000
+            for key, value in [('request_ns', ns), ('short_bursts', int(ms == 0)),
+                               ('idle_wake', int(ms < 0))]:
+                name = 'kern.sched.' + key
+                guest_command(qmp, serial, f'sysctl {name}={value}', f'{name} = {value}')
+            before = verify_affinity(process, affinity)
+            details, rows = None, []
+            if not keys_only:
+                previous = snapshot(qmp, qtest, kernel) if tracing else None
+                text = guest_command(qmp, serial, '/bin/sched-interactive', 'scheduler interactive probe passed')
+                rows = [line.strip() for line in text.splitlines() if line.startswith('sched-')]
+                if len(rows) != 40:
+                    raise RuntimeError('incomplete scheduler probe: ' + text)
+                details = profile(previous, snapshot(qmp, qtest, kernel)) if tracing else None
+            echo, key_profile = key_echo(qmp, serial, qtest, kernel, tracing)
+            if tracing and len(key_profile['input_chains']) != 32:
+                raise RuntimeError('missing correlated input publications')
+            after = verify_affinity(process, affinity)
+            records.append(dict(request_ns=ns, adaptive=not ms, before=before, after=after, rows=rows,
+                                idle_wake=ms < 0, profile=details, key_profile=key_profile, key_echo_ns=echo))
+            (output / 'scheduler.json').write_text(json.dumps(records, indent=2))
+
+
+def summarize(path):
+    """Median of within-run p99s; skipped releases and least progress stay visible."""
+    from collections import defaultdict
+    from statistics import median
+    groups = defaultdict(list)
+    for trial in json.loads(Path(path).read_text()):
+        policy = (trial['request_ns'], trial['adaptive'], trial['idle_wake'])
+        groups[policy].append(trial)
+    for policy, trials in groups.items():
+        print(f'request_ns={policy[0]} adaptive={int(policy[1])} idle_wake={int(policy[2])} '
+              f'runs={len(trials)}')
+        workloads = defaultdict(list)
+        for trial in trials:
+            samples = {}
+            for line in trial['rows']:
+                kind, *fields = line.split()
+                row = dict(field.split('=', 1) for field in fields)
+                key = (int(row['hz']), int(row['competitors']), int(row['ext2']), int(row.get('surface', 0)))
+                if row.get('phase') == 'roundtrip':
+                    samples[key] = int(row['p99_us'])
+                elif kind == 'sched-frames':
+                    workloads[key].append((samples[key], int(row['skipped']), int(row['least'])))
+        for (hz, competitors, disk, surface), values in workloads.items():
+            p99, skipped, least = zip(*values)
+            print(f'  {hz} Hz competitors={competitors} ext2={disk} surface={surface} '
+                  f'p99_ms={median(p99)/1000:.2f} skipped_total={sum(skipped)} '
+                  f'least_iterations={min(least)}')
+
+        # Keep each trial as the unit of comparison, including for the key path.
+        # Nearest-rank p95 is the 31st of 32 ordered observations.
+        phases = ('report-fetch', 'fetch-publish', 'publish-consume', 'consume-output')
+        key_tails = defaultdict(list)
+        for trial in trials:
+            detail = trial.get('key_profile')
+            if not detail:
+                continue
+            chains = [item['stages'] for item in detail['input_chains']]
+            for i, label in enumerate(phases):
+                delays = sorted(chain[i + 1][0] - chain[i][0] for chain in chains)
+                key_tails[label].append(delays[(95 * len(delays) - 1) // 100])
+        for label, tails in key_tails.items():
+            print(f'  key {label} p95_ms={median(tails) / 1e6:.3f}')
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description=summarize.__doc__)
+    parser.add_argument('results', type=Path)
+    summarize(parser.parse_args().results)

@@ -18,6 +18,8 @@ bool earlier(const FairNode& a, const FairNode& b) {
 bool FairTask::initialize(uint64_t identity, uint32_t weight, uint64_t request_ns) {
     if (owner_ || !identity || !account_.initialize(weight, request_ns))
         return false;
+    burst_ns_ = 0;
+    short_burst_ = false;
     node_.identity = identity;
     return true;
 }
@@ -70,10 +72,19 @@ bool FairPolicy::advance(uint64_t now) {
         return false;
     if (current_ && now != observed_) {
         const auto elapsed = now - observed_;
+        constexpr auto long_burst = short_burst_ns;
+        const auto left = long_burst - current_->burst_ns_;
+        const auto burst = current_->burst_ns_ + (elapsed < left ? uint32_t(elapsed) : left);
+        // Only the next request changes. Preemptions and yields do not create a new burst.
+        if (renewal_length_ && elapsed >= current_->account_.remaining()) {
+            const auto request = renewal_length_(current_->short_burst_ && burst < long_burst);
+            invariant(account_.request_length(current_->account_, request));
+        }
         if (!account_.charge(current_->account_, elapsed)) {
             if (!rebase() || !account_.charge(current_->account_, elapsed))
                 return false;
         }
+        current_->burst_ns_ = burst;
         protection_left_ = elapsed < protection_left_ ? protection_left_ - elapsed : 0;
         sync(*current_);
     }
@@ -150,6 +161,10 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
         !advance(now))
         return false;
     auto& t = *current_;
+    if (disposition == FairStop::blocked) {
+        t.short_burst_ = t.burst_ns_ < short_burst_ns;
+        t.burst_ns_ = 0;
+    }
     current_ = nullptr;
     protection_left_ = 0;
     if (disposition == FairStop::retired) {

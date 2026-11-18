@@ -97,6 +97,8 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         tail_ = t;
 
         const bool timed = deadline != UINT64_MAX;
+        t->timed_park = timed;
+        t->wait_pin_released = false;
         if (timed && !timer::arm(t->sleeper, deadline)) {
             remove(*t);
             __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
@@ -126,7 +128,8 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
             LockedIrq guard(t->lock);
             result = t->wait_result;
             t->wait_queue = nullptr;
-            __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
+            if (!t->wait_pin_released)
+                __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
             if (!(t->affinity & (1ull << t->cpu.value)))
                 preempt::request();
         }

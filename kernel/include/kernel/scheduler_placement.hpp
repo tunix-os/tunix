@@ -53,6 +53,23 @@ inline unsigned place(const PlacementCpu* cpus, unsigned count, uint64_t allowed
     return best;
 }
 
+// Candidate CPUs are already restricted to the online, allowed LLC peers of
+// an off-stack waiter. Check the whole SMT core, including disallowed siblings.
+template <typename Siblings, typename Busy>
+unsigned idle_peer_core(uint64_t candidates, Siblings siblings_of, Busy busy) {
+    while (candidates) {
+        const unsigned cpu = __builtin_ctzll(candidates);
+        const auto siblings = siblings_of(cpu);
+        candidates &= ~(siblings | (uint64_t(1) << cpu));
+        auto remaining = siblings;
+        while (remaining && !busy(unsigned(__builtin_ctzll(remaining))))
+            remaining &= remaining - 1;
+        if (siblings && !remaining)
+            return cpu;
+    }
+    return UINT32_MAX;
+}
+
 // Embedded in an owning process group, never a user address space. Dispatch
 // observations are CPU-sharded; refreshing the preferred LLC is infrequent.
 // Values are approximate locality hints, never service entitlement or ownership.

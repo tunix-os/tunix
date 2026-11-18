@@ -57,6 +57,7 @@ int main() {
     terminal_service::CursorBlink blink;
     assert(cursor.cursor_shape == TU_CURSOR_UNDERLINE && cursor.cursor_blink);
     assert(blink.position(cursor, 100) == 0);
+    assert(blink.next_phase == 500000100);
     assert(blink.position(cursor, 500000100) == 2000);
     assert(blink.position(cursor, 1000000100) == 0);
     feed(cursor, "x");
@@ -64,6 +65,7 @@ int main() {
     feed(cursor, "\033[2 q");
     assert(cursor.cursor_shape == TU_CURSOR_BLOCK && !cursor.cursor_blink);
     assert(blink.position(cursor, 9000000000) == 1);
+    assert(blink.next_phase == UINT64_MAX);
     for (unsigned style = 0; style <= 6; ++style) {
         char sequence[] = "\033[0 q";
         sequence[2] += style;

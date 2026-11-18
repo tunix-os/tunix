@@ -1,8 +1,10 @@
 #include <kernel/usb/service.hpp>
+#include <kernel/interactive_profile.hpp>
 #include <kernel/usb/input_link.hpp>
 #include <kernel/usb/runtime.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/spinlock.hpp>
+#include <kernel/terminal_service.hpp>
 #include <tunix/input_service.h>
 #include "../../../proc/user_internal.hpp"
 
@@ -14,11 +16,15 @@ user::Process* owner = nullptr;
 
 void retire(user::Process& process) {
     input_link::retire(process);
-    LockedIrq held(lock);
-    if (owner == &process) {
+    {
+        LockedIrq held(lock);
+        if (owner != &process)
+            return;
         runtime::output_retire(process.incarnation);
         owner = nullptr;
     }
+    // A waiter may have bound before either side enrolled the terminal ring.
+    runtime::notify_change();
 }
 
 long control(unsigned operation, uintptr_t pointer) {
@@ -30,6 +36,13 @@ long control(unsigned operation, uintptr_t pointer) {
             return -TU_EPERM;
         return pointer ? -TU_EINVAL : long(input_link::online());
     }
+#if TUNIX_SCHED_WAKE_PROFILE
+    if (task && operation == TU_INPUT_TRACE_CONSUME &&
+        user::active_service_role(*task->process) == service_image::Role::terminal) {
+        thread::interactive::event(pointer, thread::interactive::consumption);
+        return 0;
+    }
+#endif
     if (task && operation == TU_INPUT_CONNECT)
         return input_link::enroll(*task->process, pointer);
     if (!task || user::active_service_role(*task->process) != service_image::Role::input)
@@ -50,6 +63,35 @@ long control(unsigned operation, uintptr_t pointer) {
         }
         if (owner != &process)
             return -TU_EPERM;
+    }
+#if TUNIX_SCHED_WAKE_PROFILE
+    if (operation == TU_INPUT_TRACE_PUBLISH) {
+        thread::interactive::event(pointer, thread::interactive::publication);
+        return 0;
+    }
+#endif
+    if (operation == TU_INPUT_KICK_TERMINAL) {
+        if (pointer)
+            return -TU_EINVAL;
+        terminal::service::kick_direct_for(0);
+        return 0;
+    }
+    if (operation == TU_INPUT_OBSERVE) {
+        const tunix_input_wait observation{runtime::sequence(), UINT64_MAX};
+        return user::copy_to(*process.space, pointer, &observation, sizeof(observation)) ? 0 : -TU_EFAULT;
+    }
+    if (operation == TU_INPUT_WAIT) {
+        tunix_input_wait observation{};
+        if (!user::copy_from(*process.space, &observation, pointer, sizeof(observation)))
+            return -TU_EFAULT;
+        auto changed = [](void* p) {
+            return runtime::sequence() != static_cast<tunix_input_wait*>(p)->sequence;
+        };
+        user::InterruptWait registration(runtime::waiters());
+        const auto result = runtime::waiters().wait(changed, &observation, observation.deadline_ns, true);
+        if (result == thread::WaitResult::interrupted)
+            return -TU_EINTR;
+        return result == thread::WaitResult::invalid ? -TU_EINVAL : 0;
     }
     if (operation == TU_INPUT_ENUMERATE || operation == TU_INPUT_DESCRIBE) {
         tunix_input_description output{};
@@ -113,6 +155,9 @@ long control(unsigned operation, uintptr_t pointer) {
         runtime::Event event;
         if (!runtime::next(event))
             return -TU_EAGAIN;
+#if TUNIX_SCHED_WAKE_PROFILE
+        thread::interactive::event(event.sequence, thread::interactive::input_fetch);
+#endif
         tunix_input_event output{};
         output.handle = {event.handle.index, 0, event.handle.generation};
         output.sequence = event.sequence;

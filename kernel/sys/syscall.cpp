@@ -518,11 +518,15 @@ long dispatch(x86::InterruptFrame& frame) {
         if (a == TU_ARCH_JUMP) {
             return jump_restore(frame, b, int(c));
         }
-        if (a == TU_ARCH_WAKE_STATS) {
+        if (a == TU_ARCH_WAKE_STATS || a == TU_ARCH_LAST_WAKE) {
             thread::RunStatistics sample{};
             auto* current = thread::current();
             if (!current || !thread::run_statistics(*current, sample))
                 return -TU_ENOTSUP;
+            if (a == TU_ARCH_LAST_WAKE) {
+                const tunix_wake_interval interval{sample.last_notification_ns, sample.last_dispatch_ns};
+                return copy_to(*p.space, b, &interval, sizeof(interval)) ? 0 : -TU_EFAULT;
+            }
             const tunix_wake_stats stats{1,
                                          sizeof(tunix_wake_stats),
                                          sample.wake_samples,
