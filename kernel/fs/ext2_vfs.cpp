@@ -1374,10 +1374,10 @@ long information(const vfs::Node& node, tunix_fs_info& out) {
 
 const vfs::Filesystem operations{
     "ext2",     lookup,      enumerate, true,       true, authorize,   metadata,    readlink,
-    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount};
+    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount, true};
 const vfs::Filesystem writable_operations{
     "ext2",     lookup,      enumerate, true,       true, authorize,   metadata,    readlink,
-    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount};
+    image_read, image_begin, image_end, &mutations, acl,  information, synchronize, can_unmount, true};
 }
 
 Filesystem::~Filesystem() {

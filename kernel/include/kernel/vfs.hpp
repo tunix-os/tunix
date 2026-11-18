@@ -85,6 +85,7 @@ struct Filesystem {
     /// Nonblocking final-attachment admission under ancestry exclusion. No IO,
     /// allocation or waits: EBUSY permits retry after orphan/VM retirement.
     long (*can_unmount)(const Node&) = nullptr;
+    bool entry_identity = false; ///< Ordinary dirents report canonical backing inode and type.
 };
 
 /**

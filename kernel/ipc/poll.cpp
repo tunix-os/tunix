@@ -80,6 +80,29 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
         PollLink link;
     };
 
+    // An explicit immediate descriptor poll cannot sleep. Sample each pinned
+    // file directly; no registration, waiter teardown or entry array is needed.
+    if (!deadline && !selection && !keys) {
+        for (unsigned i = 0; i < count; ++i) {
+            auto& item = descriptors[i];
+            item.revents = 0;
+            if (item.fd < 0)
+                continue;
+            vfs::File* file = nullptr;
+            const auto error = vfs::get(*process.files, item.fd, TU_RIGHT_POLL, file);
+            if (error == -TU_EBADF)
+                item.revents = TU_POLLNVAL;
+            else if (error) {
+                result = error;
+                break;
+            } else {
+                item.revents = vfs::ready(*file) & (uint16_t(item.events) | TU_POLLERR | TU_POLLHUP | TU_POLLNVAL);
+                vfs::put(file);
+            }
+            result += item.revents != 0;
+        }
+        return result;
+    }
     auto* entries =
         count ? static_cast<Entry*>(memory::allocate(sizeof(Entry) * count, alignof(Entry)))
               : nullptr;
@@ -242,7 +265,7 @@ static long poll_until(uintptr_t address, uint64_t count, uint64_t deadline, uin
 }
 
 long poll(uintptr_t address, uint64_t count, int timeout) {
-    return poll_until(address, count, timeout < 0 ? UINT64_MAX : after(uint64_t(timeout) * 1000000),
+    return poll_until(address, count, timeout < 0 ? UINT64_MAX : timeout == 0 ? 0 : after(uint64_t(timeout) * 1000000),
                       0);
 }
 
@@ -255,7 +278,7 @@ long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
             return -TU_EFAULT;
         if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 || timeout.tv_nsec >= 1000000000)
             return -TU_EINVAL;
-        deadline =
+        deadline = !timeout.tv_sec && !timeout.tv_nsec ? 0 :
             after(uint64_t(timeout.tv_sec) > (UINT64_MAX - uint64_t(timeout.tv_nsec)) / 1000000000
                       ? UINT64_MAX
                       : uint64_t(timeout.tv_sec) * 1000000000 + timeout.tv_nsec);

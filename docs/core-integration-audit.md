@@ -215,3 +215,24 @@ locking costs above follow from code paths. Throughput, resident memory and
 tail-latency effects need workload measurements. This review sampled
 cross-subsystem paths. It did not requalify physical DMA isolation, review
 every port or cryptographic primitive, or exercise the proposed failure cases.
+
+## Follow-up measurements
+
+On the same Ryzen 9950X, two-vCPU non-LTO KVM guest and disposable ext2 root,
+three sequential trials compared revision `6bf9056` with the changes below.
+Values are medians. The directory fixture enumerated all names, including dot
+entries, in unindexed directories. It did not stat each file.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Enumerate 64 / 256 / 1,024 files | 2.61 / 37.4 / 605 ms | 0.144 / 0.416 / 1.55 ms |
+| Allocate 16 MiB with calloc and write the first and last bytes | 6.67 ms | 4.10 µs |
+| Additional RSS for that sparse allocation | 16,388 KiB | 8 KiB |
+| Read 16,384 lines (1 MiB) with getline | 2.16 ms | 0.727 ms |
+| Immediate poll of 256 entries sharing an idle pipe | 71.7 µs | 36.8 µs |
+
+Ordinary ext2 names can use backend inode identity under the descriptor's original
+mount view. Sparse allocations retain demand-zero pages; writing every page still
+incurs first-touch costs. Buffered line input searches spans, and immediate polls
+omit wait registration. The poll fixture deliberately stresses repeated entries
+for the same source; it does not measure network throughput.

@@ -18,6 +18,8 @@
 #define TUNIX_GROUP_PATH "/etc/group"
 #endif
 
+extern "C" ssize_t __tunix_getdelim_limit(char**, size_t*, int, FILE*, size_t);
+
 namespace {
 namespace records = tunix::accounts;
 constexpr size_t record_limit = 65536;
@@ -35,25 +37,11 @@ struct Line {
     }
 
     int read(FILE* file) {
-        bytes = 0;
-        for (;;) {
-            const int c = fgetc(file);
-            if (c == EOF)
-                return ferror(file) ? -(errno ? errno : EIO) : int(bytes != 0);
-            if (bytes == record_limit)
-                return -EOVERFLOW;
-            if (bytes == capacity) {
-                const size_t next = capacity ? capacity * 2 : 256;
-                void* memory = realloc(text, next);
-                if (!memory)
-                    return -ENOMEM;
-                text = static_cast<char*>(memory);
-                capacity = next;
-            }
-            text[bytes++] = char(c);
-            if (c == '\n')
-                return 1;
-        }
+        const auto count = __tunix_getdelim_limit(&text, &capacity, '\n', file, record_limit);
+        if (count < 0)
+            return feof(file) && !ferror(file) ? 0 : -(errno ? errno : EIO);
+        bytes = size_t(count);
+        return 1;
     }
 };
 

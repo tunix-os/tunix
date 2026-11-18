@@ -4,6 +4,7 @@
 #include "wait_internal.hpp"
 
 extern "C" {
+int __tunix_malloc_allzerop(void*);
 void* __tunix_malloc_impl(size_t);
 void* __tunix_realloc_impl(void*, size_t);
 void __tunix_free_impl(void*);
@@ -65,8 +66,9 @@ extern "C" void* calloc(size_t count, size_t size) {
     if (!multiply(count, size, bytes)) {
         return nullptr;
     }
-    void* pointer = malloc(bytes);
-    if (pointer) {
+    void* pointer = __tunix_malloc_impl(bytes);
+    // Fresh anonymous mappings already provide demand-zero pages.
+    if (pointer && !__tunix_malloc_allzerop(pointer)) {
         memset(pointer, 0, bytes);
     }
     return pointer;

@@ -174,8 +174,9 @@ role has a bounded 96-object allowance for two retained multi-NIC incarnations;
 UID alone does not grant it. Backing is allocated per transport, not prepaid for
 all quota slots.
 
-Readiness is a level snapshot. Each admitted poll/select pins its file descriptions
-and subscribes to their sources before scanning. Sources coalesce wake events;
+Readiness is a level snapshot. With an explicit zero timeout, poll/ppoll samples
+each file under its descriptor pin and skips wait registration. Blocking
+poll/select pins its file descriptions and subscribes before scanning. Sources coalesce wake events;
 clearing before scanning and rechecking while enrolling closes the lost-wakeup
 window. Unsubscription precedes pin release. Concurrent descriptor close/reuse
 does not retarget or revoke an admitted poll; applications must coordinate those

@@ -1686,7 +1686,9 @@ long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space
                         visible = file.entry;
                     else if (equal(entry.d_name, ".."))
                         visible = parent_published(file.entry);
-                    else {
+                    else if (!file.node->mount->filesystem->entry_identity ||
+                             (file.entry.view()->publication &&
+                              file.entry.view()->publication->may_cover_child(file.entry, entry.d_ino))) {
                         const auto error = file.node->mount->filesystem->lookup(
                             *file.entry, entry.d_name, visible);
                         if (error && error != -TU_ENOENT)

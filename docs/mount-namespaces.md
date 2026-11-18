@@ -59,7 +59,11 @@ readonly/nosuid/noexec/nodev restrictions are additive to backing limits and sur
 clone, propagation, retained descriptors and executable snapshots. Readonly devfs
 still allows device-content writes unless nodev rejects the open. Backend directory
 cookies/names are retained while VFS resolves visible inode identity in the original
-published tree.
+published tree. Ext2 supplies canonical backing identities. Under the original
+tree’s topology lease, VFS checks its bounded attachment table for a possible
+cover of that parent and inode. An ordinary name needs no second ext2 lookup.
+Possible covers use name lookup to distinguish hard links. Dot entries retain
+their original-view root and parent rules.
 
 ## Locking and atomic publication
 

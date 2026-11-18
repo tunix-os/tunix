@@ -169,3 +169,13 @@ compiler/linker isolation and shared/static ELF boundaries. `test-coreutils` and
 filesystem queries, confinement, FD rights, multi-batch enumeration and ACL copies.
 Use the qualified service hardware/AUTO/masked profiles and explicit LTO builds
 after changing libc wait, TLS, runtime or mapping contracts.
+
+
+### Sparse allocation and buffered line input
+
+Native `calloc` consults mallocng’s zero-fill metadata. Fresh anonymous pages
+stay demand-paged until the caller touches them. Reused storage without that
+guarantee is cleared before return. `fgets` and `getdelim` search the current
+stream buffer for the delimiter and copy spans under one stream lock. Account
+file lookups use the same reader with a 64 KiB record limit, including when
+the final record ends at EOF.

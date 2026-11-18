@@ -320,6 +320,37 @@ int read_character(FILE* file) {
     return file->buffer[0];
 }
 
+// Copy from the current read buffer, stopping immediately after delimiter.
+// Refill, pushback and direction changes retain read_character's semantics.
+size_t read_span(FILE* file, char* out, size_t limit, unsigned char delimiter) {
+    if (file->direction != 1 || file->pushed != EOF ||
+        (!file->memory && file->position == file->end)) {
+        const int c = read_character(file);
+        if (c == EOF)
+            return 0;
+        *out = char(c);
+        return 1;
+    }
+    auto* memory = file->memory;
+    if (memory && memory->offset >= memory->length) {
+        file->eof = true;
+        return 0;
+    }
+    const void* data = memory ? static_cast<void*>(memory->data + memory->offset)
+                              : static_cast<void*>(file->buffer + file->position);
+    size_t size = memory ? memory->length - memory->offset : file->end - file->position;
+    if (size > limit)
+        size = limit;
+    if (auto* hit = static_cast<const char*>(memchr(data, delimiter, size)))
+        size = size_t(hit - static_cast<const char*>(data)) + 1;
+    memcpy(out, data, size);
+    if (memory)
+        memory->offset += size;
+    else
+        file->position += size;
+    return size;
+}
+
 size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
     file->used = true;
     if (!file->writable || (file->fd < 0 && !file->memory)) {
@@ -917,15 +948,14 @@ char* fgets(char* output, int size, FILE* file) {
     Guard guard(file);
     int n = 0;
     while (n < size - 1) {
-        int c = read_character(file);
-        if (c == EOF) {
-            if (!n || file->error) {
+        const auto count = read_span(file, output + n, size - 1 - n, '\n');
+        if (!count) {
+            if (!n || file->error)
                 return nullptr;
-            }
             break;
         }
-        output[n++] = char(c);
-        if (c == '\n') {
+        n += int(count);
+        if (output[n - 1] == '\n') {
             break;
         }
     }
@@ -1052,7 +1082,7 @@ void rewind(FILE* file) {
     clearerr(file);
 }
 
-ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
+ssize_t __tunix_getdelim_limit(char** output, size_t* capacity, int delimiter, FILE* file, size_t limit) {
     if (!output || !capacity) {
         errno = EINVAL;
         return -1;
@@ -1061,6 +1091,14 @@ ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
     Guard guard(file);
     size_t used = 0;
     for (;;) {
+        if (used == limit) {
+            if (read_character(file) != EOF) {
+                fail(file, EOVERFLOW);
+                return -1;
+            }
+            (*output)[used] = 0;
+            return file->error ? -1 : ssize_t(used);
+        }
         if (!*output || *capacity - (used < *capacity ? used : *capacity) < 2) {
             size_t next = *output ? *capacity : 0;
             if (next > size_t(INT64_MAX) / 2) {
@@ -1068,6 +1106,7 @@ ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
                 return -1;
             }
             next = next < 128 ? 128 : next * 2;
+            if (next > limit + 1) next = limit + 1;
             auto* replacement = static_cast<char*>(realloc(*output, next));
             if (!replacement) {
                 file->error = true;
@@ -1076,17 +1115,23 @@ ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
             *output = replacement;
             *capacity = next;
         }
-        int c = read_character(file);
-        if (c == EOF) {
+        size_t room = *capacity - used - 1;
+        if (room > limit - used) room = limit - used;
+        const size_t got = read_span(file, *output + used, room, delimiter);
+        if (!got) {
             (*output)[used] = 0;
             return file->error || !used ? -1 : ssize_t(used);
         }
-        (*output)[used++] = char(c);
-        if (c == static_cast<unsigned char>(delimiter)) {
+        used += got;
+        if (static_cast<unsigned char>((*output)[used - 1]) == static_cast<unsigned char>(delimiter)) {
             (*output)[used] = 0;
             return ssize_t(used);
         }
     }
+}
+
+ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
+    return __tunix_getdelim_limit(output, capacity, delimiter, file, INT64_MAX);
 }
 
 ssize_t getline(char** output, size_t* capacity, FILE* file) {

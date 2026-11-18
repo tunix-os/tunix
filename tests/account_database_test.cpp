@@ -39,6 +39,17 @@ char passwd_path[256], group_path[256];
 #define initgroups account_initgroups
 #include "../userspace/libc/account.cpp"
 
+// The host fixture uses host FILE objects; guest tests exercise native stdio.
+extern "C" ssize_t __tunix_getdelim_limit(char** p, size_t* cap, int delim, FILE* f, size_t limit) {
+    const auto n = getdelim(p, cap, delim, f);
+    if (n > ssize_t(limit)) {
+        clearerr(f); // Native bounded input stops on the excess byte, before EOF.
+        errno = EOVERFLOW;
+        return -1;
+    }
+    return n;
+}
+
 extern "C" int tunix_login_control(unsigned, tunix_login_identity*) {
     errno = ENXIO;
     return -1;

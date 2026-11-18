@@ -206,6 +206,20 @@ Path MountTopology::root() const {
     return root_ ? Path(*root_, root_->root) : Path{};
 }
 
+// Caller holds the directory FD's original topology lease. Hard links can
+// conservatively match another name; the normal name lookup resolves those.
+bool MountTopology::may_cover_child(const Path& parent, uint64_t inode) const {
+    for (const auto& slot : slots_) {
+        if (!slot.view)
+            continue;
+        const auto& cover = slot.view->covered;
+        if (cover.view() == parent.view() && cover->parent == parent.get() &&
+            cover->node->inode == inode)
+            return true;
+    }
+    return false;
+}
+
 Path MountTopology::cross(const Path& path) const {
     // Foreign/detached directory descriptors keep their own backing but must
     // not discover attachments from their previous namespace through raw nodes.

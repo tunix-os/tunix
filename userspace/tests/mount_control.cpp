@@ -183,6 +183,18 @@ extern "C" void mount_storage_tests() {
     }
     check(!mount(handle, "disk0p1", "/mnt/alias", "ext2"), "compatible root instance reuse");
     check(!mount(handle, "disk0p2", "/mnt/fat", "fat32"), "same-disk FAT beside ext2");
+    DIR* parent = opendir("/mnt");
+    struct stat covered{}, ordinary{};
+    check(parent && !stat("/mnt/alias", &covered) && !stat("/mnt/other", &ordinary),
+          "sample mounted and ordinary child");
+    bool saw_cover = false, saw_ordinary = false;
+    while (auto* e = readdir(parent)) {
+        if (!strcmp(e->d_name, "alias"))
+            saw_cover = e->d_ino == covered.st_ino;
+        if (!strcmp(e->d_name, "other"))
+            saw_ordinary = e->d_ino == ordinary.st_ino;
+    }
+    check(!closedir(parent) && saw_cover && saw_ordinary, "namespace-visible dirent identities");
     check(!mkdir("/mnt/fat/nested", 0755) &&
               !mount(handle, "disk0p1", "/mnt/fat/nested", "ext2", TU_MOUNT_RO),
           "nested mount on writable FAT");

@@ -219,6 +219,19 @@ extern "C" void libc_stdio_tests() {
     free(dynamic);
     check(!fclose(input), "close pipe input");
 
+    char binary[]{'a', 0, 'b', char(0xff), 'c'};
+    input = fmemopen(binary, sizeof(binary), "r");
+    dynamic = nullptr;
+    capacity = 0;
+    check(input && ungetc('z', input) == 'z' &&
+              getdelim(&dynamic, &capacity, 255, input) == 5 &&
+              !memcmp(dynamic, "za\0b\xff", 5) && dynamic[5] == 0,
+          "span read preserves pushback, NUL and high-byte delimiter");
+    check(getline(&dynamic, &capacity, input) == 1 && !strcmp(dynamic, "c"),
+          "unterminated final memory stream line");
+    free(dynamic);
+    check(!fclose(input), "close binary input");
+
     check(!pipe(descriptors), "prompt pipe");
     output = fdopen(descriptors[1], "w");
     check(output && !setvbuf(output, nullptr, _IOLBF, 0), "prompt line buffering");

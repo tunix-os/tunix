@@ -39,6 +39,7 @@ public:
     }
 
     Path root() const;
+    bool may_cover_child(const Path& parent, uint64_t inode) const;
     Path cross(const Path&) const;
     Path parent(const Path&) const;
     Path visible(const Path&) const; // Covered name for a published mount root.
