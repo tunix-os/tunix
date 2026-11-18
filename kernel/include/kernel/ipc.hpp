@@ -11,6 +11,7 @@ struct SharedObject;
 }
 
 namespace kernel::ipc {
+extern const vfs::Operations fifo_operations;
 long posix_queue_open(uintptr_t name, unsigned flags, unsigned mode, uintptr_t attributes);
 long posix_queue_unlink(uintptr_t name);
 long posix_queue_attributes(int fd, uintptr_t input, uintptr_t output);

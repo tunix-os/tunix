@@ -144,7 +144,7 @@ def exercise_busybox(qmp, serial):
 
 
 def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
-                       utilities=False, utilities_benchmark=False, bash=False):
+                       utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -155,6 +155,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     ]
     if bash:
         commands = [('sdk-smoke', 'SDK packaged Bash passed')]
+    if pipe_benchmark:
+        commands.append(('sdk-smoke --pipe-benchmark', 'SDK pipe benchmark passed'))
     if pressure:
         commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
     if coreutils:
@@ -172,7 +174,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     for program, marker in commands:
         start = serial.stat().st_size
         for char in '/usr/bin/' + program + '\n':
-            key = {'/': 'slash', '-': 'minus', '\n': 'ret'}.get(char, char)
+            key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
         deadline = time.monotonic() + (120 if utilities or utilities_benchmark else 60)
@@ -185,7 +187,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             if marker in observed and has_shell_prompt(observed):
                 print('PASS: native SDK ' + program)
                 for line in observed.splitlines():
-                    if line.startswith(marker) or line.startswith("Wave3 benchmark "):
+                    if line.startswith(marker) or line.startswith(("Wave3 benchmark ", "SDK pipe ")):
                         print(line)
                 results.append(observed)
                 break
@@ -443,7 +445,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
+        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -463,7 +465,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark:
+                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -560,7 +562,7 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
-                                if (args.utilities_benchmark or args.https_benchmark) and 'clock: common source=validated-TSC' not in text:
+                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark) and 'clock: common source=validated-TSC' not in text:
                                     raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
@@ -583,7 +585,7 @@ def run(args):
                                     observed = vim_fixture.exercise(qmp, serial, uefi=args.uefi)
                                 elif args.bash_tools:
                                     import bash_fixture
-                                    observed = exercise_sdk_shell(qmp, serial, bash=True)
+                                    observed = exercise_sdk_shell(qmp, serial, bash=True, pipe_benchmark=args.pipe_benchmark)
                                     observed += bash_fixture.exercise(qmp, serial)
                                 elif args.terminal_tools:
                                     import wave4_fixture
@@ -898,6 +900,7 @@ if __name__ == '__main__':
     parser.add_argument('--utilities', action='store_true', help='run packaged archive/codec/text utilities')
     parser.add_argument('--sdk-smoke', action='store_true')
     parser.add_argument('--vim', action='store_true', help='run native Vim edit/display/job fixtures')
+    parser.add_argument('--pipe-benchmark', action='store_true')
     parser.add_argument('--bash-tools', action='store_true', help='exercise packaged Bash and its interactive terminal')
     parser.add_argument('--terminal-tools', action='store_true', help='run native curses/Readline/bc/zsh keyboard fixtures')
     parser.add_argument('--utilities-benchmark', action='store_true', help='matched codec and process-timer fixture with verified vCPU placement')

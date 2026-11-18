@@ -104,7 +104,7 @@ def main():
                                           text=True).strip()
         run([str(source / 'configure'), '--host=x86_64-unknown-tunix', '--build=' + triplet,
              '--disable-readline', '--disable-history', '--disable-bang-history', '--disable-progcomp',
-             '--disable-process-substitution', '--disable-nls', '--disable-multibyte',
+             '--enable-process-substitution', '--disable-nls', '--disable-multibyte',
              '--without-bash-malloc', '--prefix=/usr'], cwd=output, env=environment)
         build_stamp.write_text(build_identity + '\n')
         if not args.configure_only:

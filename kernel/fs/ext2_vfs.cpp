@@ -1,3 +1,4 @@
+#include <kernel/ipc.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
@@ -807,7 +808,8 @@ void initialize_inode(State& s, CachedInode& object, const Inode& disk) {
                    0,
                    nullptr,
                    size_t(disk.size),
-                   (disk.mode & TU_S_IFMT) == TU_S_IFREG
+                   (disk.mode & TU_S_IFMT) == TU_S_IFIFO ? &ipc::fifo_operations
+                   : (disk.mode & TU_S_IFMT) == TU_S_IFREG
                        ? (s.writable ? &mutable_regular : &regular)
                        : (s.writable ? &mutable_directory : &directory)};
     object.node.metadata_lock = &object.metadata;
@@ -1070,9 +1072,7 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& out) {
         Inode disk;
         if (auto error = s.volume().inode(entry.inode, disk))
             return error;
-        const unsigned expected = (disk.mode & TU_S_IFMT) == TU_S_IFREG   ? 1
-                                  : (disk.mode & TU_S_IFMT) == TU_S_IFDIR ? 2
-                                                                          : 7;
+        const unsigned expected = file_type(disk.mode);
         if (entry.type && entry.type != expected)
             return -TU_EIO;
         out.d_ino = entry.inode;

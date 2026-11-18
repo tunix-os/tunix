@@ -98,6 +98,7 @@ enum tunix_syscall {
     TU_PWRITE = 18,
     TU_FSYNC = 74,
     TU_FDATASYNC = 75,
+    TU_MKFIFOAT = 561,
     TU_MKDIRAT = 258,
     TU_UNLINKAT = 263,
     TU_RENAMEAT = 264,
@@ -443,7 +444,7 @@ enum {
     TU_O_NOFOLLOW = 0x20000,
     TU_O_NOCTTY = 0x100,
     TU_O_CLOEXEC = 0x80000,
-    TU_O_IMAGE = 0x1000000, /* Tunix immutable copied snapshot; read-only. */
+    TU_O_IMAGE = 0x1000000,        /* Tunix immutable copied snapshot; read-only. */
     TU_O_IMAGE_SOURCE = 0x2000000, /* Immutable source lease for demand-paged loading. */
     TU_F_DUPFD = 0,
     TU_F_GETFD = 1,
@@ -466,6 +467,7 @@ enum {
     TU_SEEK_CUR = 1,
     TU_SEEK_END = 2,
     TU_S_IFMT = 0170000,
+    TU_S_IFIFO = 0010000,
     TU_S_IFREG = 0100000,
     TU_S_IFDIR = 0040000,
     TU_S_IFCHR = 0020000,

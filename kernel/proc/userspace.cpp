@@ -1492,6 +1492,11 @@ Task* current_task() {
     return t ? static_cast<Task*>(t->user_data) : nullptr;
 }
 
+vfs::Files* current_files() {
+    auto* task = current_task();
+    return task ? task->process->files : nullptr;
+}
+
 void prepare_thread_entry(const thread::Thread& thread) {
     if (thread.user_data)
         prepare_entry(*static_cast<Task*>(thread.user_data)->process->space);

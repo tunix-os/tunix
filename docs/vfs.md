@@ -97,7 +97,10 @@ return errors, and no descriptor-table spinlock spans a backend call. They do
 not implement general remote filesystem/device adapters; the terminal uses its
 own authenticated userspace broker. Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
-Embedded root/devfs remain immutable; disk backends provide bounded persistent edits.
+The embedded root and devfs publish no mutable directory entries. The synthetic
+`/dev/fd` directory enumerates the caller's open descriptors. Ext2 supports
+persistent FIFO names and transient pipe buffers. Their access and lifetime
+rules are described in [IPC](ipc.md).
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
 Embedded spans remain permanent; ext2 snapshots retain source/media ownership
 through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the

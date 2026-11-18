@@ -5,7 +5,13 @@ namespace kernel::thread {
 struct Thread;
 }
 
+namespace kernel::vfs {
+struct Files;
+}
+
 namespace kernel::user {
+/// Borrow the running task's descriptor table for this syscall; kernel workers return null.
+vfs::Files* current_files();
 bool start();
 void prepare_thread_entry(const thread::Thread& thread);
 void finish_thread_leave();

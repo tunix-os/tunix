@@ -870,6 +870,14 @@ int fdatasync(int fd) {
     return call(TU_FDATASYNC, fd);
 }
 
+int mkfifoat(int fd, const char* name, mode_t mode) {
+    return call(TU_MKFIFOAT, fd, pointer(name), mode);
+}
+
+int mkfifo(const char* name, mode_t mode) {
+    return mkfifoat(AT_FDCWD, name, mode);
+}
+
 int mkdirat(int fd, const char* name, mode_t mode) {
     return call(TU_MKDIRAT, fd, pointer(name), mode);
 }

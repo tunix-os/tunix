@@ -3,8 +3,20 @@
 #include <kernel/partition.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/ext2_htree.hpp>
+#include <tunix/abi.h>
 
 namespace kernel::ext2 {
+/// On-disk EXT2_FT_* values shared by linear and indexed directory records.
+constexpr unsigned file_type(uint16_t mode) {
+    switch (mode & TU_S_IFMT) {
+    case TU_S_IFREG: return 1;
+    case TU_S_IFDIR: return 2;
+    case TU_S_IFIFO: return 5;
+    case TU_S_IFLNK: return 7;
+    default: return 0;
+    }
+}
+
 constexpr unsigned group_limit = 1024;
 constexpr uint64_t directory_limit = 16 * 1024 * 1024;
 

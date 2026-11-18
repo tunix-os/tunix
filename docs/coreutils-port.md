@@ -102,7 +102,7 @@ Extended attributes and SELinux/Smack contexts are outside this profile.
 
 Tools requiring missing platform/administrative facilities remain excluded:
 `arch`, `coreutils` (single-binary form), `hostname`, `kill`, `uptime`, `chcon`,
-`chroot`, `df`, `hostid`, `logname`, `mkfifo`, `mknod`, `nice`, `pinky`, `runcon`,
+`chroot`, `df`, `hostid`, `logname`, `mknod`, `nice`, `pinky`, `runcon`,
 `stdbuf`, `stty`, `timeout`, `users`, and `who`. This does not remove similarly
 named bootstrap commands already supplied by BusyBox/native recovery.
 

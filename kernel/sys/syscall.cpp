@@ -391,6 +391,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FSYNC:
     case TU_FDATASYNC:
     case TU_FTRUNCATE:
+    case TU_MKFIFOAT:
     case TU_MKDIRAT:
     case TU_UNLINKAT:
     case TU_RENAMEAT:

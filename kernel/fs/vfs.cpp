@@ -15,6 +15,7 @@ extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/debug.hpp>
 #include <kernel/preempt.hpp>
 #include <new>
+#include <kernel/userspace.hpp>
 
 extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start[],
     tunix_child_end[], tunix_keytest_start[], tunix_keytest_end[], tunix_ldso_start[],
@@ -72,8 +73,19 @@ constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_
 #else
 constexpr unsigned busybox_names_count = 0;
 #endif
-constinit Node nodes[base_nodes + busybox_names_count + 7]{};
-constinit Dentry dentries[base_nodes + busybox_names_count + 7]{};
+constexpr unsigned fd_directory = base_nodes + busybox_names_count + 7;
+
+// Slot names are immutable across processes. The caller's table supplies the
+// live identity on every lookup and again at descriptor publication.
+struct SlotName {
+    Node node;
+    Dentry entry;
+    char name[12];
+};
+
+constinit SlotName fd_names[max_descriptors]{};
+constinit Node nodes[fd_directory + 4]{};
+constinit Dentry dentries[fd_directory + 4]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -308,6 +320,30 @@ Dentry* parent_of(Dentry& entry) {
 }
 
 long immutable_lookup(Dentry& directory, const char* name, Path& result) {
+    if (&directory == &dentries[fd_directory]) {
+        unsigned slot = 0;
+        if (!*name || (*name == '0' && name[1]))
+            return -TU_ENOENT;
+        while (*name) {
+            if (*name < '0' || *name > '9')
+                return -TU_ENOENT;
+            slot = slot * 10 + unsigned(*name++ - '0');
+            if (slot >= max_descriptors)
+                return -TU_ENOENT;
+        }
+        auto* files = user::current_files();
+        if (!files)
+            return -TU_ENOENT;
+        {
+            LockedIrq guard(files->lock);
+            if (slot >= files->capacity || !files->entries[slot].file)
+                return -TU_ENOENT;
+        }
+        // Only the name is returned. Replacing the caller's old Path may release
+        // a backing mount, so do it after dropping the descriptor-table lock.
+        result = Path(&fd_names[slot].entry);
+        return 0;
+    }
     for (auto& entry : dentries)
         if (entry.name && &entry != &directory && entry.parent == &directory &&
             equal(entry.name, name)) {
@@ -339,6 +375,24 @@ long immutable_entry_path(Dentry& directory, int64_t index, Path& result, const 
 
 long immutable_entry(File& file, int64_t index, tunix_dirent& output) {
     auto& directory = *file.entry;
+    if (&directory == &dentries[fd_directory] && index >= 2) {
+        auto* files = user::current_files();
+        if (!files)
+            return 0;
+        LockedIrq guard(files->lock);
+        for (auto slot = index - 2; slot < files->capacity; ++slot) {
+            if (!files->entries[slot].file)
+                continue;
+            output = {};
+            output.d_ino = fd_names[slot].node.inode;
+            output.d_off = slot + 3;
+            output.d_reclen = sizeof(output);
+            output.d_type = TU_S_IFCHR >> 12;
+            __builtin_memcpy(output.d_name, fd_names[slot].name, sizeof(fd_names[slot].name));
+            return 1;
+        }
+        return 0;
+    }
     Path child;
     const char* name;
     const auto result = immutable_entry_path(directory, index, child, name);
@@ -381,8 +435,8 @@ bool device_authorize(const Node& node, const security::Credentials& credentials
     return credentials.allows(status.st_mode, status.st_uid, status.st_gid, access);
 }
 
-const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false, true,
-                        device_authorize, device_metadata};
+const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false,
+                        true,    device_authorize, device_metadata, immutable_readlink};
 
 struct Device {
     const char* name;
@@ -495,6 +549,30 @@ bool initialize() {
                         0,
                         device.operations};
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
+    }
+    directory_node(fd_directory, "fd", 2, dev_mount, 11000);
+    for (unsigned i = 0; i < max_descriptors; ++i) {
+        auto& slot = fd_names[i];
+        unsigned digits = 1;
+        for (unsigned n = i; n >= 10; n /= 10)
+            ++digits;
+        for (unsigned n = i; digits; n /= 10)
+            slot.name[--digits] = char('0' + n % 10);
+        slot.node = {&dev_mount, 12000 + i, TU_S_IFCHR | 0666, i, nullptr, 0, &directory_ops};
+        slot.entry = {slot.name, &dentries[fd_directory], &slot.node};
+    }
+    constexpr const char* aliases[]{"stdin", "stdout", "stderr"};
+    constexpr const char* targets[]{"fd/0", "fd/1", "fd/2"};
+    for (unsigned i = 0; i < 3; ++i) {
+        auto slot = fd_directory + 1 + i;
+        nodes[slot] = {&dev_mount,
+                       11001 + i,
+                       TU_S_IFLNK | 0777,
+                       0,
+                       reinterpret_cast<const uint8_t*>(targets[i]),
+                       4,
+                       &regular_ops};
+        dentries[slot] = {aliases[i], &dentries[2], &nodes[slot]};
     }
     directory_node(11, "lib", 0, root_mount, 20);
     directory_node(18 + TUNIX_BASH, "mnt", 0, root_mount, 28);
@@ -741,7 +819,8 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
             name = expanded;
             continue;
         }
-        if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK)
+        if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK &&
+            type != TU_S_IFIFO)
             return -TU_ENOTSUP;
         node = static_cast<Path&&>(child);
     }
@@ -1289,6 +1368,32 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
     return 0;
 }
 
+// Validate and publish under one table lock. A concurrent close, dup2 or rights
+// reduction must linearize on one side of this operation.
+static long publish_alias(Files& files, int alias, unsigned flags, Reservation& reservation) {
+    LockedIrq guard(files.lock);
+    if (unsigned(alias) >= files.capacity || !files.entries[alias].file)
+        return -TU_EBADF;
+    auto copy = files.entries[alias];
+    const auto mode = flags & TU_O_ACCMODE;
+    const auto source_mode = __atomic_load_n(&copy.file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE;
+    if (mode != TU_O_WRONLY && (source_mode == TU_O_WRONLY || !(copy.rights & TU_RIGHT_READ)))
+        return -TU_EACCES;
+    if (mode != TU_O_RDONLY && (source_mode == TU_O_RDONLY || !(copy.rights & TU_RIGHT_WRITE)))
+        return -TU_EACCES;
+    if (mode == TU_O_RDONLY)
+        copy.rights &= ~(TU_RIGHT_WRITE | TU_RIGHT_MAP_WRITE);
+    if (mode == TU_O_WRONLY)
+        copy.rights &= ~(TU_RIGHT_READ | TU_RIGHT_MAP_READ);
+    copy.close_on_exec = (flags & TU_O_CLOEXEC) || copy.file->operations->mandatory_cloexec;
+    copy_slot(*copy.file);
+    retain_file(*copy.file);
+    const int dest = reservation.slots[0];
+    files.entries[dest] = copy;
+    reservation.count = 0;
+    return dest;
+}
+
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined, unsigned creation_mode,
           unsigned mask, bool secure, MountNamespace* space) {
@@ -1321,6 +1426,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC);
     const security::Credentials trusted{};
     const auto& authority = credentials ? *credentials : trusted;
+    int alias = -1;
     auto prepare = [&]() -> long {
         Path node, parent;
         char leaf[TU_NAME_MAX + 1];
@@ -1360,6 +1466,12 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         // O_CREAT succeeds with its requested access even if the new mode removes it.
         if (!created && credentials && !permitted(*node->node, authority, access))
             return -TU_EACCES;
+        if (node->parent == &dentries[fd_directory]) {
+            if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE))
+                return -TU_EINVAL;
+            alias = int(node->node->device);
+            return 0;
+        }
         file->entry = node;
         file->node = node->node;
         file->operations = node->node->operations;
@@ -1397,6 +1509,13 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     } else {
         NamespaceRead topology(space, base);
         error = prepare();
+    }
+    if (!error && alias >= 0) {
+        error = publish_alias(files, alias, flags, reservation);
+        if (reservation.count)
+            cancel_descriptors(files, reservation);
+        put(file);
+        return error;
     }
     if (!error && file->operations->open_unlocked)
         error = file->operations->open_unlocked(*file, flags, authority);
@@ -1637,7 +1756,8 @@ void position_end(File& file, int64_t position) {
 
 long seek(File& file, int64_t offset, int origin) {
     if ((!file.node && !file.operations->seekable) ||
-        (file.node && (file.node->mode & TU_S_IFMT) == TU_S_IFCHR))
+        (file.node && ((file.node->mode & TU_S_IFMT) == TU_S_IFCHR ||
+                       (file.node->mode & TU_S_IFMT) == TU_S_IFIFO)))
         return -TU_ESPIPE;
     if (file.node && directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))
         return -TU_EINVAL;

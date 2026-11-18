@@ -23,7 +23,7 @@
     "--with-installed-readline",
     "--with-curses",
     "--enable-net-redirections",
-    "--disable-process-substitution",
+    "--enable-process-substitution",
     "--disable-nls",
     "--disable-multibyte",
     "--without-bash-malloc"
@@ -58,7 +58,7 @@
     "{build}",
     "--bash-tools"
   ],
-  "package_revision": 1,
+  "package_revision": 2,
   "make_args": [
     "bash"
   ],

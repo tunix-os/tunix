@@ -240,9 +240,7 @@ long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry
     p16(added + 4, needed);
     p16(added + 6, length);
     if (volume_.incompat_ & 2)
-        added[7] = (entry.mode & TU_S_IFMT) == TU_S_IFREG   ? 1
-                   : (entry.mode & TU_S_IFMT) == TU_S_IFDIR ? 2
-                                                            : 7;
+        added[7] = file_type(entry.mode);
     for (unsigned i = 0; i < length; ++i)
         added[8 + i] = uint8_t(name[i]);
     for (unsigned at = 0; at < bytes;) {

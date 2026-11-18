@@ -1021,14 +1021,19 @@ void vfs_tests() {
     auto* directory = opendir("/dev");
     check(directory != nullptr, "opendir");
     unsigned count = 0;
-    unsigned consoles = 0;
+    unsigned consoles = 0, aliases = 0;
+    constexpr const char* dev_aliases[]{"fd", "stdin", "stdout", "stderr"};
     while (auto* entry = readdir(directory)) {
         ++count;
+        for (unsigned i = 0; i < 4; ++i)
+            if (!strcmp(entry->d_name, dev_aliases[i]) &&
+                entry->d_type == (i ? DT_LNK : DT_DIR))
+                aliases |= 1u << i;
         if (!strncmp(entry->d_name, "tty", 3) && entry->d_name[3] >= '0' &&
             entry->d_name[3] <= '3' && !entry->d_name[4])
             consoles |= 1u << unsigned(entry->d_name[3] - '0');
     }
-    check(count == 14 && consoles == 15, "devfs enumeration");
+    check(count == 18 && consoles == 15 && aliases == 15, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");

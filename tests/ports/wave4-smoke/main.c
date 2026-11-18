@@ -165,10 +165,12 @@ static void basic(void) {
     CHECK(strstr(output, "modules-ok") && !strstr(output, "failed"));
     CHECK(!execute("/usr/bin/zsh", "-fc", "t=$(print command-substitution); print -r -- $t; /bin/cat =(print temporary-substitution); print stored > /home/wave4-a > /home/wave4-b; [[ $(</home/wave4-a) == stored && $(</home/wave4-b) == stored ]]"));
     CHECK(strstr(output, "command-substitution") && strstr(output, "temporary-substitution"));
-    CHECK(!execute_status("/usr/bin/zsh", "-fc", "/bin/cat <(print unsupported)", -1));
-    CHECK(strstr(output, "supports FIFOs") && !strstr(output, "/proc/self/fd"));
-    CHECK(!execute_status("/usr/bin/zsh", "-fc", "print unsupported >(/bin/cat)", -1));
-    CHECK(strstr(output, "supports FIFOs"));
+    CHECK(!execute("/usr/bin/zsh", "-fc", "/bin/cat <(print zsh-stream)"));
+    CHECK(strstr(output, "zsh-stream"));
+    CHECK(!execute("/usr/bin/zsh", "-fc",
+                   "mkfifo /tmp/zsh-fifo && [[ -p /tmp/zsh-fifo ]] || exit 1; "
+                   "print token > /tmp/zsh-fifo & read token < /tmp/zsh-fifo; "
+                   "wait; rm /tmp/zsh-fifo; [[ $token == token ]]"));
     CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/system; [[ $errnos[22] == EINVAL ]] || exit 1; "
                    "zsystem supports flock && : >/tmp/wave4-lock && "
                    "zsystem flock -f lockfd /tmp/wave4-lock && zsystem flock -u $lockfd || exit 2; "

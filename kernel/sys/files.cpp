@@ -229,9 +229,10 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             wire.entries[i] = {acl.entries[i].id, acl.entries[i].tag, acl.entries[i].permissions};
         return copy_to(*process.space, d, &wire, sizeof(wire)) ? 0 : -TU_EFAULT;
     }
-    if (operation == TU_MKDIRAT || operation == TU_UNLINKAT || operation == TU_SYMLINKAT ||
-        operation == TU_READLINKAT || operation == TU_RENAMEAT || operation == TU_LINKAT ||
-        operation == TU_FCHMODAT || operation == TU_FCHOWNAT || operation == TU_UTIMENSAT) {
+    if (operation == TU_MKFIFOAT || operation == TU_MKDIRAT || operation == TU_UNLINKAT ||
+        operation == TU_SYMLINKAT || operation == TU_READLINKAT || operation == TU_RENAMEAT ||
+        operation == TU_LINKAT || operation == TU_FCHMODAT || operation == TU_FCHOWNAT ||
+        operation == TU_UTIMENSAT) {
         char name[TU_PATH_MAX], second[TU_PATH_MAX];
         vfs::Path base, other;
         auto authority = credentials(process);
@@ -245,7 +246,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return vfs::create_at(base, name, TU_S_IFLNK | 0777, 0, second, authority, capability,
                                   mounts);
         }
-        const auto rights = operation == TU_MKDIRAT      ? uint64_t(TU_RIGHT_CREATE)
+        const auto rights = (operation == TU_MKDIRAT || operation == TU_MKFIFOAT)
+                                ? uint64_t(TU_RIGHT_CREATE)
                             : operation == TU_UNLINKAT   ? uint64_t(TU_RIGHT_UNLINK)
                             : operation == TU_RENAMEAT   ? TU_RIGHT_RENAME | TU_RIGHT_UNLINK
                             : operation == TU_LINKAT     ? uint64_t(TU_RIGHT_LINK)
@@ -261,9 +263,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 return -TU_EINVAL;
         } else if (auto error = at_base(int(a), b, name, base, rights))
             return error;
-        if (operation == TU_MKDIRAT)
-            return vfs::create_at(base, name, TU_S_IFDIR | (unsigned(c) & 07777), mask, nullptr,
-                                  authority, capability, mounts);
+        if (operation == TU_MKDIRAT || operation == TU_MKFIFOAT)
+            return vfs::create_at(base, name,
+                                  (operation == TU_MKDIRAT ? TU_S_IFDIR : TU_S_IFIFO) |
+                                      (unsigned(c) & 07777),
+                                  mask, nullptr, authority, capability, mounts);
         if (operation == TU_UNLINKAT) {
             if (c & ~uint64_t(TU_AT_REMOVEDIR))
                 return -TU_EINVAL;
@@ -420,8 +424,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             if (!vfs::permitted(*node->node, authority, mode)) {
                 return -TU_EACCES;
             }
-            // Only character-device contents are writable in this namespace.
+            // Device and FIFO streams do not modify the read-only filesystem.
             if ((mode & 2) && (status.st_mode & TU_S_IFMT) != TU_S_IFCHR &&
+                (status.st_mode & TU_S_IFMT) != TU_S_IFIFO &&
                 (vfs::mount_restrictions(node) & vfs::mount_readonly)) {
                 return -TU_EROFS;
             }

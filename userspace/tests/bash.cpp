@@ -50,6 +50,7 @@ printf 'bash-test: builtins/expansion/environment passed\n'
         0);
     run(R"BASH(set -e
 printf 'pipe-data\n' | (read word; [ "$word" = pipe-data ])
+bash -c 'read -r word < "$1"; [[ $word == inherited ]]' bash <(echo inherited)
 read word <<'DOCUMENT'
 here-data
 DOCUMENT

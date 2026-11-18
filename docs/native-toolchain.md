@@ -79,7 +79,7 @@ interpreter, dependencies and execution in a guest. [GCC build, host and target 
    public development headers under `/usr/include`, and shared runtimes on
    the loader's normal path. In a fresh guest compile, link and run a multi-file
    C and C++ project from an ordinary login with no SDK paths in its environment.
-   Exercise recursive GNU Make through the pipe jobserver, including interrupted
+   Exercise recursive GNU Make through the FIFO and inherited-pipe jobservers, including interrupted
    builds and token recovery. [GCC prerequisites](https://gcc.gnu.org/install/prerequisites.html)
    and [GNU Make jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html)
 

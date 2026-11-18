@@ -1,4 +1,5 @@
 #include <kernel/user_iovecs.hpp>
+#include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
@@ -74,7 +75,7 @@ struct Queue {
     bool reader_closed = false, writer_closed = false;
     uint8_t bytes[capacity]{};
     unsigned record_head = 0;
-    Attachments attachments[maximum_records]{};
+    Attachments* attachments = nullptr; // Only framed transports hold descriptor records.
 
     void copy_out(unsigned offset, void* destination, unsigned count) {
         auto* out = static_cast<uint8_t*>(destination);
@@ -111,8 +112,28 @@ struct Transport {
     uint32_t uid = 0, gid = 0, charged_uid = 0;
     TransportKind kind = TransportKind::channel;
     PollSource events;
-    Queue queues[2];
+
     Endpoint endpoints[2];
+};
+
+struct Pipe : Transport {
+    Queue queue;
+};
+
+struct Duplex : Transport {
+    Queue queues[2];
+};
+
+struct Framed : Duplex {
+    Attachments records[2][maximum_records]{};
+};
+
+struct NamedPipe : Transport {
+    Queue queue;
+    Endpoint ends[3]; // read, write and read/write descriptions
+    thread::WaitQueue connected;
+    unsigned readers = 0, writers = 0;
+    uint64_t read_opens = 0, write_opens = 0;
 };
 
 bool byte_stream(const Transport& transport) {
@@ -266,7 +287,10 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             if (copied && !(flags & TU_MSG_PEEK)) {
                 for (unsigned i = 0; i < attached.count; ++i)
                     vfs::drop_transfer(attached.descriptors[i]);
-                changed(transport, queue);
+                // Consuming bytes makes room for writers. Reader admission was
+                // released above; sleepers waiting for data need no wake here.
+                queue.writable.wake_all();
+                transport.events.notify();
             }
             discard_closed(queue);
             if (!copied)
@@ -396,7 +420,8 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
                 return done ? long(done) : -TU_EINVAL;
         }
         done += sent;
-        changed(transport, queue);
+        queue.readable.wake_all();
+        transport.events.notify();
         if (thread::interruption_pending())
             return long(done);
     }
@@ -410,7 +435,9 @@ unsigned ready(vfs::File& file) {
         LockedIrq guard(endpoint.input->lock);
         if (endpoint.input->used || endpoint.input->reader_closed)
             result |= TU_POLLIN;
-        if (endpoint.input->writer_closed && endpoint.transport->kind != TransportKind::datagram)
+        if (endpoint.input->writer_closed && endpoint.transport->kind != TransportKind::datagram &&
+            (file.operations != &fifo_operations ||
+             file.fifo_writer_epoch != static_cast<NamedPipe*>(endpoint.transport)->write_opens))
             result |= TU_POLLHUP;
     }
     if (endpoint.output) {
@@ -541,6 +568,117 @@ bool transport_file(const vfs::File& file) {
 }
 }
 
+namespace {
+void close_fifo(vfs::File& file) {
+    auto* end = static_cast<Endpoint*>(file.context);
+    if (!end)
+        return; // Rejected before joining the rendezvous.
+    auto& state = *static_cast<NamedPipe*>(end->transport);
+    auto& gate = *file.node->metadata_lock;
+    if (!gate.lock())
+        debug::panic("fifo", "invalid close context");
+    {
+        LockedIrq guard(state.queue.lock);
+        if (end->input)
+            state.queue.reader_closed = !--state.readers;
+        if (end->output)
+            state.queue.writer_closed = !--state.writers;
+    }
+    changed(state, state.queue);
+    const bool last = !state.readers && !state.writers;
+    if (last)
+        file.node->fifo_state = nullptr;
+    gate.unlock();
+    if (last) {
+        uncharge(state.charged_uid);
+        memory::deallocate(&state);
+    }
+}
+
+long open_fifo(vfs::File& file, unsigned flags, const security::Credentials& credentials) {
+    auto& gate = *file.node->metadata_lock;
+    const auto mode = flags & TU_O_ACCMODE;
+    if (!gate.lock())
+        return -TU_EINVAL;
+    auto* state = static_cast<NamedPipe*>(file.node->fifo_state);
+    if ((flags & TU_O_NONBLOCK) && mode == TU_O_WRONLY && (!state || !state->readers)) {
+        gate.unlock();
+        return -TU_ENXIO;
+    }
+    if (!state) {
+        if (!charge(credentials.user.real, objects_per_uid)) {
+            gate.unlock();
+            return -TU_ENFILE;
+        }
+        auto* storage = memory::allocate(sizeof(NamedPipe), alignof(NamedPipe));
+        if (!storage) {
+            uncharge(credentials.user.real);
+            gate.unlock();
+            return -TU_ENOMEM;
+        }
+        state = new (storage) NamedPipe{};
+        state->charged_uid = credentials.user.real;
+        state->kind = TransportKind::pipe;
+        for (unsigned i = 0; i < 3; ++i)
+            state->ends[i] = {state, i == TU_O_WRONLY ? nullptr : &state->queue,
+                              i == TU_O_RDONLY ? nullptr : &state->queue};
+        file.node->fifo_state = state;
+    }
+    auto& end = state->ends[mode];
+    file.context = &end;
+
+    struct Peer {
+        NamedPipe& state;
+        bool writer;
+        uint64_t generation;
+    };
+
+    Peer peer{*state, mode == TU_O_RDONLY, 0};
+    bool found;
+    {
+        LockedIrq guard(state->queue.lock);
+        if (end.input) {
+            ++state->readers;
+            ++state->read_opens;
+        }
+        if (end.output) {
+            ++state->writers;
+            ++state->write_opens;
+        }
+        state->queue.reader_closed = !state->readers;
+        state->queue.writer_closed = !state->writers;
+        // An initial reader sees EOF but no POLLHUP until it has had a writer.
+        file.fifo_writer_epoch = state->writers ? state->write_opens - 1 : state->write_opens;
+        found = state->readers && state->writers;
+        peer.generation = peer.writer ? state->write_opens : state->read_opens;
+    }
+    gate.unlock();
+    state->connected.wake_all();
+    changed(*state, state->queue);
+    if (found || (flags & TU_O_NONBLOCK))
+        return 0;
+    // Remember a peer even if it completed its open and closed before we ran.
+    user::InterruptWait registration(state->connected);
+    auto result = state->connected.wait(
+        [](void* arg) {
+            auto& peer = *static_cast<Peer*>(arg);
+            LockedIrq guard(peer.state.queue.lock);
+            return (peer.writer ? peer.state.write_opens : peer.state.read_opens) !=
+                   peer.generation;
+        },
+        &peer, UINT64_MAX, true);
+    return result == thread::WaitResult::ready ? 0 : -TU_EINTR;
+}
+}
+
+const vfs::Operations fifo_operations{.read = read,
+                                      .write = write,
+                                      .ioctl = nullptr,
+                                      .release = close_fifo,
+                                      .ready = ready,
+                                      .source = source,
+                                      .open_unlocked = open_fifo};
+
 void bind_service_transport(vfs::File& file) {
     if (file.operations != &operations || file.slots) {
         debug::panic("ipc", "service transport already published");
@@ -557,24 +695,45 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     if (!charge(authority.user.real, user::active_service_role(process) == service_image::Role::network
                                        ? network_objects_per_uid : objects_per_uid))
         return -TU_ENFILE;
-    auto* storage = memory::allocate(sizeof(Transport), alignof(Transport));
+    const bool pipe = kind == TransportKind::pipe;
+    const bool framed = !pipe && kind != TransportKind::stream;
+    const auto bytes = pipe ? sizeof(Pipe) : framed ? sizeof(Framed) : sizeof(Duplex);
+    auto* storage = memory::allocate(bytes, alignof(Framed));
     if (!storage) {
         uncharge(authority.user.real);
         return -TU_ENOMEM;
     }
-    auto& transport = *new (storage) Transport{};
+    Transport* common;
+    Queue* forward;
+    Queue* reverse = nullptr;
+    if (pipe) {
+        auto* single = new (storage) Pipe{};
+        common = single;
+        forward = &single->queue;
+    } else {
+        Duplex* duplex;
+        if (framed) {
+            auto* packet = new (storage) Framed{};
+            for (unsigned i = 0; i < 2; ++i)
+                packet->queues[i].attachments = packet->records[i];
+            duplex = packet;
+        } else {
+            duplex = new (storage) Duplex{};
+        }
+        common = duplex;
+        forward = &duplex->queues[0];
+        reverse = &duplex->queues[1];
+    }
+    auto& transport = *common;
     transport.uid = authority.user.effective;
     transport.charged_uid = authority.user.real;
     transport.gid = authority.group.effective;
     transport.kind = kind;
     tunix_login_peer login{};
-    const bool pipe = kind == TransportKind::pipe;
     if (!pipe)
         user::login_peer_snapshot(process, login);
-    transport.endpoints[0] = {&transport, pipe ? &transport.queues[0] : &transport.queues[1],
-                              pipe ? nullptr : &transport.queues[0]};
-    transport.endpoints[1] = {&transport, pipe ? nullptr : &transport.queues[0],
-                              pipe ? &transport.queues[0] : &transport.queues[1]};
+    transport.endpoints[0] = {&transport, pipe ? forward : reverse, pipe ? nullptr : forward};
+    transport.endpoints[1] = {&transport, pipe ? nullptr : forward, pipe ? forward : reverse};
     for (auto& endpoint : transport.endpoints) {
         endpoint.peer = {int32_t(process.pid), pipe ? authority.user.effective : login.uid,
                          pipe ? authority.group.effective : login.gid};

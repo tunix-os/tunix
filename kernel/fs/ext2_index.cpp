@@ -191,9 +191,7 @@ long Volume::indexed_lookup(const Inode& directory, const char* name, Inode& out
     Inode node;
     if (auto e = inode(found, node))
         return e;
-    const unsigned expected = (node.mode & TU_S_IFMT) == TU_S_IFREG   ? 1
-                              : (node.mode & TU_S_IFMT) == TU_S_IFDIR ? 2
-                                                                      : 7;
+    const unsigned expected = file_type(node.mode);
     if (type && type != expected)
         return -TU_EIO;
     output = node;

@@ -1333,7 +1333,7 @@ channels/pipes, poll/select, UNIX stream/packet/datagram pairs, bounded SCM_RIGH
 native scoped services, shared backing/seals, object-keyed futexes, process-shared
 mutex/condition/RW/semaphores, SPSC rings and initial SysV semaphore/message APIs
 are implemented, alongside POSIX named IPC and SysV shared attachments.
-Pathname sockets/FIFOs remain unsupported. Do not claim full POSIX/XSI or Linux binary compatibility.
+Ext2 supports named FIFOs and devfs provides per-caller descriptor aliases. Pathname sockets remain unsupported. Do not claim full POSIX/XSI or Linux binary compatibility.
 
 Last-thread process retirement closes the file-table reference and applies SysV
 SEM_UNDO before waitable exit publication, independently of internal metadata

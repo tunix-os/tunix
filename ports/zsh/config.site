@@ -3,9 +3,9 @@
 zsh_cv_path_signal_h="$TUNIX_SYSROOT/usr/include/tunix.h"
 zsh_cv_path_errno_h="$TUNIX_SYSROOT/usr/include/tunix/abi.h"
 # Never infer the target's descriptor filesystem from the Linux build host.
-# Native VFS has anonymous pipes, but neither FD path aliases nor named FIFOs.
-zsh_cv_sys_path_dev_fd=no
-zsh_cv_sys_fifo=no
+# Use descriptor aliases for substitutions even on the read-only embedded root.
+zsh_cv_sys_path_dev_fd=/dev/fd
+zsh_cv_sys_fifo=yes
 # Native loader tests qualify global data/function symbols, main-image exports
 # and duplicate module symbols. Wave 4 exercises the resulting real modules.
 zsh_cv_shared_environ=yes

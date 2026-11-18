@@ -1,6 +1,7 @@
 #include <dlfcn.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -88,7 +89,129 @@ static int bash_socket(int tcp) {
     return 0;
 }
 
-int main(void) {
+static int alias_authority(void) {
+    int directory = open("/dev/fd", O_RDONLY | O_DIRECTORY);
+    int scratch = open("/tmp/alias-source", O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(directory >= 0 && scratch >= 0 && !unlink("/tmp/alias-source"));
+    CHECK(write(scratch, "xy", 2) == 2 && !lseek(scratch, 0, SEEK_SET));
+    char slot[24];
+    snprintf(slot, sizeof(slot), "%d", scratch);
+    int alias = openat(directory, slot, O_RDONLY);
+    char byte;
+    CHECK(alias >= 0 && read(alias, &byte, 1) == 1 && byte == 'x');
+    CHECK(read(scratch, &byte, 1) == 1 && byte == 'y');
+    CHECK(write(alias, "z", 1) < 0 && errno == EPERM);
+    CHECK(!close(alias));
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        if (tunix_cap_enter() || open("/dev/stdin", O_RDONLY) >= 0 || errno != EPERM)
+            _exit(1);
+        alias = openat(directory, slot, O_RDONLY);
+        _exit(alias < 0 || close(alias));
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    CHECK(!close(directory) && !close(scratch));
+    return 0;
+}
+
+static void alarm_handler(int sig) { (void)sig; }
+
+static int named_fifo(void) {
+    const char* name = "/tmp/sdk-fifo";
+    CHECK(!mkfifo(name, 0600));
+    struct stat st;
+    CHECK(!stat(name, &st) && S_ISFIFO(st.st_mode));
+    CHECK(open(name, O_WRONLY | O_NONBLOCK) < 0 && errno == ENXIO);
+    int reader = open(name, O_RDONLY | O_NONBLOCK);
+    char data[4];
+    CHECK(reader >= 0 && read(reader, data, sizeof(data)) == 0);
+    struct pollfd poller = {reader, POLLIN, 0};
+    CHECK(!poll(&poller, 1, 0));
+    int writer = open(name, O_WRONLY);
+    CHECK(writer >= 0 && read(reader, data, sizeof(data)) < 0 && errno == EAGAIN);
+    CHECK(!unlink(name) && write(writer, "fifo", 4) == 4 && !close(writer));
+    CHECK(poll(&poller, 1, 0) == 1 && (poller.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP));
+    CHECK(lseek(reader, 0, SEEK_SET) < 0 && errno == ESPIPE);
+    CHECK(read(reader, data, 4) == 4 && !memcmp(data, "fifo", 4));
+    CHECK(!read(reader, data, 1) && !close(reader));
+    CHECK(!mkfifo(name, 0600));
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        writer = open(name, O_WRONLY);
+        _exit(writer >= 0 && write(writer, "new", 3) == 3 ? 0 : 1);
+    }
+    reader = open(name, O_RDONLY);
+    CHECK(reader >= 0 && read(reader, data, 3) == 3 && !memcmp(data, "new", 3));
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    CHECK(!close(reader));
+    struct sigaction act = {0}, old;
+    act.sa_handler = alarm_handler;
+    CHECK(!sigaction(SIGALRM, &act, &old));
+    alarm(1);
+    CHECK(open(name, O_RDONLY) < 0 && errno == EINTR);
+    CHECK(!sigaction(SIGALRM, &old, NULL));
+    CHECK(open(name, O_WRONLY | O_NONBLOCK) < 0 && errno == ENXIO);
+    reader = open(name, O_RDONLY | O_NONBLOCK);
+    writer = open(name, O_WRONLY);
+    CHECK(reader >= 0 && writer >= 0 && !close(reader));
+    act.sa_handler = SIG_IGN;
+    CHECK(!sigaction(SIGPIPE, &act, &old));
+    CHECK(write(writer, "x", 1) < 0 && errno == EPIPE);
+    CHECK(!sigaction(SIGPIPE, &old, NULL) && !close(writer) && !unlink(name));
+    return 0;
+}
+
+/* Run identical single-task traffic through each endpoint type. This isolates
+ * ring and syscall overhead from scheduler wake latency. */
+static int measure_pipe(int reader, int writer, const char* kind) {
+    char sent[4096] = {42}, received[4096];
+    unsigned long long start = now();
+    for (unsigned i = 0; i < 1024; ++i) {
+        if (write(writer, sent, sizeof(sent)) != sizeof(sent) ||
+            read(reader, received, sizeof(received)) != sizeof(received))
+            return 1;
+    }
+    printf("SDK pipe %s: 4 MiB elapsed_ns=%llu\n", kind, now() - start);
+    return memcmp(sent, received, sizeof(sent));
+}
+
+static int pipe_benchmark(void) {
+    int bench[2];
+    CHECK(!pipe(bench) && !measure_pipe(bench[0], bench[1], "anonymous"));
+    CHECK(!close(bench[0]) && !close(bench[1]));
+    CHECK(!mkfifo("/tmp/bench-fifo", 0600));
+    bench[0] = open("/tmp/bench-fifo", O_RDWR);
+    CHECK(bench[0] >= 0 && !measure_pipe(bench[0], bench[0], "named"));
+    CHECK(!close(bench[0]) && !unlink("/tmp/bench-fifo"));
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--pipe-benchmark")) {
+        for (unsigned i = 0; i < 5; ++i)
+            CHECK(!pipe_benchmark());
+        puts("SDK pipe benchmark passed");
+        return 0;
+    }
+    CHECK(!alias_authority() && !named_fifo());
+    int pipefd[2];
+    CHECK(!pipe(pipefd));
+    char path[32];
+    snprintf(path, sizeof(path), "/dev/fd/%d", pipefd[0]);
+    CHECK(open(path, O_WRONLY) < 0 && errno == EACCES);
+    CHECK(!tunix_fd_rights_limit(pipefd[0], TU_RIGHT_READ));
+    int alias = open(path, O_RDONLY | O_CLOEXEC);
+    uint64_t mask;
+    CHECK(alias >= 0 && fcntl(alias, F_GETFD) == FD_CLOEXEC);
+    CHECK(!tunix_fd_rights_get(alias, &mask) && mask == TU_RIGHT_READ);
+    CHECK(!close(pipefd[0]) && !close(pipefd[1]));
+    char eof;
+    CHECK(!read(alias, &eof, 1) && !close(alias));
+    CHECK(open(path, O_RDONLY) < 0 && errno == ENOENT);
     FILE* scratch = tmpfile();
     struct stat scratch_stat;
     CHECK(scratch && !fstat(fileno(scratch), &scratch_stat));

@@ -36,10 +36,9 @@ basename /usr/bin/bash
 enable -d basename
 ```
 
-The target uses its C/POSIX byte locale. The supported substitutions include
-`$(...)`, here-strings and coprocess pipes. The streaming `<(...)` and
-`>(...)` forms require a descriptor filesystem or named FIFOs and are disabled,
-as in the [zsh port](terminal-userland.md).
+The target uses its C/POSIX byte locale. Streaming process substitutions
+`<(...)` and `>(...)` pass inherited anonymous pipes to commands through
+`/dev/fd`. They also work on the embedded read-only root.
 
 ## Standalone shell
 

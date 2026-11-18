@@ -175,7 +175,7 @@ SELF_TESTS=0 ring-3/keyboard boot. Retain FIFO as a comparison policy.
 ## Relationship to VM and IPC work
 
 [Shared-memory invalidation](shared-memory.md) implements its own ownership
-protocol independently of scheduler policy. Pathname sockets/FIFOs require mutable
+protocol independently of scheduler policy. Pathname sockets require mutable
 VFS integration; mq_notify requires notification registration/lifecycle; realtime
 waits need deadline and clock-change semantics beyond the RTC-backed clock read.
 Scheduler deadlines must stay monotonic. Do not bundle these projects

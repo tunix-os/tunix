@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_revision": 1,
   "package_version": "9.12",
   "name": "coreutils",
   "source": {
@@ -20,7 +21,7 @@
     "--without-selinux",
     "--without-libsmack",
     "--disable-xattr",
-    "--enable-no-install-program=arch,coreutils,hostname,kill,uptime,chcon,chroot,df,hostid,logname,mkfifo,mknod,nice,pinky,runcon,stdbuf,stty,timeout,users,who"
+    "--enable-no-install-program=arch,coreutils,hostname,kill,uptime,chcon,chroot,df,hostid,logname,mknod,nice,pinky,runcon,stdbuf,stty,timeout,users,who"
   ],
   "test_dependencies": [
     "coreutils-smoke"
@@ -110,6 +111,8 @@
     {"from": "man/md5sum.1", "source": true, "to": "usr/share/man/man1/md5sum.1"},
     {"from": "src/mkdir", "to": "usr/bin/mkdir", "mode": "755"},
     {"from": "man/mkdir.1", "source": true, "to": "usr/share/man/man1/mkdir.1"},
+    {"from": "src/mkfifo", "to": "usr/bin/mkfifo", "mode": "755"},
+    {"from": "man/mkfifo.1", "source": true, "to": "usr/share/man/man1/mkfifo.1"},
     {"from": "src/mktemp", "to": "usr/bin/mktemp", "mode": "755"},
     {"from": "man/mktemp.1", "source": true, "to": "usr/share/man/man1/mktemp.1"},
     {"from": "src/mv", "to": "usr/bin/mv", "mode": "755"},

@@ -281,6 +281,9 @@ int main(int argc, char** argv) {
     assert(
         !writer.create(root, "short-symlink", TU_S_IFLNK | 0777, 1, 2, 1234567892, fresh, "hello"));
     assert(fresh.fast_link && fresh.size == 5);
+    assert(!writer.create(root, "named-pipe", TU_S_IFIFO | 0640, 1, 2, 1, fresh));
+    assert(!writer.volume().lookup(root, "named-pipe", fresh));
+    assert(fresh.mode == (TU_S_IFIFO | 0640) && !fresh.size && !fresh.sectors);
     char target[200];
     std::memset(target, 'a', sizeof(target));
     target[sizeof(target) - 1] = 0;

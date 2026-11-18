@@ -255,7 +255,8 @@ long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bo
     if (size > INT64_MAX || offset > INT64_MAX)
         return -TU_EINVAL;
     if ((!file.node && !file.operations->seekable) ||
-        (file.node && (file.node->mode & TU_S_IFMT) == TU_S_IFCHR))
+        (file.node && ((file.node->mode & TU_S_IFMT) == TU_S_IFCHR ||
+                       (file.node->mode & TU_S_IFMT) == TU_S_IFIFO)))
         return -TU_ESPIPE;
     if (file.node && directory(*file.node))
         return -TU_EISDIR;

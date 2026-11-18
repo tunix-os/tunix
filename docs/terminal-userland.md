@@ -80,9 +80,8 @@ ordinary shell arithmetic includes native pow/fmod. No kernel API is fabricated
 to satisfy a configure probe.
 
 Command substitution, ordinary pipes and temporary-file substitution `=(...)`
-use native descriptors/files. Descriptor-path/FIFO substitutions `<(...)` and
-`>(...)` require future `/dev/fd` or named-FIFO support and are unavailable.
-Configure explicitly disables host filesystem guesses for those paths.
+use native descriptors/files. Streaming substitutions `<(...)` and `>(...)`
+use inherited pipe endpoints through native `/dev/fd`.
 
 Supporting libc additions include musl-derived string scanf and scalar FMA-capable
 pow/fmod, reproducible noncryptographic rand/random APIs, temporary names/directories

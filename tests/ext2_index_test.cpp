@@ -248,6 +248,9 @@ int main(int argc, char** argv) {
         ++count;
     }
     assert(count == 1602);
+    okay(writer.create(dir, "jobserver", TU_S_IFIFO | 0600, 0, 0, 1, file), "indexed FIFO");
+    okay(writer.volume().lookup(dir, "jobserver", file), "indexed FIFO lookup");
+    assert((file.mode & TU_S_IFMT) == TU_S_IFIFO && !file.size && !file.sectors);
     okay(writer.close(), "close");
     // Reservation bytes and inode 7 are byte-for-byte unchanged by allocation.
     const unsigned block = writer.volume().block_bytes(),

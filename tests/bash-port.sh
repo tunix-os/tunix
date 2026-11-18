@@ -6,6 +6,18 @@ TMPDIR=/tmp/bash-test-$$
 (umask 077; mkdir "$TMPDIR")
 export TMPDIR
 trap 'rm -rf -- "$TMPDIR"' EXIT
+# Both substitutions run across exec, with enough bytes to fill the pipe.
+printf -v block '%040000d' 7
+[[ $(/bin/cat <(printf %s "$block")) == "$block" ]]
+/bin/cat <(printf %s "$block") > >(/bin/cat >"$TMPDIR/out")
+wait "$!"
+[[ $(<"$TMPDIR/out") == "$block" ]]
+rm "$TMPDIR/out"
+if [[ -x /tmp/gnu-make ]]; then
+    (cd "$TMPDIR"; /tmp/gnu-make -f /tmp/jobserver.mk -j3 --jobserver-style=fifo all)
+    [[ -f $TMPDIR/left-b && -f $TMPDIR/right-b ]]
+    rm "$TMPDIR"/{left,right}-{a,b}
+fi
 declare -A values=([one]=1 [two]=2)
 mapfile -t lines <<< $'north\nsouth'
 [[ ${values[two]} == 2 && ${lines[1]} == south && abc123 =~ ^[a-z]+[0-9]+$ ]]

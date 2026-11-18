@@ -150,7 +150,11 @@ struct File {
     thread::WaitQueue position_changed;
     bool position_busy = false;
     thread::Mutex flags_lock; ///< Serializes flag changes with checked attribute snapshots.
-    uint64_t writeback_error_seen = 0; ///< Shared by dup/fork aliases of this description.
+
+    union {
+        uint64_t writeback_error_seen = 0; ///< Regular file writeback error cursor.
+        uint64_t fifo_writer_epoch;        ///< Named reader's initial writer epoch for POLLHUP.
+    }; ///< Shared by dup/fork aliases of this description.
     int64_t position = 0;
     uint32_t flags = 0;
     void* context = nullptr;

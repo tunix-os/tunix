@@ -252,6 +252,9 @@ enum {
     S_IFCHR = TU_S_IFCHR,
     S_IFLNK = TU_S_IFLNK,
     ELOOP = TU_ELOOP,
+    DT_UNKNOWN = 0,
+    DT_FIFO = 1,
+    DT_LNK = 10,
     DT_DIR = 4,
     DT_REG = 8,
     DT_CHR = 2,
@@ -321,6 +324,8 @@ ssize_t pread(int, void*, size_t, off_t);
 ssize_t pwrite(int, const void*, size_t, off_t);
 int fsync(int);
 int fdatasync(int);
+int mkfifo(const char*, mode_t);
+int mkfifoat(int, const char*, mode_t);
 int mkdirat(int, const char*, mode_t);
 int mkdir(const char*, mode_t);
 int unlinkat(int, const char*, int);

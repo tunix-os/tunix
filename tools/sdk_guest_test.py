@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--coreutils', action='store_true')
     parser.add_argument('--utilities', action='store_true')
     parser.add_argument('--utilities-benchmark', action='store_true')
+    parser.add_argument('--pipe-benchmark', action='store_true')
+    parser.add_argument('--jobserver-make', type=Path, help='Tunix GNU Make binary for recursive FIFO testing')
     parser.add_argument('--bash-tools', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
@@ -35,6 +37,11 @@ def main():
     args = parser.parse_args()
     if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools, args.tpkg_tools)) > 1:
         parser.error('select one guest fixture')
+    if (args.pipe_benchmark or args.jobserver_make) and not args.bash_tools:
+        parser.error('pipe and jobserver fixtures require --bash-tools')
+    fixtures = [('tests/bash-port.sh', 'tmp/bash-port.sh')] if args.bash_tools else []
+    if args.jobserver_make:
+        fixtures += [(args.jobserver_make, 'tmp/gnu-make'), ('tests/fifo-jobserver.mk', 'tmp/jobserver.mk')]
     build = args.build_dir.resolve()
     if args.coreutils:
         recipe = json.loads(Path('ports/coreutils/package.json').read_text())
@@ -106,7 +113,7 @@ def main():
     else:
         root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=build / 'ports-root',
-                          fixture_files=[('tests/bash-port.sh', 'tmp/bash-port.sh')] if args.bash_tools else (),
+                          fixture_files=fixtures,
                           size_mb=512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
@@ -119,6 +126,7 @@ def main():
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--utilities'] if args.utilities else []),
                     *(['--bash-tools'] if args.bash_tools else []),
+                    *(['--pipe-benchmark', '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus] if args.pipe_benchmark else []),
                     *(['--terminal-tools'] if args.terminal_tools else []),
                     *(['--wave7-tools'] if args.wave7_tools else []),
                     *(['--storage-tools'] if args.storage_tools else []),

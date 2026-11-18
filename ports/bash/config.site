@@ -12,9 +12,9 @@ bash_cv_func_strchrnul_works=yes
 # libc_environment.cpp: caller-owned putenv and unsetenv contract.
 bash_cv_std_putenv=yes
 bash_cv_std_unsetenv=yes
-# VFS has neither namespace. Configure otherwise probes the build host's /dev.
-bash_cv_dev_fd=absent
-bash_cv_dev_stdin=absent
+# Cross configure cannot probe the native devfs descriptor aliases.
+bash_cv_dev_fd=standard
+bash_cv_dev_stdin=present
 
 # libc_posix.cpp verifies native getcwd(NULL, 0) allocation.
 bash_cv_getcwd_malloc=yes

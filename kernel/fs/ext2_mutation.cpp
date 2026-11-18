@@ -1129,9 +1129,6 @@ bool same_name(const char* a, const char* b) {
     return *a == *b;
 }
 
-unsigned file_type(uint16_t mode) {
-    return (mode & TU_S_IFMT) == TU_S_IFDIR ? 2 : (mode & TU_S_IFMT) == TU_S_IFLNK ? 7 : 1;
-}
 }
 
 long Mutator::allocate_inode(const Inode& parent, Inode& node) {
@@ -1316,7 +1313,7 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
     if (!mounted_ || active_ || uid == UINT32_MAX || gid == UINT32_MAX)
         return -TU_EINVAL;
     const auto type = mode & TU_S_IFMT;
-    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFLNK)
+    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFLNK && type != TU_S_IFIFO)
         return -TU_ENOTSUP;
     size_t length = 0;
     if (type == TU_S_IFLNK) {

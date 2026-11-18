@@ -66,6 +66,16 @@ test-bash-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port bash --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --bash-tools --uefi
 
+# Pass a native GNU Make executable to qualify recursive FIFO token sharing.
+.PHONY: benchmark-pipes pipe-benchmark-run
+benchmark-pipes:
+	+$(MAKE) pipe-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+pipe-benchmark-run: sdk
+	+$(PYTHON) tools/ports.py stage --exact --port bash --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --uefi --bash-tools --pipe-benchmark \
+	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" \
+	  $(if $(JOBSERVER_TEST_MAKE),--jobserver-make "$(JOBSERVER_TEST_MAKE)")
+
 .PHONY: test-terminal-tools test-terminal-tools-uefi
 test-terminal-tools test-terminal-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave4-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"

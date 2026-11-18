@@ -18,9 +18,34 @@ objects have distinct semantics and are not aliases for one universal queue.
 | Readiness | Multiplexing | Common subscriptions for poll/select and later kqueue/epoll |
 | POSIX and SysV IPC | Portability | Separate semantic layers over common primitives |
 
-Anonymous channels/socketpair and scoped discovery are implemented. Named local
-sockets and FIFOs need mutable in-memory nodes with owning references, not a disk
-filesystem. Network protocols and persistent filesystems remain separate work.
+Anonymous channels/socketpair and scoped discovery are implemented. Ext2 named FIFOs use the same kernel byte-stream transport as anonymous
+pipes. The inode stores the name, permissions and ACL. Its buffer exists
+only while a reader, writer or opening process holds the inode open.
+`mkfifoat` uses ordinary namespace, CREATE-right and umask checks.
+A blocking open waits for its peer outside namespace locks. Nonblocking
+write-only open requires a reader (`ENXIO`), and read/write open joins both
+ends immediately. Unlink removes the name while existing descriptions retain
+the stream. The last close releases the buffer and per-UID charge.
+
+Native devfs provides `/dev/fd/N` and the standard input/output/error aliases.
+The directory exposes the caller's live numeric slots. Opening a slot duplicates
+its open description under the descriptor table lock, sharing offsets and status
+flags. It checks the requested access, retains the source rights ceiling, and
+removes opposite-direction data and mapping rights. Ordinary namespace lookup,
+nodev, confinement and mandatory close-on-exec rules apply. Redirection flags
+such as truncation do not truncate a descriptor's underlying regular file.
+
+Run `make -j32 port-test PORT=bash` and `make -j32 test-terminal-tools` for
+shell streaming, and `test-ext2-index` and `test-ext2-mutation` for on-disk
+interoperability. `make -j32 benchmark-pipes` measures repeated 4-KiB writes
+and reads through each transport in a pinned two-vCPU UEFI guest. Select
+host-appropriate `USERLAND_BENCH_VCPUS` and `USERLAND_BENCH_HELPERS`.
+`JOBSERVER_TEST_MAKE=/path/to/native/make` also runs recursive GNU Make
+with a shared FIFO jobserver in the guest. On a 9950X with same-LLC vCPUs
+1/2 and full LTO, median elapsed time for 4 MiB was 2.22 ms for an anonymous
+pipe and 2.19 ms for a FIFO over five runs. This measures one task alternating
+writes and reads. It excludes open time, peer scheduling and storage I/O.
+
 The first service demonstration uses an embedded userspace program and synthetic
 requests. VFS operations must release ordinary VFS/VM locks before service waits;
 service bootstrap must not recursively depend on the service itself.
@@ -97,7 +122,7 @@ priority queues, and SysV shared attachments/typed messages/atomic semaphore set
 with SEM_UNDO. Later sections define each acceptance point, quota and limit.
 
 This is not full POSIX/XSI or Linux binary compatibility. Pathname-bound sockets
-and FIFOs still need integration with the mutable VFS; native scoped discovery
+still need integration with the mutable VFS; native scoped discovery
 does not provide those pathname APIs. Live mapped-object truncation, mq_notify,
 realtime IPC waits/timestamps and general endpoint transfer remain follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
