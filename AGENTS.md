@@ -1610,7 +1610,9 @@ coverage; test-bash covers the shell.
 separate build directory. Native archives must resolve below BUILD_DIR; never
 silently search host libraries. Port source copies are keyed by patch identity;
 build objects are invalidated when patches, native flags, headers or wrappers
-change. Read docs/bash-port.md before extending the reduced profile.
+change. The disk package uses native shared Readline and supports job control,
+history, completion and eager builtin loading. Run `make -j32 port-test PORT=bash`
+and `test-bash-tools-uefi` for its ext2 and interactive regressions.
 
 Preserve `userspace: libc sorting/search passed` and
 `userspace: libc account/sleep/terminal/abort passed`. Account lookup reads namespace-local /etc/passwd and /etc/group; the embedded
@@ -1627,20 +1629,15 @@ Path access queries use real UID/GID by default, effective IDs only with
 AT_EACCESS. Keep capability-mode directory delegation/LOOKUP checks identical to
 other path operations, and preserve the guest marker
 `userspace: libc path access/real IDs/confinement passed`. Read docs/vfs.md before
-changing access semantics. Shared timeval lives in sys/time.h. The supported Bash profile and remaining work are recorded in docs/bash-port.md.
-Bash uses a private monotonic helper for elapsed time; EPOCH variables and current
-wall-time printf requests are unavailable. Alarm-backed TMOUT uses ITIMER_REAL;
-timed read uses select. Small here-documents use pipes, and larger temporary-file
-requests fail EROFS. Do not advertise these private adaptations as libc POSIX
-implementations. Native getcwd(NULL, size) allocates caller-owned storage; zero
+changing access semantics. Shared timeval lives in sys/time.h. Bash uses the native realtime and process timer APIs.
+Large here-documents use upstream temporary files on writable mounts. Native getcwd(NULL, size) allocates caller-owned storage; zero
 size grows it on ERANGE. Keep its allocation/error tests.
 
 Calendar conversion and strftime support UTC/C locale only; unsupported TZ fails
 ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons.
 CLOCK_REALTIME and libc time use the validated boot RTC plus monotonic elapsed
 time. Timezone databases and clock setting remain unsupported. Process alarms
-and ITIMER_REAL are implemented; see docs/userspace.md#process-interval-timers. The
-reduced Bash profile still disables job control; BusyBox exercises the kernel
+and ITIMER_REAL are implemented; see docs/userspace.md#process-interval-timers. Bash, zsh and BusyBox use the native
 sessions/foreground/signals and userspace terminal service.
 
 ## D5/D6 userspace device laboratory

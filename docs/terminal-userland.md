@@ -70,8 +70,9 @@ Readline/curses calls even when its background work uses other threads.
 Zsh requests eager RTLD_NOW from the native ELF loader for modules and uses the
 existing kernel sessions, signals and foreground groups for jobs. A private adapter maps its two dense
 limit slots to Tunix's sparse stack/process limits, preserving the public native
-ABI. History uses upstream atomic link/dot locking instead of unsupported fcntl
-record locks. Login-name initialization falls back to the credential-derived
+ABI. History uses upstream link-based locking by default. The optional
+`HIST_FCNTL_LOCK` setting and `zsystem flock` use native file record locks.
+Login-name initialization falls back to the credential-derived
 username when login accounting is unavailable. Unsupported optional facilities,
 including the general libm math-function module, pathname UNIX sockets, the optional zsh PTY module,
 login watching, legacy TCP/FTP helpers and sync builtins, are omitted;

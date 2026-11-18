@@ -18,3 +18,13 @@ bash_cv_dev_stdin=absent
 
 # libc_posix.cpp verifies native getcwd(NULL, 0) allocation.
 bash_cv_getcwd_malloc=yes
+
+# Tunix implements tcsetpgrp, tcgetpgrp and waitpid. The upstream cross probe
+# otherwise requires BSD wait3 on targets without a blanket _POSIX_VERSION.
+bash_cv_job_control_missing=present
+
+# Supplied by the installed Readline port in the package dependency sysroot.
+if test -n "$TUNIX_SYSROOT"; then
+    ac_cv_rl_prefix="$TUNIX_SYSROOT/usr"
+    ac_cv_rl_version=8.3
+fi

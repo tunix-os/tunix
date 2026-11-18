@@ -144,7 +144,7 @@ def exercise_busybox(qmp, serial):
 
 
 def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
-                       utilities=False, utilities_benchmark=False):
+                       utilities=False, utilities_benchmark=False, bash=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -153,6 +153,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
         ('sdk-compression', 'SDK compressed paging execution fork roundtrip passed'),
     ]
+    if bash:
+        commands = [('sdk-smoke', 'SDK packaged Bash passed')]
     if pressure:
         commands = [("sdk-pressure", "SDK pressure roundtrip passed:")]
     if coreutils:
@@ -579,6 +581,10 @@ def run(args):
                                 elif args.vim:
                                     import vim_fixture
                                     observed = vim_fixture.exercise(qmp, serial, uefi=args.uefi)
+                                elif args.bash_tools:
+                                    import bash_fixture
+                                    observed = exercise_sdk_shell(qmp, serial, bash=True)
+                                    observed += bash_fixture.exercise(qmp, serial)
                                 elif args.terminal_tools:
                                     import wave4_fixture
                                     observed = wave4_fixture.exercise(qmp, serial, uefi=args.uefi)
@@ -609,7 +615,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -892,6 +898,7 @@ if __name__ == '__main__':
     parser.add_argument('--utilities', action='store_true', help='run packaged archive/codec/text utilities')
     parser.add_argument('--sdk-smoke', action='store_true')
     parser.add_argument('--vim', action='store_true', help='run native Vim edit/display/job fixtures')
+    parser.add_argument('--bash-tools', action='store_true', help='exercise packaged Bash and its interactive terminal')
     parser.add_argument('--terminal-tools', action='store_true', help='run native curses/Readline/bc/zsh keyboard fixtures')
     parser.add_argument('--utilities-benchmark', action='store_true', help='matched codec and process-timer fixture with verified vCPU placement')
     parser.add_argument('--sdk-benchmark', action='store_true',
@@ -906,9 +913,9 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim)) > 1:
+    if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.vim or args.wave7_tools or args.storage_tools or args.tpkg_tools
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.wave7_tools or args.storage_tools or args.tpkg_tools
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

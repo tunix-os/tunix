@@ -2,6 +2,5 @@
 0002-tunix-wait-status.patch
 0003-tunix-termios.patch
 0004-minimal-config.patch
-0005-terminal-hostname.patch
 0006-native-runtime-profile.patch
 0007-private-getopt-header.patch

@@ -89,9 +89,8 @@ and publishes signed repository snapshots.
 
 The [native ports framework and C SDK](docs/ports.md) build selected packages
 against Tunix's static/shared libc. `make sdk` exports relocatable target tools,
-headers and libraries; `make port-build PORT=bash` builds the existing reduced
-Bash profile under `/usr`, and `make demo PORTS="bash"` adds it to the fresh root
-without selecting Bash as the interactive shell. `make test-sdk` and `test-sdk-uefi`
+headers and libraries. `make demo` includes [GNU Bash](docs/bash-port.md)
+with Readline, job control and loadable builtins at `/usr/bin/bash`. `make test-sdk` and `test-sdk-uefi`
 exercise real disk-installed SDK programs and loadable modules in Tunix.
 `make demo` includes [GNU coreutils](docs/coreutils-port.md) and the
 [archive/text utility profile](docs/archive-tools.md):

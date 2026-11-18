@@ -33,6 +33,8 @@ extern "C" void bash_tests() {
 value=hello
 [ "$value" = hello ]
 [ "$((6 * 7))" = 42 ]
+declare -A parameters=([shell]=bash)
+[[ ${parameters[shell]} == bash && abc =~ ^[a-z]+$ ]]
 answer() { printf '%s' "$1"; }
 [ "$(answer native)" = native ]
 for n in one two three; do case "$n" in one|two|three) :;; *) exit 8;; esac; done
@@ -71,9 +73,10 @@ kill -USR1 $$
 bash -c 'exit 0' &
 wait $!
 [ "$(printf '%(%F)T' 0)" = 1970-01-01 ]
-[ -z "${EPOCHSECONDS+x}" ]
-[ -z "${EPOCHREALTIME+x}" ]
-if printf '%(%F)T'; then exit 8; fi
+[ "$EPOCHSECONDS" -gt 0 ]
+[[ $EPOCHREALTIME == *.* ]]
+[ "$(printf '%(%Y)T' -1)" -ge 2020 ]
+[ "$(printf '%(%Y)T' -2)" -ge 2020 ]
 if printf x >/cannot-create; then exit 8; fi
 read -t 0.02 word && exit 8
 [ "$?" = 142 ]

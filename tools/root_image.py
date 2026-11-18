@@ -66,6 +66,10 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
             target.chmod(0o755)
     if shell == 'busybox':
         busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
+    # Provide the conventional interpreter path for packages installed now or
+    # later by tpkg. Explicit standalone Bash images already own /bin/bash.
+    if 'bin/bash' not in inventory:
+        (tree / 'bin/bash').symlink_to('../usr/bin/bash')
     # Disk-only conveniences are a superset of the recovery inventory.
     for name in ('getfacl', 'setfacl', 'root-demo'):
         shutil.copyfile(programs / (name + '.elf'), tree / 'bin' / name)
@@ -91,9 +95,16 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/network/interfaces').chmod(0o644)
     (tree / 'etc/network/resolver.conf').write_text(
         'nameserver 10.0.2.3\n' if network == 'user' else '# Static DNS policy; use ip dns load after editing.\n')
+    # Login Bash reads the system profile before the user's login files.
+    (tree / 'etc/profile').write_text(
+        'case $- in *i*)\n'
+        '    if [ -n "${BASH_VERSION-}" ] && [ -r /etc/bash.bashrc ]; then\n'
+        '        . /etc/bash.bashrc\n'
+        '    fi\n'
+        'esac\n')
     (tree / 'etc/hosts').write_text('127.0.0.1 localhost\n::1 localhost\n')
     (tree / 'etc/services').write_text('http 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
-    for path in ('etc/network/resolver.conf', 'etc/hosts', 'etc/services'):
+    for path in ('etc/network/resolver.conf', 'etc/profile', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
     (tree / 'etc/fstab').write_text(
         '# source target type options dump pass\n'

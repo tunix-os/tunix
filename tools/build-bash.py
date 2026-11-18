@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure/build the minimal native Bash port with Tunix-only target probes."""
+"""Configure/build the standalone recovery Bash port with Tunix-only target probes."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -14,11 +14,15 @@ import tempfile
 
 def run(command, **options):
     environment = dict(options.pop('env', os.environ))
-    # Tunix's BUILD_DIR and other command-line make variables must not override
-    # unrelated variables in upstream recursive Makefiles. Use our explicit jobs.
-    for name in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'MAKELEVEL'):
+    # Share the calling Make's jobserver, but keep Tunix's BUILD_DIR and
+    # other command-line overrides out of Bash's unrelated Makefiles.
+    flags = shlex.split(environment.get('MAKEFLAGS', ''))
+    if '--' in flags:
+        flags = flags[:flags.index('--')]
+    environment['MAKEFLAGS'] = shlex.join(f for f in flags if '=' not in f or f.startswith('--jobserver-auth='))
+    for name in ('MFLAGS', 'MAKEOVERRIDES'):
         environment.pop(name, None)
-    subprocess.run(command, check=True, env=environment, **options)
+    subprocess.run(command, check=True, env=environment, close_fds=False, **options)
 
 
 def main():
@@ -29,7 +33,7 @@ def main():
     parser.add_argument('--ar', default='gcc-ar')
     parser.add_argument('--ranlib', default='gcc-ranlib')
     parser.add_argument('--configure-only', action='store_true')
-    parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--jobs', type=int, help='parallelism for a standalone invocation')
     parser.add_argument('--sdk', type=Path, help='use an exported native SDK in static mode')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
@@ -43,7 +47,8 @@ def main():
             sdk_lock = resources.enter_context(sdk.with_name(sdk.name + '.lock').open('a'))
             fcntl.flock(sdk_lock, fcntl.LOCK_SH)
         run(['python3', str(root / 'tools/prepare-bash.py'), '--build-dir', str(build)])
-        patches = sorted((root / 'ports/bash/patches').glob('*.patch'))
+        series = root / 'ports/bash/patches/series'
+        patches = [series.parent / name for name in series.read_text().splitlines() if name]
         manifest = root / 'ports/bash/upstream.json'
         identity = hashlib.sha256(manifest.read_bytes() +
                                   b''.join(p.read_bytes() for p in patches)).hexdigest()
@@ -98,11 +103,12 @@ def main():
         triplet = subprocess.check_output(shlex.split(args.host_cc) + ['-dumpmachine'],
                                           text=True).strip()
         run([str(source / 'configure'), '--host=x86_64-unknown-tunix', '--build=' + triplet,
-             '--enable-minimal-config', '--disable-nls', '--disable-multibyte',
+             '--disable-readline', '--disable-history', '--disable-bang-history', '--disable-progcomp',
+             '--disable-process-substitution', '--disable-nls', '--disable-multibyte',
              '--without-bash-malloc', '--prefix=/usr'], cwd=output, env=environment)
         build_stamp.write_text(build_identity + '\n')
         if not args.configure_only:
-            run(['make', '-j' + str(args.jobs), 'bash'], cwd=output, env=environment)
+            run(['make', *(['-j' + str(args.jobs)] if args.jobs else []), 'bash'], cwd=output, env=environment)
 
 
 if __name__ == '__main__':

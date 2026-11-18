@@ -144,9 +144,8 @@ as build-host generators. Their outputs still pass the normal payload audit.
 
 The test runner must boot Tunix or invoke an existing guest harness. It must not
 execute a target binary on Linux. Missing test declarations are errors rather
-than successful empty tests. The existing Bash recipe retains its reduced static
-profile; it installs the executable, manual and license, excluding unsupported
-example loadable builtins. See [Bash's feature limits](bash-port.md).
+than successful empty tests. The [Bash package](bash-port.md) installs the dynamic shell, its native Readline
+dependency, startup settings, a loadable builtin, manual and license.
 
 Existing `bash-build` and `busybox-build` also accept `PORT_SDK=/absolute/sdk`
 to qualify their static profiles through the exported compiler. Their default

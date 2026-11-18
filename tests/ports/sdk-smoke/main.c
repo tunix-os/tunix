@@ -1,4 +1,6 @@
 #include <dlfcn.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -45,6 +47,45 @@ static unsigned long long now(void) {
     return clock_gettime(CLOCK_MONOTONIC, &time)
                ? 0
                : (unsigned long long)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
+/* Exercise Bash's synthetic /dev/tcp and /dev/udp names against real guest
+ * loopback sockets. Binding port zero keeps concurrent listeners independent. */
+static int bash_socket(int tcp) {
+    struct sockaddr_in v4 = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr_in6 v6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr* address = tcp ? (struct sockaddr*)&v6 : (struct sockaddr*)&v4;
+    socklen_t length = tcp ? sizeof(v6) : sizeof(v4);
+    int listener = socket(tcp ? AF_INET6 : AF_INET, (tcp ? SOCK_STREAM : SOCK_DGRAM) | SOCK_CLOEXEC, 0);
+    CHECK(listener >= 0 && !bind(listener, address, length) && !getsockname(listener, address, &length));
+    CHECK(!tcp || !listen(listener, 1));
+    char command[96];
+    snprintf(command, sizeof(command), "printf ping >/dev/%s/%s/%u",
+             tcp ? "tcp" : "udp", tcp ? "::1" : "127.0.0.1", ntohs(tcp ? v6.sin6_port : v4.sin_port));
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        execl("/usr/bin/bash", "bash", "-c", command, (char*)NULL);
+        _exit(74);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    struct pollfd ready = {listener, POLLIN, 0};
+    CHECK(poll(&ready, 1, 5000) == 1);
+    int fd = tcp ? accept(listener, NULL, NULL) : listener;
+    char bytes[5] = {0};
+    CHECK(fd >= 0);
+    size_t used = 0;
+    do {
+        ssize_t count = read(fd, bytes + used, sizeof(bytes) - used);
+        CHECK(count >= 0);
+        if (!count) break;
+        used += count;
+    } while (tcp && used < sizeof(bytes));
+    CHECK(used == 4 && !memcmp(bytes, "ping", 4));
+    if (tcp) close(fd);
+    close(listener);
+    return 0;
 }
 
 int main(void) {
@@ -156,6 +197,7 @@ int main(void) {
             _exit(74);
         }
         CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+        CHECK(!bash_socket(0) && !bash_socket(1));
         puts("SDK packaged Bash passed");
     }
     puts("SDK shared libc TLS fork IFUNC module passed");

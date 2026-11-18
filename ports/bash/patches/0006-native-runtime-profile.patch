@@ -1,177 +1,35 @@
 --- a/config-bot.h
 +++ b/config-bot.h
-@@ -194,3 +194,12 @@
+@@ -194,3 +194,10 @@
  
  /* If you don't want bash to provide a default mail file to check. */
  /* #undef DEFAULT_MAIL_DIRECTORY */
 +
 +#if defined (__tunix__)
-+/* Shell-private elapsed timing; never expose this as a libc realtime clock. */
-+struct timeval;
-+extern int sh_monotonic_time (struct timeval *, void *);
-+# define gettimeofday sh_monotonic_time
++/* Short here-documents fit one atomic pipe write. Longer ones use TMPDIR. */
 +# define HEREDOC_PIPESIZE 4096
 +# undef CAN_REDEFINE_GETENV
++# define SYS_BASHRC "/etc/bash.bashrc"
 +#endif
---- a/lib/sh/gettimeofday.c
-+++ b/lib/sh/gettimeofday.c
-@@ -26 +26,3 @@
--#if !defined (HAVE_GETTIMEOFDAY)
-+/* Tunix keeps this shell-private monotonic helper even when libc supplies
-+   a separate, correctly realtime gettimeofday. */
-+#if !defined (HAVE_GETTIMEOFDAY) || defined (__tunix__)
-@@ -120,10 +120,19 @@
+--- a/jobs.c
++++ b/jobs.c
+@@ -355,7 +355,7 @@
  
- #else /* !WINDOWS_NATIVE */
+ static char retcode_name_buffer[64];
  
-+#if defined (__tunix__)
-+  struct timespec now;
-+  if (clock_gettime (CLOCK_MONOTONIC, &now) < 0)
-+    return -1;
-+  tv->tv_sec = now.tv_sec;
-+  tv->tv_usec = now.tv_nsec / 1000;
-+  return 0;
-+#else
-   tv->tv_sec = (time_t) time ((time_t *)0);
-   tv->tv_usec = 0;
+-#if !defined (_POSIX_VERSION)
++#if !defined (_POSIX_VERSION) && !defined (__tunix__)
  
-   return 0;
-+#endif
- 
- #endif /* !WINDOWS_NATIVE */
- }
---- a/variables.c
-+++ b/variables.c
-@@ -1864,10 +1864,12 @@
-   INIT_DYNAMIC_VAR ("BASHPID", (char *)NULL, get_bashpid, null_assign);
-   VSETATTR (v, att_integer);
- 
-+#if !defined (__tunix__)
-   INIT_DYNAMIC_VAR ("EPOCHSECONDS", (char *)NULL, get_epochseconds, null_assign);
-   VSETATTR (v, att_regenerate);
-   INIT_DYNAMIC_VAR ("EPOCHREALTIME", (char *)NULL, get_epochrealtime, null_assign);
-   VSETATTR (v, att_regenerate);
-+#endif
- 
- #if defined (HISTORY)
-   INIT_DYNAMIC_VAR ("HISTCMD", (char *)NULL, get_histcmd, (sh_var_assign_func_t *)NULL);
---- a/builtins/printf.def
-+++ b/builtins/printf.def
-@@ -623,6 +623,14 @@
- 		/* argument is seconds since the epoch with special -1 and -2 */
- 		/* default argument is equivalent to -1; special case */
- 		arg = garglist ? getintmax () : -1;
-+#if defined (__tunix__)
-+                if (arg == -1 || arg == -2)
-+                  {
-+                    builtin_error (_("current wall time is not supported on Tunix"));
-+                    free (timefmt);
-+                    PRETURN (EXECUTION_FAILURE);
-+                  }
-+#endif
- 		if (arg == -1)
- 		  secs = NOW;		/* roughly date +%s */
- 		else if (arg == -2)
---- a/builtins/read.def
-+++ b/builtins/read.def
-@@ -513,7 +513,9 @@
-       read_timeout = shtimer_alloc ();
-       read_timeout->flags = SHTIMER_LONGJMP;
- 
--#if defined (HAVE_SELECT) || defined (HAVE_PSELECT)
-+#if defined (__tunix__)
-+      read_timeout->flags |= SHTIMER_SELECT;
-+#elif defined (HAVE_SELECT) || defined (HAVE_PSELECT)
-       read_timeout->flags |= (edit || posixly_correct) ? SHTIMER_ALARM : SHTIMER_SELECT;
- #else
-       read_timeout->flags |= SHTIMER_ALARM;
---- a/lib/sh/tmpfile.c
-+++ b/lib/sh/tmpfile.c
-@@ -58,6 +58,24 @@
- 
- extern pid_t dollar_dollar_pid;
- 
-+#if defined (__tunix__)
-+/* The embedded namespace is immutable. Never manufacture a temporary name
-+   that a caller could mistake for an exclusively created file. */
-+char *sh_mktmpname (const char *root, int flags) { errno = EROFS; return 0; }
-+int sh_mktmpfd (const char *root, int flags, char **name)
-+{
-+  if (name) *name = 0;
-+  errno = EROFS;
-+  return -1;
-+}
-+FILE *sh_mktmpfp (const char *root, int flags, char **name)
-+{
-+  if (name) *name = 0;
-+  errno = EROFS;
-+  return 0;
-+}
-+char *sh_mktmpdir (const char *root, int flags) { errno = EROFS; return 0; }
-+#else
- static int tmpunlink (const char *);
- 
- static char *get_sys_tmpdir (void);
-@@ -353,3 +371,5 @@
-   return (filename);
- #endif /* !USE_MKDTEMP */
- }
-+
-+#endif /* __tunix__ */
---- a/lib/sh/anonfile.c
-+++ b/lib/sh/anonfile.c
-@@ -115,6 +115,11 @@
- {
-   int r;
- 
-+#if defined (__tunix__)
-+  errno = EROFS;
-+  r = -1;
-+#else
-   r = unlink (fn);
-+#endif
-   return r;
- }
---- a/lib/sh/rename.c
-+++ b/lib/sh/rename.c
-@@ -41,6 +41,10 @@
- int
- rename (const char *from, const char *to)
- {
-+#if defined (__tunix__)
-+  errno = EROFS;
-+  return -1;
-+#else
-   struct stat fb, tb;
- 
-   if (stat (from, &fb) < 0)
-@@ -71,5 +75,6 @@
-     }
- 
-   return (0);
-+#endif
- }
- #endif /* !HAVE_RENAME */
---- a/redir.c
-+++ b/redir.c
-@@ -510,6 +510,12 @@
+ /* These are definitions to map POSIX 1003.1 functions onto existing BSD
+    library functions and system calls. */
+--- a/builtins/enable.def
++++ b/builtins/enable.def
+@@ -351,7 +351,7 @@
+ #define RTLD_LAZY 1
  #endif
  
- use_tempfile:
-+#if defined (__tunix__)
-+  if (document != redirectee->word)
-+    free (document);
-+  errno = EROFS;
-+  return -1;
-+#else
- 
-   /* TAG: use anonfiles here in a future version. */
-   fd = sh_mktmpfd ("sh-thd", MT_USERANDOM|MT_USETMPDIR, &filename);
-@@ -587,6 +593,7 @@
- 
-   fchmod (fd2, S_IRUSR);
-   return (fd2);
-+#endif
- }
- 
- #define RF_DEVFD	1
+-#if defined (_AIX)
++#if defined (_AIX) || defined (__tunix__)
+ #  define DLFLAGS (RTLD_NOW|RTLD_GLOBAL)
+ #else
+ #  define DLFLAGS RTLD_LAZY

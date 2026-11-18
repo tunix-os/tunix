@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory() as name:
     autologin = directory / 'autologin-tree'
     module.stage_tree(programs, autologin, shell='busybox', login='autologin')
     assert (autologin / 'etc/login.conf').read_text() == 'mode=autologin\n'
+    assert (autologin / 'bin/bash').readlink() == Path('../usr/bin/bash')
     assert not (autologin / 'etc/tunix-users/firstboot').exists()
     assert (autologin / 'etc/shadow').stat().st_mode & 0o777 == 0o600
     image = directory / 'root.img'

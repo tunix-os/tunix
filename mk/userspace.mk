@@ -188,9 +188,9 @@ native-libc: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o
 .PHONY: bash-configure bash-build
 PORT_SDK ?=
 bash-configure: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)") --configure-only
+	+$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)") --configure-only
 bash-build: native-libc
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)")
+	+$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)" $(if $(PORT_SDK),--sdk "$(PORT_SDK)")
 
 -include $(BUILD_DIR)/userspace/tests/libc_posix.d
 
@@ -198,19 +198,19 @@ bash-build: native-libc
 # the host or treat this as kernel/terminal integration coverage.
 .PHONY: test-bash-support
 test-bash-support: bash-configure
-	rm -f "$(BUILD_DIR)/ports/bash-native-build/lib/sh/shtty.o" "$(BUILD_DIR)/ports/bash-native-build/lib/sh/oslib.o"
-	env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u MAKELEVEL $(MAKE) -C "$(BUILD_DIR)/ports/bash-native-build/lib/sh" shtty.o oslib.o
+	rm -f "$(BUILD_DIR)/ports/bash-native-build/lib/sh/shtty.o"
+	env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u MAKELEVEL $(MAKE) -C "$(BUILD_DIR)/ports/bash-native-build/lib/sh" shtty.o
 	$(PYTHON) tools/native-cc.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" -c tests/bash_support_test.c -o "$(BUILD_DIR)/ports/bash-support-test.o"
-	$(HOST_CXX) -Wl,--gc-sections -o "$(BUILD_DIR)/ports/bash-support-test" "$(BUILD_DIR)/ports/bash-support-test.o" "$(BUILD_DIR)/ports/bash-native-build/lib/sh/shtty.o" "$(BUILD_DIR)/ports/bash-native-build/lib/sh/oslib.o"
+	$(HOST_CXX) -Wl,--gc-sections -o "$(BUILD_DIR)/ports/bash-support-test" "$(BUILD_DIR)/ports/bash-support-test.o" "$(BUILD_DIR)/ports/bash-native-build/lib/sh/shtty.o"
 	"$(BUILD_DIR)/ports/bash-support-test"
-	@echo 'PASS: native Bash terminal helpers and hostname buffer bounds (hosted)'
+	@echo 'PASS: native Bash terminal mode helpers (hosted)'
 
 $(USER_TIME_OBJECTS): USER_CFLAGS += -Wno-implicit-fallthrough
 
 -include $(BUILD_DIR)/userspace/tests/libc_time.d
 
-$(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o tools/build-bash.py tools/native-cc.py tools/prepare-bash.py ports/bash/upstream.json ports/bash/config.site $(wildcard ports/bash/patches/*.patch) userspace/linker.ld
-	$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
+$(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/userspace/libc/entry.o tools/build-bash.py tools/native-cc.py tools/prepare-bash.py ports/bash/upstream.json ports/bash/config.site ports/bash/patches/series $(wildcard ports/bash/patches/*.patch) userspace/linker.ld
+	+$(PYTHON) tools/build-bash.py --build-dir "$(BUILD_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 	$(CROSS)objcopy --strip-debug "$(BUILD_DIR)/ports/bash-native-build/bash" "$@"
 
 -include $(BUILD_DIR)/userspace/tests/bash.d

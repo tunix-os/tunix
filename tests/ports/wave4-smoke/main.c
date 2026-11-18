@@ -169,7 +169,10 @@ static void basic(void) {
     CHECK(strstr(output, "supports FIFOs") && !strstr(output, "/proc/self/fd"));
     CHECK(!execute_status("/usr/bin/zsh", "-fc", "print unsupported >(/bin/cat)", -1));
     CHECK(strstr(output, "supports FIFOs"));
-    CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/system; [[ $errnos[22] == EINVAL ]] || exit 1; zsystem supports flock && exit 2; syserror EINVAL"));
+    CHECK(!execute("/usr/bin/zsh", "-fc", "zmodload zsh/system; [[ $errnos[22] == EINVAL ]] || exit 1; "
+                   "zsystem supports flock && : >/tmp/wave4-lock && "
+                   "zsystem flock -f lockfd /tmp/wave4-lock && zsystem flock -u $lockfd || exit 2; "
+                   "syserror EINVAL"));
     CHECK(strstr(output, "Invalid argument"));
     CHECK(!setenv("BC_LINE_LENGTH", "0", 1));
     FILE* script = fopen("/home/wave4.bc", "w");

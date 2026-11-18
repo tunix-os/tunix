@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--coreutils', action='store_true')
     parser.add_argument('--utilities', action='store_true')
     parser.add_argument('--utilities-benchmark', action='store_true')
+    parser.add_argument('--bash-tools', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
@@ -32,7 +33,7 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools, args.tpkg_tools)) > 1:
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools, args.tpkg_tools)) > 1:
         parser.error('select one guest fixture')
     build = args.build_dir.resolve()
     if args.coreutils:
@@ -104,7 +105,9 @@ def main():
                               packages=overlay, size_mb=512)
     else:
         root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
-                          packages=build / 'ports-root', size_mb=512 if args.terminal_tools or args.vim else 256)
+                          packages=build / 'ports-root',
+                          fixture_files=[('tests/bash-port.sh', 'tmp/bash-port.sh')] if args.bash_tools else (),
+                          size_mb=512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
                     '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),
@@ -115,16 +118,13 @@ def main():
                     *(['--sdk-pressure', '--memory-mib', '256'] if args.pressure else []),
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--utilities'] if args.utilities else []),
+                    *(['--bash-tools'] if args.bash_tools else []),
                     *(['--terminal-tools'] if args.terminal_tools else []),
                     *(['--wave7-tools'] if args.wave7_tools else []),
                     *(['--storage-tools'] if args.storage_tools else []),
                     *(['--vim'] if args.vim else []),
                     *(['--utilities-benchmark', '--vcpu-pins', args.vcpu_pins,
                        '--helper-cpus', args.helper_cpus] if args.utilities_benchmark else [])], check=True)
-    if (build / 'ports-root/usr/bin/bash').exists():
-        serial = next((vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')).glob('*.serial'))
-        if 'SDK packaged Bash passed' not in serial.read_text():
-            raise RuntimeError('packaged Bash was not qualified by the guest')
 
 
 if __name__ == '__main__':

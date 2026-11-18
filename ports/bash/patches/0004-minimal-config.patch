@@ -79,3 +79,14 @@
  int
  netopen (char *path)
  {
+--- a/bashline.c
++++ b/bashline.c
+@@ -4142,7 +4142,7 @@
+ 	}
+     }
+ #else
+-    rl_point++:
++    rl_point++;
+ #endif
+   return point;
+ }

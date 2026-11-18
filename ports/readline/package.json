@@ -1,6 +1,7 @@
 {
   "version": 1,
   "package_version": "8.3",
+  "package_revision": 1,
   "name": "readline",
   "source": {
     "kind": "archive",

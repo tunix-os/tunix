@@ -2,18 +2,84 @@
   "version": 1,
   "package_version": "5.3.20",
   "name": "bash",
-  "source": {"kind": "archive", "metadata": "upstream.json"},
+  "source": {
+    "kind": "archive",
+    "metadata": "upstream.json"
+  },
   "build_system": "configure",
-  "host_tools": ["make", "patch", "gcc"],
-  "host_cflags": ["-std=gnu11"],
-  "dependencies": [],
-  "configure_args": ["--enable-minimal-config", "--disable-nls", "--disable-multibyte", "--without-bash-malloc"],
-  "ldflags": ["-static-pie"],
-  "install_files": [
-    {"from": "bash", "to": "usr/bin/bash", "mode": "755"},
-    {"from": "doc/bash.1", "source": true, "to": "usr/share/man/man1/bash.1"},
-    {"from": "COPYING", "source": true, "to": "usr/share/licenses/bash/COPYING"}
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
   ],
-  "test_dependencies": ["sdk-smoke"],
-  "guest_test": ["python3", "tools/sdk_guest_test.py", "--build-dir", "{build}"]
+  "host_cflags": [
+    "-std=gnu11"
+  ],
+  "dependencies": [
+    "readline"
+  ],
+  "configure_args": [
+    "--with-installed-readline",
+    "--with-curses",
+    "--enable-net-redirections",
+    "--disable-process-substitution",
+    "--disable-nls",
+    "--disable-multibyte",
+    "--without-bash-malloc"
+  ],
+  "ldflags": [
+    "-Wl,--export-dynamic"
+  ],
+  "install_files": [
+    {
+      "from": "bash",
+      "to": "usr/bin/bash",
+      "mode": "755"
+    },
+    {
+      "from": "doc/bash.1",
+      "source": true,
+      "to": "usr/share/man/man1/bash.1"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/bash/COPYING"
+    }
+  ],
+  "test_dependencies": [
+    "sdk-smoke"
+  ],
+  "guest_test": [
+    "python3",
+    "tools/sdk_guest_test.py",
+    "--build-dir",
+    "{build}",
+    "--bash-tools"
+  ],
+  "package_revision": 1,
+  "make_args": [
+    "bash"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/bash.bashrc",
+      "{destdir}/etc/bash.bashrc"
+    ],
+    [
+      "make",
+      "-C",
+      "examples/loadables",
+      "basename"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{output}/examples/loadables/basename",
+      "{destdir}/usr/lib/bash/basename"
+    ]
+  ]
 }
