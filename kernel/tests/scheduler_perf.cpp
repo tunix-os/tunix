@@ -1,4 +1,5 @@
 #include <kernel/performance.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/wait.hpp>
@@ -16,6 +17,11 @@ namespace {
 constexpr auto color = console::Color::light_gray;
 constexpr unsigned repetitions = 4; // First repetition warms each workload.
 constexpr uint64_t duration = 200000000;
+
+// One benchmark coordinator runs these cases sequentially. Each case overwrites
+// its active rows before reading them. Keep the max-CPU snapshots off its stack.
+thread::RunStatistics results[x86::max_cpus * 2];
+thread::SchedulerStatistics before[x86::max_cpus], after[x86::max_cpus];
 
 void require(bool condition, unsigned line = __builtin_LINE()) {
     if (!condition) {
@@ -144,9 +150,6 @@ void load(const char* name, unsigned kind, unsigned sample) {
     const unsigned count = kind == 0 || kind == 3 || kind == 5 ? 4 : cpus * 2;
     thread::Thread* tasks[x86::max_cpus * 2]{};
     Work work[x86::max_cpus * 2]{};
-    thread::RunStatistics results[x86::max_cpus * 2]{};
-    thread::SchedulerStatistics before[x86::max_cpus];
-    thread::SchedulerStatistics after[x86::max_cpus];
     thread::Completion gate;
     uint64_t end = 0;
     process::Process* owners[2]{};
@@ -288,7 +291,6 @@ void ping_worker(void* pointer) {
 void handoff(const char* name, unsigned target, unsigned sample) {
     Ping ping;
     thread::Thread* tasks[2];
-    thread::RunStatistics results[2];
     for (unsigned i = 0; i < 2; ++i) {
         ping.sides[i].ping = &ping;
         ping.sides[i].index = i;
@@ -296,7 +298,6 @@ void handoff(const char* name, unsigned target, unsigned sample) {
         tasks[i] = thread::create(ping_worker, &ping.sides[i], {ping.sides[i].cpu});
         require(tasks[i]);
     }
-    thread::SchedulerStatistics before[x86::max_cpus], after[x86::max_cpus];
     counters(before);
     ping.sent = clock::now();
     ping.start.signal();
@@ -381,7 +382,6 @@ void fan_in(unsigned sample) {
     require(allocation.base);
     auto& fan = *new (allocation.base) FanIn;
     thread::Thread* tasks[x86::max_cpus + 1];
-    thread::RunStatistics results[x86::max_cpus + 1];
     const auto cpus = smp::online_count();
     for (unsigned i = 0; i < cpus; ++i) {
         auto& p = fan.producers[i];
@@ -392,7 +392,6 @@ void fan_in(unsigned sample) {
     }
     tasks[cpus] = thread::create(consume, &fan, {0});
     require(tasks[cpus]);
-    thread::SchedulerStatistics before[x86::max_cpus], after[x86::max_cpus];
     counters(before);
     fan.gate.signal();
     for (unsigned i = 0; i <= cpus; ++i)
@@ -417,6 +416,234 @@ void fan_in(unsigned sample) {
 }
 #endif
 
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_EXTENDED
+// Keep the coordinator on CPU 0 until both source siblings are executing.
+// Once it parks, either worker may use CPU 0 and neither yields voluntarily.
+struct SpreadWork {
+    unsigned source;
+    uint64_t release, first, operations, checksum;
+    bool ready;
+};
+
+void spread_worker(void* arg) {
+    auto& w = *static_cast<SpreadWork*>(arg);
+    require(thread::set_affinity(*thread::current(), (1ull << w.source) | 1));
+    __atomic_store_n(&w.ready, true, __ATOMIC_RELEASE);
+    uint64_t start;
+    while (!(start = __atomic_load_n(&w.release, __ATOMIC_ACQUIRE)))
+        x86::pause();
+    uint64_t sum = 1;
+    while (clock::now() < start + duration) {
+        if (!w.first && !x86::current_cpu().id.value)
+            w.first = clock::now() - start;
+        for (unsigned i = 0; i < 256; ++i) {
+            sum ^= sum << 13;
+            sum ^= sum >> 7;
+            sum ^= sum << 17;
+        }
+        w.operations += 256;
+    }
+    w.checksum = sum;
+}
+
+void spread(unsigned mode, unsigned sample, unsigned a, unsigned b, bool periodic) {
+    tunix_sysctl_request r{};
+    r.version = TUNIX_SYSCTL_VERSION;
+    r.bytes = sizeof(r);
+    r.operation = TU_SYSCTL_WRITE;
+    __builtin_memcpy(r.name, "kern.sched.smt", sizeof("kern.sched.smt"));
+    r.value = mode;
+    require(!tuning::control(r));
+    SpreadWork work[2]{};
+    thread::Thread* tasks[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        work[i].source = i ? b : a;
+        tasks[i] = thread::create(spread_worker, &work[i], {work[i].source});
+        require(tasks[i]);
+    }
+    auto timeout = clock::now() + 1000000000;
+    for (auto& w : work)
+        while (!__atomic_load_n(&w.ready, __ATOMIC_ACQUIRE)) {
+            require(clock::now() < timeout);
+            x86::pause();
+        }
+    counters(before);
+    const auto start = clock::now();
+    for (auto& w : work)
+        __atomic_store_n(&w.release, start, __ATOMIC_RELEASE);
+    uint64_t worst = 0;
+    if (periodic) {
+        // A small foreground timer competes with workers for the newly free core.
+        for (unsigned i = 1; i <= 20; ++i) {
+            const auto deadline = start + i * 8333333ull;
+            require(thread::sleep_until(deadline));
+            const auto late = clock::now() - deadline;
+            if (late > worst)
+                worst = late;
+        }
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        finish(*tasks[i], results[i]);
+        require(work[i].checksum && thread::reap(*tasks[i]));
+    }
+    counters(after);
+    uint64_t ipis = 0;
+    for (unsigned i = 0; i < smp::online_count(); ++i)
+        ipis += after[i].remote_ipis - before[i].remote_ipis;
+    const auto x = work[0].first, y = work[1].first;
+    console::printf(color, "smt-spread sample=%u mode=%u first_ns=%u ops=%u migrations=%u ipis=%u periodic=%u worst_ns=%u\n",
+                    uint64_t(sample), uint64_t(mode), x && y ? (x < y ? x : y) : x | y,
+                    work[0].operations + work[1].operations, results[0].migrations + results[1].migrations, ipis, uint64_t(periodic), worst);
+}
+#endif
+
+#if TUNIX_SCHED_EXTENDED
+// One dependent read per cache line. A shared table fits one 9950X L2;
+// two distinct tables exceed it. Private trials keep the access pattern.
+struct alignas(64) CacheLine {
+    unsigned next;
+};
+constexpr unsigned table_lines = 12288;
+
+struct alignas(64) PairWorker {
+    const CacheLine* table;
+    unsigned cursor;
+    thread::Completion* gate;
+    const uint64_t* start;
+    uint64_t operations;
+    unsigned first_cpu_plus_one;
+};
+
+void pair_worker(void* arg) {
+    auto& w = *static_cast<PairWorker*>(arg);
+    __atomic_store_n(&w.first_cpu_plus_one, x86::current_cpu().id.value + 1, __ATOMIC_RELEASE);
+    if (w.gate)
+        require(w.gate->wait() == thread::WaitResult::ready);
+    else
+        while (!__atomic_load_n(w.start, __ATOMIC_ACQUIRE))
+            x86::pause();
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        const auto end = *w.start + phase * 1000000000ull;
+        uint64_t ops = 0;
+        while (clock::now() < end) {
+            for (unsigned i = 0; i < 256; ++i)
+                w.cursor = w.table[w.cursor].next;
+            ops += 256;
+        }
+        w.operations = ops;
+    }
+}
+
+bool pair_topology() {
+    if (smp::online_count() != 8)
+        return false;
+    for (unsigned cpu = 0; cpu < 8; ++cpu) {
+        const auto t = x86::topology::get(cpu);
+        if (!t.core_known || !t.cache_known || t.llc != 255 ||
+            t.siblings != (3ull << (cpu & ~1u)))
+            return false;
+    }
+    return true;
+}
+
+void pair_trials(bool automatic) {
+    process::Process* owners[4];
+    for (auto& owner : owners) {
+        owner = process::create_kernel("pair-benchmark");
+        require(owner);
+    }
+    memory::PageAllocation tables[8];
+    for (unsigned t = 0; t < 8; ++t) {
+        tables[t] = memory::allocate_pages(table_lines * sizeof(CacheLine) / 4096);
+        require(tables[t].base);
+        auto* lines = static_cast<CacheLine*>(tables[t].base);
+        lines[0].next = 0;
+        unsigned random = 314159 + t;
+        for (unsigned i = 1; i < table_lines; ++i) {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            const auto prev = random % i;
+            lines[i].next = lines[prev].next;
+            lines[prev].next = i;
+        }
+    }
+
+    for (unsigned trial = 0; trial < 16; ++trial) {
+        const bool paired = (trial % 4 == 0 || trial % 4 == 3);
+        const bool shared = (trial / 4) % 2 == 0;
+        thread::Completion gate;
+        uint64_t start = 0;
+        if (automatic) {
+            tunix_sysctl_request request{};
+            request.version = TUNIX_SYSCTL_VERSION;
+            request.bytes = sizeof(request);
+            request.operation = TU_SYSCTL_WRITE;
+            __builtin_memcpy(request.name, "kern.sched.smt_process", sizeof("kern.sched.smt_process"));
+            request.value = paired;
+            require(!tuning::control(request));
+        }
+        PairWorker work[8]{};
+        thread::Thread* tasks[8];
+        // Start one anchor per core. Present the second threads in rotated
+        // group order so first-fit placement does not accidentally pair them.
+        constexpr unsigned order[] = {0, 2, 4, 6, 3, 5, 7, 1};
+        for (unsigned n = 0; n < 8; ++n) {
+            const unsigned i = automatic ? order[n] : n;
+            const unsigned group = i / 2;
+            // Move only the second thread of each pair to the next core.
+            const auto cpu = paired || !(i & 1) ? i : (i + 2) % 8;
+            work[i] = {static_cast<CacheLine*>(tables[shared ? group : i].base),
+                       1723 * i, automatic ? nullptr : &gate, &start, 0, 0};
+            if (automatic && (i & 1)) {
+                tasks[i] = thread::create_suspended(*owners[group], pair_worker, &work[i]);
+                require(tasks[i] && thread::set_affinity(*tasks[i], 0xaa) && thread::start(*tasks[i]));
+            } else {
+                tasks[i] = thread::create(*owners[group], pair_worker, &work[i], {cpu});
+                require(tasks[i]);
+            }
+            if (automatic) {
+                const auto limit = clock::now() + 1000000000;
+                while (!__atomic_load_n(&work[i].first_cpu_plus_one, __ATOMIC_ACQUIRE)) {
+                    require(clock::now() < limit);
+                    thread::yield();
+                }
+            }
+        }
+        __atomic_store_n(&start, clock::now() + 100000000, __ATOMIC_RELEASE); // Warm each table.
+        gate.signal();
+        uint64_t lateness[119];
+        for (unsigned i = 0; i < 119; ++i) {
+            const auto due = start + (i + 1ull) * 1000000000 / 120;
+            require(thread::sleep_until(due));
+            const auto late = clock::now() - due;
+            unsigned j = i;
+            while (j && lateness[j - 1] > late) {
+                lateness[j] = lateness[j - 1];
+                --j;
+            }
+            lateness[j] = late;
+        }
+        uint64_t ops = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            finish(*tasks[i], results[i]);
+            require(work[i].operations && work[i].cursor < table_lines && thread::reap(*tasks[i]));
+            ops += work[i].operations;
+        }
+        unsigned matches = 0;
+        for (unsigned i = 1; i < 8; i += 2)
+            matches += work[i].first_cpu_plus_one == i + 1;
+        console::printf(color, "%s trial=%u paired=%u shared=%u ops=%u p99_ns=%u max_ns=%u matches=%u\n",
+                        automatic ? "smt-placement" : "smt-pair", uint64_t(trial), uint64_t(paired),
+                        uint64_t(shared), ops, lateness[117], lateness[118], uint64_t(matches));
+    }
+    for (auto& table : tables)
+        require(memory::free_pages(table));
+    for (auto* owner : owners)
+        require(process::destroy(*owner));
+}
+#endif
+
 void run(void*) {
     console::write("sched-bench: placement checkpoint\n");
     require(thread::sleep_until(clock::now() + 1000000000));
@@ -429,12 +656,12 @@ void run(void*) {
 #endif
     console::printf(
         color,
-        "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u topology=%u group_llc=%u extended=%u streaming_seq=1\n",
+        "sched-bench-config policy=%s cpus=%u samples=%u warmup=1 protect_ns=%u topology=%u group_llc=%u extended=%u streaming_seq=1 smt_handoff=1 smt_spread=%u\n",
         policy, uint64_t(smp::online_count()), uint64_t(repetitions - 1),
         uint64_t((TUNIX_SCHED_EEVDF || TUNIX_SCHED_SHARED) ? TUNIX_SCHED_PROTECT_NS : 0),
         uint64_t(TUNIX_SCHED_TOPOLOGY), uint64_t(TUNIX_SCHED_GROUP_LLC),
-        uint64_t(TUNIX_SCHED_EXTENDED));
-    unsigned same = UINT32_MAX, other = UINT32_MAX;
+        uint64_t(TUNIX_SCHED_EXTENDED), uint64_t(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_EXTENDED));
+    unsigned sibling = UINT32_MAX, same = UINT32_MAX, other = UINT32_MAX;
     const auto first = x86::topology::get(0);
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
         const auto group = x86::topology::get(cpu);
@@ -442,11 +669,30 @@ void run(void*) {
                         group.siblings, group.llc, uint64_t(group.cache_known));
         if (!cpu || !first.cache_known || !group.cache_known)
             continue;
+        if (first.siblings & (1ull << cpu))
+            sibling = cpu;
         if ((first.llc & (1ull << cpu)) && !(first.siblings & (1ull << cpu)))
             same = cpu;
         if (!(first.llc & (1ull << cpu)))
             other = cpu;
     }
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_EXTENDED
+    if (same != UINT32_MAX && sibling != UINT32_MAX) {
+        auto twin = x86::topology::get(same).siblings & ~(1ull << same);
+        if (twin)
+            for (unsigned i = 0; i < 16; ++i)
+                spread(i % 4 == 1 || i % 4 == 2 ? 2 : 1, i, same, __builtin_ctzll(twin), i >= 8);
+        // The last control trial restores the default before the other cases.
+    }
+#endif
+#if TUNIX_SCHED_EXTENDED
+    if (pair_topology()) {
+        pair_trials(false);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY
+        pair_trials(true);
+#endif
+    }
+#endif
     for (unsigned sample = 0; sample < repetitions; ++sample) {
         load("pinned", 0, sample);
         load("balanced", 1, sample);
@@ -464,6 +710,8 @@ void run(void*) {
         fan_in(sample);
 #endif
         handoff("same-cpu", 0, sample);
+        if (sibling != UINT32_MAX)
+            handoff("same-core", sibling, sample);
         if (same != UINT32_MAX)
             handoff("same-llc", same, sample);
         if (other != UINT32_MAX)

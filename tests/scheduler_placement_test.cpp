@@ -14,6 +14,33 @@ int main() {
     assert(place(cpus, 4, 15, 12, 3) == 3);
     cpus[2].load = cpus[3].load = 3;
     assert(place(cpus, 4, 15, 12, 3) == 0);
+    // Four busy physical cores, each with an open sibling. Process 42 is
+    // running on CPU 4, so a new partner should select CPU 5 among the ties.
+    PlacementCpu cores[8]{};
+    for (unsigned cpu = 0; cpu < 8; ++cpu)
+        cores[cpu] = {unsigned(!(cpu & 1)), 3ull << (cpu & ~1u)};
+    auto partner = [](unsigned cpu) { return cpu == 5; };
+    auto choose = [&](uint64_t allowed, uint64_t locality, unsigned previous, uint64_t llc) {
+        auto best = place(cores, 8, allowed, locality, previous);
+        return pair_on_tie(cores, 8, allowed, llc, previous, best, partner);
+    };
+    assert(choose(0xaa, 255, 0, 255) == 5);
+    assert(choose(0xaa, 255, 7, 255) == 7); // Existing last CPU wins.
+    assert(choose(0x8a, 255, 0, 255) == 1); // Affinity excludes CPU 5.
+    assert(choose(0xaa, 15, 0, 15) == 1);   // Preserve the chosen LLC.
+    cores[2].load = 0;
+    assert(choose(0xaa, 255, 0, 255) == 3); // Whole idle core wins.
+    cores[2].load = 1;
+    for (unsigned cpu = 1; cpu < 8; cpu += 2)
+        cores[cpu].load = 2;
+    assert(choose(0xaa, 255, 0, 255) == 5); // Equal busy queues too.
+    cores[5].load = 3;
+    assert(choose(0xaa, 255, 0, 255) == 1);
+    auto only_core_two_idle = [](unsigned cpu) { return cpu >= 2; };
+    assert(prefer_idle_core(2, 1, 15, only_core_two_idle));
+    assert(!prefer_idle_core(2, 1, 3, only_core_two_idle)); // Across LLCs.
+    assert(!prefer_idle_core(1, 2, 15, only_core_two_idle));
+    assert(!prefer_idle_core(3, 2, 15, only_core_two_idle)); // Preserve a tie.
     auto siblings = [&](unsigned cpu) { return cpus[cpu].siblings; };
     auto busy = [&](unsigned cpu) { return cpus[cpu].load > 0; };
     cpus[1].load = cpus[2].load = 0;

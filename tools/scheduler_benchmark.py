@@ -19,7 +19,7 @@ EXTENDED = {'weighted', 'sustained', 'group-shared', 'streaming', 'affinity-chur
 def parse(output, cpus, policy="fifo", protect_ns=0):
     records = {}
     for line in SGR.sub('', output).splitlines():
-        if not line.startswith(('sched-bench-config ', 'sched-topology ', 'sched-case ',
+        if not line.startswith(('smt-placement ', 'smt-pair ', 'smt-spread ', 'sched-bench-config ', 'sched-topology ', 'sched-case ',
                                 'sched-task ', 'sched-hist ', 'sched-cpu ', 'sched-latency ')):
             continue
         kind, *fields = line.split()
@@ -54,11 +54,39 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
             if any(mask & (1 << p['cpu']) and p[field] != mask for p in topology):
                 raise ValueError('asymmetric guest topology')
     first = topology[0]
+    siblings = [p['cpu'] for p in topology if p['cpu'] and p['known'] and first['known'] and
+               first['siblings'] & (1 << p['cpu'])]
     same = [p['cpu'] for p in topology if p['known'] and first['known'] and
             first['llc'] & (1 << p['cpu']) and not first['siblings'] & (1 << p['cpu'])]
     other = [p['cpu'] for p in topology if p['known'] and first['known'] and
              not first['llc'] & (1 << p['cpu'])]
+    for kind in ('smt-pair', 'smt-placement'):
+        pairs = records.get(kind, [])
+        if not pairs:
+            continue
+        if (len(pairs) != 16 or cpus != 8 or not config.get('extended')
+                or any(row['llc'] != 255 or row['siblings'] != 3 << (row['cpu'] & ~1)
+                       for row in topology)):
+            raise ValueError('incomplete SMT pairing trials or incompatible topology')
+        for i, row in enumerate(pairs):
+            if (row['trial'] != i or row['paired'] != int(i % 4 in (0, 3))
+                    or row['shared'] != int(i // 4 % 2 == 0) or not row['ops']
+                    or row['max_ns'] < row['p99_ns']
+                    or (kind == 'smt-placement' and row['matches'] > 4)):
+                raise ValueError('invalid SMT pairing trial')
+    spread = records.get('smt-spread', [])
+    if config.get('smt_spread') and siblings and same and topology[same[-1]]['siblings'].bit_count() > 1:
+        if len(spread) != 16:
+            raise ValueError('incomplete SMT spread trials')
+        for i, row in enumerate(spread):
+            if (row['sample'] != i or row['mode'] != (2 if i % 4 in (1, 2) else 1)
+                    or row['periodic'] != int(i >= 8) or not row['ops']):
+                raise ValueError('invalid SMT spread trial')
     names = loads | {'same-cpu'} | ({'same-llc'} if same else set()) | ({'cross-llc'} if other else set())
+    # Older benchmark images omit the dedicated sibling handoff.
+    if siblings and (config.get('smt_handoff', 0) or
+                     any(r['name'] == 'same-core' for r in records.get('sched-case', []))):
+        names.add('same-core')
     if config.get('extended', 0):
         names.add('fan-in')
     cases = records.get('sched-case', [])
@@ -128,7 +156,7 @@ def parse(output, cpus, policy="fifo", protect_ns=0):
         else:
             target = case['target']
             if (name == 'same-cpu' and target != 0 or name == 'same-llc' and target not in same or
-                    name == 'cross-llc' and target not in other):
+                    name == 'same-core' and target not in siblings or name == 'cross-llc' and target not in other):
                 raise ValueError('handoff target contradicts guest topology')
             if len(latencies) != 254 or any(r['task'] not in (0, 1) or r['ns'] < 0 for r in latencies):
                 raise ValueError('invalid handoff samples')

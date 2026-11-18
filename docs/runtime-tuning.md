@@ -36,9 +36,11 @@ authorized caller explicitly reapplies policy.
 | `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
 | `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
-| `kern.sched.request_ns` | 5000000; 250000–20000000 ns | CPU-local EEVDF initial and future request length. A change takes effect at renewal. This and the next two controls are read-only under FIFO and shared-LLC EEVDF. |
+| `kern.sched.request_ns` | 5000000; 250000–20000000 ns | CPU-local EEVDF initial and future request length. A change takes effect at renewal. This and the next four controls are read-only under FIFO and shared-LLC EEVDF. |
 | `kern.sched.short_bursts` | 0; boolean | Experiment: cap the next request at 1 ms when the previous completed CPU burst and the current burst are both under 1 ms. |
 | `kern.sched.idle_wake` | 0; boolean | Experiment: off-stack untimed wake on an allowed idle physical core in the same LLC when its owner is busy. |
+| `kern.sched.smt` | 1; 0–2 | CPU-local EEVDF with LLC assistance. 0 uses ordinary peer ordering, 1 breaks idle push ties in favor of an empty physical core, and 2 also enables experimental idle-core reschedule requests. |
+| `kern.sched.smt_process` | 1; boolean | With topology-aware CPU-local EEVDF, LLC assistance and nonzero `kern.sched.smt`, prefer a running same-process sibling on an otherwise tied destination. Applies on future placement decisions. |
 | `vm.image_maps`, `vm.image_shared_faults`, `vm.image_private_faults`, `vm.image_cow_faults` | Read-only, initially 0 | Successful library reservations and cache-backed/private image fills/COW copies; [interpretation and limits](runtime-loader.md#demand-paged-images). These count events, not unique physical RAM |
 | `vm.image_reclaim` | 1; 0–1 | Enables opportunistic removal of clean image PTEs; sampled per revocation. In-flight work may finish after a change |
 | `vm.image_reclaim_age` | 1; 0–1 | Accessed-bit second chances for aged image reclaim. Forced sweeps and final strong-pressure attempts bypass aging |

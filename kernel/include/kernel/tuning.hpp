@@ -92,6 +92,8 @@ enum Key : unsigned {
     scheduler_request,
     scheduler_adaptive,
     scheduler_idle_wake,
+    scheduler_smt,
+    scheduler_smt_process,
 
     count
 };

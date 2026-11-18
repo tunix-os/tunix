@@ -47,6 +47,14 @@ struct Scheduler {
     uint64_t fair_clock = 0;
 #if TUNIX_SCHED_LLC_ASSIST
     Thread* assist_cursor = nullptr; // Queue-owned, updated by every unlink.
+#if TUNIX_SCHED_TOPOLOGY
+    uint64_t running_owner = 0; // Nonrecycled identity; zero for idle/common kernel owner.
+#endif
+    uint64_t running_mask = 0; // Remote idle CPUs only read placement hints.
+    unsigned requested_cpu = UINT32_MAX;
+    unsigned donor_cursor = 0; // Keep the ordinary pull cursor independent.
+    bool probed_idle = false;
+    uint64_t last_probe = 0;
     unsigned mobile_ready = 0;       // Published demand hint; never a Thread pointer.
     sched::PeerCursor peers;
     uint64_t balance_due = UINT64_MAX; // Owner CPU only.
@@ -247,6 +255,24 @@ void kick(x86::CpuId cpu) {
     }
 }
 
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY
+bool pairing_enabled() {
+    return tuning::get(tuning::scheduler_smt) && tuning::get(tuning::scheduler_smt_process);
+}
+
+bool matching_sibling(unsigned cpu, uint64_t owner) {
+    const auto topology = x86::topology::get(cpu);
+    auto peers = topology.siblings & ~(1ull << cpu);
+    while (owner && topology.core_known && peers) {
+        const unsigned peer = __builtin_ctzll(peers);
+        if (__atomic_load_n(&schedulers[peer].running_owner, __ATOMIC_RELAXED) == owner)
+            return true;
+        peers &= peers - 1;
+    }
+    return false;
+}
+#endif
+
 // Timer cleanup and other migration pins override placement until ownership
 // is released. Affinity can include prepared APs before online publication.
 x86::CpuId placement(Thread& t) {
@@ -260,7 +286,20 @@ x86::CpuId placement(Thread& t) {
     auto preferred = process::preferred_cpus(*t.process);
     if (!preferred && t.cpu.value < smp::online_count())
         preferred = x86::topology::get(t.cpu.value).llc;
-    return {sched::place(cpus, x86::max_cpus, t.affinity, preferred, t.cpu.value)};
+    auto best = sched::place(cpus, x86::max_cpus, t.affinity, preferred, t.cpu.value);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    if (best < x86::max_cpus && best != t.cpu.value && (t.affinity & (t.affinity - 1))) {
+        const auto group = x86::topology::get(best);
+        const auto owner = process::id(*t.process).value;
+        if (owner && group.cache_known && group.core_known &&
+            (group.siblings & ~(1ull << best)) && pairing_enabled())
+            best = sched::pair_on_tie(cpus, x86::max_cpus, t.affinity, group.llc,
+                                      t.cpu.value, best, [owner](unsigned cpu) {
+                                          return matching_sibling(cpu, owner);
+                                      });
+    }
+#endif
+    return {best};
 #else
     auto best = t.cpu;
     unsigned minimum = UINT32_MAX;
@@ -368,6 +407,49 @@ sched::Peers assistance_peers() {
     return sched::peers(cpu, online_mask(), x86::topology::get(cpu).llc, s.peers);
 }
 
+bool any_loaded(uint64_t mask) {
+    while (mask) {
+        if (__atomic_load_n(&schedulers[__builtin_ctzll(mask)].load, __ATOMIC_RELAXED))
+            return true;
+        mask &= mask - 1;
+    }
+    return false;
+}
+
+bool empty_core(unsigned cpu) {
+    const auto& topology = x86::topology::get(cpu);
+    return topology.core_known && !any_loaded(topology.siblings);
+}
+
+// One bounded search on entry to whole-core idle. The source owns its current
+// stack. The only cross-CPU request is a destination hint and a coalesced IPI.
+void request_smt_move(unsigned cpu, Scheduler& s) {
+    if (s.probed_idle || tuning::get(tuning::scheduler_smt) != 2)
+        return;
+    const auto& home = x86::topology::get(cpu);
+    if (!home.cache_known || !(home.siblings & ~(1ull << cpu)) || !empty_core(cpu))
+        return;
+    s.probed_idle = true;
+    const auto now = clock::now();
+    if (now - s.last_probe < balance_interval)
+        return;
+    s.last_probe = now;
+    auto donors = home.llc & ~home.siblings & online_mask();
+    for (unsigned n = 0; donors && n < 4; ++n) {
+        const unsigned donor = sched::next_peer(donors, s.donor_cursor);
+        const auto siblings = x86::topology::get(donor).siblings & ~(1ull << donor);
+        if (__atomic_load_n(&schedulers[donor].load, __ATOMIC_RELAXED) != 1 ||
+            !(__atomic_load_n(&schedulers[donor].running_mask, __ATOMIC_ACQUIRE) & (1ull << cpu)) ||
+            !any_loaded(siblings))
+            continue;
+        unsigned expected = UINT32_MAX;
+        if (__atomic_compare_exchange_n(&schedulers[donor].requested_cpu, &expected, cpu,
+                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+            kick({donor});
+        break;
+    }
+}
+
 // Source-owned push: bounded hint reads and one source queue lock. Never hold
 // two queue locks or acquire a Thread lock before dropping source ownership.
 void assist_push() {
@@ -410,7 +492,26 @@ void assist_push() {
                 for (size_t i = 0; i < peers.count; ++i) {
                     const auto load =
                         __atomic_load_n(&schedulers[peers.cpus[i]].load, __ATOMIC_RELAXED);
-                    if ((allowed & (1ull << peers.cpus[i])) && load < best &&
+                    const auto peer = peers.cpus[i];
+                    if (!(allowed & (1ull << peer)))
+                        continue;
+                    const auto llc = x86::topology::get(cpu).llc;
+                    const bool better_core = load == 0 && best == 0 &&
+                        tuning::get(tuning::scheduler_smt) &&
+                        x86::topology::get(destination.value).core_known &&
+                        sched::prefer_idle_core(peer, destination.value, llc, empty_core);
+                    bool better_pair = false;
+#if TUNIX_SCHED_TOPOLOGY
+                    if (load == best && destination.value != UINT32_MAX && !better_core &&
+                        (llc & (1ull << peer)) && (llc & (1ull << destination.value)) &&
+                        x86::topology::get(destination.value).core_known && pairing_enabled()) {
+                        const auto owner = process::id(*t->process).value;
+                        better_pair = matching_sibling(peer, owner) &&
+                                      (load || !empty_core(destination.value)) &&
+                                      !matching_sibling(destination.value, owner);
+                    }
+#endif
+                    if ((load < best || better_core || better_pair) &&
                         sched::useful_move(__atomic_load_n(&s.load, __ATOMIC_RELAXED), load)) {
                         best = load;
                         destination = {peers.cpus[i]};
@@ -557,7 +658,7 @@ bool fair_preempt(bool dispatch = false) {
         preempt = decision.preempt || forced ||
                   (!worker_started() && x86::current_cpu().deferred.pending());
 #if TUNIX_SCHED_LLC_ASSIST
-        preempt |= balance;
+        preempt |= balance || (__atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE) != UINT32_MAX);
 #endif
         if (t && !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED) &&
             !(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
@@ -1031,8 +1132,12 @@ bool run_one() {
             }
         }
 #endif
-    if (!t)
+    if (!t) {
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+        request_smt_move(x86::current_cpu().id.value, s);
+#endif
         return false;
+    }
     {
         LockedIrq state(t->lock);
         if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != State::ready || t->on_cpu)
@@ -1074,6 +1179,13 @@ bool run_one() {
             t->profile_pending = 0;
             interactive::latency(interactive::wake_dispatch, t->profile_dispatch - t->profile_wake);
         }
+#endif
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+#if TUNIX_SCHED_TOPOLOGY
+        __atomic_store_n(&s.running_owner, process::id(*t->process).value, __ATOMIC_RELAXED);
+#endif
+        s.probed_idle = false;
+        __atomic_store_n(&s.running_mask, t->migration_pins ? 0 : t->affinity, __ATOMIC_RELEASE);
 #endif
         t->on_cpu = true;
         __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
@@ -1178,6 +1290,15 @@ bool run_one() {
     {
         LockedIrq state(t->lock);
         t->on_cpu = false;
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+#if TUNIX_SCHED_TOPOLOGY
+        __atomic_store_n(&s.running_owner, 0ull, __ATOMIC_RELAXED);
+#endif
+        __atomic_store_n(&s.running_mask, 0ull, __ATOMIC_RELEASE);
+        auto requested = __atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE);
+        if (requested != UINT32_MAX)
+            requested = __atomic_exchange_n(&s.requested_cpu, UINT32_MAX, __ATOMIC_ACQ_REL);
+#endif
         dead = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::dead;
 #if TUNIX_SCHED_SHARED
         shared_stop(*t, dead ? sched::SharedStop::retired
@@ -1202,7 +1323,19 @@ bool run_one() {
         if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::yielding ||
             (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::sleeping && t->wake_pending)) {
             t->wake_pending = false;
-            enqueue(*t);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+            const auto& home = x86::topology::get(t->cpu.value);
+            if (requested < smp::online_count() && t->state == State::yielding &&
+                !t->migration_pins && (t->affinity & home.llc & ~home.siblings & (1ull << requested)) &&
+                tuning::get(tuning::scheduler_smt) == 2 && clock::now() >= t->balance_after &&
+                any_loaded(home.siblings & ~(1ull << t->cpu.value)) && empty_core(requested)) {
+                // A brief interactive wake on the destination can otherwise
+                // pull the same worker back to its sibling on every frame.
+                t->balance_after = clock::now() + 10 * balance_interval;
+                enqueue(*t, {requested});
+            } else
+#endif
+                enqueue(*t);
         }
     }
     if (dead) {
@@ -1580,6 +1713,10 @@ namespace {
 // requests and restoration after a temporary control scope.
 void apply_affinity(Thread& t, CpuMask mask) {
     __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    if (t.on_cpu)
+        __atomic_store_n(&schedulers[t.cpu.value].running_mask, t.migration_pins ? 0 : mask, __ATOMIC_RELEASE);
+#endif
 #if TUNIX_SCHED_SHARED
     shared_affinity(t);
 #endif

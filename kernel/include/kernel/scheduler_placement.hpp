@@ -53,6 +53,45 @@ inline unsigned place(const PlacementCpu* cpus, unsigned count, uint64_t allowed
     return best;
 }
 
+// Refine the normal winner only within its LLC. Keep the previous-CPU tie and
+// the whole-idle-core preference. Owner observations may change after selection.
+template <typename Matches>
+unsigned pair_on_tie(const PlacementCpu* cpus, unsigned count, uint64_t allowed,
+                     uint64_t llc, unsigned previous, unsigned best, Matches matches) {
+    if (best >= count || best == previous)
+        return best;
+    const unsigned load = cpus[best].load;
+    if (!load) {
+        auto peers = cpus[best].siblings & ~(1ull << best);
+        while (peers) {
+            const unsigned peer = __builtin_ctzll(peers);
+            if (peer < count && cpus[peer].load)
+                break;
+            peers &= peers - 1;
+        }
+        if (!peers)
+            return best;
+    }
+    if (matches(best))
+        return best;
+    auto candidates = allowed & llc & ~(1ull << best);
+    while (candidates) {
+        const unsigned cpu = __builtin_ctzll(candidates);
+        if (cpu < count && cpus[cpu].load == load && matches(cpu))
+            return cpu;
+        candidates &= candidates - 1;
+    }
+    return best;
+}
+
+// A push has already found an eligible idle destination. Preserve the peer
+// rotation and LLC reach; refine only an equal, local choice on known cores.
+template <typename Empty>
+bool prefer_idle_core(unsigned candidate, unsigned selected, uint64_t llc, Empty empty) {
+    return (llc & (1ull << candidate)) && (llc & (1ull << selected)) &&
+           empty(candidate) && !empty(selected);
+}
+
 // Candidate CPUs are already restricted to the online, allowed LLC peers of
 // an off-stack waiter. Check the whole SMT core, including disallowed siblings.
 template <typename Siblings, typename Busy>

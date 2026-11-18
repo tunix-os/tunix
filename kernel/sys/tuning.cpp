@@ -105,6 +105,8 @@ Setting settings[] = {
     {"kern.sched.request_ns", "ns", 250000, 20000000, 5000000, 5000000, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.short_bursts", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.idle_wake", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
+    {"kern.sched.smt", "mode", 0, 2, 1, 1, bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST)},
+    {"kern.sched.smt_process", "bool", 0, 1, 1, 1, bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY)},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
