@@ -1,3 +1,4 @@
+#include <kernel/user_iovecs.hpp>
 #include <kernel/network_socket.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/clock.hpp>
@@ -1606,18 +1607,17 @@ long message(int fd, uintptr_t address, unsigned flags, bool sending) {
         user::Space* space;
         uintptr_t address;
         tunix_msghdr header;
-        tunix_iovec vectors[16];
+        user::IoVectors vectors;
     } v{p.space, address, {}, {}};
 
     if (!user::copy_from(*p.space, &v.header, address, sizeof(v.header)))
         return -TU_EFAULT;
-    if (v.header.padding || v.header.reserved || v.header.iovlen > 16)
+    if (v.header.padding || v.header.reserved || v.header.iovlen > TU_IOV_MAX)
         return -TU_EINVAL;
     if (v.header.controllen)
         return -TU_ENOTSUP;
-    if (v.header.iovlen &&
-        !user::copy_from(*p.space, v.vectors, v.header.iov, v.header.iovlen * sizeof(tunix_iovec)))
-        return -TU_EFAULT;
+    if (auto error = v.vectors.snapshot(*p.space, v.header.iov, v.header.iovlen))
+        return error;
     size_t total = 0;
     for (unsigned i = 0; i < v.header.iovlen; ++i) {
         if (v.vectors[i].length > INT64_MAX - total)

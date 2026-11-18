@@ -33,6 +33,7 @@
 #include <kernel/keyboard.hpp>
 #include <kernel/smp.hpp>
 #include <tunix/elf_properties.hpp>
+#include <tunix/exec_limits.h>
 #include <tunix/tls_layout.hpp>
 #include <tunix/service.h>
 #include <tunix/storage_service.h>
@@ -588,7 +589,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             const auto& p = result.segments[i];
             if (p.type != 1)
                 continue;
-            if (p.address > (1ull << 30) || p.memory_bytes > (1ull << 30) - p.address)
+            if (p.address > top || p.memory_bytes > top - p.address)
                 return false;
             if (p.address + p.memory_bytes > span)
                 span = p.address + p.memory_bytes;
@@ -597,10 +598,14 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             return false;
         // The replacement space is unpublished: avoid main/interpreter overlap
         // without taking a second VM lock or relying on a random collision rate.
-        while (auto* overlap = space.regions.first_overlap(result.bias, result.bias + span))
+        for (;;) {
+            if (!valid_range(result.bias, span))
+                return false;
+            auto* overlap = space.regions.first_overlap(result.bias, result.bias + span);
+            if (!overlap)
+                break;
             result.bias = (overlap->end + 0x1fffff) & ~uintptr_t(0x1fffff);
-        if (!valid_range(result.bias, span))
-            return false;
+        }
     }
     for (unsigned i = 0; i < elf.phnum; ++i) {
         const auto& segment = result.segments[i];
@@ -718,14 +723,33 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
         if (d.tag == 9)
             stride = d.value;
     }
-    if (!terminated || stride != 24 || bytes % 24 || bytes > 1048576 || (bytes && !rela))
+    if (!terminated || stride != 24 || bytes % 24 || (bytes && !rela))
         return false;
-    if (plt_type != 7 || plt_bytes % 24 || plt_bytes > 1048576 || (plt_bytes && !plt))
+    if (plt_type != 7 || plt_bytes % 24 || (plt_bytes && !plt))
         return false;
     for (unsigned table = 0; table < 2; ++table) {
         const auto table_bytes = table ? plt_bytes : bytes;
         const auto table_address = table ? plt : rela;
+        if (!table_bytes)
+            continue;
+        // Each table must lie in file-initialized bytes of this object's
+        // readable PT_LOAD. A large table costs work only if the file supplies it.
+        bool contained = false;
+        const auto relative = table_address - object.bias;
+        for (unsigned i = 0; i < object.elf->phnum; ++i) {
+            const auto& p = object.segments[i];
+            if (p.type == 1 && (p.flags & 4) && relative >= p.address &&
+                relative - p.address <= p.file_bytes &&
+                table_bytes <= p.file_bytes - (relative - p.address)) {
+                contained = true;
+                break;
+            }
+        }
+        if (!contained)
+            return false;
         for (size_t offset = 0; offset < table_bytes; offset += 24) {
+            if (offset && !(offset % (1024 * 24)))
+                thread::reschedule_if_needed();
             struct Rela {
                 uint64_t address, info;
                 int64_t addend;
@@ -977,30 +1001,130 @@ bool loader_self_test() {
 
 // Bounded argv/envp copying is independent of the old virtual addresses. The
 // replacement receives a SysV argc/argv/envp/auxv stack with 16-byte alignment.
+size_t string_bytes(const char* text) {
+    const char* end = text;
+    while (*end)
+        ++end;
+    return size_t(end - text) + 1;
+}
+
 struct Arguments {
-    char data[8192]{};
-    size_t used = 0;
-    size_t offsets[64]{};
+    Arguments() = default;
+    Arguments(const Arguments&) = delete;
+    Arguments& operator=(const Arguments&) = delete;
+
+    // Contiguous NUL-terminated strings, argv first. Pointer slots count against
+    // the same budget, so even an all-empty vector has bounded copy cost.
+    char local[256];
+    char* data = local;
+    size_t capacity = sizeof(local), used = 0;
     unsigned argc = 0, envc = 0;
+
+    ~Arguments() {
+        if (data != local)
+            memory::deallocate(data);
+    }
+
+    long reserve(size_t end, size_t entries) {
+        if (end + entries * sizeof(uintptr_t) > TU_ARG_MAX)
+            return -TU_E2BIG;
+        if (end <= capacity)
+            return 0;
+        auto next = capacity * 2;
+        while (next < end)
+            next *= 2;
+        auto* buffer = static_cast<char*>(memory::allocate(next));
+        if (!buffer)
+            return -TU_ENOMEM;
+        __builtin_memcpy(buffer, data, used);
+        if (data != local)
+            memory::deallocate(data);
+        data = buffer;
+        capacity = next;
+        return 0;
+    }
+
+    long append_kernel(const char* word) {
+        const auto size = string_bytes(word);
+        if (auto error = reserve(used + size, size_t(argc) + 1))
+            return error;
+        __builtin_memcpy(data + used, word, size);
+        used += size;
+        ++argc;
+        return 0;
+    }
+
+    long append_user(Space& space, uintptr_t address) {
+        const size_t entries = argc + envc + 1;
+        const size_t room = TU_ARG_MAX - used - (entries - 1) * sizeof(uintptr_t);
+        if (room <= sizeof(uintptr_t))
+            return -TU_E2BIG;
+        size_t left = room - sizeof(uintptr_t);
+        const size_t start = used;
+        while (left) {
+            // Read within a single user page. Do not require a mapping beyond NUL.
+            size_t part = 4096 - (address & 4095);
+            // Short strings dominate argv; longer strings amortize the user
+            // copy across a page. Grow only after exhausting the current buffer.
+            if (used == start && part > 64)
+                part = 64;
+            if (used < capacity && part > capacity - used)
+                part = capacity - used;
+            if (part > left)
+                part = left;
+            if (auto error = reserve(used + part, entries))
+                return error;
+            if (!copy_from(space, data + used, address, part))
+                return -TU_EFAULT;
+            for (size_t i = 0; i < part; ++i)
+                if (!data[used++])
+                    return 0;
+            address += part;
+            left -= part;
+        }
+        return -TU_E2BIG;
+    }
+
+    // Replace argv[0] with interpreter, optional argument and script pathname.
+    // The untouched argument tail and all environment strings move together.
+    long script(const char* interpreter, const char* option, const char* path) {
+        const size_t discard = argc ? string_bytes(data) : 0;
+        const size_t prefix = string_bytes(interpreter) + string_bytes(path) +
+                              (option ? string_bytes(option) : 0);
+        const auto count = argc - (argc != 0) + 2 + (option != nullptr);
+        if (auto error = reserve(used - discard + prefix, count + envc))
+            return error;
+        __builtin_memmove(data + prefix, data + discard, used - discard);
+        used = used - discard + prefix;
+        argc = count;
+        char* out = data;
+        const char* words[]{interpreter, option, path};
+        for (auto* word : words)
+            if (word) {
+                const size_t length = string_bytes(word);
+                __builtin_memcpy(out, word, length);
+                out += length;
+            }
+        return 0;
+    }
 };
 
-// Snapshot only the argument vector that will actually be installed. The caller
-// publishes this under image_lock after successful exec, or before first visibility.
 uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& args) {
     __builtin_memset(out, 0, sizeof(out));
     unsigned used = 0;
+    const char* word = args.data;
     for (unsigned i = 0; i < args.argc; ++i) {
-        const char* word = args.data + args.offsets[i];
         if (i) {
             if (used + 1 == sizeof(out))
                 return TU_PROCESS_ARGS_VALID | TU_PROCESS_ARGS_TRUNCATED;
             out[used++] = ' ';
         }
-        for (; *word; ++word) {
+        while (*word) {
             if (used + 1 == sizeof(out))
                 return TU_PROCESS_ARGS_VALID | TU_PROCESS_ARGS_TRUNCATED;
-            out[used++] = *word;
+            out[used++] = *word++;
         }
+        ++word;
     }
     return TU_PROCESS_ARGS_VALID;
 }
@@ -1010,22 +1134,14 @@ long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) 
         auto vector = kind ? envp : argv;
         if (!vector)
             continue;
-        for (unsigned i = 0;; ++i) {
+        for (;; vector += sizeof(uintptr_t)) {
             uintptr_t address;
-            if (!copy_from(space, &address, vector + size_t(i) * 8, 8))
+            if (!copy_from(space, &address, vector, sizeof(address)))
                 return -TU_EFAULT;
             if (!address)
                 break;
-            if (result.argc + result.envc == 64 || result.used == sizeof(result.data))
-                return -TU_E2BIG;
-            result.offsets[result.argc + result.envc] = result.used;
-            const auto error = string(space, address, result.data + result.used,
-                                      sizeof(result.data) - result.used);
-            if (error)
-                return error == -TU_ENAMETOOLONG ? -TU_E2BIG : error;
-            do {
-                ++result.used;
-            } while (result.data[result.used - 1]);
+            if (auto error = result.append_user(space, address))
+                return error;
             if (kind)
                 ++result.envc;
             else
@@ -1035,58 +1151,111 @@ long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) 
     return 0;
 }
 
-bool initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
-                   const security::Credentials& identity = {}, bool secure = false) {
+long resolve_scripts(Process& p, const security::Credentials& authority, const char* name,
+                     Image& image, Arguments& args) {
+    // Resolve every interpreter with the original caller's pathname authority.
+    // Only the final ELF participates in the credential transition.
+    char script_name[256]{};
+    for (unsigned depth = 0;; ++depth) {
+        char line[257];
+        if (image.size() < 2)
+            break;
+        if (auto error = image.read(0, line, 2))
+            return error;
+        if (line[0] != '#' || line[1] != '!')
+            break;
+        if (depth == 4)
+            return -TU_ELOOP;
+        const auto size = image.size() < sizeof(line) - 1 ? image.size() : sizeof(line) - 1;
+        if (auto error = image.read(2, line + 2, size - 2))
+            return error;
+        size_t end = 2;
+        while (end < size && line[end] != '\n' && line[end])
+            ++end;
+        if ((end == size && image.size() > size) || (end < size && !line[end]))
+            return -TU_ENOEXEC;
+        while (end > 2 && (line[end - 1] == ' ' || line[end - 1] == '\t'))
+            --end;
+        line[end] = 0;
+        char* interpreter = line + 2;
+        while (*interpreter == ' ' || *interpreter == '\t')
+            ++interpreter;
+        if (!*interpreter)
+            return -TU_ENOEXEC;
+        char* option = interpreter;
+        while (*option && *option != ' ' && *option != '\t')
+            ++option;
+        if (*option) {
+            *option++ = 0;
+            while (*option == ' ' || *option == '\t')
+                ++option;
+        }
+        const char* script = depth ? script_name : name;
+        if (auto error = args.script(interpreter, *option ? option : nullptr, script))
+            return error;
+        __builtin_memcpy(script_name, interpreter, string_bytes(interpreter));
+        if (auto error = vfs::image(current_directory(p), script_name, image, &authority, false,
+                                    p.filesystem->mounts))
+            return error;
+    }
+    return 0;
+}
+
+long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
+                   const security::Credentials& identity = {}, bool secure = false,
+                   uint64_t limit = ResourceLimits::default_stack) {
     const auto strings = frame.rsp - args.used;
-    if (!copy_to(space, strings, args.data, args.used))
-        return false;
-    uint64_t words[112]{};
-    unsigned n = 0;
-    words[n++] = args.argc;
-    for (unsigned i = 0; i < args.argc; ++i)
-        words[n++] = strings + args.offsets[i];
-    words[n++] = 0;
-    for (unsigned i = 0; i < args.envc; ++i)
-        words[n++] = strings + args.offsets[args.argc + i];
-    words[n++] = 0;
-    words[n++] = 6;
-    words[n++] = 4096; // AT_PAGESZ.
-    words[n++] = 9;
-    words[n++] = space.image_entry; // AT_ENTRY, even when starting in ld.so.
-    words[n++] = 3;
-    words[n++] = space.image_phdr;
-    words[n++] = 4;
-    words[n++] = sizeof(Segment);
-    words[n++] = 5;
-    words[n++] = space.image_phnum;
-    words[n++] = 7;
-    words[n++] = space.interpreter_base;
-    words[n++] = 11;
-    words[n++] = identity.user.real;
-    words[n++] = 12;
-    words[n++] = identity.user.effective;
-    words[n++] = 13;
-    words[n++] = identity.group.real;
-    words[n++] = 14;
-    words[n++] = identity.group.effective;
-    words[n++] = 23;
-    words[n++] = secure; // AT_SECURE is a kernel decision.
-    words[n++] = TU_AT_CHECKED_COPY_V1;
-    words[n++] = space.checked_copy;
-    words[n++] = tunix::loader::auxiliary;
-    words[n++] = 0; // Filled only by the native interpreter.
-    words[n++] = TU_AT_CPU_FEATURES_V1;
-    words[n++] = x86::xstate::userspace_features();
-    words[n++] = TU_AT_STATIC_IFUNC_V1;
-    words[n++] = space.static_ifunc;
-    words[n++] = tunix::clock::auxiliary;
-    words[n++] = space.clock_page;
-    words[n++] = tunix::tls::auxiliary;
-    words[n++] = space.tls_layout;
-    words[n++] = 0;
-    words[n++] = 0;
-    frame.rsp = (strings - n * 8) & ~uintptr_t(15);
-    return copy_to(space, frame.rsp, words, n * 8);
+    const uintptr_t auxv[] = {
+        6, 4096,                       // AT_PAGESZ
+        9, space.image_entry,          // AT_ENTRY, including when ld.so starts first
+        3, space.image_phdr,           // AT_PHDR
+        4, sizeof(Segment),            // AT_PHENT
+        5, space.image_phnum,          // AT_PHNUM
+        7, space.interpreter_base,     // AT_BASE
+        11, identity.user.real, 12, identity.user.effective,
+        13, identity.group.real, 14, identity.group.effective,
+        23, secure,                    // AT_SECURE is a kernel decision.
+        TU_AT_CHECKED_COPY_V1, space.checked_copy,
+        tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
+        TU_AT_CPU_FEATURES_V1, x86::xstate::userspace_features(),
+        TU_AT_STATIC_IFUNC_V1, space.static_ifunc,
+        tunix::clock::auxiliary, space.clock_page,
+        tunix::tls::auxiliary, space.tls_layout,
+        0, 0
+    };
+    const size_t pointers = size_t(args.argc) + args.envc + 3;
+    const auto high = frame.rsp;
+    frame.rsp = (strings - pointers * sizeof(uintptr_t) - sizeof(auxv)) & ~uintptr_t(15);
+    if (high - frame.rsp > (limit & ~uint64_t(4095)))
+        return -TU_E2BIG;
+    if (frame.rsp < space.main_stack_low && !grow_main_stack(space, frame.rsp, limit))
+        return -TU_ENOMEM;
+    if (!copy_to(space, strings, args.data, args.used) ||
+        !copy_to(space, frame.rsp + pointers * sizeof(uintptr_t), auxv, sizeof(auxv)))
+        return -TU_ENOMEM;
+
+    // Stream pointer slots in small batches. No argument-sized kernel stack
+    // frame or second vector allocation is needed, even for empty strings.
+    uintptr_t words[32];
+    const char* word = args.data;
+    for (size_t base = 0; base < pointers;) {
+        size_t count = 0;
+        while (base + count < pointers && count < sizeof(words) / sizeof(*words)) {
+            const size_t index = base + count;
+            if (!index)
+                words[count++] = args.argc;
+            else if (index == args.argc + 1 || index + 1 == pointers)
+                words[count++] = 0;
+            else {
+                words[count++] = strings + (word - args.data);
+                word += string_bytes(word);
+            }
+        }
+        if (!copy_to(space, frame.rsp + base * 8, words, count * 8))
+            return -TU_ENOMEM;
+        base += count;
+    }
+    return 0;
 }
 
 void reap_task(Task& task) {
@@ -1688,34 +1857,30 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts);
     if (lookup_error)
         return lookup_error;
+    Arguments args;
+    if (auto error = arguments(*p.space, argv, envp, args))
+        return error;
+
+    if (auto error = resolve_scripts(p, authority, name, image, args))
+        return error;
     security::ExecIdentity identity;
     if (auto error =
             security::exec_identity(authority, image.metadata(), p.no_new_privileges, identity))
         return error;
-    auto* args = object<Arguments>();
-    if (!args)
-        return -TU_ENOMEM;
-    const auto argument_error = arguments(*p.space, argv, envp, *args);
-    if (argument_error) {
-        memory::deallocate(args);
-        return argument_error;
-    }
+    const auto limit = main_stack_limit(*p.space);
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts,
-                       main_stack_limit(*p.space));
-    if (!space ||
-        !initial_stack(*space, replacement, *args, identity.credentials, identity.secure)) {
-        if (space)
-            release_space(*space);
-        memory::deallocate(args);
-        return space ? -TU_ENOMEM : load_error;
+                       &load_error, identity.secure, p.filesystem->mounts, limit);
+    if (!space)
+        return load_error;
+    if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {
+        release_space(*space);
+        return error;
     }
     char observed_args[TU_PROCESS_INFO_ARGS]{};
-    const auto observed_flags = observe_arguments(observed_args, *args);
-    memory::deallocate(args);
+    const auto observed_flags = observe_arguments(observed_args, args);
     Files* replacement_files = nullptr;
     // An exec must unshare CLONE_FILES before close-on-exec, otherwise it
     // would close descriptors belonging to a separate process sharing the table.
@@ -2152,40 +2317,33 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         remove_process(*child);
         return -TU_EAGAIN;
     }
-    auto* args = object<Arguments>();
-    if (!args) {
-        remove_process(*child);
-        return -TU_ENOMEM;
-    }
-    const char* words[]{entry->executable, endpoint ? entry->device_entry : entry->bootstrap};
-    for (auto* word : words) {
-        args->offsets[args->argc++] = args->used;
-        do {
-            args->data[args->used++] = *word;
-        } while (*word++);
-    }
+    Arguments args;
+    char digits[21]{};
+    char* number = digits + sizeof(digits) - 1;
+    auto value = child->incarnation;
     if (endpoint) {
-        char digits[20];
-        unsigned count = 0;
-        auto value = child->incarnation;
         do {
-            digits[count++] = char('0' + value % 10);
+            *--number = char('0' + value % 10);
             value /= 10;
         } while (value);
-        args->offsets[args->argc++] = args->used;
-        while (count) {
-            args->data[args->used++] = digits[--count];
+    }
+    const char* words[]{entry->executable, endpoint ? entry->device_entry : entry->bootstrap,
+                        endpoint ? number : nullptr};
+    for (auto* word : words) {
+        if (word) {
+            if (auto error = args.append_kernel(word)) {
+                remove_process(*child);
+                return error;
+            }
         }
-        args->data[args->used++] = 0;
     }
     x86::InterruptFrame frame;
     uintptr_t tls;
     child->space = load({data, data + bytes}, frame, tls, &child->credentials, role,
                         nullptr, false, nullptr, child->resource_limits.stack.current);
     const bool loaded =
-        child->space && initial_stack(*child->space, frame, *args, child->credentials);
-    child->observed_args_flags = observe_arguments(child->observed_args, *args);
-    memory::deallocate(args);
+        child->space && !initial_stack(*child->space, frame, args, child->credentials);
+    child->observed_args_flags = observe_arguments(child->observed_args, args);
     if (!loaded) {
         remove_process(*child);
         return -TU_ENOEXEC;
@@ -2323,13 +2481,10 @@ bool start() {
                    p->space =
                        load({data, data + bytes}, frame, tls, nullptr, service_image::Role::init);
                    Arguments args;
-                   const char* name = "/bin/init";
-                   for (unsigned i = 0; name[i]; ++i)
-                       args.data[args.used++] = name[i];
-                   ++args.used;
-                   args.argc = 1;
+                   if (args.append_kernel("/bin/init"))
+                       debug::panic("user", "init argument preparation failed");
                    p->observed_args_flags = observe_arguments(p->observed_args, args);
-                   if (!p->space || !initial_stack(*p->space, frame, args))
+                   if (!p->space || initial_stack(*p->space, frame, args))
                        debug::panic("user", "init ELF invalid");
                    p->descriptor.root = p->space->root;
                    process::set_address_space(*p->kernel_owner, p->descriptor);

@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/abi.h>
 #include <tunix/image_layout.hpp>
 #include <tunix/loader_object.hpp>
 #include <tunix/elf_properties.hpp>
@@ -25,12 +26,13 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
                       Open open_source, bool explicit_path = false) {
     error = nullptr;
     const auto length = strlen(name);
-    VERIFY(length && length < sizeof(Object::name), "dependency name");
     const bool absolute = explicit_path && name[0] == '/';
+    VERIFY(length && (absolute ? length < TU_PATH_MAX : length <= TU_NAME_MAX), "dependency name");
     for (size_t i = 0; i < length; ++i)
         VERIFY(absolute || name[i] != '/', "dependency path");
-    char path[128] = "/lib/";
-    memcpy(path + (absolute ? 0 : 5), name, length + 1);
+    char path[sizeof("/usr/lib/") + TU_NAME_MAX] = "/lib/";
+    if (!absolute)
+        memcpy(path + 5, name, length + 1);
 
     // Keep provisional resources outside the live graph. Startup failure still
     // terminates the process; the same staging ownership supports recoverable
@@ -42,6 +44,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
         void* image = MAP_FAILED;
         size_t image_bytes = 0;
         void* headers = MAP_FAILED;
+        size_t header_bytes = 0;
         bool committed = false;
 
         ~Staging() {
@@ -53,12 +56,12 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
                 if (image != MAP_FAILED)
                     munmap(image, image_bytes);
                 if (headers != MAP_FAILED)
-                    munmap(headers, 4096);
+                    munmap(headers, header_bytes);
             }
         }
     } staged;
 
-    int fd = staged.fd = open_source(path);
+    int fd = staged.fd = open_source(absolute ? name : path);
     // Only absence permits falling through: permissions and image-admission
     // failures on an existing /lib object must remain visible to the caller.
     if (fd < 0 && !absolute && errno == ENOENT) {
@@ -68,8 +71,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     }
     VERIFY(fd >= 0, "dependency open");
     struct stat status;
-    VERIFY(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)) &&
-               status.st_size <= 16 * 1024 * 1024,
+    VERIFY(!fstat(fd, &status) && status.st_size >= int64_t(sizeof(Elf)),
            "dependency size");
     const auto bytes = size_t(status.st_size);
     // The descriptor pins one immutable source through both the metadata view
@@ -105,13 +107,20 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     object.mapped_bytes = end;
     object.count = elf.phnum;
     // Keep a private, read-only header copy; it does not depend on PT_PHDR.
+    // Keep short names in the v1 handoff. Longer names share the header
+    // mapping and have exactly the same read-only lifetime.
+    object.extended_name_bytes = length >= sizeof(object.name) ? length + 1 : 0;
+    staged.header_bytes = header_bytes(object.count, object.extended_name_bytes);
     auto* headers = static_cast<Phdr*>(
-        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        mmap(nullptr, staged.header_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     staged.headers = headers;
     VERIFY(headers != MAP_FAILED, "header allocation");
     memcpy(headers, phdr, elf.phnum * sizeof(Phdr));
     object.phdr = headers;
-    memcpy(object.name, name, length + 1);
+    if (object.extended_name_bytes)
+        memcpy(headers + object.count, name, length + 1);
+    else
+        memcpy(object.name, name, length + 1);
 #ifdef TUNIX_LDSO_TEST
     for (unsigned i = 0; i < object.count; ++i)
         if (phdr[i].type == 1)
@@ -119,7 +128,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
 #endif
     munmap(const_cast<uint8_t*>(file), bytes);
     staged.file = MAP_FAILED;
-    VERIFY(!mprotect(headers, 4096, PROT_READ), "header protection");
+    VERIFY(!mprotect(headers, staged.header_bytes, PROT_READ), "header protection");
     if (!inspect(object, extent, error))
         return false;
     output = object;

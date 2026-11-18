@@ -92,7 +92,7 @@ Native libc now provides:
   null output on failure and cleanup on formatting failure.
 
 - execv/execvp with PATH search, permission-error precedence and ENOEXEC shell
-  fallback; shell fallback currently accepts at most 64 argument strings.
+  fallback under the shared exec argument budget.
 - lstat, checked utimes, exclusive mode-0600 mkstemp, dprintf/vdprintf and assertions.
 - Root group lookup and ctime/ctime_r using the existing UTC-only calendar policy.
 - Musl 1.2.6 fnmatch, POSIX regex and string token helpers. Matching uses the

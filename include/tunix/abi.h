@@ -617,7 +617,7 @@ enum tunix_fd_right {
     TU_RIGHT_ALL = (1ull << 23) - 1
 };
 
-#define TU_IOV_MAX 16
+#define TU_IOV_MAX 1024
 
 struct tunix_iovec {
     uint64_t base, length;

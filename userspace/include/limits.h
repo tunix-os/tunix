@@ -3,6 +3,8 @@
 /* Native LP64 integer limits. Resource/path limits belong to their APIs. */
 #define MB_LEN_MAX 1
 /* POSIX minimum guarantees, distinct from native sysconf/pathconf limits. */
+#include <tunix/exec_limits.h>
+#define ARG_MAX TU_ARG_MAX
 #define _POSIX_ARG_MAX 4096
 #define _POSIX_OPEN_MAX 20
 #define CHAR_BIT __CHAR_BIT__
@@ -40,4 +42,4 @@
 #define CHARCLASS_NAME_MAX 14
 
 /* Native scatter/gather bound; _SC_IOV_MAX reports the same value. */
-#define IOV_MAX 16
+#define IOV_MAX 1024

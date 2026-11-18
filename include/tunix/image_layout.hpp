@@ -8,7 +8,9 @@ namespace tunix::loader {
  * holes remain reserved and inaccessible. @see docs/runtime-loader.md
  */
 struct ImageLayout {
-    static constexpr size_t maximum = 64 * 1024 * 1024;
+    // Four-level x86-64 user VA. The kernel additionally requires a free,
+    // page-aligned range inside the particular process address space.
+    static constexpr size_t maximum = 1ull << 47;
     size_t bytes = 0; ///< Page-rounded extent from load bias, including holes.
 };
 

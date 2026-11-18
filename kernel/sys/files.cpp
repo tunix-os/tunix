@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
+#include <kernel/user_iovecs.hpp>
 #include <kernel/record_locks.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_mutation.hpp>
@@ -31,7 +32,7 @@ struct Buffer {
 // vectors must not split an atomic pipe write or a sequenced-packet message.
 struct VectorBuffer {
     Space& space;
-    tunix_iovec vectors[TU_IOV_MAX]{};
+    IoVectors vectors{};
     unsigned count = 0;
 
     bool copy(size_t offset, void* data, size_t bytes, bool output) {
@@ -126,8 +127,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EINVAL;
         VectorBuffer buffer{*process.space};
         buffer.count = unsigned(c);
-        if (c && !copy_from(*process.space, buffer.vectors, b, c * sizeof(tunix_iovec)))
-            return -TU_EFAULT;
+        if (auto error = buffer.vectors.snapshot(*process.space, b, c))
+            return error;
         size_t total = 0;
         for (unsigned i = 0; i < buffer.count; ++i) {
             const auto& v = buffer.vectors[i];

@@ -87,8 +87,7 @@ extern "C" void __tunix_early_start(uintptr_t* stack) {
     for (unsigned table = 0; table < 2; ++table) {
         const auto* entries = table ? object.plt : object.rela;
         const auto bytes = table ? object.plt_bytes : object.rela_bytes;
-        if (bytes % sizeof(Rela) || bytes > 1048576 ||
-            (bytes && !range(object, uintptr_t(entries), bytes)))
+        if (bytes % sizeof(Rela) || (bytes && !range(object, uintptr_t(entries), bytes)))
             fail();
         for (size_t i = 0; i < bytes / sizeof(Rela); ++i) {
             if (entries[i].info == 8)

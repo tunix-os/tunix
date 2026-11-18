@@ -58,7 +58,22 @@ struct Object {
     size_t tls_offset = 0;
     char name[96]{};
     unsigned initialization = 0;
+    // Uses the v1 handoff's trailing padding. Old dependencies always have a
+    // nonempty inline name, so their padding never selects the external form.
+    uint32_t extended_name_bytes = 0;
 };
+
+inline const char* dependency_name(const Object& object) {
+    if (!object.name[0] && object.extended_name_bytes && object.phdr)
+        return reinterpret_cast<const char*>(object.phdr + object.count);
+    return object.name;
+}
+
+inline size_t header_bytes(unsigned count, size_t extended_name_bytes) {
+    return (count * sizeof(Phdr) + extended_name_bytes + 4095) & ~size_t(4095);
+}
+
+static_assert(offsetof(Object, initialization) + 8 == sizeof(Object));
 
 inline bool range(const Object& object, uintptr_t address, size_t bytes, unsigned flags = 4) {
     if (address < object.base || bytes > UINTPTR_MAX - address)
@@ -184,11 +199,9 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
     object.symbol_count = reinterpret_cast<const uint32_t*>(hash)[1];
     VERIFY(!(uintptr_t(object.symbols) % alignof(Symbol)) &&
                !(uintptr_t(object.rela) % alignof(Rela)) &&
-               !(uintptr_t(object.plt) % alignof(Rela)) && object.symbol_count <= 65536 &&
-               object.string_bytes <= 1048576 &&
+               !(uintptr_t(object.plt) % alignof(Rela)) &&
                range(object, uintptr_t(object.symbols), object.symbol_count * sizeof(Symbol)) &&
                range(object, uintptr_t(object.strings), object.string_bytes) &&
-               object.rela_bytes <= 1048576 && object.plt_bytes <= 1048576 &&
                !(object.rela_bytes % sizeof(Rela)) && !(object.plt_bytes % sizeof(Rela)) &&
                (!object.rela_bytes || range(object, uintptr_t(object.rela), object.rela_bytes)) &&
                (!object.plt_bytes || range(object, uintptr_t(object.plt), object.plt_bytes)),

@@ -1,3 +1,4 @@
+#include <kernel/user_iovecs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
@@ -450,7 +451,7 @@ struct Message {
     user::Process* process;
     uintptr_t address;
     tunix_msghdr header;
-    tunix_iovec vectors[16];
+    user::IoVectors vectors;
     unsigned flags;
     bool delivered = false;
 };
@@ -815,11 +816,10 @@ long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bo
     auto& header = message.header;
     if (header.name || header.namelen)
         return -TU_ENOTSUP;
-    if (header.iovlen > 16)
+    if (header.iovlen > TU_IOV_MAX)
         return -TU_EMSGSIZE;
-    if (header.iovlen && !user::copy_from(*process.space, message.vectors, header.iov,
-                                          header.iovlen * sizeof(tunix_iovec)))
-        return -TU_EFAULT;
+    if (auto error = message.vectors.snapshot(*process.space, header.iov, header.iovlen))
+        return error;
     size_t total = 0;
     for (unsigned i = 0; i < header.iovlen; ++i) {
         if (message.vectors[i].length > INT64_MAX - total)

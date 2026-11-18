@@ -1931,9 +1931,11 @@ Read `docs/disk-exec.md` before changing image admission or VM backing.
 ext2 bytes plus the source Path/media lease. Lazy VM backings retain the image
 through split/fork/unmap. Last release queues an ordinary reclaimer thread:
 never destroy the source/cache epoch under VM locks or from IRQ/deferred work.
-Charges survive final backing reclamation. Limits are 16 MiB/image,
-64 objects/64 MiB globally and 16 objects/32 MiB per effective UID, plus task
-backing accounting. Image copying errors leave the caller's output unchanged.
+Charges survive through final backing reclamation. Full copied snapshots have
+16 MiB/file, 64 objects/64 MiB globally and 16 objects/32 MiB per effective UID.
+Ordinary leased executables and libraries charge only their metadata. Exec uses
+a 512 KiB argv/envp budget and resolves up to four shebang levels before commit.
+Run test-sdk and test-sdk-uefi for compiler-sized files and script execution.
 
 `Filesystem::image_read` is explicit stable-byte AND stable-metadata admission.
 Writable ext2 uses image leases to exclude conflicting writes.
@@ -2880,7 +2882,7 @@ Vim's libvterm supplies the separate xterm capabilities advertised to its PTY jo
 configure-in-tree copies a prepared source into the private build directory;
 never configure the immutable source cache or execute target generators on Linux.
 Cross installation uses CROSS_COMPILING=yes and shipped help tags. Installed
-Vim/xxd omit debug sections to fit image quotas; retain unstripped build artifacts. Public errno
+Packaged Vim/xxd omit debug sections; retain unstripped build artifacts. Public errno
 macros preserve the native ABI and must work in #if/#ifdef. Selected elementary
 double math lives with existing musl imports and retains source hashes/licenses;
 do not claim a complete libm or replace native memory/runtime dispatch.

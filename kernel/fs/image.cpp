@@ -17,6 +17,7 @@ struct ImageStorage {
     task_resource::Ticket charge;
     uint8_t* data = nullptr;
     size_t bytes = 0;
+    size_t copied_bytes = 0; ///< Real snapshot allocation. Leased files charge only their owner metadata.
     uint32_t uid = 0;
     ImageStorage* next = nullptr;
     ImageStorage* active_next = nullptr;
@@ -37,16 +38,27 @@ struct Charge {
 
 SpinLock image_lock;
 thread::Mutex image_admission; ///< Serializes coalescing of leased sources, never VM faults.
-ImageStorage* active_sources = nullptr;
-size_t objects = 0, bytes = 0, pending = 0;
+// Same-inode reopens share a lease even in a large parallel build. Only
+// demand-backed objects enter this index; copied snapshots never need a search.
+ImageStorage* active_sources[256]{};
+
+size_t objects = 0, copied_objects = 0, bytes = 0, pending = 0;
 ImageStorage* head = nullptr;
 ImageStorage* tail = nullptr;
 thread::WaitQueue changed;
 bool images_ready = false;
 
+ImageStorage*& source_bucket(const Path& path) {
+    return active_sources[(uintptr_t(path->node) >> 5) % 256];
+}
+
 bool admit(uint32_t uid, size_t size) {
     LockedIrq guard(image_lock);
-    if (objects == 64 || size > 64 * 1024 * 1024 - bytes)
+    if (!size) {
+        ++objects;
+        return true;
+    }
+    if (copied_objects == 64 || size > 64 * 1024 * 1024 - bytes)
         return false;
     Charge* empty = nullptr;
     for (auto& charge : charges) {
@@ -56,6 +68,7 @@ bool admit(uint32_t uid, size_t size) {
             ++charge.objects;
             charge.bytes += size;
             ++objects;
+            ++copied_objects;
             bytes += size;
             return true;
         }
@@ -66,17 +79,21 @@ bool admit(uint32_t uid, size_t size) {
         return false;
     *empty = {uid, 1, size};
     ++objects;
+    ++copied_objects;
     bytes += size;
     return true;
 }
 
 void uncharge(uint32_t uid, size_t size) {
     LockedIrq guard(image_lock);
+    --objects;
+    if (!size)
+        return;
+    --copied_objects;
     for (auto& charge : charges)
         if (charge.objects && charge.uid == uid) {
             --charge.objects;
             charge.bytes -= size;
-            --objects;
             bytes -= size;
             return;
         }
@@ -104,11 +121,13 @@ void release(ImageStorage* s) {
     s->charge.retire();
     {
         LockedIrq guard(image_lock);
-        auto** link = &active_sources;
-        while (*link && *link != s)
-            link = &(*link)->active_next;
-        if (*link)
-            *link = s->active_next;
+        if (!s->copied_bytes) {
+            auto** link = &source_bucket(s->source);
+            while (*link && *link != s)
+                link = &(*link)->active_next;
+            if (*link)
+                *link = s->active_next;
+        }
         if (tail)
             tail->next = s;
         else
@@ -141,7 +160,7 @@ void reclaim(void*) {
             continue;
         }
         const auto uid = s->uid;
-        const auto size = s->bytes;
+        const auto size = s->copied_bytes;
         {
             // Accounting survives both the source lease and the storage itself.
             auto charge = static_cast<task_resource::Ticket&&>(s->charge);
@@ -350,9 +369,10 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     const size_t size = metadata.bytes;
     if (!size)
         return -TU_ENOEXEC;
-    if (size > image_limit)
-        return -TU_EFBIG;
     const bool lazy = ((access & 1) || leased) && lease.held;
+    const size_t copied = lazy ? 0 : size;
+    if (copied > snapshot_limit || size > INT64_MAX)
+        return -TU_EFBIG;
 
     struct Admission {
         bool held = false;
@@ -368,14 +388,12 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
             return -TU_EINTR;
         admission.held = true;
         // Reauthorize every open above; sharing a source never shares pathname
-        // authority. Independent processes charge one leased inode incarnation
-        // per UID/attachment/nosuid policy, rather than exhausting the image-object limit
-        // merely by using the same libc. Keep attachment pins independent across
-        // namespace copies; copied snapshots also keep distinct charges.
+        // authority. Independent processes using the same libc can share the
+        // metadata charge. Namespace copies retain distinct attachment pins.
         ImageStorage* reused = nullptr;
         {
             LockedIrq lock(image_lock);
-            for (auto* existing = active_sources; existing; existing = existing->active_next) {
+            for (auto* existing = source_bucket(source); existing; existing = existing->active_next) {
                 if (existing->uid != uid || existing->source->node != source->node ||
                     existing->source.view() != source.view() || existing->nosuid != metadata.nosuid)
                     continue;
@@ -401,19 +419,19 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
             return 0;
         }
     }
-    if (!admit(uid, size))
+    if (!admit(uid, copied))
         return -TU_EAGAIN;
     auto* memory = kernel::memory::allocate(sizeof(ImageStorage), alignof(ImageStorage));
     if (!memory) {
-        uncharge(uid, size);
+        uncharge(uid, copied);
         return -TU_ENOMEM;
     }
     auto* s = new (memory) ImageStorage;
     if (task_resource::reserve(s->charge, task_resource::Kind::backing, task_resource::Origin::user,
-                               size + sizeof(ImageStorage)) != task_resource::Error::none) {
+                               copied + sizeof(ImageStorage)) != task_resource::Error::none) {
         s->~ImageStorage();
         kernel::memory::deallocate(s);
-        uncharge(uid, size);
+        uncharge(uid, copied);
         return -TU_ENOMEM;
     }
     s->charge.commit();
@@ -422,6 +440,7 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     lease.held = false;
     s->uid = uid;
     s->bytes = size;
+    s->copied_bytes = copied;
     s->nosuid = metadata.nosuid;
     // Only an executable source with an explicit immutable lease can fault from
     // disk later. Explicit source descriptors opt in; O_IMAGE keeps copied bytes.
@@ -447,8 +466,9 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     }
     if (lazy) {
         LockedIrq lock(image_lock);
-        s->active_next = active_sources;
-        active_sources = s;
+        auto& bucket = source_bucket(source);
+        s->active_next = bucket;
+        bucket = s;
     }
     output = static_cast<Image&&>(candidate);
     return 0;

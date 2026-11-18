@@ -128,8 +128,8 @@ Pthread stacks have explicit, fixed virtual extents, configurable with pthread
 attributes, and demand-paged backing. Their startup defaults are described below;
 they do not use the main stack's automatic VMA growth. CET shadow stacks remain
 separate guarded 64-KiB objects; this ordinary-stack policy does not resize them.
-Alternate signal stacks and Linux's exact exec argument/stack-limit coupling
-remain outside the implemented subset. `test-userspace` exercises stack growth,
+Alternate signal stacks remain outside the implemented subset. The native exec
+argument budget and initial-stack fit are described in [disk exec](disk-exec.md). `test-userspace` exercises stack growth,
 overflow, signal delivery, default/explicit pthread sizes and fork/exec limits;
 bootstrap VM tests check lazy residency, independent fork growth and collisions.
 

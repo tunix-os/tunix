@@ -8,6 +8,7 @@
 #include <libgen.h>
 #include <limits.h>
 #include <getopt.h>
+#include "exec_vector.hpp"
 
 extern "C" {
 char* optarg;
@@ -245,9 +246,11 @@ int exec_or_script(const char* file, char* const argv[], bool* script_attempted 
     if (script_attempted) *script_attempted = true;
     size_t count = 0;
     while (argv[count]) {
-        if (++count > 64) { errno = E2BIG; return -1; }
+        if (++count > TU_ARG_MAX / sizeof(char*)) { errno = E2BIG; return -1; }
     }
-    char* script[67];
+    tunix::libc::ExecVector vector;
+    if (!vector.prepare(count + 3)) return -1;
+    auto** script = vector.data;
     script[0] = const_cast<char*>("sh");
     script[1] = const_cast<char*>(file);
     for (size_t i = 1; i < count; ++i) script[i + 1] = argv[i];

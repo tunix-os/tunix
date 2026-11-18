@@ -74,7 +74,8 @@ private:
     bool permanent_ = false; ///< True only for explicitly boot-long embedded bytes.
 };
 
-constexpr size_t image_limit = 16 * 1024 * 1024;
+/// Maximum single full-file allocation for copied snapshots. Leased sources page on demand.
+constexpr size_t snapshot_limit = 16 * 1024 * 1024;
 /**
  * Caller has authorized the requested operation against immutable metadata.
  * Only explicitly opted-in, stable image sources can produce a snapshot.
@@ -87,7 +88,9 @@ long snapshot(const Path&, uint32_t charging_uid, Image&, const security::Creden
 bool initialize_images();
 
 struct ImageStatistics {
-    size_t objects, bytes, pending;
+    size_t objects; ///< Live and retiring image sources, including leases.
+    size_t bytes;   ///< Bytes charged for full copies.
+    size_t pending; ///< Sources awaiting sleepable teardown.
 };
 
 ImageStatistics image_statistics();

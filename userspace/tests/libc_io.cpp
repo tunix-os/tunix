@@ -46,6 +46,10 @@ extern "C" void libc_io_tests() {
     check(writev(-1, input, 0) == -1 && errno == EBADF, "zero vector descriptor check");
     check(writev(pair[1], input, -1) == -1 && errno == EINVAL, "negative vector count");
     check(writev(pair[1], input, IOV_MAX + 1) == -1 && errno == EINVAL, "vector bound");
+    static iovec wide[IOV_MAX];
+    wide[IOV_MAX - 1] = {a, 3};
+    check(writev(pair[1], wide, IOV_MAX) == 3 && read(pair[0], output, 3) == 3 &&
+              !memcmp(output, a, 3), "full scatter/gather vector");
     iovec overflow{a, SIZE_MAX};
     check(writev(pair[1], &overflow, 1) == -1 && errno == EINVAL, "aggregate overflow");
     check(writev(pair[1], nullptr, 1) == -1 && errno == EFAULT, "vector table fault");
@@ -60,6 +64,11 @@ extern "C" void libc_io_tests() {
     check(writev(pair[0], input, 3) == 6 && readv(pair[1], receive, 2) == 6 &&
               !memcmp(output, "abcdef", 6),
           "vector single packet");
+    msghdr message{};
+    message.msg_iov = wide;
+    message.msg_iovlen = IOV_MAX;
+    check(sendmsg(pair[0], &message, 0) == 3 && recvmsg(pair[1], &message, 0) == 3,
+          "full vector remains one socket message");
     check(readv(pair[1], receive, 2) == -1 && errno == EAGAIN, "packet consumed once");
     close(pair[0]);
     close(pair[1]);

@@ -27,6 +27,12 @@ bool valid_fd(int fd) {
     return fd >= 0 && fd < TU_OPEN_MAX;
 }
 
+constexpr unsigned inline_actions = 32;
+
+template <class List> auto* items(List* list) {
+    return list->count <= inline_actions ? list->actions : list->overflow.items;
+}
+
 int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const char* path,
         int flags, mode_t mode) {
     SavedErrno saved;
@@ -34,7 +40,7 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
         return EINVAL;
     if (!valid_fd(fd) || (kind == 2 && !valid_fd(target)))
         return EBADF;
-    if (actions->count >= 32)
+    if (actions->count >= UINT_MAX / 2)
         return ENOMEM;
     char* copy = nullptr;
     if (kind == 3) {
@@ -46,7 +52,23 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
         if (!copy)
             return ENOMEM;
     }
-    actions->actions[actions->count++] = {kind, fd, target, flags, mode, copy};
+    auto* entries = items(actions);
+    const auto capacity = actions->count <= inline_actions ? inline_actions
+                                                         : actions->overflow.capacity;
+    if (actions->count == capacity) {
+        void* heap = actions->count == inline_actions ? nullptr : entries;
+        auto* grown = static_cast<tunix_spawn_action*>(
+            realloc(heap, 2 * size_t(capacity) * sizeof(*entries)));
+        if (!grown) {
+            free(copy);
+            return ENOMEM;
+        }
+        if (actions->count == inline_actions)
+            memcpy(grown, entries, capacity * sizeof(*entries));
+        actions->overflow = {grown, 2 * capacity};
+        entries = grown;
+    }
+    entries[actions->count++] = {kind, fd, target, flags, mode, copy};
     return 0;
 }
 
@@ -55,7 +77,7 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
 bool mentioned(const posix_spawn_file_actions_t* actions, int fd) {
     if (actions)
         for (unsigned i = 0; i < actions->count; ++i) {
-            const auto& a = actions->actions[i];
+            const auto& a = items(actions)[i];
             if (a.fd == fd || (a.kind == 2 && a.target == fd))
                 return true;
         }
@@ -79,7 +101,7 @@ int private_fd(int fd, const posix_spawn_file_actions_t* actions) {
 int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_actions_t* actions,
           const posix_spawnattr_t* attributes, char* const argv[], char* const envp[]) {
     SavedErrno saved;
-    if (!file || !argv || !envp || (actions && actions->count > 32))
+    if (!file || !argv || !envp)
         return EINVAL;
     const posix_spawnattr_t attr = attributes ? *attributes : posix_spawnattr_t{};
     if (attr.flags & ~supported)
@@ -137,7 +159,7 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
         }
         if (actions)
             for (unsigned i = 0; !error && i < actions->count; ++i) {
-                const auto& a = actions->actions[i];
+                const auto& a = items(actions)[i];
                 if (a.kind == 1) {
                     if (close(a.fd) && errno != EBADF)
                         error = errno;
@@ -417,10 +439,12 @@ int posix_spawn_file_actions_init(posix_spawn_file_actions_t* a) {
 
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t* a) {
     SavedErrno saved;
-    if (!a || a->count > 32)
+    if (!a)
         return EINVAL;
     for (unsigned i = 0; i < a->count; ++i)
-        free(a->actions[i].path);
+        free(items(a)[i].path);
+    if (a->count > inline_actions)
+        free(a->overflow.items);
     *a = {};
     return 0;
 }

@@ -82,7 +82,7 @@ uint64_t bit(unsigned i) {
 
 int named(const char* text) {
     for (unsigned i = 1; i < Registry::capacity; ++i)
-        if (registry.module(i).phase != Registry::Phase::empty && !strcmp(objects[i].name, text))
+        if (registry.module(i).phase != Registry::Phase::empty && !strcmp(dependency_name(objects[i]), text))
             return int(i);
     return -1;
 }
@@ -109,7 +109,7 @@ bool initialize() {
             int target = -1;
             if (dependency)
                 for (unsigned k = 1; k < graph->count; ++k)
-                    if (!strcmp(graph->objects[k].name, dependency)) {
+                    if (!strcmp(dependency_name(graph->objects[k]), dependency)) {
                         target = int(k);
                         break;
                     }
@@ -164,7 +164,7 @@ void release_image(unsigned i) {
     auto& object = objects[i];
     __atomic_store_n(&published_tls[i], uint64_t(0), __ATOMIC_RELEASE);
     munmap(reinterpret_cast<void*>(object.base), object.mapped_bytes);
-    munmap(const_cast<Phdr*>(object.phdr), 4096);
+    munmap(const_cast<Phdr*>(object.phdr), header_bytes(object.count, object.extended_name_bytes));
     object = {};
     initializers[i] = finalizers[i] = {};
     global[i] = false;

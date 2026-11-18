@@ -197,7 +197,7 @@ turning the operation into an indefinite sigsuspend. Readiness, timeout and
 error returns also restore it. Timeout inputs remain unchanged; these waits
 are not restarted by SA_RESTART. kqueue and epoll remain future work.
 
-`readv`/`writev` submit at most IOV_MAX=16 elements as one logical backend
+`readv`/`writev` submit at most IOV_MAX=1024 elements as one logical backend
 operation. The kernel snapshots vector metadata, checks address/aggregate-size
 overflow and pins one descriptor with its required rights. Backends retain their
 normal chunking, short-transfer, atomic pipe and message-boundary contracts;
@@ -247,7 +247,7 @@ continues to reject SIMD.
 
 ## Descriptor transfer and native scoped services
 
-The copied-IPC interfaces support `sendmsg`/`recvmsg` with up to 16 iovecs and
+The copied-IPC interfaces support `sendmsg`/`recvmsg` with up to 1024 iovecs and
 four SCM_RIGHTS descriptors per record on UNIX sequenced-packet and connected datagram pairs. Stream message
 calls accept scatter/gather data but reject ancillary sending until byte-position
 association is implemented. Queued descriptors hold admitted descriptor-owner

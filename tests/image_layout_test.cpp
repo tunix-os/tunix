@@ -23,6 +23,10 @@ int main() {
     };
     ImageLayout layout;
     assert(image_layout(elf, headers, 16384, layout) && layout.bytes == 36864);
+    // A large zero-fill or sparse library extent consumes VA, not image RAM.
+    headers[2].address = 1ull << 32;
+    assert(image_layout(elf, headers, 16384, layout) && layout.bytes == (1ull << 32) + 4096);
+    headers[2].address = 32768;
     assert(!image_header(elf, 64));
     assert(!image_layout(elf, nullptr, 16384, layout));
     for (unsigned change = 0; change < 10; ++change) {

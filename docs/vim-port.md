@@ -58,7 +58,7 @@ remain available. The PTY and terminal limits in [native PTYs](pty.md) apply.
 The ports framework's `configure-in-tree` profile makes a private writable source
 copy; the checksummed prepared tree remains immutable. Host shell/build tools
 produce configuration and path data. Native Vim and xxd execute only in Tunix. Installed copies omit debug sections
-to stay below native image-size quotas; the private build retains unstripped
+to reduce installed disk usage. The private build retains unstripped
 executables with symbols in development and LTO profiles.
 Cross-configure answers describe Tunix rather than the development host.
 

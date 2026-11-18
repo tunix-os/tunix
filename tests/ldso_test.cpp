@@ -107,6 +107,19 @@ int main() {
     auto object = fresh();
     inspect(object);
     assert(object.symbol_count == 2 && object.tls_offset == 4);
+    // Compiler drivers export enough names to exceed the old one-MiB
+    // .dynstr cap. Admission follows the containing readable segment.
+    {
+        auto candidate = fresh();
+        headers[0].memory_bytes = 2u << 20;
+        dynamic[3].value = headers[0].memory_bytes - dynamic[1].value;
+        inspect(candidate);
+        ++dynamic[3].value;
+        candidate = fresh();
+        rejected([&] { inspect(candidate); });
+        dynamic[3].value = 16;
+        headers[0].memory_bytes = 4096;
+    }
     object_count = 1;
     objects[0] = object;
     Rela relocation{448, 8, 12};

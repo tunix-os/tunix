@@ -1,4 +1,4 @@
-# Userland profiles 6–7 {#userland_waves}
+# Userland profiles and roadmap {#userland_waves}
 
 Userland sequence, following the completed ports/SDK, core utilities,
 archive/text tools, terminal libraries/zsh and Vim waves. The implementation contracts live in the linked subsystem guides.
@@ -8,6 +8,7 @@ archive/text tools, terminal libraries/zsh and Vim waves. The implementation con
 | 6 | [Implemented TLS/HTTPS ports](https-ports.md): OpenSSL, certificate trust, curl/libcurl and GNU wget |
 | 6.5 | Local users/groups, authentication, login sessions and account-switching policy |
 | 7 | Selected util-linux libraries/tools including fdisk/cfdisk, upstream less and GNU ed |
+| 8 (proposed) | @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain" |
 
 Keep Tunix's native mount/umount/df and hardware queries where their interfaces
 already meet the need. New ports use the existing pinned-source SDK workflow.

@@ -13,8 +13,8 @@ applications should not depend on callbacks being run by portable spawn code.
 ## File actions and attributes
 
 Initialize and destroy action/attribute objects; action objects own copied path
-strings and must not be shallow-copied. Up to 32 actions run in insertion order:
-close, dup2 and open. Descriptors use the existing 0–255 native range. Same-FD
+strings and must not be shallow-copied. Close, dup2 and open actions run in insertion order.
+The first 32 fit inline. Longer lists grow on demand. Descriptors use the native 0–1023 range. Same-FD
 `adddup2` clears CLOEXEC as required. Each action has normal VFS authority checks.
 Objects and their input arrays must remain stable throughout the call.
 

@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <tunix/exec_limits.h>
 #include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
@@ -60,7 +61,7 @@ extern "C" long sysconf(int name) {
     case _SC_IOV_MAX:
         return TU_IOV_MAX;
     case _SC_ARG_MAX:
-        return 8192;
+        return TU_ARG_MAX;
     case _SC_SYMLOOP_MAX:
         return 40;
     case _SC_THREAD_KEYS_MAX:

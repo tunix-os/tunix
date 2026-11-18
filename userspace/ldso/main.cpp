@@ -79,7 +79,7 @@ void inspect(Object& object) {
 
 void needed(const char* name) {
     for (unsigned i = 1; i < object_count; ++i)
-        if (equal(name, objects[i].name))
+        if (equal(name, dependency_name(objects[i])))
             return;
     require(object_count < 16, "dependency limit");
     const char* error = nullptr;
@@ -193,7 +193,7 @@ void initialize_object(unsigned index) {
             continue;
         const auto* name = string(object, object.dynamic[j].value);
         for (unsigned i = 1; i < object_count; ++i)
-            if (equal(name, objects[i].name))
+            if (equal(name, dependency_name(objects[i])))
                 initialize_object(i);
     }
     uintptr_t init = 0, array = 0;

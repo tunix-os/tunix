@@ -148,6 +148,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
+        ('sdk-relocations', 'SDK large static relocation table and IFUNC passed'),
+        ('sdk-exec', 'SDK compiler-sized images, large exec vectors and interpreter chains passed'),
         ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
         ('sdk-compression', 'SDK compressed paging execution fork roundtrip passed'),
     ]

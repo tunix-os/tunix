@@ -44,16 +44,40 @@ queues retirement; a boot-long ordinary kernel thread drops the source path,
 media lease, buffer and accounting outside VM locks. Pending retirement remains
 charged. No filesystem or cache teardown runs in hard IRQ/deferred callbacks.
 
-Image source sizes are bounded to 16 MiB each, 64 objects/64 MiB globally, and 16
-objects/32 MiB per effective UID. They also consume the user task backing-byte
-budget. Lazy sources conservatively retain the same logical-byte charge without
-allocating a full-file buffer. Leased sources of the same inode/UID/attachment/nosuid policy coalesce after reauthorization;
-fork shares the existing charge. Copied snapshots remain independently charged. Oversize files return EFBIG, image
-quota exhaustion EAGAIN, allocation failure ENOMEM and interrupted copying EINTR.
+Leased sources charge their metadata at admission. Clean resident pages follow
+the page-cache budget and reclaim policy. Opens of the same inode/UID/attachment
+and nosuid policy coalesce after reauthorization. Fork shares the existing charge.
+For full copied snapshots the backing allocation is bounded to 16 MiB per file,
+16 objects/32 MiB per UID and 64 objects/64 MiB globally. Those bounds apply to
+kernel copies. A sparse or debug-heavy disk executable can exceed all three byte
+limits through the ordinary leased execution path. Oversize copied files return
+EFBIG, snapshot quota exhaustion EAGAIN and allocation failure ENOMEM.
 Empty/malformed executable images return ENOEXEC; interpreter lookup preserves
 its underlying error. Internal loader allocation failures not distinguished by
 the existing ELF parser may still return ENOEXEC. No process/credential/descriptor
 commit occurs before image and stack preparation succeed.
+
+## Argument and interpreter scripts
+
+Native exec accepts a combined 512 KiB of argv/envp strings, their terminating
+NUL bytes and one pointer per string. The count follows from that budget. The
+initial stack with its auxiliary vector must also fit the inherited stack limit.
+Both failures return E2BIG before exec commits. Storage grows with the request,
+and stack pointers are written in batches. The fixed budget follows the 64-bit
+FreeBSD sizing model. Linux usually permits 2 MiB at its default 8 MiB stack,
+and adjusts its budget with the stack limit. [FreeBSD syslimits](https://github.com/freebsd/freebsd-src/blob/main/sys/sys/syslimits.h)
+and [Linux execve](https://man7.org/linux/man-pages/man2/execve.2.html).
+
+A leading `#!` selects an interpreter in the caller's filesystem view. Up to
+four script levels are accepted. The first line must fit a 256-byte prefix
+(including newline if more data follows). Space or tab separates the interpreter
+from one optional argument, which can contain spaces. Each level replaces the
+previous argv[0] with the interpreter, optional argument and script path. The
+original argv tail and envp survive. Script mode bits grant no set-ID elevation.
+Execute access and mount policy are checked at each step. The final ELF supplies
+its normal exec credentials and the interpreter opens the script under its
+own file access permissions. Cycles return ELOOP. Shell fallback for executable
+text without a shebang remains a libc PATH-search convention.
 
 ## Native dynamic dependencies
 

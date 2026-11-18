@@ -54,9 +54,10 @@ SIGBUS on unavailable image backing; they cannot always be converted to dlerror.
 has relocated, passed callback checks and received final W^X/RELRO permissions.
 Valid RELRO padding within a segment's mapped final page is permitted.
 
-Bounds are 64 total objects (including up to 16 startup objects), 256 live handles,
-95-byte library names, 16 MiB source files and 64 MiB mapped image extents per
-library. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
+Bounds are 64 total objects (including up to 16 startup objects) and 256 live handles.
+Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
+Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
+independent of resident memory. Each ELF table must fit its readable load segment. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,

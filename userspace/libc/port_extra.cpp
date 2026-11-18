@@ -11,20 +11,29 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <err.h>
+#include "exec_vector.hpp"
 
 namespace {
 const char* program_name = "";
 
-bool exec_arguments(char* (&args)[65], const char* first, va_list& list) {
-    unsigned count = 0;
-    for (const char* value = first; value; value = va_arg(list, const char*)) {
-        if (count == 64) {
+bool exec_arguments(tunix::libc::ExecVector& args, const char* first, va_list& list) {
+    va_list scan;
+    va_copy(scan, list);
+    size_t count = 0;
+    for (auto* value = first; value; value = va_arg(scan, const char*)) {
+        if (++count > TU_ARG_MAX / sizeof(char*)) {
+            va_end(scan);
             errno = E2BIG;
             return false;
         }
-        args[count++] = const_cast<char*>(value);
     }
-    args[count] = nullptr;
+    va_end(scan);
+    if (!args.prepare(count + 1))
+        return false;
+    size_t i = 0;
+    for (auto* value = first; value; value = va_arg(list, const char*))
+        args.data[i++] = const_cast<char*>(value);
+    args.data[i] = nullptr;
     return true;
 }
 }
@@ -132,31 +141,31 @@ long long llabs(long long value) {
 }
 
 int execl(const char* file, const char* first, ...) {
-    char* args[65];
+    tunix::libc::ExecVector args;
     va_list list;
     va_start(list, first);
     const bool ready = exec_arguments(args, first, list);
     va_end(list);
-    return ready ? execv(file, args) : -1;
+    return ready ? execv(file, args.data) : -1;
 }
 
 int execlp(const char* file, const char* first, ...) {
-    char* args[65];
+    tunix::libc::ExecVector args;
     va_list list;
     va_start(list, first);
     const bool ready = exec_arguments(args, first, list);
     va_end(list);
-    return ready ? execvp(file, args) : -1;
+    return ready ? execvp(file, args.data) : -1;
 }
 
 int execle(const char* file, const char* first, ...) {
-    char* args[65];
+    tunix::libc::ExecVector args;
     va_list list;
     va_start(list, first);
     const bool ready = exec_arguments(args, first, list);
     char* const* environment = ready ? va_arg(list, char* const*) : nullptr;
     va_end(list);
-    return ready ? execve(file, args, environment) : -1;
+    return ready ? execve(file, args.data, environment) : -1;
 }
 
 void setprogname(const char* value) {

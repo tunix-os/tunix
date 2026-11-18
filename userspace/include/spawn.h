@@ -17,15 +17,23 @@ typedef struct {
     sigset_t mask, defaults;
 } posix_spawnattr_t;
 
-/** Owned, ordered actions; at most 32. Initialize/destroy; do not shallow-copy. */
+typedef struct {
+    int kind, fd, target, flags;
+    mode_t mode;
+    char* path;
+} tunix_spawn_action;
+
+/** Owned, ordered actions. Initialize/destroy and pass by reference. Small
+ * lists stay inline, preserving the size/alignment of the original ABI. */
 typedef struct {
     unsigned count;
-
-    struct {
-        int kind, fd, target, flags;
-        mode_t mode;
-        char* path;
-    } actions[32];
+    union {
+        tunix_spawn_action actions[32];
+        struct {
+            tunix_spawn_action* items;
+            unsigned capacity;
+        } overflow;
+    };
 } posix_spawn_file_actions_t;
 
 int posix_spawn(pid_t*, const char*, const posix_spawn_file_actions_t*, const posix_spawnattr_t*,

@@ -44,7 +44,7 @@ void boot_test() {
         require(vfs::snapshot(source, 1001, output) == -TU_EIO && output.data() == sentinel);
         vfs::drain_images();
         require(!vfs::image_statistics().objects && entry.references == 2);
-        node.bytes = vfs::image_limit + 1;
+        node.bytes = vfs::snapshot_limit + 1;
         require(vfs::snapshot(source, 1001, output) == -TU_EFBIG);
         node.bytes = 0;
         require(vfs::snapshot(source, 1001, output) == -TU_ENOEXEC);

@@ -71,10 +71,11 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         return {};
 
     msghdr h{};
-    iovec vectors[TU_IOV_MAX]{};
+    // Longer vectors take the mediated path before any shared operation is submitted.
+    iovec vectors[16]{};
     if (!copy(&h, header, sizeof(h)))
         return Result::completed(-EFAULT);
-    if (h.msg_iovlen > TU_IOV_MAX || h.msg_control || h.msg_controllen)
+    if (h.msg_iovlen > sizeof(vectors) / sizeof(*vectors) || h.msg_control || h.msg_controllen)
         return {};
     if (h.msg_iovlen && !copy(vectors, h.msg_iov, h.msg_iovlen * sizeof(iovec)))
         return Result::completed(-EFAULT);
