@@ -1,0 +1,10 @@
+DEMO_PORTS := coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make
+DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo
+.PHONY: demo-prebuilts demo-offline
+demo-prebuilts:
+	+$(MAKE) sdk BUILD_DIR="$(DEMO_BUILD_DIR)" LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(DEMO_BUILD_DIR)" --sdk "$(abspath $(DEMO_BUILD_DIR))/sdk" "$(DEMO_BUILD_DIR)/demo.lock" $(DEMO_PORTS)
+	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/demo.lock"
+
+demo-offline:
+	+$(MAKE) demo TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock"

@@ -381,6 +381,15 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert lookup['feature']['features'] == {'extra': True}
     assert lookup['a']['patches'][0]['name'] == '0001-data.patch'
     assert subprocess.check_output([*script, 'lock', 'show', lockfile]).strip()
+    bundle = base / 'offline'
+    subprocess.run([*script, 'lock', 'export', '--cache-dir', cache,
+                    '--directory', bundle, lockfile], check=True)
+    offline = [*script, 'lock', 'stage', '--sdk', sdk, '--cache-dir', bundle,
+               '--build-dir', base / 'offline-stage', bundle / lockfile.name]
+    subprocess.run(offline, check=True)
+    (bundle / 'objects' / (lookup['feature']['sha256'] + '.tpkg')).unlink()
+    missing = subprocess.run(offline, capture_output=True, text=True)
+    assert missing.returncode and 'missing locked package: feature' in missing.stderr
     replay = [*script, 'lock', 'stage', *opts, '--build-dir', restored, lockfile]
     subprocess.run(replay, check=True)
     output = restored / 'ports-root'

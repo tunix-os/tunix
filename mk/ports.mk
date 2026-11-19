@@ -8,7 +8,8 @@ TPKG_LOCK ?=
 export TPKG_CACHE_DIR
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make,)
+include mk/demo-ports.mk
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),$(DEMO_PORTS))
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"

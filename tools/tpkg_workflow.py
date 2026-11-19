@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 
@@ -117,6 +118,29 @@ def verify_archive(archive, entry):
         raise ValueError('locked archive provenance mismatch: ' + entry['name'])
 
 
+def export_lock(path, cache, directory):
+    """Publish the lock last so earlier snapshots stay usable during refresh."""
+    directory.mkdir(parents=True, exist_ok=True)
+    objects = directory / 'objects'
+    objects.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        snapshot = Path(work) / 'snapshot'
+        shutil.copyfile(path, snapshot)
+        _, entries = read_lock(snapshot)
+        for entry in entries.values():
+            dest = objects / (entry['sha256'] + '.tpkg')
+            if dest.is_file() and tpkg.file_hash(dest) == entry['sha256']:
+                continue
+            source = cache.blob(entry['sha256'])
+            if not source.is_file():
+                raise ValueError('missing locked package: ' + entry['name'])
+            pending = Path(work) / 'pending'
+            shutil.copyfile(source, pending)
+            verify_archive(pending, entry)
+            pending.replace(dest)
+        snapshot.replace(directory / path.name)
+
+
 def stage_lock(build, path):
     record, lookup = read_lock(path)
     sdk = build.sdk_inputs()
@@ -128,6 +152,8 @@ def stage_lock(build, path):
         for name in record['runtime']:
             entry = lookup[name]
             archive = build.cache.blob(entry['sha256'])
+            if not archive.is_file():
+                raise ValueError('missing locked package: ' + name)
             if tpkg.file_hash(archive) != entry['sha256']:
                 raise ValueError('locked archive digest mismatch: ' + name)
             destination = Path(temp) / name
@@ -161,6 +187,10 @@ def add_commands(commands):
     create.add_argument('--binary-only', action='store_true')
     create.add_argument('file', type=Path)
     create.add_argument('ports', nargs='+')
+    export = lock_commands.add_parser('export', help='save an independent binary-only lock bundle')
+    export.add_argument('--directory', type=Path, required=True)
+    export.add_argument('--cache-dir', type=Path, default=DEFAULT_CACHE)
+    export.add_argument('file', type=Path)
     show = lock_commands.add_parser('show')
     show.add_argument('file', type=Path)
     stage = lock_commands.add_parser('stage')
@@ -191,7 +221,9 @@ def run(args):
             else:
                 build.execute('fetch', args.ports)
     elif args.host_action == 'lock':
-        if args.lock_action == 'show':
+        if args.lock_action == 'export':
+            export_lock(args.file, tpkg.Cache(args.cache_dir), args.directory)
+        elif args.lock_action == 'show':
             print(json.dumps(read_lock(args.file)[0], indent=2, sort_keys=True))
         else:
             with workspace(args) as build:
