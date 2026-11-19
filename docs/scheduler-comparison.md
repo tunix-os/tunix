@@ -52,12 +52,12 @@ For a two-vCPU N100 single-profile measurement:
 make -j2 disk check-gpr BUILD_DIR=build/sched-h1 SCHED_POLICY=eevdf \
   SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SCHED_BENCHMARK=1 SCHED_EXTENDED=1
 python3 tools/scheduler_benchmark.py --disk build/sched-h1/images/tunix.img \
-  --cpus 2 --topology 2,sockets=1,cores=2,threads=1 --memory 512M \
+  --cpus 2 --topology 2,sockets=1,cores=2,threads=1 --memory 8G \
   --policy eevdf-llc --protect-ns 50000 \
   --vcpu-cpus 1,2 --helper-cpus 0,3 --output build/sched-n100-new
 ```
 
-The extended root benchmark target selects 512 MiB (`SCHED_COMPARE_MEMORY`
+The extended root benchmark target selects 8 GiB (`SCHED_COMPARE_MEMORY`
 overrides it); direct runners require adequate memory explicitly. On a supporting
 multi-LLC/SMT host, variant comparison can use `--cpus 8 --smt --repeats 2`.
 Select helper cores from that host's topology; N100 CPU numbers are not portable.

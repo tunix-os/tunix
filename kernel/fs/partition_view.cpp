@@ -280,7 +280,7 @@ long WritableView::write(uint64_t offset, const void* input, size_t bytes,
 }
 
 long WritableView::begin_edit(unsigned pages) {
-    if (pages > cache::maximum_capacity)
+    if (pages > UINT32_MAX / 2)
         return -TU_E2BIG;
     // A filesystem block may straddle two physical cache pages.
     if (files)

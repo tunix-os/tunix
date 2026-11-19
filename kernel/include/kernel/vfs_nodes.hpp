@@ -157,6 +157,7 @@ struct Dentry {
     void (*destroy)(Dentry*) = nullptr;
     Dentry* directory_next = nullptr;
     Dentry* hash_next = nullptr;
+    uint64_t name_epoch = 0; ///< Negative lookup generation under the backend cache lock.
     uint64_t cookie = 0; ///< Directory enumeration position; not a pointer or FD.
     bool linked = true; ///< Current name visibility; false does not invalidate retained pins.
     unsigned mount_views = 0; ///< Published covers across namespaces; ancestry writer protected.

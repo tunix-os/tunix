@@ -94,6 +94,10 @@ enum Key : unsigned {
     scheduler_idle_wake,
     scheduler_smt,
     scheduler_smt_process,
+    cache_frames,
+    cache_dirty,
+    cache_reads,
+    cache_writes,
 
     count
 };

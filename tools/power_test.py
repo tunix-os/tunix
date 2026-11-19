@@ -14,7 +14,7 @@ import uefi
 import root_image
 import pci_group_fixture
 from iommu_test import qmp_commands
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 
 
 def run(args, action):
@@ -29,7 +29,7 @@ def run(args, action):
     with tempfile.TemporaryDirectory(prefix='tunix-power-') as directory:
         work = Path(directory)
         command = [str(args.qemu), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', args.cpu, '-smp', '2', '-m', '1G', '-display', 'none', '-nic', 'none',
+                   '-cpu', args.cpu, '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none', '-nic', 'none',
                    '-monitor', 'none', '-serial', f'file:{serial.resolve()}',
                    '-qmp', f'unix:{work}/qmp,server=on,wait=off', '-no-shutdown',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',

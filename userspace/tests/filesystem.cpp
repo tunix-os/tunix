@@ -41,6 +41,20 @@ void metadata_cache_tests() {
     cache_setting("vm.inode_cache_entries", true, 32);
     cache_setting("vm.dentry_cache_entries", true, 64);
     MAP_CHECK(!mkdir("/mnt/cachetest", 0700));
+    // Warm a negative lookup, then change the directory through a retained FD.
+    // Each mutation must invalidate the cached spelling immediately.
+    int directory = open("/mnt/cachetest", O_RDONLY | O_DIRECTORY);
+    struct stat observed{};
+    MAP_CHECK(directory >= 0);
+    for (unsigned i = 0; i < 2; ++i) {
+        MAP_CHECK(stat("/mnt/cachetest/new", &observed) == -1 && errno == ENOENT);
+        MAP_CHECK(stat("/mnt/cachetest/new", &observed) == -1 && errno == ENOENT);
+        const int created = openat(directory, "new", O_CREAT | O_EXCL | O_RDWR, 0600);
+        MAP_CHECK(created >= 0 && !close(created));
+        MAP_CHECK(!stat("/mnt/cachetest/new", &observed));
+        MAP_CHECK(!unlinkat(directory, "new", 0));
+    }
+    MAP_CHECK(!close(directory));
     int held = open("/mnt/cachetest/held", O_CREAT | O_RDWR, 0600);
     int stable = open("/mnt/cachetest/stable", O_CREAT | O_RDWR, 0600);
     struct stat original{}, retained{}, after{};

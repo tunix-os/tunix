@@ -10,7 +10,7 @@ import time
 from smoke import LOCAL_QEMU, SGR
 from iommu_test import qmp_commands
 import uefi
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 
 
 def run(args):
@@ -102,7 +102,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--vendor', choices=('amd', 'intel', 'none'), default='amd')
     parser.add_argument('--profile', choices=('normal', 'unmarked', 'unknown', 'hidden-kvm', 'disabled', 'fault'), default='normal')
-    parser.add_argument('--memory', default='1G')
+    parser.add_argument('--memory', default=str(GUEST_MEMORY_MIB))
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--cpu', default='host,migratable=off')
     parser.add_argument('--cpu-pm', action='store_true')

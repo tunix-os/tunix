@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Two clean guest reboots over one disposable GPT/ext2 disk; never host disks."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -77,7 +78,7 @@ def main():
             serial = (args.output / f'boot{boot}.serial').resolve()
             serial.unlink(missing_ok=True)
             command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                       '-cpu', 'host,migratable=off,waitpkg=off', '-smp', '2', '-m', '2G',
+                       '-cpu', 'host,migratable=off,waitpkg=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                        '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                        '-drive', f'file={data},format=raw,if=none,id=data,cache=writeback',
                        '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',

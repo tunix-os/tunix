@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Golden AML fixtures for the generic ACPI hardware adapters."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 from pathlib import Path
@@ -77,7 +78,7 @@ def run(args, machine, case):
     with tempfile.TemporaryDirectory(prefix='tunix-acpi-hw-') as work, (args.output / (label + '.qemu.log')).open('wb') as log:
         qmp = Path(work) / 'qmp.sock'
         command = [str(LOCAL_QEMU), '-machine', machine, '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',

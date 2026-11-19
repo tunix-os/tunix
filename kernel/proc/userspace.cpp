@@ -2457,6 +2457,7 @@ bool start() {
                    cache::self_test();
                    service_binding::Pool::self_test();
 #endif
+                   cache::enable_demand_growth();
                    fat32::boot_test();
                    ext2::boot_test();
                    nvme::persistence_boot();

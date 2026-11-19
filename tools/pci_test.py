@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare tunix's read-only inventory with QMP, under BIOS or OVMF."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 from pathlib import Path
@@ -40,7 +41,7 @@ def run(args, iommu):
     with tempfile.TemporaryDirectory(prefix='tunix-pci-') as work, log_path.open('w+b') as log:
         work = Path(work)
         command = [str(LOCAL_QEMU), '-machine', f'{args.machine},kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',

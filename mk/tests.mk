@@ -427,7 +427,7 @@ benchmark-ipc: check-qemu
 	  --cpus "$(USER_TEST_CPUS)" --output "$(BUILD_DIR)/ipc-benchmark/results-$(USER_TEST_CPUS)"
 
 SCHED_COMPARE_CPUS ?= 2
-SCHED_COMPARE_MEMORY ?= $(if $(filter 1,$(SCHED_EXTENDED)),512M,128M)
+SCHED_COMPARE_MEMORY ?= $(QEMU_MEMORY)
 SCHED_COMPARE_SMT ?= 0
 ifeq ($(filter $(SCHED_COMPARE_SMT),0 1),)
 $(error SCHED_COMPARE_SMT must be 0 or 1)
@@ -628,7 +628,7 @@ test-service-launch-uefi: check-qemu
 	  --require 'vfs: range I/O, readahead retirement, publication and dirty throttling passed'
 SERVICE_TEST_CPUS ?= 2
 # OVMF + GRUB need headroom for the embedded test executables before kernel entry.
-SERVICE_TEST_MEMORY ?= 512M
+SERVICE_TEST_MEMORY ?= $(QEMU_MEMORY)
 SERVICE_TEST_AFFINITY_REPORT ?= $(BUILD_DIR)/service-test/results/$(SERVICE_TEST_WAIT)-affinity.json
 test-service-execution: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-test" BASH=0 SELF_TESTS=1 SERVICE_TEST_WAIT="$(SERVICE_TEST_WAIT)"
@@ -1439,7 +1439,7 @@ busybox-default-images: check-qemu
 test-busybox-default test-busybox-default-uefi: busybox-default-images
 	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --busybox \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
-	  --cpus 2 --memory 4G --timeout 180 --require-busybox-tests
+	  --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 180 --require-busybox-tests
 
 .PHONY: busybox-root-images test-busybox-root test-busybox-root-uefi
 busybox-root-images: check-qemu
@@ -1666,7 +1666,7 @@ test-usb-keyboard test-usb-keyboard-uefi test-usb-shell test-usb-shell-uefi: che
 	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --usb $(if $(findstring shell,$@),--busybox) \
 	  --disk "$(BUILD_DIR)/usb-$(if $(findstring shell,$@),shell,keyboard)/images/$(if $(findstring uefi,$@),tunix-uefi,tunix).img" \
 	  --output "$(BUILD_DIR)/usb-input-results" --machine q35,kernel-irqchip=split,i8042=off \
-	  --iommu "$(IOMMU_TEST_VENDOR)" --memory 1G --cpus 2 --timeout 120 \
+	  --iommu "$(IOMMU_TEST_VENDOR)" --memory "$(QEMU_MEMORY)" --cpus 2 --timeout 120 \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
@@ -1699,7 +1699,7 @@ test-process-info test-process-info-uefi: check-qemu
 	$(MAKE) $(if $(filter test-process-info-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/process-info/images/tunix$(if $(filter test-process-info-uefi,$@),-uefi).img" \
 	  $(if $(filter test-process-info-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
-	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --memory 512M --timeout 90 \
+	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 90 \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed'
 
@@ -1711,7 +1711,7 @@ $(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspac
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 test-top test-top-uefi: busybox-default-images
-	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-top-uefi,$@),-uefi).img" --busybox --top --memory 512M --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-top-uefi,$@),-uefi).img" --busybox --top --memory "$(QEMU_MEMORY)" --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter test-top-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
 .PHONY: test-libc-usage
@@ -1792,7 +1792,7 @@ $(BUILD_DIR)/tests/kernel_log_command_test: tests/kernel_log_command_test.cpp us
 
 .PHONY: test-less test-less-uefi
 test-less test-less-uefi: busybox-default-images
-	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-less-uefi,$@),-uefi).img" --busybox --less --require-busybox-tests --memory 4G --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter test-less-uefi,$@),-uefi).img" --busybox --less --require-busybox-tests --memory "$(QEMU_MEMORY)" --timeout 180 --cpus 2 --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter test-less-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
 .PHONY: test-loader-registry
@@ -1831,7 +1831,7 @@ $(BUILD_DIR)/tests/mount_propagation_test: tests/mount_propagation_test.cpp kern
 test-compatibility-service test-compatibility-service-uefi: check-qemu
 	$(MAKE) disk$(if $(filter %-uefi,$@),-uefi,) check-gpr BUILD_DIR="$(BUILD_DIR)/compatibility-test" COMPAT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/compatibility-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus 2 --memory 512M --timeout 90 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 90 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)",) \
 	  --expect 'userspace: signed compatibility views, scoped authority, sysctl and restart passed' \
@@ -1867,7 +1867,7 @@ test-service-stream test-service-stream-uefi: check-qemu
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" \
 	  --disk "$(BUILD_DIR)/service-stream/images/$(if $(findstring uefi,$@),tunix-uefi,tunix).img" \
 	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
-	  --cpus 2 --memory 512M --timeout 120 --expect 'userspace: service stream dispatch/authority/lifetime passed' \
+	  --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 120 --expect 'userspace: service stream dispatch/authority/lifetime passed' \
 	  --require 'stream-srv: uncertain detach inert reservations passed' \
 	  --expect-any 'service-stream: FAILED' --require 'userspace: service stream dispatch/authority/lifetime passed' \
 	  $(if $(findstring uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
@@ -1878,7 +1878,7 @@ SHARED_RESIZE_CPUS ?= 4
 test-shared-resize test-shared-resize-uefi: check-qemu
 	$(MAKE) $(if $(filter test-shared-resize-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-test" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SHARED_RESIZE_TEST=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-test/images/tunix$(if $(filter test-shared-resize-uefi,$@),-uefi).img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SHARED_RESIZE_CPUS)" --memory 512M --timeout 120 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(SHARED_RESIZE_CPUS)" --memory "$(QEMU_MEMORY)" --timeout 120 \
 	  $(if $(filter test-shared-resize-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) --expect 'keytest: ready>' \
 	  --require 'userspace: live shared resize EOF/aliases/futex/events passed' \
@@ -1891,7 +1891,7 @@ SHARED_RESIZE_BENCH_HELPER_CPUS ?= 0,8,16,24
 benchmark-shared-resize: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 LTO_DEFAULT=1 SHARED_RESIZE_TEST=$(SHARED_RESIZE_BENCH_MODE)
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-benchmark/images/tunix.img" \
-	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory 512M --timeout 120 \
+	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 120 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --vcpu-cpus "$(SHARED_RESIZE_BENCH_VCPU_CPUS)" --helper-cpus "$(SHARED_RESIZE_BENCH_HELPER_CPUS)" \
 	  --affinity-report "$(BUILD_DIR)/shared-resize-benchmark/affinity.json" \
@@ -2805,7 +2805,7 @@ test-pty: test-userspace
 test-pty-uefi: check-qemu
 	$(MAKE) disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/userspace-test" BASH=0 SELF_TESTS=1
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix-uefi.img" \
-	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --memory 512M --timeout 120 \
+	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --memory "$(QEMU_MEMORY)" --timeout 120 \
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --expect 'keytest: ready>' \
 	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \

@@ -8,6 +8,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/file_cache.hpp>
+#include <kernel/metadata_cache.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/smp.hpp>
 
@@ -32,6 +33,9 @@ unsigned reserve_pages = 0;
 SpinLock reserve_lock;
 uint64_t scans = 0, direct_attempts = 0, direct_progress = 0, worker_ns = 0;
 bool started = false, pool_paused = false;
+thread::WaitQueue pressure_event, pressure_complete;
+bool pressure_requested = false;
+uint64_t pressure_epoch = 0;
 uint64_t pageout_ns = 0, restore_ns = 0, restore_max_ns = 0, worker_cpu_ns = 0;
 
 bool admission() {
@@ -103,14 +107,24 @@ void worker(void* context) {
     bool pressure = false;
     uint64_t compact_after = 0;
     for (;;) {
+        const bool urgent =
+            !index && __atomic_exchange_n(&pressure_requested, false, __ATOMIC_ACQUIRE);
         const auto floor = tuning::get(tuning::cache_free_pages);
         const auto free_pages = memory::pages.free_pages();
         pressure = free_pages < (pressure ? floor + floor / 2 : floor);
         if (!index) {
             if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
                 (void)memory::trim_scratch();
-            if (pressure)
-                (void)cache::reclaim(128, true);
+            if (pressure || urgent) {
+                const auto deficit = free_pages < floor ? floor - free_pages : 0;
+                const auto batch = deficit > 1024 ? 1024 : deficit < 128 ? 128 : deficit;
+                (void)cache::reclaim(batch, !urgent);
+                vfs::reclaim_metadata();
+            }
+            if (urgent) {
+                __atomic_add_fetch(&pressure_epoch, uint64_t(1), __ATOMIC_RELEASE);
+                pressure_complete.wake_all();
+            }
             replenish();
         }
         const auto concurrency =
@@ -131,9 +145,14 @@ void worker(void* context) {
             if (sampled && thread::profile_sample(wall, cpu_end, context) && cpu_end >= cpu_begin)
                 __atomic_add_fetch(&worker_cpu_ns, cpu_end - cpu_begin, __ATOMIC_RELAXED);
         }
-        thread::sleep_until(clock::now() + (index < tuning::get(tuning::compression_workers)
-                                                ? 10000000
-                                                : 250000000));
+        if (!index) {
+            pressure_event.wait(
+                [](void*) { return __atomic_load_n(&pressure_requested, __ATOMIC_ACQUIRE); },
+                nullptr, clock::now() + 10000000);
+        } else
+            thread::sleep_until(clock::now() + (index < tuning::get(tuning::compression_workers)
+                                                    ? 10000000
+                                                    : 250000000));
     }
 }
 #if TUNIX_SELF_TESTS
@@ -306,14 +325,30 @@ unsigned reclaim(unsigned maximum, bool age) {
 }
 
 void prepare_allocation() {
-    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) && tuning::get(tuning::compression_enabled) &&
-        memory::pages.free_pages() < 256)
+    if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) && memory::pages.free_pages() < 256)
         (void)recover();
 }
 
 bool recover() {
-    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) || !tuning::get(tuning::compression_enabled) ||
-        !admission() || !reclaim_gate.try_lock())
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE))
+        return false;
+    // A fault may arrive from a filesystem caller. Delegate file PTE and
+    // alias retirement to the page daemon, with a bounded wait for progress.
+    if (tuning::get(tuning::cache_frames)) {
+        const auto free_before = memory::pages.free_pages();
+        auto epoch = __atomic_load_n(&pressure_epoch, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&pressure_requested, true, __ATOMIC_RELEASE);
+        pressure_event.wake_one();
+        pressure_complete.wait(
+            [](void* p) {
+                return __atomic_load_n(&pressure_epoch, __ATOMIC_ACQUIRE) !=
+                       *static_cast<uint64_t*>(p);
+            },
+            &epoch, clock::now() + 2000000);
+        if (memory::pages.free_pages() > free_before)
+            return true;
+    }
+    if (!tuning::get(tuning::compression_enabled) || !admission() || !reclaim_gate.try_lock())
         return false;
     __atomic_add_fetch(&direct_attempts, uint64_t(1), __ATOMIC_RELAXED);
     const auto before = memory::pages.free_pages();

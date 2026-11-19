@@ -34,6 +34,18 @@ int main(int argc, char** argv) {
     return dlclose(library) || !passed;
 }
 CPP
+# Exercise simultaneous first executable faults before CMake warms cc1 and
+# cc1plus. Queue pressure must never turn a valid program page into SIGBUS.
+mkdir cold-compilers
+cat >cold-compilers/Makefile <<'MAKE'
+.PHONY: all
+all: $(addsuffix .o,$(JOBS))
+%.o:
+	@if test $$(( $* % 2 )) = 0; then $(CC) -O2 -c ../probe/answer.c -o $@; \
+	else $(CXX) -O2 -c ../probe/check.cpp -o $@; fi
+MAKE
+make -C cold-compilers -j "$TUNIX_BUILD_JOBS" JOBS="$(seq -s ' ' 1 "$TUNIX_BUILD_JOBS")"
+echo 'Cold concurrent native compiler faults passed'
 cmake -S probe -B probe-build -G 'Unix Makefiles' -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build probe-build -j "$TUNIX_BUILD_JOBS"
 (cd probe-build && ctest --output-on-failure)
@@ -47,11 +59,21 @@ echo 'Native CMake mixed project passed'
 tar -xf /usr/share/toolchain-cmake.tar.xz
 cd cmake-4.5.0
 while read -r delta; do patch -p1 --batch --fuzz=0 <"/usr/share/$delta"; done </usr/share/toolchain-cmake-series
+config_start=$(date +%s%N)
 cmake -S . -B "$HOME/obj" -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=OFF -DBUILD_CursesDialog=OFF -DCMAKE_USE_SYSTEM_CURL=ON \
     -DCMAKE_USE_SYSTEM_LIBARCHIVE=ON -DCMAKE_USE_SYSTEM_ZLIB=ON \
     -DCMAKE_CXX_FLAGS=-D_GLIBCXX_USE_C99_STDIO=1 -DCMAKE_HAVE_LIBC_PTHREAD=1
+build_start=$(date +%s%N)
+echo "native-cmake configure_ms=$(((build_start-config_start)/1000000))"
+if test -f /usr/share/compile-matrix.sh; then
+    sh /usr/share/compile-matrix.sh "$HOME/obj"
+    echo 'GNU native CMake matrix build passed'
+    exit 0
+fi
 cmake --build "$HOME/obj" -j "$TUNIX_BUILD_JOBS"
+build_end=$(date +%s%N)
+echo "native-cmake jobs=$TUNIX_BUILD_JOBS build_ms=$(((build_end-build_start)/1000000))"
 DESTDIR="$HOME/stage" cmake --install "$HOME/obj"
 cd "$HOME"
 "$HOME/stage/usr/bin/cmake" -S probe -B rebuilt-probe

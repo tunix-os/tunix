@@ -28,13 +28,15 @@ void disk_root_boot() {
     // Selection never grants hardware ownership. Only a previously admitted
     // controller's exact transport/unit (and optional PCI location) can match.
     auto error = filesystem->open_writable(*device, TUNIX_ROOT_PARTITION, false);
+    const char* operation = error ? "mount" : "namespace publication";
     if (!error)
         error = publish_boot_root(filesystem->root());
     if (error) {
         (void)filesystem->close();
         filesystem->~Filesystem();
         memory::deallocate(filesystem);
-        KLOG(error, "root", "disk refused error=-%u; using embedded recovery", uint64_t(-error));
+        KLOG(error, "root", "disk refused error=-%u during %s; using embedded recovery",
+             uint64_t(-error), operation);
         KLOG(warning, "root", "check the data image offline; dirty ext2 requires explicit repair");
         return;
     }

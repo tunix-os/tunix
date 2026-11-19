@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise native filesystem utilities on disposable regular files and NVMe namespaces."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import binascii
 import json
@@ -52,7 +53,7 @@ def boot(args, work, serial, volumes, command, marker, boot_image=None):
                     '-device', f'nvme-ns,drive=data{i},bus=storage,nsid={i + 1},shared=off,'
                                f'logical_block_size={sector},physical_block_size=4096']
     argv = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
-            'host,migratable=off', '-smp', '4', '-m', '2048', '-nic', 'none', '-no-reboot',
+            'host,migratable=off', '-smp', '4', '-m', str(GUEST_MEMORY_MIB), '-nic', 'none', '-no-reboot',
             '-S', '-qmp', f'unix:{qmp},server=on,wait=off', '-qtest', f'unix:{qtest},server=on,wait=off',
             '-qtest-log', '/dev/null', *log, *devices, *uefi.flags(args, work)]
     def read():

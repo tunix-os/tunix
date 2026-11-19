@@ -2,6 +2,7 @@
 #include <kernel/tuning.hpp>
 #include <kernel/block_cache.hpp>
 #include <kernel/ram_copy.hpp>
+#include <kernel/scratch.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -234,7 +235,7 @@ long DeviceRead::advance(bool wait, bool discard) {
 }
 
 long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned count,
-                        unsigned depth, uint64_t owner, bool demand) {
+                        unsigned depth, uint64_t owner, ReadAdmission admission) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_read, 0);
     if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner ||
         (!owner && !__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
@@ -242,13 +243,32 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
         return error;
     auto& backing = *static_cast<Backing*>(object.context);
-    if (!backing.readers.lock())
-        return -TU_EINTR;
-    const auto result = block::read_scattered(
-        *backing.device, spans, count, backing.read_buffer.base, backing.transfer_pages * page_size,
-        depth, owner ? &backing.owner : nullptr, x86::copy_ram,
-        demand ? block::Service::writeback : block::Service::ordinary);
-    backing.readers.unlock();
+    // A private request plan can overlap another reader. Borrow per-operation
+    // gather storage on contention; the prepaid buffer guarantees progress
+    // when the scratch allocator cannot supply another borrower.
+    memory::ScratchAllocation private_buffer;
+    if (!backing.readers.try_lock()) {
+        size_t bytes = 0;
+        const auto limit = backing.transfer_pages * page_size;
+        for (unsigned i = 0; i < count && bytes < limit; ++i)
+            bytes += spans[i].bytes < limit - bytes ? spans[i].bytes : limit - bytes;
+        private_buffer = memory::acquire_scratch((bytes + page_size - 1) / page_size);
+        if (!private_buffer.base && !backing.readers.lock())
+            return -TU_EINTR;
+    }
+    const auto& buffer = private_buffer.base ? static_cast<memory::PageAllocation&>(private_buffer)
+                                             : backing.read_buffer;
+    const auto service = admission == ReadAdmission::progress ? block::Service::writeback
+                                                              : block::Service::ordinary;
+    block::detail::RangeWindow<false, block::ReadSpan> window(
+        *backing.device, spans, count, buffer.base, buffer.count * page_size, depth,
+        owner ? &backing.owner : nullptr, x86::copy_ram, service,
+        admission != ReadAdmission::parallel);
+    const auto result = window.finish();
+    if (private_buffer.base)
+        memory::release_scratch(private_buffer);
+    else
+        backing.readers.unlock();
     if (result == block::Error::uncertain)
         poison(object, -TU_EIO);
     return result == block::Error::none                                        ? 0

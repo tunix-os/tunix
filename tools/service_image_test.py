@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Boot real kernel service-image verification, including altered embedded images."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -50,7 +51,7 @@ def boot(args, image, case, directory):
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='vm.', dir=directory) as work:
         command = [str(LOCAL_QEMU), '-accel', 'kvm', '-cpu', 'host,migratable=off',
-                   '-smp', '2', '-m', '256M', '-display', 'none', '-monitor', 'none',
+                   '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none', '-monitor', 'none',
                    '-drive', f'file={image.resolve()},format=raw,if=ide',
                    '-serial', f'file:{serial.resolve()}', '-nic', 'none', '-snapshot',
                    '-no-reboot', '-no-shutdown', *uefi.flags(args, work)]

@@ -282,10 +282,31 @@ long Image::pin_page(uint64_t offset, cache::FramePin& output) const {
         return -TU_EINVAL;
     if (storage_ && storage_->image_lease && storage_->source->node->file_source) {
         auto& source = *storage_->source->node->file_source;
+        // The image lease denies mutation and holds the inode alive. A shard
+        // pin excludes frame recycling. VM revalidates the mapping generation
+        // before installing the PTE, including a race with image reclamation.
+        cache::Lease resident;
+        const auto hit = cache::acquire_resident(source.cache, offset / 4096, resident);
+        if (!hit)
+            return resident.pin_frame(output) ? 0 : -TU_ENOMEM;
+        if (hit != -TU_EAGAIN)
+            return hit;
         unsigned token = 0;
         if (source.enter)
             if (auto error = source.enter(source.context, false, token))
                 return error;
+        if (source.enter) {
+            auto error = source.warm_demand(offset / 4096);
+            if (!error)
+                error = cache::acquire_resident(source.cache, offset / 4096, resident);
+            if (error != -TU_EAGAIN) {
+                if (!error && !resident.pin_frame(output))
+                    error = -TU_ENOMEM;
+                resident.reset();
+                source.leave(source.context, false, token);
+                return error;
+            }
+        }
         source.domain->lock();
         cache::Lease page;
         auto error = source.acquire(offset / 4096, page);

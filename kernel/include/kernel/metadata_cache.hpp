@@ -1,23 +1,157 @@
 #pragma once
 #include <kernel/file_pages.hpp>
-#include <kernel/vfs_nodes.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/vfs_topology.hpp>
 #include <kernel/tuning.hpp>
 
 namespace kernel::vfs {
+/** Registered only while the filesystem wrapper owns its mount reference.
+ * reset() withdraws the callback before dropping cache pins. */
+struct MetadataShrinker {
+    MetadataShrinker* next = nullptr;
+    void* context = nullptr;
+    void (*prune)(void*) = nullptr;
+};
+
+void register_metadata(MetadataShrinker&, void*, void (*)(void*));
+void unregister_metadata(MetadataShrinker&);
+void reclaim_metadata();
+
+/** The list orders names by admission. Pinned candidates rotate to the
+ * front so the next pressure pass resumes at a different leaf. */
+template <class State, class Item> void link_name(State& s, Item& item) {
+    item.previous = nullptr;
+    item.next = s.entries;
+    if (s.entries)
+        s.entries->previous = &item;
+    else
+        s.oldest_name = &item;
+    s.entries = &item;
+}
+
+template <class State, class Item> void unlink_name(State& s, Item& item) {
+    if (item.previous)
+        item.previous->next = item.next;
+    else
+        s.entries = item.next;
+    if (item.next)
+        item.next->previous = item.previous;
+    else
+        s.oldest_name = item.previous;
+}
+
+/** Backend-mutex-protected inode membership. The tree serves identity lookups;
+ * the intrusive list supplies linear teardown and a fair, bounded shrink walk. */
+template <class Item> class InodeCache {
+    ObjectIndex index;
+    Item* first = nullptr;
+    Item* cursor = nullptr;
+
+public:
+    Item* find(uint64_t key) const {
+        auto* n = index.find(key);
+        return n ? static_cast<Item*>(n->object) : nullptr;
+    }
+
+    void insert(Item& item, uint64_t key) {
+        if (!index.insert(item.index, key, &item))
+            debug::panic("VFS", "duplicate inode cache key");
+        item.next = first;
+        item.previous_link = &first;
+        if (first)
+            first->previous_link = &item.next;
+        first = &item;
+    }
+
+    void remove(Item& item) {
+        if (!index.remove(item.index))
+            debug::panic("VFS", "missing inode cache key");
+        if (cursor == &item)
+            cursor = item.next;
+        *item.previous_link = item.next;
+        if (item.next)
+            item.next->previous_link = item.previous_link;
+        item.previous_link = nullptr;
+        item.next = nullptr;
+    }
+
+    Item* next_candidate() {
+        auto* item = cursor ? cursor : first;
+        if (item)
+            cursor = item->next;
+        return item;
+    }
+
+    size_t count() const {
+        return index.count();
+    }
+
+    Item* head() const {
+        return first;
+    }
+
+    /// Close admission first. Cache pins transfer to the returned list.
+    Item* drain() {
+        auto* chain = first;
+        first = cursor = nullptr;
+        index = {};
+        return chain;
+    }
+};
+
+/** Count known cache-owned references in linear time during unmount admission.
+ * The caller holds the backend index mutex, so temporary counts need neither
+ * allocation nor maintenance on the normal path. Orphan/external pins remain
+ * visible as excess references. */
+template <class State> bool cache_idle(State& s, bool check_paths = false, unsigned bindings = 0) {
+    if (__atomic_load_n(&s.mount.references, __ATOMIC_ACQUIRE) != s.inodes.count() + 1)
+        return false;
+    auto* root = reinterpret_cast<decltype(s.entries)>(s.mount.root);
+    root->cache_owners = 1 + bindings;
+    for (auto* d = s.entries; d; d = d->next)
+        d->cache_owners = 1;
+    for (auto* n = s.inodes.head(); n; n = n->next)
+        n->cache_owners = 1 + unsigned(root->entry.node == &n->node);
+    for (auto* d = s.entries; d; d = d->next) {
+        ++reinterpret_cast<decltype(s.entries)>(d->entry.parent)->cache_owners;
+        ++reinterpret_cast<decltype(s.inodes.head())>(d->entry.node)->cache_owners;
+    }
+    if (check_paths) {
+        auto held = [](const auto& d) {
+            return mountpoint(d.entry) ||
+                   __atomic_load_n(&d.entry.references, __ATOMIC_ACQUIRE) != d.cache_owners;
+        };
+        if (held(*root))
+            return false;
+        for (auto* d = s.entries; d; d = d->next)
+            if (held(*d))
+                return false;
+    }
+    for (auto* n = s.inodes.head(); n; n = n->next)
+        if (__atomic_load_n(&n->node.references, __ATOMIC_ACQUIRE) != n->cache_owners)
+            return false;
+    return true;
+}
+
 /** Opportunistic mount-local shrinker. Call before taking backend/domain leases.
  * Only cache-owned leaf names and unreferenced clean inodes can be detached.
  * Try-only lifecycle/domain entry avoids inversion with namespace walks. Final
  * reference release happens after every backend lock is dropped. */
 template <class State, class Linked>
-void prune_metadata(State& state, Linked linked, bool reclaim_inodes = true) {
-    if (!state.mutex.lock())
-        return;
-    const bool needed =
-        !state.closing && (state.count >= tuning::get(tuning::inode_cache_entries) ||
-                           state.entry_count >= tuning::get(tuning::dentry_cache_entries));
-    state.mutex.unlock();
-    if (!needed)
-        return;
+void prune_metadata(State& state, Linked linked, bool pressure = false) {
+    if (!pressure) {
+        const auto inodes = tuning::get(tuning::inode_cache_entries);
+        const auto names = tuning::get(tuning::dentry_cache_entries);
+        if (!inodes && !names)
+            return;
+        if (!state.mutex.lock())
+            return;
+        const bool needed =
+            (inodes && state.inodes.count() >= inodes) || (names && state.entry_count >= names);
+        state.mutex.unlock();
+        if (!needed)
+            return;
+    }
 
     auto enter = [&]() {
         if (!state.files.gate.try_lock())
@@ -26,12 +160,17 @@ void prune_metadata(State& state, Linked linked, bool reclaim_inodes = true) {
             state.files.unlock();
             return false;
         }
-        if (!state.mutex.lock()) {
+        if (!state.mutex.try_lock()) {
             state.io.unlock();
             state.files.unlock();
             return false;
         }
-        return true;
+        if (!state.closing)
+            return true;
+        state.mutex.unlock();
+        state.io.unlock();
+        state.files.unlock();
+        return false;
     };
     auto leave = [&]() {
         state.mutex.unlock();
@@ -41,19 +180,17 @@ void prune_metadata(State& state, Linked linked, bool reclaim_inodes = true) {
     if (!enter())
         return;
     decltype(state.entries) names = nullptr;
-    unsigned retired = 0;
-    for (auto** at = &state.entries; *at && retired < 64;) {
-        auto* item = *at;
-        if (__atomic_load_n(&item->entry.references, __ATOMIC_ACQUIRE) != 1 ||
-            mountpoint(item->entry)) {
-            at = &item->next;
+    const unsigned scan = state.entry_count < 64 ? state.entry_count : 64;
+    for (unsigned i = 0; i < scan; ++i) {
+        auto* item = state.oldest_name;
+        unlink_name(state, *item);
+        if (!state.names.remove(item->entry, true)) {
+            link_name(state, *item);
             continue;
         }
-        *at = item->next;
         item->next = names;
         names = item;
         --state.entry_count;
-        ++retired;
     }
     leave();
     while (names) {
@@ -62,35 +199,26 @@ void prune_metadata(State& state, Linked linked, bool reclaim_inodes = true) {
         release(&item->entry);
         tuning::reclaimed_metadata();
     }
-    if (!reclaim_inodes || !enter())
+    if (!enter())
         return;
-    decltype(state.buckets[0] + 0) nodes = nullptr;
-    retired = 0;
-    for (auto& bucket : state.buckets)
-        for (auto** at = &bucket; *at && retired < 64;) {
-            auto* item = *at;
-            auto& source = item->pages;
-            if (__atomic_load_n(&item->node.references, __ATOMIC_ACQUIRE) != 1 || !linked(*item) ||
-                source.cache.mappings.count() ||
-                __atomic_load_n(&source.cache.failure, __ATOMIC_ACQUIRE) ||
-                __atomic_load_n(&source.cache.dirty_pages, __ATOMIC_ACQUIRE)) {
-                at = &item->next;
-                continue;
-            }
-            // No external node owner can begin a new read. Close source jobs
-            // only after successful coherent retirement; failures keep identity.
-            if (source.domain &&
-                (source.discard() || cache::invalidate(source.cache, 0, UINT64_MAX / 4096 + 1))) {
-                at = &item->next;
-                continue;
-            }
-            source.closed = true;
-            *at = item->next;
-            item->next = nodes;
-            nodes = item;
-            --state.count;
-            ++retired;
-        }
+    decltype(state.inodes.head()) nodes = nullptr;
+    const auto candidates = state.inodes.count() < 64 ? state.inodes.count() : 64;
+    for (size_t i = 0; i < candidates; ++i) {
+        auto* item = state.inodes.next_candidate();
+        auto& source = item->pages;
+        if (__atomic_load_n(&item->node.references, __ATOMIC_ACQUIRE) != 1 || !linked(*item) ||
+            source.pages || source.pending_io() || source.cache.mappings.count() ||
+            __atomic_load_n(&source.cache.failure, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&source.cache.dirty_pages, __ATOMIC_ACQUIRE))
+            continue;
+        if (source.domain &&
+            (source.discard() || cache::invalidate(source.cache, 0, UINT64_MAX / 4096 + 1)))
+            continue;
+        source.closed = true;
+        state.inodes.remove(*item);
+        item->next = nodes;
+        nodes = item;
+    }
     leave();
     while (nodes) {
         auto* item = nodes;

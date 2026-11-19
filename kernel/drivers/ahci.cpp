@@ -191,11 +191,16 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
     // Commands that complete before wait are observed via sticky completion.
     // On failure the command arena remains reachable until independent containment.
     while (port.regs[0x38 / 4] & 1) {
-        if (failed() || port.interrupt.wait(end) != thread::WaitResult::ready)
+        if (failed())
             return false;
+        const auto wake = port.interrupt.wait(end);
         port.interrupt.reset();
-        if (clock::now() >= end)
+        if (wake != thread::WaitResult::ready || clock::now() >= end) {
+            KLOG(error, "ahci", "port=%u command=%x wait ended CI=%x TFD=%x",
+                 uint64_t(port.number), uint64_t(packet.fis[2]), uint64_t(port.regs[0x38 / 4]),
+                 uint64_t(port.regs[0x20 / 4]));
             return false;
+        }
     }
     // A device can report completion even when the remapper rejected DMA.
     // Let the single unit fault consumer attribute queued records before this

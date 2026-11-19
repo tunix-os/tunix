@@ -10,18 +10,20 @@ authorized caller explicitly reapplies policy.
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
 | `kern.fast_clock` | 1; 0–1 | Next libc clock read; never overrides common-TSC qualification |
-| `vm.file_cache_pages` | 4096; 32–32704 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
+| `vm.file_cache_pages` | 0 (automatic); optional cap of at least 32 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
 | `vm.page_batch_pages` | 32; 1–64 pages | Replacement-index reservation chunks and contiguous retirement/reclaim ranges; sampled per operation. Setting 1 retains grouped publication, ownership and read-fill admission |
-| `vm.cache_max_pages` | 8192; 128–32768 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
+| `vm.cache_max_pages` | 0 (automatic); optional cap of at least 128 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
 | `vm.cache_free_pages` | 4096; 128–65536 pages | Free-RAM reserve triggering bounded writeback/reclaim; no allocator recursion |
-| `vm.inode_cache_entries` | 512; 32–960 entries | Per-mount opportunistic inode shrink threshold on lookup/create |
-| `vm.dentry_cache_entries` | 2048; 64–4032 entries | Per-mount leaf-name shrink threshold; referenced paths are retained |
-| `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data reads may share the domain, metadata reads stay exclusive |
+| `vm.inode_cache_entries` | 0 (VM pressure) | Optional per-mount inode threshold on miss/create |
+| `vm.dentry_cache_entries` | 0 (VM pressure) | Optional per-mount name threshold on miss/create |
+| `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data copies bypass the mount gate, cold fills can overlap |
 | `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-benchmark.md#v157-nvme-layer-attribution). |
 | `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
-| `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Descriptor high-water slots and reclaimed inode/dentry objects |
+| `vm.cache_descriptors`, `vm.metadata_reclaimed` | Read-only | Currently provisioned descriptor slots and reclaimed inode/dentry objects |
+| `vm.cache_frames`, `vm.cache_dirty` | Read-only pages | Allocated payload frames and dirty cache pages |
+| `vm.cache_reads`, `vm.cache_writes` | Read-only requests | Cache read and write request counters; a request can transfer several pages |
 | `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
 | `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
@@ -47,7 +49,7 @@ authorized caller explicitly reapplies policy.
 | `vm.image_reclaim_ptes`, `vm.image_refaults` | Read-only PTEs | Removed image translations and subsequent faults through nonresident image markers, including inherited markers; not unique physical pages |
 | `vm.image_second_chances`, `vm.image_reclaim_scans` | Read-only PTEs | Hot image aliases observed/aged and cached image aliases inspected during reclaim probes |
 | `vm.image_fault_retries` | Read-only faults | Prepared image fills rejected by a changed/closed cache publication epoch |
-| `vm.reclaim_pages` | 0; 0–32768 pages | WRITE requests one synchronous bounded cache sweep without aging; zero does nothing. READ returns the last admitted budget, not reclaimed RAM. Skipped/pinned/failed pages can prevent progress; backend work runs outside the settings lock |
+| `vm.reclaim_pages` | 0 pages | WRITE requests one synchronous bounded cache sweep without aging; zero does nothing. READ returns the last admitted budget, not reclaimed RAM. Skipped/pinned/failed pages can prevent progress; backend work runs outside the settings lock |
 | `vm.compress.enabled` | 1; 0–1 | New automatic/direct compression admission; stored pages survive disabling and remain readable. Explicit root sweeps remain available |
 | `vm.compress.pool_bytes` | 25% managed RAM; 0–64 TiB | Future pool physical allocation cap, including metadata; grows on demand. Shrink/zero preserves existing entries |
 | `vm.compress.workers` | 1 below 8 CPUs, 4 otherwise; 1–4 | Adaptive concurrency ceiling; scheduler-managed workers, no CPU pinning |

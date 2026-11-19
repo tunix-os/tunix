@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate and retain controlled scheduler workloads from a pinned KVM boot."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -204,7 +205,7 @@ def main():
     parser.add_argument('--topology', required=True)
     parser.add_argument('--vcpu-cpus', required=True)
     parser.add_argument('--helper-cpus', required=True)
-    parser.add_argument('--memory', default='128M')
+    parser.add_argument('--memory', default=str(GUEST_MEMORY_MIB))
     args = parser.parse_args()
     if args.protect_ns is None:
         args.protect_ns = 50000 if args.policy != 'fifo' else 0

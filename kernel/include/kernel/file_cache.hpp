@@ -12,13 +12,22 @@ constexpr unsigned io_pages =
     Readahead::maximum; ///< Maximum logical pages in a pipelined read window.
 constexpr unsigned write_io_pages =
     128; ///< Bounded dirty snapshot, independent of device request size.
-// Boot/self-test budget; descriptors have a separate bounded upper limit.
-constexpr unsigned capacity = 128, metadata_reserve = 8, maximum_capacity = 32768;
+// Bootstrap reserve and the largest whole chunk addressable by a 32-bit slot.
+constexpr unsigned capacity = 128, metadata_reserve = 8,
+                   maximum_capacity = UINT32_MAX - (capacity - 1);
 /// Change admission budget in thread context; shrinking requires prior reclaim.
 long configure(unsigned pages);
 /// Current soft admission ceiling; a relaxed observation is not a reservation.
 unsigned budget();
+/// Sleepable demand-side growth when the daemon is outrun by clean readers.
+void grow_for_demand();
 enum class Kind { data, metadata };
+struct Object;
+
+/// Dirty inodes of one mounted filesystem. Protected by the cache index.
+struct DirtySet {
+    Object* first = nullptr;
+};
 struct Entry; // Private cache descriptor; intrusive dirty links require no allocation.
 
 /** Counted backing incarnation, not a pathname or raw inode number. Its context
@@ -62,7 +71,7 @@ struct Object {
     unsigned descendant_dirty = 0;    ///< Managed inode pages charged to this filesystem.
     unsigned descendant_reserved = 0; ///< Child publication credits, separate from our own.
     unsigned reserved_dirty = 0;      ///< Protected by the cache index and publication gate.
-    thread::RwLock publication{};     ///< Excludes writeback during a prepared edit's publication.
+    thread::InodeRwLock publication{}; ///< Excludes writeback during a prepared edit's publication.
     /// Backend admission held. Drain before a sync snapshot and report cleaned
     /// pages, so pressure callers count progress made by previously submitted I/O.
     long (*drain_async_write)(void*, unsigned& completed) = nullptr;
@@ -80,8 +89,12 @@ struct Object {
     unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
     // Private index-lock state. Dirty pages own indexed references; a budget parent
     // must outlive every child, including outstanding writeback selection pins.
+    Entry* resident_head = nullptr; ///< Object-owned page index for range/epoch retirement.
     Entry* dirty_head = nullptr;
     Entry* dirty_tail = nullptr;
+    DirtySet* local_dirty = nullptr; ///< Optional per-mount queue for foreground writeback.
+    Object* local_previous = nullptr;
+    Object* local_next = nullptr;
     Object* member_previous = nullptr;
     Object* member_next = nullptr;
     Object* members_head = nullptr;
@@ -103,6 +116,8 @@ struct Object {
     Mappings mappings{}; ///< Common VM reverse mappings; cold for ordinary buffered I/O.
 };
 
+/// Rotate one dirty candidate. Caller holds the mount domain through use.
+Object* next_dirty(DirtySet&);
 void retain(Object&);
 void release(Object*);
 
@@ -384,7 +399,8 @@ bool track_io(Object&);
 /// Drop the registry reference after all windows retire; an executing callback retains its own pin.
 void untrack_io(Object&);
 /// Account externally owned canonical read flights in the ordinary cache counters.
-void submitted_read(unsigned pages);
+/// Account a backend fill batch, including synchronous demand fills.
+void submitted_read(unsigned pages, bool speculative = true);
 void completed_read(bool published, unsigned failed_pages = 0);
 /// Second-chance replacement policy, called under the managed owner gate.
 bool cold(Object&, uint64_t page);
@@ -401,6 +417,8 @@ struct Statistics {
 Statistics statistics();
 // One bounded backing flush per step; worker starts after deterministic boot tests.
 bool writeback_step(bool pressure = true); ///< Pressure bypasses dirty-age delay.
+/// Sleepable boot admission after fixed-pool self-tests, before filesystem mounts.
+void enable_demand_growth();
 bool start_writeback();
 #if TUNIX_SELF_TESTS
 /// Boot-test-only failpoint; never enabled once userspace has started.

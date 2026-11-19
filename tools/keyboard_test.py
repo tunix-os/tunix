@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 import uefi
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 
 
 LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qemu-system-x86_64"
@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--cpus', type=int, default=4)
     parser.add_argument('--machine', default='pc')
     parser.add_argument('--timeout', type=float, default=60)
-    parser.add_argument('--memory', default='128M')
+    parser.add_argument('--memory', default=str(GUEST_MEMORY_MIB))
     parser.add_argument('--cpu-pm', action='store_true')
     parser.add_argument('--require-vfs-tests', action='store_true')
     parser.add_argument('--require-busybox-tests', action='store_true')

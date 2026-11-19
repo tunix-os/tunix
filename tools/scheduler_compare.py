@@ -4,6 +4,7 @@
 This runner measures the policy in the supplied image; it does not install a
 scheduler or turn synthetic topology into evidence of physical cache behavior.
 """
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -31,10 +32,10 @@ def main():
     parser.add_argument('--policy', choices=('fifo', 'eevdf-local', 'eevdf-llc', 'eevdf-shared'), default='eevdf-llc')
     parser.add_argument('--protect-ns', type=int, help='default: 50000 for EEVDF, 0 for FIFO')
     parser.add_argument('--suite', choices=('ipc', 'scheduler'), default='ipc')
-    parser.add_argument('--memory', default='128M', help='guest RAM for the scheduler suite')
+    parser.add_argument('--memory', default=f"{GUEST_MEMORY_MIB}M", help='guest RAM for the scheduler suite')
     parser.add_argument('--smt', action='store_true')
     args = parser.parse_args()
-    if args.suite != 'scheduler' and args.memory != '128M':
+    if args.suite != 'scheduler' and args.memory != f"{GUEST_MEMORY_MIB}M":
         parser.error('--memory applies only to the scheduler suite')
     if args.protect_ns is None:
         args.protect_ns = 50000 if args.policy != 'fifo' else 0

@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from smoke import LOCAL_QEMU, SGR
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 import uefi
 
 
@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='tunix-usb-') as directory:
         work = Path(directory)
         command = [str(args.qemu), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', args.cpu, '-smp', '2', '-m', '1G',
+                   '-cpu', args.cpu, '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-display', 'none', '-monitor', 'none', '-nic', 'none',
                    '-serial', f'file:{serial}', '-snapshot', '-no-reboot', '-no-shutdown',

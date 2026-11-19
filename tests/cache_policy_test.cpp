@@ -5,10 +5,13 @@
 using kernel::cache::pressure_budget;
 
 int main() {
-    assert(pressure_budget(65536, 0, 128, 8192, 4096) == 4096);
-    assert(pressure_budget(1024, 8192, 8192, 8192, 4096) == 4096);
+    assert(pressure_budget(65536, 0, 128, 8192, 4096) == 128);
+    assert(pressure_budget(1024, 8192, 8192, 8192, 4096) == 8192);
     assert(pressure_budget(0, 128, 128, 8192, 4096) == 128);
     assert(pressure_budget(1000000, 32768, 32768, 8192, 4096) == 8192);
+    assert(pressure_budget(1u << 20, 65536, 65536, UINT32_MAX, 4096) == 81920);
+    assert(pressure_budget(4100, 65536, 65536, UINT32_MAX, 4096) == 65540);
+    assert(kernel::cache::dirty_limits(1u << 24, 75, 25, 32768).hard == 32768);
     for (unsigned free = 0; free < 100000; free += 113)
         for (unsigned current = 128; current <= 32768; current *= 2) {
             auto value = pressure_budget(free, current, current, 32768, 4096);

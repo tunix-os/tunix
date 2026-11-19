@@ -1,5 +1,6 @@
 """Size native build guests independently of host Make and two-CPU benchmarks."""
 import os
+from qemu_platform import GUEST_MEMORY_MIB
 
 
 def default_jobs():
@@ -8,4 +9,4 @@ def default_jobs():
 
 def bootstrap_memory_mib(jobs):
     host_mib = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (1024 * 1024)
-    return min(32768, max(2048, jobs * 1536), host_mib // 2)
+    return max(GUEST_MEMORY_MIB, min(32768, jobs * 1536, host_mib // 2))

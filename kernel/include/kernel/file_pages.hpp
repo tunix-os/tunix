@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/file_cache.hpp>
 #include <kernel/file_layout.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/spinlock.hpp>
 
@@ -37,6 +38,7 @@ struct Domain {
     partition::WritableView* writer = nullptr;
     const partition::ReadOnlyView* reader = nullptr;
     Source* sources = nullptr;
+    Source* writable_sources = nullptr; ///< Only inodes that may have writable shared PTEs.
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
     Resident* spare_residents =
@@ -49,7 +51,8 @@ struct Domain {
     unsigned pages = 0;          ///< Published and pending logical residents charged to this mount.
     unsigned pending_writes = 0; ///< Versioned snapshots still charged to dirty residency.
     unsigned pending_reads = 0;  ///< Included in pages; capped to preserve demand headroom.
-    unsigned writeback_turn = 0; ///< Fair bounded progress across inode and physical owners.
+    cache::DirtySet dirty_sources;
+    bool prefer_physical = true; ///< Alternate inode and physical work when both are dirty.
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
     block::WriteSpan writes[block::read_span_limit]{}; ///< Write plan pinned by domain admission.
@@ -64,11 +67,12 @@ struct Domain {
     RetirementRange retirement[cache::io_pages * 8]{};
     Layout layouts[cache::io_pages]{}; ///< Bounded mapping proofs under exclusive gate.
     struct Alias;
-    // Physical-page keys retain sector masks for subpage neighbors. Normally one
-    // node covers a resident page; this bounded table is per mount, not per inode.
-    static constexpr unsigned alias_buckets = 8192;
-    Alias* aliases[alias_buckets]{};
+    /// Physical page -> list of disjoint sector owners (at most eight).
+    /// The representative's intrusive index node lives with its logical resident.
+    ObjectIndex alias_index;
     SpinLock alias_lock;
+    /// Cold demand readers coalesce by inode/page; no mount gate spans media I/O.
+    thread::Mutex demand_gates[64];
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
     uint8_t write_batch[cache::write_io_pages *
@@ -133,10 +137,12 @@ struct Source {
     Domain* domain = nullptr;
     vfs::Node* node = nullptr;
     Source* next = nullptr;
+    Source** previous_link = nullptr; ///< Constant-time retirement from the domain.
+    Source* writable_next = nullptr;
+    Source** writable_link =
+        nullptr; ///< Non-null after first shared write fault, under domain exclusion.
     Resident* pages = nullptr;
-    // Bound per-inode lookup chains as the resident budget grows beyond 1024 pages.
-    static constexpr unsigned index_buckets = 512;
-    Resident* index[index_buckets]{};
+    ObjectIndex page_index; ///< Sparse ordered logical offsets; nodes live in residents.
     uint64_t size = 0;
     void* context = nullptr;
     long (*layout)(void*, uint64_t, Layout&) = nullptr;
@@ -189,12 +195,16 @@ struct Source {
      * replace_full skips cold fills only for complete 4-KiB logical pages; the
      * backend must stage complete replacement bytes without reading old data. */
     long prepare_write(uint64_t offset, size_t bytes, bool replace_full = false);
+    /** Ext2 inode read lease held, Domain unlocked. Populate one random/faulted
+     * range from its stable layout. EAGAIN selects the canonical batch path. */
+    long warm_demand(uint64_t page, unsigned maximum = 1);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
     long read(uint64_t offset, void*, size_t);
-    /// Shared domain/backend admission; no fill, allocation or eviction. EAGAIN
-    /// means the private output may contain a prefix; retry before user copyout.
-    long read_resident(uint64_t offset, void*, size_t);
+    /// Inode lease held. Resident-only probes never fill. fill_misses enables
+    /// independent I/O and requires Domain unlocked. An EAGAIN may leave a
+    /// private prefix; retry before exposing the buffer to the caller.
+    long read_resident(uint64_t offset, void*, size_t, bool fill_misses = false);
     long writable(uint64_t page, cache::FramePin&); ///< Mutation reservation and domain held.
     /** Retire a page-index range under exclusive Domain and filesystem mutation
      * admission. Revokes translations, drains writes/I/O and removes aliases before

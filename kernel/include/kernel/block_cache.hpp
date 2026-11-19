@@ -84,8 +84,12 @@ long device_flush(Object&, uint64_t owner);
 /// Submit a bounded write plan concurrently, then drain all accepted requests.
 long device_write_ranges(Object&, const block::WriteSpan*, unsigned count, unsigned depth,
                          uint64_t owner);
+/// Parallel cold fills use ordinary queue slots. A refused fill re-enters its
+/// serialized domain, where the demand reader can use prepaid progress slots.
+enum class ReadAdmission { bulk, parallel, progress };
+
 /// Direct canonical destinations; no physical-cache page is created by these reads.
 long device_read_ranges(Object&, const block::ReadSpan*, unsigned count, unsigned depth,
-                        uint64_t owner, bool demand = false);
+                        uint64_t owner, ReadAdmission);
 
 }

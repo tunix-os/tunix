@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the shared fsbench source in disposable Linux/FreeBSD VMs, never host mounts."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -63,7 +64,7 @@ def run(args):
         serial.unlink(missing_ok=True)
         command = ['taskset', '-c', ','.join(map(str, helpers)), str(LOCAL_QEMU),
                    '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
-                   'host,migratable=off', '-smp', '2', '-m', '1G', '-display', 'none',
+                   'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none',
                    '-monitor', 'none', '-serial', f'file:{serial}', '-nic', 'none',
                    '-trace', f'events={events},file={output / (args.os + ".trace")}',
                    '-qmp', f'unix:{qmp},server=on,wait=off', '-S', '-no-reboot', '-no-shutdown',

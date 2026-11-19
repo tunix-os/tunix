@@ -1035,18 +1035,36 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             release_backing(*b);
             return FaultResult::backing_allocation;
         }
-        domain.lock();
-        long error = 0;
+        unsigned domain_token = 0;
+        bool shared_domain = false;
+        long error = -TU_EAGAIN;
         cache::FramePin pin;
-        if (offset >= source.size)
-            error = -TU_ENXIO;
-        else if (writer)
-            error = source.writable(offset / 4096, pin);
-        else {
-            cache::Lease lease;
-            error = source.acquire(offset / 4096, lease);
-            if (!error && !lease.pin_frame(pin))
-                error = -TU_ENOMEM;
+        if (!writer && source.enter) {
+            error = source.warm_demand(offset / 4096);
+            domain.lock_shared(domain_token);
+            shared_domain = true;
+            if (!error) {
+                cache::Lease lease;
+                error = cache::acquire_resident(source.cache, offset / 4096, lease);
+                if (!error && !lease.pin_frame(pin))
+                    error = -TU_ENOMEM;
+            }
+        }
+        if (error == -TU_EAGAIN) {
+            if (shared_domain)
+                domain.unlock_shared(domain_token);
+            shared_domain = false;
+            domain.lock();
+            if (offset >= source.size)
+                error = -TU_ENXIO;
+            else if (writer)
+                error = source.writable(offset / 4096, pin);
+            else {
+                cache::Lease lease;
+                error = source.acquire(offset / 4096, lease);
+                if (!error && !lease.pin_frame(pin))
+                    error = -TU_ENOMEM;
+            }
         }
         auto physical = error ? uint64_t(0) : adopt_file_frame(static_cast<cache::FramePin&&>(pin));
         bool retry = false;
@@ -1085,7 +1103,10 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         if (physical)
             release_frame(physical);
         pin.reset();
-        domain.unlock();
+        if (shared_domain)
+            domain.unlock_shared(domain_token);
+        else
+            domain.unlock();
         if (source.leave)
             source.leave(source.context, writer, source_token);
         else if (writer)

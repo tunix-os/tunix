@@ -4,6 +4,7 @@
 The byte emitters below build test inputs only; production parsing uses uACPI.
 Fixtures define \\_SB.TST0 with _HID, _SEG, an executable _BBN and _CRS.
 """
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 from pathlib import Path
 import struct
@@ -95,7 +96,7 @@ def run(args, case):
     positive = case in ('valid', 'absent-root')
     with tempfile.TemporaryDirectory(prefix='tunix-aml-') as work, (args.output / f'{label}.qemu.log').open('wb') as log:
         command = [str(LOCAL_QEMU), '-machine', 'q35', '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '512M',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',

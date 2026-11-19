@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Isolated raw Ethernet peer; never attaches the guest to a host network."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 import re
@@ -106,7 +107,7 @@ def run(args):
         host, guest = pairs[0]
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', '1G',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',

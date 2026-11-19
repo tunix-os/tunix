@@ -7,6 +7,9 @@ for example, a Ryzen 9950X, PCIe Gen 5 SSD and 64 GiB of DDR5-6000 RAM. It aims
 for scalability, performance, practical security and deliberate use of modern
 CPU extensions. It is not a mission-critical or maximum-assurance OS.
 
+Representative desktop and development guests start at 8 GiB of RAM. Smaller
+guests exercise deliberate cache pressure, compression and low-memory recovery.
+
 Its monolithic/microkernel/exokernel hybrid is an architectural experiment:
 can IOMMU-backed device isolation, shared-memory IPC and qualified WAITPKG/MWAITX
 waits bring userspace service performance closer to monolithic designs?

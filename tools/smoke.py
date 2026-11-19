@@ -11,7 +11,7 @@ import time
 from qemu_affinity import (Qmp, cpu_list, host_topology, pin_helpers, pin_vcpus,
                            validate_pins, verify_affinity)
 import uefi
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 
 EXPECTED = b"tunix: interrupt and kthread bring-up complete"
 SGR = re.compile(rb"\x1b\[[0-9;]*m")
@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--qemu", default=str(LOCAL_QEMU))
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=15)
-    parser.add_argument("--memory", default="128M")
+    parser.add_argument("--memory", default=str(GUEST_MEMORY_MIB))
     parser.add_argument("--cpu", default="host,migratable=off")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="kvm")
     parser.add_argument("--cpu-pm", action="store_true", help="enable KVM native monitor waits (QEMU cpu-pm)")

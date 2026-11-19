@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Sequential functional scheduler matrix; timing is not a performance measurement."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 from pathlib import Path
@@ -57,7 +58,7 @@ def main():
         for count, topology in boots:
             command = [sys.executable, str(ROOT / 'tools/smoke.py'), '--disk',
                        str(build / 'images/tunix.img'), '--cpus', str(count),
-                       '--topology', topology, '--cpu', cpu, '--cpu-pm', '--memory', '4096M',
+                       '--topology', topology, '--cpu', cpu, '--cpu-pm', '--memory', f"{GUEST_MEMORY_MIB}M",
                        '--timeout', '180', '--expect', 'keytest: ready>',
                        '--require', 'Hello world from userspace (ring 3)!']
             if name != 'production':

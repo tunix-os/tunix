@@ -1427,7 +1427,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     const security::Credentials trusted{};
     const auto& authority = credentials ? *credentials : trusted;
     int alias = -1;
-    auto prepare = [&]() -> long {
+    bool retry_creation = false;
+    auto prepare = [&](bool allow_create) -> long {
         Path node, parent;
         char leaf[TU_NAME_MAX + 1];
         bool created = false;
@@ -1439,6 +1440,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;
+            if (!allow_create) {
+                retry_creation = true;
+                return -TU_ENOENT;
+            }
             error = create_node_locked(parent, leaf, TU_S_IFREG | (creation_mode & 07777), mask,
                                        nullptr, authority, node);
             if (error)
@@ -1503,12 +1508,15 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         return 0;
     };
     long error;
-    if (flags & TU_O_CREAT) {
-        NamespaceWrite topology(space, base);
-        error = prepare();
-    } else {
+    {
         NamespaceRead topology(space, base);
-        error = prepare();
+        error = prepare(false);
+    }
+    if (retry_creation) {
+        // A competing creator/rename can win between leases. Rewalk and
+        // recheck all credentials and flags before the sole mutating attempt.
+        NamespaceWrite topology(space, base);
+        error = prepare(true);
     }
     if (!error && alias >= 0) {
         error = publish_alias(files, alias, flags, reservation);

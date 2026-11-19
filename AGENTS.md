@@ -603,8 +603,9 @@ Interactive targets default to `QEMU_WAIT=auto`: native AMD MWAITX with
 property are emitted only when QEMU recognizes it. The explicit `mwaitx` profile requires the maintained fork and actual host support.
 No profile forces unsupported features; libc AUTO uses qualified hardware waits.
 Test/benchmark opt-ins are independent. Interactive QEMU defaults to four CPUs
-and 4096 MiB RAM; benchmark targets default to two CPUs. Use `QEMU_CPUS=4` for functional SMP and
-`QEMU_MEMORY=5G` for high-memory coverage. Ctrl-a x exits terminal QEMU.
+and 8192 MiB RAM; benchmark targets default to two CPUs. Use `QEMU_CPUS=4` for functional SMP and
+`QEMU_MEMORY=16G` for additional high-memory coverage. Use at least 8 GiB for
+representative guests; reserve smaller sizes for explicit pressure fixtures. Ctrl-a x exits terminal QEMU.
 
 ```sh
 make run QEMU_CPUS=4
@@ -2538,16 +2539,20 @@ chunks retain bounded metadata until reboot, while frames remain reclaimable.
 Resident hits/unpins use one of sixteen shards; membership transitions acquire
 coordinator then affected shards (all shards for full-pool operations). Dirty accounting alone needs the coordinator and a
 retained page/contents lease. Never acquire the coordinator from a shard-only path.
-The worker adjusts a soft pressure budget; dirty/pinned/failed backing can defer
-shrink. Preserve the eight prepaid metadata slots. Metadata pruning is mount-local,
-on demand and try-only; detach cache-owned names/inodes before dropping final pins
+Cache admission grows with demand above the VM free reserve. Explicit global
+and per-mount caps are diagnostic overrides. Dirty/pinned/failed backing can
+defer shrink. Preserve the eight prepaid metadata slots. Metadata pruning is mount-local,
+pressure-driven and try-only; detach cache-owned names/inodes before dropping final pins
 outside backend locks. FAT32's bounded stable-identity ledger survives inode eviction.
-Ext2 permits shared resident reads; misses drop shared admission and recheck
-EOF under exclusive admission before filling. Alias transitions, fills and mapped
-retirement stay exclusive. FAT32 chain hints still require exclusive reads.
+Ext2 uses inode leases for parallel resident reads. Cold reads resolve layout
+under the domain, release the domain for data I/O, then revalidate before
+publishing canonical aliases. Writable mmap admission and retirement remain exclusive. FAT32 chain hints still require exclusive reads.
 Use vm.parallel_reads and vm.domain_profile for controlled comparisons; profile
 counters are observations, not admission proofs. Run test-cache-policy, full host
 checks, live cache/service profiles, mmap-pressure ext2/FAT32 and power regressions.
+Use test-cache-scale for the 8 GiB growth/reclaim/regrowth fixture. benchmark-compile
+measures 24 CMake translation units at 1/4/12/24 jobs. test-cmake rebuilds CMake
+in the guest using saved compiler packages, tests it and checks the disk offline.
 benchmark-storage-linux/freebsd run the same fsbench source in disposable guests;
 see docs/storage-benchmark.md for driver, persistence and measurement differences.
 `vm.storage_profile=0` disables the bounded per-CPU storage profiler; nonzero

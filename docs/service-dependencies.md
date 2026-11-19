@@ -101,9 +101,9 @@ The production `/bin/service-demo` runs a confined frontend/leaf chain, forwardi
 `test-service-demo` and its UEFI variant require the chain marker with SELF_TESTS,
 SCHED_DEBUG and PERF_TESTS disabled. Each service has two workers; leaf endpoint
 authority stays private to the frontend and supervisor.
-Both targets use `SERVICE_TEST_MEMORY` (512 MiB by default): the older 128 MiB
-UEFI demo profile ran out of GRUB loading space before kernel entry. This is
-firmware/embedded-image headroom, not a measured runtime memory requirement.
+Both targets use `SERVICE_TEST_MEMORY`, which inherits the ordinary 8 GiB
+guest default. Smaller UEFI test guests must also accommodate the embedded
+image during GRUB loading.
 
 `dependency_submitted`, `dependency_unknown` and `peak_dependencies` are functional
 ownership counters. Existing hardware-attempt counters qualify the selected wait

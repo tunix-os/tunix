@@ -22,6 +22,8 @@ namespace kernel::cache {
  */
 struct Entry {
     Entry* next = nullptr;
+    Entry* previous_resident = nullptr;
+    Entry* next_resident = nullptr;
     Entry* dirty_previous = nullptr;
     Entry* dirty_next = nullptr;
     uint64_t dirty_since = 0;
@@ -40,51 +42,38 @@ struct Entry {
 
 namespace {
 // Descriptors grow in stable chunks. Their addresses cannot move while a frame
-// pin, dirty list, or sleeping contents waiter retains one. Chunk metadata stays
-// allocated to its bounded high-water mark; data frames remain reclaimable.
+// pin, dirty list, or sleeping contents waiter retains one. Empty trailing chunks
+// retire only after a fenced shrink. Data frames reclaim independently.
 constexpr unsigned chunk_size = capacity;
 constinit Entry initial_entries[capacity]{};
 
 struct Pool {
-    Entry* chunks[maximum_capacity / chunk_size]{initial_entries};
+    // A directory leaf covers 256 MiB of payload. Size the outer directory
+    // from installed memory, and publish leaves only as the cache grows.
+    struct Leaf {
+        Entry* chunks[512];
+    };
+
+    Leaf** directory = nullptr;
+    unsigned leaves = 0;
     unsigned allocated = capacity;
 
     Entry& operator[](unsigned slot) const {
-        return chunks[slot / chunk_size][slot % chunk_size];
+        if (slot < chunk_size)
+            return initial_entries[slot];
+        const auto chunk = slot / chunk_size;
+        return directory[chunk / 512]->chunks[chunk % 512][slot % chunk_size];
     }
 
-    struct Iterator {
-        const Pool* pool;
-        unsigned slot;
-
-        Entry& operator*() const {
-            return (*pool)[slot];
-        }
-
-        Iterator& operator++() {
-            ++slot;
-            return *this;
-        }
-
-        bool operator!=(const Iterator& other) const {
-            return slot != other.slot;
-        }
-    };
-
-    Iterator begin() const {
-        return {this, 0};
-    }
-
-    Iterator end() const {
-        return {this, __atomic_load_n(&allocated, __ATOMIC_ACQUIRE)};
-    }
 } entries;
 
 thread::Mutex pool_growth;
+bool automatic_growth = false;
 // Prepaid physical storage for the metadata progress reserve. Ordinary data
 // cannot use these descriptors, even before the dynamic pool has grown.
 alignas(4096) uint8_t emergency[metadata_reserve][page_size]{};
 unsigned page_budget = capacity;
+unsigned selection_limit = capacity; // Fences the tail while configure checks for live pins.
 unsigned data_resident, reserved_dirty, dirty_pages;
 unsigned frame_count;
 SpinLock index_lock;
@@ -138,19 +127,82 @@ void bump(uint64_t& value) {
 // Keep lookup chains short as the descriptor pool grows. Shards own disjoint
 // bucket sets; increasing residency must not turn each hit into a long scan.
 constexpr unsigned bucket_count = 4096;
-Entry* buckets[bucket_count]{};
+Entry* boot_buckets[bucket_count]{};
+
+struct BucketSegment {
+    Entry* head[512]{};
+};
+
+BucketSegment** bucket_segments;
+unsigned bucket_segments_count;
+unsigned published_buckets = bucket_count;
 
 unsigned bucket(const Object* object, uint64_t page) {
     auto value = (uintptr_t(object) >> 4) ^ page;
     value ^= value >> 33;
     value *= 0xff51afd7ed558ccdull;
-    return unsigned(value ^ (value >> 33)) & (bucket_count - 1);
+    return unsigned(value ^ (value >> 33));
+}
+
+Entry*& bucket_slot(unsigned slot) {
+    return slot < bucket_count ? boot_buckets[slot] : bucket_segments[slot / 512]->head[slot % 512];
+}
+
+// Linear hashing splits one chain at a time. Old and new buckets have the
+// same shard; a reader needs only that shard while choosing and using its head.
+Entry*& head(unsigned hash) {
+    const auto count = __atomic_load_n(&published_buckets, __ATOMIC_ACQUIRE);
+    const auto base = 1u << (31 - __builtin_clz(count));
+    const auto slot = hash & (base - 1);
+    return bucket_slot(slot < count - base ? hash & (2 * base - 1) : slot);
+}
+
+void grow_index(unsigned pages) { // pool_growth held, allocation outside IRQ exclusion
+    const auto target = pages / 4;
+    if (target <= published_buckets)
+        return;
+    if (!bucket_segments) {
+        const auto managed = memory::pages.managed_pages();
+        const auto limit = managed < maximum_capacity ? managed : maximum_capacity;
+        bucket_segments_count = unsigned((limit / 4 + 511) / 512);
+        bucket_segments = static_cast<BucketSegment**>(
+            memory::allocate_zeroed(bucket_segments_count, sizeof(BucketSegment*)));
+        if (!bucket_segments)
+            return;
+    }
+    while (published_buckets < target) {
+        const auto next = published_buckets;
+        if (next / 512 >= bucket_segments_count)
+            return;
+        auto*& segment = bucket_segments[next / 512];
+        if (!segment) {
+            segment =
+                static_cast<BucketSegment*>(memory::allocate_zeroed(1, sizeof(BucketSegment)));
+            if (!segment)
+                return; // Existing buckets still index every page.
+        }
+        const auto base = 1u << (31 - __builtin_clz(next));
+        LockedIrq guard(shards[next % index_shards].lock);
+        auto** at = &bucket_slot(next - base);
+        auto& added = bucket_slot(next);
+        while (*at) {
+            auto* e = *at;
+            if (bucket(e->object, e->page) & base) {
+                *at = e->next;
+                e->next = added;
+                added = e;
+            } else {
+                at = &e->next;
+            }
+        }
+        __atomic_store_n(&published_buckets, next + 1, __ATOMIC_RELEASE);
+    }
 }
 
 void remove(Entry& entry) { // index_lock held
     if (!entry.object)
         return;
-    auto** link = &buckets[bucket(entry.object, entry.page)];
+    auto** link = &head(bucket(entry.object, entry.page));
     while (*link != &entry) {
         if (!*link)
             debug::panic("cache", "missing indexed page");
@@ -158,6 +210,13 @@ void remove(Entry& entry) { // index_lock held
     }
     *link = entry.next;
     entry.next = nullptr;
+    if (entry.previous_resident)
+        entry.previous_resident->next_resident = entry.next_resident;
+    else
+        entry.object->resident_head = entry.next_resident;
+    if (entry.next_resident)
+        entry.next_resident->previous_resident = entry.previous_resident;
+    entry.previous_resident = entry.next_resident = nullptr;
     if (entry.object->kind == Kind::data)
         --data_resident;
 }
@@ -219,6 +278,34 @@ void remove_member(Object& object) {
     object.member_previous = object.member_next = nullptr;
 }
 
+// The device list combines mounts for background I/O. A foreground allocator
+// can only help its own mount while holding that domain. Track that subset at
+// the existing clean/dirty transitions to avoid a scan of every cached inode.
+void join_local_dirty(Object& object) {
+    if (!object.local_dirty)
+        return;
+    auto*& first = object.local_dirty->first;
+    if (!first) {
+        first = object.local_next = object.local_previous = &object;
+        return;
+    }
+    object.local_next = first;
+    object.local_previous = first->local_previous;
+    first->local_previous->local_next = &object;
+    first->local_previous = &object;
+}
+
+void leave_local_dirty(Object& object) {
+    if (!object.local_dirty)
+        return;
+    auto*& first = object.local_dirty->first;
+    if (first == &object)
+        first = object.local_next == &object ? nullptr : object.local_next;
+    object.local_previous->local_next = object.local_next;
+    object.local_next->local_previous = object.local_previous;
+    object.local_next = object.local_previous = nullptr;
+}
+
 void mark_dirty(Entry& entry) { // index_lock; contents owner advances version first.
     auto& object = *entry.object;
     if (!object.dirty_pages) {
@@ -226,6 +313,7 @@ void mark_dirty(Entry& entry) { // index_lock; contents owner advances version f
         if (!d.members_head)
             append_device(d);
         append_member(object);
+        join_local_dirty(object);
     }
     entry.dirty_since = clock::now();
     entry.dirty_previous = object.dirty_tail;
@@ -260,6 +348,7 @@ void clean(Entry& entry) { // Version-matched completion/fence, or proven owners
     if (!object.dirty_pages) {
         auto& d = device(object);
         remove_member(object);
+        leave_local_dirty(object);
         if (!d.members_head)
             remove_device(d);
     }
@@ -316,6 +405,14 @@ void fail(Object& object, long error) {
 }
 }
 
+Object* next_dirty(DirtySet& set) {
+    LockedIrq guard(index_lock);
+    auto* result = set.first;
+    if (result)
+        set.first = result->local_next;
+    return result;
+}
+
 void retain(Object& object) {
     auto old = __atomic_load_n(&object.references, __ATOMIC_RELAXED);
     do {
@@ -340,10 +437,10 @@ void release(Object* object) {
 
 // Coordinator and all shards held. No allocation, contents wait or destruction.
 static long select_entry(Object& object, uint64_t page, Entry*& selected, Object*& retired,
-                         uint64_t owner, unsigned* scan_budget = nullptr) {
+                         uint64_t owner, unsigned& scans, unsigned& cursor, bool continuing) {
     if (object.exclusive != owner)
         return -TU_EBUSY;
-    for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
+    for (auto* entry = head(bucket(&object, page)); entry; entry = entry->next) {
         if (entry->object == &object && entry->page == page) {
             if (entry->pins == UINT32_MAX)
                 return -TU_EAGAIN;
@@ -356,14 +453,14 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
         }
     }
     if (!selected) {
-        bump(activity.misses);
-        for (unsigned i = 0; i < page_budget * 3; ++i) {
-            if (scan_budget) {
-                if (!*scan_budget)
-                    break;
-                --*scan_budget;
-            }
-            const auto slot = (hand + i) % page_budget;
+        if (!continuing) {
+            bump(activity.misses);
+            cursor = hand;
+        }
+        while (scans) {
+            --scans;
+            const auto slot = cursor % selection_limit;
+            cursor = slot + 1;
             auto& entry = entries[slot];
             if (object.kind == Kind::data && slot < metadata_reserve)
                 continue;
@@ -383,7 +480,6 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
                 entry.hot = false;
                 continue;
             }
-            selected = &entry;
             entry.slot = slot;
             if (entry.object) {
                 ghosts[(entry.object->identity ^ entry.page) % 4096] = {entry.object->identity,
@@ -395,6 +491,7 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
                     return -TU_EOVERFLOW;
                 object.identity = next_identity++;
             }
+            selected = &entry;
             entry.hot = false;
             auto& ghost = ghosts[(object.identity ^ page) % 4096];
             if (ghost.identity == object.identity && ghost.page == page) {
@@ -408,6 +505,10 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
             remove(entry);
             retain(object); // Atomic only; no backend callback under index lock.
             entry.object = &object;
+            entry.next_resident = object.resident_head;
+            if (entry.next_resident)
+                entry.next_resident->previous_resident = &entry;
+            object.resident_head = &entry;
             if (object.kind == Kind::data)
                 ++data_resident;
             entry.page = page;
@@ -415,8 +516,8 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
             entry.initialized = false;
             entry.version = 0;
             const auto key = bucket(&object, page);
-            entry.next = buckets[key];
-            buckets[key] = &entry;
+            entry.next = head(key);
+            head(key) = &entry;
             break;
         }
     }
@@ -465,6 +566,53 @@ static long lock_storage(Object& object, Entry* selected, bool resident_only) {
     return 0;
 }
 
+// Select a bounded index batch, returning pins for its admitted prefix. This
+// shares exactly the single-page clock/replacement policy and scan budget.
+static long select_entries(Object& object, uint64_t first, const uint64_t* pages, Entry** selected,
+                           unsigned count, unsigned& used, uint64_t owner) {
+    Object* retired[io_pages]{};
+    long error = 0;
+    used = 0;
+    if (!object.read || !count || count > io_pages ||
+        (!pages && (first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)))
+        return -TU_EINVAL;
+    // Revalidate membership and epoch between bounded IRQ-off slices. No
+    // unpinned entry pointer survives a slice; the clock cursor is numeric.
+    // A fast device can fill a provisioning window between two daemon turns.
+    // Let the allocating thread grow it while spare memory is available.
+    grow_for_demand();
+    uint64_t remaining = uint64_t(budget()) * 3;
+    unsigned cursor = 0;
+    bool continuing = false;
+    while (used < count && !error) {
+        constexpr unsigned scan_slice = 64;
+        const unsigned allowance = remaining < scan_slice ? unsigned(remaining) : scan_slice;
+        unsigned scans = allowance;
+        {
+            IndexGuard guard(index_lock);
+            while (used < count) {
+                error = select_entry(object, pages ? pages[used] : first + used, selected[used],
+                                     retired[used], owner, scans, cursor, continuing);
+                if (error || !selected[used])
+                    break;
+                ++used;
+                continuing = false;
+            }
+        }
+        remaining -= allowance - scans;
+        if (!error && used < count) {
+            if (!remaining) {
+                bump(activity.pressure);
+                error = -TU_EAGAIN;
+            }
+            continuing = true;
+        }
+    }
+    for (auto* object : retired)
+        release(object);
+    return error;
+}
+
 static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owner,
                     bool resident_only = false) {
     if (output || !object.read || page > UINT64_MAX / page_size)
@@ -472,12 +620,11 @@ static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owne
     if (const auto error = failure(object))
         return error;
     Entry* selected = nullptr;
-    Object* retired = nullptr;
     {
         LockedIrq guard(shards[bucket(&object, page) % index_shards].lock);
         if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner)
             return -TU_EBUSY;
-        for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next)
+        for (auto* entry = head(bucket(&object, page)); entry; entry = entry->next)
             if (entry->object == &object && entry->page == page) {
                 if (entry->pins == UINT32_MAX)
                     return -TU_EAGAIN;
@@ -493,14 +640,9 @@ static long prepare(Object& object, uint64_t page, Entry*& output, uint64_t owne
     if (!selected && resident_only)
         return -TU_EAGAIN;
     if (!selected) {
-        IndexGuard guard(index_lock);
-        if (auto error = select_entry(object, page, selected, retired, owner))
+        unsigned used;
+        if (auto error = select_entries(object, page, nullptr, &selected, 1, used, owner))
             return error;
-    }
-    release(retired); // May reclaim a filesystem context; always outside index lock.
-    if (!selected) {
-        bump(activity.pressure);
-        return -TU_EAGAIN;
     }
     if (auto error = lock_storage(object, selected, resident_only))
         return error;
@@ -549,37 +691,6 @@ long acquire(Object& object, uint64_t page, Lease& output, uint64_t owner) {
     }
     output.entry_ = selected;
     return 0;
-}
-
-// Select a bounded index batch, returning pins for its admitted prefix. This
-// shares exactly the single-page clock/replacement policy and scan budget.
-static long select_entries(Object& object, uint64_t first, const uint64_t* pages, Entry** selected,
-                           unsigned count, unsigned& used, uint64_t owner) {
-    Object* retired[io_pages]{};
-    long error = 0;
-    used = 0;
-    if (!object.read || !count || count > io_pages ||
-        (!pages && (first > UINT64_MAX / page_size || count - 1 > UINT64_MAX / page_size - first)))
-        return -TU_EINVAL;
-    {
-        IndexGuard guard(index_lock);
-        // Bound total IRQ-masked scanning to one ordinary selection budget.
-        unsigned scans = page_budget * 3;
-        for (; used < count; ++used) {
-            error = select_entry(object, (pages ? pages[used] : first + used), selected[used],
-                                 retired[used], owner, &scans);
-            if (error || !selected[used]) {
-                if (!error) {
-                    bump(activity.pressure);
-                    error = -TU_EAGAIN;
-                }
-                break;
-            }
-        }
-    }
-    for (auto* object : retired)
-        release(object);
-    return error;
 }
 
 // Internal multi-page users acquire contents in increasing backing-page order.
@@ -1064,7 +1175,7 @@ bool has_dirty(Object& object, uint64_t first, unsigned count) {
         mask |= 1u << (bucket(&object, first + i) % index_shards);
     IndexGuard guard(index_lock, mask);
     for (unsigned i = 0; i < count; ++i)
-        for (auto* entry = buckets[bucket(&object, first + i)]; entry; entry = entry->next)
+        for (auto* entry = head(bucket(&object, first + i)); entry; entry = entry->next)
             if (entry->object == &object && entry->page == first + i && dirty(*entry))
                 return true;
     return false;
@@ -1085,7 +1196,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             return -TU_EBUSY;
 
         struct Unlock {
-            thread::RwLock& mutex;
+            thread::InodeRwLock& mutex;
 
             ~Unlock() {
                 mutex.unlock();
@@ -1127,7 +1238,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             // index instead of rescanning the entire descriptor pool per fault.
             Entry* selected[64]{};
             for (unsigned i = 0; i < count; ++i)
-                for (auto* e = buckets[bucket(&object, first + i)]; e; e = e->next)
+                for (auto* e = head(bucket(&object, first + i)); e; e = e->next)
                     if (e->object == &object && e->page == first + i) {
                         if (e->pins || (!abandon_dirty && dirty(*e)))
                             return -TU_EBUSY;
@@ -1141,12 +1252,15 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
             auto selected = [&](const Entry& entry) {
                 return entry.object == &object && entry.page >= first && entry.page - first < count;
             };
-            for (const auto& entry : entries)
-                if (selected(entry) && (entry.pins || (!abandon_dirty && dirty(entry))))
+            for (auto* e = object.resident_head; e; e = e->next_resident)
+                if (selected(*e) && (e->pins || (!abandon_dirty && dirty(*e))))
                     return -TU_EBUSY;
-            for (auto& entry : entries)
-                if (selected(entry))
-                    retire(entry);
+            for (auto* e = object.resident_head; e;) {
+                auto* next = e->next_resident;
+                if (selected(*e))
+                    retire(*e);
+                e = next;
+            }
         }
         if (reset_predictor)
             object.readahead = {};
@@ -1243,7 +1357,7 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
             while (indexed_range && range_cursor < pages && count < batch_limit &&
                    count < maximum - attempted) {
                 const auto page = first + range_cursor++;
-                for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next) {
+                for (auto* entry = head(bucket(&object, page)); entry; entry = entry->next) {
                     if (entry->object != &object || entry->page != page || !dirty(*entry))
                         continue;
                     if (entry->pins == UINT32_MAX) {
@@ -1444,7 +1558,7 @@ long begin_shared_publication(Object& object, unsigned pages, unsigned& token, u
         else if (budget.dirty_pages + budget.descendant_dirty + budget.reserved_dirty +
                          budget.descendant_reserved + pages >
                      limit ||
-                 dirty_pages + reserved_dirty + pages > page_budget * 3 / 4)
+                 dirty_pages + reserved_dirty + pages > uint64_t(page_budget) * 3 / 4)
             error = -TU_EAGAIN;
         else {
             object.reserved_dirty += pages;
@@ -1497,7 +1611,7 @@ long begin_publication(Object& object, unsigned pages, uint64_t owner) {
             local = backing.dirty_pages + backing.descendant_dirty + backing.reserved_dirty +
                     backing.descendant_reserved;
             if (!error && pages <= limit && local + pages <= limit &&
-                global + pages <= budget * 3 / 4) {
+                global + pages <= uint64_t(budget) * 3 / 4) {
                 object.reserved_dirty = pages;
                 if (object.budget_parent)
                     object.budget_parent->descendant_reserved += pages;
@@ -1575,8 +1689,8 @@ long freeze(Object& object) {
         // First check the entire identity; never partially invalidate on failure.
         if (object.reserved_dirty)
             error = -TU_EBUSY;
-        for (const auto& entry : entries)
-            if (entry.object == &object && (entry.pins || dirty(entry))) {
+        for (auto* entry = object.resident_head; entry; entry = entry->next_resident)
+            if (entry->pins || dirty(*entry)) {
                 error = -TU_EBUSY;
                 break;
             }
@@ -1585,9 +1699,8 @@ long freeze(Object& object) {
         if (!error) {
             __atomic_store_n(&object.frozen, 1u, __ATOMIC_RELEASE);
             object.readahead = {};
-            for (auto& entry : entries) {
-                if (entry.object != &object)
-                    continue;
+            while (object.resident_head) {
+                auto& entry = *object.resident_head;
                 remove(entry);
                 entry.object = nullptr;
                 entry.initialized = false;
@@ -1629,15 +1742,14 @@ long retire_clean(Object& object, uint64_t publish, bool releasing) {
             return error;
         if (object.reserved_dirty)
             return -TU_EBUSY;
-        for (const auto& entry : entries)
-            if (entry.object == &object && (entry.pins || dirty(entry)))
+        for (auto* entry = object.resident_head; entry; entry = entry->next_resident)
+            if (entry->pins || dirty(*entry))
                 return -TU_EBUSY;
         if (!releasing)
             __atomic_store_n(&object.exclusive, publish, __ATOMIC_RELEASE);
         object.readahead = {};
-        for (auto& entry : entries) {
-            if (entry.object != &object)
-                continue;
+        while (object.resident_head) {
+            auto& entry = *object.resident_head;
             remove(entry);
             entry.object = nullptr;
             entry.initialized = false;
@@ -1672,8 +1784,8 @@ long claim(Object& object, uint64_t& owner) {
             return error;
         if (object.reserved_dirty)
             return -TU_EBUSY;
-        for (const auto& entry : entries)
-            if (entry.object == &object && (entry.pins || dirty(entry)))
+        for (auto* entry = object.resident_head; entry; entry = entry->next_resident)
+            if (entry->pins || dirty(*entry))
                 return -TU_EBUSY;
         // Close cache admission BEFORE changing the backend owner. No callback
         // can race rollback or accidentally submit through a provisional owner.
@@ -1740,23 +1852,30 @@ unsigned budget() {
     return __atomic_load_n(&page_budget, __ATOMIC_ACQUIRE);
 }
 
-long configure(unsigned pages) {
-    if (pages < capacity || pages > maximum_capacity)
-        return -TU_EINVAL;
-    if (!pool_growth.lock())
-        return -TU_EINTR;
-
-    struct Unlock {
-        ~Unlock() {
-            pool_growth.unlock();
-        }
-    } unlock;
-
+static long configure_locked(unsigned pages) {
+    if (pages > capacity && !entries.directory) {
+        const auto managed = memory::pages.managed_pages();
+        const auto limit = managed < maximum_capacity ? managed : maximum_capacity;
+        entries.leaves = unsigned((limit + uint64_t(chunk_size) * 512 - 1) / (chunk_size * 512));
+        entries.directory =
+            static_cast<Pool::Leaf**>(memory::allocate_zeroed(entries.leaves, sizeof(Pool::Leaf*)));
+        if (!entries.directory)
+            return -TU_ENOMEM;
+    }
+    if (pages > capacity && (pages - 1) / chunk_size / 512 >= entries.leaves)
+        return -TU_ENOMEM;
     while (entries.allocated < pages) {
 #if TUNIX_SELF_TESTS
         if (__atomic_exchange_n(&fail_descriptor_allocation, false, __ATOMIC_RELAXED))
             return -TU_ENOMEM;
 #endif
+        const auto chunk_index = entries.allocated / chunk_size;
+        auto*& leaf = entries.directory[chunk_index / 512];
+        if (!leaf) {
+            leaf = static_cast<Pool::Leaf*>(memory::allocate_zeroed(1, sizeof(Pool::Leaf)));
+            if (!leaf)
+                return -TU_ENOMEM;
+        }
         auto* storage = memory::allocate(sizeof(Entry) * chunk_size, alignof(Entry));
         if (!storage)
             return -TU_ENOMEM;
@@ -1764,23 +1883,89 @@ long configure(unsigned pages) {
         for (unsigned i = 0; i < chunk_size; ++i)
             new (&chunk[i]) Entry;
         IndexGuard guard(index_lock);
-        entries.chunks[entries.allocated / chunk_size] = chunk;
+        leaf->chunks[chunk_index % 512] = chunk;
         __atomic_add_fetch(&entries.allocated, chunk_size, __ATOMIC_RELEASE);
     }
-    IndexGuard guard(index_lock);
-    if (pages < page_budget && reserved_dirty)
-        return -TU_EBUSY;
-    for (unsigned i = pages; i < entries.allocated; ++i)
-        if (entries[i].object || entries[i].pins || entries[i].frame)
+    grow_index(pages);
+    {
+        IndexGuard guard(index_lock);
+        if (pages < page_budget && reserved_dirty)
             return -TU_EBUSY;
-    __atomic_store_n(&page_budget, pages, __ATOMIC_RELEASE);
-    hand %= pages;
+        selection_limit = pages;
+    }
+    // New admissions stay below the fence. A checked empty tail stays empty
+    // while pool_growth serializes resizing; release IRQ exclusion between chunks.
+    for (unsigned begin = pages; begin < entries.allocated;) {
+        IndexGuard guard(index_lock);
+        const auto n = entries.allocated - begin < 64 ? entries.allocated - begin : 64;
+        for (unsigned i = 0; i < n; ++i) {
+            auto& entry = entries[begin + i];
+            if (entry.object || entry.pins || entry.frame) {
+                selection_limit = page_budget;
+                return -TU_EBUSY;
+            }
+        }
+        begin += n;
+    }
+    {
+        IndexGuard guard(index_lock);
+        if (pages < page_budget && reserved_dirty) {
+            selection_limit = page_budget;
+            return -TU_EBUSY;
+        }
+        __atomic_store_n(&page_budget, pages, __ATOMIC_RELEASE);
+        hand %= pages;
+    }
+    while (entries.allocated - pages >= chunk_size) {
+        Entry* detached;
+        {
+            IndexGuard guard(index_lock);
+            const auto start = entries.allocated - chunk_size;
+            const auto k = start / chunk_size;
+            auto& slot = entries.directory[k / 512]->chunks[k % 512];
+            detached = slot;
+            slot = nullptr;
+            __atomic_store_n(&entries.allocated, start, __ATOMIC_RELEASE);
+        }
+        for (unsigned i = 0; i < chunk_size; ++i)
+            detached[i].~Entry();
+        memory::deallocate(detached);
+    }
     return 0;
+}
+
+static long resize(unsigned pages, unsigned expected = 0) {
+    if (pages < capacity || pages > maximum_capacity)
+        return -TU_EINVAL;
+    if (!pool_growth.lock())
+        return -TU_EINTR;
+    const auto error = !expected || expected == budget() ? configure_locked(pages) : -TU_EAGAIN;
+    pool_growth.unlock();
+    return error;
+}
+
+long configure(unsigned pages) {
+    return resize(pages);
+}
+
+void grow_for_demand() {
+    if (!__atomic_load_n(&automatic_growth, __ATOMIC_ACQUIRE))
+        return;
+    const auto current = budget();
+    const auto frames = __atomic_load_n(&frame_count, __ATOMIC_RELAXED);
+    if (uint64_t(frames) + current / 4 < current)
+        return;
+    const auto cap = unsigned(tuning::get(tuning::cache_max_pages));
+    const auto target =
+        pressure_budget(memory::pages.free_pages(), frames, current, cap ? cap : maximum_capacity,
+                        unsigned(tuning::get(tuning::cache_free_pages)));
+    if (target > current)
+        (void)resize(target, current);
 }
 
 bool cold(Object& object, uint64_t page) {
     LockedIrq guard(shards[bucket(&object, page) % index_shards].lock);
-    for (auto* entry = buckets[bucket(&object, page)]; entry; entry = entry->next)
+    for (auto* entry = head(bucket(&object, page)); entry; entry = entry->next)
         if (entry->object == &object && entry->page == page) {
             // Managed owners may revoke file PTE pins. Active contents/frame
             // loans still refuse invalidate after that revocation.
@@ -1815,6 +2000,16 @@ uint64_t metric(unsigned index) {
         return __atomic_load_n(&shard_hits, __ATOMIC_RELAXED);
     case 3:
         return __atomic_load_n(&entries.allocated, __ATOMIC_ACQUIRE);
+    case 4:
+        return __atomic_load_n(&frame_count, __ATOMIC_RELAXED);
+    case 5: {
+        LockedIrq guard(index_lock);
+        return dirty_pages;
+    }
+    case 6:
+        return __atomic_load_n(&activity.read_requests, __ATOMIC_RELAXED);
+    case 7:
+        return __atomic_load_n(&activity.write_requests, __ATOMIC_RELAXED);
     default:
         return 0;
     }
@@ -1933,8 +2128,9 @@ void untrack_io(Object& object) {
         release(&object);
 }
 
-void submitted_read(unsigned pages) {
-    bump(activity.readahead_queued);
+void submitted_read(unsigned pages, bool speculative) {
+    if (speculative)
+        bump(activity.readahead_queued);
     bump(activity.read_requests);
     __atomic_add_fetch(&activity.fills, uint64_t(pages), __ATOMIC_RELAXED);
 }
@@ -2116,19 +2312,21 @@ size_t reclaim(size_t maximum, bool age) {
     const auto slots = __atomic_load_n(&entries.allocated, __ATOMIC_ACQUIRE);
     // Rotate between bounded owner batches so unreclaimable early entries do
     // not indefinitely prevent later owners from receiving a retirement attempt.
-    const auto start = __atomic_fetch_add(&scan_cursor, unsigned(maximum < slots ? maximum : slots),
-                                          __ATOMIC_RELAXED) %
-                       slots;
+    const unsigned visited = maximum >= slots / 4 ? slots : unsigned(maximum * 4);
+    const auto start = __atomic_fetch_add(&scan_cursor, visited, __ATOMIC_RELAXED) % slots;
     // Managed pages may have live PTE pins. Their owner revokes translations,
     // drains I/O and removes aliases before the normal frame scavenger runs.
-    for (unsigned scanned = 0; scanned < slots; ++scanned) {
-        auto& entry = entries[(start + scanned) % slots];
+    for (unsigned scanned = 0; scanned < visited; ++scanned) {
+        const auto slot = unsigned((uint64_t(start) + scanned) % slots);
         if (work == maximum)
             break;
         Object* owner = nullptr;
         uint64_t page = 0;
         {
             IndexGuard guard(index_lock);
+            if (slot >= entries.allocated)
+                continue;
+            auto& entry = entries[slot];
             if (entry.object && entry.object->reclaim_page && !failure(*entry.object)) {
                 if (age && entry.referenced) {
                     entry.referenced = false;
@@ -2152,14 +2350,20 @@ size_t reclaim(size_t maximum, bool age) {
         }
         release(owner);
     }
-    for (unsigned scanned = 0; scanned < slots; ++scanned) {
-        auto& entry = entries[(start + scanned) % slots];
+    // Releasing a managed page above can leave an unowned physical frame in
+    // its slot. Give the frame scavenger its own bounded pass this turn.
+    work = 0;
+    for (unsigned scanned = 0; scanned < visited; ++scanned) {
+        const auto slot = unsigned((uint64_t(start) + scanned) % slots);
         if (work == maximum)
             break;
         Object* retired;
         uint64_t frame;
         {
             IndexGuard guard(index_lock);
+            if (slot >= entries.allocated)
+                continue;
+            auto& entry = entries[slot];
             if ((!entry.object && !entry.frame) || entry.pins || dirty(entry) ||
                 (entry.object && (entry.object->managed || failure(*entry.object))))
                 continue;
@@ -2217,16 +2421,22 @@ Counters counters() {
 
 Statistics statistics() {
     Statistics result{};
-    IndexGuard guard(index_lock);
-    result.budget = page_budget;
-    for (const auto& entry : entries) {
-        result.frames += !!entry.frame;
-        if (!entry.object)
-            continue;
-        ++result.resident;
-        result.pinned += !!entry.pins;
-        result.dirty += dirty(entry);
-        result.failed += !!failure(*entry.object);
+    result.budget = budget();
+    for (unsigned at = 0; at < result.budget;) {
+        IndexGuard guard(index_lock);
+        if (at >= entries.allocated)
+            break;
+        const auto n = entries.allocated - at < 64 ? entries.allocated - at : 64;
+        for (unsigned i = 0; i < n; ++i) {
+            const auto& entry = entries[at++];
+            result.frames += !!entry.frame;
+            if (entry.object) {
+                ++result.resident;
+                result.pinned += !!entry.pins;
+                result.dirty += dirty(entry);
+                result.failed += !!failure(*entry.object);
+            }
+        }
     }
     return result;
 }
@@ -2282,20 +2492,19 @@ bool writeback_step(bool pressure) {
     return true;
 }
 
+void enable_demand_growth() {
+    // Mounting a large root reads one or more allocation bitmaps per group.
+    // It runs before the background worker and needs the same demand policy
+    // as normal filesystem I/O. Bootstrap self-tests run with a fixed budget.
+    if (memory::pages.free_pages() > tuning::get(tuning::cache_free_pages) + 1024)
+        (void)configure(1024);
+    __atomic_store_n(&automatic_growth, true, __ATOMIC_RELEASE);
+}
+
 bool start_writeback() {
     static bool started;
     if (started)
         return false;
-    // Keep the boot reserve on small guests; scale admission within the runtime
-    // ceiling. Payload frames are allocated on demand, never borrowed from
-    // anonymous or service backing.
-    const auto free = memory::pages.free_pages();
-    const auto target =
-        pressure_budget(free, 0, capacity, unsigned(tuning::get(tuning::cache_max_pages)),
-                        unsigned(tuning::get(tuning::cache_free_pages)));
-    if (target > capacity)
-        (void)configure(
-            unsigned(target)); // Failed growth retains boot admission; the worker retries.
     auto* worker = thread::create(
         [](void*) {
             for (;;) {
@@ -2305,13 +2514,18 @@ bool start_writeback() {
                 collect_asynchronous_io();
                 (void)writeback_step(pressure);
                 const auto sampled = budget();
-                const auto target =
+                const auto cap = tuning::get(tuning::cache_max_pages);
+                auto target =
                     pressure_budget(free, __atomic_load_n(&frame_count, __ATOMIC_RELAXED), sampled,
-                                    unsigned(tuning::get(tuning::cache_max_pages)), reserve);
+                                    cap ? unsigned(cap) : maximum_capacity, reserve);
+                if (pressure && sampled > 2 * capacity &&
+                    __atomic_load_n(&frame_count, __ATOMIC_RELAXED) < sampled / 2 &&
+                    target > sampled * uint64_t(3) / 4)
+                    target = unsigned(sampled * uint64_t(3) / 4);
                 if (!pressure && target < sampled)
                     (void)reclaim(128, true);
                 if (target != sampled)
-                    (void)configure(target);
+                    (void)resize(target, sampled);
                 thread::sleep_until(clock::now() + 10000000);
             }
         },

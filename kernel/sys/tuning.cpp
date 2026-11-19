@@ -19,7 +19,7 @@ struct Setting {
 };
 
 Setting settings[] = {
-    {"vm.file_cache_pages", "pages", 32, 32704, 4096, 4096},
+    {"vm.file_cache_pages", "pages", 0, cache::maximum_capacity, 0, 0},
     {"vm.readahead_pages", "pages", 0, 64, 64, 64},
     {"vm.writeback_pages", "pages", 1, 128, 128, 128},
     {"vm.dirty_percent", "percent", 25, 75, 50, 50},
@@ -29,14 +29,14 @@ Setting settings[] = {
     {"fs.ext2.reservation_blocks", "blocks", 0, 256, 64, 64},
     {"vm.dirty_age_ms", "ms", 0, 60000, 100, 100},
     {"vm.read_inflight", "requests", 1, 4, 4, 4},
-    {"vm.cache_max_pages", "pages", 128, 32768, 8192, 8192},
+    {"vm.cache_max_pages", "pages", 0, cache::maximum_capacity, 0, 0},
     {"vm.cache_free_pages", "pages", 128, 65536, 4096, 4096},
     {"vm.cache_refaults", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.cache_evictions", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.cache_shard_hits", "hits", 0, UINT64_MAX, 0, 0, false},
-    {"vm.cache_descriptors", "slots", 0, 32768, 128, 128, false},
-    {"vm.inode_cache_entries", "entries", 32, 960, 512, 512},
-    {"vm.dentry_cache_entries", "entries", 64, 4032, 2048, 2048},
+    {"vm.cache_descriptors", "slots", 0, cache::maximum_capacity, 128, 128, false},
+    {"vm.inode_cache_entries", "entries", 0, UINT32_MAX, 0, 0},
+    {"vm.dentry_cache_entries", "entries", 0, UINT32_MAX, 0, 0},
     {"vm.metadata_reclaimed", "objects", 0, UINT64_MAX, 0, 0, false},
     {"vm.parallel_reads", "bool", 0, 1, 1, 1},
     {"vm.domain_profile", "bool", 0, 1, 0, 0},
@@ -105,8 +105,13 @@ Setting settings[] = {
     {"kern.sched.request_ns", "ns", 250000, 20000000, 5000000, 5000000, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.short_bursts", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.idle_wake", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
-    {"kern.sched.smt", "mode", 0, 2, 1, 1, bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST)},
-    {"kern.sched.smt_process", "bool", 0, 1, 1, 1, bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY)},
+    {"kern.sched.smt", "mode", 0, 2, 1, 1, bool(TUNIX_SCHED_EEVDF&& TUNIX_SCHED_LLC_ASSIST)},
+    {"kern.sched.smt_process", "bool", 0, 1, 1, 1,
+     bool(TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY)},
+    {"vm.cache_frames", "pages", 0, UINT32_MAX, 0, 0, false},
+    {"vm.cache_dirty", "pages", 0, UINT32_MAX, 0, 0, false},
+    {"vm.cache_reads", "requests", 0, UINT64_MAX, 0, 0, false},
+    {"vm.cache_writes", "requests", 0, UINT64_MAX, 0, 0, false},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
@@ -170,6 +175,8 @@ uint64_t get(Key key) {
         return user::image_metric(key - image_maps);
     if (key >= scratch_hits && key <= scratch_backing)
         return memory::scratch_metric(key - scratch_hits);
+    if (key >= cache_frames && key <= cache_writes)
+        return cache::metric(4 + key - cache_frames);
     if (key >= cache_refaults && key <= cache_descriptors)
         return cache::metric(key - cache_refaults);
     return __atomic_load_n(&settings[key].value, __ATOMIC_RELAXED);
@@ -269,6 +276,9 @@ long control(tunix_sysctl_request& request) {
         if (request.generation && request.generation != generation)
             return -TU_EAGAIN;
         if (request.value < setting.minimum || request.value > setting.maximum)
+            return -TU_ERANGE;
+        if (request.value && ((index == file_pages && request.value < 32) ||
+                              (index == cache_max_pages && request.value < cache::capacity)))
             return -TU_ERANGE;
         if (generation == UINT64_MAX)
             return -TU_EOVERFLOW;

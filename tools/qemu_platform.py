@@ -1,6 +1,9 @@
 """Normal virtual IOMMU launch contract; no device-test fixtures."""
 
 
+GUEST_MEMORY_MIB = 8192
+
+
 def iommu_flags(vendor, handoff=True):
     if vendor == 'none':
         return []

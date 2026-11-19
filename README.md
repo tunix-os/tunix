@@ -118,6 +118,12 @@ version. See [cache contracts](docs/vm-cache.md),
 [durability and errors](docs/writable-filesystems.md) and
 [current storage measurements](docs/storage-benchmark.md#follow-up-stage-5-qualification-and-peer-refresh).
 
+Representative QEMU guests default to 8 GiB. The file cache grows into spare
+RAM and releases pages under pressure. `make test-cache-scale` checks both
+directions with a 1 GiB file. `make benchmark-compile` measures how native
+CMake compilation scales from one to 24 jobs using the packaged toolchain.
+See the [workloads and measured times](docs/vm-cache.md#compilation-and-memory-pressure-qualification).
+
 For a normal user session, run `make demo`. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots zsh
 on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
@@ -474,7 +480,7 @@ not claimed.
 Scheduler experiments use `SCHED_TOPOLOGY=1` by default; optional
 `SCHED_GROUP_LLC=1` adds measured process LLC placement hints. Set
 `SCHED_EXTENDED=1` with scheduler benchmarks for weighted, sustained, shared-data,
-streaming, fan-in and affinity workloads. The extended runner defaults to 512 MiB
+streaming, fan-in and affinity workloads. The extended runner defaults to 8 GiB
 RAM (`SCHED_COMPARE_MEMORY` overrides it); `SCHED_COMPARE_SMT=1` with
 `SCHED_COMPARE_CPUS=8` selects pinned SMT pairs. `make test-scheduler-smp` runs a
 sequential KVM functional matrix through 32 CPUs; use a fresh

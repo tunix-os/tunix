@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare scheduler images sequentially with rotated variant and LLC layout order."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -25,7 +26,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cpus', type=int, default=2)
     parser.add_argument('--repeats', type=int, default=3)
-    parser.add_argument('--memory', default='128M')
+    parser.add_argument('--memory', default=f"{GUEST_MEMORY_MIB}M")
     parser.add_argument('--smt', action='store_true')
     args = parser.parse_args()
     if args.repeats < 2 or args.output.exists():

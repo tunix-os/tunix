@@ -1,5 +1,8 @@
 # Platform adapters and controller families may have nested directories. Keep
 # architecture selection explicit; do not recursively build other architectures.
+# Keep auto-dependencies valid when a fixture passes the build directory by
+# absolute path and a developer later invokes Make with its relative spelling.
+kernel_dep_target = -MT '$$(BUILD_DIR)/$(patsubst $(BUILD_DIR)/%,%,$@)'
 kernel_subtree = $(wildcard $(1)/*.cpp) $(foreach d,$(wildcard $(1)/*/),$(call kernel_subtree,$(patsubst %/,%,$(d))))
 KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers) $(call kernel_subtree,kernel/platform))
 ifeq ($(DIAGNOSTIC_BOOT),0)
@@ -38,14 +41,14 @@ LZ4_FLAGS := -Ithird_party/lz4 -DLZ4_FREESTANDING=1 -DLZ4_memcpy=__builtin_memcp
 $(BUILD_DIR)/kernel/mm/compression.o: CPPFLAGS += $(LZ4_FLAGS)
 $(LZ4_OBJECT): third_party/lz4/lz4.c third_party/lz4/lz4.h mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(LZ4_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(LZ4_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 
 KERNEL_OBJS += $(MONOCYPHER_OBJS)
 GPR_OBJS += $(MONOCYPHER_OBJS)
 $(BUILD_DIR)/kernel/security/service_verify.o: CPPFLAGS += -Ithird_party/monocypher
 $(BUILD_DIR)/third_party/monocypher/%.o: third_party/monocypher/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 # Discovery-only builds have no hardware event ownership. Full ACPI runtime
 # is the default; ACPI_RUNTIME=0 retains the restricted discovery profile.
 UACPI_FLAGS := -Ithird_party/uacpi/include \
@@ -65,7 +68,7 @@ $(BUILD_DIR)/third_party/uacpi/source/default_handlers.o: CPPFLAGS += -Duacpi_in
 $(BUILD_DIR)/third_party/uacpi/source/io.o: CPPFLAGS += -Duacpi_kernel_map=tunix_acpi_map_registers -Duacpi_kernel_unmap=tunix_acpi_unmap_registers
 $(BUILD_DIR)/third_party/uacpi/%.o: third_party/uacpi/%.c mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(COMMON_FLAGS) $(MODERN_GPR_FLAGS) $(KERNEL_LTO_FLAGS) $(UACPI_FLAGS) -mgeneral-regs-only -std=c11 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 
 # Resolve all GPR-only IR together, then audit actual generated machine code.
 # The relocatable boundary retains externally referenced assembly/linker symbols.
@@ -111,10 +114,10 @@ endif
 # Crypto SIMD is isolated behind random.cpp's bounded full-xstate preservation scope.
 $(BUILD_DIR)/kernel/%.o: kernel/%.cpp mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter $@,$(KERNEL_LTO_INPUTS)),$(LTO_FLAGS),-fno-lto) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(filter $@,$(KERNEL_LTO_INPUTS)),$(LTO_FLAGS),-fno-lto) $(if $(filter kernel/arch/x86_64/cpu_policy.cpp,$<),,$(MODERN_GPR_FLAGS)) $(if $(filter kernel/tests/xstate.cpp kernel/tests/scheduler.cpp kernel/crypto/chacha_simd.cpp,$<),,-mgeneral-regs-only) -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 
-$(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk $(BUILD_DIR)/kernel/flags
+$(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk mk/kernel.mk $(BUILD_DIR)/kernel/flags
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -MMD -MP -c "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 
 -include $(KERNEL_OBJS:.o=.d)

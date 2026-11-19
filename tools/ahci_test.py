@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise isolated AHCI disks; never opens a host block device."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import contextlib
 import json
+import os
 import shutil
 from pathlib import Path
 import subprocess
@@ -172,8 +174,10 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('native-build', 'TUNIX-DG-END ')]
     if maintainer:
         commands = [('native-build', 'GNU native Autotools suite passed')]
-    if native_product:
-        product = {'perl': 'Perl', 'libtool': 'Libtool', 'cmake': 'CMake'}[native_product]
+    if native_product == 'cache-scale':
+        commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
+    elif native_product:
+        product = {'cmake-matrix': 'CMake matrix', 'perl': 'Perl', 'libtool': 'Libtool', 'cmake': 'CMake'}[native_product]
         commands = [('native-build', f'GNU native {product} build passed')]
     if toolchain:
         commands = [('gnu-dynamic', 'GNU cross target passed'), ('gnu-static', 'GNU cross target passed'),
@@ -428,7 +432,8 @@ def run(args):
                     with path.open('wb') as disk:
                         disk.truncate(32 << 20)
                 elif n == 0 and args.root_source:
-                    shutil.copyfile(args.root_source, path)
+                    subprocess.run(['cp', '--reflink=auto', '--sparse=always',
+                                    args.root_source, path], check=True)
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
                                       fixture_files=((args.scheduler_probe, 'bin/sched-interactive'),
@@ -444,6 +449,10 @@ def run(args):
         original_hashes = []
         for path in data:
             with path.open('rb') as stream:
+                # Finish fixture creation before starting the guest. Otherwise
+                # its first sector flush can inherit gigabytes of host writeback
+                # and time out before the first filesystem operation completes.
+                os.fsync(stream.fileno())
                 original_hashes.append(hashlib.file_digest(stream, 'sha256').hexdigest())
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
@@ -532,6 +541,8 @@ def run(args):
                         if args.profile == 'group-denied' and 'ahci: initialization refused' in text:
                             break
                         raise RuntimeError('guest panic; see serial')
+                    if args.profile == 'root' and 'root: disk refused' in text:
+                        raise RuntimeError(next(line for line in text.splitlines() if 'root: disk refused' in line))
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited; see stderr')
                     if login:
@@ -663,7 +674,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.rebuilt_ed and not args.htop and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -717,7 +728,7 @@ def run(args):
                     hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
-                if args.native_product == 'cmake':
+                if args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
                     # Source builds leave unrelated buffered metadata dirty.
                     # Qualify their installed files across a normal guest shutdown.
                     from terminal_fixture import Keyboard
@@ -770,7 +781,7 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            if args.native_product == 'cmake':
+                            if args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
                                 # e2fsprogs accepts an offset IO option. Inspect the
                                 # stopped multi-GiB scratch image in place.
                                 raw = str(path) + '?offset=' + str(2048 * 512)
@@ -783,7 +794,7 @@ def run(args):
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
                                 mount_fixture.verify(path, args.output)
-                            if args.profile == 'root' and args.native_product != 'cmake':
+                            if args.profile == 'root' and args.native_product not in ('cmake', 'cmake-matrix', 'cache-scale'):
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
@@ -875,8 +886,8 @@ def run(args):
                         tpkg_fixture.verify(root, checkpointed=True)
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
-                elif args.native_product == 'cmake':
-                    detail = 'native CMake build and CTest, clean shutdown and independent e2fsck'
+                elif args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
+                    detail = args.native_product + ' qualification, clean shutdown and independent e2fsck'
                 elif args.profile in ('ext2-write','root'):
                     detail = ('unsynced VM stop, synchronized baseline intact before/after fsck repair'
                               if args.fsbench_crash else
@@ -902,9 +913,9 @@ def run(args):
                     process.wait(timeout=10)
                     # Preserve one scratch filesystem for inspecting config.sh,
                     # generated Makefiles and the precise failed compile.
-                    with data[0].open('rb') as disk, (args.output / 'native-build-failure.ext2').open('wb') as volume:
-                        disk.seek(2048 * 512)
-                        shutil.copyfileobj(disk, volume, 1024 * 1024)
+                    subprocess.run(['dd', 'if=' + str(data[0]),
+                                    'of=' + str(args.output / 'native-build-failure.ext2'),
+                                    'bs=1M', 'skip=1', 'conv=sparse', 'status=none'], check=True)
                 raise
             finally:
                 if process.poll() is None:
@@ -954,7 +965,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale'))
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')
     parser.add_argument('--rebuilt-ed', action='store_true')
@@ -985,7 +996,7 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
     parser.add_argument('--build-cpus', type=int, default=2, choices=range(2, 33))
-    parser.add_argument('--memory-mib', type=int, default=1024, choices=range(128, 65537))
+    parser.add_argument('--memory-mib', type=int, default=GUEST_MEMORY_MIB, choices=range(128, 65537))
     parser.add_argument('--sdk-pressure', action='store_true')
     parser.add_argument('--coreutils', action='store_true', help='run the packaged native coreutils suite')
     parser.add_argument('--utilities', action='store_true', help='run packaged archive/codec/text utilities')

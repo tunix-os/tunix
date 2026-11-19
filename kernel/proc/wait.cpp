@@ -191,14 +191,14 @@ void Mutex::unlock() {
     queue_.wake_one();
 }
 
-bool RwLock::lock_shared(unsigned& token) {
+template <unsigned Stripes> bool StripedRwLock<Stripes>::lock_shared(unsigned& token) {
     if (!preempt::can_block())
         return false;
     bool retry = false;
     {
         x86::IrqGuard pin;
         if (!__atomic_load_n(&blocked_, __ATOMIC_SEQ_CST)) {
-            token = x86::current_cpu().id.value;
+            token = x86::current_cpu().id.value % Stripes;
             __atomic_add_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
             // Either the writer observes our counter, or we observe its closed
             // admission gate before accessing protected data. SC order closes
@@ -213,7 +213,7 @@ bool RwLock::lock_shared(unsigned& token) {
         writers_queue_.wake_one(); // A writer may have seen the transient reader.
 
     struct Reader {
-        RwLock* lock;
+        StripedRwLock* lock;
         unsigned* token;
     } context{this, &token};
 
@@ -224,7 +224,7 @@ bool RwLock::lock_shared(unsigned& token) {
             LockedIrq guard(lock.state_lock_);
             if (__atomic_load_n(&lock.blocked_, __ATOMIC_RELAXED))
                 return false;
-            *reader.token = x86::current_cpu().id.value;
+            *reader.token = x86::current_cpu().id.value % Stripes;
             __atomic_add_fetch(&lock.readers_[*reader.token].count, 1u, __ATOMIC_SEQ_CST);
             return true;
         },
@@ -238,18 +238,18 @@ bool RwLock::lock_shared(unsigned& token) {
     return result == WaitResult::ready;
 }
 
-bool RwLock::try_lock_shared(unsigned& token) {
+template <unsigned Stripes> bool StripedRwLock<Stripes>::try_lock_shared(unsigned& token) {
     if (!preempt::can_block())
         return false;
     LockedIrq guard(state_lock_);
     if (__atomic_load_n(&blocked_, __ATOMIC_RELAXED))
         return false;
-    token = x86::current_cpu().id.value;
+    token = x86::current_cpu().id.value % Stripes;
     __atomic_add_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
     return true;
 }
 
-bool RwLock::try_lock() {
+template <unsigned Stripes> bool StripedRwLock<Stripes>::try_lock() {
     if (!preempt::can_block())
         return false;
     bool acquired = false;
@@ -275,7 +275,7 @@ bool RwLock::try_lock() {
     return acquired;
 }
 
-bool RwLock::lock() {
+template <unsigned Stripes> bool StripedRwLock<Stripes>::lock() {
     if (!preempt::can_block())
         return false;
     {
@@ -287,7 +287,7 @@ bool RwLock::lock() {
     }
     const auto result = writers_queue_.wait(
         [](void* p) {
-            auto& lock = *static_cast<RwLock*>(p);
+            auto& lock = *static_cast<StripedRwLock*>(p);
             LockedIrq guard(lock.state_lock_);
             if (lock.owner_)
                 return false;
@@ -305,8 +305,8 @@ bool RwLock::lock() {
     return true;
 }
 
-void RwLock::unlock_shared(unsigned token) {
-    if (token >= x86::max_cpus || !__atomic_fetch_sub(&readers_[token].count, 1u, __ATOMIC_SEQ_CST))
+template <unsigned Stripes> void StripedRwLock<Stripes>::unlock_shared(unsigned token) {
+    if (token >= Stripes || !__atomic_fetch_sub(&readers_[token].count, 1u, __ATOMIC_SEQ_CST))
         debug::panic("rwlock", "unbalanced reader unlock");
     // Releasing on another CPU still decrements the acquisition counter. Wake
     // through the queue after publication, without holding the writer-state lock.
@@ -314,7 +314,7 @@ void RwLock::unlock_shared(unsigned token) {
         writers_queue_.wake_one();
 }
 
-void RwLock::unlock() {
+template <unsigned Stripes> void StripedRwLock<Stripes>::unlock() {
     bool writers;
     {
         LockedIrq guard(state_lock_);
@@ -330,6 +330,9 @@ void RwLock::unlock() {
     else
         readers_queue_.wake_one();
 }
+
+template class StripedRwLock<x86::max_cpus>;
+template class StripedRwLock<4>;
 
 // Keep an owning reference across the wait. exited wakes joiners before
 // retirement is published, so wait for the idle continuation to finish too.

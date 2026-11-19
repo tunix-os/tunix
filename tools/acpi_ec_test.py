@@ -8,7 +8,7 @@ import tempfile
 import time
 from smoke import LOCAL_QEMU, SGR
 from iommu_test import qmp_commands
-from qemu_platform import iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 import uefi
 
 
@@ -21,7 +21,7 @@ def run(args, early, global_lock, stuck=False):
     with tempfile.TemporaryDirectory(prefix='tunix-ec-') as work:
         qmp = Path(work) / 'qmp'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G', '-display', 'none',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none',
                    '-serial', f'file:{serial}', '-monitor', 'none', '-nic', 'none',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-snapshot', '-no-reboot', '-no-shutdown',

@@ -11,7 +11,7 @@ check-qemu:
 
 run qemu run-headless debug smoke: check-qemu
 
-QEMU_MEMORY ?= 4096M
+QEMU_MEMORY ?= 8192M
 
 # Interactive launches expose host capabilities with hardware acceleration.
 # CET execution needs KVM and QEMU 11 or newer. TCG is used for rejection tests.

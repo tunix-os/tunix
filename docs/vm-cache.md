@@ -164,8 +164,8 @@ Executable frames are private translations, not mutable shared-file aliases.
 MS_ASYNC currently completes synchronously; MS_INVALIDATE is accepted with either
 mode because aliases already share canonical bytes. munmap is not an fsync.
 The common reverse-map bound is 65,536 regions per cache object (including
-fork/split reservations), and file residency defaults to 4,096 pages per filesystem within the shared
-cache budget. Eviction selects the oldest eligible resident. Exclusive alias retirement and coarse sync scope remain deliberate limits.
+fork/split reservations), and each filesystem can use available RAM under the shared
+cache policy. Eviction selects the oldest eligible resident. Exclusive alias retirement and coarse sync scope remain deliberate limits.
 Contiguous logical reads use bounded demand warming; regular ext2 writes use
 concurrent inode/group sessions as described below.
 Shared file-backed futex keys are rejected; process-private futexes remain usable.
@@ -174,22 +174,20 @@ Inode-keyed shared wait subscriptions and truncate cancellation are separate wor
 ## Descriptor storage, replacement and pressure
 
 The boot pool has 128 stable descriptors and eight prepaid metadata buffers.
-Additional descriptors are allocated in 128-entry chunks, up to 32768. Growing
-admission allocates metadata, not payload frames. Descriptor chunks retain their
-bounded high-water allocation until reboot so sleeping contents waiters and VM
-pins never require movable/recycled descriptor addresses. Payload frames are
-independently reclaimable. Failed growth preserves the prior admission budget.
+A sparse two-level directory supplies stable 128-entry chunks as residency grows.
+The directory is sized from installed RAM. Growth allocates descriptors before
+publishing capacity. Shrink fences new admissions out of the tail, checks it in
+bounded slices, and releases empty trailing chunks. A contents waiter, mapping,
+or I/O pin keeps its slot alive. Payload frames can be returned independently.
 
-Resident hits and pin releases take one of sixteen index shards over 4096
-buckets. Canonical per-inode residency uses 512 buckets; per-mount sector
-ownership uses 8192 buckets so larger residency does not retain the old
-small-cache lookup-chain lengths. Membership,
-media epochs and replacement coordinate through an outer lock and shards in
-ascending order. Exact-range invalidation takes only the affected shards;
-full-pool transitions take all shards. Dirty-list accounting takes only the outer lock while a
-contents lease and page pin protect the entry. Shard-only paths never acquire that outer lock.
-Slow transitions remain serialized; no allocation, I/O or reference destruction
-runs under these spinlocks. Contents mutexes retain page fill/write exclusion.
+Resident hits and pin releases take one of sixteen hash shards. Linear hashing
+splits individual buckets as occupancy increases. Each object links its own
+residents for media transitions. Per-inode page offsets and per-mount physical
+ownership keys use intrusive ordered indexes. Physical ownership is tracked to
+the sector; contiguous pages need one ownership record, fragmented layouts
+allocate their additional records on demand. Membership changes take the
+coordinator and affected shards in order. Clock selection yields IRQ exclusion
+between scan slices. No I/O or final object release runs under those locks.
 
 Repeated hits promote pages to hot state. Replacement first clears reference
 bits, then demotes hot pages, and finally selects cold unpinned pages. Managed
@@ -198,28 +196,44 @@ refault history records numeric backing incarnations and page numbers, never
 owning references or dereferenceable stale pointers. Reinstantiated objects have
 new identities. Counters measure observed refaults, not an exact working-set size.
 
-The writeback worker samples free RAM every 10 ms. Below `vm.cache_free_pages`
-it requests bounded writeback/reclaim and halves the admission target toward
-the boot reserve. With headroom, the target is approximately one sixteenth of
-free-plus-cache RAM, capped by `vm.cache_max_pages`. Hysteresis avoids immediate
-regrowth near the reserve. Shrink is soft: retained frames, dirty reservations,
-pins and failures can delay it. The allocator never recursively enters a
-filesystem. Anonymous, service, MMIO and DMA backing are excluded.
-
-Per-filesystem residency is clipped by the global admission budget; its own
-`vm.file_cache_pages` remains a separate ceiling. Dirty/failed backing and prepaid
-progress storage are never discarded to satisfy a tuning request. Writeback
-scratch remains bounded to 128 references/versions per batch.
+Demand growth starts before disk-root admission, after fixed-pool bootstrap
+tests. The cache can use spare RAM above the configured free-page reserve. The
+writeback worker samples demand every 10 ms and provisions additional slots
+as the current pool fills. A demand miss can initiate the same growth if it outruns the worker. Independent global and per-mount caps are optional.
+Dirty writeback watermarks limit outstanding work independently of clean cache
+residency. Under pressure the VM daemon rotates through cache pages and metadata
+before or alongside anonymous compression. A stalled fault can request an
+urgent sweep and wait briefly for progress. Pins, dirty and failed writes retain
+their usual lifetime guarantees.
 
 ### Metadata caches
 
-Ext2 and FAT32 opportunistically prune up to 64 cache-only leaf dentries and 64
-clean unreferenced inodes when lookup/create reaches configurable thresholds.
-Lifecycle/domain admission is try-only, and final dependency releases occur
-outside backend locks. Roots, covered paths, open descriptions, executable
-leases, mappings, dirty data and failed backing retain their owners. Coherent
-page retirement precedes inode withdrawal; selected asynchronous work sees a
-closed source and drops its pin before final destruction.
+Ext2 and FAT32 cache canonical names in mount-local shards indexed by parent
+identity and name hash. Positive hits acquire a dentry reference in the shard;
+collisions compare full names. A definitive ENOENT can populate a bounded
+negative entry tagged with the parent incarnation. Directory edits invalidate
+the parent's misses. Concurrent cold lookups for the same spelling coalesce at
+a fill mutex and recheck the result. FAT alternate spellings go through the
+filesystem decoder. Every walk still evaluates mount and search permissions.
+
+Per-inode data and cache-publication locks use four cache-line-separated reader
+counters. Mount and topology locks retain a separate counter per CPU. A reader
+returns its acquisition token after migration in either configuration.
+
+A mount-local ordered inode index serves cache interning. FAT32 uses the same
+index for persistent slot identities across cache eviction. A separate list
+supports linear teardown and a rotating scan of retained inodes.
+
+Foreground writeback rotates through a per-mount queue of dirty inodes and
+alternates them with dirty physical metadata. First dirtying enrolls an inode;
+cleaning its last page removes it under the cache index lock.
+
+The VM daemon selects mounts round-robin and tries their lifecycle and cache
+gates. Each pass visits at most 64 names and 64 inode candidates. Pinned names
+rotate to the back of the scan. Inodes with mappings, dirty pages, outstanding
+I/O or resident data remain until those owners retire. Final references are
+dropped outside backend locks. Optional per-mount thresholds force sweeps on
+miss/create for repeatable pressure testing.
 
 Writable FAT32 keeps a separate compact directory-slot-to-inode-number ledger.
 Rename moves the slot key, reclaim preserves the visible inode number, and
@@ -229,15 +243,20 @@ reclamation does not turn an inode number into authority or reconnect old paths.
 
 ### Shared ext2 reads
 
-`vm.parallel_reads=1` allows resident regular-file copies under shared domain
-admission while retaining the inode read lease. Directory/metadata reads remain
-exclusive: they must not observe a concurrent metadata publication halfway
-through its edit. Resident-only acquisition cannot fill, allocate or evict;
-a miss drops shared admission before an exclusive retry and revalidates EOF.
-Faultable user copyout occurs after all backend leases are released. Mapping
-changes, alias transitions, cold fills and writeback retain exclusive admission.
-FAT32 retains its existing exclusive read context because of mutable chain hints.
-`vm.parallel_reads=0` preserves the older ext2 path for controlled comparisons.
+`vm.parallel_reads=1` keeps resident regular-file reads under the inode
+lease and cache-entry contents lock. Executable faults can pin an immutable
+resident directly. Cold readers coalesce on an inode/range lane, resolve a
+bounded layout under the mount gate, then release that gate before data I/O.
+The lifecycle and inode leases exclude block reuse. Publication rechecks the
+layout generation, available capacity and existing canonical owners. A pending
+read-ahead window, dirty physical alias or capacity refusal uses the coherent
+domain-serialized fill. Parallel demand I/O uses ordinary block queue slots.
+The serialized fill can use prepaid progress slots even if all ordinary slots
+are occupied. This keeps concurrent executable faults from exhausting the
+reserve needed to complete a single demand read.
+Mapping publication coordinates with revocation through the domain and VM
+generations. User copies run after backend admission is released. FAT32 still
+serializes its mutable chain hints and allocation edits.
 
 `vm.domain_profile=1` accumulates contended exclusive `Domain::lock` acquisition
 time; direct gate users are not included. `vm.domain_read_peak` records the
@@ -427,6 +446,10 @@ exclusive admission. A publisher drops both shared leases before throttling or
 writeback. Deferred overwrite generations are shared by all sessions, and a
 flush cleans only its captured generation, preserving later publications.
 Structural namespace/ACL/truncate operations retain exclusive lifecycle admission.
+A first shared write fault enrolls the inode for mount-wide write protection.
+Successful full revocation removes it. Partial revocation keeps it enrolled.
+An edit visits only potentially writable sources, independent of the number of
+read-only files and executables cached on the mount.
 No cache-domain or inode data lease survives a user copy.
 
 `test-ext2-concurrency` forces independent group commits to rendezvous at their
@@ -775,11 +798,90 @@ locking remains enabled in both modes. Immutable snapshots still isolate accepte
 writes from later application changes; batching does not remove that copy or
 change synchronization semantics.
 
+## Compilation and memory-pressure qualification
+
+`make -j32 test-cache-scale` installs a 1 GiB file on an 8 GiB ext2 guest.
+Each page carries its disk offset. The guest checks every byte on a cold read
+and reread, faults anonymous memory until at least a quarter of the cached
+frames have yielded, then releases the anonymous mapping and reads the file
+again. The test disables compression during anonymous allocation to create
+physical pressure. It shuts the guest down and checks the volume with host
+e2fsck. `test-compression-pressure` separately exercises anonymous pageout and
+restore in 256 MiB. Set `CACHE_SCALE_MIB=4096` on `test-cache-scale` to repeat
+the same checks with half the guest RAM in file data.
+
+`make -j32 benchmark-compile` boots a fresh ext2 root with the packaged GCC
+and CMake sources, configures Release with Unix Makefiles, then forces the
+same 24 translation units to rebuild twice at 1, 4, 12 and 24 jobs. It samples
+cache counters at each boundary. The first and repeat samples describe passes in the
+same boot. Configuration and earlier passes can already have brought headers
+into RAM. For a Linux-hosted compiler comparison, run
+`sh tests/toolchain/compile-matrix.sh /path/to/configured/build` in the Tunix
+cross-build environment, with compiler caching disabled.
+`make -j32 test-cmake` separately runs the complete native build, stages the
+installation and checks a mixed C/C++ project with the rebuilt CMake and CTest.
+
+On the Ryzen 9950X, the 24-object runs below used the same CMake 4.5.0
+translation units. Tunix ran in KVM with 24 vCPUs, 18 GiB and an AHCI ext2
+root. The Linux column used the Tunix cross compiler directly on the host.
+Compiler caching was disabled. Times are seconds, first pass / repeat.
+
+| Make jobs | Tunix before | Tunix after | Linux-hosted cross build |
+| ---: | ---: | ---: | ---: |
+| 1  | 110.79 / 113.43 | 87.58 / 87.95 | 17.19 / 17.17 |
+| 4  | 47.60 / 48.22 | 25.96 / 26.57 | 4.93 / 4.92 |
+| 12 | 44.79 / 44.23 | 13.48 / 13.75 | 3.08 / 3.13 |
+| 24 | 39.56 / 41.23 | 10.73 / 10.83 | 3.15 / 2.97 |
+
+The full native Release run took 299.54 s to configure and 234.52 s to
+compile and link at 24 jobs. The guest installed the result and ran the mixed
+project with its rebuilt CMake and CTest. Offline e2fsck passed after shutdown.
+The Linux-hosted cross build of the port took 45.95 s to compile and link at
+24 jobs. Its cross configuration used the SDK toolchain file and took 1.71 s;
+the native guest configuration executes target probes.
+The earlier full build was interrupted, so the matched 24-object workload
+provides the before/after comparison.
+
+Both file sizes produced zero additional backend fills on the first reread
+in the 8 GiB guest. The table counts 4 KiB frames across the whole guest
+cache. The last pass checks every byte again after releasing anonymous memory.
+
+| File | Cached after reread | Anonymous memory touched | Cached under pressure | Cached after final read |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 GiB | 263,218 | 6,192 MiB | 197,146 | 262,793 |
+| 4 GiB | 1,052,042 | 3,424 MiB | 788,447 | 1,051,699 |
+
+### Locking boundaries
+
+| Operation | Synchronization cost |
+| --- | --- |
+| Cached pathname component | One name shard for the dentry pin, plus namespace and search-permission checks |
+| Cached executable or ext2 data page | One page-index shard for the pin, followed by its contents lock |
+| Independent cold ext2 data | Inode/lifecycle read lease spanning I/O, short mount admission for layout and publication |
+| Shared writable page fault | Inode mutation and domain exclusion through mapping publication |
+| New directory entry or rename | Namespace mutation admission and backend structural transaction; independent directories still serialize |
+| Explicit whole-mount sync | Visits sources for outstanding windows, dirty bytes and dependencies, then fences the device |
+| Whole-media ownership change or broad identity invalidation | Validates the affected object's resident list before removing entries under index exclusion |
+
+Most alias removals use bounded page batches. The all-or-none preflight for
+a whole-media epoch change can still hold the index with interrupts masked
+for time proportional to that object's residency. This matters when qualifying
+unmount or block-device handoff latency after a large workload. A cache hit
+or an independent file open does not perform that scan.
+
+The Linux VFS locking table spells out per-directory exclusion for creation and
+cross-directory ordering for rename. That is a useful comparison for workloads
+dominated by parallel tree edits. FreeBSD describes file data as VM-object
+pages shared by mappings and filesystem I/O. Tunix preserves one canonical
+inode/page owner through buffered reads, exec, mmap and reclaim.
+[Linux filesystem locking](https://docs.kernel.org/filesystems/locking.html) ·
+[FreeBSD VM and unified buffer cache](https://docs.freebsd.org/en/books/arch-handbook/vm/)
+
 ## Remaining scope
 
 The implemented storage stages are complete. Separate extensions include AHCI
 NCQ/larger commands, a userspace asynchronous-I/O ABI, mapped-only asynchronous
-window admission, delayed allocation, journaling, swap and larger-than-page cache
+window admission, delayed allocation, journaling, disk-backed swap and larger-than-page cache
 units. File-backed shared futex keys remain unsupported. The background cache
 worker is single-threaded; domain preparation/collection and metadata publication
 still limit scaling. Keep the measured defaults for now; the

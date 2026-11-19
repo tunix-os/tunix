@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Kernel allocation of a reset, unassigned second PCI segment (no host writes)."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 from pathlib import Path
@@ -46,7 +47,7 @@ def run(args, refusal):
         qmp, control = Path(work) / 'qmp', Path(work) / 'qtest'
         model = 'intel-iommu,intremap=on' if args.vendor == 'intel' else 'amd-iommu,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G', '-display', 'none',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none',
                    '-serial', f'file:{serial}', '-monitor', 'none', '-nic', 'none', '-S',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
                    '-qtest', f'unix:{control},server=on,wait=off',

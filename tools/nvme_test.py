@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bounded NVMe VM fixture; uses disposable regular files, never host disks."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -76,7 +77,7 @@ def run(args):
             originals.append(content)
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', '1G',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',

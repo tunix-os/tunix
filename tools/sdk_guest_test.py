@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run staged SDK applications in a disposable Tunix ext2 root, never on Linux."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
+import struct
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +20,9 @@ def main():
     parser.add_argument('--dg-work', type=Path)
     parser.add_argument('--perl-source', type=Path, help='pinned Perl release for a native build')
     parser.add_argument('--cmake-source', type=Path, nargs='?', const=Path('.'), help='pinned CMake source for its native rebuild')
+    parser.add_argument('--cache-scale', type=int, nargs='?', const=1024, metavar='MIB',
+                        help='size of the file used to check cache residency and reclaim')
+    parser.add_argument('--compile-matrix', action='store_true', help='run the short CMake translation-unit matrix')
     parser.add_argument('--libtool-source', type=Path, help='pinned Libtool release for a native build')
     parser.add_argument('--toolchain-root', type=Path)
     parser.add_argument('--maintainer-tools', action='store_true')
@@ -46,6 +51,8 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
+    if args.cache_scale is not None and not 128 <= args.cache_scale <= GUEST_MEMORY_MIB // 2:
+        parser.error('the pressure fixture needs a file between 128 MiB and half the guest RAM')
     build = args.build_dir.resolve()
     if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.htop, args.storage_tools, args.tpkg_tools)) > 1:
         parser.error('select one guest fixture')
@@ -73,6 +80,10 @@ def main():
     if sum(x is not None for x in (args.perl_source, args.libtool_source, args.cmake_source)) > 1:
         parser.error('select one native product')
     native_product = 'perl' if args.perl_source else 'libtool' if args.libtool_source else 'cmake' if args.cmake_source else None
+    if args.compile_matrix:
+        if not args.cmake_source or not args.toolchain_root:
+            parser.error('--compile-matrix requires the CMake source and compiler root')
+        fixtures.append(('tests/toolchain/compile-matrix.sh', 'usr/share/compile-matrix.sh'))
     if args.cmake_source:
         fixtures.append(("tests/toolchain/cmake-process.cmake", "usr/share/cmake-process-test.cmake"))
     if native_product:
@@ -129,10 +140,35 @@ def main():
     subprocess.run(['make', 'disk', 'disk-uefi', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=' + args.transport, 'ROOT_BOOT_TEST=1', 'BUSYBOX=1', 'BASH=0',
                     'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
+    if args.cache_scale:
+        with tempfile.TemporaryDirectory(prefix='cache-scale-', dir=vm) as temp:
+            work = Path(temp)
+            probe = work / 'cache-pressure'
+            subprocess.run([build / 'sdk/bin/x86_64-unknown-tunix-cc', '-O2', '-static',
+                            f'-DCACHE_PROBE_MIB={args.cache_scale}',
+                            '-Wall', '-Wextra', '-Werror', 'tests/vm/cache-pressure.c',
+                            '-o', probe], check=True)
+            payload = work / 'pattern'
+            chunk = bytearray(range(256)) * 4096
+            with payload.open('wb') as stream:
+                for base in range(0, args.cache_scale << 20, len(chunk)):
+                    for offset in range(0, len(chunk), 4096):
+                        struct.pack_into('<Q', chunk, offset, base + offset)
+                    stream.write(chunk)
+            root = work / 'disk.img'
+            root_image.create(root, vm / 'userspace', 'busybox', login='autologin',
+                              size_mb=args.cache_scale + 512,
+                              fixture_files=[(probe, 'usr/bin/cache-pressure'), (payload, 'var/cache-probe')])
+            subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
+                            '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--memory-mib',
+                            str(GUEST_MEMORY_MIB), '--native-product', 'cache-scale', '--root-source', root,
+                            '--executables', vm / 'userspace', '--disk', vm / 'images/tunix.img',
+                            '--output', vm / 'cache-scale-results'], check=True)
+        return
     if args.toolchain_probes or args.toolchain_root or args.dg_work:
         if not args.toolchain_root or not (args.toolchain_root / 'lib/libc.so.1').is_file():
             fixtures.append((build / 'sdk/sysroot/lib/libc.so.1', 'lib/libc.so.1'))
-    root = vm / 'sdk-root.img'
+    root = vm / ('compile-matrix-root.img' if args.compile_matrix else 'sdk-root.img')
     if args.https_tools:
         import https_fixture
         with https_fixture.server(benchmark=args.https_benchmark, output=vm / 'https-linux.json',
@@ -196,16 +232,17 @@ def main():
                     '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),
                     '--executables', str(vm / 'userspace'), '--disk',
                     str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
-                    '--output', str(vm / ('sdk-uefi-results' if args.uefi else 'sdk-results')),
+                    '--output', str(vm / ('compile-matrix-results' if args.compile_matrix else
+                                          'sdk-uefi-results' if args.uefi else 'sdk-results')),
                     *(['--uefi'] if args.uefi else []),
                     *(['--sdk-pressure', '--memory-mib', '256'] if args.pressure else []),
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--dg-run', '--native-build'] if args.dg_work else []),
-                    *(['--native-product', native_product] if native_product else []),
+                    *(['--native-product', 'cmake-matrix' if args.compile_matrix else native_product] if native_product else []),
                     *(['--maintainer-tools'] if args.maintainer_tools else []),
                     *(['--compiler-install'] if args.compiler_install else []),
                     *(['--native-build', '--build-cpus', str(args.build_jobs), '--memory-mib',
-                       str(max(2048, (768 if args.cmake_source else 256) * args.build_jobs))] if args.toolchain_root else []),
+                       str(max(GUEST_MEMORY_MIB, (768 if args.cmake_source else 256) * args.build_jobs))] if args.toolchain_root else []),
                     *(['--toolchain-probes'] if args.toolchain_probes else []),
                     *(['--utilities'] if args.utilities else []),
                     *(['--bash-tools'] if args.bash_tools else []),

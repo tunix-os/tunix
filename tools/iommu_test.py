@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bounded two-vCPU Q35 DMA isolation qualification; retains failure evidence."""
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import json
 from pathlib import Path
@@ -411,7 +412,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vendor', choices=['intel', 'amd', 'both'], default='intel')
     parser.add_argument('--intel-aw-bits', type=int, choices=[39, 48], default=39)
-    parser.add_argument('--memory', default='512M')
+    parser.add_argument('--memory', default=str(GUEST_MEMORY_MIB))
     parser.add_argument('--require-high', action='store_true')
     parser.add_argument('--retirement', choices=['quarantine', 'timeout', 'readback', 'overflow'])
     parser.add_argument('--userspace', action='store_true')

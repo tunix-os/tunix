@@ -86,7 +86,9 @@ private:
  * Never upgrade a held read lease or recursively acquire this lock.
  * @see [Subsystem contract](mount-namespaces.md)
  */
-class RwLock {
+template <unsigned Stripes> class StripedRwLock {
+    static_assert(Stripes && !(Stripes & (Stripes - 1)));
+
 public:
     bool lock();
     bool try_lock(); ///< Nonblocking exclusive admission; respects queued writers.
@@ -104,12 +106,18 @@ private:
         unsigned count = 0;
     };
 
-    Readers readers_[x86::max_cpus];
+    Readers readers_[Stripes];
     unsigned writers_ = 0;
     Thread* owner_ = nullptr;
     WaitQueue readers_queue_;
     WaitQueue writers_queue_;
 };
+
+/// Topology and filesystem-wide leases use an independent line per CPU.
+using RwLock = StripedRwLock<x86::max_cpus>;
+/// Inode-local leases retain four reader stripes. This keeps unrelated cached
+/// files from paying for two machine-wide arrays of cache lines apiece.
+using InodeRwLock = StripedRwLock<4>;
 
 /**
  * The caller owns a live thread reference. Joining temporarily adds another

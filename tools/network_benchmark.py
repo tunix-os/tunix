@@ -5,6 +5,7 @@ Invoke explicitly under unshare -Urn. No scripted queue mapping, host interface,
 route, firewall or persistent namespace is changed. The native Linux peer uses
 SO_REUSEPORT UDP workers and independent TCP connections on helper CPUs.
 """
+from qemu_platform import GUEST_MEMORY_MIB
 import argparse
 import hashlib
 import json
@@ -153,7 +154,7 @@ def run(args):
         serial = args.output.resolve() / 'serial.log'
         serial.unlink(missing_ok=True)
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', '1G',
+                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{temporary}/qmp,server=on,wait=off',

@@ -150,7 +150,6 @@ def main():
                         'service-bench: placement checkpoint': 'dependency-bench: placement checkpoint',
                         'service-bench-config': 'dependency-bench-config'}
         command = [replacements.get(part, part) for part in command]
-        command.extend(['--memory', '512M'])
     if args.cpu_pm:
         command.append('--cpu-pm')
     source_paths = subprocess.check_output(
