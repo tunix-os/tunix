@@ -7,3 +7,11 @@ test-dosfstools: sdk
 	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)" "$(FS_PORT_TEST_DIR)/fat/packages.lock" $(FS_PORT_TEST_fat)
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(FS_PORT_TEST_DIR)/fat" --sdk "$(SDK_DIR)" "$(FS_PORT_TEST_DIR)/fat/packages.lock"
 	+$(PYTHON) tools/fs_ports_test.py fat --build-dir "$(BUILD_DIR)" --overlay "$(FS_PORT_TEST_DIR)/fat/ports-root"
+
+.PHONY: test-e2fsprogs
+test-e2fsprogs: sdk
+	@mkdir -p "$(FS_PORT_TEST_DIR)/$@"
+	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)" "$(FS_PORT_TEST_DIR)/$@/packages.lock" \
+	  e2fsprogs util-linux coreutils grep
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(FS_PORT_TEST_DIR)/$@" --sdk "$(SDK_DIR)" "$(FS_PORT_TEST_DIR)/$@/packages.lock"
+	+$(PYTHON) tools/fs_ports_test.py ext2 --build-dir "$(BUILD_DIR)" --overlay "$(FS_PORT_TEST_DIR)/$@/ports-root"

@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "name": "e2fsprogs",
+  "package_version": "1.47.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz",
+    "sha256": "fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b"
+  },
+  "build_dependencies": [
+    "util-linux"
+  ],
+  "host_tools": [
+    "gcc",
+    "make",
+    "install",
+    "patch",
+    "ln",
+    "awk"
+  ],
+  "configure_args": [
+    "--sysconfdir=/etc",
+    "--disable-elf-shlibs",
+    "--disable-debugfs",
+    "--disable-defrag",
+    "--disable-uuidd",
+    "--disable-nls",
+    "--disable-fuse2fs",
+    "--disable-testio-debug"
+  ],
+  "make_args": [
+    "tunix-tools"
+  ],
+  "install_files": [
+    {
+      "from": "misc/mke2fs",
+      "to": "usr/sbin/mke2fs",
+      "mode": "755"
+    },
+    {
+      "from": "misc/tune2fs",
+      "to": "usr/sbin/tune2fs",
+      "mode": "755"
+    },
+    {
+      "from": "misc/dumpe2fs",
+      "to": "usr/sbin/dumpe2fs",
+      "mode": "755"
+    },
+    {
+      "from": "e2fsck/e2fsck",
+      "to": "usr/sbin/e2fsck",
+      "mode": "755"
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/mke2fs.conf",
+      "{destdir}/etc/mke2fs.conf"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/NOTICE",
+      "{destdir}/usr/share/licenses/e2fsprogs/NOTICE"
+    ],
+    [
+      "ln",
+      "-s",
+      "tune2fs",
+      "{destdir}/usr/sbin/e2label"
+    ],
+    [
+      "ln",
+      "-s",
+      "mke2fs",
+      "{destdir}/usr/sbin/mkfs.ext2"
+    ],
+    [
+      "ln",
+      "-s",
+      "e2fsck",
+      "{destdir}/usr/sbin/fsck.ext2"
+    ]
+  ]
+}

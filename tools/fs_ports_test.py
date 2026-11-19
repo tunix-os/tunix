@@ -143,9 +143,21 @@ def check_fat(part, sector):
         raise RuntimeError('FAT proof file changed')
 
 
+def check_ext2(part, sector):
+    subprocess.run(['e2fsck', '-fn', part], check=True)
+    data = subprocess.check_output(['debugfs', '-R', 'cat /proof.txt', part])
+    acl = subprocess.check_output(['debugfs', '-R', 'ea_list /proof.txt', part])
+    indexed = subprocess.check_output(['debugfs', '-R', 'stat /index', part], text=True)
+    flags = re.search(r'Flags: 0x([a-fA-F0-9]+)', indexed)
+    if not flags or not (int(flags[1], 16) & 0x1000):
+        raise RuntimeError('indexed directory flag missing after e2fsck -D')
+    if data != f'guest ext2 {sector}\n'.encode() or b'system.posix_acl_access' not in acl:
+        raise RuntimeError('ext2 data or named ACL missing')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['fat'])
+    parser.add_argument('stage', choices=['fat', 'ext2'])
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--overlay', type=Path, required=True)
     uefi.arguments(parser)
@@ -164,6 +176,7 @@ def main():
         source = work / 'source.img'
         root_image.create(source, vm / 'userspace', shell='busybox', packages=args.overlay,
                           login='autologin', fixture_files=fixtures, size_mb=1536)
+        markers = {'fat': 'Native FAT utilities passed', 'ext2': 'Native ext2 utilities passed'}
         for sector in (512, 4096):
             scratch = work / 'target.img'
             with scratch.open('wb') as out:
@@ -172,10 +185,13 @@ def main():
             root = work / 'test-root.img'
             subprocess.run(['cp', '--reflink=auto', '--sparse=always', source, root], check=True)
             boot(args, work, vm / f'{args.stage}-{sector}.serial', [(root, 512), (scratch, sector)],
-                 f'sh /usr/bin/fs-port-test {sector}', 'Native FAT utilities passed', vm / 'images/tunix-uefi.img')
+                 f'sh /usr/bin/fs-port-test {sector}', markers[args.stage], vm / 'images/tunix-uefi.img')
             part = work / 'partition.img'
             extract_partition(scratch, sector, 1, part)
-            check_fat(part, sector)
+            if args.stage == 'ext2':
+                check_ext2(part, sector)
+            else:
+                check_fat(part, sector)
             print(f'PASS: {args.stage} native tools and host verification ({sector}-byte sectors)')
 
 

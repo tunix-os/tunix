@@ -1,0 +1,501 @@
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -168,3 +168,10 @@
+ check::	all check-recursive
+ 
+ fullcheck:: all fullcheck-recursive
++
++# Only build libraries and commands used by the Tunix ext2 profile.
++.PHONY: tunix-tools
++tunix-tools: top-deps
++	$(MAKE) libs LIB_SUBDIRS="lib/et lib/e2p lib/support lib/ext2fs"
++	$(MAKE) -C e2fsck e2fsck
++	$(MAKE) -C misc mke2fs tune2fs dumpe2fs
+--- a/config/config.sub
++++ b/config/config.sub
+@@ -2127,6 +2127,7 @@
+ 	| toppers* \
+ 	| tops10* \
+ 	| tops20* \
++	| tunix* \
+ 	| tpf* \
+ 	| tvos* \
+ 	| twizzler* \
+--- a/lib/et/error_message.c
++++ b/lib/et/error_message.c
+@@ -207,7 +207,7 @@
+ 	if ((getuid() != geteuid()) || (getgid() != getegid()))
+ 		return NULL;
+ #endif
+-#if HAVE_PRCTL
++#if HAVE_PRCTL && defined(PR_GET_DUMPABLE)
+ 	if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0)
+ 		return NULL;
+ #else
+--- a/lib/et/et_c.awk
++++ b/lib/et/et_c.awk
+@@ -238,7 +238,7 @@
+ 		tab_base_low, table_item_count) > outfile
+ 	}
+ 	print "" > outfile
+-	print "static struct et_list link = { 0, 0 };" > outfile
++	print "static struct et_list et_local_entry = { 0, 0 };" > outfile
+ 	print "" > outfile
+ 	print "void initialize_" table_name "_error_table_r(struct et_list **list);" > outfile
+ 	print "void initialize_" table_name "_error_table(void);" > outfile
+@@ -257,8 +257,8 @@
+ 	print "            return;" > outfile
+ 	print "    et = malloc(sizeof(struct et_list));" > outfile
+ 	print "    if (et == 0) {" > outfile
+-	print "        if (!link.table)" > outfile
+-	print "            et = &link;" > outfile
++	print "        if (!et_local_entry.table)" > outfile
++	print "            et = &et_local_entry;" > outfile
+ 	print "        else" > outfile
+ 	print "            return;" > outfile
+ 	print "    }" > outfile
+--- a/lib/ext2fs/bmap64.h
++++ b/lib/ext2fs/bmap64.h
+@@ -1,3 +1,4 @@
++#include <sys/time.h>
+ /*
+  * bmap64.h --- 64-bit bitmap structure
+  *
+--- a/lib/ext2fs/getenv.c
++++ b/lib/ext2fs/getenv.c
+@@ -37,7 +37,7 @@
+ {
+ 	if ((getuid() != geteuid()) || (getgid() != getegid()))
+ 		return NULL;
+-#ifdef HAVE_PRCTL
++#if defined(HAVE_PRCTL) && defined(PR_GET_DUMPABLE)
+ 	if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0)
+ 		return NULL;
+ #else
+--- a/lib/ext2fs/tdb.c
++++ b/lib/ext2fs/tdb.c
+@@ -58,7 +58,7 @@
+ #include <utime.h>
+ #endif
+ #include <sys/stat.h>
+-#include <sys/file.h>
++#include <fcntl.h>
+ #include <fcntl.h>
+ 
+ #ifdef HAVE_SYS_MMAN_H
+--- a/lib/support/quotaio.c
++++ b/lib/support/quotaio.c
+@@ -14,7 +14,6 @@
+ #include <time.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
+-#include <sys/file.h>
+ #include <assert.h>
+ 
+ #include "common.h"
+--- a/e2fsck/util.c
++++ b/e2fsck/util.c
+@@ -375,7 +375,9 @@
+ #endif
+ 	io_stats io_start = 0;
+ 
++#ifndef __tunix__
+ 	track->brk_start = sbrk(0);
++#endif
+ 	gettimeofday(&track->time_start, 0);
+ #ifdef HAVE_GETRUSAGE
+ #ifdef sun
+@@ -430,6 +432,7 @@
+ 		log_out(ctx, "%s: ", desc);
+ 
+ #define kbytes(x)	(((unsigned long long)(x) + 1023) / 1024)
++#ifndef __tunix__
+ #ifdef HAVE_MALLINFO2
+ 	if (1) {
+ 		struct mallinfo2 malloc_info = mallinfo2();
+@@ -454,6 +457,7 @@
+ 	log_out(ctx, _("Memory used: %lluk, "),
+ 		kbytes(((char *)sbrk(0)) - ((char *)track->brk_start)));
+ 
++#endif
+ #ifdef HAVE_GETRUSAGE
+ 	getrusage(RUSAGE_SELF, &r);
+ 
+--- a/e2fsck/sigcatcher.c
++++ b/e2fsck/sigcatcher.c
+@@ -338,8 +338,10 @@
+ 
+        fprintf(stderr, "Signal (%d) %s ", signum,
+ 	       lookup_table_fallback(signum, sig_table));
++#ifdef SI_USER
+        if (siginfo->si_code == SI_USER)
+ 	       fprintf(stderr, "(sent from pid %u) ", siginfo->si_pid);
++#endif
+        cp = lookup_table(siginfo->si_code, generic_code_table);
+        if (cp)
+ 	       fprintf(stderr, "si_code=%s ", cp);
+@@ -365,10 +367,12 @@
+ 					     sigcld_code_table));
+        else
+ 	       fprintf(stderr, "si code=%d ", siginfo->si_code);
++#ifdef SI_USER
+        if ((siginfo->si_code != SI_USER) &&
+ 	   (signum == SIGILL || signum == SIGFPE ||
+ 	    signum == SIGSEGV || signum == SIGBUS))
+ 	       fprintf(stderr, "fault addr=%p", siginfo->si_addr);
++#endif
+        fprintf(stderr, "\n");
+ 
+ #if defined(HAVE_BACKTRACE) && !defined(DISABLE_BACKTRACE)
+--- a/e2fsck/logfile.c
++++ b/e2fsck/logfile.c
+@@ -240,10 +240,21 @@
+ 	if (pid == 0) {
+ 		if (e2fsck_global_ctx && e2fsck_global_ctx->progress_fd)
+ 			close(e2fsck_global_ctx->progress_fd);
++#ifdef __tunix__
++        /* Already forked above. Drop the controlling terminal and all three
++         * terminal descriptors before waiting for a writable log volume. */
++        int nullfd = open("/dev/null", O_RDWR);
++        if (nullfd < 0 || setsid() < 0 || chdir("/") < 0 ||
++            dup2(nullfd, 0) < 0 || dup2(nullfd, 1) < 0 || dup2(nullfd, 2) < 0)
++            _exit(1);
++        if (nullfd > 2)
++            close(nullfd);
++#else
+ 		if (daemon(0, 0) < 0) {
+ 			perror("daemon");
+ 			exit(1);
+ 		}
++#endif
+ 		/*
+ 		 * Grab the output from our parent
+ 		 */
+--- /dev/null
++++ b/lib/support/tunix_target.h
+@@ -0,0 +1,18 @@
++#ifndef TUNIX_E2_TARGET_H
++#define TUNIX_E2_TARGET_H
++#include <tunix/storage_tool.h>
++#include <stdio.h>
++static char *tunix_e2_target(char *name, int writable)
++{
++    static char alias[48];
++    if (strncmp(name, "tunix:disk", 10))
++        return name;
++    int fd = tu_storage_partition(name, writable);
++    if (fd < 0) {
++        perror(name);
++        exit(1);
++    }
++    snprintf(alias, sizeof(alias), "/dev/fd/%d", fd);
++    return alias;
++}
++#endif
+--- a/e2fsck/unix.c
++++ b/e2fsck/unix.c
+@@ -11,6 +11,7 @@
+ 
+ #define _XOPEN_SOURCE 600 /* for inclusion of sa_handler in Solaris */
+ 
++#include "support/tunix_target.h"
+ #include "config.h"
+ #include <stdio.h>
+ #ifdef HAVE_STDLIB_H
+@@ -1027,7 +1028,7 @@
+ 	ctx->io_options = strchr(argv[optind], '?');
+ 	if (ctx->io_options)
+ 		*ctx->io_options++ = 0;
+-	ctx->filesystem_name = get_devname(ctx->blkid, argv[optind], 0);
++	ctx->filesystem_name = get_devname(ctx->blkid, tunix_e2_target(argv[optind], !(ctx->options & E2F_OPT_READONLY)), 0);
+ 	if (!ctx->filesystem_name) {
+ 		com_err(ctx->program_name, 0, _("Unable to resolve '%s'"),
+ 			argv[optind]);
+--- a/misc/mke2fs.c
++++ b/misc/mke2fs.c
+@@ -18,6 +18,7 @@
+ 
+ #define _XOPEN_SOURCE 600
+ 
++#include "support/tunix_target.h"
+ #include "config.h"
+ #include <stdio.h>
+ #include <string.h>
+@@ -55,6 +56,7 @@
+ 
+ #include "ext2fs/ext2_fs.h"
+ #include "ext2fs/ext2fsP.h"
++#include "ext2fs/tunix_profile.h"
+ #include "uuid/uuid.h"
+ #include "util.h"
+ #include "support/nls-enable.h"
+@@ -2046,6 +2048,10 @@
+ 				    _("The -t option may only be used once"));
+ 				exit(1);
+ 			}
++			if (strcmp(optarg, "ext2")) {
++				fputs("This build formats ext2 filesystems only.\n", stderr);
++				exit(1);
++			}
+ 			fs_type = strdup(optarg);
+ 			break;
+ 		case 'T':
+@@ -2091,6 +2097,7 @@
+ 	 * If there's no blocksize specified and there is a journal
+ 	 * device, use it to figure out the blocksize
+ 	 */
++	device_name = tunix_e2_target(device_name, !noaction);
+ 	if (blocksize <= 0 && journal_device) {
+ 		ext2_filsys	jfs;
+ 		io_manager	io_ptr;
+@@ -2905,6 +2912,10 @@
+ 			fs_param.s_backup_bgs[1] = ~0;
+ 	}
+ 
++    if (!tunix_ext2_supported(&fs_param) || journal_size || journal_device) {
++        fputs("Requested format is outside the Tunix ext2 profile.\n", stderr);
++        exit(1);
++    }
+ 	free(fs_type);
+ 	free(usage_types);
+ 	(void) ext2fs_free_mem(&fs_features);
+--- a/misc/tune2fs.c
++++ b/misc/tune2fs.c
+@@ -26,6 +26,7 @@
+  */
+ 
+ #define _XOPEN_SOURCE 600 /* for inclusion of strptime() */
++#include "support/tunix_target.h"
+ #include "config.h"
+ #include <fcntl.h>
+ #include <grp.h>
+@@ -62,6 +63,7 @@
+ 
+ #include "ext2fs/ext2_fs.h"
+ #include "ext2fs/ext2fs.h"
++#include "ext2fs/tunix_profile.h"
+ #include "ext2fs/kernel-jbd.h"
+ #include "et/com_err.h"
+ #include "support/plausible.h"
+@@ -180,35 +182,7 @@
+ }
+ 
+ static __u32 ok_features[3] = {
+-	/* Compat */
+-	EXT3_FEATURE_COMPAT_HAS_JOURNAL |
+-		EXT2_FEATURE_COMPAT_DIR_INDEX |
+-		EXT4_FEATURE_COMPAT_FAST_COMMIT |
+-		EXT4_FEATURE_COMPAT_STABLE_INODES |
+-		EXT4_FEATURE_COMPAT_ORPHAN_FILE,
+-	/* Incompat */
+-	EXT2_FEATURE_INCOMPAT_FILETYPE |
+-		EXT3_FEATURE_INCOMPAT_EXTENTS |
+-		EXT4_FEATURE_INCOMPAT_FLEX_BG |
+-		EXT4_FEATURE_INCOMPAT_EA_INODE|
+-		EXT4_FEATURE_INCOMPAT_MMP |
+-		EXT4_FEATURE_INCOMPAT_64BIT |
+-		EXT4_FEATURE_INCOMPAT_ENCRYPT |
+-		EXT4_FEATURE_INCOMPAT_CSUM_SEED |
+-		EXT4_FEATURE_INCOMPAT_LARGEDIR |
+-		EXT4_FEATURE_INCOMPAT_CASEFOLD,
+-	/* R/O compat */
+-	EXT2_FEATURE_RO_COMPAT_LARGE_FILE |
+-		EXT4_FEATURE_RO_COMPAT_HUGE_FILE|
+-		EXT4_FEATURE_RO_COMPAT_DIR_NLINK|
+-		EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE|
+-		EXT4_FEATURE_RO_COMPAT_GDT_CSUM |
+-		EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER |
+-		EXT4_FEATURE_RO_COMPAT_QUOTA |
+-		EXT4_FEATURE_RO_COMPAT_METADATA_CSUM |
+-		EXT4_FEATURE_RO_COMPAT_READONLY |
+-		EXT4_FEATURE_RO_COMPAT_PROJECT |
+-		EXT4_FEATURE_RO_COMPAT_VERITY
++    EXT2_FEATURE_COMPAT_DIR_INDEX, TU_E2_INCOMPAT, TU_E2_RO
+ };
+ 
+ static __u32 clear_ok_features[3] = {
+@@ -1931,7 +1905,7 @@
+ 	io_options = strchr(argv[1], '?');
+ 	if (io_options)
+ 		*io_options++ = 0;
+-	device_name = get_devname(NULL, argv[1], NULL);
++	device_name = get_devname(NULL, tunix_e2_target(argv[1], argc == 3), NULL);
+ 	if (!device_name) {
+ 		com_err("e2label", 0, _("Unable to resolve '%s'"),
+ 			argv[1]);
+@@ -2034,10 +2008,10 @@
+ 			e_flag = 1;
+ 			open_flag = EXT2_FLAG_RW;
+ 			break;
+-		case 'E':
+-			extended_cmd = optarg;
+-			open_flag |= EXT2_FLAG_RW;
+-			break;
++        case 'E':
++            fputs("Extended tune2fs conversions are unavailable in the Tunix ext2 profile.\n", stderr);
++            exit(1);
++
+ 		case 'f': /* Force */
+ 			f_flag++;
+ 			break;
+@@ -2093,15 +2067,10 @@
+ 			i_flag = 1;
+ 			open_flag = EXT2_FLAG_RW;
+ 			break;
+-		case 'j':
+-			if (!journal_size)
+-				journal_size = -1;
+-			open_flag = EXT2_FLAG_RW;
+-			break;
+-		case 'J':
+-			parse_journal_opts(optarg);
+-			open_flag = EXT2_FLAG_RW;
+-			break;
++        case 'j':
++        case 'J':
++            fputs("Journaling is outside the Tunix ext2 profile.\n", stderr);
++            exit(1);
+ 		case 'l':
+ 			l_flag = 1;
+ 			break;
+@@ -2146,13 +2115,9 @@
+ 			features_cmd = optarg;
+ 			open_flag = EXT2_FLAG_RW;
+ 			break;
+-		case 'Q':
+-			Q_flag = 1;
+-			ret = parse_quota_opts(optarg, option_handle_function);
+-			if (ret)
+-				exit(1);
+-			open_flag = EXT2_FLAG_RW;
+-			break;
++        case 'Q':
++            fputs("Quota inodes are outside the Tunix ext2 profile.\n", stderr);
++            exit(1);
+ 		case 'r':
+ 			reserved_blocks = strtoul(optarg, &tmp, 0);
+ 			if (*tmp) {
+@@ -2201,6 +2166,10 @@
+ 			break;
+ 		case 'I':
+ 			new_inode_size = strtoul(optarg, &tmp, 0);
++            if (new_inode_size != 128 && new_inode_size != 256) {
++                fputs("Unsupported Tunix ext2 inode size.\n", stderr);
++                exit(1);
++            }
+ 			if (*tmp) {
+ 				com_err(program_name, 0,
+ 					_("bad inode size - %s"),
+@@ -2231,7 +2200,7 @@
+ 	io_options = strchr(argv[optind], '?');
+ 	if (io_options)
+ 		*io_options++ = 0;
+-	device_name = get_devname(NULL, argv[optind], NULL);
++	device_name = get_devname(NULL, tunix_e2_target(argv[optind], open_flag & EXT2_FLAG_RW), NULL);
+ 	if (!device_name) {
+ 		com_err(program_name, 0, _("Unable to resolve '%s'"),
+ 			argv[optind]);
+--- a/misc/dumpe2fs.c
++++ b/misc/dumpe2fs.c
+@@ -20,6 +20,7 @@
+  * 94/02/27	- Ported to use the ext2fs library
+  */
+ 
++#include "support/tunix_target.h"
+ #include "config.h"
+ #ifdef HAVE_GETOPT_H
+ #include <getopt.h>
+@@ -674,7 +675,7 @@
+ 	if (optind != argc - 1)
+ 		usage();
+ 
+-	device_name = get_devname(NULL, argv[optind++], NULL);
++	device_name = get_devname(NULL, tunix_e2_target(argv[optind++], 0), NULL);
+ 	if (!device_name) {
+ 		com_err(program_name, 0, _("Unable to resolve '%s'"),
+ 			argv[1]);
+--- a/lib/ext2fs/getsize.c
++++ b/lib/ext2fs/getsize.c
+@@ -60,6 +60,7 @@
+ #define BLKGETSIZE DKIOCGETBLOCKCOUNT32
+ #endif /* APPLE_DARWIN */
+ 
++#include <tunix/storage_tool.h>
+ #include "ext2_fs.h"
+ #include "ext2fs.h"
+ 
+@@ -149,6 +150,12 @@
+ 	fd = ext2fs_open_file(file, O_RDONLY, 0);
+ 	if (fd < 0)
+ 		return errno;
++
++struct tunix_storage_geometry geometry;
++    if (tu_storage_geometry(fd, &geometry)) {
++        *retblocks = geometry.sectors * geometry.sector_bytes / blocksize;
++        goto out;
++    }
+ 
+ #if defined DKIOCGETBLOCKCOUNT && defined DKIOCGETBLOCKSIZE	/* For Apple Darwin */
+ 	unsigned int size;
+--- a/lib/ext2fs/getsectsize.c
++++ b/lib/ext2fs/getsectsize.c
+@@ -43,6 +43,7 @@
+ #endif
+ #endif
+ 
++#include <tunix/storage_tool.h>
+ #include "ext2_fs.h"
+ #include "ext2fs.h"
+ 
+@@ -62,6 +63,12 @@
+ 	if (fd < 0)
+ 		return errno;
+ 
++struct tunix_storage_geometry geometry;
++    if (tu_storage_geometry(fd, &geometry)) {
++        *sectsize = geometry.sector_bytes;
++        close(fd);
++        return 0;
++    }
+ #ifdef BLKSSZGET
+ 	if (ioctl(fd, BLKSSZGET, sectsize) >= 0) {
+ 		close(fd);
+--- /dev/null
++++ b/lib/ext2fs/tunix_profile.h
+@@ -0,0 +1,15 @@
++/* Match the feature mask admitted by the Tunix ext2 driver. This package
++ * operates on ext2. Reject explicit incompatible formats before modifying IO. */
++#define TU_E2_COMPAT (EXT2_FEATURE_COMPAT_DIR_INDEX | EXT2_FEATURE_COMPAT_EXT_ATTR | EXT2_FEATURE_COMPAT_RESIZE_INODE)
++#define TU_E2_INCOMPAT EXT2_FEATURE_INCOMPAT_FILETYPE
++#define TU_E2_RO (EXT2_FEATURE_RO_COMPAT_LARGE_FILE | EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER)
++
++static inline int tunix_ext2_supported(const struct ext2_super_block *sb)
++{
++    return !(sb->s_feature_compat & ~TU_E2_COMPAT) &&
++           !(sb->s_feature_incompat & ~TU_E2_INCOMPAT) &&
++           !(sb->s_feature_ro_compat & ~TU_E2_RO) &&
++           sb->s_log_block_size <= 2 &&
++           (sb->s_rev_level == EXT2_GOOD_OLD_REV ||
++            sb->s_inode_size == 128 || sb->s_inode_size == 256);
++}
+--- a/lib/ext2fs/openfs.c
++++ b/lib/ext2fs/openfs.c
+@@ -30,6 +30,7 @@
+ #include "ext2_fs.h"
+ 
+ #include "ext2fs.h"
++#include "ext2fs/tunix_profile.h"
+ #include "e2image.h"
+ 
+ blk64_t ext2fs_descriptor_block_loc2(ext2_filsys fs, blk64_t group_block,
+@@ -264,6 +265,10 @@
+ 	if (retval)
+ 		goto cleanup;
+ 
++    if (!tunix_ext2_supported(fs->super)) {
++        retval = EXT2_ET_UNSUPP_FEATURE;
++        goto cleanup;
++    }
+ 	if (fs->super->s_rev_level > EXT2_LIB_CURRENT_REV) {
+ 		retval = EXT2_ET_REV_TOO_HIGH;
+ 		goto cleanup;

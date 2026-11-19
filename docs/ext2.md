@@ -348,3 +348,15 @@ inode cache, including when files exceed residency capacity. Metadata remains in
 the physical cache, with existing group leases and record-level publication.
 See [VM cache](vm-cache.md) for the prepare/publish/finish contract. Host sinks
 without page callbacks retain physical byte publication for format tests.
+
+### Native ext2 utilities
+
+The e2fsprogs package installs `mkfs.ext2`, `fsck.ext2`, `tune2fs`,
+`e2label` and `dumpe2fs` under `/usr/sbin`. Use `mke2fs -t ext2 -L TUNIX
+tunix:disk1p1` to format an unmounted partition. The default profile uses
+4-KiB blocks, 256-byte inodes, extended attributes, directory indexing and the
+reserved resize inode. `dumpe2fs -h` shows the resulting features.
+`e2fsck -fn` forces a read-only check. Run repairs offline and inspect the
+exit status (0 clean, 1 corrected, 4 errors left). A raw writer requires
+storage-srv admission. The kernel continues to own mounted data, the page
+cache and actual block I/O.
