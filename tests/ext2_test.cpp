@@ -141,6 +141,7 @@ int main(int argc, char** argv) {
     uint64_t cursor = 0;
     ext2::Entry entry;
     assert(volume.next(root, cursor, entry) == -TU_EIO);
+    assert(volume.lookup(root, "missing", rejected) == -TU_EIO);
     disk.data = original;
     const auto acl_offset = inode_offset(acl.number);
     const auto external = u32(acl_offset + 104);

@@ -45,6 +45,11 @@ open new pathname sources; loading does not create filesystem authority. The
 existing secure-exec search and credential rules also apply to runtime loads.
 Cross-process `CLONE_VM` peers cannot operate another process's loader registry.
 
+The interpreter searches each object's SysV hash bucket in startup scope order.
+It checks the table extent, symbol indexes and chain length before following links.
+The ordinary relocation pass records which tables need a second IFUNC pass.
+Both indexes and pass state are private to the interpreter.
+
 The interpreter publishes a read-only startup graph through native auxv tag
 `0x54550003`, separate from startup TLS and checked-copy tags. Startup objects
 remain permanent. Runtime staging reuses checked ELF metadata, relocation and

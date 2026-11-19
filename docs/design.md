@@ -465,7 +465,10 @@ spinlocks/preemption exclusions, hard IRQs, and deferred callbacks.
 Physical pages have 16 cache-line-aligned ownership shards, striped in 2 MiB
 blocks. Per-CPU frame caches hold at most 32 frames. Heap pools retain at most
 one empty slab per size class and CPU; a sharded ownership index supports remote
-frees without retaining an unprotected metadata pointer. Pool/cache locks never
+frees without retaining an unprotected metadata pointer. Single-page heap allocations,
+including slabs, use owned frames through the permanent supervisor RAM mapping.
+Growing and releasing these allocations requires no kernel PTE edit or TLB broadcast.
+Multi-page heap extents retain managed contiguous VA. Pool/cache locks never
 span VM work. A heap allocation keeps the originally selected owner pool even
 if backing preparation migrates its thread.
 

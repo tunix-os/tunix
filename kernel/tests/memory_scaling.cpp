@@ -229,6 +229,13 @@ bool scaling_self_test() {
         require(p && deallocate(p));
     }
     require(smp::shootdown_count() == warm_requests);
+    // Even the first and last use of a privately owned one-page heap extent
+    // must leave the permanent supervisor mapping alone.
+    const auto single_requests = smp::shootdown_count();
+    auto* single = allocate(3000);
+    require(single && uintptr_t(single) >= direct_base &&
+            uintptr_t(single) - direct_base < direct_capacity);
+    require(deallocate(single) && smp::shootdown_count() == single_requests);
     KLOG(info, "mm-test", "scratch reuse/retirement/fallback passed");
     Shared test;
     thread::Thread* tasks[x86::max_cpus]{};

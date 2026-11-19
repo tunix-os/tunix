@@ -119,8 +119,8 @@ long Volume::validate_index(const Inode&, htree::Cursor& tree) const {
     return visited == tree.blocks ? 0 : -TU_EIO;
 }
 
-long Volume::indexed_lookup(const Inode& directory, const char* name, Inode& output,
-                            uint64_t* offset) const {
+long Volume::indexed_lookup(const Inode& directory, const char* name,
+                            DirectoryMatch& output) const {
     htree::Cursor tree;
     if (auto e = index_cursor(directory, tree))
         return e;
@@ -142,11 +142,11 @@ long Volume::indexed_lookup(const Inode& directory, const char* name, Inode& out
         return -TU_ENOENT;
     uint32_t found = 0;
     uint8_t type = 0;
+    uint64_t offset = 0;
     if ((length == 1 && name[0] == '.') || (length == 2 && name[0] == '.' && name[1] == '.')) {
         found = htree::u32(tree.root.data + (length == 1 ? 0 : 12));
         type = 2;
-        if (offset)
-            *offset = length == 1 ? 0 : 12;
+        offset = length == 1 ? 0 : 12;
     } else {
         uint32_t value;
         if (!htree::hash(name, length, hash_seed_, tree.version, value))
@@ -174,8 +174,7 @@ long Volume::indexed_lookup(const Inode& directory, const char* name, Inode& out
                         return -TU_EIO;
                     found = htree::u32(p);
                     type = incompat_ & 2 ? p[7] : 0;
-                    if (offset)
-                        *offset = uint64_t(tree.block()) * block_bytes_ + at;
+                    offset = uint64_t(tree.block()) * block_bytes_ + at;
                 }
                 at += record;
             }
@@ -188,13 +187,7 @@ long Volume::indexed_lookup(const Inode& directory, const char* name, Inode& out
     }
     if (!found)
         return -TU_ENOENT;
-    Inode node;
-    if (auto e = inode(found, node))
-        return e;
-    const unsigned expected = file_type(node.mode);
-    if (type && type != expected)
-        return -TU_EIO;
-    output = node;
+    output = {found, type, offset};
     return 0;
 }
 }

@@ -92,7 +92,10 @@ int main() {
     dynamic[1] = {5, 288};
     dynamic[2] = {6, 320};
     dynamic[3] = {10, 16};
-    reinterpret_cast<uint32_t*>(bytes + 256)[1] = 2;
+    auto* hash = reinterpret_cast<uint32_t*>(bytes + 256);
+    hash[0] = 1;
+    hash[1] = 2;
+    hash[2] = 1;
     memcpy(bytes + 289, "value", 6);
     auto* symbols = reinterpret_cast<Symbol*>(bytes + 320);
     symbols[1] = {1, 0x11, 0, 1, 64, 8};
@@ -122,6 +125,13 @@ int main() {
     }
     object_count = 1;
     objects[0] = object;
+    indices[0] = symbol_index(object);
+    hash[0] = UINT32_MAX;
+    rejected([&] { symbol_index(object); });
+    hash[0] = 1;
+    hash[2] = 2;
+    rejected([&] { resolve(object, 1); });
+    hash[2] = 1;
     Rela relocation{448, 8, 12};
     relocate(object, &relocation, sizeof(relocation));
     assert(*reinterpret_cast<uint64_t*>(bytes + 448) == uintptr_t(bytes) + 12);
@@ -138,6 +148,9 @@ int main() {
     symbols[1].section = 0;
     rejected([&] { resolve(object, 1); });
     symbols[1].info = 0x21;
+    hash[4] = 1;
+    rejected([&] { resolve(object, 1); });
+    hash[4] = 0;
     assert(!resolve(object, 1).value); // Unresolved weak symbols resolve to zero.
     symbols[1].section = 1;
     symbols[1].info = 0x16;

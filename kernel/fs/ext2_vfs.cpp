@@ -952,9 +952,9 @@ void initialize_entry(Dentry& d, const char* name, vfs::Dentry* parent, vfs::Nod
     };
 }
 
-void cache_entry(State& s, Dentry& d) {
+void cache_entry(State& s, Dentry& d, bool directory_changed = true) {
     vfs::retain(d.entry);
-    s.names.insert(d.entry);
+    s.names.insert(d.entry, directory_changed);
     vfs::link_name(s, d);
     ++s.entry_count;
 }
@@ -980,7 +980,7 @@ long make_path(State& s, const Inode& disk, const char* name, vfs::Dentry* paren
         }
         if (s.closing)
             return -TU_ENOENT;
-        cache_entry(s, *d);
+        cache_entry(s, *d, false);
     }
     out = static_cast<vfs::Path&&>(prepared);
     return 0;
@@ -1021,15 +1021,33 @@ long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     if (result != -TU_EAGAIN)
         return result;
     vfs::prune_metadata(s, [](const CachedInode& item) { return item.disk.links != 0; });
-    Shared guard(s);
-    Inode disk;
-    if (auto error = s.volume().lookup(inode(*parent.node), name, disk)) {
-        if (error == -TU_ENOENT) {
-            Lock index(s.mutex);
+    LifecycleReader lifecycle(s);
+    Volume::DirectoryMatch match;
+    unsigned token;
+    s.files.lock_shared(token);
+    result = s.volume().lookup_entry(inode(*parent.node), name, match);
+    s.files.unlock_shared(token);
+    if (result) {
+        if (result == -TU_ENOENT)
             s.names.remember_absent(parent, name);
-        }
-        return error;
+        return result;
     }
+
+    // Structural edits are still excluded by lifecycle. Interning a new regular
+    // inode links a page source into the domain and requires exclusive admission.
+    s.files.lock();
+
+    struct Unlock {
+        file_pages::Domain& domain;
+
+        ~Unlock() {
+            domain.unlock();
+        }
+    } unlock{s.files};
+
+    Inode disk;
+    if (auto error = s.volume().load_entry(match, disk))
+        return error;
     if ((disk.mode & TU_S_IFMT) == TU_S_IFDIR) {
         for (auto* p = &parent;; p = p->parent) {
             if (p->node->inode == disk.number)

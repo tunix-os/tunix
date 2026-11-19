@@ -1,5 +1,8 @@
 #pragma once
 #include <kernel/debug.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/memory.hpp>
+#include <new>
 #include <kernel/object_index.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_topology.hpp>
@@ -11,6 +14,8 @@ namespace kernel::vfs {
  */
 template <class Item> class NameCache {
     struct Miss {
+        ObjectNode index;
+        Miss* next = nullptr;
         char name[256]{};
         uint64_t epoch = 0;
     };
@@ -18,13 +23,30 @@ template <class Item> class NameCache {
     struct Shard {
         SpinLock lock;
         ObjectIndex positive;
-        Miss misses[4];
+        ObjectIndex negative;
+        Miss *oldest = nullptr, *newest = nullptr;
         thread::Mutex fill;
         bool closed = false;
     };
 
     Shard shards[64];
-    uint64_t next_epoch = 1; ///< Backend writer mutex serializes negative publication.
+    SpinLock epoch_lock;
+    uint64_t next_epoch = 1;
+
+    // Caller holds directory lifecycle admission against edits. Independent
+    // cold fills may need to establish the same parent's epoch concurrently.
+    uint64_t directory_epoch(Dentry& parent) {
+        auto epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_ACQUIRE);
+        if (epoch)
+            return epoch;
+        LockedIrq lock(epoch_lock);
+        epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_RELAXED);
+        if (!epoch && next_epoch) {
+            epoch = next_epoch++;
+            __atomic_store_n(&parent.name_epoch, epoch, __ATOMIC_RELEASE);
+        }
+        return epoch;
+    }
 
     static bool equal(const char* a, const char* b) {
         while (*a && *a == *b) {
@@ -58,7 +80,40 @@ template <class Item> class NameCache {
         return nullptr;
     }
 
+    static Miss* pop_oldest(Shard& shard) {
+        auto* miss = shard.oldest;
+        if (miss) {
+            shard.negative.remove(miss->index);
+            shard.oldest = miss->next;
+            if (!shard.oldest)
+                shard.newest = nullptr;
+            miss->next = nullptr;
+        }
+        return miss;
+    }
+
 public:
+    ~NameCache() {
+        prune_absent(SIZE_MAX);
+    }
+
+    /// Pressure passes bound work per shard. Remove membership before returning
+    /// storage to the heap, which may sleep.
+    void prune_absent(size_t per_shard = 4) {
+        for (auto& shard : shards) {
+            for (size_t i = 0; i < per_shard; ++i) {
+                Miss* miss;
+                {
+                    LockedIrq lock(shard.lock);
+                    miss = pop_oldest(shard);
+                }
+                if (!miss)
+                    break;
+                memory::deallocate(miss);
+            }
+        }
+    }
+
     /** Pin before releasing the shard. Release the caller's previous Path
      * outside it, since final reference destruction can sleep. */
     long lookup(Dentry& parent, const char* name, Path& out) {
@@ -71,10 +126,11 @@ public:
                 return -TU_ENOENT;
             hit = find_locked(shard, k, name);
             if (!hit) {
-                const auto& miss = shard.misses[(uint64_t(k) >> 6) % 4];
                 const auto epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_ACQUIRE);
-                return epoch && miss.epoch == epoch && equal(miss.name, name) ? -TU_ENOENT
-                                                                              : -TU_EAGAIN;
+                const auto* entry = epoch ? shard.negative.find(k) : nullptr;
+                const auto* miss = entry ? static_cast<const Miss*>(entry->object) : nullptr;
+                return miss && miss->epoch == epoch && equal(miss->name, name) ? -TU_ENOENT
+                                                                               : -TU_EAGAIN;
             }
             retain(*hit);
         }
@@ -91,33 +147,55 @@ public:
     void remember_absent(Dentry& parent, const char* name) {
         const auto k = key(parent, name);
         auto& shard = shards[uint64_t(k) % 64];
-        LockedIrq lock(shard.lock);
-        auto epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_RELAXED);
-        if (!epoch) {
-            if (!next_epoch)
-                return;
-            epoch = next_epoch++;
-            __atomic_store_n(&parent.name_epoch, epoch, __ATOMIC_RELEASE);
+        unsigned length = 0;
+        while (length < sizeof(Miss::name) && name[length])
+            ++length;
+        if (length == sizeof(Miss::name))
+            return;
+        // Allocate on demand; the ceiling grows with managed RAM. A failed
+        // reservation only costs another directory scan on a later lookup.
+        const auto ceiling = 16 + memory::pages.managed_pages() / (64 * 128);
+        const auto epoch = directory_epoch(parent);
+        if (!epoch)
+            return;
+        auto* storage = memory::allocate(sizeof(Miss), alignof(Miss));
+        if (!storage)
+            return;
+        auto* fresh = new (storage) Miss{};
+        __builtin_memcpy(fresh->name, name, length + 1);
+        {
+            LockedIrq lock(shard.lock);
+            if (!shard.closed) {
+                if (auto* entry = shard.negative.find(k)) {
+                    auto* miss = static_cast<Miss*>(entry->object);
+                    __builtin_memcpy(miss->name, name, length + 1);
+                    miss->epoch = epoch;
+                } else {
+                    auto* retired = shard.negative.count() >= ceiling ? pop_oldest(shard) : nullptr;
+                    fresh->epoch = epoch;
+                    shard.negative.insert(fresh->index, k, fresh);
+                    if (shard.newest)
+                        shard.newest->next = fresh;
+                    else
+                        shard.oldest = fresh;
+                    shard.newest = fresh;
+                    fresh = retired;
+                }
+            }
         }
-        auto& miss = shard.misses[(uint64_t(k) >> 6) % 4];
-        unsigned i = 0;
-        while (i < sizeof(miss.name) - 1 && name[i]) {
-            miss.name[i] = name[i];
-            ++i;
-        }
-        miss.name[i] = 0;
-        miss.epoch = name[i] ? 0 : epoch;
+        memory::deallocate(fresh);
     }
 
     thread::Mutex& fill_gate(Dentry& parent, const char* name) {
         return shards[uint64_t(key(parent, name)) % 64].fill;
     }
 
-    void insert(Dentry& entry) {
+    void insert(Dentry& entry, bool directory_changed = true) {
         const auto k = key(*entry.parent, entry.name);
         auto& shard = shards[uint64_t(k) % 64];
         LockedIrq lock(shard.lock);
-        __atomic_store_n(&entry.parent->name_epoch, uint64_t(0), __ATOMIC_RELEASE);
+        if (directory_changed)
+            __atomic_store_n(&entry.parent->name_epoch, uint64_t(0), __ATOMIC_RELEASE);
         if (auto* head = first(shard, k)) {
             entry.hash_next = head->hash_next;
             head->hash_next = &entry;
@@ -135,7 +213,8 @@ public:
         if (cache_only &&
             (__atomic_load_n(&entry.references, __ATOMIC_ACQUIRE) != 1 || mountpoint(entry)))
             return false;
-        __atomic_store_n(&entry.parent->name_epoch, uint64_t(0), __ATOMIC_RELEASE);
+        if (!cache_only)
+            __atomic_store_n(&entry.parent->name_epoch, uint64_t(0), __ATOMIC_RELEASE);
         auto* head = first(shard, k);
         if (!head)
             debug::panic("VFS", "missing name key");

@@ -523,9 +523,9 @@ void initialize_entry(Dentry& d, const char* name, vfs::Dentry* parent, vfs::Nod
     };
 }
 
-void cache_entry(State& s, Dentry& d) {
+void cache_entry(State& s, Dentry& d, bool directory_changed = true) {
     vfs::retain(d.entry);
-    s.names.insert(d.entry);
+    s.names.insert(d.entry, directory_changed);
     vfs::link_name(s, d);
     ++s.entry_count;
 }
@@ -551,7 +551,7 @@ long make_path(State& s, const Entry& disk, const char* name, vfs::Dentry* paren
         }
         if (s.closing)
             return -TU_ENOENT;
-        cache_entry(s, *d);
+        cache_entry(s, *d, false);
     }
     out = static_cast<vfs::Path&&>(prepared);
     return 0;
@@ -601,10 +601,8 @@ long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     Shared io(s);
     Entry disk;
     if (auto error = s.volume().lookup(inode(*parent.node), name, disk)) {
-        if (error == -TU_ENOENT) {
-            Lock index(s.mutex);
+        if (error == -TU_ENOENT)
             s.names.remember_absent(parent, name);
-        }
         return error;
     }
     if (disk.directory())

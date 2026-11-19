@@ -23,14 +23,6 @@ bool backup(uint32_t group, bool sparse) {
     return !sparse || group == 0 || power(group, 3) || power(group, 5) || power(group, 7);
 }
 
-bool equal(const char* a, const char* b) {
-    while (*a && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return *a == *b;
-}
-
 constexpr uint16_t symlink = 0120000;
 }
 
@@ -646,35 +638,74 @@ long Volume::next(const Inode& directory, uint64_t& cursor, Entry& output) const
     return cursor == directory.size ? 0 : -TU_EINVAL;
 }
 
-long Volume::lookup(const Inode& directory, const char* name, Inode& output) const {
+long Volume::lookup_entry(const Inode& directory, const char* name, DirectoryMatch& output) const {
+    if ((directory.mode & TU_S_IFMT) != TU_S_IFDIR)
+        return -TU_ENOTDIR;
     if (directory.flags & htree::indexed)
         return indexed_lookup(directory, name, output);
-    uint64_t cursor = 0;
-    uint32_t found = 0;
-    uint8_t type = 0;
-    Entry entry;
-    for (;;) {
-        const auto result = next(directory, cursor, entry);
-        if (result < 0)
-            return result;
-        if (!result)
-            break;
-        if (equal(name, entry.name)) {
-            if (found)
+
+    // A linear directory has variable-length records confined to one block.
+    // Map and read the block once, including for a failed name probe.
+    DirectoryMatch match{};
+    uint8_t block[4096];
+    size_t wanted = 0;
+    while (wanted <= 255 && name[wanted])
+        ++wanted;
+    for (uint64_t base = 0; base < directory.size;) {
+        const auto left = directory.size - base;
+        const unsigned bytes = left < block_bytes_ ? unsigned(left) : block_bytes_;
+        if (auto error = read(directory, base, block, bytes))
+            return error;
+        for (unsigned at = 0; at < bytes;) {
+            if (bytes - at < 8)
                 return -TU_EIO;
-            found = entry.inode;
-            type = entry.type;
+            const auto* p = block + at;
+            const auto number = u32(p);
+            const unsigned record = u16(p + 4), length = incompat_ & 2 ? p[6] : u16(p + 6);
+            if (record < 8 || (record & 3) || record > bytes - at || length > 255 ||
+                length > record - 8)
+                return -TU_EIO;
+            if (number) {
+                const uint8_t type = incompat_ & 2 ? p[7] : 0;
+                if (!length || number > inodes_ || type > 7)
+                    return -TU_EIO;
+                bool matches = length == wanted;
+                for (unsigned i = 0; i < length; ++i) {
+                    if (!p[8 + i] || p[8 + i] == '/')
+                        return -TU_EIO;
+                    if (matches && p[8 + i] != uint8_t(name[i]))
+                        matches = false;
+                }
+                if (matches) {
+                    if (match.inode)
+                        return -TU_EIO;
+                    match = {number, type, base + at};
+                }
+            }
+            at += record;
         }
+        base += bytes;
     }
-    if (!found)
+    if (!match.inode)
         return -TU_ENOENT;
+    output = match;
+    return 0;
+}
+
+long Volume::load_entry(const DirectoryMatch& match, Inode& output) const {
     Inode node;
-    if (auto error = inode(found, node))
+    if (auto error = inode(match.inode, node))
         return error;
-    const unsigned expected = file_type(node.mode);
-    if (type && type != expected)
+    if (match.type && match.type != file_type(node.mode))
         return -TU_EIO;
     output = node;
     return 0;
+}
+
+long Volume::lookup(const Inode& directory, const char* name, Inode& output) const {
+    DirectoryMatch match;
+    if (auto error = lookup_entry(directory, name, match))
+        return error;
+    return load_entry(match, output);
 }
 }

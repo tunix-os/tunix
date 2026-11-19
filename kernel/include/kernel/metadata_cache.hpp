@@ -139,7 +139,9 @@ template <class State> bool cache_idle(State& s, bool check_paths = false, unsig
  * reference release happens after every backend lock is dropped. */
 template <class State, class Linked>
 void prune_metadata(State& state, Linked linked, bool pressure = false) {
-    if (!pressure) {
+    if (pressure)
+        state.names.prune_absent();
+    else {
         const auto inodes = tuning::get(tuning::inode_cache_entries);
         const auto names = tuning::get(tuning::dentry_cache_entries);
         if (!inodes && !names)

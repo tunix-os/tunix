@@ -210,9 +210,14 @@ their usual lifetime guarantees.
 
 Ext2 and FAT32 cache canonical names in mount-local shards indexed by parent
 identity and name hash. Positive hits acquire a dentry reference in the shard;
-collisions compare full names. A definitive ENOENT can populate a bounded
-negative entry tagged with the parent incarnation. Directory edits invalidate
-the parent's misses. Concurrent cold lookups for the same spelling coalesce at
+collisions compare full names. A definitive ENOENT can populate a separate,
+demand-allocated negative index with a RAM-proportional ceiling per shard.
+Entries hold the spelling and parent epoch. A directory edit invalidates its
+misses, while interning or pruning an existing positive dentry preserves them.
+Pressure reclaims negative entries before scanning positive names and inodes.
+Ext2 scans a linear directory one block at a time under shared lifecycle and
+file-domain admission. A positive disk lookup retains lifecycle admission through
+inode loading and publication under the exclusive domain. Concurrent cold lookups for the same spelling coalesce at
 a fill mutex and recheck the result. FAT alternate spellings go through the
 filesystem decoder. Every walk still evaluates mount and search permissions.
 
@@ -826,21 +831,35 @@ translation units. Tunix ran in KVM with 24 vCPUs, 18 GiB and an AHCI ext2
 root. The Linux column used the Tunix cross compiler directly on the host.
 Compiler caching was disabled. Times are seconds, first pass / repeat.
 
-| Make jobs | Tunix before | Tunix after | Linux-hosted cross build |
-| ---: | ---: | ---: | ---: |
-| 1  | 110.79 / 113.43 | 87.58 / 87.95 | 17.19 / 17.17 |
-| 4  | 47.60 / 48.22 | 25.96 / 26.57 | 4.93 / 4.92 |
-| 12 | 44.79 / 44.23 | 13.48 / 13.75 | 3.08 / 3.13 |
-| 24 | 39.56 / 41.23 | 10.73 / 10.83 | 3.15 / 2.97 |
+| Make jobs | Original Tunix | RAM-scaled cache | Current Tunix | Linux-hosted cross build |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 110.79 / 113.43 | 87.58 / 87.95 | 28.53 / 28.58 | 17.19 / 17.17 |
+| 4 | 47.60 / 48.22 | 25.96 / 26.57 | 8.34 / 8.26 | 4.93 / 4.92 |
+| 12 | 44.79 / 44.23 | 13.48 / 13.75 | 5.00 / 4.89 | 3.08 / 3.13 |
+| 24 | 39.56 / 41.23 | 10.73 / 10.83 | 4.58 / 4.46 | 3.15 / 2.97 |
 
-The full native Release run took 299.54 s to configure and 234.52 s to
-compile and link at 24 jobs. The guest installed the result and ran the mixed
-project with its rebuilt CMake and CTest. Offline e2fsck passed after shutdown.
-The Linux-hosted cross build of the port took 45.95 s to compile and link at
-24 jobs. Its cross configuration used the SDK toolchain file and took 1.71 s;
-the native guest configuration executes target probes.
-The earlier full build was interrupted, so the matched 24-object workload
-provides the before/after comparison.
+The full native Release build configured in 5.70 s and compiled and linked in
+81.70 s at 24 jobs. Before the loader, heap and directory lookup changes these
+phases took 299.54 s and 234.52 s. The guest installed the rebuilt CMake and
+ran the mixed C/C++ project with its CTest. Offline e2fsck passed after shutdown.
+The recorded Linux-hosted cross build took 45.95 s to compile and link. Its
+SDK configuration took 1.71 s. The native configuration runs target probes.
+
+In separate runs of the same 24 object recipes, the 24 serial CMake progress
+commands fell from 47.19 s to 0.39 s after startup symbol lookup began using
+the ELF hash tables. With that loader, using permanent frame mappings for
+single-page heap allocations reduced the serial object build from 36.70 s
+to 31.81 s. The directory lookup changes brought it to 28.15 s. The repeated
+parallel build accumulated 9.65 s of exclusive file-domain waits across the
+workers before the directory changes and 0.0033 s afterward.
+
+A separate serial compile of the same 24 preprocessed inputs reduced guest
+TLB shootdown requests from 512,768 to 303,303 and remote CPU targets from
+4,940,585 to 119,096. These counters include the measurement commands.
+The pass took 25.99 s, of which 22.14 s was charged to userspace. The
+Linux-hosted cross compiler took 16.43 s on the same inputs. A future
+comparison can profile `cc1plus` on those inputs to isolate the remaining
+gap from header lookup and CMake process startup.
 
 Both file sizes produced zero additional backend fills on the first reread
 in the 8 GiB guest. The table counts 4 KiB frames across the whole guest

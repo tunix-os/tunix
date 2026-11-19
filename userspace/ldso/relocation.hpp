@@ -21,8 +21,8 @@ struct RejectIndirect {
 
 template <class Resolve, class Invoke = RejectIndirect>
 bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id, bool static_tls,
-              Resolve resolve, const char*& error, bool indirect_phase = false,
-              Invoke invoke = {}) {
+              Resolve resolve, const char*& error, bool indirect_phase = false, Invoke invoke = {},
+              bool* has_indirect = nullptr) {
     error = nullptr;
     if (bytes % sizeof(Rela) || (bytes && !entries)) {
         error = "relocation table";
@@ -47,8 +47,11 @@ bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id
             IndirectRelocation pending;
             if (!indirect_relative(object, r, pending, error))
                 return false;
-            if (!indirect_phase)
+            if (!indirect_phase) {
+                if (has_indirect)
+                    *has_indirect = true;
                 continue;
+            }
             if (!invoke(pending.resolver, value, error))
                 return false;
         } else if (type == 8) {
@@ -78,8 +81,11 @@ bool relocate(Object& object, const Rela* entries, size_t bytes, uint64_t tls_id
                     error = "indirect relocation type";
                     return false;
                 }
-                if (!indirect_phase)
+                if (!indirect_phase) {
+                    if (has_indirect)
+                        *has_indirect = true;
                     continue;
+                }
                 if (!invoke(definition.value, definition.value, error))
                     return false;
             } else if (indirect_phase) {

@@ -54,8 +54,13 @@ int main() {
         value = object.base + 256;
         return true;
     };
+    bool pending = false;
+    assert(relocate(object, relocations, sizeof(Rela), 0, false, resolve, error, false, invoke,
+                    &pending));
+    assert(!pending);
     assert(relocate(object, relocations, sizeof(relocations), 0, false, resolve, error, false,
-                    invoke));
+                    invoke, &pending));
+    assert(pending);
     assert(calls == 0 && !slots[1] && !slots[2]);
     assert(
         relocate(object, relocations, sizeof(relocations), 0, false, resolve, error, true, invoke));

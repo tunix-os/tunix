@@ -2,6 +2,7 @@
 #include <kernel/object_index.hpp>
 #include <kernel/virtual_memory.hpp>
 #if !__STDC_HOSTED__
+#include <kernel/frame_cache.hpp>
 #include <kernel/memory_lock.hpp>
 #include <kernel/scratch.hpp>
 #endif
@@ -209,13 +210,42 @@ void* take(Pool& pool, size_t index, Slab& slab) {
     return nullptr;
 }
 
+// A single heap page needs neither a guard nor a contiguous virtual extent.
+// The permanent supervisor RAM mapping already has the desired WB/RW/NX
+// permissions. Its translation is independent of the frame's heap lifetime.
+PageAllocation heap_pages(size_t count) {
+#if !__STDC_HOSTED__
+    if (count == 1) {
+        const auto frame = allocate_frame();
+        if (!frame)
+            return {};
+        auto* base = reinterpret_cast<void*>(direct_base + frame);
+        auto* cursor = base;
+        size_t words = page_size / sizeof(uint64_t);
+        asm volatile("rep stosq" : "+D"(cursor), "+c"(words) : "a"(uint64_t(0)) : "memory");
+        return {base, 1, false};
+    }
+#endif
+    return allocate_pages(count);
+}
+
+bool release_heap_pages(PageAllocation allocation) {
+#if !__STDC_HOSTED__
+    if (allocation.count == 1) {
+        release_frame(reinterpret_cast<uintptr_t>(allocation.base) - direct_base);
+        return true;
+    }
+#endif
+    return free_pages(allocation);
+}
+
 // VM preparation runs without a heap lock. Trimming retained empty slabs
 // provides one recovery attempt when the first backing allocation fails.
 PageAllocation backing(size_t count) {
-    auto result = allocate_pages(count);
+    auto result = heap_pages(count);
     if (!result.base) {
         trim_heap();
-        result = allocate_pages(count);
+        result = heap_pages(count);
     }
     return result;
 }
@@ -362,7 +392,7 @@ bool deallocate(void* pointer) {
                 large->next->previous = large->previous;
         }
     }
-    return !reclaim.base || free_pages(reclaim);
+    return !reclaim.base || release_heap_pages(reclaim);
 }
 
 // Retire idle operation scratch, then detach retained empty slabs under their
@@ -383,7 +413,7 @@ size_t trim_heap() {
                 if (slab)
                     detach(pool, index, *slab);
             }
-            if (slab && free_pages({slab, 1, false}))
+            if (slab && release_heap_pages({slab, 1, false}))
                 ++reclaimed;
         }
     return reclaimed;

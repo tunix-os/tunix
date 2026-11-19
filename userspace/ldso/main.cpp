@@ -26,6 +26,16 @@ namespace {
 using namespace tunix::loader;
 
 Object objects[16];
+
+// These are interpreter-private. Keep the published v1 Object layout stable for
+// already-installed libc and plugins.
+struct SymbolIndex {
+    const uint32_t* buckets;
+    const uint32_t* chains;
+    uint32_t bucket_count;
+};
+
+SymbolIndex indices[16];
 unsigned object_count;
 size_t tls_bytes;
 const tunix::tls::Layout* tls_layout;
@@ -111,6 +121,32 @@ struct Definition {
     uintptr_t value;
 };
 
+SymbolIndex symbol_index(const Object& object) {
+    for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
+        if (object.dynamic[i].tag != 4)
+            continue;
+        const auto address = pointer(object, object.dynamic[i].value);
+        require(!(address % alignof(uint32_t)) && range(object, address, 8), "hash header");
+        const auto* words = reinterpret_cast<const uint32_t*>(address);
+        const size_t buckets = words[0];
+        require(buckets && words[1] == object.symbol_count &&
+                    range(object, address, (2 + buckets + object.symbol_count) * sizeof(*words)),
+                "hash bounds");
+        return {words + 2, words + 2 + buckets, uint32_t(buckets)};
+    }
+    fail("missing symbol hash");
+}
+
+uint32_t elf_hash(const char* name) {
+    uint32_t h = 0;
+    while (*name) {
+        h = (h << 4) + static_cast<uint8_t>(*name++);
+        const auto high = h & 0xf0000000u;
+        h = (h ^ (high >> 24)) & ~high;
+    }
+    return h;
+}
+
 Definition resolve(Object& source, unsigned index) {
     require(index < source.symbol_count, "symbol index");
     const auto& requested = source.symbols[index];
@@ -120,9 +156,13 @@ Definition resolve(Object& source, unsigned index) {
     const auto* name = string(source, requested.name);
     if (equal(name, "__tls_get_addr"))
         return {nullptr, nullptr, uintptr_t(__tunix_tls_get_addr)};
+    const auto hash = elf_hash(name);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        for (size_t j = 1; j < object.symbol_count; ++j) {
+        const auto& table = indices[i];
+        auto j = table.buckets[hash % table.bucket_count];
+        for (size_t visited = 0; j; ++visited, j = table.chains[j]) {
+            require(j < object.symbol_count && visited < object.symbol_count, "symbol hash chain");
             const auto& symbol = object.symbols[j];
             if (symbol.section && (symbol.info >> 4) && !(symbol.other & 3) &&
                 equal(name, string(object, symbol.name))) {
@@ -135,7 +175,8 @@ Definition resolve(Object& source, unsigned index) {
     return {};
 }
 
-void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect = false) {
+void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect = false,
+              bool* pending = nullptr) {
     const char* error = nullptr;
     // Local fixture objects may be copies; identify startup modules by base.
     uint64_t id = 0;
@@ -172,7 +213,8 @@ void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect =
                     return true;
             why = "IFUNC implementation bounds";
             return false;
-        });
+        },
+        pending);
     require(okay, error);
 }
 
@@ -315,10 +357,13 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     layout->bootstrap = bootstrap->bootstrap;
     layout->bootstrap_bytes = bootstrap->bootstrap_bytes;
     auto template_address = uintptr_t(layout + 1);
+    bool pending[16][2]{};
+    for (unsigned i = 0; i < object_count; ++i)
+        indices[i] = symbol_index(objects[i]);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        relocate(object, object.rela, object.rela_bytes);
-        relocate(object, object.plt, object.plt_bytes);
+        relocate(object, object.rela, object.rela_bytes, false, &pending[i][0]);
+        relocate(object, object.plt, object.plt_bytes, false, &pending[i][1]);
     }
     // Publish the reserved libc capability word after ordinary relocations,
     // before IFUNC executes. It is independent of TLS/constructor startup.
@@ -346,8 +391,10 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     }
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        relocate(object, object.rela, object.rela_bytes, true);
-        relocate(object, object.plt, object.plt_bytes, true);
+        if (pending[i][0])
+            relocate(object, object.rela, object.rela_bytes, true);
+        if (pending[i][1])
+            relocate(object, object.plt, object.plt_bytes, true);
     }
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];

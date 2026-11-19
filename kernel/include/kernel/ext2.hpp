@@ -75,6 +75,17 @@ public:
     long range(const Inode&, uint64_t offset, uint64_t maximum, file_pages::Range&) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;
+
+    struct DirectoryMatch {
+        uint32_t inode;
+        uint8_t type;
+        uint64_t offset;
+    };
+
+    /// Directory data is stable under lifecycle read admission. Inode loading
+    /// and canonical VFS publication can then take their own admission.
+    long lookup_entry(const Inode& directory, const char*, DirectoryMatch&) const;
+    long load_entry(const DirectoryMatch&, Inode&) const;
     long lookup(const Inode& directory, const char*, Inode&) const;
 
     unsigned block_bytes() const {
@@ -127,7 +138,7 @@ private:
     void invalidate_directory(uint32_t inode);
     long index_cursor(const Inode&, htree::Cursor&) const;
     long validate_index(const Inode&, htree::Cursor&) const;
-    long indexed_lookup(const Inode&, const char*, Inode&, uint64_t* offset = nullptr) const;
+    long indexed_lookup(const Inode&, const char*, DirectoryMatch&) const;
     long attributes(uint32_t block, Inode&, bool& defaults) const;
 };
 }

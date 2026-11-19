@@ -1197,8 +1197,14 @@ long Mutator::allocate_inode(const Inode& parent, Inode& node) {
 
 long Mutator::entry_offset(const Inode& directory, const char* name, uint64_t& output) {
     if (directory.flags & htree::indexed) {
+        Volume::DirectoryMatch match;
         Inode found;
-        return volume_.indexed_lookup(directory, name, found, &output);
+        if (auto error = volume_.lookup_entry(directory, name, match))
+            return error;
+        if (auto error = volume_.load_entry(match, found))
+            return error;
+        output = match.offset;
+        return 0;
     }
     uint64_t cursor = 0;
     while (cursor < directory.size) {
