@@ -1,0 +1,21 @@
+--- a/src/safe.c
++++ b/src/safe.c
+@@ -103,6 +103,7 @@
+ 
+ static void init_dirfd_cache (void)
+ {
++#ifdef RLIMIT_NOFILE
+   struct rlimit nofile;
+ 
+   if (getrlimit (RLIMIT_NOFILE, &nofile) == 0)
+@@ -114,6 +115,10 @@
+     }
+   else
+     max_cached_fds = min_cached_fds;
++#else
++  long limit = sysconf (_SC_OPEN_MAX);
++  max_cached_fds = limit > 0 ? MAX (limit / 4, min_cached_fds) : min_cached_fds;
++#endif
+ 
+   cached_dirfds = hash_initialize (min_cached_fds, nullptr,
+ 				   hash_cached_dirfd,

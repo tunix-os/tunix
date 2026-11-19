@@ -224,6 +224,10 @@ enum tunix_errno {
     TU_EMSGSIZE = 90,
     TU_ENOTSOCK = 88,
     TU_ENOPROTOOPT = 92,
+    TU_EPROTOTYPE = 91,
+    TU_ENETDOWN = 100,
+    TU_ENETRESET = 102,
+    TU_ECONNABORTED = 103,
     TU_EPROTONOSUPPORT = 93,
     TU_EAFNOSUPPORT = 97,
     TU_EADDRINUSE = 98,
@@ -273,7 +277,8 @@ enum { TU_WNOHANG = 1, TU_WUNTRACED = 2, TU_WCONTINUED = 8 };
 
 enum { TU_PROT_READ = 1, TU_PROT_WRITE = 2, TU_PROT_EXEC = 4 };
 
-enum { TU_MAP_SHARED = 1, TU_MAP_PRIVATE = 2, TU_MAP_ANONYMOUS = 0x20 };
+enum { TU_MAP_SHARED = 1, TU_MAP_PRIVATE = 2 };
+#define TU_MAP_ANONYMOUS 0x20
 
 enum { TU_SHM_SEAL_WRITE = 1, TU_SHM_SEAL_SEAL = 2 };
 
@@ -330,8 +335,8 @@ struct tunix_wake_stats {
     uint64_t runnable_samples, runnable_ns, runnable_max_ns, clock_regressions;
 };
 
-#ifdef __cplusplus
-static_assert(sizeof(tunix_wake_stats) == 64);
+#if defined(__cplusplus) && __cplusplus >= 201103L
+static_assert(sizeof(tunix_wake_stats) == 64, "wake stats ABI");
 #endif
 
 struct tunix_futex_stats {
@@ -348,7 +353,9 @@ struct tunix_wait_info {
 
 enum { TU_ARCH_SHSTK_STATUS = 0x5005, TU_SHSTK_ENABLED = 1 };
 
-enum { TU_SIG_BLOCK = 0, TU_SIG_UNBLOCK = 1, TU_SIG_SETMASK = 2 };
+#define TU_SIG_BLOCK 0
+#define TU_SIG_UNBLOCK 1
+#define TU_SIG_SETMASK 2
 
 enum { TU_BUS_ADRALN = 1, TU_BUS_ADRERR = 2, TU_BUS_OBJERR = 3 };
 enum { TU_SEGV_MAPERR = 1, TU_SEGV_ACCERR = 2, TU_SEGV_PKERR = 4, TU_SEGV_CPERR = 10 };
@@ -379,14 +386,12 @@ enum tunix_signal {
     TU_SIGWINCH = 28
 };
 
-enum {
-    TU_SA_NOCLDSTOP = 1,
-    TU_SA_NOCLDWAIT = 2,
-    TU_SA_SIGINFO = 4,
-    TU_SA_RESTART = 0x10000000,
-    TU_SA_NODEFER = 0x40000000,
-    TU_SA_RESETHAND = 0x80000000u
-};
+#define TU_SA_NOCLDSTOP 1
+#define TU_SA_NOCLDWAIT 2
+#define TU_SA_SIGINFO 4
+#define TU_SA_RESTART 0x10000000
+#define TU_SA_NODEFER 0x40000000
+#define TU_SA_RESETHAND 0x80000000u
 
 struct tunix_sigaction {
     uint64_t handler; /* 0 = default, 1 = ignore; otherwise user code. */

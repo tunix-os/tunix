@@ -24,6 +24,8 @@ class ResourceCharge {
 public:
     ResourceCharge() = default;
     ~ResourceCharge();
+    /// Adjust resident shadow bytes under the original admission UID and current ceilings.
+    bool resize_shadow(task_resource::Ticket& ticket, size_t bytes);
     ResourceCharge(const ResourceCharge&) = delete;
     ResourceCharge& operator=(const ResourceCharge&) = delete;
 

@@ -23,6 +23,8 @@ struct tm* gmtime_r(const time_t*, struct tm*);
 struct tm* localtime(const time_t*);
 struct tm* localtime_r(const time_t*, struct tm*);
 time_t time(time_t*);
+char* asctime(const struct tm*);
+char* asctime_r(const struct tm*, char*);
 char* ctime(const time_t*);
 char* ctime_r(const time_t*, char*);
 time_t timegm(struct tm*);

@@ -126,8 +126,7 @@ built applications must obey equivalent probing rules.
 
 Pthread stacks have explicit, fixed virtual extents, configurable with pthread
 attributes, and demand-paged backing. Their startup defaults are described below;
-they do not use the main stack's automatic VMA growth. CET shadow stacks remain
-separate guarded 64-KiB objects; this ordinary-stack policy does not resize them.
+they do not use the main stack's automatic VMA growth. Each thread's CET shadow stack has its own guarded reservation and backing budget.
 Alternate signal stacks remain outside the implemented subset. The native exec
 argument budget and initial-stack fit are described in [disk exec](disk-exec.md). `test-userspace` exercises stack growth,
 overflow, signal delivery, default/explicit pthread sizes and fork/exec limits;
@@ -604,9 +603,14 @@ incompatible properties. IBT is not required and there is no CET-disable API.
 `shadow_stack_status(uint64_t*)` reports `TU_SHSTK_ENABLED` through
 `TU_ARCH_PRCTL/TU_ARCH_SHSTK_STATUS`; hardware CPUID exposes PKU availability.
 
-Each user thread has an independent guarded 64-KiB shadow stack. Clone with a
-new ordinary stack starts a fresh shadow chain; fork copies shadow contents
-instead of sharing writable shadow backing. Exec replaces it. Kernel ownership
+Each user thread reserves 8 MiB for its shadow stack, with inaccessible pages at
+both ends. The top 64 KiB is resident at admission. A hardware CALL or kernel
+signal push at the resident frontier admits one more 4-KiB sealed page. Both
+the process and the original real UID pay for growth under their task-byte
+limits, and the global task-backing budget applies. Exceeding a limit faults
+the thread. Fork copies the calling thread's resident chain and charges the
+child for it. Threads absent from the child leave no shadow reservation there.
+Clone with a new ordinary stack and exec start with fresh shadow chains. Kernel ownership
 blocks ordinary mmap/protect/unmap/copyout from altering shadow regions. SSPs are preserved
 explicitly on scheduling, independently of SIMD. CET policy
 is immutable per CPU. Return validates the live task-owned reservation bounds
@@ -717,7 +721,7 @@ Threads includes internal pthread helpers; applications should leave headroom.
 
 Task byte charges cover requested kernel Task/Thread objects, 96-KiB kernel
 ordinary/shadow stacks, xstate pages, three managed-allocation metadata frames,
-and 64-KiB user shadow backing. Global accounting additionally includes owner,
+and resident user shadow backing. Global accounting additionally includes owner,
 UID, identity-index and sparse undo metadata. User ordinary stack/TLS mappings,
 heap rounding/slab caches, frame caches and page tables are excluded: these are
 admission charges, not RSS. User-shadow backing is reported separately from
@@ -762,7 +766,7 @@ The required marker is `userspace: libc allocation/fork passed`.
 ## Buffered stdio (Bash foundation)
 
 The native opaque `FILE` layer provides fopen/fdopen/fclose, fread/fwrite,
-character and line I/O, getline/getdelim, one-byte ungetc, EOF/error indicators,
+character and line I/O, getline/getdelim, eight-byte LIFO ungetc pushback, EOF/error indicators,
 setvbuf/setbuf, fflush, and 64-bit file positions/seeking. It also provides
 freopen, recursive public stream ownership, unlocked byte I/O and opaque buffer
 observations; see [portable libc interfaces](libc-portability.md) for contracts

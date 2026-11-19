@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "name": "gmp",
+  "package_version": "6.2.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://gcc.gnu.org/pub/gcc/infrastructure/gmp-6.2.1.tar.bz2",
+    "sha256": "eae9326beb4158c386e39a356818031bd28f3124cf915f8c5b1dc4c7a36b4d7c"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-shared",
+    "--enable-static",
+    "--with-pic"
+  ],
+  "install_files": [
+    {
+      "from": ".libs/libgmp.a",
+      "to": "usr/lib/libgmp.a"
+    },
+    {
+      "from": "gmp.h",
+      "to": "usr/include/gmp.h",
+      "source": false
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/gmp/COPYING"
+    },
+    {
+      "from": "COPYING.LESSERv3",
+      "source": true,
+      "to": "usr/share/licenses/gmp/COPYING.LESSERv3"
+    },
+    {
+      "from": "COPYINGv2",
+      "source": true,
+      "to": "usr/share/licenses/gmp/COPYINGv2"
+    },
+    {
+      "from": "COPYINGv3",
+      "source": true,
+      "to": "usr/share/licenses/gmp/COPYINGv3"
+    }
+  ]
+}

@@ -109,8 +109,19 @@ uintptr_t pointer(const void* p) {
     return reinterpret_cast<uintptr_t>(p);
 }
 
-void (*exit_functions[32])();
-unsigned exit_count;
+// Atexit and Itanium ABI destructors share reverse registration order. The
+// first 32 entries require no heap, even during early process startup.
+struct ExitCallback {
+    void (*plain)();
+    void (*destruct)(void*);
+    void* argument;
+    void* dso;
+    ExitCallback* next;
+    bool allocated;
+};
+ExitCallback initial_exit[32];
+unsigned initial_used;
+ExitCallback* callbacks;
 bool exit_lock;
 
 struct ForkHandler {
@@ -137,6 +148,52 @@ void lock_exit() {
     while (__atomic_exchange_n(&exit_lock, true, __ATOMIC_ACQUIRE))
         sched_yield();
 }
+
+void unlock_exit() {
+    __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
+}
+
+int add_callback(ExitCallback value) {
+    lock_exit();
+    ExitCallback* entry;
+    if (initial_used < 32) {
+        entry = &initial_exit[initial_used++];
+    } else {
+        // fork acquires the allocator lock before the callback lock.
+        unlock_exit();
+        entry = static_cast<ExitCallback*>(malloc(sizeof(*entry)));
+        if (!entry) return -1;
+        value.allocated = true;
+        lock_exit();
+    }
+    value.next = callbacks;
+    *entry = value;
+    callbacks = entry;
+    unlock_exit();
+    return 0;
+}
+
+bool run_callback(void* dso, bool cxx_only) {
+    lock_exit();
+    ExitCallback** link = &callbacks;
+    while (*link && ((cxx_only && !(*link)->destruct) || (dso && (*link)->dso != dso)))
+        link = &(*link)->next;
+    ExitCallback* entry = *link;
+    if (!entry) {
+        unlock_exit();
+        return false;
+    }
+    const ExitCallback value = *entry;
+    *link = value.next;
+    unlock_exit();
+    if (value.allocated) free(entry);
+    if (value.destruct)
+        value.destruct(value.argument);
+    else
+        value.plain();
+    return true;
+}
+
 }
 
 extern "C" {
@@ -353,27 +410,22 @@ pid_t waitpid(pid_t pid, int* s, int options) {
 
 [[noreturn]] void exit(int s) {
     if (__tunix_loader_exit) __tunix_loader_exit();
-    for (;;) {
-        lock_exit();
-        if (!exit_count) {
-            __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
-            if (__tunix_stdio_exit)
-                __tunix_stdio_exit();
-            _exit(s);
-        }
-        auto function = exit_functions[--exit_count];
-        __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
-        function(); // Callbacks may register another callback with atexit.
-    }
+    while (run_callback(nullptr, false)) {}
+    if (__tunix_stdio_exit)
+        __tunix_stdio_exit();
+    _exit(s);
 }
 
 int atexit(void (*fn)()) {
-    if (!fn)
-        return -1;
-    lock_exit();
-    const auto result = exit_count < 32 ? (exit_functions[exit_count++] = fn, 0) : -1;
-    __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
-    return result;
+    return fn ? add_callback({fn, nullptr, nullptr, nullptr, nullptr, false}) : -1;
+}
+
+int __cxa_atexit(void (*destruct)(void*), void* argument, void* dso) {
+    return destruct ? add_callback({nullptr, destruct, argument, dso, nullptr, false}) : -1;
+}
+
+void __cxa_finalize(void* dso) {
+    while (run_callback(dso, true)) {}
 }
 
 int execve(const char* p, char* const a[], char* const e[]) {
@@ -1083,6 +1135,17 @@ int tcsetattr(int fd, int action, const struct termios* value) {
 
 int tcflush(int fd, int queue) {
     return call(TU_IOCTL, fd, TU_TCFLSH, queue);
+}
+
+int tcsendbreak(int fd, int duration) {
+    if (duration < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    // The console and pseudoterminals have no asynchronous serial line.
+    // Validate the descriptor through its ordinary terminal attribute path.
+    struct termios attributes;
+    return tcgetattr(fd, &attributes);
 }
 
 int tcdrain(int fd) {

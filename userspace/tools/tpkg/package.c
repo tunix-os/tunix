@@ -9,7 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
-int tpkg_elf_compatible(int fd);
+int tpkg_elf_compatible(int fd, const char *path, mode_t mode);
 
 static void archive_check(struct archive *reader, int good)
 {
@@ -54,7 +54,7 @@ static int entry_name(const char *actual, const char *path, int directory)
 }
 
 static void write_payload(struct transaction *tx, struct archive *reader, const char *slot,
-                          mode_t mode, const char *expected)
+                          mode_t mode, const char *expected, const char *path)
 {
     int fd = openat(tx->stage, slot, O_RDWR | O_EXCL | O_CREAT | O_NOFOLLOW, 0600);
     io_check(fd >= 0, "create staged payload");
@@ -82,7 +82,7 @@ static void write_payload(struct transaction *tx, struct archive *reader, const 
     hash_fd(fd, digest);
     if (strcmp(digest, expected))
         fail("payload SHA-256 mismatch");
-    if (!tpkg_elf_compatible(fd))
+    if (!tpkg_elf_compatible(fd, path, mode))
         fail("payload ELF is incompatible with the Tunix runtime");
     io_check(!fchmod(fd, mode) && !fsync(fd) && !close(fd), "sync staged payload");
 }
@@ -207,13 +207,18 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
                 sqlite3_bind_int(source, 4, mode);
                 if (!row(source))
                     fail("unknown package hardlink target");
+                int linked = openat(tx->stage, column(source, 0), O_RDONLY | O_NOFOLLOW);
+                io_check(linked >= 0, "inspect staged hardlink");
+                if (!tpkg_elf_compatible(linked, path, mode))
+                    fail("incompatible package hardlink destination");
+                io_check(!close(linked), "close staged hardlink");
                 io_check(!linkat(tx->stage, column(source, 0), tx->stage, slot, 0),
                          "stage hardlink");
                 finish(source);
             } else {
                 if (archive_entry_filetype(header) != AE_IFREG || archive_entry_hardlink(header))
                     fail("package regular-file mismatch");
-                write_payload(tx, reader, slot, (mode_t)mode, hash);
+                write_payload(tx, reader, slot, (mode_t)mode, hash, path);
             }
         } else {
             fail("unsupported package payload type");

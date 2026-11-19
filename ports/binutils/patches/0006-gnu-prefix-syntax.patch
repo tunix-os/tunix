@@ -1,0 +1,29 @@
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -229,7 +229,7 @@
+   i386-*-elfiamcu)			fmt=elf arch=iamcu ;;
+   i386-*-elf*)				fmt=elf ;;
+   i386-*-fuchsia*)			fmt=elf ;;
+-  i386-*-tunix*)                        fmt=elf ;;
++  i386-*-tunix*)                        fmt=elf em=tunix ;;
+   i386-*-haiku*)			fmt=elf em=haiku ;;
+   i386-*-genode*)			fmt=elf ;;
+   i386-*-bsd*)				fmt=aout em=386bsd ;;
+--- a/gas/config/tc-i386.c
++++ b/gas/config/tc-i386.c
+@@ -574,7 +574,7 @@
+      && !defined (TE_Haiku)				\
+      && !defined (TE_FreeBSD)				\
+      && !defined (TE_DragonFly)				\
+-     && !defined (TE_NetBSD))
++     && !defined (TE_TUNIX) && !defined (TE_NetBSD))
+ /* This array holds the chars that always start a comment.  If the
+    pre-processor is disabled, these aren't very useful.  The option
+    --divide will remove '/' from this list.  */
+--- /dev/null
++++ b/gas/config/te-tunix.h
+@@ -0,0 +1,4 @@
++/* Tunix uses GNU x86 prefix syntax and numeric local labels. */
++#define TE_TUNIX 1
++#define LOCAL_LABELS_FB 1
++#include "obj-format.h"

@@ -1,0 +1,11 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -2012,7 +2012,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \

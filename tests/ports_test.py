@@ -14,7 +14,7 @@ import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from ports import Ports, inventory, merge, generate_info_index
+from ports import Ports, audit_payload, inventory, merge, generate_info_index
 import tpkg
 import tpkg_image
 import tpkg_workflow
@@ -31,6 +31,23 @@ def rejected(operation, exception=ValueError):
 with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as temporary:
     os.umask(0o022)
     base = Path(temporary)
+    # CRT objects travel as data files under the development library tree.
+    # The same bytes placed on PATH or marked executable must be refused.
+    objects = base / 'relocatable'
+    crt = objects / 'usr/lib/crt1.o'
+    crt.parent.mkdir(parents=True)
+    subprocess.run(['gcc', '-x', 'c', '-c', '-o', crt, '-'], input=b'int crt_symbol;', check=True)
+    assert audit_payload(objects)
+    crt.chmod(0o755)
+    rejected(lambda: audit_payload(objects))
+    crt.chmod(0o644)
+    misplaced = objects / 'usr/bin/crt1.o'
+    misplaced.parent.mkdir()
+    crt.rename(misplaced)
+    rejected(lambda: audit_payload(objects))
+    misplaced.rename(crt)
+    crt.write_bytes(crt.read_bytes()[:64])
+    rejected(lambda: audit_payload(objects))
     recipes = base / 'recipes'
     sdk = base / 'sdk'
     (sdk / 'sysroot/usr/lib').mkdir(parents=True)

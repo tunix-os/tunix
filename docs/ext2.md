@@ -168,13 +168,14 @@ implemented as described in the writable-filesystem contract.
 Names are case-sensitive byte strings, with NUL and `/` forbidden within a
 component; no Unicode folding or normalization is performed. Inodes are interned
 by disk inode number in a 64-bucket cache, preserving hard-link identity. The
-cache retains at most 1024 inodes including root and has no eviction yet; new
-identities beyond that bound return ENOSPC. Dentries own parent/inode pins.
+mount-local shrinker retires cache-owned names and clean, unreferenced inodes
+at the runtime metadata targets. Dirty files, open descriptions, mapped files
+and mount covers can temporarily keep more identities resident. A cache
+allocation failure reports ENOMEM. Dentries own parent/inode pins.
 Directory ancestor cycles are refused. Dot entries come from VFS ancestry,
 not untrusted on-disk parent pointers.
 
-Read-only mounts recreate dentries on lookup and refuse nested mount covers.
-Writable mounts cache stable dentries and support explicit kernel mount covers,
+Read-only and writable mounts cache stable dentries for lookup and mount covers,
 including devfs and recovery on the disk root. The ext2 root can be mounted over an embedded/managed directory.
 Only regular files, directories and symlinks are admitted. Special disk nodes do
 not grant device access and are refused rather than dynamically instantiated.

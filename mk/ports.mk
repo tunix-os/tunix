@@ -8,7 +8,7 @@ TPKG_LOCK ?=
 export TPKG_CACHE_DIR
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg,)
+PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make,)
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -141,3 +141,141 @@ test-tpkg-tools test-tpkg-tools-uefi: sdk
 .PHONY: test-tpkg-fences
 test-tpkg-fences:
 	unshare -Ur $(PYTHON) tests/tpkg/fences.py
+
+# Linux-hosted tools and target libraries live outside the wrapper SDK.
+GNU_CROSS_DIR ?= $(abspath $(BUILD_DIR)/gnu-cross)
+GNU_TARGET := x86_64-unknown-tunix
+GNU_PREFIX := $(GNU_CROSS_DIR)/prefix
+GNU_CROSS_PATH := $(GNU_PREFIX)/bin:$(PATH)
+# Autoconf caches and generated Makefiles contain absolute source paths.
+# Changing the prepared tree must select a corresponding object directory.
+GNU_AS_OBJ = $(GNU_CROSS_DIR)/objects/$(notdir $(file <$(GNU_CROSS_DIR)/binutils.source))
+GNU_CC_OBJ = $(GNU_CROSS_DIR)/objects/$(notdir $(file <$(GNU_CROSS_DIR)/gcc.source))
+GNU_SEED_OBJ = $(GNU_CROSS_DIR)/objects/$(notdir $(file <$(GNU_CROSS_DIR)/gcc-native.source))
+GNU_CONFIG := --target=$(GNU_TARGET) --prefix=$(GNU_PREFIX) --with-sysroot=$(GNU_PREFIX)/sysroot
+GNU_CC_CONFIG := --enable-languages=c,c++ --enable-threads=posix --enable-shared --disable-bootstrap \
+  --disable-multilib --disable-nls --disable-libsanitizer --disable-libquadmath --disable-libgomp \
+  --disable-libssp --disable-libvtv --disable-libstdcxx-pch --disable-symvers --disable-gnu-unique-object \
+  --enable-initfini-array --enable-cet --with-arch=x86-64-v3
+
+$(GNU_CROSS_DIR)/binutils.source: tools/toolchain_source.py ports/binutils/package.json $(wildcard ports/binutils/patches/*)
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/toolchain_source.py binutils "$(@D)" "$@"
+
+$(GNU_CROSS_DIR)/gcc.source: tools/toolchain_source.py toolchain/patches/gcc-15.2.0.patch \
+  ports/gmp/package.json ports/mpfr/package.json ports/mpc/package.json
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/toolchain_source.py gcc "$(@D)" "$@"
+
+$(GNU_CROSS_DIR)/binutils.installed: $(GNU_CROSS_DIR)/binutils.source mk/ports.mk
+	@mkdir -p "$(GNU_AS_OBJ)"
+	cd "$(GNU_AS_OBJ)" && "$$(cat "$<")/configure" $(GNU_CONFIG) \
+	  --disable-nls --disable-gdb --disable-gprofng --disable-sim --disable-werror
+	+$(MAKE) -C "$(GNU_AS_OBJ)"
+	+$(MAKE) -C "$(GNU_AS_OBJ)" install
+	@touch "$@"
+
+.PHONY: gnu-cross
+gnu-cross: $(GNU_CROSS_DIR)/binutils.installed $(GNU_CROSS_DIR)/gcc.source sdk
+	+$(PYTHON) tools/ports.py build --port libm --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	@mkdir -p "$(GNU_PREFIX)/sysroot" "$(GNU_CC_OBJ)"
+	cp -a "$(SDK_DIR)/sysroot/." "$(GNU_PREFIX)/sysroot/"
+	cp -a "$(BUILD_DIR)/packages/libm/root/." "$(GNU_PREFIX)/sysroot/"
+	cd "$(GNU_CC_OBJ)" && "$$(cat "$(GNU_CROSS_DIR)/gcc.source")/configure" \
+	  $(GNU_CONFIG) $(GNU_CC_CONFIG)
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" all-gcc
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" install-gcc
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" all-target-libgcc
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" install-target-libgcc
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" all-target-libstdc++-v3
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" install-target-libstdc++-v3
+
+$(GNU_CROSS_DIR)/gcc-native.source: tools/toolchain_source.py toolchain/patches/gcc-15.2.0.patch
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/toolchain_source.py gcc-native "$(@D)" "$@"
+
+.PHONY: gnu-seed gnu-packages
+gnu-seed: gnu-cross $(GNU_CROSS_DIR)/gcc-native.source
+	+$(PYTHON) tools/ports.py build $(foreach dep,gmp mpfr mpc zlib zstd,--port $(dep)) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	@for dep in gmp mpfr mpc zlib zstd; do cp -a "$(BUILD_DIR)/packages/$$dep/root/usr/." "$(GNU_PREFIX)/sysroot/usr/" || exit; done
+	@mkdir -p "$(GNU_SEED_OBJ)"
+	cd "$(GNU_SEED_OBJ)" && PATH="$(GNU_CROSS_PATH)" CC="$(GNU_TARGET)-gcc" CXX="$(GNU_TARGET)-g++" \
+	  AR="$(GNU_TARGET)-ar" RANLIB="$(GNU_TARGET)-ranlib" CC_FOR_BUILD="$(HOST_CC)" CXX_FOR_BUILD="$(HOST_CXX)" \
+	  "$$(cat "$(GNU_CROSS_DIR)/gcc-native.source")/configure" --build="$$($(HOST_CC) -dumpmachine)" \
+	  --host="$(GNU_TARGET)" --target="$(GNU_TARGET)" --prefix=/usr --libexecdir=/usr/libexec $(GNU_CC_CONFIG) \
+	  $(foreach dep,gmp mpfr mpc,--with-$(dep)="$(GNU_PREFIX)/sysroot/usr") --with-system-zlib \
+	  --with-build-time-tools="$(GNU_PREFIX)/$(GNU_TARGET)/bin"
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_SEED_OBJ)" all-gcc all-lto-plugin
+	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_SEED_OBJ)" DESTDIR="$(GNU_CROSS_DIR)/seed-install" install-gcc install-lto-plugin
+	$(PYTHON) tools/toolchain_products.py "$(GNU_PREFIX)" "$(GNU_CROSS_DIR)/seed-install" "$(GNU_CROSS_DIR)/products" "$$(cat "$(GNU_CROSS_DIR)/gcc-native.source")"
+
+gnu-packages: gnu-seed
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/ports.py build --port gcc --port make --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+
+# Replay the package lock in a separate image tree so qualification never
+# changes the package selection used by make demo.
+GNU_DEV_DIR := $(abspath $(BUILD_DIR)/gnu-development)
+GNU_DEV_PORTS := gcc make gawk m4 patch pkgconf bison flex bash coreutils grep sed ed findutils diffutils tar xz
+.PHONY: gnu-development-root test-gnu-seed test-gnu-target
+gnu-development-root: sdk
+	@mkdir -p "$(GNU_DEV_DIR)"
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/packages.lock" $(GNU_DEV_PORTS)
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/packages.lock"
+
+test-gnu-seed: gnu-development-root
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/ports-root"
+
+test-gnu-target: sdk
+	+$(PYTHON) tools/toolchain_probe.py --build-dir "$(BUILD_DIR)" --prefix "$(GNU_PREFIX)" --output "$(GNU_DEV_DIR)/probes"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-probes "$(GNU_DEV_DIR)/probes"
+
+.PHONY: gnu-perl
+gnu-perl: gnu-development-root
+	+$(PYTHON) tools/toolchain_native_port.py perl "$(BUILD_DIR)" "$(GNU_DEV_DIR)/ports-root" "$(GNU_DEV_DIR)/packages.lock"
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/ports.py build --port perl --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+
+.PHONY: gnu-bootstrap-sources gnu-maintainer-root
+gnu-bootstrap-sources:
+	$(PYTHON) tools/toolchain_bundle.py "$(BUILD_DIR)" "$(GNU_DEV_DIR)/sources.tar"
+
+gnu-maintainer-root: gnu-libtool
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/maintainer.lock" $(GNU_DEV_PORTS) autoconf automake libtool texinfo
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/maintainer" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/maintainer.lock"
+
+.PHONY: test-gnu-maintainers
+test-gnu-maintainers: gnu-maintainer-root
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --maintainer-tools --toolchain-root "$(GNU_DEV_DIR)/maintainer/ports-root"
+
+GNU_BOOTSTRAP_DIR ?= $(GNU_DEV_DIR)/bootstrap
+GNU_BOOTSTRAP_DISK_MIB ?= 32768
+.PHONY: test-gnu-bootstrap
+# Keep the multi-hour guest build and its preparation out of aggregate targets.
+ifneq ($(filter test-gnu-bootstrap,$(MAKECMDGOALS)),)
+test-gnu-bootstrap: gnu-maintainer-root gnu-bootstrap-sources
+	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock" tpkg
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/manager" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock"
+	+$(PYTHON) tools/toolchain_bootstrap.py --build-dir "$(BUILD_DIR)" --root "$(GNU_DEV_DIR)/maintainer/ports-root" \
+	  --manager-root "$(GNU_DEV_DIR)/manager/ports-root" --directory "$(GNU_BOOTSTRAP_DIR)" --sources "$(GNU_DEV_DIR)/sources.tar" \
+	  $(if $(GNU_BOOTSTRAP_JOBS),--jobs "$(GNU_BOOTSTRAP_JOBS)") $(if $(GNU_BOOTSTRAP_MEMORY_MIB),--memory-mib "$(GNU_BOOTSTRAP_MEMORY_MIB)") --size-mib "$(GNU_BOOTSTRAP_DISK_MIB)"
+else
+test-gnu-bootstrap:
+	$(error the native GCC bootstrap requires an explicit make test-gnu-bootstrap)
+endif
+
+.PHONY: test-gnu-package-install
+test-gnu-package-install: gnu-development-root
+	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock" tpkg
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/manager" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock"
+	$(PYTHON) tools/toolchain_repository.py "$(BUILD_DIR)" "$(GNU_DEV_DIR)/packages.lock" "$(GNU_DEV_DIR)/install-test"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --compiler-install --toolchain-root "$(GNU_DEV_DIR)/install-test/ports-root"
+
+
+.PHONY: gnu-libtool
+gnu-libtool: gnu-perl
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/libtool-build.lock" $(GNU_DEV_PORTS) perl autoconf automake texinfo
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/libtool-build" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/libtool-build.lock"
+	+$(PYTHON) tools/toolchain_native_port.py libtool "$(BUILD_DIR)" "$(GNU_DEV_DIR)/libtool-build/ports-root" "$(GNU_DEV_DIR)/libtool-build.lock"
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/ports.py build --port libtool --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"

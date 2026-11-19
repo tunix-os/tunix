@@ -1,0 +1,13 @@
+--- a/libltdl/loaders/dlopen.c
++++ b/libltdl/loaders/dlopen.c
+@@ -102,7 +102,9 @@
+ /* We may have to define LT_LAZY_OR_NOW in the command line if we
+    find out it does not work in some platform. */
+ #if !defined LT_LAZY_OR_NOW
+-#  if defined RTLD_LAZY
++#  if defined __tunix__
++#    define LT_LAZY_OR_NOW RTLD_NOW
++#  elif defined RTLD_LAZY
+ #    define LT_LAZY_OR_NOW	RTLD_LAZY
+ #  else
+ #    if defined DL_LAZY

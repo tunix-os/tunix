@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "package_version": "1",
+  "name": "tunix-devel",
+  "source": {"kind": "local", "path": "toolchain/sdk-dev"},
+  "build_system": "make",
+  "host_tools": ["make", "install", "cp", "ln"],
+  "dependencies": []
+}

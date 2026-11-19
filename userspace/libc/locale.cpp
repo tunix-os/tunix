@@ -1,4 +1,5 @@
 #include <locale.h>
+#include <langinfo.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -57,6 +58,70 @@ char* setlocale(int category, const char* name) {
         return nullptr;
     }
     return current;
+}
+
+char* nl_langinfo(nl_item item) {
+    // setlocale admits only C and its POSIX alias, so callers can borrow the
+    // process-lifetime catalog without locking or allocating strings.
+    static constexpr const char* values[] = {
+        "US-ASCII", // CODESET
+        "%a %b %e %H:%M:%S %Y", // D_T_FMT
+        "%m/%d/%y", // D_FMT
+        "%H:%M:%S", // T_FMT
+        "%I:%M:%S %p", // T_FMT_AMPM
+        "AM", // AM_STR
+        "PM", // PM_STR
+        "Sunday", // DAY_1
+        "Monday", // DAY_2
+        "Tuesday", // DAY_3
+        "Wednesday", // DAY_4
+        "Thursday", // DAY_5
+        "Friday", // DAY_6
+        "Saturday", // DAY_7
+        "Sun", // ABDAY_1
+        "Mon", // ABDAY_2
+        "Tue", // ABDAY_3
+        "Wed", // ABDAY_4
+        "Thu", // ABDAY_5
+        "Fri", // ABDAY_6
+        "Sat", // ABDAY_7
+        "January", // MON_1
+        "February", // MON_2
+        "March", // MON_3
+        "April", // MON_4
+        "May", // MON_5
+        "June", // MON_6
+        "July", // MON_7
+        "August", // MON_8
+        "September", // MON_9
+        "October", // MON_10
+        "November", // MON_11
+        "December", // MON_12
+        "Jan", // ABMON_1
+        "Feb", // ABMON_2
+        "Mar", // ABMON_3
+        "Apr", // ABMON_4
+        "May", // ABMON_5
+        "Jun", // ABMON_6
+        "Jul", // ABMON_7
+        "Aug", // ABMON_8
+        "Sep", // ABMON_9
+        "Oct", // ABMON_10
+        "Nov", // ABMON_11
+        "Dec", // ABMON_12
+        "", // ERA
+        "", // ERA_D_FMT
+        "", // ERA_D_T_FMT
+        "", // ERA_T_FMT
+        "", // ALT_DIGITS
+        ".", // RADIXCHAR
+        "", // THOUSEP
+        "^[yY]", // YESEXPR
+        "^[nN]", // NOEXPR
+        "-", // CRNCYSTR
+    };
+    static_assert(sizeof(values) / sizeof(*values) == CRNCYSTR + 1);
+    return item >= 0 && item <= CRNCYSTR ? const_cast<char*>(values[item]) : empty;
 }
 
 struct lconv* localeconv() {

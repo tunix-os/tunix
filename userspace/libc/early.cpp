@@ -1,4 +1,5 @@
 #include <tunix.h>
+#include <sys/auxv.h>
 #include <tunix/cpu_features.h>
 #include <tunix/tls_layout.hpp>
 #include "../ldso/ifunc.hpp"
@@ -6,6 +7,14 @@
 
 extern "C" {
 uint64_t __tunix_cpu_features;
+// GNU's x86 Tunix target uses the global guard ABI. This terminator pattern
+// also permits boot diagnostics before Fortuna is ready (as in GNU libssp).
+uintptr_t __stack_chk_guard = UINT64_C(0xff0a000000000000);
+
+[[noreturn]] void __stack_chk_fail() {
+    // No stdio locks or exit handlers on this path.
+    _exit(127);
+}
 }
 
 namespace {
@@ -42,6 +51,11 @@ extern "C" void __tunix_early_start(uintptr_t* stack) {
     Object object{};
     tunix::tls::Layout* tls = nullptr;
     for (++aux; *aux; aux += 2) {
+        if (aux[0] == AT_RANDOM && aux[1]) {
+            copy_bytes(&__stack_chk_guard, reinterpret_cast<const void*>(aux[1]),
+                       sizeof(__stack_chk_guard));
+            __stack_chk_guard &= ~uintptr_t(255);
+        }
         if (aux[0] == TU_AT_CPU_FEATURES_V1)
             __tunix_cpu_features = aux[1];
         if (aux[0] == TU_AT_STATIC_IFUNC_V1)

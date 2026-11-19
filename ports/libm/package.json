@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "name": "libm",
+  "package_version": "1.2.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+    "sha256": "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch",
+    "ln"
+  ],
+  "dependencies": [],
+  "build_system": "make",
+  "make_args": [
+    "ARCH=x86_64",
+    "CC=x86_64-unknown-tunix-gcc",
+    "AR=x86_64-unknown-tunix-ar",
+    "tunix-libm"
+  ],
+  "install_files": [
+    {
+      "from": "libtunix-m.a",
+      "to": "usr/lib/libm.a"
+    },
+    {
+      "from": "libm.so.1",
+      "to": "usr/lib/libm.so.1",
+      "mode": "755"
+    },
+    {
+      "from": "COPYRIGHT",
+      "to": "usr/share/licenses/libm/COPYRIGHT"
+    },
+    {
+      "from": "include/fenv.h",
+      "to": "usr/include/fenv.h"
+    },
+    {
+      "from": "arch/x86_64/bits/fenv.h",
+      "to": "usr/include/bits/fenv.h"
+    },
+    {
+      "from": "include/complex.h",
+      "to": "usr/include/complex.h"
+    }
+  ],
+  "install_commands": [
+    [
+      "ln",
+      "-s",
+      "libm.so.1",
+      "{destdir}/usr/lib/libm.so"
+    ]
+  ]
+}

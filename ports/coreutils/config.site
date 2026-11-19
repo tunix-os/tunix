@@ -1,0 +1,4 @@
+# Tunix exports these long-double functions from libm. Under full LTO the
+# probe's zero-initialized input folds away the call, hiding the dependency.
+gl_cv_func_frexpl_no_libm=no
+gl_cv_func_ldexpl_no_libm=no

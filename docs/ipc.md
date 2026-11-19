@@ -187,12 +187,13 @@ native channel read/write is a no-op. Empty/full nonblocking operations return
 EAGAIN; drained peer closure yields EOF, and writes to a closed reader generate
 SIGPIPE/EPIPE. Failed read copyout leaves queued data intact.
 
-A transport consumes one of 192 system object slots and one of 16 slots charged
-to its creator's real UID. Charges survive fork and credential changes and retire
-only with the last endpoint reference. Queues are allocated up front; no allocation
-occurs under queue locks. A pipe currently allocates the same two-queue object as
-a bidirectional channel. Descriptor exhaustion is EMFILE; transport quota
-exhaustion is ENFILE. Pair creation reserves two unpublished slots, copies the
+Anonymous pipes and live named FIFOs share a budget of 4096 buffers system-wide
+and 1024 per creating real UID. Each contains one 16 KiB queue. Bidirectional
+transports have a separate budget of 192 objects system-wide, 16 per real UID
+(96 for the network role). Charges survive fork and credential changes and retire
+with the last endpoint reference. Queue backing is allocated before publication.
+Descriptor exhaustion returns EMFILE and an exhausted transport budget returns
+ENFILE. Pair creation reserves two unpublished slots, copies the
 result, then publishes both; failed creation drops all references and charges.
 Concurrent fork excludes unpublished reservations and targeted dup2 returns EBUSY. The active signed network
 role has a bounded 96-object allowance for two retained multi-NIC incarnations;

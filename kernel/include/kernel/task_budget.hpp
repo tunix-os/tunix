@@ -68,6 +68,28 @@ public:
         return true;
     }
 
+    // Shadow-stack fault/exec change backing bytes without creating another task.
+    bool resize_user_backing(size_t old_bytes, size_t new_bytes) {
+        if (!old_bytes || !new_bytes || old_bytes > stats_.backing.bytes ||
+            old_bytes > stats_.user_bytes)
+            __builtin_trap();
+        if (new_bytes > old_bytes) {
+            const auto delta = new_bytes - old_bytes;
+            if (delta > limits_.bytes - stats_.bytes ||
+                delta > limits_.bytes - limits_.kernel_bytes - stats_.user_bytes) {
+                if (stats_.denied != UINT64_MAX)
+                    ++stats_.denied;
+                return false;
+            }
+        }
+        stats_.backing.bytes = stats_.backing.bytes - old_bytes + new_bytes;
+        stats_.user_bytes = stats_.user_bytes - old_bytes + new_bytes;
+        stats_.bytes = stats_.bytes - old_bytes + new_bytes;
+        if (stats_.bytes > stats_.peak_bytes)
+            stats_.peak_bytes = stats_.bytes;
+        return true;
+    }
+
     void transition(Kind kind, Phase from, Phase to) {
         auto& usage = select(kind);
         auto& old = counter(usage, from);

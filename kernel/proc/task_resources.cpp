@@ -61,6 +61,16 @@ void Ticket::commit() {
     phase_ = Phase::live;
 }
 
+bool Ticket::resize_user_backing(size_t bytes) {
+    LockedIrq guard(lock);
+    if (!identity_ || kind_ != Kind::backing || origin_ != Origin::user || phase_ != Phase::live)
+        __builtin_trap();
+    if (!budget.resize_user_backing(bytes_, bytes))
+        return false;
+    bytes_ = bytes;
+    return true;
+}
+
 void Ticket::retire() {
     if (!identity_ || phase_ != Phase::live)
         __builtin_trap();

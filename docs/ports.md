@@ -98,6 +98,9 @@ Recipes live at `ports/<name>/package.json`, with schema version 1 and a matchin
 * `submodule`: repository-relative `path`; its staged gitlink supplies the pin.
   An explicit `commit` can instead be required. The checkout must match; the
   runner never changes its branch or resets edits.
+* `gcc-product`: a split output of the GNU cross and native compiler builds.
+  GCC, libgcc and libstdc++ have independent package ownership and use the same
+  pinned target port. The [native toolchain](native-toolchain.md) describes the seed.
 * `local`: repository-relative source for native fixtures. Content edits are
   fingerprinted, and builds operate on prepared copies.
 
@@ -122,7 +125,7 @@ Other recipe fields:
 | `dependencies` | Target package names, built in dependency order |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), or copied `make` tree |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |

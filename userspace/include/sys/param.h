@@ -1,5 +1,6 @@
 #pragma once
 #include <limits.h>
+#include <endian.h>
 #define MAXPATHLEN PATH_MAX
 #define MAXHOSTNAMELEN 64
 #ifndef MIN

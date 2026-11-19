@@ -1,3 +1,4 @@
+#include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
 #include <kernel/pager.hpp>
 #include <tunix/network_socket.hpp>
@@ -416,8 +417,10 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         *error = task_resource::Error::memory;
     ResourceCharge admission;
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
+    const auto shadow_bytes = source && !fresh_stack ? source->shadow_charge.bytes()
+                                                     : shadow_initial_bytes;
     const size_t bytes =
-        sizeof(Task) + sizeof(thread::Thread) + (24 + state_pages + 3) * 4096 + shadow_stack_bytes;
+        sizeof(Task) + sizeof(thread::Thread) + (24 + state_pages + 3) * 4096 + shadow_bytes;
     auto denied = reserve_user_task(p, admission, bytes);
     if (denied != task_resource::Error::none) {
         if (error)
@@ -434,7 +437,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     }
     task_resource::Ticket shadow_charge;
     denied = task_resource::reserve(shadow_charge, task_resource::Kind::backing,
-                                    task_resource::Origin::user, shadow_stack_bytes);
+                                    task_resource::Origin::user, shadow_bytes);
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -1204,7 +1207,12 @@ long resolve_scripts(Process& p, const security::Credentials& authority, const c
 long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& args,
                    const security::Credentials& identity = {}, bool secure = false,
                    uint64_t limit = ResourceLimits::default_stack) {
-    const auto strings = frame.rsp - args.used;
+    // A single exec-time draw also serves protected DSOs loaded later. Fork
+    // retains the guard because the child inherits active protected frames.
+    uint64_t seed[2];
+    const bool seeded = random::bytes(seed, sizeof(seed));
+    const auto seed_address = frame.rsp - (seeded ? sizeof(seed) : 0);
+    const auto strings = seed_address - args.used;
     const uintptr_t auxv[] = {
         6, 4096,                       // AT_PAGESZ
         9, space.image_entry,          // AT_ENTRY, including when ld.so starts first
@@ -1214,6 +1222,7 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
         7, space.interpreter_base,     // AT_BASE
         11, identity.user.real, 12, identity.user.effective,
         13, identity.group.real, 14, identity.group.effective,
+        seeded ? 25u : 1u, seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
         23, secure,                    // AT_SECURE is a kernel decision.
         TU_AT_CHECKED_COPY_V1, space.checked_copy,
         tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
@@ -1230,7 +1239,8 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
         return -TU_E2BIG;
     if (frame.rsp < space.main_stack_low && !grow_main_stack(space, frame.rsp, limit))
         return -TU_ENOMEM;
-    if (!copy_to(space, strings, args.data, args.used) ||
+    if ((seeded && !copy_to(space, seed_address, seed, sizeof(seed))) ||
+        !copy_to(space, strings, args.data, args.used) ||
         !copy_to(space, frame.rsp + pointers * sizeof(uintptr_t), auxv, sizeof(auxv)))
         return -TU_ENOMEM;
 
@@ -1634,7 +1644,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             }
             child->space = parent.space;
         } else
-            child->space = fork_space(*parent.space);
+            child->space = fork_space(*parent.space, stack ? 0 : caller.shadow_base);
         if (!child->space) {
             remove_process(*child);
             parent.image_lock.unlock();
@@ -1983,6 +1993,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     p.descriptor.root = space->root;
     task.thread->machine.cr3 = space->root;
     replace_current(*space);
+    const auto old_shadow = task.shadow_base;
     task.shadow_base = space->initial_shadow;
     x86::wrmsr(0x6a7, task.shadow_base + 4096 + shadow_stack_bytes);
     x86::wrmsr(0xc0000100, tls);
@@ -1990,6 +2001,13 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     x86::xstate::initialize_image(task.thread->machine.image);
     x86_xstate_restore(task.thread->machine.image); // Exec starts with the default FP environment.
     x86::enable_interrupts();
+    // CLONE_VM peers can outlive exec in the old space. Retire this task's
+    // reservation there before releasing its excess resident-byte charge.
+    if (!release_shadow_stack(*old, old_shadow))
+        debug::panic("exec", "old shadow reservation");
+    if (task.shadow_charge.bytes() != shadow_initial_bytes &&
+        !task.admission.resize_shadow(task.shadow_charge, shadow_initial_bytes))
+        debug::panic("exec", "shadow backing accounting");
     release_owned_space(*old);
     task.clear_tid = 0;
     task.signal_depth = 0;

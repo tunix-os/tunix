@@ -122,4 +122,22 @@ user_shadow_bad_wrss:
     rdsspq %rax
     wrssq %rax, (%rax)
     ret
+# Start with a fresh thread chain. Reach a newly grown page's first slot and
+# issue kill directly: libc CALLs here would grow the next leaf before WRUSS.
+.global user_shadow_frontier_signal
+user_shadow_frontier_signal:
+    xor %r8d, %r8d
+    rdsspq %r8
+    and $-4096, %r8
+    sub $65536, %r8
+.Lshadow_descend:
+    rdsspq %rax
+    cmp %r8, %rax
+    je .Lshadow_signal
+    call .Lshadow_descend
+    ret
+.Lshadow_signal:
+    mov %rdx, %rax
+    syscall
+    ret
 .section .note.GNU-stack,"",@progbits

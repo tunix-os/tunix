@@ -3,8 +3,11 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #if TUNIX_SELF_TESTS
+extern "C" long user_shadow_frontier_signal(int pid, int signo, long number);
+
 namespace {
 void check(bool value, const char* label) {
     if (!value) {
@@ -122,6 +125,46 @@ void reject_invalid() {
 }
 
 extern "C" void libc_jump_tests() {
+    // Exercise both admission and refusal in private children. The parent keeps
+    // its original backing, so later short-stack pthread fixtures stay independent.
+    for (unsigned limited = 0; limited < 2; ++limited) {
+        const auto pid = fork();
+        check(pid >= 0, "shadow growth fork");
+        if (!pid) {
+            tunix_task_usage before{}, after{};
+            check(!tunix_get_task_usage(&before), "initial shadow charge");
+            if (limited) {
+                struct rlimit cap{before.process_bytes, before.process_bytes};
+                check(!setrlimit(RLIMIT_TUNIX_TASK_BYTES, &cap), "cap shadow growth");
+            }
+            if (!limited) {
+                struct sigaction action {};
+                action.sa_handler = ordinary_handler;
+                check(!sigaction(SIGUSR1, &action, nullptr) &&
+                          !user_shadow_frontier_signal(getpid(), SIGUSR1, TU_KILL) && count == 1,
+                      "signal push at unmapped shadow leaf");
+            }
+            jmp_buf deep;
+            if (!setjmp(deep))
+                descend(deep, 10000, 1);
+            check(!tunix_get_task_usage(&after) && after.process_bytes > before.process_bytes,
+                  "grown shadow charge");
+            const auto inherited = fork();
+            check(inherited >= 0, "grown shadow fork");
+            if (!inherited) {
+                check(!tunix_get_task_usage(&before) && before.process_bytes == after.process_bytes,
+                      "inherited resident shadow charge");
+                _exit(0);
+            }
+            int status;
+            check(waitpid(inherited, &status, 0) == inherited && !status, "grown shadow child");
+            _exit(0);
+        }
+        int status;
+        check(waitpid(pid, &status, 0) == pid &&
+                  (limited ? WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV : !status),
+              "shadow growth or quota refusal");
+    }
     basic();
     reject_invalid();
     sigset_t original, mask;

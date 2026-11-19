@@ -1,0 +1,21 @@
+--- a/src/commands.c
++++ b/src/commands.c
+@@ -535,7 +535,6 @@
+ 
+   temp_stdin_unlink ();
+   osync_clear ();
+-  jobserver_clear ();
+ 
+   /* A termination signal won't be sent to the entire
+      process group, but it means we want to kill the children.  */
+@@ -580,6 +579,10 @@
+     /* Wait for our children to die.  */
+     while (job_slots_used > 0)
+       reap_children (1, 1);
++
++  /* Reaping returns borrowed job slots to a surviving parent.  Keep the
++     inherited jobserver open until the last recipe has actually exited.  */
++  jobserver_clear ();
+ 
+   /* Delete any non-precious intermediate files that were made.  */
+ 

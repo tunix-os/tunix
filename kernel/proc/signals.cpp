@@ -9,6 +9,23 @@
 
 namespace kernel::user {
 namespace {
+// The only writer of a live task's backing ticket is the running task.
+static bool ensure_shadow_push(Task& task, uintptr_t ssp) {
+    if (!valid_shadow_stack(task.shadow_base, ssp) || ssp < task.shadow_base + 4096 + 8)
+        return false;
+    const auto old = task.shadow_charge.bytes();
+    const auto low = task.shadow_base + 4096 + shadow_stack_bytes - old;
+    if (ssp - 8 >= low)
+        return true;
+    if (ssp != low || !task.admission.resize_shadow(task.shadow_charge, old + 4096))
+        return false;
+    if (populate_shadow_page(*task.process->space, task.shadow_base, low - 4096))
+        return true;
+    if (!task.admission.resize_shadow(task.shadow_charge, old))
+        debug::panic("cet", "shadow fault rollback");
+    return false;
+}
+
 constexpr uint64_t bit(int signo) {
     return 1ull << (signo - 1);
 }
@@ -620,7 +637,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         save.mask = (task.suspended_mask || task.wait_mask) ? task.previous_mask : task.mask;
         save.shadow_ssp = x86::rdmsr(0x6a7);
         if (!valid_shadow_stack(task.shadow_base, save.shadow_ssp) ||
-            save.shadow_ssp < task.shadow_base + 4096 + 8 ||
+            !ensure_shadow_push(task, save.shadow_ssp) ||
             !write_shadow_stack(*p.space, save.shadow_ssp - 8, a.restorer)) {
             terminate(p, TU_SIGSEGV);
             continue;
@@ -670,6 +687,15 @@ bool fault(x86::InterruptFrame& frame) {
     if (!task)
         return false;
     x86::enable_interrupts();
+    if (frame.vector == 14 && frame.error == 0x46) {
+        // An implicit user CALL writes precisely one return address below SSP.
+        const auto ssp = x86::rdmsr(0x6a7);
+        if (ssp == task->shadow_base + 4096 + shadow_stack_bytes - task->shadow_charge.bytes() &&
+            ssp == frame.cr2 + 8 && ensure_shadow_push(*task, ssp)) {
+            x86::disable_interrupts();
+            return true;
+        }
+    }
     const auto memory_fault = frame.vector == 14
         ? resolve_fault_result(*task->process->space, frame.cr2, frame.error)
         : FaultResult::protection;

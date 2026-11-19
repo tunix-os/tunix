@@ -31,6 +31,17 @@
     {
       "from": "doc/grep.1",
       "to": "usr/share/man/man1/grep.1"
+    },
+    {
+      "from": "src/egrep",
+      "to": "usr/bin/egrep",
+      "mode": "755"
+    },
+    {
+      "from": "src/fgrep",
+      "to": "usr/bin/fgrep",
+      "mode": "755"
     }
-  ]
+  ],
+  "package_revision": 2
 }

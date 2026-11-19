@@ -1,0 +1,34 @@
+--- a/ld/ldmain.c
++++ b/ld/ldmain.c
+@@ -447,8 +447,10 @@
+       timersub (& usage.ru_stime, & pd->begin.ru_stime, & t);
+       timeradd (& pd->use.ru_stime, &t, & pd->use.ru_stime);
+ 		
++#ifndef __tunix__
+       if (pd->begin.ru_maxrss < usage.ru_maxrss)
+ 	pd->use.ru_maxrss += usage.ru_maxrss - pd->begin.ru_maxrss;
++#endif
+     }
+ #endif
+ 
+@@ -467,7 +469,7 @@
+       /* FIXME: Can we integrate this code with report_phases() ?  */
+ 
+       fprintf (stderr, "stats: %s: cpu time: %ld ", pd->name, pd->duration);
+-#if defined (HAVE_GETRUSAGE)
++#if defined (HAVE_GETRUSAGE) && !defined (__tunix__)
+       fprintf (stderr, "rss: %ld ", pd->use.ru_maxrss);
+ #endif
+ #if defined (HAVE_MALLINFO2) || defined (HAVE_MALLINFO)
+@@ -626,7 +628,11 @@
+       COLUMN_ENTRY (name, "s", 0);
+       COLUMN_ENTRY (pd->duration, "ld", 1);
+ #if defined (HAVE_GETRUSAGE)
++#ifdef __tunix__
++      COLUMN_ENTRY ("n/a", "s", 2);
++#else
+       COLUMN_ENTRY (pd->use.ru_maxrss, "ld", 2);
++#endif
+       COLUMN_ENTRY ((int64_t) pd->use.ru_utime.tv_sec, PRId64, 3);
+       COLUMN_ENTRY ((int64_t) pd->use.ru_stime.tv_sec, PRId64, 4);
+ #endif

@@ -385,6 +385,13 @@ extern "C" void ipc_tests() {
     for (auto& descriptors : quota)
         check(!tunix_channel_pair(descriptors, 0), "quota admission");
     check(tunix_channel_pair(pair, 0) == -1 && errno == ENFILE, "per-user object quota");
+    int pipeline[32][2];
+    for (auto& descriptors : pipeline)
+        check(!pipe(descriptors), "parallel pipelines while channel quota is full");
+    for (auto& descriptors : pipeline) {
+        close(descriptors[0]);
+        close(descriptors[1]);
+    }
     for (auto& descriptors : quota) {
         close(descriptors[0]);
         close(descriptors[1]);

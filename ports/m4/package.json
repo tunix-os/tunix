@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "m4",
+  "package_version": "1.4.20",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.20.tar.xz",
+    "sha256": "e236ea3a1ccf5f6c270b1c4bb60726f371fa49459a8eaaebc90b216b328daf2b"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-nls"
+  ],
+  "install_files": [
+    {
+      "from": "src/m4",
+      "to": "usr/bin/m4",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/m4/COPYING"
+    }
+  ]
+}

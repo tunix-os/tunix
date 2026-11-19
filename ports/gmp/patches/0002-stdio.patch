@@ -1,0 +1,11 @@
+--- a/gmp-h.in
++++ b/gmp-h.in
+@@ -252,7 +252,7 @@
+ #if defined (FILE)                                              \
+   || defined (H_STDIO)                                          \
+   || defined (_H_STDIO)               /* AIX */                 \
+-  || defined (_STDIO_H)               /* glibc, Sun, SCO */     \
++  || defined (__TUNIX_STDIO_H) || defined (_STDIO_H)               /* glibc, Sun, SCO */     \
+   || defined (_STDIO_H_)              /* BSD, OSF */            \
+   || defined (__STDIO_H)              /* Borland */             \
+   || defined (__STDIO_H__)            /* IRIX */                \

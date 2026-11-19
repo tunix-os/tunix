@@ -1,0 +1,49 @@
+# GCC's build and target machines share an ISA. Target programs require a
+# Tunix root and loader. Never let DejaGnu launch them as Linux processes.
+load_generic_config "unix"
+process_multilib_options ""
+set_board_info protocol tunix
+
+proc tunix_load {dest prog args} {
+    if {![info exists ::env(TUNIX_DG_RUNNER)]} {
+        return [list unresolved "Tunix guest runner is unavailable"]
+    }
+    set command [list $::env(TUNIX_DG_RUNNER) $prog {*}[lindex $args 0]]
+    set input [lindex $args 1]
+    if {$input eq ""} { set input /dev/null }
+    lappend command < $input
+    if {[catch {exec {*}$command 2>@1} output options]} {
+        set status [dict get $options -errorcode]
+        verbose -log "Tunix guest execution: $status\n$output"
+        if {[lindex $status 0] eq "CHILDSTATUS" && [lindex $status 2] != 125} { return [list fail $output] }
+        return [list unresolved $output]
+    }
+    return [list pass $output]
+}
+
+# DejaGnu transfers ancillary test data before it calls load. The board
+# stages plain files to be copied into each test's private guest workdir.
+set ::tunix_stage [file normalize [file join [pwd] .tunix-board-[pid]]]
+file mkdir $::tunix_stage
+set ::env(TUNIX_DG_DATA) $::tunix_stage
+
+proc tunix_exec {dest program pargs input output} {
+    set remote [board_info $dest remotedir]
+    if {$program eq "test -d $remote && cd $remote; mkdir" && $pargs eq "-p $remote"} {
+        file mkdir $::tunix_stage
+        return [list 0 ""]
+    }
+    if {$program eq "test -d $remote && cd $remote; rm" && $pargs eq "-rf $remote"} {
+        file delete -force -- $::tunix_stage
+        return [list 0 ""]
+    }
+    return [list -1 "Unsupported remote setup command: $program $pargs"]
+}
+
+proc tunix_download {dest source filename} {
+    set root [board_info $dest remotedir]
+    if {[file dirname $filename] ne $root} { error "Unsupported transfer path: $filename" }
+    set out [file join $::tunix_stage [file tail $filename]]
+    file copy -force -- $source $out
+    return $out
+}

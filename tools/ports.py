@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -173,6 +174,22 @@ def audit_payload(payload):
         with path.open('rb') as stream:
             if stream.read(4) != b'\x7fELF':
                 continue
+            stream.seek(0)
+            header = stream.read(64)
+        if len(header) == 64 and header[16:18] == b'\x01\x00':
+            # A development object is link input. It must never be installed as
+            # an executable or admitted by the runtime ELF policy.
+            relative = path.relative_to(payload)
+            shoff, = struct.unpack_from('<Q', header, 40)
+            ehsize, _, phnum, shentsize, shnum, shstr = struct.unpack_from('<6H', header, 52)
+            if (header[4:7] != b'\x02\x01\x01' or header[18:20] != b'\x3e\x00'
+                    or relative.parts[:2] != ('usr', 'lib') or relative.suffix != '.o'
+                    or path.stat().st_mode & 0o111 or ehsize != 64 or phnum or shentsize != 64
+                    or not shnum or shstr >= shnum or shoff < 64
+                    or shoff + 64 * shnum > path.stat().st_size):
+                raise ValueError('invalid native development object: ' + str(path))
+            static_runtime = True
+            continue
         report = subprocess.check_output(['readelf', '-hlndWr', str(path)], text=True)
         if 'DYN ' not in report or 'SHSTK' not in report:
             raise ValueError('package ELF must be native PIE/shared with SHSTK: ' + str(path))
@@ -286,6 +303,11 @@ class Ports:
                     raise ValueError('submodule revision differs from recipe: ' + recipe['name'])
                 fingerprint.update(revision.encode())
             fingerprint.update(digest(original).encode())
+        elif kind == 'gcc-product':
+            # All split packages come from the same compiler configuration.
+            for path in ('toolchain/patches/gcc-15.2.0.patch', 'tools/toolchain_products.py',
+                         'tools/toolchain_source.py', 'mk/ports.mk'):
+                fingerprint.update((ROOT / path).read_bytes())
         elif kind == 'archive':
             checksum = source['sha256']
             if not re.fullmatch('[0-9a-f]{64}', checksum):
@@ -299,6 +321,12 @@ class Ports:
             inputs = self.source_inputs(*self.recipe(name))
         source, key, patches = inputs
         kind = source['kind']
+        if kind == 'gcc-product':
+            products = Path(os.environ.get('GNU_PRODUCTS', self.build / 'gnu-cross/products'))
+            product = products.resolve() / name
+            if not product.is_dir():
+                raise ValueError('build the native compiler package inputs with make gnu-seed')
+            return product, key
         if kind in ('local', 'submodule'):
             original = (ROOT / source['path']).resolve()
         else:
@@ -429,6 +457,13 @@ class Ports:
         selection = dict(format=tpkg.FORMAT, source=source_key,
                          recipe=build_recipe, supplemental=digest(directory, skip=directory / 'package.json'),
                          dependencies=dependencies, target=sdk['target'], profile=sdk['profile'])
+        if recipe.get('build_system') == 'native-product':
+            # The release checksum alone does not identify native configure
+            # choices or the build script executed by the target compiler.
+            selection['native_extractor'] = tpkg.file_hash(ROOT / 'tools/native_package_extract.py')
+            selection['native_recipe'] = tpkg.file_hash(ROOT / 'tests/toolchain' / ('native-' + name + '.sh'))
+        if name == 'tunix-devel':
+            selection['headers'] = digest(self.sdk / 'sysroot/usr/include')
         if enabled:
             selection['features'] = enabled
         selection_key = tpkg.key(selection)
@@ -498,7 +533,20 @@ class Ports:
                     print(f'Ignoring unusable tpkg cache entry for {name}: {error}', file=sys.stderr)
         if binary_only:
             raise ValueError('no compatible binary package for ' + name)
-        source, _ = self.prepare(name, inputs)
+        if recipe.get('build_system') == 'native-product':
+            source = self.build / 'native-products' / name
+            receipt = source.with_suffix('.json')
+            if not source.is_dir() or not receipt.is_file():
+                raise ValueError('build the native guest product with make gnu-' + name)
+            provenance = json.loads(receipt.read_text())
+            expected = dict(recipe=digest(directory), source=source_spec['sha256'],
+                            script=selection['native_recipe'], extraction=selection['native_extractor'],
+                            sdk=tpkg.file_hash(self.sdk / 'sdk.json'))
+            if (any(provenance['inputs'].get(key) != value for key, value in expected.items())
+                    or provenance.get('tree') != digest(source)):
+                raise ValueError('stale native guest product; rerun make gnu-' + name)
+        else:
+            source, _ = self.prepare(name, inputs)
         # Each port gets an isolated dependency view. Adding a later port must
         # not change an earlier port's cache key or retain obsolete libraries.
         view = self.work / 'sdk' / name
@@ -556,15 +604,18 @@ class Ports:
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
-        elif system != 'make':
+        elif system not in ('make', 'gcc-product', 'native-product'):
             raise ValueError('unsupported build system: ' + system)
-        run(['make', *recipe.get('make_args', [])])
+        if system not in ('gcc-product', 'native-product'):
+            run(['make', *recipe.get('make_args', [])])
         package.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
             stage = Path(temporary)
             payload = stage / 'root'
             payload.mkdir()
-            if 'install_files' in recipe:
+            if system in ('gcc-product', 'native-product'):
+                shutil.copytree(source, payload, symlinks=True, dirs_exist_ok=True)
+            elif 'install_files' in recipe:
                 # Reduced existing ports can declare their supported payload
                 # instead of upstream install rules building extra examples.
                 for entry in recipe['install_files']:

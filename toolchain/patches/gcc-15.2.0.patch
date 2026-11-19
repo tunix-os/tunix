@@ -1,0 +1,422 @@
+--- a/config.guess
++++ b/config.guess
+@@ -177,6 +177,9 @@
+ # Note: order is significant - the case branches are not exclusive.
+ 
+ case "$UNAME_MACHINE:$UNAME_SYSTEM:$UNAME_RELEASE:$UNAME_VERSION" in
++    x86_64:Tunix:*:*)
++	echo x86_64-unknown-tunix
++	exit 0 ;;
+     *:NetBSD:*:*)
+ 	# NetBSD (nbsd) targets should (where applicable) match one or
+ 	# more of the tuples: *-*-netbsdelf*, *-*-netbsdaout*,
+--- a/lto-plugin/configure
++++ b/lto-plugin/configure
+@@ -7110,7 +7110,7 @@
+   ;;
+ 
+ # This must be Linux ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -9365,7 +9365,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+       case $cc_basename in
+       # old Intel for x86_64 which still supported -KPIC.
+       ecc*)
+@@ -11533,6 +11533,13 @@
+ # project, but have not yet been accepted: they are GCC-local changes
+ # for the time being.  (See
+ # https://lists.gnu.org/archive/html/libtool-patches/2018-05/msg00000.html)
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='${libname}${release}${shared_ext}$versuffix ${libname}${release}${shared_ext}$major $libname${shared_ext}'
++  soname_spec='${libname}${release}${shared_ext}$major'
++  ;;
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu* | uclinuxfdpiceabi)
+   version_type=linux
+   need_lib_prefix=no
+--- a/gcc/opts.cc
++++ b/gcc/opts.cc
+@@ -3625,7 +3625,7 @@
+ #ifdef SIGABRT
+   signal (SIGABRT, SIG_DFL);
+ #endif
+-#if defined(HAVE_SETRLIMIT)
++#if defined(HAVE_SETRLIMIT) && defined(RLIMIT_CORE)
+   {
+     struct rlimit rlim;
+     if (getrlimit (RLIMIT_CORE, &rlim) != 0)
+--- a/gcc/cp/module.cc
++++ b/gcc/cp/module.cc
+@@ -1693,12 +1693,16 @@
+ 	  char *mapping = reinterpret_cast<char *>
+ 	    (mmap (NULL, hdr.pos, PROT_READ, MAP_SHARED, fd, 0));
+ 	  if (mapping == MAP_FAILED)
++#ifdef MADV_RANDOM
+ 	  fail:
++#endif
+ 	      set_error (errno);
+ 	  else
+ 	    {
++#ifdef MADV_RANDOM
+ 	      if (madvise (mapping, hdr.pos, MADV_RANDOM))
+ 		goto fail;
++#endif
+ 
+ 	      /* These buffers are never NULL in this case.  */
+ 	      strtab.buffer = mapping + strtab.pos;
+@@ -1802,14 +1806,18 @@
+   void *mapping = mmap (NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+   if (mapping == MAP_FAILED)
+     {
++#ifdef MADV_RANDOM
+     fail:
++#endif
+       set_error (errno);
+       return false;
+     }
+   /* We'll be hopping over this randomly.  Some systems declare the
+      first parm as char *, and other declare it as void *.  */
++#ifdef MADV_RANDOM
+   if (madvise (reinterpret_cast <char *> (mapping), size, MADV_RANDOM))
+     goto fail;
++#endif
+ 
+   hdr.buffer = (char *)mapping;
+ #else
+@@ -21077,7 +21085,7 @@
+   if (want > lazy_hard_limit && lazy_limit < lazy_hard_limit)
+     want = lazy_hard_limit;
+ 
+-#if HAVE_SETRLIMIT
++#if HAVE_SETRLIMIT && defined (RLIMIT_NOFILE)
+   if ((!lazy_limit || !param_lazy_modules)
+       && lazy_hard_limit
+       && want <= lazy_hard_limit)
+@@ -22068,7 +22076,7 @@
+   /* Determine lazy handle bound.  */
+   {
+     unsigned limit = 1000;
+-#if HAVE_GETRLIMIT
++#if HAVE_GETRLIMIT && defined (RLIMIT_NOFILE)
+     struct rlimit rlimit;
+     if (!getrlimit (RLIMIT_NOFILE, &rlimit))
+       {
+--- a/libcody/cody.hh
++++ b/libcody/cody.hh
+@@ -9,7 +9,7 @@
+ // generally only good for requesting no networking
+ #if !defined (CODY_NETWORKING)
+ // Have a known-good list of networking systems
+-#if defined (__unix__) || defined (__MACH__)
++#if (defined (__unix__) || defined (__MACH__)) && __has_include (<sys/un.h>)
+ #define CODY_NETWORKING 1
+ #else
+ #define CODY_NETWORKING 0
+--- a/fixincludes/mkfixinc.sh
++++ b/fixincludes/mkfixinc.sh
+@@ -19,7 +19,7 @@
+     powerpcle-*-eabisim* | \
+     powerpcle-*-eabi* | \
+     *-*-vxworks7* | \
+-    *-musl* )
++    *-*-tunix* | *-musl* )
+ 	#  IF there is no include fixing,
+ 	#  THEN create a no-op fixer and exit
+ 	(echo "#! /bin/sh" ; echo "exit 0" ) > ${target}
+--- a/libtool.m4
++++ b/libtool.m4
+@@ -2523,6 +2523,13 @@
+ # project, but have not yet been accepted: they are GCC-local changes
+ # for the time being.  (See
+ # https://lists.gnu.org/archive/html/libtool-patches/2018-05/msg00000.html)
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='${libname}${release}${shared_ext}$versuffix ${libname}${release}${shared_ext}$major $libname${shared_ext}'
++  soname_spec='${libname}${release}${shared_ext}$major'
++  ;;
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu* | uclinuxfdpiceabi)
+   version_type=linux
+   need_lib_prefix=no
+@@ -3182,7 +3189,7 @@
+   ;;
+ 
+ # This must be Linux ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -3840,7 +3847,7 @@
+ 	    ;;
+ 	esac
+ 	;;
+-      linux* | k*bsd*-gnu | kopensolaris*-gnu)
++      tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+ 	case $cc_basename in
+ 	  KCC*)
+ 	    # KAI C++ Compiler
+@@ -4138,7 +4145,7 @@
+       _LT_TAGVAR(lt_prog_compiler_static, $1)='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+       case $cc_basename in
+       # old Intel for x86_64 which still supported -KPIC.
+       ecc*)
+@@ -6052,7 +6059,7 @@
+         _LT_TAGVAR(inherit_rpath, $1)=yes
+         ;;
+ 
+-      linux* | k*bsd*-gnu | kopensolaris*-gnu)
++      tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+         case $cc_basename in
+           KCC*)
+ 	    # Kuck and Associates, Inc. (KAI) C++ Compiler
+--- a/config.sub
++++ b/config.sub
+@@ -1745,7 +1745,7 @@
+ 	     | os2* | vos* | palmos* | uclinux* | nucleus* | morphos* \
+ 	     | scout* | superux* | sysv* | rtmk* | tpf* | windiss* \
+ 	     | powermax* | dnix* | nx6 | nx7 | sei* | dragonfly* \
+-	     | skyos* | haiku* | rdos* | toppers* | drops* | es* \
++	     | tunix* | skyos* | haiku* | rdos* | toppers* | drops* | es* \
+ 	     | onefs* | tirtos* | phoenix* | fuchsia* | redox* | bme* \
+ 	     | midnightbsd* | amdhsa* | unleashed* | emscripten* | wasi* \
+ 	     | nsk* | powerunix* | genode* | zvmoe* | qnx* | emx* | zephyr* \
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -1959,6 +1959,19 @@
+ i[34567]86-*-elf*)
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h"
+ 	;;
++x86_64-*-tunix*)
++    default_gnu_indirect_function=yes
++    extra_objs="$extra_objs gnu-property.o"
++    tmake_file="$tmake_file i386/t-gnu-property"
++    tm_file="${tm_file} i386/unix.h i386/att.h elfos.h glibc-stdint.h i386/i386elf.h i386/x86-64.h tunix.h"
++    gas=yes
++    gnu_ld=yes
++    default_use_cxa_atexit=yes
++    use_gcc_stdint=wrap
++    case ${enable_threads} in
++      yes | posix) thread_file=posix ;;
++    esac
++    ;;
+ x86_64-*-elf*)
+ 	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h"
+ 	;;
+--- /dev/null
++++ b/gcc/config/tunix.h
+@@ -0,0 +1,26 @@
++/* Driver defaults for the x86-64 Tunix ELF ABI.  */
++#undef TARGET_OS_CPP_BUILTINS
++#define TARGET_OS_CPP_BUILTINS() do { builtin_define ("__tunix__"); builtin_define_std ("unix"); } while (0)
++
++#undef DRIVER_SELF_SPECS
++#define DRIVER_SELF_SPECS "%{!fpic:%{!fPIC:%{!fpie:%{!fPIE:-fPIC}}}}", \
++  "%{!fcf-protection*:-fcf-protection=return} %{!fno-stack-clash-protection:-fstack-clash-protection}", \
++  "%{!march=*:-march=x86-64-v3} %{!mno-aes:-maes} %{!mno-adx:-madx} %{!mno-xsavec:-mxsavec} %{!mno-xsaves:-mxsaves} %{!mno-clflushopt:-mclflushopt} %{!mno-xsaveopt:-mxsaveopt} %{!mno-pclmul:-mpclmul} %{!mno-sha:-msha} %{!mno-clwb:-mclwb} %{!mno-shstk:-mshstk}", \
++  "%{!fgnu-unique:-fno-gnu-unique}"
++
++#undef LINK_SPEC
++#define LINK_SPEC "%{!r:-z noexecstack -z shstk -z now -z relro -z max-page-size=4096 --hash-style=sysv " \
++  "%{shared:-shared;static|static-pie:-static -pie --no-dynamic-linker;:-pie -dynamic-linker /lib/ld-tunix.so}}"
++#undef STARTFILE_SPEC
++#define STARTFILE_SPEC "%{!shared:crt1.o%s} crtbeginS.o%s"
++#undef ENDFILE_SPEC
++#define ENDFILE_SPEC "crtendS.o%s"
++#undef LIB_SPEC
++#define LIB_SPEC "-lc"
++
++extern void file_end_indicate_exec_stack_and_gnu_property (void);
++#undef TARGET_ASM_FILE_END
++#define TARGET_ASM_FILE_END file_end_indicate_exec_stack_and_gnu_property
++
++/* Keep one unwinder for ordinary C++ links and every DSO in the process. */
++#define REAL_LIBGCC_SPEC "%{static|static-pie|static-libgcc:-lgcc -lgcc_eh;shared-libgcc:-lgcc_s -lgcc;:-lgcc --as-needed -lgcc_s --no-as-needed}"
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -756,6 +756,11 @@
+ i[34567]86-*-elf*)
+ 	tmake_file="$tmake_file i386/t-crtstuff t-crtstuff-pic t-libgcc-pic"
+ 	;;
++x86_64-*-tunix*)
++    md_unwind_header=i386/shadow-stack-unwind.h
++    tmake_file="$tmake_file i386/t-crtstuff t-crtstuff-pic t-libgcc-pic t-slibgcc t-tunix"
++    extra_parts="$extra_parts crtbeginS.o crtendS.o"
++    ;;
+ x86_64-*-elf* | x86_64-*-rtems*)
+ 	tmake_file="$tmake_file i386/t-crtstuff t-crtstuff-pic t-libgcc-pic"
+ 	case ${host} in
+--- a/libgcc/gthr.h
++++ b/libgcc/gthr.h
+@@ -141,6 +141,12 @@
+ #define GTHREAD_USE_WEAK 0
+ #endif
+ 
++#ifdef __tunix__
++/* Native pthread entry points are part of libc in every link mode.  */
++#undef GTHREAD_USE_WEAK
++#define GTHREAD_USE_WEAK 0
++#endif
++
+ #ifdef __GLIBC_PREREQ
+ #if __GLIBC_PREREQ(2, 34) && !defined(__gnu_hurd__)
+ /* glibc 2.34 and later has all pthread_* APIs inside of libc,
+--- /dev/null
++++ b/libgcc/config/t-tunix
+@@ -0,0 +1 @@
++SHLIB_LDFLAGS = -Wl,--soname=$(SHLIB_SONAME)
+--- a/libstdc++-v3/crossconfig.m4
++++ b/libstdc++-v3/crossconfig.m4
+@@ -174,7 +174,7 @@
+ 
+     GCC_CHECK_TLS
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-tunix* | *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
+     GLIBCXX_CHECK_COMPILER_FEATURES
+     GLIBCXX_CHECK_LINKER_FEATURES
+     GLIBCXX_CHECK_MATH_SUPPORT
+--- a/libstdc++-v3/configure
++++ b/libstdc++-v3/configure
+@@ -6988,7 +6988,7 @@
+   ;;
+ 
+ # This must be Linux ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
++tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu | uclinuxfdpiceabi)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -9377,7 +9377,7 @@
+       lt_prog_compiler_static='-non_shared'
+       ;;
+ 
+-    linux* | k*bsd*-gnu | kopensolaris*-gnu)
++    tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+       case $cc_basename in
+       # old Intel for x86_64 which still supported -KPIC.
+       ecc*)
+@@ -11554,6 +11554,13 @@
+ # project, but have not yet been accepted: they are GCC-local changes
+ # for the time being.  (See
+ # https://lists.gnu.org/archive/html/libtool-patches/2018-05/msg00000.html)
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='${libname}${release}${shared_ext}$versuffix ${libname}${release}${shared_ext}$major $libname${shared_ext}'
++  soname_spec='${libname}${release}${shared_ext}$major'
++  ;;
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu* | uclinuxfdpiceabi)
+   version_type=linux
+   need_lib_prefix=no
+@@ -13549,7 +13556,7 @@
+         inherit_rpath_CXX=yes
+         ;;
+ 
+-      linux* | k*bsd*-gnu | kopensolaris*-gnu)
++      tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+         case $cc_basename in
+           KCC*)
+ 	    # Kuck and Associates, Inc. (KAI) C++ Compiler
+@@ -14388,7 +14395,7 @@
+ 	    ;;
+ 	esac
+ 	;;
+-      linux* | k*bsd*-gnu | kopensolaris*-gnu)
++      tunix* | linux* | k*bsd*-gnu | kopensolaris*-gnu)
+ 	case $cc_basename in
+ 	  KCC*)
+ 	    # KAI C++ Compiler
+@@ -15304,6 +15311,13 @@
+ # project, but have not yet been accepted: they are GCC-local changes
+ # for the time being.  (See
+ # https://lists.gnu.org/archive/html/libtool-patches/2018-05/msg00000.html)
++tunix*)
++  version_type=linux
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='${libname}${release}${shared_ext}$versuffix ${libname}${release}${shared_ext}$major $libname${shared_ext}'
++  soname_spec='${libname}${release}${shared_ext}$major'
++  ;;
+ linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu* | uclinuxfdpiceabi)
+   version_type=linux
+   need_lib_prefix=no
+@@ -38856,7 +38870,7 @@
+ 
+   fi
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-tunix* | *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
+ 
+   # All these tests are for C++; save the language and the compiler flags.
+   # The CXXFLAGS thing is suspicious, but based on similar bits previously
+--- a/gcc/genautomata.cc
++++ b/gcc/genautomata.cc
+@@ -5831,25 +5831,39 @@
+    graph of states.  */
+ static int curr_state_graph_pass_num;
+ 
+-/* This recursive function passes all states achieved from START_STATE
+-   and applies APPLIED_FUNC to them.  */
++/* Visit reachable states in depth-first preorder.  The scheduling graphs
++   can be deeper than the process call or shadow stack.  Keep the next arc
++   of each active traversal on a growable worklist instead.  */
+ static void
+ pass_state_graph (state_t start_state, void (*applied_func) (state_t state))
+ {
+-  arc_t arc;
+-
+   if (start_state->pass_num == curr_state_graph_pass_num)
+     return;
+   start_state->pass_num = curr_state_graph_pass_num;
+   (*applied_func) (start_state);
+-  for (arc = first_out_arc (start_state);
+-       arc != NULL;
+-       arc = next_out_arc (arc))
+-    pass_state_graph (arc->to_state, applied_func);
+-}
+-
+-/* This recursive function passes all states of AUTOMATON and applies
+-   APPLIED_FUNC to them.  */
++
++  auto_vec<arc_t> pending;
++  pending.safe_push (first_out_arc (start_state));
++  while (!pending.is_empty ())
++    {
++      arc_t arc = pending.last ();
++      if (!arc)
++        {
++          pending.pop ();
++          continue;
++        }
++
++      pending.last () = next_out_arc (arc);
++      state_t child = arc->to_state;
++      if (child->pass_num == curr_state_graph_pass_num)
++        continue;
++      child->pass_num = curr_state_graph_pass_num;
++      (*applied_func) (child);
++      pending.safe_push (first_out_arc (child));
++    }
++}
++
++/* Apply APPLIED_FUNC to all states of AUTOMATON.  */
+ static void
+ pass_states (automaton_t automaton, void (*applied_func) (state_t state))
+ {

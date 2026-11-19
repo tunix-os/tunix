@@ -195,6 +195,34 @@ ResourceCharge& ResourceCharge::operator=(ResourceCharge&& other) noexcept {
     return *this;
 }
 
+bool ResourceCharge::resize_shadow(task_resource::Ticket& ticket, size_t bytes) {
+    LockedIrq process_guard(process_->authority_lock);
+    LockedIrq uid_guard(account_->lock);
+    auto& p = process_->resource_usage;
+    auto& u = account_->usage;
+    const auto old = ticket.bytes();
+    if (bytes > old) {
+        const size_t delta = bytes - old;
+        const auto& limits = process_->resource_limits;
+        if (p.bytes > limits.bytes.current || delta > limits.bytes.current - p.bytes ||
+            u.bytes > limits.uid_bytes.current || delta > limits.uid_bytes.current - u.bytes) {
+            deny(p);
+            deny(u);
+            return false;
+        }
+    }
+    if (!ticket.resize_user_backing(bytes))
+        return false;
+    p.bytes = p.bytes - old + bytes;
+    u.bytes = u.bytes - old + bytes;
+    bytes_ = bytes_ - old + bytes;
+    if (p.bytes > p.peak_bytes)
+        p.peak_bytes = p.bytes;
+    if (u.bytes > u.peak_bytes)
+        u.peak_bytes = u.bytes;
+    return true;
+}
+
 ResourceCharge::~ResourceCharge() {
     if (!process_)
         return;

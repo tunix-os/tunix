@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "mpc",
+  "package_version": "1.2.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://gcc.gnu.org/pub/gcc/infrastructure/mpc-1.2.1.tar.gz",
+    "sha256": "17503d2c395dfcf106b622dc142683c1199431d095367c6aacba6eec30340459"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
+  ],
+  "dependencies": [
+    "mpfr",
+    "gmp"
+  ],
+  "configure_args": [
+    "--disable-shared",
+    "--enable-static",
+    "--with-pic"
+  ],
+  "install_files": [
+    {
+      "from": "src/.libs/libmpc.a",
+      "to": "usr/lib/libmpc.a"
+    },
+    {
+      "from": "src/mpc.h",
+      "to": "usr/include/mpc.h",
+      "source": true
+    },
+    {
+      "from": "COPYING.LESSER",
+      "source": true,
+      "to": "usr/share/licenses/mpc/COPYING.LESSER"
+    }
+  ]
+}

@@ -1,5 +1,8 @@
 #pragma once
 #include <tunix.h>
+/* Also expose the anonymous mapping flags to configure-time feature probes. */
+#define MAP_ANONYMOUS TU_MAP_ANONYMOUS
+#define MAP_ANON MAP_ANONYMOUS
 
 #ifdef __cplusplus
 extern "C" {

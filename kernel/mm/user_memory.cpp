@@ -636,12 +636,15 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
     }
 }
 
-bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Backing*& file_retry) {
+bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Backing*& file_retry,
+                   uintptr_t inherited_shadow) {
     for (auto* region = parent.regions.lower_bound(bottom); region;
          region = parent.regions.lower_bound(region->end)) {
         if (region->kind == RegionKind::device) {
             return false;
         }
+        if (region->kind == RegionKind::shadow_stack && region->begin != inherited_shadow)
+            continue;
         if (region->kind == RegionKind::service) {
             // Raw fork also copies libc's cached pointers. Keep their addresses
             // reserved, but give the child zeroed, permanently closed storage.
@@ -1649,6 +1652,8 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
             continue;
         }
         const auto* original = parent.regions.find(address);
+        if (original && original->kind == RegionKind::shadow_stack && !child.regions.find(address))
+            continue;
         if (original && original->kind == RegionKind::service) {
             auto* destination = leaf(child, address, true);
             if (!destination)
@@ -1932,8 +1937,8 @@ Space* create_space() {
     return space;
 }
 
-static Space* fork_space_attempt(Space& parent, SharedObject*& retry, Backing*& file_retry,
-                                 owned::Ref& waiting) {
+static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, SharedObject*& retry,
+                                 Backing*& file_retry, owned::Ref& waiting) {
     auto* child = create_space();
     if (!child)
         return nullptr;
@@ -1943,7 +1948,7 @@ static Space* fork_space_attempt(Space& parent, SharedObject*& retry, Backing*& 
         // Reverse-map records expose the child to snapshot readers before it
         // can run. Keep its topology closed until its tables are complete.
         Guard child_guard(*child, false, true);
-        ok = clone_regions(*child, parent, retry, file_retry) &&
+        ok = clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
              clone_table(*child, parent, parent.root, 39, 0, waiting);
         // This also completes partial write-protection when preparation fails.
         // The child cannot run before the parent's writable TLB entries drain.
@@ -1978,12 +1983,12 @@ void wait_resize(SharedObject& object) {
 }
 }
 
-Space* fork_space(Space& parent) {
+Space* fork_space(Space& parent, uintptr_t inherited_shadow) {
     for (;;) {
         SharedObject* retry = nullptr;
         Backing* file_retry = nullptr;
         owned::Ref waiting;
-        auto* child = fork_space_attempt(parent, retry, file_retry, waiting);
+        auto* child = fork_space_attempt(parent, inherited_shadow, retry, file_retry, waiting);
         if (waiting) {
             owned::wait(*waiting);
             continue;
@@ -3704,6 +3709,32 @@ bool release_shadow_stack(Space& space, uintptr_t base) {
     return unmap_range(space, base, shadow_reservation_bytes, true);
 }
 
+static bool install_shadow_page(Space& space, const Region& region, uintptr_t address) {
+    auto* entry = leaf(space, address, true);
+    if (!entry || *entry)
+        return false;
+    const auto physical = new_frame();
+    if (!physical)
+        return false;
+    if (!seal_shadow_frame(physical) || !map_frame(physical, space, address, region)) {
+        release_frame(physical);
+        return false;
+    }
+    // D=1 with R/W=0 is the architectural shadow-stack encoding. The
+    // supervisor direct alias has already been sealed read-only.
+    __atomic_store_n(entry, physical | present | user | nx | (1ull << 6), __ATOMIC_RELEASE);
+    ++space.page_count;
+    return true;
+}
+
+bool populate_shadow_page(Space& space, uintptr_t base, uintptr_t address) {
+    Guard guard(space);
+    const auto* region = space.regions.find(address);
+    return !(address & 4095) && region && region->kind == RegionKind::shadow_stack &&
+           region->begin == base && address >= base + 4096 && address < region->end - 4096 &&
+           install_shadow_page(space, *region, address);
+}
+
 uintptr_t map_shadow_stack(Space& space) {
     uintptr_t base = 0;
     bool ok = true;
@@ -3715,23 +3746,12 @@ uintptr_t map_shadow_stack(Space& space) {
         if (!base || !map_locked(space, base, shadow_reservation_bytes, read, true))
             return 0;
         space.regions.find(base)->kind = RegionKind::shadow_stack;
-        for (auto address = base + 4096; address < base + 4096 + shadow_stack_bytes;
-             address += 4096) {
-            auto* entry = leaf(space, address, true);
-            const auto physical = entry ? new_frame() : 0;
-            if (!physical || !seal_shadow_frame(physical)) {
-                if (physical)
-                    release_frame(physical);
+        const uintptr_t end = base + 4096 + shadow_stack_bytes;
+        for (auto address = end - shadow_initial_bytes; address < end; address += 4096) {
+            if (!install_shadow_page(space, *space.regions.find(base), address)) {
                 ok = false;
                 break;
             }
-            if (!map_frame(physical, space, address, *space.regions.find(address))) {
-                release_frame(physical);
-                ok = false;
-                break;
-            }
-            *entry = physical | present | user | nx | (1ull << 6);
-            ++space.page_count;
         }
     }
     if (!ok) {
@@ -3747,6 +3767,9 @@ bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value) {
     const auto* region = space.regions.find(address);
     if (!region || region->kind != RegionKind::shadow_stack || (address & 7) ||
         address < region->begin + 4096 || address >= region->end - 4096)
+        return false;
+    const auto* entry = leaf(space, address);
+    if (!entry || !(*entry & present))
         return false;
     // Only this audited helper accesses user virtual storage directly. The
     // topology/page leases prevent unmapping; IRQ exclusion pins the active CR3.
@@ -4660,7 +4683,7 @@ bool shadow_memory_self_test() {
     auto* space = create_space();
     if (!space)
         return false;
-    for (size_t budget = 0; budget < shadow_stack_bytes / 4096; ++budget) {
+    for (size_t budget = 0; budget < shadow_initial_bytes / 4096; ++budget) {
         frame_budget = budget;
         const auto base = map_shadow_stack(*space);
         frame_budget = SIZE_MAX;
@@ -4668,24 +4691,30 @@ bool shadow_memory_self_test() {
             return false;
     }
     const auto base = map_shadow_stack(*space);
-    if (!base || space->page_count != shadow_stack_bytes / 4096 ||
+    if (!base || space->page_count != shadow_initial_bytes / 4096 ||
         protect(*space, base + 4096, 4096, read | write) ||
         unmap(*space, base, shadow_reservation_bytes) || resolve_fault(*space, base, 4) ||
         resolve_fault(*space, base + shadow_reservation_bytes - 1, 4))
         return false;
-    uint64_t contents = UINT64_MAX;
-    if (!copy_from(*space, &contents, base + 4096, sizeof(contents)) || contents ||
-        copy_to(*space, base + 4096, &contents, sizeof(contents)) ||
-        store_word(*space, base + 4096, 0))
+    const auto first = base + 4096 + shadow_stack_bytes - shadow_initial_bytes;
+    if (resolve_fault(*space, first - 8, 0x46) ||
+        populate_shadow_page(*space, base, base) ||
+        !populate_shadow_page(*space, base, first - 4096) ||
+        populate_shadow_page(*space, base, first - 4096))
         return false;
-    const auto original = *leaf(*space, base + 4096);
+    uint64_t contents = UINT64_MAX;
+    if (!copy_from(*space, &contents, first - 4096, sizeof(contents)) || contents ||
+        copy_to(*space, first - 4096, &contents, sizeof(contents)) ||
+        store_word(*space, first - 4096, 0))
+        return false;
+    const auto original = *leaf(*space, first - 4096);
     memory::Mapping alias;
     if ((original & (writable | (1ull << 6))) != (1ull << 6) ||
         !memory::query({memory::direct_base + (original & address_mask)}, alias) ||
         alias.access != memory::Access::read_only)
         return false;
-    auto* child = fork_space(*space);
-    if (!child || (*leaf(*child, base + 4096) & address_mask) == (original & address_mask) ||
+    auto* child = fork_space(*space, base);
+    if (!child || (*leaf(*child, first - 4096) & address_mask) == (original & address_mask) ||
         child->regions.find(base)->kind != RegionKind::shadow_stack)
         return false;
     if (!release_shadow_stack(*space, base) || space->page_count || space->regions.count())

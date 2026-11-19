@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "make",
+  "package_version": "4.4.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz",
+    "sha256": "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc"
+  ],
+  "dependencies": [],
+  "configure_args": [
+    "--disable-nls",
+    "--without-guile"
+  ],
+  "install_files": [
+    {
+      "from": "make",
+      "to": "usr/bin/make",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/make/COPYING"
+    },
+    {
+      "from": "doc/make.1",
+      "source": true,
+      "to": "usr/share/man/man1/make.1"
+    }
+  ],
+  "package_revision": 1,
+  "cflags": [
+    "-std=gnu17"
+  ]
+}

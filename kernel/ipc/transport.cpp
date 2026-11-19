@@ -9,53 +9,59 @@
 namespace kernel::ipc {
 namespace {
 constexpr unsigned capacity = 16384, maximum_message = 4096, maximum_records = 64;
-// Transport backing is allocated per object. These are quota counters, not a
-// fixed array of packet buffers. Keep ordinary callers at 16; two retained
-// network incarnations need 2 * 2 NICs * 16 queue connections plus headroom.
-constexpr unsigned maximum_objects = 192, maximum_uids = 64;
+// A pipe has one fixed-size byte buffer. Framed peers also retain descriptor
+// records. Charge them separately so shell pipelines cannot consume the
+// admission reserve for service communication, or vice versa.
 constexpr unsigned objects_per_uid = 16, network_objects_per_uid = 96;
-SpinLock quota_lock;
+constexpr unsigned pipes_per_uid = 1024, maximum_uids = 64;
 
-struct Charge {
-    uint32_t uid = 0;
-    unsigned count = 0;
-} charges[maximum_uids];
+struct TransportBudget {
+    SpinLock lock;
+    unsigned maximum;
+    unsigned objects = 0;
+    struct Charge {
+        uint32_t uid = 0;
+        unsigned count = 0;
+    } charges[maximum_uids]{};
 
-unsigned objects;
+    explicit constexpr TransportBudget(unsigned capacity) : maximum(capacity) {}
 
-bool charge(uint32_t uid, unsigned limit) {
-    LockedIrq guard(quota_lock);
-    if (objects == maximum_objects)
-        return false;
-    Charge* free = nullptr;
-    for (auto& entry : charges) {
-        if (entry.count && entry.uid == uid) {
-            if (entry.count >= limit)
-                return false;
-            ++entry.count;
-            ++objects;
-            return true;
+    bool charge(uint32_t uid, unsigned limit) {
+        LockedIrq guard(lock);
+        if (objects >= maximum)
+            return false;
+        Charge* free = nullptr;
+        for (auto& entry : charges) {
+            if (entry.count && entry.uid == uid) {
+                if (entry.count >= limit)
+                    return false;
+                ++entry.count;
+                ++objects;
+                return true;
+            }
+            if (!entry.count && !free)
+                free = &entry;
         }
-        if (!entry.count && !free)
-            free = &entry;
+        if (!free)
+            return false;
+        *free = {uid, 1};
+        ++objects;
+        return true;
     }
-    if (!free)
-        return false;
-    *free = {uid, 1};
-    ++objects;
-    return true;
-}
 
-void uncharge(uint32_t uid) {
-    LockedIrq guard(quota_lock);
-    for (auto& entry : charges)
-        if (entry.count && entry.uid == uid) {
-            --entry.count;
-            --objects;
-            return;
-        }
-    debug::panic("ipc", "missing transport charge");
-}
+    void uncharge(uint32_t uid) {
+        LockedIrq guard(lock);
+        for (auto& entry : charges)
+            if (entry.count && entry.uid == uid) {
+                --entry.count;
+                --objects;
+                return;
+            }
+        debug::panic("ipc", "missing transport charge");
+    }
+};
+
+TransportBudget pipes{4096}, peers{192};
 
 struct Attachments {
     unsigned count = 0;
@@ -197,7 +203,7 @@ void release_endpoint(Endpoint& endpoint) {
         changed(transport, *endpoint.output);
     }
     if (!__atomic_sub_fetch(&transport.references, 1u, __ATOMIC_ACQ_REL)) {
-        uncharge(transport.charged_uid);
+        (transport.kind == TransportKind::pipe ? pipes : peers).uncharge(transport.charged_uid);
         memory::deallocate(&transport);
     }
 }
@@ -590,7 +596,7 @@ void close_fifo(vfs::File& file) {
         file.node->fifo_state = nullptr;
     gate.unlock();
     if (last) {
-        uncharge(state.charged_uid);
+        pipes.uncharge(state.charged_uid);
         memory::deallocate(&state);
     }
 }
@@ -606,13 +612,13 @@ long open_fifo(vfs::File& file, unsigned flags, const security::Credentials& cre
         return -TU_ENXIO;
     }
     if (!state) {
-        if (!charge(credentials.user.real, objects_per_uid)) {
+        if (!pipes.charge(credentials.user.real, pipes_per_uid)) {
             gate.unlock();
             return -TU_ENFILE;
         }
         auto* storage = memory::allocate(sizeof(NamedPipe), alignof(NamedPipe));
         if (!storage) {
-            uncharge(credentials.user.real);
+            pipes.uncharge(credentials.user.real);
             gate.unlock();
             return -TU_ENOMEM;
         }
@@ -692,15 +698,18 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
     const auto authority = user::credentials(process);
-    if (!charge(authority.user.real, user::active_service_role(process) == service_image::Role::network
-                                       ? network_objects_per_uid : objects_per_uid))
-        return -TU_ENFILE;
     const bool pipe = kind == TransportKind::pipe;
+    auto& budget = pipe ? pipes : peers;
+    const unsigned limit = pipe ? pipes_per_uid
+                           : user::active_service_role(process) == service_image::Role::network
+                               ? network_objects_per_uid : objects_per_uid;
+    if (!budget.charge(authority.user.real, limit))
+        return -TU_ENFILE;
     const bool framed = !pipe && kind != TransportKind::stream;
     const auto bytes = pipe ? sizeof(Pipe) : framed ? sizeof(Framed) : sizeof(Duplex);
     auto* storage = memory::allocate(bytes, alignof(Framed));
     if (!storage) {
-        uncharge(authority.user.real);
+        budget.uncharge(authority.user.real);
         return -TU_ENOMEM;
     }
     Transport* common;

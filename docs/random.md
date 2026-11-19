@@ -87,4 +87,10 @@ EAGAIN, unreadable poll state, untrusted writes and signal interruption of a
 blocked read. Required, AUTO and masked service profiles exercise the surrounding lifecycle. Statistical
 output checks are not a substitute for cryptographic review.
 
+When Fortuna is seeded, exec places 16 fresh bytes on the new user stack
+and publishes their address through `AT_RANDOM`. Libc uses one word for
+GCC's stack protector and clears its low byte. An unseeded boot omits
+`AT_RANDOM` and uses a fixed terminator guard, which provides no randomness.
+Fork inherits the parent's guard so existing protected frames remain valid.
+
 @subpage md_docs_2crypto-provenance "Cryptographic source provenance"

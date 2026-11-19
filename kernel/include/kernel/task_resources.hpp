@@ -26,6 +26,8 @@ public:
     Ticket& operator=(Ticket&& other) noexcept;
     void commit();
     void retire();
+    bool resize_user_backing(size_t bytes);
+    size_t bytes() const { return bytes_; }
 
     uint64_t identity() const {
         return identity_;

@@ -1,0 +1,36 @@
+--- a/gas/as.h
++++ b/gas/as.h
+@@ -41,6 +41,9 @@
+ /* System include files first...  */
+ #include <stdio.h>
+ #include <string.h>
++#ifdef HAVE_STRINGS_H
++#include <strings.h>
++#endif
+ #include <stdlib.h>
+ 
+ #ifdef HAVE_UNISTD_H
+--- a/binutils/sysdep.h
++++ b/binutils/sysdep.h
+@@ -31,6 +31,9 @@
+ #endif
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef HAVE_STRINGS_H
++#include <strings.h>
++#endif
+ #include <stdarg.h>
+ #include <errno.h>
+ #ifdef HAVE_UNISTD_H
+--- a/ld/sysdep.h
++++ b/ld/sysdep.h
+@@ -36,6 +36,9 @@
+ #endif
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef HAVE_STRINGS_H
++#include <strings.h>
++#endif
+ #include <stdarg.h>
+ #ifdef HAVE_UNISTD_H
+ #include <unistd.h>

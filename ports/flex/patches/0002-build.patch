@@ -1,0 +1,27 @@
+--- a/src/flexdef.h
++++ b/src/flexdef.h
+@@ -41,6 +41,13 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
++/* Generated scanners can include stdlib.h before config.h redirects calls. */
++#ifdef realloc
++extern void *rpl_realloc(void *, size_t);
++#endif
++#ifdef malloc
++extern void *rpl_malloc(size_t);
++#endif
+ #include <stdarg.h>
+ #include <setjmp.h>
+ #include <ctype.h>
+--- a/lib/malloc.c
++++ b/lib/malloc.c
+@@ -3,7 +3,7 @@
+      
+      #include <sys/types.h>
+      
+-     void *malloc ();
++     #include <stdlib.h>
+      
+      /* Allocate an N-byte block of memory from the heap.
+         If N is zero, allocate a 1-byte block.  */

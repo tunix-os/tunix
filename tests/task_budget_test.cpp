@@ -48,6 +48,14 @@ int main() {
     assert(metadata.statistics().backing.bytes == 8 && !metadata.statistics().metadata.bytes);
     assert(!metadata.reserve(Kind::metadata, Origin::user, 1));
     metadata.transition(Kind::backing, Phase::reserved, Phase::live);
+    assert(metadata.resize_user_backing(8, 4));
+    assert(metadata.reserve(Kind::metadata, Origin::user, 2));
+    assert(!metadata.resize_user_backing(4, SIZE_MAX));
+    assert(!metadata.resize_user_backing(4, 7));
+    assert(metadata.resize_user_backing(4, 6));
+    assert(metadata.statistics().backing.live == 1 && metadata.statistics().user_bytes == 8);
+    metadata.release(Kind::metadata, Origin::user, Phase::reserved, 2);
+    assert(metadata.resize_user_backing(6, 8));
     metadata.transition(Kind::backing, Phase::live, Phase::retiring);
     assert(metadata.statistics().backing.retiring == 1);
     metadata.release(Kind::backing, Origin::user, Phase::retiring, 8);

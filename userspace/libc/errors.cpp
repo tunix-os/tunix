@@ -141,6 +141,18 @@ extern "C" char* strerror(int error) {
     case ENOPROTOOPT:
         message = "Protocol not available";
         break;
+    case EPROTOTYPE:
+        message = "Protocol wrong type for socket";
+        break;
+    case ENETDOWN:
+        message = "Network is down";
+        break;
+    case ENETRESET:
+        message = "Network dropped connection on reset";
+        break;
+    case ECONNABORTED:
+        message = "Software caused connection abort";
+        break;
     case EPROTONOSUPPORT:
         message = "Protocol not supported";
         break;

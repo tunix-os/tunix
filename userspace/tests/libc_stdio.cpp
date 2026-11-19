@@ -121,6 +121,8 @@ extern "C" void libc_stdio_tests() {
     check(fread(magic, 2, 2, file) == 2 && !memcmp(magic, "\177ELF", 4), "binary elements");
     check(ftell(file) == 4, "logical read position");
     check(ungetc('X', file) == 'X' && ftell(file) == 3, "pushback position");
+    check(ungetc('Y', file) == 'Y' && ftell(file) == 2 && fgetc(file) == 'Y',
+          "nested lookahead preserves the earlier byte and stream offset");
     check(fgetc(file) == 'X' && ftell(file) == 4, "pushback byte");
     check(!fseek(file, -4, SEEK_CUR) && fgetc(file) == 0x7f, "relative buffered seek");
     check(!fflush(file) && lseek(fileno(file), 0, SEEK_CUR) == 1, "synchronize input offset");

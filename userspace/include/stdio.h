@@ -5,15 +5,18 @@
 
 #define EOF (-1)
 #define BUFSIZ 4096
+#define L_ctermid 9
 #define FILENAME_MAX TU_PATH_MAX
 #define _IOFBF 0
 #define _IOLBF 1
 #define _IONBF 2
 
 typedef struct tunix_file FILE;
+typedef off_t fpos_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
+char* ctermid(char*);
 int vdprintf(int, const char*, va_list);
 int dprintf(int, const char*, ...);
 int printf(const char*, ...);
@@ -76,6 +79,8 @@ int fseek(FILE*, long, int);
 int fseeko(FILE*, off_t, int);
 long ftell(FILE*);
 off_t ftello(FILE*);
+int fgetpos(FILE*, fpos_t*);
+int fsetpos(FILE*, const fpos_t*);
 void rewind(FILE*);
 ssize_t getdelim(char**, size_t*, int, FILE*);
 ssize_t getline(char**, size_t*, FILE*);

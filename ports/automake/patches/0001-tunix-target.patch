@@ -1,0 +1,23 @@
+--- a/lib/config.guess
++++ b/lib/config.guess
+@@ -197,6 +197,9 @@
+ # Note: order is significant - the case branches are not exclusive.
+ 
+ case $UNAME_MACHINE:$UNAME_SYSTEM:$UNAME_RELEASE:$UNAME_VERSION in
++    x86_64:Tunix:*:*)
++	echo x86_64-unknown-tunix
++	exit 0 ;;
+     *:NetBSD:*:*)
+ 	# NetBSD (nbsd) targets should (where applicable) match one or
+ 	# more of the tuples: *-*-netbsdelf*, *-*-netbsdaout*,
+--- a/lib/config.sub
++++ b/lib/config.sub
+@@ -2012,7 +2012,7 @@
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+-	| haiku* \
++	| tunix* | haiku* \
+ 	| hcos* \
+ 	| hiux* \
+ 	| hms* \

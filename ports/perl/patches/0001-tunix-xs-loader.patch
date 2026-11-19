@@ -1,0 +1,38 @@
+--- a/Configure
++++ b/Configure
+@@ -12646,7 +12646,13 @@
+ #else
+     int mode = RTLD_LAZY ;
+ #endif
++#ifdef __tunix__
++    char *path = realpath("./dyna.$dlext", NULL);
++    handle = path ? dlopen(path, RTLD_NOW) : NULL;
++    free(path);
++#else
+     handle = dlopen("./dyna.$dlext", mode) ;
++#endif
+     if (handle == NULL) {
+ 	printf ("1\n") ;
+ 	fflush (stdout) ;
+--- a/ext/DynaLoader/dl_dlopen.xs
++++ b/ext/DynaLoader/dl_dlopen.xs
+@@ -205,7 +205,19 @@
+ 	Perl_warn(aTHX_ "Can't make loaded symbols global on this platform while loading %s",filename);
+ #endif
+     DLDEBUG(1,PerlIO_printf(Perl_debug_log, "dl_load_file(%s,%x):\n", filename,flags));
++#ifdef __tunix__
++    /* XSLoader can supply paths relative to @INC. Resolve the selected file
++       in the caller's filesystem view before asking for an eager module load. */
++    char *path = realpath(filename, NULL);
++    if (!path) {
++        SaveError(aTHX_ "%s", Strerror(errno));
++        XSRETURN_UNDEF;
++    }
++    handle = dlopen(path, (mode & ~RTLD_LAZY) | RTLD_NOW);
++    free(path);
++#else
+     handle = dlopen(filename, mode) ;
++#endif
+     DLDEBUG(2,PerlIO_printf(Perl_debug_log, " libref=%lx\n", (unsigned long) handle));
+     RETVAL = newSV_type(SVt_IV);
+     if (handle == NULL)

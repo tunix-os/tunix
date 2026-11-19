@@ -198,11 +198,14 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         tree = tmp / 'tree'
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
                                tmp / 'seed.json' if package_seed else None)
-        for source, destination in fixture_files:
+        for source, destination, *mode in fixture_files:
             target = tree / destination
             if not target.resolve().is_relative_to(tree) or target.exists() or target.is_symlink():
                 raise ValueError(f'invalid fixture file {destination}')
             shutil.copy2(source, target)
+            if mode:
+                permissions, = mode
+                target.chmod(permissions)
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)

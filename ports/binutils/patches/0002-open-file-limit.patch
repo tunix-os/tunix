@@ -1,0 +1,22 @@
+--- a/bfd/cache.c
++++ b/bfd/cache.c
+@@ -90,7 +90,7 @@
+ 	 this limitation.  */
+       max = 16;
+ #else
+-#ifdef HAVE_GETRLIMIT
++#if defined (HAVE_GETRLIMIT) && defined (RLIMIT_NOFILE)
+       struct rlimit rlim;
+ 
+       if (getrlimit (RLIMIT_NOFILE, &rlim) == 0
+--- a/bfd/plugin.c
++++ b/bfd/plugin.c
+@@ -407,7 +407,7 @@
+ 	  if (errno != EMFILE)
+ 	    return 0;
+ 
+-#ifdef HAVE_GETRLIMIT
++#if defined (HAVE_GETRLIMIT) && defined (RLIMIT_NOFILE)
+ 	  struct rlimit lim;
+ 
+ 	  /* Complicated links involving lots of files and/or large

@@ -340,10 +340,11 @@ follow VM permissions rather than PKRU; future compartment APIs must explicitly
 choose and implement their copy authorization policy. PKU is not a security
 boundary against arbitrary WRPKRU instructions in mutually hostile code.
 
-The first version uses eager kernel/user shadow backing and eager fork copies,
-including inherited inactive thread shadow mappings. User shadow stacks are fixed
-at 64 KiB with guards at both ends. Dynamic growth, shadow-stack COW, public
-coroutine/language-unwind APIs and fine-grained service compartments are deferred.
+Kernel shadow backing is eager. User threads reserve a guarded 8 MiB extent and
+start with 64 KiB resident. CPU shadow pushes and signal delivery can grow the
+chain one sealed, charged page at a time. Private fork copies the surviving
+thread's resident pages. Shadow-stack COW and public coroutine APIs remain
+future work.
 Native setjmp/longjmp use a bounded same-thread kernel continuation restore that
 also retires abandoned signal frames; see [userspace.md](userspace.md).
 IPC message delivery never transfers an SSP; shared memory cannot grant executable

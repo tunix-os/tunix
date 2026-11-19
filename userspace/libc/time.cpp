@@ -81,22 +81,35 @@ void tzset() {
 }
 }
 
-extern "C" char* ctime_r(const time_t* seconds, char* output) {
-    tm value;
-    if (!localtime_r(seconds, &value)) return nullptr;
-    const long year = 1900L + value.tm_year;
+extern "C" char* asctime_r(const tm* value, char* output) {
+    if (!value || !output || unsigned(value->tm_wday) >= 7 || unsigned(value->tm_mon) >= 12) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    const long year = 1900L + value->tm_year;
     if (year < 0 || year > 9999) { errno = EOVERFLOW; return nullptr; }
     static const char weekdays[] = "SunMonTueWedThuFriSat";
     static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     if (snprintf(output, 26, "%.3s %.3s%3d %02d:%02d:%02d %4ld\n",
-                 weekdays + value.tm_wday * 3, months + value.tm_mon * 3,
-                 value.tm_mday, value.tm_hour, value.tm_min, value.tm_sec, year) != 25) {
+                 weekdays + value->tm_wday * 3, months + value->tm_mon * 3,
+                 value->tm_mday, value->tm_hour, value->tm_min, value->tm_sec, year) != 25) {
         errno = EOVERFLOW;
         return nullptr;
     }
     return output;
 }
-extern "C" char* ctime(const time_t* seconds) {
+
+extern "C" char* asctime(const tm* value) {
     static thread_local char output[26];
-    return ctime_r(seconds, output);
+    return asctime_r(value, output);
+}
+
+extern "C" char* ctime_r(const time_t* seconds, char* output) {
+    tm value;
+    return localtime_r(seconds, &value) ? asctime_r(&value, output) : nullptr;
+}
+
+extern "C" char* ctime(const time_t* seconds) {
+    tm value;
+    return localtime_r(seconds, &value) ? asctime(&value) : nullptr;
 }

@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
     environment = os.environ.copy()
     environment['CPATH'] = '/usr/include'
     environment['LIBRARY_PATH'] = '/usr/lib'
+    # GCC's DejaGnu harness exports its in-tree compiler prefix. The SDK's
+    # builtin-header query and the ensuing invocation must use the same host CC.
+    environment['GCC_EXEC_PREFIX'] = str(directory / 'unrelated-compiler') + '/'
     headers = directory / 'headers.c'
     headers.write_text('''#include <fcntl.h>
 #include <errno.h>

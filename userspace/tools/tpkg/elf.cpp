@@ -18,7 +18,7 @@ bool segment_contains(const Program& program, uint64_t address, uint64_t length)
 }
 }
 
-extern "C" int tpkg_elf_compatible(int fd)
+extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
 {
     struct stat status{};
     if (fstat(fd, &status) || status.st_size < 0)
@@ -36,7 +36,19 @@ extern "C" int tpkg_elf_compatible(int fd)
     if (memcmp(header, "\177ELF", 4))
         return true;
     if (!read(0, header, sizeof(header)) || header[4] != 2 || header[5] != 1 ||
-        header[6] != 1 || little(header + 16, 2) != 3 || little(header + 18, 2) != 62)
+        header[6] != 1 || little(header + 18, 2) != 62)
+        return false;
+    const unsigned type = little(header + 16, 2);
+    if (type == 1) {
+        const size_t length = strlen(path);
+        const uint64_t sections = little(header + 40, 8);
+        const unsigned count = little(header + 60, 2);
+        return !strncmp(path, "usr/lib/", 8) && length > 2 && !strcmp(path + length - 2, ".o") &&
+               !(mode & 0111) && little(header + 52, 2) == 64 && !little(header + 56, 2) &&
+               little(header + 58, 2) == 64 && count && little(header + 62, 2) < count &&
+               sections >= 64 && sections <= bytes && count <= (bytes - sections) / 64;
+    }
+    if (type != 3)
         return false;
     const uint64_t table = little(header + 32, 8);
     const unsigned stride = little(header + 54, 2), count = little(header + 56, 2);

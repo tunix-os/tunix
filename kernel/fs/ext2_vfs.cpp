@@ -907,14 +907,13 @@ long intern(State& s, const Inode& disk, vfs::Node*& output) {
         if (s.closing)
             error = -TU_ENOENT;
         else if (!find()) {
-            if (s.count == 1024)
-                error = -TU_ENOSPC;
-            else {
-                cache_inode(s, *prepared);
-                vfs::retain(prepared->node);
-                output = &prepared->node;
-                published = true;
-            }
+            // Pinned and dirty inodes can temporarily exceed the shrink target.
+            // Disk free-space errors belong to the allocator; the cache uses
+            // ordinary fallible kernel allocations and reclaims eligible nodes.
+            cache_inode(s, *prepared);
+            vfs::retain(prepared->node);
+            output = &prepared->node;
+            published = true;
         }
     }
     if (!published) {
@@ -977,8 +976,6 @@ long make_path(State& s, const Inode& disk, const char* name, vfs::Dentry* paren
             }
         if (s.closing)
             return -TU_ENOENT;
-        if (s.entry_count == 4096)
-            return -TU_ENOSPC;
         cache_entry(s, *d);
     }
     out = static_cast<vfs::Path&&>(prepared);
@@ -1139,7 +1136,7 @@ long create(vfs::Dentry& parent, const char* name, uint32_t mode, uint32_t uid, 
     long error;
     {
         Lock index(s.mutex);
-        error = s.closing ? -TU_ENOENT : s.count == 1024 || s.entry_count == 4096 ? -TU_ENOSPC : 0;
+        error = s.closing ? -TU_ENOENT : 0;
     }
     Inode p = inode(*parent.node), made;
     if (!error && !p.links)
@@ -1187,7 +1184,7 @@ long link(vfs::Dentry& parent, const char* name, vfs::Node& target, vfs::Path& o
     long error;
     {
         Lock index(s.mutex);
-        error = s.closing ? -TU_ENOENT : s.entry_count == 4096 ? -TU_ENOSPC : 0;
+        error = s.closing ? -TU_ENOENT : 0;
     }
     Inode p = inode(*parent.node), node = inode(target);
     if (!error && !p.links)

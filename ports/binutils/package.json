@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "package_version": "2.46.0",
+  "name": "binutils",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.46.0.tar.xz",
+    "sha256": "d75a94f4d73e7a4086f7513e67e439e8fcdcbb726ffe63f4661744e6256b2cf2"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "ln"
+  ],
+  "dependencies": [
+    "zlib",
+    "zstd"
+  ],
+  "configure_args": [
+    "--target=x86_64-unknown-tunix",
+    "--disable-nls",
+    "--disable-werror",
+    "--disable-gprofng",
+    "--disable-gprof",
+    "--disable-gdb",
+    "--disable-sim",
+    "--enable-plugins",
+    "--with-system-zlib"
+  ],
+  "install_files": [
+    {
+      "from": "gas/as-new",
+      "to": "usr/bin/as",
+      "mode": "755"
+    },
+    {
+      "from": "ld/ld-new",
+      "to": "usr/bin/ld.bfd",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/ar",
+      "to": "usr/bin/ar",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/ranlib",
+      "to": "usr/bin/ranlib",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/nm-new",
+      "to": "usr/bin/nm",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/objcopy",
+      "to": "usr/bin/objcopy",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/objdump",
+      "to": "usr/bin/objdump",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/readelf",
+      "to": "usr/bin/readelf",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/size",
+      "to": "usr/bin/size",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/strings",
+      "to": "usr/bin/strings",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/strip-new",
+      "to": "usr/bin/strip",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/addr2line",
+      "to": "usr/bin/addr2line",
+      "mode": "755"
+    },
+    {
+      "from": "binutils/cxxfilt",
+      "to": "usr/bin/c++filt",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING3",
+      "source": true,
+      "to": "usr/share/licenses/binutils/COPYING3"
+    }
+  ],
+  "install_commands": [
+    [
+      "ln",
+      "-s",
+      "ld.bfd",
+      "{destdir}/usr/bin/ld"
+    ]
+  ]
+}

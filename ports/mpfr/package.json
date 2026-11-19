@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "mpfr",
+  "package_version": "4.1.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://gcc.gnu.org/pub/gcc/infrastructure/mpfr-4.1.0.tar.bz2",
+    "sha256": "feced2d430dd5a97805fa289fed3fc8ff2b094c02d05287fd6133e7f1f0ec926"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
+  ],
+  "dependencies": [
+    "gmp"
+  ],
+  "configure_args": [
+    "--disable-shared",
+    "--enable-static",
+    "--with-pic"
+  ],
+  "install_files": [
+    {
+      "from": "src/.libs/libmpfr.a",
+      "to": "usr/lib/libmpfr.a"
+    },
+    {
+      "from": "src/mpfr.h",
+      "to": "usr/include/mpfr.h",
+      "source": true
+    },
+    {
+      "from": "src/mpf2mpfr.h",
+      "to": "usr/include/mpf2mpfr.h",
+      "source": true
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/mpfr/COPYING"
+    },
+    {
+      "from": "COPYING.LESSER",
+      "source": true,
+      "to": "usr/share/licenses/mpfr/COPYING.LESSER"
+    }
+  ]
+}

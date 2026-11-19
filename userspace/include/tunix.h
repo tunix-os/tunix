@@ -77,15 +77,17 @@ struct sigaction {
 
 #define NSIG 32
 
+/* POSIX feature probes inspect these constants in preprocessor expressions. */
+#define SIG_BLOCK TU_SIG_BLOCK
+#define SIG_UNBLOCK TU_SIG_UNBLOCK
+#define SIG_SETMASK TU_SIG_SETMASK
+#define SA_RESTART TU_SA_RESTART
+#define SA_SIGINFO TU_SA_SIGINFO
+#define SA_NODEFER TU_SA_NODEFER
+#define SA_NOCLDSTOP TU_SA_NOCLDSTOP
+#define SA_NOCLDWAIT TU_SA_NOCLDWAIT
+
 enum {
-    SIG_BLOCK = TU_SIG_BLOCK,
-    SIG_UNBLOCK = TU_SIG_UNBLOCK,
-    SIG_SETMASK = TU_SIG_SETMASK,
-    SA_RESTART = TU_SA_RESTART,
-    SA_SIGINFO = TU_SA_SIGINFO,
-    SA_NODEFER = TU_SA_NODEFER,
-    SA_NOCLDSTOP = TU_SA_NOCLDSTOP,
-    SA_NOCLDWAIT = TU_SA_NOCLDWAIT,
     WNOHANG = TU_WNOHANG,
     WUNTRACED = TU_WUNTRACED,
     WCONTINUED = TU_WCONTINUED,
@@ -254,6 +256,8 @@ enum {
     ELOOP = TU_ELOOP,
     DT_UNKNOWN = 0,
     DT_FIFO = 1,
+    DT_BLK = 6,
+    DT_SOCK = 12,
     DT_LNK = 10,
     DT_DIR = 4,
     DT_REG = 8,
@@ -267,6 +271,10 @@ enum {
     EMSGSIZE = TU_EMSGSIZE,
     ENOTSOCK = TU_ENOTSOCK,
     ENOPROTOOPT = TU_ENOPROTOOPT,
+    EPROTOTYPE = TU_EPROTOTYPE,
+    ENETDOWN = TU_ENETDOWN,
+    ENETRESET = TU_ENETRESET,
+    ECONNABORTED = TU_ECONNABORTED,
     EPROTONOSUPPORT = TU_EPROTONOSUPPORT,
     EAFNOSUPPORT = TU_EAFNOSUPPORT,
     EADDRINUSE = TU_EADDRINUSE,
@@ -365,6 +373,7 @@ int tcgetattr(int, struct termios*);
 int tcsetattr(int, int, const struct termios*);
 /** Wait until previously accepted terminal output has reached the display sink. */
 int tcdrain(int);
+int tcsendbreak(int, int);
 /** Console flow control is currently unsupported (ENOTSUP). */
 int tcflow(int, int);
 speed_t cfgetispeed(const struct termios*);

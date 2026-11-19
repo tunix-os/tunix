@@ -100,7 +100,9 @@ and installed manuals. [Ncurses, Readline, bc and zsh](docs/terminal-userland.md
 provide terminal libraries and the disk-default interactive shell. [Vim](docs/vim-port.md)
 adds a native terminal editor with syntax, help and persistent undo support.
 [OpenSSL, curl and Wget](docs/https-ports.md) provide native HTTPS with a pinned
-Mozilla CA bundle and IPv4/IPv6 support. BusyBox
+Mozilla CA bundle and IPv4/IPv6 support. The demo also includes the
+[native C and C++ toolchain](docs/native-toolchain.md), GNU Make, headers and
+link libraries. BusyBox
 remains `/bin/sh` and the embedded recovery command set; `PORTS=` selects
 the bootstrap-only demo. `make test-coreutils[-uefi]` and `make test-userland-tools[-uefi]` qualify the packages.
 

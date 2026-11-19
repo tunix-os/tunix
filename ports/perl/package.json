@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "perl",
+  "package_version": "5.42.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.cpan.org/src/5.0/perl-5.42.0.tar.xz",
+    "sha256": "73cf6cc1ea2b2b1c110a18c14bbbc73a362073003893ffcedc26d22ebdbdd0c3"
+  },
+  "build_system": "native-product",
+  "runtime_dependencies": [
+    "libm"
+  ],
+  "build_dependencies": [
+    "gcc",
+    "make",
+    "bash",
+    "gawk",
+    "grep",
+    "tar",
+    "xz",
+    "sed",
+    "coreutils",
+    "patch"
+  ],
+  "host_tools": []
+}

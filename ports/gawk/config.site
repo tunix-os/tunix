@@ -1,0 +1,2 @@
+# Tunix synchronizes an input stream by seeking back across unread buffered bytes.
+gl_cv_func_fflush_stdin=yes

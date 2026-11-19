@@ -2,6 +2,7 @@
 #include <tunix.h>
 
 // ABI conversion units, independent of scheduler tick frequency.
+#define _CS_PATH 1
 #define _SC_CLK_TCK 1
 #define _SC_PAGESIZE 2
 #define _SC_PAGE_SIZE _SC_PAGESIZE
@@ -43,6 +44,7 @@
 extern "C" {
 #endif
 long sysconf(int name);
+size_t confstr(int name, char* buffer, size_t size);
 int getdtablesize(void);
 /** Backend-dependent unknown limits return -1 with errno unchanged. */
 long pathconf(const char*, int);

@@ -129,7 +129,7 @@ def main():
         return
     if any(a in ('--version', '-dumpversion', '-dumpfullversion') for a in args):
         os.execvpe(cc[0], cc + args, environment)
-    version = subprocess.check_output(cc + ['--version'], text=True).splitlines()[0]
+    version = subprocess.check_output(cc + ['--version'], text=True, env=environment).splitlines()[0]
     if version != metadata['compiler_version']:
         raise ValueError('compiler version differs from exported SDK; rebuild the SDK')
     if len(args) == 1 and args[0].startswith('-print-file-name='):
@@ -158,7 +158,7 @@ def main():
             continue
         if value.startswith(('/usr/', '/lib/', '/lib64/')):
             raise ValueError('host include/library directory refused: ' + value)
-    builtin = subprocess.check_output(cc + ['-print-file-name=include'], text=True).strip()
+    builtin = subprocess.check_output(cc + ['-print-file-name=include'], text=True, env=environment).strip()
     flags = metadata['flags']
     # PIC avoids executable COPY relocations for public libc data (stdin,
     # environ, etc.), which would split state from the shared runtime.

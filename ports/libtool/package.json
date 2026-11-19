@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "libtool",
+  "package_version": "2.5.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/libtool/libtool-2.5.4.tar.xz",
+    "sha256": "f81f5860666b0bc7d84baddefa60d1cb9fa6fceb2398cc3baca6afaa60266675"
+  },
+  "runtime_dependencies": [
+    "automake",
+    "m4",
+    "sed"
+  ],
+  "host_tools": [],
+  "build_system": "native-product",
+  "build_dependencies": [
+    "gcc",
+    "make",
+    "texinfo",
+    "patch",
+    "tar",
+    "xz"
+  ]
+}

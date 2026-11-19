@@ -1,0 +1,17 @@
+--- a/node.c
++++ b/node.c
+@@ -1026,8 +1026,12 @@
+ 	if (str == NULL || len == 0)
+ 		return;
+ 
+-	for (; len--; str++)
+-		putwc(*str, fp);
++	for (; len--; str++) {
++		char bytes[MB_LEN_MAX];
++		size_t n = wcrtomb(bytes, *str, NULL);
++		if (n == (size_t) -1 || fwrite(bytes, 1, n, fp) != n)
++			return;
++	}
+ }
+ 
+ /* wstrstr --- walk haystack, looking for needle, wide char version */

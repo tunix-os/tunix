@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_revision": 1,
+  "package_revision": 2,
   "package_version": "9.12",
   "name": "coreutils",
   "source": {
@@ -13,7 +13,7 @@
     "patch",
     "gcc"
   ],
-  "dependencies": [],
+  "dependencies": ["libm"],
   "configure_args": [
     "--disable-nls",
     "--without-libgmp",

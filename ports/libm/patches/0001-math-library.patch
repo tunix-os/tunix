@@ -1,0 +1,17 @@
+--- a/Makefile
++++ b/Makefile
+@@ -235,3 +235,14 @@
+ 	rm -f config.mak
+ 
+ .PHONY: all clean install install-libs install-headers install-tools
++
++# Build the architecture-selected math, complex and floating environment objects.
++# No libc, Linux syscall or thread implementation is linked into this library.
++TUNIX_MATH_OBJS = $(filter obj/src/math/% obj/src/complex/% obj/src/fenv/%,$(LOBJS))
++tunix-libm: libtunix-m.a libm.so.1
++
++libtunix-m.a: $(TUNIX_MATH_OBJS)
++	$(AR) rcs $@ $^
++
++libm.so.1: $(TUNIX_MATH_OBJS)
++	$(CC) -shared -Wl,-soname,libm.so.1,-z,defs,-z,noexecstack -o $@ $^

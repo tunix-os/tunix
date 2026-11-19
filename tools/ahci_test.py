@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import socket
@@ -24,6 +25,12 @@ import uefi
 
 FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
                  'requester-fault': 4, 'flush-error': 5}
+
+
+def disk_digest(path):
+    """Large development disks must not be buffered in host RAM."""
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def exercise_busybox(qmp, serial):
@@ -144,7 +151,7 @@ def exercise_busybox(qmp, serial):
 
 
 def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
-                       utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False):
+                       utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False, toolchain=False, native_build=False, native_product=None, dg_run=False, maintainer=False, compiler_install=False, rebuilt_ed=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -153,6 +160,23 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
         ('sdk-compression', 'SDK compressed paging execution fork roundtrip passed'),
     ]
+    if native_build:
+        commands = [('native-build', 'GNU native compiler and LTO archive passed')]
+    if rebuilt_ed:
+        commands = [('rebuilt-ed', 'GNU bootstrap package installed and executed')]
+    if compiler_install:
+        commands = [('install-compiler', 'GNU native compiler and LTO archive passed')]
+    if dg_run:
+        commands = [('native-build', 'TUNIX-DG-END ')]
+    if maintainer:
+        commands = [('native-build', 'GNU native Autotools suite passed')]
+    if native_product:
+        product = {'perl': 'Perl', 'libtool': 'Libtool'}[native_product]
+        commands = [('native-build', f'GNU native {product} build passed')]
+    if toolchain:
+        commands = [('gnu-dynamic', 'GNU cross target passed'), ('gnu-static', 'GNU cross target passed'),
+                    ('gnu-hosted', 'GNU hosted C++ passed'), ('gnu-protector', 'GNU stack protector passed'),
+                    ('compare-ed', 'GNU and SDK ed passed')]
     if bash:
         commands = [('sdk-smoke', 'SDK packaged Bash passed')]
     if pipe_benchmark:
@@ -177,9 +201,23 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        deadline = time.monotonic() + (120 if utilities or utilities_benchmark else 60)
+        deadline = time.monotonic() + (3600 if native_product else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        cursor = start
+        transcript = bytearray()
         while time.monotonic() < deadline:
-            observed = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+            with serial.open('rb') as console:
+                console.seek(cursor)
+                chunk = console.read()
+                cursor = console.tell()
+            if not chunk:
+                time.sleep(.05)
+                continue
+            transcript.extend(chunk)
+            # A source build can emit megabytes of Make output. Its complete
+            # transcript is already on disk; only the final status is parsed.
+            if native_product and len(transcript) > 65536:
+                del transcript[:-65536]
+            observed = SGR.sub(b'', transcript).decode(errors='replace')
             if any(failure in observed for failure in failures):
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
             if has_shell_prompt(observed) and marker not in observed:
@@ -388,7 +426,7 @@ def run(args):
                     with path.open('wb') as disk:
                         disk.truncate(32 << 20)
                 elif n == 0 and args.root_source:
-                    path.write_bytes(args.root_source.read_bytes())
+                    shutil.copyfile(args.root_source, path)
                 else:
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
                                       fixture_files=((args.scheduler_probe, 'bin/sched-interactive'),
@@ -401,16 +439,20 @@ def run(args):
                 import mount_fixture
                 mount_fixture.prepare(path, work)
             data.append(path)
-        original_hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]
+        original_hashes = []
+        for path in data:
+            with path.open('rb') as stream:
+                original_hashes.append(hashlib.file_digest(stream, 'sha256').hexdigest())
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(args.memory_mib) + 'M',
+                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.build_cpus), '-m', str(args.memory_mib) + 'M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
                    '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
                    '-nic', 'none', '-no-reboot', '-no-shutdown',
-                   '-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}',
+                   *([] if args.native_product else
+                     ['-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}']),
                    *(['-trace', 'enable=pci_nvme_io_cmd', '-trace', 'enable=pci_nvme_read',
                       '-trace', 'enable=pci_nvme_write', '-trace', f'enable=pci_nvme_enqueue_req_completion,file={(args.output / (label + ".trace")).resolve()}']
                      if args.httpget_profile and args.transport == 'nvme' else []),
@@ -594,7 +636,7 @@ def run(args):
                                     observed = exercise_sdk_shell(qmp, serial, benchmark=args.sdk_benchmark,
                                                                   pressure=args.sdk_pressure, coreutils=args.coreutils,
                                                                   utilities=args.utilities,
-                                                                  utilities_benchmark=args.utilities_benchmark)
+                                                                  utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
                                 if args.sdk_benchmark:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
@@ -617,7 +659,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.rebuilt_ed and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -676,14 +718,16 @@ def run(args):
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
                     if args.profile == 'root-recovery':
-                        assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'recovery changed data disk'
+                        assert disk_digest(path) == original_hashes[n], 'recovery changed data disk'
                         continue
                     if args.profile == 'fat32-write':
                         if n:
-                            assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n]
+                            assert disk_digest(path) == original_hashes[n]
                         else:
                             raw = (args.output / (label + '.fat32.raw')).resolve()
-                            raw.write_bytes(path.read_bytes()[2048 * 512:])
+                            with path.open('rb') as disk, raw.open('wb') as volume:
+                                disk.seek(2048 * 512)
+                                shutil.copyfileobj(disk, volume, 1024 * 1024)
                             result = subprocess.run(['fsck.fat','-n',str(raw)],capture_output=True)
                             (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
                             # A mounted FAT is deliberately dirty; no allocation/namespace errors.
@@ -705,16 +749,18 @@ def run(args):
                             storage_fixture.verify(path)
                             continue
                         if n:
-                            assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n]
+                            assert disk_digest(path) == original_hashes[n]
                         else:
                             raw = (args.output / (label + '.ext2.raw')).resolve()
-                            raw.write_bytes(path.read_bytes()[2048 * 512:])
+                            with path.open('rb') as disk, raw.open('wb') as volume:
+                                disk.seek(2048 * 512)
+                                shutil.copyfileobj(disk, volume, 1024 * 1024)
                             if args.mount_fs:
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
                                 mount_fixture.verify(path, args.output)
                             if args.profile == 'root':
-                                (args.output / (label + '.data.img')).write_bytes(path.read_bytes())
+                                shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
                                 (args.output / (label + '.login.json')).write_text(json.dumps(login.report(), indent=2))
@@ -773,7 +819,7 @@ def run(args):
                                     print('PASS: native httpget binary/chunked downloads persisted, truncated response preserved previous file')
                         continue
                     if args.profile in ('fat32', 'ext2', 'exec'):
-                        assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hashes[n], 'filesystem read changed disk'
+                        assert disk_digest(path) == original_hashes[n], 'filesystem read changed disk'
                         continue
                     if args.profile == 'partitions':
                         assert path.read_bytes() == partition_fixture.image(gpt=(n == 0)), 'partition read changed disk'
@@ -788,10 +834,10 @@ def run(args):
                             f.read(65536)  # Device may write partial/poisoned data before containment.
                         assert not any(f.read()), 'write escaped requested extent'
                 (args.output / (label + '.hashes.json')).write_text(json.dumps({
-                    'kernel_image': hashlib.sha256(args.disk.read_bytes()).hexdigest(),
+                    'kernel_image': disk_digest(args.disk),
                     'executables': executable_hashes,
                     'data_before': original_hashes,
-                    'data': [hashlib.sha256(path.read_bytes()).hexdigest() for path in data]}, indent=2))
+                    'data': [disk_digest(path) for path in data]}, indent=2))
                 if args.profile == 'normal' and not args.production:
                     trace = (args.output / (label + '.trace')).read_text()
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
@@ -824,6 +870,16 @@ def run(args):
                 else:
                     detail = 'failure containment, retained backing and OS progress'
                 print(f'PASS: {args.transport.upper()} {label} {detail}')
+            except Exception:
+                if args.native_product:
+                    process.terminate()
+                    process.wait(timeout=10)
+                    # Preserve one scratch filesystem for inspecting config.sh,
+                    # generated Makefiles and the precise failed compile.
+                    with data[0].open('rb') as disk, (args.output / 'native-build-failure.ext2').open('wb') as volume:
+                        disk.seek(2048 * 512)
+                        shutil.copyfileobj(disk, volume, 1024 * 1024)
+                raise
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -871,6 +927,13 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-profile', action='store_true')
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
+    parser.add_argument('--dg-run', action='store_true')
+    parser.add_argument('--native-product', choices=('perl', 'libtool'))
+    parser.add_argument('--maintainer-tools', action='store_true')
+    parser.add_argument('--compiler-install', action='store_true')
+    parser.add_argument('--rebuilt-ed', action='store_true')
+    parser.add_argument('--native-build', action='store_true')
+    parser.add_argument('--toolchain-probes', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
@@ -894,6 +957,7 @@ if __name__ == '__main__':
     parser.add_argument('--httpget-capture', action='store_true', help='Capture NIC packets without performance profiling')
     parser.add_argument('--httpget-profile', '--io-profile', action='store_true', help='9950X pinned diagnostic comparison')
     parser.add_argument('--shell-kind', choices=('bash', 'busybox'), default='bash')
+    parser.add_argument('--build-cpus', type=int, default=2, choices=range(2, 33))
     parser.add_argument('--memory-mib', type=int, default=1024, choices=range(128, 65537))
     parser.add_argument('--sdk-pressure', action='store_true')
     parser.add_argument('--coreutils', action='store_true', help='run the packaged native coreutils suite')
@@ -916,6 +980,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.build_cpus != 2 and not args.native_build:
+        parser.error('custom build CPU counts require a native build guest')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
     args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.wave7_tools or args.storage_tools or args.tpkg_tools

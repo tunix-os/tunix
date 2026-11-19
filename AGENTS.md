@@ -107,6 +107,7 @@ Its same-LLC placement is vCPUs 1/2, split-LLC 1/9, SMT siblings 1/17,
 and helpers 0,8,16,24. These CPU numbers apply only on the 9950X.
 
 Use `-j32` for all builds on the 9950X, including validation profiles; reselect build parallelism on other hosts.
+Use 24 vCPUs and 24 Make jobs for compiling projects inside Tunix on the 9950X.
 Run directly on the host. Performance VMs use two vCPUs and run sequentially,
 without concurrent builds or stress. Recheck topology when switching systems.
 Preserve affinity reports. Pinning prevents migration, not unrelated host work.
@@ -1241,7 +1242,9 @@ This CET test profile selected XCR0=0x207 (x87/SSE/AVX/PKRU), not AVX-512, and
 reported PCID absent. Earlier AVX-512 results above are historical; neither
 active PCID nor live AVX-512 was validated in this new CET profile. State-layout
 selection remains capability-gated. Public key allocation and coroutine/language
-unwind APIs and shadow-stack demand growth/COW remain deferred. Native nonlocal
+unwind APIs and shadow-stack COW remain deferred. Guarded user shadow stacks
+grow on a CET push, with page-granular task/UID/global accounting. Fork copies
+the surviving task's resident chain; exec and task retirement return its charge. Native nonlocal
 jumps are covered in the Bash port update below; IPC is documented in docs/ipc.md.
 
 Pthreads provide lifecycle/attribute/key APIs, reusable ELF TLS,
@@ -1503,6 +1506,11 @@ prefault their executable text so link-layout changes cannot masquerade as COW
 resident growth; retain the strict equality checks.
 
 ## Native ports and SDK
+
+Read [the native toolchain guide](docs/native-toolchain.md) before changing GCC,
+binutils or the GNU maintainer packages. Use `test-gnu-package-install` to
+check live package upgrades and `test-gnu-maintainers` for native source builds.
+`test-gnu-bootstrap` additionally compares the second and third GCC stages.
 
 Read docs/ports.md before changing package recipes or target toolchain wrappers.
 Read docs/tpkg.md before changing package identity, archive reuse or public ABI

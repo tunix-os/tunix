@@ -344,6 +344,10 @@ extern "C" void filesystem_tests() {
     REQUIRE(time(nullptr) >= now.tv_sec);
     const mode_t previous = umask(0027);
     REQUIRE(!mkdir("/mnt/work", 0777));
+    REQUIRE(mkdir("/mnt/work/./", 0777) == -1 && errno == EEXIST);
+    REQUIRE(mkdir("/mnt/work/..", 0777) == -1 && errno == EEXIST);
+    REQUIRE(mkdir("/", 0777) == -1 && errno == EEXIST);
+    REQUIRE(mkdir("/mnt/work/missing/.", 0777) == -1 && errno == ENOENT);
     struct stat status;
     REQUIRE(!stat("/mnt/work", &status) && (status.st_mode & 0777) == 0750 &&
             status.st_mtime >= now.tv_sec);

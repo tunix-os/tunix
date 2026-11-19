@@ -27,7 +27,8 @@ metadata and unowned disk slices retain physical cache identities.
 Directory/ACL/truncate operations retain exclusive lifecycle admission; FAT32
 retains its serialized mutation engine. See [cache locking](vm-cache.md).
 
-Writable mounts cache up to 1024 inodes and 4096 stable dentries. Entries are
+Ext2 uses reclaimable inode and dentry caches with runtime shrink targets. FAT32
+currently caps those caches at 1024 inodes and 4096 stable dentries. Entries are
 retired on unlink; open files, cwd references and images keep orphan inodes alive
 until their final release. Rename changes pinned ancestry atomically at runtime.
 FAT short/long aliases share an inode. Writable FAT inode numbers are mount-local,

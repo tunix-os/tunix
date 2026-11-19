@@ -3,7 +3,8 @@
 namespace kernel::vfs {
 namespace {
 long parent(const Path& base, const char* name, const security::Credentials& credentials,
-            bool confined, Path& directory, char* leaf, bool& trailing, MountNamespace* space) {
+            bool confined, Path& directory, char* leaf, bool& trailing, MountNamespace* space,
+            bool creating = false) {
     size_t length = 0;
     while (length < TU_PATH_MAX && name[length])
         ++length;
@@ -14,8 +15,6 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
     trailing = name[length - 1] == '/';
     while (length && name[length - 1] == '/')
         --length;
-    if (!length)
-        return -TU_EBUSY;
     size_t start = length;
     while (start && name[start - 1] != '/')
         --start;
@@ -24,8 +23,16 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
     for (size_t i = start; i < length; ++i)
         leaf[i - start] = name[i];
     leaf[length - start] = 0;
-    if (leaf[0] == '.' && (!leaf[1] || (leaf[1] == '.' && !leaf[2])))
-        return -TU_EINVAL;
+    if (!length || (leaf[0] == '.' && (!leaf[1] || (leaf[1] == '.' && !leaf[2])))) {
+        if (!creating)
+            return length ? -TU_EINVAL : -TU_EBUSY;
+        // Root, "." and ".." already exist if the complete walk succeeds.
+        // Resolve them normally so missing ancestors, search rights and
+        // capability-mode restrictions take precedence over EEXIST.
+        const auto error = resolve_locked(base, name, directory, &credentials, confined, true,
+                                          nullptr, nullptr, false, space);
+        return error ? error : -TU_EEXIST;
+    }
     char path[TU_PATH_MAX];
     if (!start) {
         path[0] = '.';
@@ -99,7 +106,7 @@ long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask,
     Path p, existing, made;
     char leaf[TU_NAME_MAX + 1];
     bool trailing;
-    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space))
+    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space, true))
         return error;
     if (trailing && (mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_ENOENT;

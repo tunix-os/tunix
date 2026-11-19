@@ -3,6 +3,7 @@
 #include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
+#include <string.h>
 #include <tunix/usage.h>
 #include <tunix/cpu_clock.h>
 
@@ -36,6 +37,20 @@ extern "C" int getrusage(int who, struct rusage* result) {
     *result = {microseconds(children ? value.children_user_ns : value.user_ns),
                microseconds(children ? value.children_kernel_ns : value.kernel_ns)};
     return 0;
+}
+
+extern "C" size_t confstr(int name, char* buffer, size_t size) {
+    constexpr char path[] = "/bin:/usr/bin";
+    if (name != _CS_PATH) {
+        errno = EINVAL;
+        return 0;
+    }
+    if (size && buffer) {
+        const size_t count = size < sizeof(path) ? size : sizeof(path);
+        memcpy(buffer, path, count - 1);
+        buffer[count - 1] = 0;
+    }
+    return sizeof(path);
 }
 
 extern "C" long sysconf(int name) {

@@ -131,7 +131,8 @@ bool install_clock_page(Space&);
 bool recover_copy_fault(const Space&, uintptr_t& instruction, uint64_t error);
 bool valid_range(uintptr_t address, size_t bytes);
 Space* create_space();
-Space* fork_space(Space& parent);
+// Only the surviving thread carries a shadow return chain into a private child.
+Space* fork_space(Space& parent, uintptr_t inherited_shadow = 0);
 void retain_space(Space& space);
 /**
  * Reserve another PROCESS owner under the same topology lock as terminal
@@ -241,13 +242,16 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
 void release_futex_key(FutexKey& key);
 bool load_futex_word(const FutexKey& key, uint64_t& value);
 
-constexpr size_t shadow_stack_bytes = 64 * 1024;
+constexpr size_t shadow_initial_bytes = 64 * 1024;
+constexpr size_t shadow_stack_bytes = 8 * 1024 * 1024;
 constexpr size_t shadow_reservation_bytes = shadow_stack_bytes + 8192;
 /**
  * Returns the reserved range start; both end pages are guards. SSP starts at
  * base + 4096 + shadow_stack_bytes. Ordinary mmap/protect/copyout cannot mutate it.
  */
 uintptr_t map_shadow_stack(Space& space);
+/// Install one prepaid, sealed leaf in the owning guarded reservation.
+bool populate_shadow_page(Space& space, uintptr_t base, uintptr_t page);
 bool release_shadow_stack(Space& space, uintptr_t base);
 bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value);
 

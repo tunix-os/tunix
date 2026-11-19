@@ -99,7 +99,8 @@ struct tunix_file {
     bool readable, writable, permanent;
     bool eof, error, used;
     int buffering, direction; // 0: neutral, 1: reading, 2: writing.
-    int pushed;
+    unsigned char pushed[8]; ///< LIFO lookahead, including unbuffered and memory streams.
+    unsigned pushed_count;
     unsigned char* buffer;
     size_t capacity, position, end;
     bool terminal;
@@ -118,7 +119,6 @@ constexpr FILE permanent_stream(FILE* next, int fd, bool readable, bool writable
     result.writable = writable;
     result.permanent = true;
     result.buffering = buffering;
-    result.pushed = EOF;
     result.buffer = buffer;
     result.capacity = capacity;
     return result;
@@ -246,14 +246,14 @@ void flush_prompts(FILE* input) {
 }
 
 size_t unread(FILE* file) {
-    return file->end - file->position + (file->pushed != EOF);
+    return file->end - file->position + file->pushed_count;
 }
 
 int synchronize(FILE* file) {
     if (auto* memory = file->memory) {
-        if (file->pushed != EOF) {
-            if (memory->offset) --memory->offset;
-            file->pushed = EOF;
+        if (file->pushed_count) {
+            memory->offset -= memory->offset < file->pushed_count ? memory->offset : file->pushed_count;
+            file->pushed_count = 0;
         }
         return flush_output(file);
     }
@@ -268,7 +268,7 @@ int synchronize(FILE* file) {
     }
     file->direction = 0;
     file->position = file->end = 0;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     return 0;
 }
 
@@ -291,11 +291,8 @@ int read_character(FILE* file) {
     if (prepare_read(file)) {
         return EOF;
     }
-    if (file->pushed != EOF) {
-        int result = file->pushed;
-        file->pushed = EOF;
-        return result;
-    }
+    if (file->pushed_count)
+        return file->pushed[--file->pushed_count];
     if (auto* memory = file->memory) {
         if (memory->offset >= memory->length) {
             file->eof = true;
@@ -323,7 +320,7 @@ int read_character(FILE* file) {
 // Copy from the current read buffer, stopping immediately after delimiter.
 // Refill, pushback and direction changes retain read_character's semantics.
 size_t read_span(FILE* file, char* out, size_t limit, unsigned char delimiter) {
-    if (file->direction != 1 || file->pushed != EOF ||
+    if (file->direction != 1 || file->pushed_count ||
         (!file->memory && file->position == file->end)) {
         const int c = read_character(file);
         if (c == EOF)
@@ -521,7 +518,8 @@ int vfscanf(FILE* file, const char* format, va_list args) {
         [](void* context) { return read_character(static_cast<FILE*>(context)); },
         [](void* context, int value) {
             auto* input = static_cast<FILE*>(context);
-            input->pushed = value;
+            // The scanner returns a byte it just consumed, leaving a slot free.
+            input->pushed[input->pushed_count++] = static_cast<unsigned char>(value);
             input->eof = false;
         }, format, args);
 }
@@ -584,7 +582,7 @@ FILE* fdopen(int fd, const char* text) {
     file->fd = fd;
     file->readable = mode.read;
     file->writable = mode.write;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     file->buffer = reinterpret_cast<unsigned char*>(file + 1);
     file->capacity = BUFSIZ;
     const int saved = errno;
@@ -616,7 +614,7 @@ FILE* open_memstream(char** output, size_t* length) {
     file->memory = memory;
     file->fd = -1;
     file->writable = true;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     file->buffer = reinterpret_cast<unsigned char*>(file + 1);
     file->capacity = BUFSIZ;
     file->buffering = _IOFBF;
@@ -652,7 +650,7 @@ FILE* fmemopen(void* buffer, size_t size, const char* text) {
     file->fd = -1;
     file->readable = mode.read;
     file->writable = mode.write;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     file->buffer = reinterpret_cast<unsigned char*>(file + 1);
     file->capacity = BUFSIZ;
     file->buffering = _IOFBF;
@@ -720,7 +718,7 @@ FILE* freopen(const char* path, const char* text, FILE* file) {
     file->fd = -1;
     file->direction = 0;
     file->position = file->end = 0;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     file->eof = file->error = false;
     if (!valid || !path) {
         errno = EINVAL;
@@ -739,6 +737,11 @@ FILE* freopen(const char* path, const char* text, FILE* file) {
     file->terminal = isatty(fd);
     errno = saved;
     return file;
+}
+
+char* ctermid(char* buffer) {
+    static thread_local char path[L_ctermid];
+    return strcpy(buffer ? buffer : path, "/dev/tty");
 }
 
 int fflush(FILE* file) {
@@ -880,7 +883,7 @@ size_t fread(void* destination, size_t size, size_t count, FILE* file) {
         if (prepare_read(file)) {
             break;
         }
-        if (file->pushed == EOF && file->position < file->end) {
+        if (!file->pushed_count && file->position < file->end) {
             size_t available = file->end - file->position;
             if (available > bytes - done) {
                 available = bytes - done;
@@ -965,11 +968,11 @@ char* fgets(char* output, int size, FILE* file) {
 
 int ungetc(int c, FILE* file) {
     Guard guard(file);
-    if (c == EOF || prepare_read(file) || file->pushed != EOF) {
+    if (c == EOF || prepare_read(file) || file->pushed_count == sizeof(file->pushed)) {
         return EOF;
     }
     file->eof = false;
-    return file->pushed = static_cast<unsigned char>(c);
+    return file->pushed[file->pushed_count++] = static_cast<unsigned char>(c);
 }
 
 int feof(FILE* file) {
@@ -1024,7 +1027,7 @@ int fseeko(FILE* file, off_t offset, int origin) {
         return -1;
     }
     if (auto* memory = file->memory) {
-        off_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? off_t(memory->offset) - (file->pushed != EOF)
+        off_t base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? off_t(memory->offset) - file->pushed_count
                                  : origin == SEEK_END ? off_t(memory->length) : -1;
         off_t next;
         if (base < 0 || __builtin_add_overflow(base, offset, &next) || next < 0) {
@@ -1036,7 +1039,7 @@ int fseeko(FILE* file, off_t offset, int origin) {
             return -1;
         }
         memory->offset = size_t(next);
-        file->pushed = EOF;
+        file->pushed_count = 0;
         file->eof = false;
         file->direction = 0;
         file->used = true;
@@ -1047,7 +1050,7 @@ int fseeko(FILE* file, off_t offset, int origin) {
     }
     file->direction = 0;
     file->position = file->end = 0;
-    file->pushed = EOF;
+    file->pushed_count = 0;
     file->eof = false;
     file->used = true;
     return 0;
@@ -1060,7 +1063,7 @@ int fseek(FILE* file, long offset, int origin) {
 off_t ftello(FILE* file) {
     Guard guard(file);
     if (file->memory)
-        return off_t(file->memory->offset) - (file->pushed != EOF);
+        return off_t(file->memory->offset) - file->pushed_count;
     off_t position = lseek(file->fd, 0, SEEK_CUR), result;
     if (position < 0) {
         return -1;
@@ -1071,6 +1074,18 @@ off_t ftello(FILE* file) {
         return -1;
     }
     return result;
+}
+
+int fgetpos(FILE* file, fpos_t* position) {
+    const off_t offset = ftello(file);
+    if (offset < 0)
+        return -1;
+    *position = offset;
+    return 0;
+}
+
+int fsetpos(FILE* file, const fpos_t* position) {
+    return fseeko(file, *position, SEEK_SET);
 }
 
 long ftell(FILE* file) {
@@ -1220,7 +1235,7 @@ int __flbf(FILE* file) {
 void __fpurge(FILE* file) {
     Guard guard(file);
     file->position = file->end = 0;
-    file->pushed = EOF;
+    file->pushed_count = 0;
 }
 
 void __fseterr(FILE* file) {
@@ -1266,7 +1281,7 @@ void __tunix_stdio_postfork(long result, bool close_pipe_streams) {
                 file->fd = -1;
                 file->pipe_child = 0;
                 file->position = file->end = 0;
-                file->pushed = EOF;
+                file->pushed_count = 0;
             }
             file->lock.fork_child();
         } else {

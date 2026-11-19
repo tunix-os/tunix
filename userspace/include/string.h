@@ -1,5 +1,8 @@
 #pragma once
 #include <tunix.h>
+#if defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE)
+#include <strings.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
