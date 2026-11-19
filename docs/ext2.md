@@ -327,7 +327,12 @@ bitmap/indirect blocks. Group leases protect those blocks through publication;
 patches update the referenced bytes, so subsequent validation sees allocation/free
 changes immediately. Edit begin/end clears all references, including failed
 preparation, ordered-group retry and workspace reuse. No staged proof enters the
-committed inode range cache. A write cursor discards its missing/leaf path before
+committed inode range cache. Group descriptors share disk blocks, while leases
+cover individual groups. On first access under a new group lease, a transaction
+refreshes that descriptor if a neighbour previously staged the block. Both its
+edit and comparison baseline then include any intervening allocation.
+
+A write cursor discards its missing/leaf path before
 allocating pointers; existing mapped blocks use the already-validated result
 instead of walking the same chain again through `ensure`.
 

@@ -67,6 +67,8 @@ public:
         m_.work_->metadata_next = 0;
         for (auto& slot : m_.work_->page_index)
             slot = 0;
+        if (m_.concurrent_.group)
+            __builtin_memset(m_.work_->descriptor_seen, 0, sizeof(m_.work_->descriptor_seen));
         m_.work_->retired_count = m_.work_->retired_blocks = 0;
         m_.block_delta_ = m_.inode_delta_ = 0;
         m_.reserved_allocation_ = false;
@@ -187,9 +189,28 @@ long Mutator::admission(uint64_t offset, size_t bytes) const {
     if (offset >= descriptors && offset < descriptor_end) {
         const auto end = offset + bytes < descriptor_end ? offset + bytes : descriptor_end;
         for (auto group = unsigned((offset - descriptors) / 32);
-             group <= (end - 1 - descriptors) / 32; ++group)
+             group <= (end - 1 - descriptors) / 32; ++group) {
             if (auto error = concurrent_.group(concurrent_.context, group))
                 return error;
+            if (!active_)
+                continue;
+            auto& seen = work_->descriptor_seen[group / 64];
+            const auto bit = uint64_t(1) << (group % 64);
+            if (seen & bit)
+                continue;
+            // A neighbouring descriptor may have staged the block before this
+            // lease was acquired. Rebase this record before applying our delta.
+            const auto record = descriptors + uint64_t(group) * 32;
+            const auto index = staged(uint32_t(record / volume_.block_bytes_));
+            if (index >= 0) {
+                auto& page = work_->pages[index];
+                const auto within = record % volume_.block_bytes_;
+                if (!writer_.reader.read(writer_.reader.context, record, page.data + within, 32))
+                    return -TU_EIO;
+                __builtin_memcpy(page.original + within, page.data + within, 32);
+            }
+            seen |= bit;
+        }
         return 0;
     }
     if (offset < descriptors)

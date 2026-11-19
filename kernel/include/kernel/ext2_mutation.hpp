@@ -62,6 +62,7 @@ struct MutationWorkspace {
 
     unsigned metadata_next = 0;
     uint8_t page_index[128]{}; ///< Open-addressed block -> staged slot+1; reset per edit.
+    uint64_t descriptor_seen[(group_limit + 63) / 64]; ///< Records sampled under their group lease.
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];
 };

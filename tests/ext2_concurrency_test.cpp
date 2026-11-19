@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -70,18 +71,22 @@ struct Disk {
 
 struct Operation {
     Disk& disk;
+    std::function<void(unsigned)> before_lock;
     ext2::GroupLeases leases;
     ext2::MutationWorkspace workspace;
     ext2::Mutator mutator;
 
     Operation(Disk& d, ext2::Mutator& parent)
         : disk(d),
-          leases({&d,
+          leases({this,
                   [](void* p, unsigned g) {
-                      static_cast<Disk*>(p)->groups[g].lock();
+                      auto& op = *static_cast<Operation*>(p);
+                      if (op.before_lock)
+                          op.before_lock(g);
+                      op.disk.groups[g].lock();
                       return true;
                   },
-                  [](void* p, unsigned g) { static_cast<Disk*>(p)->groups[g].unlock(); }}) {
+                  [](void* p, unsigned g) { static_cast<Operation*>(p)->disk.groups[g].unlock(); }}) {
         assert(!parent.session(
             mutator, d.writer(), workspace,
             {this,
@@ -149,12 +154,14 @@ int main(int argc, char** argv) {
     ext2::Mutator parent;
     assert(!parent.open(disk.writer(), *geometry, *workspace));
     assert(parent.volume().block_bytes() == 1024 && parent.groups() > 1);
-    ext2::Inode root, a, b;
+    ext2::Inode root, a, b, crossing;
     assert(!parent.volume().inode(2, root));
     assert(!parent.create(root, "concurrent-a", TU_S_IFREG | 0600, 0, 0, 0, a));
     assert(!parent.create(root, "concurrent-b", TU_S_IFREG | 0600, 0, 0, 0, b));
+    assert(!parent.create(root, "cross-group", TU_S_IFREG | 0600, 0, 0, 0, crossing));
     uint8_t data[16384];
     memset(data, 0x31, sizeof(data));
+    assert(parent.write(crossing, 0, data, 1024, 0) == 1024);
     for (unsigned i = 0; i < 9 * 1024 * 1024 / sizeof(data); ++i)
         assert(parent.write(a, uint64_t(i) * sizeof(data), data, sizeof(data), 0) == sizeof(data));
     assert(parent.write(b, 0, data, 1024, 0) == 1024);
@@ -162,7 +169,28 @@ int main(int argc, char** argv) {
     // table, while their first data blocks now belong to independent groups.
     const auto per_group = Disk::get(disk.data.data() + 1024 + 32);
     assert((a.blocks[0] - 1) / per_group != (b.blocks[0] - 1) / per_group);
+    // Free exactly one block in group zero. A two-block write must stage its
+    // descriptor, then acquire group one, whose record shares the same page.
+    assert(!parent.truncate(crossing, 0, 0));
+    crossing.allocation_group = 0;
     disk.snapshot_counts();
+    {
+        auto allocating = std::make_unique<Operation>(disk, parent);
+        auto peer = std::make_unique<Operation>(disk, parent);
+        bool interleaved = false;
+        allocating->before_lock = [&](unsigned group) {
+            if (group != 1 || interleaved)
+                return;
+            interleaved = true;
+            // Complete a real allocation between the page snapshot and lease.
+            assert(peer->write(b, b.size, data, 1024) == 1024);
+        };
+        // Primary descriptor table begins at block two in this 1-KiB image.
+        const auto group_one_free = [&] { return Disk::get(disk.data.data() + 2048 + 32 + 12) & 0xffff; };
+        const auto previous = group_one_free();
+        assert(allocating->write(crossing, 0, data, 2048) == 2048);
+        assert(interleaved && group_one_free() + 2 == previous);
+    }
     disk.defer = true;
     auto first = std::make_unique<Operation>(disk, parent);
     auto second = std::make_unique<Operation>(disk, parent);
