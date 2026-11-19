@@ -1,0 +1,149 @@
+--- a/Process.c
++++ b/Process.c
+@@ -909,6 +909,11 @@
+    if (Settings_isReadonly())
+       return false;
+ 
++#ifdef __tunix__
++   (void)this;
++   (void)priority;
++   return false;
++#else
+    int old_prio = getpriority(PRIO_PROCESS, Process_getPid(this));
+    int err = setpriority(PRIO_PROCESS, Process_getPid(this), priority);
+ 
+@@ -916,6 +921,7 @@
+       this->nice = priority;
+    }
+    return (err == 0);
++#endif
+ }
+ 
+ bool Process_rowChangePriorityBy(Row* super, Arg delta) {
+--- a/unsupported/UnsupportedProcess.h
++++ b/unsupported/UnsupportedProcess.h
+@@ -14,7 +14,7 @@
+ typedef struct UnsupportedProcess_ {
+    Process super;
+ 
+-   /* Add platform specific fields */
++   uint64_t incarnation, previousTime, previousSample;
+ } UnsupportedProcess;
+ 
+ 
+--- a/unsupported/UnsupportedProcessTable.c
++++ b/unsupported/UnsupportedProcessTable.c
+@@ -32,59 +32,59 @@
+    free(this);
+ }
+ 
+-void ProcessTable_goThroughEntries(ProcessTable* super) {
+-   bool preExisting = true;
+-   Process* proc;
++#include <math.h>
++#include <tunix/process_info.h>
+ 
+-   proc = ProcessTable_getProcess(super, 1, &preExisting, UnsupportedProcess_new);
+-
+-   /* Empty values */
+-   proc->time = proc->time + 10;
+-   Process_setPid(proc, 1);
+-   Process_setParent(proc, 1);
+-   Process_setThreadGroup(proc, 0);
+-
+-   Process_updateComm(proc, "commof16char");
+-   Process_updateCmdline(proc, "<unsupported architecture>", 0, 0);
+-   Process_updateExe(proc, "/path/to/executable");
+-
+-   const Settings* settings = super->super.host->settings;
+-   if (settings->ss->flags & PROCESS_FLAG_CWD) {
+-      free_and_xStrdup(&proc->procCwd, "/current/working/directory");
+-   }
+-
+-   proc->super.updated = true;
+-
+-   proc->state = RUNNING;
+-   proc->isKernelThread = false;
+-   proc->isUserlandThread = false;
+-   proc->super.show = true; /* Reflected in settings-> "hideXXX" really */
+-   proc->pgrp = 0;
+-   proc->session = 0;
+-   proc->tty_nr = 0;
+-   proc->tty_name = NULL;
+-   proc->tpgid = 0;
+-   proc->processor = 0;
+-
+-   proc->percent_cpu = 2.5;
+-   proc->percent_mem = 2.5;
+-   Process_updateCPUFieldWidths(proc->percent_cpu);
+-
+-   proc->st_uid = 0;
+-   proc->user = "nobody"; /* Update whenever proc->st_uid is changed */
+-
+-   proc->priority = 0;
+-   proc->nice = 0;
+-   proc->nlwp = 1;
+-   proc->starttime_ctime = 1433116800; // Jun 01, 2015
+-   Process_fillStarttimeBuffer(proc);
+-
+-   proc->m_virt = 100;
+-   proc->m_resident = 100;
+-
+-   proc->minflt = 20;
+-   proc->majflt = 20;
+-
+-   if (!preExisting)
+-      ProcessTable_add(super, proc);
++void ProcessTable_goThroughEntries(ProcessTable* table) {
++   struct tunix_process_query_v3 query = {.version = 3, .bytes = sizeof(query)};
++   do {
++      if (tunix_process_query_v3(&query) != 0)
++         break;
++      for (unsigned i = 0; i < query.count; ++i) {
++         const struct tunix_process_info_v3* row = &query.records[i];
++         const struct tunix_process_info* info = &row->base.base;
++         bool exists;
++         Process* proc = ProcessTable_getProcess(table, info->pid, &exists, UnsupportedProcess_new);
++         UnsupportedProcess* sample = (UnsupportedProcess*)proc;
++         proc->percent_cpu = NAN;
++         if (info->valid & TU_PROCESS_TIME_VALID) {
++            if (exists && sample->incarnation == info->incarnation && sample->previousSample &&
++                info->sampled_ns > sample->previousSample && info->scheduled_ns >= sample->previousTime)
++               proc->percent_cpu = 100.0 * (info->scheduled_ns - sample->previousTime) /
++                                   (info->sampled_ns - sample->previousSample);
++            sample->previousSample = info->sampled_ns;
++            sample->previousTime = info->scheduled_ns;
++            proc->time = info->scheduled_ns / 10000000;
++         } else {
++            sample->previousSample = 0;
++         }
++         sample->incarnation = info->incarnation;
++         Process_setPid(proc, info->pid);
++         Process_setParent(proc, info->ppid);
++         Process_setThreadGroup(proc, info->pid);
++         const char* name = info->valid & TU_PROCESS_NAME_VALID ? info->name : "?";
++         Process_updateComm(proc, name);
++         const char* args = info->valid & TU_PROCESS_ARGS_VALID ? row->args : name;
++         Process_updateCmdline(proc, args, 0, strcspn(args, " "));
++         proc->st_uid = info->euid;
++         proc->user = UsersTable_getRef(table->super.host->usersTable, info->euid);
++         proc->session = info->sid;
++         proc->pgrp = info->pgid;
++         proc->nlwp = info->threads;
++         proc->nice = info->valid & TU_PROCESS_NICE_VALID ? row->nice : PROCESS_NICE_UNKNOWN;
++         proc->state = UNKNOWN;
++         if (info->state == TU_PROCESS_ZOMBIE) proc->state = ZOMBIE;
++         else if (info->state == TU_PROCESS_STOPPED) proc->state = STOPPED;
++         else if (info->valid & TU_PROCESS_RUN_STATE_VALID)
++            proc->state = row->run_state == TU_PROCESS_SLEEPING ? SLEEPING : RUNNING;
++         proc->m_virt = info->valid & TU_PROCESS_MEMORY_VALID ? info->virtual_bytes / 1024 : ULLONG_MAX;
++         proc->m_resident = info->valid & TU_PROCESS_RSS_VALID ? row->base.resident_bytes / 1024 : ULLONG_MAX;
++         proc->percent_mem = table->super.host->totalMem && (info->valid & TU_PROCESS_RSS_VALID)
++            ? 100.0 * proc->m_resident / table->super.host->totalMem : NAN;
++         proc->super.updated = true;
++         if (!exists) ProcessTable_add(table, proc);
++         ++table->totalTasks;
++         if (proc->state == RUNNING) ++table->runningTasks;
++      }
++   } while (query.count);
+ }

@@ -31,6 +31,7 @@ def main():
     parser.add_argument('--jobserver-make', type=Path, help='Tunix GNU Make binary for recursive FIFO testing')
     parser.add_argument('--bash-tools', action='store_true')
     parser.add_argument('--terminal-tools', action='store_true')
+    parser.add_argument('--htop', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
@@ -44,11 +45,17 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
-    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.storage_tools, args.tpkg_tools)) > 1:
+    build = args.build_dir.resolve()
+    if sum((args.pressure, args.coreutils, args.utilities, args.utilities_benchmark, args.bash_tools, args.terminal_tools, args.vim, args.https_tools, args.wave7_tools, args.htop, args.storage_tools, args.tpkg_tools)) > 1:
         parser.error('select one guest fixture')
     if (args.pipe_benchmark or args.jobserver_make) and not args.bash_tools:
         parser.error('pipe and jobserver fixtures require --bash-tools')
     fixtures = [('tests/bash-port.sh', 'tmp/bash-port.sh')] if args.bash_tools else []
+    if args.htop:
+        probe = build / 'htop-test'
+        subprocess.run([build / 'sdk/bin/x86_64-unknown-tunix-cc', '-Wall', '-Wextra', '-Werror',
+                        'tests/ports/htop/interactive.c', '-o', probe], check=True)
+        fixtures.append((probe, 'usr/bin/htop-test'))
     if args.toolchain_probes:
         fixtures += [(args.toolchain_probes / name, 'usr/bin/' + name) for name in ('gnu-ed', 'sdk-ed')]
         fixtures.append(('tests/toolchain/compare-ed.sh', 'usr/bin/compare-ed'))
@@ -101,7 +108,6 @@ def main():
         fixtures += [(runner, 'usr/bin/native-build'), (script, 'usr/share/native-build.sh')]
     if args.jobserver_make:
         fixtures += [(args.jobserver_make, 'tmp/gnu-make'), ('tests/fifo-jobserver.mk', 'tmp/jobserver.mk')]
-    build = args.build_dir.resolve()
     if args.coreutils:
         recipe = json.loads(Path('ports/coreutils/package.json').read_text())
         expected = {entry['to'] for entry in recipe['install_files']
@@ -197,6 +203,7 @@ def main():
                     *(['--bash-tools'] if args.bash_tools else []),
                     *(['--pipe-benchmark', '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus] if args.pipe_benchmark else []),
                     *(['--terminal-tools'] if args.terminal_tools else []),
+                    *(['--htop', '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus] if args.htop else []),
                     *(['--wave7-tools'] if args.wave7_tools else []),
                     *(['--storage-tools'] if args.storage_tools else []),
                     *(['--vim'] if args.vim else []),

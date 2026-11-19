@@ -1,4 +1,4 @@
-DEMO_PORTS := coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make
+DEMO_PORTS := coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make htop
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo
 .PHONY: demo-prebuilts demo-offline
 demo-prebuilts:
@@ -8,3 +8,8 @@ demo-prebuilts:
 
 demo-offline:
 	+$(MAKE) demo TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock"
+
+.PHONY: test-htop
+test-htop: sdk
+	+$(PYTHON) tools/ports.py stage --port htop --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --htop

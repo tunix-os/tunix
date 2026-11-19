@@ -220,3 +220,76 @@ extern "C" char* strerror(int error) {
     // POSIX's historic signature is mutable; the returned storage is read-only.
     return const_cast<char*>(message);
 }
+
+extern "C" char* strsignal(int signal) {
+    const char* message;
+    switch (signal) {
+    case SIGHUP:
+        message = "Hangup";
+        break;
+    case SIGINT:
+        message = "Interrupt";
+        break;
+    case SIGQUIT:
+        message = "Quit";
+        break;
+    case SIGILL:
+        message = "Illegal instruction";
+        break;
+    case SIGTRAP:
+        message = "Trace trap";
+        break;
+    case SIGABRT:
+        message = "Aborted";
+        break;
+    case SIGBUS:
+        message = "Bus error";
+        break;
+    case SIGFPE:
+        message = "Floating-point exception";
+        break;
+    case SIGKILL:
+        message = "Killed";
+        break;
+    case SIGSEGV:
+        message = "Segmentation fault";
+        break;
+    case SIGPIPE:
+        message = "Broken pipe";
+        break;
+    case SIGALRM:
+        message = "Alarm clock";
+        break;
+    case SIGTERM:
+        message = "Terminated";
+        break;
+    case SIGCHLD:
+        message = "Child status changed";
+        break;
+    case SIGCONT:
+        message = "Continued";
+        break;
+    case SIGSTOP:
+        message = "Stopped";
+        break;
+    case SIGTSTP:
+        message = "Terminal stop";
+        break;
+    case SIGTTIN:
+        message = "Background terminal input";
+        break;
+    case SIGTTOU:
+        message = "Background terminal output";
+        break;
+    case SIGURG:
+        message = "Urgent data";
+        break;
+    case SIGWINCH:
+        message = "Window size changed";
+        break;
+    default:
+        message = "Unknown signal";
+        break;
+    }
+    return const_cast<char*>(message);
+}

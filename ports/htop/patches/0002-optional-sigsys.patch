@@ -1,0 +1,22 @@
+--- a/CRT.c
++++ b/CRT.c
+@@ -1089,7 +1089,9 @@
+ #else
+    signal(SIGPIPE, SIG_IGN);
+ #endif
++#ifdef SIGSYS
+    sigaction(SIGSYS, &act, &old_sig_handler[SIGSYS]);
++#endif
+    sigaction(SIGABRT, &act, &old_sig_handler[SIGABRT]);
+ 
+    signal(SIGCHLD, SIG_DFL);
+@@ -1106,7 +1108,9 @@
+    sigaction(SIGILL, &old_sig_handler[SIGILL], NULL);
+    sigaction(SIGBUS, &old_sig_handler[SIGBUS], NULL);
+    sigaction(SIGPIPE, &old_sig_handler[SIGPIPE], NULL);
++#ifdef SIGSYS
+    sigaction(SIGSYS, &old_sig_handler[SIGSYS], NULL);
++#endif
+    sigaction(SIGABRT, &old_sig_handler[SIGABRT], NULL);
+ 
+    signal(SIGINT, SIG_DFL);

@@ -1,0 +1,204 @@
+--- a/unsupported/UnsupportedMachine.h
++++ b/unsupported/UnsupportedMachine.h
+@@ -8,10 +8,14 @@
+ */
+ 
+ #include "Machine.h"
++#include <tunix/process_info.h>
+ 
+ 
+ typedef struct UnsupportedMachine_ {
+    Machine super;
++   struct tunix_system_info_v2 previous;
++   /* Slot zero is the aggregate. Remaining slots correspond to logical CPUs. */
++   struct tunix_cpu_times delta[TU_SYSTEM_INFO_CPUS + 1];
+    memory_t usedMem;
+    memory_t cachedMem;
+ } UnsupportedMachine;
+--- a/unsupported/UnsupportedMachine.c
++++ b/unsupported/UnsupportedMachine.c
+@@ -10,6 +10,7 @@
+ #include "UnsupportedMachine.h"
+ 
+ #include <stdlib.h>
++#include <unistd.h>
+ #include <string.h>
+ 
+ #include "Machine.h"
+@@ -24,6 +25,7 @@
+    super->existingCPUs = 1;
+    super->activeCPUs = 1;
+ 
++   Machine_scan(super);
+    return super;
+ }
+ 
+@@ -43,14 +45,36 @@
+ 
+ void Machine_scan(Machine* super) {
+    UnsupportedMachine* this = (UnsupportedMachine*) super;
+-   super->existingCPUs = 1;
+-   super->activeCPUs = 1;
+-   super->totalSwap = 0;
+-   super->usedSwap = 0;
+-   super->cachedSwap = 0;
+-   super->totalMem = 0;
+-   this->usedMem = 0;
+-   this->cachedMem = 0;
++   struct tunix_system_info_v2 now = {.base = {.version = 2, .bytes = sizeof(now)}};
++   memset(this->delta, 0, sizeof(this->delta));
++   if (tunix_system_query_v2(&now) < 0)
++      return;
++   super->existingCPUs = super->activeCPUs = now.base.online_cpus;
++   long pages = sysconf(_SC_PHYS_PAGES);
++   if (pages > 0 && (uint64_t)pages >= now.base.free_pages) {
++      const unsigned kb = now.base.page_bytes / 1024;
++      super->totalMem = (uint64_t)pages * kb;
++      memory_t occupied = ((uint64_t)pages - now.base.free_pages) * kb;
++      /* The allocator's per-CPU reserve is free RAM outside the page bitmap. */
++      memory_t reserve = now.base.cached_pages * kb;
++      this->usedMem = occupied > reserve ? occupied - reserve : 0;
++   }
++   for (unsigned i = 0; i < now.base.online_cpus && i < TU_SYSTEM_INFO_CPUS; ++i) {
++      if (!(now.base.cpus[i].valid & this->previous.base.cpus[i].valid & TU_CPU_MODES_VALID))
++         continue;
++      const struct tunix_cpu_times cur = now.times[i], prev = this->previous.times[i];
++      if (cur.user_ns < prev.user_ns || cur.kernel_ns < prev.kernel_ns ||
++          cur.irq_ns < prev.irq_ns || cur.idle_ns < prev.idle_ns)
++         continue;
++      struct tunix_cpu_times delta = {cur.user_ns - prev.user_ns, cur.kernel_ns - prev.kernel_ns,
++                                      cur.irq_ns - prev.irq_ns, cur.idle_ns - prev.idle_ns};
++      this->delta[i + 1] = delta;
++      this->delta[0].user_ns += delta.user_ns;
++      this->delta[0].kernel_ns += delta.kernel_ns;
++      this->delta[0].irq_ns += delta.irq_ns;
++      this->delta[0].idle_ns += delta.idle_ns;
++   }
++   this->previous = now;
+ }
+ 
+ int Machine_getCPUPhysicalCoreID(const Machine* host, unsigned int id) {
+--- a/unsupported/Platform.c
++++ b/unsupported/Platform.c
+@@ -11,6 +11,10 @@
+ #include "unsupported/Platform.h"
+ 
+ #include <math.h>
++#include <signal.h>
++#include <time.h>
++#include <unistd.h>
++#include "UnsupportedMachine.h"
+ 
+ #include "CPUMeter.h"
+ #include "DateTimeMeter.h"
+@@ -29,7 +33,7 @@
+ const ScreenDefaults Platform_defaultScreens[] = {
+    {
+       .name = "Main",
+-      .columns = "PID USER PRIORITY NICE M_VIRT M_RESIDENT STATE PERCENT_CPU PERCENT_MEM TIME Command",
++      .columns = "PID USER NICE M_VIRT M_RESIDENT STATE PERCENT_CPU PERCENT_MEM TIME Command",
+       .sortKey = "PERCENT_CPU",
+    },
+ };
+@@ -37,7 +41,14 @@
+ const unsigned int Platform_numberOfDefaultScreens = ARRAYSIZE(Platform_defaultScreens);
+ 
+ const SignalItem Platform_signals[] = {
+-   { .name = " 0 Cancel",    .number =  0 },
++   { .name = " 0 Cancel", .number = 0 },
++   { .name = "SIGHUP", .number = SIGHUP },
++   { .name = "SIGINT", .number = SIGINT },
++   { .name = "SIGKILL", .number = SIGKILL },
++   { .name = "SIGTERM", .number = SIGTERM },
++   { .name = "SIGCONT", .number = SIGCONT },
++   { .name = "SIGSTOP", .number = SIGSTOP },
++
+ };
+ 
+ const unsigned int Platform_numberOfSignals = ARRAYSIZE(Platform_signals);
+@@ -87,7 +98,7 @@
+    NULL
+ };
+ 
+-static const char Platform_unsupported[] = "unsupported";
++
+ 
+ bool Platform_init(void) {
+    /* no platform-specific setup needed */
+@@ -104,13 +115,14 @@
+ }
+ 
+ int Platform_getUptime(void) {
+-   return 0;
++   struct timespec now;
++   return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? (int)now.tv_sec : -1;
+ }
+ 
+ void Platform_getLoadAverage(double* one, double* five, double* fifteen) {
+-   *one = 0;
+-   *five = 0;
+-   *fifteen = 0;
++   *one = NAN;
++   *five = NAN;
++   *fifteen = NAN;
+ }
+ 
+ pid_t Platform_getMaxPid(void) {
+@@ -118,20 +130,27 @@
+ }
+ 
+ double Platform_setCPUValues(Meter* this, unsigned int cpu) {
+-   (void) cpu;
++   const UnsupportedMachine* host = (const UnsupportedMachine*)this->host;
++   if (cpu > TU_SYSTEM_INFO_CPUS) return NAN;
++   const struct tunix_cpu_times t = host->delta[cpu];
++   double total = (double)t.user_ns + t.kernel_ns + t.irq_ns + t.idle_ns;
+ 
+    double* v = this->values;
+    v[CPU_METER_FREQUENCY] = NAN;
+    v[CPU_METER_TEMPERATURE] = NAN;
+ 
+-   this->curItems = 1;
+-
+-   return 0.0;
++   this->curItems = 4;
++   v[CPU_METER_NORMAL] = total ? 100.0 * t.user_ns / total : NAN;
++   v[CPU_METER_KERNEL] = total ? 100.0 * t.kernel_ns / total : NAN;
++   v[CPU_METER_IRQ] = total ? 100.0 * t.irq_ns / total : NAN;
++   return v[CPU_METER_NORMAL] + v[CPU_METER_KERNEL] + v[CPU_METER_IRQ];
+ }
+ 
+ void Platform_setMemoryValues(Meter* this) {
+    double* v = this->values;
+-   v[MEMORY_CLASS_USED] = NAN;
++   const UnsupportedMachine* host = (const UnsupportedMachine*)this->host;
++   this->total = host->super.totalMem;
++   v[MEMORY_CLASS_USED] = host->usedMem;
+    v[MEMORY_CLASS_CACHED] = NAN;
+ 
+    this->curItems = 2;
+@@ -152,8 +171,8 @@
+ }
+ 
+ void Platform_getFileDescriptors(double* used, double* max) {
+-   *used = 1337;
+-   *max = 4711;
++   *used = NAN;
++   *max = NAN;
+ }
+ 
+ bool Platform_getDiskIO(DiskIOData* data) {
+@@ -172,9 +191,10 @@
+ }
+ 
+ void Platform_getHostname(char* buffer, size_t size) {
+-   String_safeStrncpy(buffer, Platform_unsupported, size);
++   if (gethostname(buffer, size) != 0)
++      String_safeStrncpy(buffer, "?", size);
+ }
+ 
+ const char* Platform_getRelease(void) {
+-   return Platform_unsupported;
+-}
++   return "Tunix";
++}

@@ -10,6 +10,7 @@ extern "C" {
 /** Clear bytes even when subsequent ordinary reads are optimized away. */
 void explicit_bzero(void*, size_t);
 char* strerror(int);
+char* strsignal(int);
 /** POSIX integer-returning form; never the GNU pointer-returning variant. */
 int strerror_r(int, char*, size_t);
 /** GNU extension: memcpy semantics, returning destination + count. */

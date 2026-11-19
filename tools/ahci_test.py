@@ -151,7 +151,7 @@ def exercise_busybox(qmp, serial):
 
 
 def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutils=False,
-                       utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False, toolchain=False, native_build=False, native_product=None, dg_run=False, maintainer=False, compiler_install=False, rebuilt_ed=False):
+                       utilities=False, utilities_benchmark=False, bash=False, pipe_benchmark=False, toolchain=False, native_build=False, native_product=None, htop=False, dg_run=False, maintainer=False, compiler_install=False, rebuilt_ed=False):
     """Execute installed SDK programs through real shell input; never on Linux."""
     commands = [('sdk-launch', 'SDK image startup:')] if benchmark else [
         ('sdk-smoke', 'SDK shared libc TLS fork IFUNC module passed'),
@@ -160,6 +160,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         ('sdk-reclaim', 'SDK image reclaim execution fork pins reload passed'),
         ('sdk-compression', 'SDK compressed paging execution fork roundtrip passed'),
     ]
+    if htop:
+        commands = [('htop-test', 'htop native PTY qualification passed')]
     if native_build:
         commands = [('native-build', 'GNU native compiler and LTO archive passed')]
     if rebuilt_ed:
@@ -487,7 +489,7 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark:
+        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop:
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -507,7 +509,7 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark:
+                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop:
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -604,7 +606,7 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
-                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark) and 'clock: common source=validated-TSC' not in text:
+                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop) and 'clock: common source=validated-TSC' not in text:
                                     raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
@@ -616,6 +618,8 @@ def run(args):
                                 elif args.storage_tools:
                                     import storage_fixture
                                     observed = storage_fixture.exercise(qmp, serial)
+                                elif args.htop:
+                                    observed = exercise_sdk_shell(qmp, serial, htop=True)
                                 elif args.wave7_tools:
                                     import wave7_fixture
                                     observed = wave7_fixture.exercise(qmp, serial, uefi=args.uefi)
@@ -659,7 +663,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.rebuilt_ed and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.rebuilt_ed and not args.htop and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
@@ -934,6 +938,7 @@ if __name__ == '__main__':
     parser.add_argument('--rebuilt-ed', action='store_true')
     parser.add_argument('--native-build', action='store_true')
     parser.add_argument('--toolchain-probes', action='store_true')
+    parser.add_argument('--htop', action='store_true')
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
@@ -984,7 +989,7 @@ if __name__ == '__main__':
         parser.error('custom build CPU counts require a native build guest')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
-    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.wave7_tools or args.storage_tools or args.tpkg_tools
+    args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.htop or args.wave7_tools or args.storage_tools or args.tpkg_tools
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
     if len(args.vcpu_pins) != 2:

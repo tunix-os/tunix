@@ -470,3 +470,18 @@ backed by resident RAM after a peer refault. Shared/fork aliases are counted per
 space, not as unique compressed physical storage. `top` shows PAGED-KiB and a
 separate global compressed-pool summary; [owned pages](vm-pages.md) explains the
 physical/logical accounting. V1/v2/v3 layouts and validity rules are unchanged.
+
+### htop
+
+The demo includes htop 3.5.3 with the narrow ncurses ABI. Its process table uses
+v3 batches. Per-process CPU percentages compare scheduled time across two
+samples of the same incarnation. Each logical CPU meter uses deltas of the v2
+user, kernel, IRQ and idle counters. RSS is resident mapped RAM. The memory
+meter excludes free pages in the allocator's per-CPU reserves. Load averages,
+disk swap accounting and priority changes have no native htop backend. Signal
+delivery uses the caller's ordinary process permissions.
+
+On the 9950X, `make -j32 test-htop` builds a disposable guest and runs the
+monitor with UID 1000 on a PTY. It exercises resize, CPU sort and filtering and
+reports aggregate child CPU time for five refreshes each of top and htop.
+The guest serial and CPU placement report are under `build/ports-vm/sdk-results`.
