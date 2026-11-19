@@ -199,26 +199,45 @@ void grow_index(unsigned pages) { // pool_growth held, allocation outside IRQ ex
     }
 }
 
+// Retired descriptors can retain real RAM. Reuse their resident-list
+// links while they have no object. Only the index coordinator changes this list.
+Entry* reusable = nullptr;
+
 void remove(Entry& entry) { // index_lock held
-    if (!entry.object)
-        return;
-    auto** link = &head(bucket(entry.object, entry.page));
-    while (*link != &entry) {
-        if (!*link)
-            debug::panic("cache", "missing indexed page");
-        link = &(*link)->next;
+    if (entry.object) {
+        auto** link = &head(bucket(entry.object, entry.page));
+        while (*link != &entry) {
+            if (!*link)
+                debug::panic("cache", "missing indexed page");
+            link = &(*link)->next;
+        }
+        *link = entry.next;
+        entry.next = nullptr;
+        if (entry.object->kind == Kind::data)
+            --data_resident;
     }
-    *link = entry.next;
-    entry.next = nullptr;
+    auto& first = entry.object ? entry.object->resident_head : reusable;
     if (entry.previous_resident)
         entry.previous_resident->next_resident = entry.next_resident;
-    else
-        entry.object->resident_head = entry.next_resident;
+    else if (first == &entry)
+        first = entry.next_resident;
     if (entry.next_resident)
         entry.next_resident->previous_resident = entry.previous_resident;
     entry.previous_resident = entry.next_resident = nullptr;
-    if (entry.object->kind == Kind::data)
-        --data_resident;
+}
+
+// The old key and any dirty version are retired. A canceled read can still
+// hold its completion pin. Selection and reclaim both wait for its release.
+void retire_entry(Entry& entry) {
+    remove(entry);
+    entry.object = nullptr;
+    entry.initialized = false;
+    if (entry.frame) {
+        entry.next_resident = reusable;
+        if (reusable)
+            reusable->previous_resident = &entry;
+        reusable = &entry;
+    }
 }
 
 bool dirty(const Entry& entry) {
@@ -459,8 +478,15 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
         }
         while (scans) {
             --scans;
-            const auto slot = cursor % selection_limit;
-            cursor = slot + 1;
+            // Namespace churn and unlink can retire entire files. Prefer their
+            // already-backed descriptors before growing another working set.
+            // A concurrent shrink fences new admissions below selection_limit.
+            const bool reuse = reusable && !reusable->pins && reusable->slot < selection_limit &&
+                               (object.kind != Kind::data ||
+                                data_resident < page_budget - metadata_reserve);
+            const auto slot = reuse ? reusable->slot : cursor % selection_limit;
+            if (!reuse)
+                cursor = slot + 1;
             auto& entry = entries[slot];
             if (object.kind == Kind::data && slot < metadata_reserve)
                 continue;
@@ -499,7 +525,8 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
                 ghost = {};
                 bump(refaults);
             }
-            hand = (slot + 1) % page_budget;
+            if (!reuse)
+                hand = (slot + 1) % page_budget;
             entry.referenced = true;
             retired = entry.object;
             remove(entry);
@@ -821,8 +848,7 @@ void ReadBatch::finish(bool publish) {
             // request was in flight. Never erase their residency on cancellation.
             if (!entry->initialized && entry->pins == 1) {
                 retired[i] = entry->object;
-                remove(*entry);
-                entry->object = nullptr;
+                retire_entry(*entry);
             }
         }
     }
@@ -1228,9 +1254,7 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
         auto retire = [&](Entry& entry) {
             if (dirty(entry))
                 clean(entry);
-            remove(entry);
-            entry.object = nullptr;
-            entry.initialized = false;
+            retire_entry(entry);
             ++retired;
         };
         if (count <= 64) {
@@ -1701,9 +1725,7 @@ long freeze(Object& object) {
             object.readahead = {};
             while (object.resident_head) {
                 auto& entry = *object.resident_head;
-                remove(entry);
-                entry.object = nullptr;
-                entry.initialized = false;
+                retire_entry(entry);
                 ++retired;
             }
         }
@@ -1750,9 +1772,7 @@ long retire_clean(Object& object, uint64_t publish, bool releasing) {
         object.readahead = {};
         while (object.resident_head) {
             auto& entry = *object.resident_head;
-            remove(entry);
-            entry.object = nullptr;
-            entry.initialized = false;
+            retire_entry(entry);
             ++retired;
         }
     }

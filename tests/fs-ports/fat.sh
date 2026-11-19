@@ -26,6 +26,7 @@ for casefile in ./*.mkfs ./*.fsck ./*.label; do
         status=$?
         if [ "$casefile" != ./check-huge.fsck ] || [ "$status" != 1 ]; then
             echo "Upstream failure in $casefile (status $status)" >&2
+            /bin/sysctl vm.physical_pages vm.free_pages vm.cache_frames vm.cache_dirty vm.cache_evictions
             exit 1
         fi
         xfail=$((xfail + 1))

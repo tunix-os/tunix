@@ -53,6 +53,11 @@ still fences the device, including when no dirty pages remain.
 Non-EAGAIN write/fence failures poison the backing and retain its pages. Failed
 reads do not poison the medium. No timeout or peer death proves DMA retirement.
 
+After invalidation, unpinned descriptors with a backing frame join a reusable
+list. The next cache miss can use that RAM immediately. Repeated scans of
+short-lived files therefore consume space in proportion to the live working
+set. Pressure reclaim can also return these frames to the physical allocator.
+
 Only clean, unpinned, nonfailed entries may be directly replaced or reclaimed. Anonymous
 memory, shared-memory objects, service mappings and MMIO are not candidates for
 this file-cache reclaim. Managed file entries bypass generic victim selection. The owner callback runs

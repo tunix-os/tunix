@@ -320,6 +320,15 @@ void self_test() {
     fail_next_descriptor_allocation();
     require(configure(256) == -TU_ENOMEM && statistics().budget == capacity);
     require(!configure(256) && !statistics().frames);
+    // A succession of retired names needs only one backing frame. Refill it
+    // from the new key each time, including after the replacement clock wraps.
+    for (unsigned i = 0; i < 2 * budget(); ++i) {
+        require(!acquire(object, i, page) && page.data()[0] == uint8_t(backing.value + i));
+        page.reset();
+        require(!invalidate(object, i, 1) && metric(4) == 1);
+    }
+    reclaim(maximum_capacity);
+    require(!metric(4));
     const auto frames_before = memory::pages.free_pages();
     for (unsigned i = 0; i < 200; ++i) {
         require(!acquire(object, i, page));
