@@ -770,15 +770,20 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            raw = (args.output / (label + '.ext2.raw')).resolve()
-                            with path.open('rb') as disk, raw.open('wb') as volume:
-                                disk.seek(2048 * 512)
-                                shutil.copyfileobj(disk, volume, 1024 * 1024)
+                            if args.native_product == 'cmake':
+                                # e2fsprogs accepts an offset IO option. Inspect the
+                                # stopped multi-GiB scratch image in place.
+                                raw = str(path) + '?offset=' + str(2048 * 512)
+                            else:
+                                raw = (args.output / (label + '.ext2.raw')).resolve()
+                                with path.open('rb') as disk, raw.open('wb') as volume:
+                                    disk.seek(2048 * 512)
+                                    shutil.copyfileobj(disk, volume, 1024 * 1024)
                             if args.mount_fs:
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
                                 mount_fixture.verify(path, args.output)
-                            if args.profile == 'root':
+                            if args.profile == 'root' and args.native_product != 'cmake':
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
@@ -870,6 +875,8 @@ def run(args):
                         tpkg_fixture.verify(root, checkpointed=True)
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
+                elif args.native_product == 'cmake':
+                    detail = 'native CMake build and CTest, clean shutdown and independent e2fsck'
                 elif args.profile in ('ext2-write','root'):
                     detail = ('unsynced VM stop, synchronized baseline intact before/after fsck repair'
                               if args.fsbench_crash else
