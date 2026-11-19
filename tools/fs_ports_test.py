@@ -164,8 +164,12 @@ def check_install(args, work, vm, scratch, sector, part, token):
     subprocess.run(['mdir', '-i', part, '::/EFI/BOOT/BOOTX64.EFI'], check=True)
     # Remove the source namespace and bootstrap IDE disk. Fresh OVMF variables
     # force firmware to find the removable boot path on the installation itself.
+    # Run one entry point from each port using the installed loader and DSOs.
+    # Only the newly populated ext2 root contains this boot's random token.
     boot(args, work, vm / 'installed-only.serial', [(scratch, sector)],
-         'cat /etc/installed-wave9', token)
+         'export PATH=/usr/sbin:/usr/bin:/sbin:/bin; '
+         'cmake --version && ctest --version && htop --version && fatlabel --version && '
+         'e2fsck -V && grub-install --version && cat /etc/installed-wave9', token)
 
 
 def main():

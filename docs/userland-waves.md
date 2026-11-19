@@ -8,7 +8,8 @@ archive/text tools, terminal libraries/zsh and Vim waves. The implementation con
 | 6 | [Implemented TLS/HTTPS ports](https-ports.md): OpenSSL, certificate trust, curl/libcurl and GNU wget |
 | 6.5 | Local users/groups, authentication, login sessions and account-switching policy |
 | 7 | Selected util-linux libraries/tools including fdisk/cfdisk, upstream less and GNU ed |
-| 8 (proposed) | @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain" |
+| 8 | @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain" |
+| 9 | Native CMake/CTest, htop, FAT32 and ext2 utilities, and GRUB for x86-64 UEFI |
 
 Keep Tunix's native mount/umount/df and hardware queries where their interfaces
 already meet the need. New ports use the existing pinned-source SDK workflow.
@@ -54,6 +55,13 @@ maintained forks. Native CPU/CET/IFUNC policy and the Make jobserver remain inta
 All 9950X builds use -j32. Native N100 qualification remains deferred until requested.
 
 ## Wave 9 — native development and installation tools
+
+The demo ext2 root ships CMake 4.5.0, htop 3.5.3, dosfstools 4.2,
+e2fsprogs 1.47.4 and GRUB 2.14. Development tools and htop are in
+`/usr/bin`. Filesystem administration tools and `grub-install` are in
+`/usr/sbin`. To keep the exact package set for a future build, run
+`make -j32 demo-prebuilts`. Use `make -j32 demo-offline` to boot a fresh
+root from that saved package lock.
 
 | Stage | Demo component | Qualification |
 | --- | --- | --- |

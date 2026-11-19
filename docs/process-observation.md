@@ -485,3 +485,5 @@ On the 9950X, `make -j32 test-htop` builds a disposable guest and runs the
 monitor with UID 1000 on a PTY. It exercises resize, CPU sort and filtering and
 reports aggregate child CPU time for five refreshes each of top and htop.
 The guest serial and CPU placement report are under `build/ports-vm/sdk-results`.
+In a four-vCPU demo guest, a single busy thread with a touched 32 MiB array
+showed 99.9–100.0% CPU and 33,072 KiB resident in htop.
