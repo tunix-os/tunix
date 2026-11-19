@@ -280,3 +280,13 @@ gnu-libtool: gnu-perl
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/libtool-build" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/libtool-build.lock"
 	+$(PYTHON) tools/toolchain_native_port.py libtool "$(BUILD_DIR)" "$(GNU_DEV_DIR)/libtool-build/ports-root" "$(GNU_DEV_DIR)/libtool-build.lock"
 	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/ports.py build --port libtool --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+
+# Exercise the native compiler and CMake together as an ordinary guest user.
+# The test has its own package lock and never replaces the demo selection.
+.PHONY: test-cmake
+test-cmake: sdk
+	@mkdir -p "$(GNU_DEV_DIR)/cmake"
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock" $(GNU_DEV_PORTS) cmake libarchive zstd gzip
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/cmake" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/cmake/ports-root" --cmake-source

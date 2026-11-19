@@ -68,6 +68,7 @@ def _export(build, output, cc, ar, ranlib):
                                      for tool, command in [('ld', metadata['ld']), ('ar', ar), ('ranlib', ranlib),
                                                            ('nm', 'nm'), ('strip', 'strip'), ('readelf', 'readelf')]}
         (stage / 'sdk.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        shutil.copytree(root / 'tools/cmake', stage / 'cmake')
         commands = stage / 'bin'
         commands.mkdir()
         shutil.copyfile(root / 'tools/sdk_tool.py', commands / 'sdk-tool')

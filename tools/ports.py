@@ -475,6 +475,14 @@ class Ports:
         if 'TUNIX_CC' in os.environ:
             sdk_tools['cc'] = os.environ['TUNIX_CC']
         tool_inputs = {'HOST_CC': host_cc, **sdk_tools}
+        if recipe.get('cxx'):
+            # Use a matched pair: mixing the C SDK wrapper and target G++
+            # makes CMake propagate host GCC's implicit search paths to C++.
+            target = sdk['profile']['target']
+            for role, suffix in [('CROSS_CC', 'gcc'), ('CROSS_CXX', 'g++')]:
+                name_on_path = target + '-' + suffix
+                tool_inputs[role] = (os.environ.get('TUNIX_' + role) or shutil.which(name_on_path)
+                                     or str(ROOT / 'build/gnu-cross/prefix/bin' / name_on_path))
         for role, command in tool_inputs.items():
             words = shlex.split(command)
             path = shutil.which(words[0]) if words else None
@@ -589,8 +597,15 @@ class Ports:
         elif system == 'cmake':
             # Cross-configure with the SDK, and search for headers and
             # libraries only in the isolated dependency view.
-            run(['cmake', '-S', str(source), '-B', '.', '-G', 'Unix Makefiles',
-                 '-DCMAKE_SYSTEM_NAME=Tunix', '-DCMAKE_SYSTEM_PROCESSOR=x86_64',
+            cxx_args = []
+            if recipe.get('cxx'):
+                for role, language in [('CROSS_CC', 'C'), ('CROSS_CXX', 'CXX')]:
+                    compiler = tool_inputs[role]['path']
+                    if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
+                        raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
+                    cxx_args.append('-DCMAKE_' + language + '_COMPILER=' + compiler)
+            run(['cmake', '-S', str(source), '-B', '.', '-G', 'Unix Makefiles', *cxx_args,
+                 '-DCMAKE_TOOLCHAIN_FILE=' + str(view / 'cmake/tunix-toolchain.cmake'),
                  '-DCMAKE_AR=' + str(view / 'bin' / environment['AR']),
                  '-DCMAKE_RANLIB=' + str(view / 'bin' / environment['RANLIB']),
                  '-DCMAKE_FIND_ROOT_PATH=' + environment['TUNIX_SYSROOT'],

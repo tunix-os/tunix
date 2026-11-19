@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "name": "cmake",
+  "package_version": "4.5.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0.tar.gz",
+    "sha256": "424352d6133e8455e020da787008e8dc67abb18820af3532572ab35657e49213"
+  },
+  "build_system": "cmake",
+  "runtime_dependencies": [
+    "libstdcxx",
+    "libgcc",
+    "libm",
+    "curl",
+    "zlib"
+  ],
+  "host_tools": [
+    "cmake",
+    "make",
+    "gcc",
+    "patch",
+    "install",
+    "cp"
+  ],
+  "configure_args": [
+    "-DBUILD_TESTING=OFF",
+    "-DBUILD_CursesDialog=OFF",
+    "-DCMAKE_USE_SYSTEM_CURL=ON",
+    "-DCMAKE_USE_SYSTEM_LIBARCHIVE=ON",
+    "-DCMAKE_USE_SYSTEM_ZLIB=ON",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_HAVE_LIBC_PTHREAD=1",
+    "-DCMAKE_Fortran_COMPILER=NOTFOUND",
+    "-DCMAKE_CXX_FLAGS=-D_GLIBCXX_USE_C99_STDIO=1"
+  ],
+  "cxx": true,
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE.rst",
+      "{destdir}/usr/share/licenses/cmake/LICENSE.rst"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/Licenses",
+      "{destdir}/usr/share/licenses/cmake/"
+    ],
+    [
+      "install",
+      "-m644",
+      "{source}/CONTRIBUTORS.rst",
+      "{destdir}/usr/share/licenses/cmake/"
+    ]
+  ],
+  "build_dependencies": [
+    "libarchive",
+    "zstd"
+  ]
+}

@@ -1,0 +1,126 @@
+--- a/Utilities/cmlibuv/include/uv/unix.h
++++ b/Utilities/cmlibuv/include/uv/unix.h
+@@ -71,7 +71,7 @@
+ # include "bsd.h"
+ #elif defined(__CYGWIN__) || \
+       defined(__MSYS__)   || \
+-      defined(__HAIKU__)  || \
++      defined(__tunix__)  || defined(__HAIKU__) || \
+       defined(__QNX__)    || \
+       defined(__GNU__)
+ # include "posix.h"
+--- a/Utilities/cmlibuv/CMakeLists.txt
++++ b/Utilities/cmlibuv/CMakeLists.txt
+@@ -319,6 +319,11 @@
+     )
+ endif()
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "Tunix")
++  list(APPEND uv_sources src/unix/posix-hrtime.c src/unix/posix-poll.c
++    src/unix/no-fsevents.c src/unix/no-proctitle.c)
++endif()
++
+ if(CMAKE_SYSTEM_NAME STREQUAL "QNX")
+   list(APPEND uv_headers
+     include/uv/posix.h
+--- a/Utilities/cmlibuv/src/unix/fs.c
++++ b/Utilities/cmlibuv/src/unix/fs.c
+@@ -76,7 +76,7 @@
+ #elif defined(__sun)      || \
+       defined(__MVS__)    || \
+       defined(__NetBSD__) || \
+-      defined(__HAIKU__)  || \
++      defined(__tunix__) || defined(__HAIKU__) || \
+       defined(__QNX__)
+ # include <sys/statvfs.h>
+ #else
+@@ -723,7 +723,7 @@
+ #if defined(__sun)      || \
+     defined(__MVS__)    || \
+     defined(__NetBSD__) || \
+-    defined(__HAIKU__)  || \
++    defined(__tunix__) || defined(__HAIKU__) || \
+     defined(__QNX__)
+   struct statvfs buf;
+ 
+--- a/Utilities/cmlibuv/src/unix/process.c
++++ b/Utilities/cmlibuv/src/unix/process.c
+@@ -981,7 +981,9 @@
+   sigdelset(&signewset, SIGSEGV);
+   sigdelset(&signewset, SIGBUS);
+   sigdelset(&signewset, SIGILL);
++#ifdef SIGSYS
+   sigdelset(&signewset, SIGSYS);
++#endif
+   sigdelset(&signewset, SIGABRT);
+   if (pthread_sigmask(SIG_BLOCK, &signewset, &sigoldset) != 0)
+     abort();
+--- a/Utilities/cmlibuv/src/unix/loop.c
++++ b/Utilities/cmlibuv/src/unix/loop.c
+@@ -231,9 +231,13 @@
+   if (option != UV_LOOP_BLOCK_SIGNAL)
+     return UV_ENOSYS;
+ 
++#ifndef SIGPROF
++  return UV_ENOSYS;
++#else
+   if (va_arg(ap, int) != SIGPROF)
+     return UV_EINVAL;
+ 
+   loop->flags |= UV_LOOP_BLOCK_SIGPROF;
+   return 0;
+-}
++#endif
++}
+--- a/Utilities/cmlibuv/src/unix/thread.c
++++ b/Utilities/cmlibuv/src/unix/thread.c
+@@ -898,7 +898,7 @@
+ }
+ 
+ #if defined(_AIX) || defined(__MVS__) || defined(__PASE__) || \
+-    defined(SUNOS_NO_PTHREAD_NAME)
++    defined(SUNOS_NO_PTHREAD_NAME) || defined(__tunix__)
+ int uv__thread_setname(const char* name) {
+   return UV_ENOSYS;
+ }
+@@ -940,7 +940,7 @@
+     defined(_AIX) || \
+     defined(__MVS__) || \
+     defined(__PASE__) || \
+-    defined(SUNOS_NO_PTHREAD_NAME)
++    defined(SUNOS_NO_PTHREAD_NAME) || defined(__tunix__)
+ int uv__thread_getname(uv_thread_t* tid, char* name, size_t size) {
+   return UV_ENOSYS;
+ }
+--- a/Source/kwsys/ProcessUNIX.c
++++ b/Source/kwsys/ProcessUNIX.c
+@@ -63,6 +63,7 @@
+ #include <stdlib.h>    /* malloc, free */
+ #include <string.h>    /* strdup, strerror, memset */
+ #include <sys/stat.h>  /* open mode */
++#include <sys/select.h>
+ #include <sys/time.h>  /* struct timeval */
+ #include <sys/types.h> /* pid_t, fd_set */
+ #include <sys/wait.h>  /* waitpid */
+--- a/Source/kwsys/SystemInformation.cxx
++++ b/Source/kwsys/SystemInformation.cxx
+@@ -193,7 +193,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ 
+-#include <memory.h>
++#include <string.h>
+ 
+ #if defined(_MSC_VER) && (_MSC_VER >= 1300) && !defined(_WIN64) &&            \
+   !defined(__clang__)
+--- a/Utilities/cmjsoncpp/include/json/config.h
++++ b/Utilities/cmjsoncpp/include/json/config.h
+@@ -67,7 +67,7 @@
+                                               const char* format, ...);
+ #define jsoncpp_snprintf msvc_pre1900_c99_snprintf
+ #else
+-#define jsoncpp_snprintf std::snprintf
++#define jsoncpp_snprintf ::snprintf
+ #endif
+ 
+ // If JSON_NO_INT64 is defined, then Json only support C++ "int" type for

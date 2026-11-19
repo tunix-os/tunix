@@ -173,7 +173,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     if maintainer:
         commands = [('native-build', 'GNU native Autotools suite passed')]
     if native_product:
-        product = {'perl': 'Perl', 'libtool': 'Libtool'}[native_product]
+        product = {'perl': 'Perl', 'libtool': 'Libtool', 'cmake': 'CMake'}[native_product]
         commands = [('native-build', f'GNU native {product} build passed')]
     if toolchain:
         commands = [('gnu-dynamic', 'GNU cross target passed'), ('gnu-static', 'GNU cross target passed'),
@@ -203,7 +203,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        deadline = time.monotonic() + (3600 if native_product else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if native_product else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         while time.monotonic() < deadline:
@@ -717,7 +717,22 @@ def run(args):
                     hardware = readback(qmp, qtest)
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
-                # Kill without graceful QEMU shutdown to avoid relying on its final flush.
+                if args.native_product == 'cmake':
+                    # Source builds leave unrelated buffered metadata dirty.
+                    # Qualify their installed files across a normal guest shutdown.
+                    from terminal_fixture import Keyboard
+                    qmp_commands(qmp, [('cont', {})])
+                    Keyboard(qmp).type_text('/bin/shutdown\n')
+                    deadline = time.monotonic() + 90
+                    while time.monotonic() < deadline:
+                        if qmp_commands(qmp, [('query-status', {})])[0]['status'] == 'shutdown':
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise RuntimeError('native CMake guest failed to power off')
+                    if b'filesystems frozen and clean; ACPI ' not in serial.read_bytes():
+                        raise RuntimeError('guest omitted its clean filesystem shutdown marker')
+                # Stop the emulator before independent host-side inspection.
                 process.kill()
                 process.wait(timeout=10)
                 for n, path in enumerate(data):
@@ -932,7 +947,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake'))
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')
     parser.add_argument('--rebuilt-ed', action='store_true')

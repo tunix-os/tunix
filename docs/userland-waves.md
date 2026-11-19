@@ -124,3 +124,15 @@ its own ext2 root. Qualify the following pieces independently along the way.
 Upstream references include the [CMake cross-build guide](https://cmake.org/cmake/help/book/mastering-cmake/chapter/Cross%20Compiling%20With%20CMake.html),
 [htop](https://github.com/htop-dev/htop), [dosfstools](https://github.com/dosfstools/dosfstools),
 [e2fsprogs](https://github.com/tytso/e2fsprogs) and the [GRUB installation manual](https://www.gnu.org/software/grub/manual/grub/html_node/Installing-GRUB-using-grub_002dinstall.html).
+
+### Building CMake projects
+
+The demo package supplies CMake 4.5.0, CTest and their matching modules. On
+Tunix, use `cmake -S . -B build -G 'Unix Makefiles'`, then `cmake --build
+build -j 24` on the 24-vCPU development guest. CMake detects the native GCC
+and G++ and can execute configure probes. The host SDK supplies
+`cmake/tunix-toolchain.cmake` for cross builds. It finds target headers and
+libraries in the SDK and finds build tools on the host. C++ ports select a
+matched Tunix cross GCC/G++ pair with `TUNIX_CROSS_CC` and `TUNIX_CROSS_CXX`.
+Use `make -j32 test-cmake` for the native compiler, mixed C/C++ project and
+CMake self-build qualification. The demo uses the packaged binary.

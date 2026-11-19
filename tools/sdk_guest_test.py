@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--build-jobs', type=int, choices=range(2, 33), default=max(2, default_jobs()))
     parser.add_argument('--dg-work', type=Path)
     parser.add_argument('--perl-source', type=Path, help='pinned Perl release for a native build')
+    parser.add_argument('--cmake-source', type=Path, nargs='?', const=Path('.'), help='pinned CMake source for its native rebuild')
     parser.add_argument('--libtool-source', type=Path, help='pinned Libtool release for a native build')
     parser.add_argument('--toolchain-root', type=Path)
     parser.add_argument('--maintainer-tools', action='store_true')
@@ -69,14 +70,21 @@ def main():
         fixtures.append(('tests/toolchain/install-compiler.sh', 'usr/bin/install-compiler'))
     if args.maintainer_tools and (not args.toolchain_root or args.perl_source):
         parser.error('maintainer tools require a maintainer root')
-    if args.perl_source and args.libtool_source:
+    if sum(x is not None for x in (args.perl_source, args.libtool_source, args.cmake_source)) > 1:
         parser.error('select one native product')
-    native_product = 'perl' if args.perl_source else 'libtool' if args.libtool_source else None
+    native_product = 'perl' if args.perl_source else 'libtool' if args.libtool_source else 'cmake' if args.cmake_source else None
+    if args.cmake_source:
+        fixtures.append(("tests/toolchain/cmake-process.cmake", "usr/share/cmake-process-test.cmake"))
     if native_product:
         import hashlib
-        release = args.perl_source or args.libtool_source
+        release = args.perl_source or args.libtool_source or args.cmake_source
         port = Path('ports') / native_product
         checksum = json.loads((port / 'package.json').read_text())['source']['sha256']
+        if args.cmake_source == Path('.'):
+            from port_sources import fetch_file
+            release = build / 'distfiles' / (checksum + '.tar')
+            source = json.loads((port / 'package.json').read_text())['source']
+            fetch_file(source['url'], release, checksum)
         with release.open('rb') as stream:
             if not args.toolchain_root or checksum != hashlib.file_digest(stream, 'sha256').hexdigest():
                 parser.error('native build requires a compiler root and the pinned release')
@@ -182,7 +190,7 @@ def main():
         root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=args.toolchain_root or (None if args.toolchain_probes or args.dg_work else build / 'ports-root'),
                           fixture_files=fixtures,
-                          size_mb=3072 if native_product else 1024 if args.toolchain_root else 512 if args.terminal_tools or args.vim else 256)
+                          size_mb=12288 if args.cmake_source else 3072 if native_product else 1024 if args.toolchain_root else 512 if args.terminal_tools or args.vim else 256)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
                     '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),
@@ -197,7 +205,7 @@ def main():
                     *(['--maintainer-tools'] if args.maintainer_tools else []),
                     *(['--compiler-install'] if args.compiler_install else []),
                     *(['--native-build', '--build-cpus', str(args.build_jobs), '--memory-mib',
-                       str(max(2048, 256 * args.build_jobs))] if args.toolchain_root else []),
+                       str(max(2048, (768 if args.cmake_source else 256) * args.build_jobs))] if args.toolchain_root else []),
                     *(['--toolchain-probes'] if args.toolchain_probes else []),
                     *(['--utilities'] if args.utilities else []),
                     *(['--bash-tools'] if args.bash_tools else []),

@@ -32,6 +32,7 @@ int vsprintf(char*, const char*, va_list);
 /** C/POSIX string scanning, including field widths, scansets and %m allocation.
  * Locale-sensitive conversions currently use the C/POSIX character repertoire. */
 int sscanf(const char*, const char*, ...);
+int vscanf(const char*, va_list);
 int vsscanf(const char*, const char*, va_list);
 int vfscanf(FILE*, const char*, va_list);
 int fscanf(FILE*, const char*, ...);

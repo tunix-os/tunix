@@ -1,0 +1,11 @@
+--- a/libuuid/src/gen_uuid.c
++++ b/libuuid/src/gen_uuid.c
+@@ -142,7 +142,7 @@
+  */
+ static int get_node_id(unsigned char *node_id)
+ {
+-#ifdef HAVE_NET_IF_H
++#if defined(HAVE_NET_IF_H) && defined(SIOCGIFCONF)
+ 	int		sd;
+ 	struct ifreq	ifr, *ifrp;
+ 	struct ifconf	ifc;

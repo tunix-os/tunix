@@ -1,0 +1,15 @@
+--- a/Source/Modules/CMakeBuildUtilities.cmake
++++ b/Source/Modules/CMakeBuildUtilities.cmake
+@@ -264,6 +264,12 @@
+       IMPORTED_LOCATION "${LibArchive_LIBRARIES}"
+       INTERFACE_INCLUDE_DIRECTORIES "${LibArchive_INCLUDE_DIRS}")
+   endif ()
++  if(CMAKE_SYSTEM_NAME STREQUAL "Tunix" AND LibArchive_LIBRARY MATCHES "[.]a$")
++    # Tunix's static libarchive uses the separately packaged zstd codec.
++    find_library(Tunix_ZSTD_LIBRARY NAMES zstd REQUIRED)
++    set_property(TARGET LibArchive::LibArchive APPEND PROPERTY
++      INTERFACE_LINK_LIBRARIES "${Tunix_ZSTD_LIBRARY}")
++  endif()
+   set(CMake_TEST_LibArchive_VERSION ${LibArchive_VERSION})
+ else()
+   set(DONT_FAIL_ON_CRC_ERROR OFF)

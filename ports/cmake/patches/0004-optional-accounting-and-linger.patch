@@ -1,0 +1,32 @@
+--- a/Utilities/cmlibuv/src/unix/tcp.c
++++ b/Utilities/cmlibuv/src/unix/tcp.c
+@@ -401,6 +401,9 @@
+ 
+ int uv_tcp_close_reset(uv_tcp_t* handle, uv_close_cb close_cb) {
+   int fd;
++#ifndef SO_LINGER
++  return UV_ENOTSUP;
++#else
+   struct linger l = { 1, 0 };
+ 
+   /* Disallow setting SO_LINGER to zero due to some platform inconsistencies */
+@@ -421,6 +424,7 @@
+ 
+   uv_close((uv_handle_t*) handle, close_cb);
+   return 0;
++#endif
+ }
+ 
+ 
+--- a/Source/kwsys/SystemInformation.cxx
++++ b/Source/kwsys/SystemInformation.cxx
+@@ -961,7 +961,9 @@
+     return false;
+   }
+   usage = SystemInformation::ProcessResourceUsage{};
++#ifndef __tunix__
+   usage.ru_maxrss = rusage.ru_maxrss;
++#endif
+ #  if defined(__APPLE__)
+   // Apple platforms report bytes.  Convert to KiB.
+   usage.ru_maxrss /= 1024;

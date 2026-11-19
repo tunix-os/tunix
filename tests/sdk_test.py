@@ -25,6 +25,15 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
     source = directory / 'main.c'
     source.write_text('#ifdef __linux__\n#error host target\n#endif\n#if __STDC_HOSTED__ != 1\n#error SDK clients need builtin optimizations\n#endif\n'
                       '#include <stdio.h>\nint main(void) { puts("SDK"); return 0; }\n')
+    (directory / 'CMakeLists.txt').write_text(
+        'cmake_minimum_required(VERSION 3.20)\nproject(probe C)\n'
+        'if(NOT UNIX OR NOT CMAKE_CROSSCOMPILING OR NOT CMAKE_SYSTEM_NAME STREQUAL "Tunix")\n'
+        '  message(FATAL_ERROR "missing Tunix cross platform")\nendif()\nadd_executable(probe main.c)\n')
+    obj = directory / 'cmake-obj'
+    subprocess.run(['cmake', '-S', directory, '-B', obj, '-G', 'Unix Makefiles',
+                    '-DCMAKE_TOOLCHAIN_FILE=' + str(sdk / 'cmake/tunix-toolchain.cmake')], check=True)
+    subprocess.run(['cmake', '--build', obj], check=True)
+    assert '/lib/ld-tunix.so' in subprocess.check_output(['readelf', '-lW', obj / 'probe'], text=True)
     environment = os.environ.copy()
     environment['CPATH'] = '/usr/include'
     environment['LIBRARY_PATH'] = '/usr/lib'

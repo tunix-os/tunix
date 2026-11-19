@@ -532,6 +532,10 @@ int fscanf(FILE* file, const char* format, ...) {
     return result;
 }
 
+int vscanf(const char* format, va_list args) {
+    return vfscanf(stdin, format, args);
+}
+
 int scanf(const char* format, ...) {
     va_list args;
     va_start(args, format);

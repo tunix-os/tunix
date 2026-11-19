@@ -1,3 +1,5 @@
+#include <net/if.h>
+#include <string.h>
 #include <fcntl.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
@@ -719,6 +721,62 @@ int tunix_network_management_open(unsigned rights) {
 
 int tunix_network_management(int descriptor, tunix_net_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 10, pointer(message), descriptor);
+}
+
+// Inspect the caller's selected provider on each lookup. Interface IDs from
+// a previous provider incarnation must never become a process-global cache.
+static int interface_record(const char* name, unsigned index, tunix_net_record* result) {
+    tunix_net_message query{};
+    query.version = 1;
+    query.size = sizeof(query);
+    query.operation = TU_NET_SNAPSHOT;
+    int fd = tunix_network_management_open(TUNIX_NET_INSPECT);
+    if (fd < 0)
+        return -1;
+    const int status = tunix_network_management(fd, &query);
+    int error = status ? errno : ENXIO;
+    if (!status) {
+        for (unsigned i = 0; i < query.count && i < sizeof(query.records) / sizeof(query.records[0]); ++i) {
+            const auto& record = query.records[i];
+            if (record.kind != TU_NET_LINK || !memchr(record.name, 0, sizeof(record.name)))
+                continue;
+            if (name ? strcmp(name, record.name) != 0 : record.interface_id != index)
+                continue;
+            if (record.interface_id > UINT32_MAX) {
+                error = EOVERFLOW;
+            } else {
+                *result = record;
+                error = 0;
+            }
+            break;
+        }
+    }
+    close(fd);
+    if (error)
+        errno = error;
+    return error ? -1 : 0;
+}
+
+unsigned int if_nametoindex(const char* name) {
+    tunix_net_record link{};
+    if (!name || strnlen(name, IF_NAMESIZE) == IF_NAMESIZE) {
+        errno = ENXIO;
+        return 0;
+    }
+    return interface_record(name, 0, &link) ? 0 : unsigned(link.interface_id);
+}
+
+char* if_indextoname(unsigned int index, char* name) {
+    tunix_net_record link{};
+    static_assert(sizeof(link.name) == IF_NAMESIZE);
+    if (!name || !index) {
+        errno = ENXIO;
+        return nullptr;
+    }
+    if (interface_record(nullptr, index, &link))
+        return nullptr;
+    memcpy(name, link.name, IF_NAMESIZE);
+    return name;
 }
 
 int tunix_resolve_start(const tunix_resolve_query* query) {
