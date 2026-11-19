@@ -11,6 +11,7 @@ include mk/qemu.mk
 include mk/tests.mk
 include mk/docs.mk
 include mk/ports.mk
+include mk/fs-ports.mk
 
 .PHONY: all help clean check-tools
 all: kernel

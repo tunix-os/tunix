@@ -138,3 +138,13 @@ Required MWAITX recorded actual worker/dispatcher hardware attempts with zero
 PAUSE fallback. Affinity reports are retained per service profile. The final
 `review.json` matrix covers the nested-mount rejection and reserved-entry checks;
 `full-host.log`, `regressions.json` and `final.json` retain the other checks.
+
+### Native FAT utilities
+
+`mkfs.fat`, `fsck.fat` and `fatlabel` are supplied by dosfstools. For a
+disposable, unmounted partition, `mkfs.fat -F 32 -s 1 -n TUNIXESP
+tunix:disk1p2` creates a FAT32 volume with one logical sector per cluster.
+Size the volume for at least 65,525 data clusters. A 300-MiB partition works
+with both 512-byte and 4-KiB logical sectors. Use `fsck.fat -n tunix:disk1p2`
+for inspection. Formatting, repair and relabeling request a partition writer
+through storage-srv. Regular file operands use normal VFS permissions.

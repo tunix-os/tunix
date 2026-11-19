@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "dosfstools",
+  "package_version": "4.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz",
+    "sha256": "64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch",
+    "install"
+  ],
+  "configure_args": [
+    "--enable-compat-symlinks",
+    "--without-iconv"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/dosfstools/COPYING"
+    ]
+  ]
+}

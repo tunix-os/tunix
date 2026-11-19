@@ -1,0 +1,122 @@
+--- a/config.sub
++++ b/config.sub
+@@ -1385,7 +1385,7 @@
+ 	      | -interix* | -uwin* | -mks* | -rhapsody* | -darwin* \
+ 	      | -openstep* | -oskit* | -conix* | -pw32* | -nonstopux* \
+ 	      | -storm-chaos* | -tops10* | -tenex* | -tops20* | -its* \
+-	      | -os2* | -vos* | -palmos* | -uclinux* | -nucleus* \
++	      | -tunix* | -os2* | -vos* | -palmos* | -uclinux* | -nucleus* \
+ 	      | -morphos* | -superux* | -rtmk* | -windiss* \
+ 	      | -powermax* | -dnix* | -nx6 | -nx7 | -sei* | -dragonfly* \
+ 	      | -skyos* | -haiku* | -rdos* | -toppers* | -drops* | -es* \
+--- a/src/io.c
++++ b/src/io.c
+@@ -56,9 +56,19 @@
+ static int fd, did_change = 0;
+ 
+ 
++#ifdef __tunix__
++#include <tunix/storage_tool.h>
++#endif
++
+ void fs_open(const char *path, int rw)
+ {
+-    if ((fd = open(path, rw ? O_RDWR : O_RDONLY)) < 0) {
++#ifdef __tunix__
++    if (strncmp(path, "tunix:disk", 10) == 0)
++        fd = tu_storage_partition(path, rw);
++    else
++#endif
++        fd = open(path, rw ? O_RDWR : O_RDONLY);
++    if (fd < 0) {
+ 	perror("open");
+ 	exit(6);
+     }
+@@ -146,15 +156,11 @@
+ 	this = changes;
+ 	changes = changes->next;
+ 	if (lseek(fd, this->pos, 0) != this->pos)
+-	    fprintf(stderr,
+-		    "Seek to %lld failed: %s\n  Did not write %d bytes.\n",
+-		    (long long)this->pos, strerror(errno), this->size);
++	    pdie("Seek to %lld", (long long)this->pos);
+ 	else if ((size = write(fd, this->data, this->size)) < 0)
+-	    fprintf(stderr, "Writing %d bytes at %lld failed: %s\n", this->size,
+-		    (long long)this->pos, strerror(errno));
++	    pdie("Writing %d bytes at %lld", this->size, (long long)this->pos);
+ 	else if (size != this->size)
+-	    fprintf(stderr, "Wrote %d bytes instead of %d bytes at %lld."
+-		    "\n", size, this->size, (long long)this->pos);
++	    die("Wrote %d bytes instead of %d at %lld", size, this->size, (long long)this->pos);
+ 	free(this->data);
+ 	free(this);
+     }
+@@ -175,6 +181,8 @@
+ 	    free(changes);
+ 	    changes = next;
+ 	}
++    if ((did_change || (write && changed)) && fsync(fd) < 0)
++        pdie("syncing filesystem");
+     if (close(fd) < 0)
+ 	pdie("closing filesystem");
+     return changed || did_change;
+--- a/src/mkfs.fat.c
++++ b/src/mkfs.fat.c
+@@ -68,6 +68,9 @@
+ #include "common.h"
+ #include "msdos_fs.h"
+ #include "device_info.h"
++#ifdef __tunix__
++#include <tunix/storage_tool.h>
++#endif
+ #include "charconv.h"
+ 
+ 
+@@ -1858,6 +1861,15 @@
+     if (check && listfile)	/* Auto and specified bad block handling are mutually */
+ 	die("-c and -l are incompatible");	/* exclusive of each other! */
+ 
++#ifdef __tunix__
++    if (strncmp(device_name, "tunix:disk", 10) == 0) {
++        if (create || fill_mbr_partition > 0)
++            die("A Tunix partition target cannot create a file or contain an MBR.");
++        dev = tu_storage_partition(device_name, 1);
++        if (dev < 0)
++            pdie("opening partition %s", device_name);
++    } else
++#endif
+     if (!create) {
+ 	check_mount(device_name);	/* Is the device already mounted? */
+ 	dev = open(device_name, O_EXCL | O_RDWR);	/* Is it a suitable device to build the FS on? */
+--- a/src/device_info.c
++++ b/src/device_info.c
+@@ -50,6 +50,9 @@
+ 
+ #include "blkdev.h"
+ #include "device_info.h"
++#ifdef __tunix__
++#include <tunix/storage_tool.h>
++#endif
+ 
+ 
+ static const struct device_info device_info_clueless = {
+@@ -286,6 +289,19 @@
+ 
+     *info = device_info_clueless;
+ 
++#ifdef __tunix__
++    struct tunix_storage_geometry geometry;
++    if (tu_storage_geometry(fd, &geometry)) {
++        if (!geometry.sector_bytes || geometry.sectors > INT64_MAX / geometry.sector_bytes) {
++            errno = EOVERFLOW;
++            return -1;
++        }
++        info->type = TYPE_FIXED;
++        info->size = geometry.sectors * geometry.sector_bytes;
++        info->sector_size = geometry.sector_bytes;
++        return 0;
++    }
++#endif
+     ret = fstat(fd, &stat);
+     if (ret < 0) {
+ 	perror("fstat on target failed");

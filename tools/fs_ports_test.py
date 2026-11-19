@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Exercise native filesystem utilities on disposable regular files and NVMe namespaces."""
+import argparse
+import binascii
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tarfile
+import tempfile
+import time
+
+from iommu_test import qmp_commands
+from port_sources import fetch_file
+from smoke import LOCAL_QEMU, SGR
+from terminal_fixture import Keyboard, has_shell_prompt
+import pci_group_fixture
+import root_image
+import uefi
+
+
+def dosfstools_tests(build, work):
+    """Provide upstream scripts and golden images without installing them in demo."""
+    src = json.loads(Path('ports/dosfstools/package.json').read_text())['source']
+    archive = build / 'distfiles' / (src['sha256'] + '.tar')
+    fetch_file(src['url'], archive, src['sha256'])
+    out = work / 'dosfstools-tests.tar'
+    with tarfile.open(archive) as release, tarfile.open(out, 'w') as suite:
+        for entry in release.getmembers():
+            parts = Path(entry.name).parts
+            if len(parts) == 3 and parts[1] == 'tests' and entry.isfile():
+                data = release.extractfile(entry)
+                entry.name = 'tests/' + parts[2]
+                suite.addfile(entry, data)
+    return out
+
+
+def boot(args, work, serial, volumes, command, marker, boot_image=None):
+    """Start each guest with private OVMF variables and supplied volumes only."""
+    qmp, qtest = work / 'qmp', work / 'qtest'
+    log = ['-serial', 'file:' + str(serial), '-display', 'none', '-monitor', 'none']
+    devices = ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off',
+               '-device', 'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXFS,max_ioqpairs=4,msix_qsize=5',
+               '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
+               '-device', 'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off']
+    if boot_image is not None:
+        devices += ['-drive', f'file={boot_image},format=raw,if=ide,index=0,snapshot=on']
+    for i, (volume, sector) in enumerate(volumes):
+        devices += ['-drive', f'file={volume},format=raw,if=none,id=data{i},cache=writeback',
+                    '-device', f'nvme-ns,drive=data{i},bus=storage,nsid={i + 1},shared=off,'
+                               f'logical_block_size={sector},physical_block_size=4096']
+    argv = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
+            'host,migratable=off', '-smp', '4', '-m', '2048', '-nic', 'none', '-no-reboot',
+            '-S', '-qmp', f'unix:{qmp},server=on,wait=off', '-qtest', f'unix:{qtest},server=on,wait=off',
+            '-qtest-log', '/dev/null', *log, *devices, *uefi.flags(args, work)]
+    def read():
+        return SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+    with serial.with_suffix('.stderr').open('wb') as errors, subprocess.Popen(argv, stderr=errors) as vm:
+        try:
+            pci_group_fixture.configure(qtest, True, ports=(5,))
+            qmp_commands(qmp, [('cont', {})])
+            end = time.monotonic() + 120
+            while not has_shell_prompt(read()):
+                if vm.poll() is not None or time.monotonic() >= end or '[panic]' in read():
+                    raise RuntimeError('guest boot failed; see ' + str(serial))
+                time.sleep(.15)
+            if 'ext2 root active;' not in read():
+                raise RuntimeError('guest did not mount the disk root')
+            initial = serial.stat().st_size
+            keyboard = Keyboard(qmp)
+            keyboard.type_text(command + '; echo fixture-status=$?\n')
+            end = time.monotonic() + 1200
+            while time.monotonic() < end:
+                with serial.open('rb') as log:
+                    log.seek(initial)
+                    result = SGR.sub(b'', log.read()).decode(errors='replace')
+                status = re.search(r'^fixture-status=(\d+)\r?$', result, re.MULTILINE)
+                if status and has_shell_prompt(result[status.end():]):
+                    if status[1] != '0' or marker not in result.splitlines():
+                        raise RuntimeError('guest command failed; see ' + str(serial))
+                    break
+                if vm.poll() is not None or '[panic]' in result:
+                    raise RuntimeError('guest stopped; see ' + str(serial))
+                time.sleep(.25)
+            else:
+                raise RuntimeError('guest command timed out; see ' + str(serial))
+            keyboard.type_text('/bin/shutdown\n')
+            if vm.wait(timeout=45):
+                raise RuntimeError('guest shutdown failed')
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+                vm.wait(timeout=10)
+
+
+def extract_partition(disk, sector, part, target):
+    with disk.open('rb') as src, target.open('wb') as dst:
+        sectors = disk.stat().st_size // sector
+        def table(at, other):
+            src.seek(at * sector)
+            header = bytearray(src.read(sector))
+            if header[:8] != b'EFI PART':
+                raise ValueError('missing GPT header')
+            size, crc = struct.unpack_from('<II', header, 12)
+            struct.pack_into('<I', header, 16, 0)
+            if (not 92 <= size <= sector or binascii.crc32(header[:size]) != crc or
+                    struct.unpack_from('<QQ', header, 24) != (at, other)):
+                raise ValueError('invalid GPT header or backup location')
+            lba, entries, stride, crc = struct.unpack_from('<QIII', header, 72)
+            if not 1 <= part <= entries <= 128 or stride != 128:
+                raise ValueError('invalid partition table')
+            src.seek(lba * sector)
+            rows = src.read(entries * stride)
+            if len(rows) != entries * stride or binascii.crc32(rows) != crc:
+                raise ValueError('invalid GPT table checksum')
+            return header[40:72], rows
+
+        geometry, rows = table(1, sectors - 1)
+        if (geometry, rows) != table(sectors - 1, 1):
+            raise ValueError('GPT copies disagree')
+        first, last = struct.unpack_from('<QQ', rows, (part - 1) * 128 + 32)
+        if not 0 < first <= last < disk.stat().st_size // sector:
+            raise ValueError('invalid test partition')
+        src.seek(first * sector)
+        left = (last - first + 1) * sector
+        while left:
+            chunk = src.read(min(left, 1 << 20))
+            if not chunk:
+                raise ValueError('short partition')
+            dst.write(chunk)
+            left -= len(chunk)
+
+
+def check_fat(part, sector):
+    with part.open('rb') as volume:
+        volume.seek(11)
+        if int.from_bytes(volume.read(2), 'little') != sector:
+            raise RuntimeError('FAT BPB sector size disagrees with namespace')
+    subprocess.run(['fsck.fat', '-n', part], check=True)
+    data = subprocess.check_output(['mtype', '-i', part, '::/proof.txt'])
+    if data != f'guest FAT {sector}\n'.encode():
+        raise RuntimeError('FAT proof file changed')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=['fat'])
+    parser.add_argument('--build-dir', type=Path, required=True)
+    parser.add_argument('--overlay', type=Path, required=True)
+    uefi.arguments(parser)
+    args = parser.parse_args()
+    build = args.build_dir.resolve()
+    vm = build / 'fs-ports-vm'
+    subprocess.run(['make', 'disk-uefi', 'root-programs', f'BUILD_DIR={vm}', 'ROOT_DISK=1',
+                    'ROOT_TRANSPORT=nvme', 'BUSYBOX=1', 'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0'],
+                   check=True, close_fds=False)
+    args.uefi = True
+    with tempfile.TemporaryDirectory(prefix='fs-ports-', dir=vm) as temporary:
+        work = Path(temporary)
+        fixtures = [(f'tests/fs-ports/{args.stage}.sh', 'usr/bin/fs-port-test')]
+        if args.stage == 'fat':
+            fixtures.append((dosfstools_tests(build, work), 'usr/share/dosfstools-tests.tar'))
+        source = work / 'source.img'
+        root_image.create(source, vm / 'userspace', shell='busybox', packages=args.overlay,
+                          login='autologin', fixture_files=fixtures, size_mb=1536)
+        for sector in (512, 4096):
+            scratch = work / 'target.img'
+            with scratch.open('wb') as out:
+                out.truncate(384 << 20)
+            # Keep the input root pristine across independent sector-size runs.
+            root = work / 'test-root.img'
+            subprocess.run(['cp', '--reflink=auto', '--sparse=always', source, root], check=True)
+            boot(args, work, vm / f'{args.stage}-{sector}.serial', [(root, 512), (scratch, sector)],
+                 f'sh /usr/bin/fs-port-test {sector}', 'Native FAT utilities passed', vm / 'images/tunix-uefi.img')
+            part = work / 'partition.img'
+            extract_partition(scratch, sector, 1, part)
+            check_fat(part, sector)
+            print(f'PASS: {args.stage} native tools and host verification ({sector}-byte sectors)')
+
+
+if __name__ == '__main__':
+    main()
