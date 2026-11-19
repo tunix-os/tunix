@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import struct
+import uuid
 from unittest.mock import patch
 
 source = Path(__file__).resolve().parents[1] / 'tools/root_image.py'
@@ -14,6 +15,14 @@ sys.path.insert(0, str(source.parent))
 spec = importlib.util.spec_from_file_location('root_image', source)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+def check_fstab_uuid(volume):
+    with volume.open('rb') as root:
+        root.seek(1024 + 104)
+        volume_uuid = uuid.UUID(bytes=root.read(16))
+    fstab = module.command('debugfs', '-R', 'cat /etc/fstab', str(volume)).stdout.decode()
+    assert any(row.split() == [f'tunix:{volume_uuid}', '/', 'ext2', 'rw', '0', '1'] for row in fstab.splitlines())
+
+
 with tempfile.TemporaryDirectory() as name:
     directory = Path(name)
     image = directory / 'root.img'
@@ -83,7 +92,8 @@ with tempfile.TemporaryDirectory() as name:
     directory = Path(name)
     programs = directory / 'programs'
     programs.mkdir()
-    inventory = module.recovery_manifest.entries('busybox', include_bash=True)
+    inventory = module.recovery_manifest.entries('busybox', include_bash=True, disk_boot=True)
+    assert {'sbin/boot-e2fsck', 'sbin/boot-fsck.fat'} <= inventory.keys()
     assert 'sbin/terminal-srv' in inventory and 'bin/lsblk' in inventory
     assert all(path in inventory for path in ('sbin/user-srv', 'usr/bin/login', 'usr/bin/passwd',
                                              'usr/bin/who', 'usr/sbin/useradd', 'usr/sbin/groupadd'))
@@ -99,7 +109,7 @@ with tempfile.TemporaryDirectory() as name:
     for extra in ('getfacl', 'setfacl', 'root-demo', 'input-srv'):
         (programs / (extra + '.elf')).write_bytes(extra.encode())
     autologin = directory / 'autologin-tree'
-    module.stage_tree(programs, autologin, shell='busybox', login='autologin')
+    module.stage_tree(programs, autologin, shell='busybox', login='autologin', root_uuid=uuid.uuid4())
     assert (autologin / 'etc/login.conf').read_text() == 'mode=autologin\n'
     assert (autologin / 'bin/bash').readlink() == Path('../usr/bin/bash')
     assert not (autologin / 'etc/tunix-users/firstboot').exists()
@@ -137,6 +147,7 @@ with tempfile.TemporaryDirectory() as name:
         disk.seek(module.FIRST)
         volume = directory / 'volume'
         volume.write_bytes(disk.read())
+    check_fstab_uuid(volume)
     login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
     assert login == b'mode=firstboot\n'
     public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout
@@ -174,6 +185,7 @@ with tempfile.TemporaryDirectory() as name:
     module.create(image, programs, 'busybox', replace=True)
     old = image.read_bytes()
     volume.write_bytes(old[module.FIRST:])
+    check_fstab_uuid(volume)
     login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
     assert login == b'mode=firstboot\n'
     public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout

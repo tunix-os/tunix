@@ -181,7 +181,7 @@
 +static char *tunix_e2_target(char *name, int writable)
 +{
 +    static char alias[48];
-+    if (strncmp(name, "tunix:disk", 10))
++    if (strncmp(name, "tunix:", 6))
 +        return name;
 +    int fd = tu_storage_partition(name, writable);
 +    if (fd < 0) {

@@ -213,9 +213,9 @@ The first partition of the first reviewed data disk becomes the root; devfs moun
 at `/dev`, and the immutable original namespace mounts at `/recovery`. Initial init
 always uses the build-authenticated embedded backing. Ordinary disk shell/program
 exec has no service role; controlled NIC launch retains the existing trust policy.
-A missing, dirty or unsupported root falls back to embedded recovery, without
-silently repairing or recreating data. After an abrupt stop, `root-repair` is needed
-before the next writable root admission.
+On disk profiles, embedded init reads the target fstab and runs the requested offline check
+before root activation. Missing or unsupported roots and failures requiring manual repair
+leave the embedded console available. See [boot checks](mount-filesystems.md#boot-and-recovery).
 
 `make demo` recreates its `build/demo/data/root.img` on every launch, including when
 DEMO_ROOT_IMAGE selects another path. The shared embedded_images.def inventory
@@ -225,8 +225,7 @@ A failed build/check leaves the old image intact. Ordinary `make run ROOT_DISK=1
 continues to preserve its root; use that workflow for persistent data. Use
 `make demo-check` and `make demo-repair` for that image; they honor the same
 `DEMO_BUILD_DIR`/`DEMO_ROOT_IMAGE` overrides as the launch. Check also rejects a
-cleared ext2 clean flag when `e2fsck -fn` finds no structural errors. Repair is
-explicit and never runs automatically at boot or launch. Back up valuable data
+cleared ext2 clean flag when `e2fsck -fn` finds no structural errors. Host repair is explicit. In-guest preen follows the root fstab pass. Back up valuable data
 and stop QEMU before repair. Guest `shutdown` (or `/recovery/bin/shutdown` for an
 older persistent root) flushes and marks the filesystem clean before power-off;
 then the QEMU window can be closed safely. `sync` alone leaves a live mount dirty.
@@ -238,8 +237,8 @@ VM: `test-ext2-write`, `test-privileged-exec`, `test-fat32-write`, `test-disk-ro
 `test-root-recovery`, `test-root-shell`, each also with `-uefi`; select `IOMMU_TEST_VENDOR=amd|intel`.
 Run VMs sequentially. Production and debug profiles retain serial, command, image
 hash and independent e2fsck/fsck.fat/mtools evidence under BUILD_DIR. Recovery tests
-use disposable copies, refuse dirty root without disk changes, repair offline and
-reboot to verify accumulated bytes. Read-only and service regressions remain
+use disposable copies, verify pass-zero refusal without writes and reboot through pass-one
+repair to verify accumulated bytes. Read-only and service regressions remain
 required. Emulator results do not qualify physical hardware or performance.
 
 Format references: [Linux ext2 documentation](https://www.kernel.org/doc/html/latest/filesystems/ext2.html),

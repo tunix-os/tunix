@@ -31,7 +31,8 @@ enum tunix_storage_operation {
         5, ///< Validate/recheck and commit one edit FD, with no post-commit copyout.
     TU_STORAGE_REQUESTER_PROOF = 6, ///< Storage-role only: immutable proof of its accepted peer.
     TU_STORAGE_LAYOUT_VIEW =
-        7 ///< PROBE-only, immutable table-byte FD; no content or commit rights.
+        7, ///< PROBE-only, immutable table-byte FD; no content or commit rights.
+    TU_STORAGE_NARROW_UUID = 8 ///< Derive a full partition data grant by filesystem UUID.
 };
 
 /** Fixed v1 input. Unused scalars are zero; handle=-1 for OPEN. IDs match the
@@ -42,7 +43,11 @@ enum tunix_storage_operation {
  * OPEN is root/unconfined ordinary-process or init only. All returned FDs are
  * CLOEXEC. Native edits cannot overwrite boot code and do not promise crash
  * atomicity. Mandatory rights and backing checks apply equally to compatibility
- * descriptors and SCM_RIGHTS recipients. */
+ * descriptors and SCM_RIGHTS recipients.
+ * NARROW_UUID uses partition as the UUID byte count (16 for ext2, 4 for FAT)
+ * and slots as 16 raw identifier bytes, zero-padded, in display order. first
+ * and sectors must be zero. The parent must cover a whole device with PROBE
+ * and DELEGATE. The returned handle retains the observed layout generation. */
 struct tunix_storage_request {
     uint32_t version, size, operation, flags;
     int32_t handle;

@@ -24,7 +24,7 @@ def fixture(work, part, fs, programs=None):
     extra = []
     if programs:
         import root_image
-        root_image.stage_tree(programs, work / 'tree')
+        root_image.stage_tree(programs, work / 'tree', root_uuid=fs)
         extra = ['-d', str(work / 'tree')]
     subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-L', 'TUNIX',
                     '-U', str(uuid.UUID(hex=fs)), '-O',

@@ -69,8 +69,8 @@ struct MountNamespaceUsage {
 MountNamespaceUsage mount_namespace_usage(); ///< Quiescent accounting; concurrent fields may differ.
 
 /**
- * One-time boot import runs after root/storage selection and before processes.
- * The boot namespace keeps a permanent owner; callers borrow then retain it.
+ * Boot attachment captured while preparing a namespace. PID 1 starts in the
+ * embedded view and may publish a replacement after checking the disk root.
  */
 struct BootMount {
     Path root, covered;
@@ -78,9 +78,9 @@ struct BootMount {
 
 long boot_mount_snapshot(BootMount*, unsigned capacity, unsigned& count);
 long append_legacy_mounts_locked(BootMount*, unsigned capacity, unsigned& count);
-long initialize_boot_namespace();
-/// Borrow the permanently retained boot namespace; retain before storing ownership.
-MountNamespace* boot_mount_namespace();
+long initialize_boot_namespace(const Path& disk = {}, unsigned restrictions = 0);
+/// Owning snapshot. The early embedded view can be replaced once at disk-root activation.
+MountNamespace* acquire_boot_namespace();
 
 /**
  * Internal VFS lease integration; ancestry exclusion must already be held.

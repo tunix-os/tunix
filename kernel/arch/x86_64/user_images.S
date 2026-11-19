@@ -197,3 +197,17 @@ tunix_storage_end:
 tunix_service_storage_record_start:
 .incbin TUNIX_SERVICE_STORAGE_RECORD
 tunix_service_storage_record_end:
+
+#if TUNIX_ROOT_DISK
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_boot_ext_start, tunix_boot_ext_end
+tunix_boot_ext_start:
+.incbin TUNIX_BOOT_E2FSCK
+tunix_boot_ext_end:
+.balign 16
+.global tunix_boot_fat_start, tunix_boot_fat_end
+tunix_boot_fat_start:
+.incbin TUNIX_BOOT_FSCK_FAT
+tunix_boot_fat_end:
+#endif

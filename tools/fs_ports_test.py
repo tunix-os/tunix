@@ -159,6 +159,16 @@ def check_ext2(part, sector):
 
 def check_install(args, work, vm, scratch, sector, part, token):
     subprocess.run(['e2fsck', '-fn', part], check=True)
+    # Both configuration files must identify the destination after its disk number changes.
+    root_uuid = subprocess.check_output(['blkid', '-p', '-s', 'UUID', '-o', 'value', part], text=True).strip()
+    selector = 'UUID=' + root_uuid
+    grub = subprocess.check_output(['debugfs', '-R', 'cat /boot/grub/grub.cfg', part], text=True)
+    table = subprocess.check_output(['debugfs', '-R', 'cat /etc/fstab', part], text=True)
+    if not root_uuid or not any(line.split() == ['multiboot2', '/boot/tunix.elf', 'root=' + selector]
+                                for line in grub.splitlines()):
+        raise RuntimeError('installed GRUB entry does not select the destination filesystem UUID')
+    if not any(line.split()[:2] == [selector, '/'] for line in table.splitlines()):
+        raise RuntimeError('installed root fstab does not select the destination filesystem UUID')
     extract_partition(scratch, sector, 2, part)
     subprocess.run(['fsck.fat', '-n', part], check=True)
     subprocess.run(['mdir', '-i', part, '::/EFI/BOOT/BOOTX64.EFI'], check=True)

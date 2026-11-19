@@ -227,7 +227,8 @@ Create a host-side installation archive with:
 
 ```sh
 python3 tools/root_bundle.py --programs build/n100-root/userspace \
-  --loader build/n100-root/images/tunix-root.efi --output build/root-bundle
+  --loader build/n100-root/images/tunix-root.efi --root-uuid "$NVME_PERSIST_FSUUID" \
+  --output build/root-bundle
 ```
 
 The optional `--interfaces FILE` stages an explicit network policy before manifest

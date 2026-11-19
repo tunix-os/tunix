@@ -299,9 +299,9 @@ also exercises WAL recovery and offline ext2 verification.
 ### Keeping a demo package snapshot
 
 On the 9950X, `make -j32 demo-prebuilts` explicitly refreshes the full demo
-package lock and copies its content-addressed artifacts to
+package lock and the separate static recovery checker lock, and copies their content-addressed artifacts to
 `$XDG_DATA_HOME/tunix/prebuilts/demo` (default `~/.local/share/tunix/prebuilts/demo`).
 `make -j32 demo-offline` stages this snapshot without building ports. Both
 accept `DEMO_PREBUILTS` to select another directory. Kernel and embedded
 root builds retain their usual prerequisites. Keep the matching SDK runtime
-when transferring a snapshot. Refresh publishes the lock after its objects.
+when transferring a snapshot. Refresh older snapshots once to include `boot-checkers.lock`. Refresh publishes the lock after its objects.

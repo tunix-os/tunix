@@ -50,7 +50,7 @@ void persistence_boot() {
     for (unsigned i = 0; i < 16; ++i)
         require(scratch->super[120 + i] == (i < sizeof(label) ? uint8_t(label[i]) : 0), "filesystem label");
     ext2::Volume volume;
-    const auto opened = volume.open(slice.reader(), scratch->ext);
+    const auto opened = volume.open(slice.reader(), scratch->ext, TUNIX_ROOT_DISK);
     if (opened)
         KLOG(error, "nvme-persist", "ext2 admission error=%u state=%x", uint64_t(-opened),
              uint64_t(scratch->super[58] | unsigned(scratch->super[59]) << 8));

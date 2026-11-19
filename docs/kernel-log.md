@@ -107,8 +107,7 @@ limit; it never overwrites or rotates an existing file. Errors go to stderr, not
 back into the kernel log. The collector runs entirely in userspace, outside IRQ,
 console and kernel log locks. Fatal/unstructured messages remain outside this API.
 
-`LOG_DISK=1 ROOT_DISK=1` starts this collector from init when `/etc/tunix-root`
-exists. It uses the authenticated build's `/recovery/bin/dmesg` and picks the first
+`LOG_DISK=1 ROOT_DISK=1` starts this collector from init after disk-root activation and required fstab mounts succeed. It uses the authenticated build's `/recovery/bin/dmesg` and picks the first
 unused `/var/log/kernel-00.log` through `kernel-15.log`. All sixteen occupied means
 no collector is started: archive/remove old logs explicitly. Ordinary profiles
 default off; `n100-root-uefi` enables it. No test workload is enabled by logging.

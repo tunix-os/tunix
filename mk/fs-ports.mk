@@ -18,7 +18,21 @@ test-e2fsprogs: sdk
 
 # Exercise a full packaged demo installation. Replay its external lock into
 # an independent source tree so the fixture also verifies binary-only setup.
-test-grub-install: demo-prebuilts
+# Use the guest's own SDK for both the replay and its embedded runtime. LTO
+# debug information can differ between otherwise equivalent build directories.
+FS_INSTALL_VM := $(abspath $(BUILD_DIR)/fs-install-vm)
+FS_INSTALL_PREBUILTS := $(FS_PORT_TEST_DIR)/test-grub-install/prebuilts
+test-grub-install:
+	+$(MAKE) demo-prebuilts DEMO_BUILD_DIR="$(FS_INSTALL_VM)" DEMO_PREBUILTS="$(FS_INSTALL_PREBUILTS)" \
+	  DEMO_BUILD_OPTIONS="ROOT_DISK=1 ROOT_TRANSPORT=nvme BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LTO_DEFAULT=1"
 	@mkdir -p "$(FS_PORT_TEST_DIR)/$@"
-	TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" $(PYTHON) tools/tpkg.py lock stage --build-dir "$(FS_PORT_TEST_DIR)/$@" --sdk "$(DEMO_BUILD_DIR)/sdk" "$(DEMO_PREBUILTS)/demo.lock"
+	TPKG_CACHE_DIR="$(FS_INSTALL_PREBUILTS)" $(PYTHON) tools/tpkg.py lock stage --build-dir "$(FS_PORT_TEST_DIR)/$@" --sdk "$(FS_INSTALL_VM)/sdk" "$(FS_INSTALL_PREBUILTS)/demo.lock"
 	+$(PYTHON) tools/fs_ports_test.py install --build-dir "$(BUILD_DIR)" --overlay "$(FS_PORT_TEST_DIR)/$@/ports-root"
+
+# Exercise the image's own embedded checkers against dirty disposable volumes.
+.PHONY: test-boot-fsck test-boot-fsck-uefi
+test-boot-fsck test-boot-fsck-uefi: root-test-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --mount-fs --boot-fsck \
+	  --executables "$(BUILD_DIR)/root-test/userspace" $(if $(filter %-uefi,$@),--uefi,) \
+	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/fsck-results"

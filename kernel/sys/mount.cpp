@@ -2,6 +2,8 @@
 #include <kernel/partition_media.hpp>
 #include <kernel/storage_control.hpp>
 #include <kernel/block_observation.hpp>
+#include <kernel/boot_root.hpp>
+#include <kernel/volume_selector.hpp>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/heap.hpp>
@@ -11,6 +13,10 @@
 
 namespace kernel::user {
 namespace {
+using storage::resolve_volume;
+using storage::Volume;
+using storage::volume_name;
+
 // This gate serializes administrative preparation/instance ownership only.
 // Normal VFS IO, mount snapshots and namespace traversal never acquire it.
 thread::Mutex administration;
@@ -38,13 +44,6 @@ template <class T> void destroy(T* p) {
     }
 }
 
-bool prefix(const char* a, const char* b, unsigned n) {
-    for (unsigned i = 0; i < n; ++i)
-        if (a[i] != b[i])
-            return false;
-    return true;
-}
-
 bool equal(const char* a, const char* b) {
     while (*a && *a == *b) {
         ++a;
@@ -68,36 +67,6 @@ void text(char* out, const char* in, unsigned capacity) {
     }
     out[n] = 0;
 }
-
-void decimal(char*& out, unsigned value) {
-    char digits[10];
-    unsigned count = 0;
-    do {
-        digits[count++] = char('0' + value % 10);
-        value /= 10;
-    } while (value);
-    while (count)
-        *out++ = digits[--count];
-}
-
-void volume_name(char* out, unsigned disk, unsigned part) {
-    text(out, "disk", 5);
-    out += 4;
-    decimal(out, disk);
-    *out++ = 'p';
-    decimal(out, part);
-    *out = 0;
-}
-
-struct Volume {
-    const block::Device* device = nullptr;
-    unsigned partition = 0;
-    uint64_t generation = 0; ///< Captured inside media admission; slot names cannot retarget.
-
-    bool same(const Volume& b) const {
-        return device == b.device && partition == b.partition && generation == b.generation;
-    }
-};
 
 // Objects retain backing lifetime independently of attachments. Namespace clones
 // share these instances, not duplicate inode caches or conflicting write epochs.
@@ -161,166 +130,6 @@ void reclaim_hint() {
         return;
     __atomic_store_n(&retirement_pending, true, __ATOMIC_RELEASE);
     retirement_events.wake_all();
-}
-
-unsigned hex(char c) {
-    return c >= '0' && c <= '9'   ? unsigned(c - '0')
-           : c >= 'a' && c <= 'f' ? unsigned(c - 'a' + 10)
-           : c >= 'A' && c <= 'F' ? unsigned(c - 'A' + 10)
-                                  : 16;
-}
-
-void uuid(const uint8_t* bytes, bool gpt, char* out) {
-    static constexpr unsigned order[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
-    constexpr char digits[] = "0123456789abcdef";
-    for (unsigned i = 0; i < 16; ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10)
-            *out++ = '-';
-        const auto b = bytes[gpt ? order[i] : i];
-        *out++ = digits[b >> 4];
-        *out++ = digits[b & 15];
-    }
-    *out = 0;
-}
-
-bool identifier(const char* requested, const char* actual) {
-    while (*requested && *actual) {
-        if (*requested == '-' && *actual == '-') {
-            ++requested;
-            ++actual;
-            continue;
-        }
-        if (hex(*requested++) != hex(*actual++))
-            return false;
-    }
-    return !*requested && !*actual;
-}
-
-struct Search {
-    const char* source;
-    const block::Device* device;
-    unsigned disk;
-    Volume found;
-    bool ambiguous = false;
-    unsigned partition = 0;
-};
-
-long probe(void* context, const partition::Reader& reader, const partition::Catalog& catalog) {
-    auto& search = *static_cast<Search*>(context);
-    for (unsigned i = 0; i < catalog.count; ++i) {
-        const auto& entry = catalog.entries[i];
-        if (search.partition && entry.number != search.partition)
-            continue;
-        partition::Extent range;
-        if (partition::extent(reader, entry, range) != partition::Error::none)
-            return -TU_EIO;
-        char name[128];
-        volume_name(name, search.disk, entry.number);
-        bool match = equal(name, search.source);
-        if (prefix(search.source, "PARTUUID=", 9)) {
-            if (catalog.format == partition::Format::gpt) {
-                uuid(entry.unique_guid, true, name);
-            } else {
-                uint8_t signature[4];
-                if (!reader.read(reader.context, 440, signature, sizeof(signature)))
-                    return -TU_EIO;
-                constexpr char digits[] = "0123456789abcdef";
-                unsigned n = 0;
-                for (unsigned j = 4; j; --j) {
-                    name[n++] = digits[signature[j - 1] >> 4];
-                    name[n++] = digits[signature[j - 1] & 15];
-                }
-                name[n++] = '-';
-                name[n++] = digits[(entry.number >> 4) & 15];
-                name[n++] = digits[entry.number & 15];
-                name[n] = 0;
-            }
-            match = identifier(search.source + 9, name);
-        } else if (prefix(search.source, "UUID=", 5) || prefix(search.source, "LABEL=", 6)) {
-            uint8_t super[136], boot[90];
-            if (range.bytes < 1160)
-                continue;
-            if (!reader.read(reader.context, range.offset + 1024, super, sizeof(super)) ||
-                !reader.read(reader.context, range.offset, boot, sizeof(boot)))
-                return -TU_EIO;
-            const bool ext = super[56] == 0x53 && super[57] == 0xef;
-            const bool fat = boot[82] == 'F' && boot[83] == 'A' && boot[84] == 'T' &&
-                             boot[85] == '3' && boot[86] == '2';
-            if (ext || fat) {
-                if (search.source[0] == 'U') {
-                    if (ext)
-                        uuid(super + 104, false, name);
-                    else {
-                        constexpr char digits[] = "0123456789abcdef";
-                        unsigned n = 0;
-                        for (unsigned j = 4; j; --j) {
-                            if (j == 2)
-                                name[n++] = '-';
-                            const auto b = boot[67 + j - 1];
-                            name[n++] = digits[b >> 4];
-                            name[n++] = digits[b & 15];
-                        }
-                        name[n] = 0;
-                    }
-                    match = identifier(search.source + 5, name);
-                } else {
-                    const unsigned length = ext ? 16 : 11;
-                    __builtin_memcpy(name, ext ? super + 120 : boot + 71, length);
-                    name[length] = 0;
-                    if (fat) {
-                        unsigned n = length;
-                        while (n && name[n - 1] == ' ')
-                            name[--n] = 0;
-                    }
-                    match = equal(search.source + 6, name);
-                }
-            }
-        }
-        if (match) {
-            if (search.found.device)
-                search.ambiguous = true;
-            search.found = {search.device, entry.number, storage::revision(*search.device)};
-        }
-    }
-    return 0;
-}
-
-long resolve_volume(const char* source, Volume& result, const Volume* scope = nullptr) {
-    if (!*source)
-        return -TU_EINVAL;
-    const bool named = prefix(source, "disk", 4);
-    Search search{source, nullptr, 0, {}, false};
-    for (unsigned disk = 0; disk < block::device_count(); ++disk) {
-        if (scope && scope->device && scope->device != block::device(disk))
-            continue;
-        search.partition = scope && scope->device ? scope->partition : 0;
-        if (named) {
-            const char* p = source + 4;
-            unsigned number = 0;
-            if (*p < '0' || *p > '9')
-                return -TU_EINVAL;
-            while (*p >= '0' && *p <= '9') {
-                if (number > 1000)
-                    return -TU_EINVAL;
-                number = number * 10 + unsigned(*p++ - '0');
-            }
-            if (*p++ != 'p' || *p < '0' || *p > '9')
-                return -TU_EINVAL;
-            if (number != disk)
-                continue;
-        }
-        search.device = block::device(disk);
-        search.disk = disk;
-        const auto error = partition::inspect(*search.device, probe, &search);
-        if (error && error != -TU_EINVAL && error != -TU_ENOTSUP)
-            return error;
-    }
-    if (search.ambiguous)
-        return -TU_EEXIST;
-    if (!search.found.device)
-        return scope && scope->device ? -TU_EPERM : -TU_ENOENT;
-    result = search.found;
-    return 0;
 }
 
 // Observation IDs never authorize a mount. The caller first resolves and checks
@@ -388,15 +197,19 @@ const vfs::Operations handle_operations{.read = nullptr,
 
 struct Snapshot {
     task_resource::Ticket charge;
-    unsigned count = 0;
-    tunix_mount_record rows[vfs::MountTopology::capacity];
+    size_t bytes = 0;
+
+    union {
+        tunix_mount_record rows[vfs::MountTopology::capacity];
+        char fstab[65536];
+    } payload;
 };
 
 void snapshot_stat(vfs::File& file, tunix_stat& output) {
     auto& snapshot = *static_cast<Snapshot*>(file.context);
     output.st_mode = TU_S_IFREG | 0400;
     output.st_nlink = 1;
-    output.st_size = snapshot.count * sizeof(tunix_mount_record);
+    output.st_size = snapshot.bytes;
     output.st_blksize = 4096;
 }
 
@@ -409,12 +222,13 @@ long read_snapshot(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     int64_t position;
     if (!vfs::position_begin(file, position))
         return -TU_EINTR;
-    const size_t limit = snapshot.count * sizeof(tunix_mount_record);
+    const size_t limit = snapshot.bytes;
     const size_t amount =
         uint64_t(position) < limit ? (bytes < limit - position ? bytes : limit - position) : 0;
     const bool copied =
-        !amount || transfer.out(transfer.context, 0,
-                                reinterpret_cast<const char*>(snapshot.rows) + position, amount);
+        !amount ||
+        transfer.out(transfer.context, 0,
+                     reinterpret_cast<const char*>(&snapshot.payload) + position, amount);
     vfs::position_end(file, position + (copied ? amount : 0));
     return copied ? long(amount) : -TU_EFAULT;
 }
@@ -465,8 +279,9 @@ long snapshot(FsContext& fs) {
         destroy(data);
         return -TU_ENOMEM;
     }
-    auto error =
-        vfs::namespace_snapshot(*fs.mounts, data->rows, vfs::MountTopology::capacity, data->count);
+    unsigned count = 0;
+    auto error = vfs::namespace_snapshot(*fs.mounts, data->payload.rows,
+                                         vfs::MountTopology::capacity, count);
     if (error) {
         destroy(data);
         return error;
@@ -485,16 +300,117 @@ long snapshot(FsContext& fs) {
         if (block::observation::query(*query))
             break;
         for (unsigned p = 0; p < query->count; ++p)
-            for (unsigned i = 0; i < data->count; ++i)
-                if (query->records.partitions[p].mount_device == data->rows[i].filesystem)
-                    volume_name(data->rows[i].source, query->records.partitions[p].disk - 1,
+            for (unsigned i = 0; i < count; ++i)
+                if (query->records.partitions[p].mount_device == data->payload.rows[i].filesystem)
+                    volume_name(data->payload.rows[i].source, query->records.partitions[p].disk - 1,
                                 query->records.partitions[p].number);
     } while (query->count);
     destroy(query);
-    for (unsigned i = 0; i < data->count; ++i)
-        if (!data->rows[i].source[0])
-            text(data->rows[i].source, data->rows[i].type, sizeof(data->rows[i].source));
+    for (unsigned i = 0; i < count; ++i)
+        if (!data->payload.rows[i].source[0])
+            text(data->payload.rows[i].source, data->payload.rows[i].type,
+                 sizeof(data->payload.rows[i].source));
+    data->bytes = count * sizeof(tunix_mount_record);
     return publish(data, snapshot_operations, TU_RIGHT_READ | TU_RIGHT_STAT);
+}
+
+// Called under mount administration; no namespace lock spans the checker's IO.
+long boot_control(Process& process, const tunix_mount_request& request) {
+    if (request.handle != -1 || request.rights || request.allowed_options ||
+        (request.options && request.operation != TU_MOUNT_BOOT_ACTIVATE))
+        return -TU_EINVAL;
+    if (!may_administer_machine(process) ||
+        active_service_role(process) != service_image::Role::init)
+        return -TU_EPERM;
+    const bool root = equal(request.target, "/");
+    if ((!root && request.target[0]) || (!root && request.operation != TU_MOUNT_BOOT_CHECK_FD) ||
+        request.type[0])
+        return -TU_EINVAL;
+    unsigned number = 0;
+    const auto* candidate = root ? vfs::boot_root_candidate(number) : nullptr;
+#if TUNIX_ROOT_DISK
+    if (root) {
+        char source[sizeof(request.source)];
+        if (!memory::boot_information().root_source(source, sizeof(source)))
+            return -TU_EINVAL;
+        if (*source) {
+            Volume located;
+            if (auto error = resolve_volume(source, located))
+                return error;
+#if TUNIX_NVME_PERSIST_TEST
+            // The physical profile owns only its board-reviewed write window.
+            if (candidate != located.device || number != located.partition)
+                return -TU_EXDEV;
+#endif
+            candidate = located.device;
+            number = located.partition;
+        }
+    }
+#endif
+    static bool activated = false; // Serialized by administration.
+    if (root && (!candidate || activated))
+        return candidate ? -TU_EBUSY : -TU_ENODEV;
+    if (request.operation == TU_MOUNT_BOOT_FSTAB) {
+        if (request.source[0])
+            return -TU_EINVAL;
+        auto* data = make<Snapshot>();
+        if (!data)
+            return -TU_ENOMEM;
+        auto error = charge(data->charge, sizeof(*data))
+                         ? vfs::boot_fstab(*candidate, number, data->payload.fstab,
+                                           sizeof(data->payload.fstab), data->bytes)
+                         : -TU_ENOMEM;
+        if (error) {
+            destroy(data);
+            return error;
+        }
+        return publish(data, snapshot_operations, TU_RIGHT_READ | TU_RIGHT_STAT);
+    }
+    Volume volume;
+    if (request.source[0]) {
+        if (auto error = resolve_volume(request.source, volume))
+            return error;
+        if (root && (volume.device != candidate || volume.partition != number))
+            return -TU_EXDEV;
+    } else if (!root || request.operation != TU_MOUNT_BOOT_ACTIVATE)
+        return -TU_EINVAL;
+    if (request.operation == TU_MOUNT_BOOT_CHECK_FD)
+        return open_boot_check_partition(volume);
+    // The signed init does this before launching services. Replace its
+    // context under the image gate; any retained old paths stay embedded.
+    if (!vfs::lock(process.image_lock))
+        return -TU_EINTR;
+
+    struct Unlock {
+        Process& p;
+
+        ~Unlock() {
+            p.image_lock.unlock();
+        }
+    } unlock{process};
+
+    if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
+        return -TU_EBUSY;
+    storage::Administration media(*candidate);
+    if (!media.held)
+        return -TU_EINTR;
+    if (volume.device && volume.generation != storage::revision(*candidate))
+        return -TU_ESTALE;
+    auto* context = create_fs_context();
+    if (!context)
+        return -TU_ENOMEM;
+    if (auto error = vfs::activate_boot_root(*candidate, number, request.options)) {
+        release_fs_context(context);
+        return error;
+    }
+    context->mounts = vfs::acquire_boot_namespace();
+    context->cwd = context->root = vfs::namespace_root(*context->mounts);
+    auto* old = process.filesystem;
+    context->creation_mask = old->creation_mask;
+    process.filesystem = context;
+    release_fs_context(old);
+    activated = true;
+    return 0;
 }
 }
 
@@ -504,7 +420,7 @@ long mount_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TU_MOUNT_VERSION || request.bytes != sizeof(request) ||
-        request.reserved || request.operation > TU_MOUNT_CHECK ||
+        request.reserved || request.operation > TU_MOUNT_BOOT_ACTIVATE ||
         request.rights & ~TU_MOUNT_RIGHTS ||
         (request.options | request.allowed_options) & ~TU_MOUNT_OPTIONS ||
         !terminated(request.source) || !terminated(request.type) || !terminated(request.target))
@@ -519,6 +435,8 @@ long mount_control(uintptr_t address) {
     if (!administrative.held)
         return -TU_EINTR;
     collect();
+    if (request.operation >= TU_MOUNT_BOOT_CHECK_FD)
+        return boot_control(process, request);
     vfs::File* pin = nullptr;
 
     struct Drop {

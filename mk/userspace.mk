@@ -140,9 +140,29 @@ SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.r
 $(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf tools/sign_services.py force-service-signing
 	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --nic "$(BUILD_DIR)/userspace/nic-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf"
 
-$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES)
+BOOT_CHECKERS := $(addprefix $(BUILD_DIR)/userspace/,boot-e2fsck boot-fsck.fat)
+BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
+.PHONY: boot-checkers
+boot-checkers root-programs: $(BOOT_CHECKERS)
+$(BOOT_CHECKERS) &: sdk ports/e2fsprogs/package.json ports/dosfstools/package.json
+ifeq ($(strip $(BOOT_CHECKERS_LOCK)),)
+	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)/boot-checkers" --sdk "$(abspath $(BUILD_DIR)/sdk)" \
+	  --feature e2fsprogs.recovery=on --feature dosfstools.recovery=on "$(BOOT_CHECKERS_DIR)/boot-checkers.lock" e2fsprogs dosfstools
+else
+	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" "$(BOOT_CHECKERS_LOCK)"
+endif
+	@mkdir -p "$(BUILD_DIR)/userspace"
+	@for pair in e2fsprogs:e2fsck dosfstools:fsck.fat; do \
+	  program=$${pair#*:}; src="$(BOOT_CHECKERS_DIR)/$(if $(strip $(BOOT_CHECKERS_LOCK)),ports-root,packages/$${pair%:*}/root)/usr/sbin/$$program"; \
+	  dst="$(BUILD_DIR)/userspace/boot-$$program"; \
+	  objcopy --strip-debug "$$src" "$$dst.tmp" && \
+	  { cmp -s "$$dst.tmp" "$$dst" && rm "$$dst.tmp" || mv "$$dst.tmp" "$$dst"; } || exit 1; \
+	done
+
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES) $(if $(filter 1,$(ROOT_DISK)),$(BOOT_CHECKERS))
 	@mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_STORAGE_ELF='"$(abspath $(BUILD_DIR)/userspace/storage-srv.elf)"' -DTUNIX_SERVICE_STORAGE_RECORD='"$(abspath $(BUILD_DIR)/service-signing/storage.record)"' -DTUNIX_LOGIN_ELF='"$(abspath $(BUILD_DIR)/userspace/login.elf)"' -DTUNIX_USER_ELF='"$(abspath $(BUILD_DIR)/userspace/user-srv.elf)"' -DTUNIX_SERVICE_USER_RECORD='"$(abspath $(BUILD_DIR)/service-signing/user.record)"' -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	  -DTUNIX_BOOT_E2FSCK='"$(abspath $(BUILD_DIR)/userspace/boot-e2fsck)"' -DTUNIX_BOOT_FSCK_FAT='"$(abspath $(BUILD_DIR)/userspace/boot-fsck.fat)"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
 	  -DTUNIX_OBSERVESO_ELF='"$(abspath $(BUILD_DIR)/userspace/libtunix-observe.so)"' -DTUNIX_LOADERSO_ELF='"$(abspath $(BUILD_DIR)/userspace/libloader.so)"' -DTUNIX_TESTSO_ELF='"$(abspath $(word 5,$(USER_ELFS)))"' \

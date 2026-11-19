@@ -24,5 +24,15 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/dosfstools/COPYING"
     ]
-  ]
+  ],
+  "features": {
+    "recovery": {
+      "default": false,
+      "on": {
+        "make_args": [
+          "LDFLAGS=-static"
+        ]
+      }
+    }
+  }
 }

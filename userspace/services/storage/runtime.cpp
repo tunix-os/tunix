@@ -155,6 +155,53 @@ void bootstrap(Runtime& runtime, Conversation& client, control::Received& receiv
     reply(runtime, client);
 }
 
+// Hold the narrowed handle while checking the other enrolled disks. IO is
+// requested only after uniqueness is established, so duplicate IDs cause no writes.
+int uuid_data(Runtime& runtime, const tunix_storage_service_request& request, int& result) {
+    int handle = -1, error = ENOENT;
+    for (const auto& candidate : runtime.sources) {
+        if (candidate.handle < 0)
+            continue;
+        tunix_storage_request narrow{};
+        narrow.version = TUNIX_STORAGE_VERSION;
+        narrow.size = sizeof(narrow);
+        narrow.operation = TU_STORAGE_NARROW_UUID;
+        narrow.handle = candidate.handle;
+        narrow.device = candidate.device;
+        narrow.rights = request.access;
+        narrow.partition = request.partition;
+        memcpy(narrow.slots, request.slots, sizeof(narrow.slots));
+        const int match = tunix_storage_control(&narrow);
+        if (match < 0) {
+            if (errno == ENOENT)
+                continue;
+            error = errno;
+            break;
+        }
+        if (handle >= 0) {
+            close(match);
+            error = EEXIST;
+            break;
+        }
+        handle = match;
+        error = 0;
+    }
+    if (!error) {
+        tunix_storage_request io{};
+        io.version = TUNIX_STORAGE_VERSION;
+        io.size = sizeof(io);
+        io.operation = TU_STORAGE_IO;
+        io.handle = handle;
+        io.flags = request.access;
+        result = tunix_storage_control(&io);
+        if (result < 0)
+            error = errno;
+    }
+    if (handle >= 0)
+        close(handle);
+    return error;
+}
+
 void execute(Runtime& runtime, Conversation& client) {
     const auto& r = client.request;
     unsigned rights =
@@ -166,24 +213,9 @@ void execute(Runtime& runtime, Conversation& client) {
         reply(runtime, client, EAGAIN);
         return;
     }
-    if (r.operation != TU_STORAGE_BROKER_OPEN || !r.device || r.kind < TU_STORAGE_BROKER_DATA ||
-        r.kind > TU_STORAGE_BROKER_LAYOUT_READ ||
-        (r.kind == TU_STORAGE_BROKER_DATA
-             ? (!r.access || r.access & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
-             : r.access != 0) ||
-        (r.kind != TU_STORAGE_BROKER_EDIT && (r.slots[0] || r.slots[1])) ||
-        ((r.kind == TU_STORAGE_BROKER_EDIT || r.kind == TU_STORAGE_BROKER_LAYOUT_READ) &&
-         r.partition) ||
-        !runtime.policy.permits(client.peer.uid, rights)) {
+    // The dispatcher already validated kind and shape before queueing.
+    if (r.operation != TU_STORAGE_BROKER_OPEN || !runtime.policy.permits(client.peer.uid, rights)) {
         reply(runtime, client, EPERM);
-        return;
-    }
-    Source* source = nullptr;
-    for (auto& candidate : runtime.sources)
-        if (candidate.device == r.device)
-            source = &candidate;
-    if (!source) {
-        reply(runtime, client, ENODEV);
         return;
     }
     // Verify authentication through the exact delegated account-provider snapshot.
@@ -205,6 +237,19 @@ void execute(Runtime& runtime, Conversation& client) {
         error = EPERM;
     if (error) {
         reply(runtime, client, error);
+        return;
+    }
+    if (r.kind == TU_STORAGE_BROKER_UUID_DATA) {
+        error = uuid_data(runtime, r, client.result);
+        reply(runtime, client, error);
+        return;
+    }
+    Source* source = nullptr;
+    for (auto& candidate : runtime.sources)
+        if (candidate.device == r.device)
+            source = &candidate;
+    if (!source) {
+        reply(runtime, client, ENODEV);
         return;
     }
     tunix_storage_info info{};

@@ -1,6 +1,7 @@
 #include <kernel/memory.hpp>
 #include <assert.h>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -297,6 +298,25 @@ void reserved_dma_tests() {
 
 void parser_tests() {
     BootInfo info;
+    for (const char* command : {"quiet root=tunix:disk1p2 log", "root=", "root=a root=b"}) {
+        Fixture image;
+        image.map({{0x100000, 0x10000, 1}});
+        const auto start = image.bytes.size();
+        const auto bytes = 8 + strlen(command) + 1;
+        image.bytes.resize(start + ((bytes + 7) & ~size_t(7)));
+        image.put32(start, 1);
+        image.put32(start + 4, bytes);
+        memcpy(image.bytes.data() + start + 8, command, bytes - 8);
+        image.finish();
+        assert(image.parse(info));
+        char source[128];
+        if (command[0] == 'q') {
+            assert(info.root_source(source, sizeof(source)) && !strcmp(source, "tunix:disk1p2"));
+            assert(!info.root_source(source, 4));
+        } else {
+            assert(!info.root_source(source, sizeof(source)));
+        }
+    }
     Fixture valid;
     valid.map({{0x100000, 0x10000, 1}}, 32); // Forward-compatible entry stride.
     valid.finish();

@@ -48,7 +48,7 @@
  
  	errno = 0;
 +	#ifdef __tunix__
-+	if (!strncmp(fname, "tunix:disk", 10)) {
++	if (!strncmp(fname, "tunix:", 6)) {
 +		fd = tu_storage_open(fname, readonly ? TU_STORAGE_BROKER_LAYOUT_READ : TU_STORAGE_BROKER_EDIT);
 +		if (fd < 0) return -errno;
 +		rc = fdisk_assign_fd(cxt, fd, fname, readonly, 1, 0);
@@ -202,7 +202,7 @@
  	static int first = 1;
  
 +	#ifdef __tunix__
-+	if (!strncmp(devname, "tunix:disk", 10)) fd = tu_storage_open(devname, TU_STORAGE_BROKER_DATA);
++	if (!strncmp(devname, "tunix:", 6)) fd = tu_storage_open(devname, TU_STORAGE_BROKER_DATA);
 +	else
 +#endif
  	fd = open(devname, O_RDONLY|O_CLOEXEC|O_NONBLOCK);
@@ -213,7 +213,7 @@
  			struct stat sb;
  
 +#ifdef __tunix__
-+            if (!strncmp(dev, "tunix:disk", 10)) {
++            if (!strncmp(dev, "tunix:", 6)) {
 +                if (!ctl.lowprobe || ctl.lowprobe_topology)
 +                    errx(BLKID_EXIT_OTHER, "Native storage requires explicit -p content probing.");
 +                devices[numdev++] = dev;

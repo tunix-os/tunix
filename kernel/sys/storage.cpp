@@ -1,5 +1,6 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/storage_layout.hpp>
+#include <kernel/volume_selector.hpp>
 #include <kernel/storage_control.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/partition_view.hpp>
@@ -352,17 +353,17 @@ long sync_data(vfs::File& file, vfs::SyncIntent) {
     return !lock.held ? -TU_EINTR : data.access & TU_STORAGE_WRITE ? data.writer.flush() : 0;
 }
 
-const vfs::Operations data_operations{.read = read_data,
-                                      .write = write_data,
-                                      .ioctl = data_ioctl,
-                                      .release = release_data,
-                                      .stat = data_stat,
-                                      .transferable = true,
-                                      .mandatory_cloexec = true,
-                                      .sync = sync_data,
-                                      .read_at = read_data_at,
-                                      .write_at = write_data_at,
-                                      .seekable = true};
+constexpr vfs::Operations data_operations{.read = read_data,
+                                          .write = write_data,
+                                          .ioctl = data_ioctl,
+                                          .release = release_data,
+                                          .stat = data_stat,
+                                          .transferable = true,
+                                          .mandatory_cloexec = true,
+                                          .sync = sync_data,
+                                          .read_at = read_data_at,
+                                          .write_at = write_data_at,
+                                          .seekable = true};
 
 struct Edit {
     task_resource::Ticket charge;
@@ -557,13 +558,53 @@ long commit(Edit& edit) {
 }
 }
 
+long open_boot_check_partition(const storage::Volume& volume) {
+    const auto& device = *volume.device;
+    storage::Administration admission(device);
+    if (!admission.held)
+        return -TU_EINTR;
+    if (!volume.partition || volume.generation != storage::revision(device))
+        return -TU_ESTALE;
+    auto* data = make<Data>();
+    if (!data)
+        return -TU_ENOMEM;
+    long error = -TU_ENOMEM;
+    if (charge(data->charge, sizeof(*data))) {
+        data->device = &device;
+        data->index = volume.disk;
+        data->partition_bound = true;
+        data->generation = volume.generation;
+        data->access = TU_STORAGE_READ | TU_STORAGE_WRITE;
+        data->source_first = volume.first;
+        data->sectors = volume.sectors;
+        data->gpt = volume.gpt;
+        error = data->writer.open_partition(device, volume.partition);
+    }
+    if (error) {
+        destroy(data);
+        return error;
+    }
+    // Default CLOEXEC; only the forked checker child clears it. Ordinary
+    // storage broker writers retain their mandatory CLOEXEC policy.
+    static constexpr auto checker_operations = [] {
+        auto ops = data_operations;
+        ops.mandatory_cloexec = false;
+        ops.transferable = false;
+        return ops;
+    }();
+    return publish(data, checker_operations,
+                   TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_SEEK | TU_RIGHT_STAT | TU_RIGHT_SYNC |
+                       TU_RIGHT_IOCTL,
+                   TU_O_RDWR);
+}
+
 long storage_control(uintptr_t address) {
     auto& process = *current_task()->process;
     tunix_storage_request request;
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TUNIX_STORAGE_VERSION || request.size != sizeof(request) ||
-        request.operation > TU_STORAGE_LAYOUT_VIEW || request.reserved ||
+        request.operation > TU_STORAGE_NARROW_UUID || request.reserved ||
         request.rights & ~TU_STORAGE_RIGHTS ||
         request.flags & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
         return -TU_EINVAL;
@@ -652,6 +693,44 @@ long storage_control(uintptr_t address) {
         return -TU_EINTR;
     if (parent && parent->partition && parent->generation != storage::revision(*device))
         return -TU_ESTALE;
+    if (request.operation == TU_STORAGE_NARROW_UUID) {
+        // Require a complete enrolled disk: scanning UUIDs must not disclose
+        // signatures outside a delegated extent. The normal NARROW checks
+        // below still enforce the rights ceiling and outer descriptor rights.
+        if (!parent || parent->partition || !(parent->scope.rights & TU_STORAGE_PROBE) ||
+            !(parent->scope.rights & TU_STORAGE_DELEGATE) || !(outer & TU_RIGHT_READ) ||
+            parent->scope.first || parent->scope.sectors != device->geometry.sectors ||
+            request.rights & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
+            return -TU_EPERM;
+        const unsigned bytes = request.partition;
+        if ((bytes != 4 && bytes != 16) || request.flags || request.first || request.sectors ||
+            request.device != index + 1)
+            return -TU_EINVAL;
+        char selector[42] = "UUID=";
+        char* out = selector + 5;
+        const auto* id = reinterpret_cast<const uint8_t*>(request.slots);
+        for (unsigned i = 0; i < sizeof(request.slots); ++i) {
+            if (i >= bytes) {
+                if (id[i])
+                    return -TU_EINVAL;
+                continue;
+            }
+            if (bytes == 4 ? i == 2 : i == 4 || i == 6 || i == 8 || i == 10)
+                *out++ = '-';
+            constexpr char hex[] = "0123456789abcdef";
+            *out++ = hex[id[i] >> 4];
+            *out++ = hex[id[i] & 15];
+        }
+        *out = 0;
+        const storage::Volume scope{device};
+        storage::Volume selected;
+        if (auto error = storage::resolve_volume(selector, selected, &scope))
+            return error == -TU_EPERM ? -TU_ENOENT : error;
+        request.operation = TU_STORAGE_NARROW;
+        request.partition = selected.partition;
+        request.sectors = selected.sectors;
+        request.slots[0] = request.slots[1] = 0;
+    }
     if (request.operation == TU_STORAGE_OPEN || request.operation == TU_STORAGE_NARROW) {
         if (!request.rights || request.flags || !request.sectors ||
             (request.rights & TU_STORAGE_LAYOUT_META && !(request.rights & TU_STORAGE_LAYOUT)) ||

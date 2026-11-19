@@ -1976,7 +1976,7 @@ prepares credentials/secure paths/FDs before atomic commit. Disk images never
 acquire authenticated roles. FAT uses mount ownership/masks, no UNIX metadata,
 and remains nosuid/nodev/noexec. Ordinary clean close checks all external pins
 before detachment; reset remains lazy. Dirty/uncertain media is refused; no journal
-or automatic repair. Runtime rename atomicity is not power-loss atomicity.
+in the filesystem driver. Boot-time offline preen is controlled by fstab. Runtime rename atomicity is not power-loss atomicity.
 
 ROOT_DISK=1 adds a reviewed isolated AHCI disk and populates ROOT_IMAGE only when
 absent. Default build/data/root.img survives ordinary rebuilds, but make clean
@@ -2001,7 +2001,7 @@ Use `make demo-check`/`make demo-repair` for this image, with the same overrides
 plain root-check/root-repair use the separate ROOT_IMAGE default. Abrupt VM exit
 leaves ext2 dirty even after sync. Use guest shutdown (or /recovery/bin/shutdown
 on older disk images), then close QEMU after power-off. Outside the disposable
-demo workflow, never auto-repair or reset user data; check refuses a dirty clean-state flag even if read-only fsck succeeds.
+demo workflow, preserve root images. Host check refuses an unclean flag even if read-only fsck succeeds.
 ROOT_BOOT_TEST defaults to zero: init must not run /bin/root-demo or append
 /var/persist during ordinary disk-root boot. Disk-root regression recipes opt in
 with ROOT_BOOT_TEST=1, independently of SELF_TESTS. Keep that opt-in when adding
@@ -2949,7 +2949,10 @@ collect managed owners only after retained_views reaches zero. Final reclamation
 and disk IO run outside topology exclusion on migratable work. Keep cache/media
 claims on uncertain cleanup, but do not poison media for parser/OOM/transient
 admission failures. Init and mount -a use the same fully preflighted six-field
-fstab parser. Root rows validate the selected boot root. df observes without sync;
+fstab parser. Embedded init checks the admitted root offline before activation,
+then checks secondary volumes in pass order. Keep the static recovery checkers
+independent of disk code. Run test-boot-fsck[-uefi] and test-root-recovery[-uefi]
+after changes. df observes without sync;
 FAT inode counts are explicitly unavailable. Run test-fstab, test-partition-io,
 test-mount-fs[-uefi] with both IOMMU vendors, host/native userspace, required/AUTO/
 masked service profiles, LTO mount coverage and root/power regressions sequentially.

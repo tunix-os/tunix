@@ -18,11 +18,12 @@ def main():
     parser.add_argument('--loader', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--interfaces', type=Path, help='Explicit network interfaces policy to stage')
+    parser.add_argument('--root-uuid', required=True, help='Filesystem UUID of the destination ext2 partition')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='root-bundle-', dir=args.output) as temp:
         tree = Path(temp) / 'root'
-        inventory = root_image.stage_tree(args.programs, tree)
+        inventory = root_image.stage_tree(args.programs, tree, root_uuid=args.root_uuid)
         if args.interfaces:
             policy = args.interfaces.read_bytes()
             if not policy or len(policy) > 16384 or b'\0' in policy:

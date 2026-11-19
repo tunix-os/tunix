@@ -100,6 +100,13 @@ the kernel directly, without per-IO broker calls. On account-provider replacemen
 init restarts the broker with a fresh delegated dependency; old discovery
 connections cannot silently authorize through an unrelated incarnation.
 
+Partition-content tools also accept `tunix:<filesystem-uuid>`. The broker
+authenticates the caller before searching enrolled whole-disk grants. Each
+matching partition is narrowed under the device layout gate; duplicates return
+`EEXIST`. The broker opens I/O only after finding one match, and the normal
+mounted-volume exclusion and layout generation checks still apply. A filesystem
+UUID cannot select a whole disk for partition-table editing.
+
 The util-linux adaptation accepts explicit `tunix:disk0` names, matching native
 inventory indices. `fdisk -l` obtains a PROBE-only immutable table-byte view;
 writable fdisk/sfdisk/cfdisk obtain a private edit descriptor. The adapter's

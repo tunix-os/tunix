@@ -58,6 +58,8 @@ public:
     bool usable(Range range) const;
     uint64_t ram_end() const;
     ByteView acpi_rsdp() const;
+    /// Empty when GRUB supplied no root=. Reject ambiguous or truncated locators.
+    bool root_source(char* output, size_t capacity) const;
     bool firmware(Range range) const;
     // Page-granular live firmware access. Rejects allocator RAM, modules,
     // framebuffer pages and ambiguous/unsupported EFI attributes.

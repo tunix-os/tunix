@@ -32,7 +32,7 @@ long Volume::bytes(uint64_t offset, void* out, size_t count) const {
     return reader_.read(reader_.context, offset, out, count) ? 0 : -TU_EIO;
 }
 
-long Volume::open(partition::Reader reader, Workspace& work) {
+long Volume::open(partition::Reader reader, Workspace& work, bool inspect_unclean) {
     if (reader_.read)
         return -TU_EBUSY;
     if (!reader.read || (reader.sector_bytes != 512 && reader.sector_bytes != 4096) ||
@@ -44,7 +44,7 @@ long Volume::open(partition::Reader reader, Workspace& work) {
     auto* s = work.scratch;
     if (v.bytes(1024, s, 1024))
         return -TU_EIO;
-    if (u16(s + 56) != 0xef53 || u16(s + 58) != 1 || u32(s + 72) != 0 || u32(s + 76) > 1 ||
+    if (u16(s + 56) != 0xef53 || (!inspect_unclean && u16(s + 58) != 1) || u32(s + 72) != 0 || u32(s + 76) > 1 ||
         u32(s + 24) > 2 || u32(s + 28) != u32(s + 24))
         return -TU_ENOTSUP;
     v.block_bytes_ = 1024u << u32(s + 24);

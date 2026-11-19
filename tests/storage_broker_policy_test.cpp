@@ -39,6 +39,17 @@ int main() {
     assert(valid(request, 1, 0));
     request.partition = 1;
     assert(!valid(request, 1, 0));
+    request.kind = TU_STORAGE_BROKER_UUID_DATA;
+    request.access = TU_STORAGE_READ;
+    request.device = 0;
+    request.partition = 4;
+    assert(valid(request, 1, 0));
+    request.slots[1] = 1;
+    assert(!valid(request, 1, 0));
+    request.partition = 16;
+    assert(valid(request, 1, 0));
+    request.first = 1;
+    assert(!valid(request, 1, 0));
     request = {};
     request.version = TUNIX_STORAGE_SERVICE_VERSION;
     request.size = sizeof(request);

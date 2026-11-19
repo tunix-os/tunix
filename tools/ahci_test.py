@@ -444,7 +444,7 @@ def run(args):
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             if args.mount_fs and n == 0:
                 import mount_fixture
-                mount_fixture.prepare(path, work)
+                mount_fixture.prepare(path, work, args.boot_fsck)
             data.append(path)
         original_hashes = []
         for path in data:
@@ -551,7 +551,7 @@ def run(args):
                         exercise_busybox(qmp, serial)
                         exercised_busybox = True
                     # Overflow closes the entire unit, including NIC admission.
-                    nic_ready = (not args.nic or args.profile == 'iommu-fault' or
+                    nic_ready = (not args.nic or args.profile in ('iommu-fault', 'root-recovery') or
                                  'init: signed NIC service ready' in text)
                     cache_ready = (args.production or args.profile != 'normal' or
                                    'ahci-test: shared metadata cache and real SATA writeback/flush passed' in text)
@@ -793,7 +793,11 @@ def run(args):
                             if args.mount_fs:
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
-                                mount_fixture.verify(path, args.output)
+                                if args.boot_fsck:
+                                    assert text.index("fsck: pass 1 checking tunix:disk0p3") < text.index("fsck: pass 2 checking")
+                                    assert "fsck: LABEL=MOUNTFAT repaired" in text
+                                    assert "fsck: pass 2 checking tunix:disk0p2" not in text
+                                mount_fixture.verify(path, args.output, args.boot_fsck)
                             if args.profile == 'root' and args.native_product not in ('cmake', 'cmake-matrix', 'cache-scale'):
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
@@ -936,6 +940,7 @@ if __name__ == '__main__':
     parser.add_argument('--executables', type=Path)
     parser.add_argument('--root-source', type=Path)
     parser.add_argument('--mount-fs', action='store_true')
+    parser.add_argument('--boot-fsck', action='store_true', help='Dirty the mount fixture and exercise embedded checkers')
     parser.add_argument('--user-service', action='store_true')
     parser.add_argument('--login-fixture', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)

@@ -13,6 +13,7 @@ namespace {
 unsigned namespace_count, view_count;
 uint64_t next_namespace = 1, next_view = 1;
 MountNamespace* boot_space;
+SpinLock boot_lock;
 
 bool charge(unsigned& count, unsigned limit) {
     auto old = __atomic_load_n(&count, __ATOMIC_RELAXED);
@@ -185,17 +186,33 @@ MountNamespaceUsage mount_namespace_usage() {
             __atomic_load_n(&view_count, __ATOMIC_ACQUIRE)};
 }
 
-MountNamespace* boot_mount_namespace() {
-    return __atomic_load_n(&boot_space, __ATOMIC_ACQUIRE);
+MountNamespace* acquire_boot_namespace() {
+    LockedIrq guard(boot_lock);
+    if (boot_space)
+        retain(*boot_space);
+    return boot_space;
 }
 
-long initialize_boot_namespace() {
-    if (boot_mount_namespace())
-        return -TU_EBUSY;
+long initialize_boot_namespace(const Path& disk, unsigned restrictions) {
     BootMount mounts[MountTopology::capacity];
     unsigned count = 0;
     if (auto error = boot_mount_snapshot(mounts, MountTopology::capacity, count))
         return error;
+    if (disk) {
+        // Build the complete destination before changing legacy covers or PID 1.
+        // Boot snapshot starts with the embedded root and its devfs.
+        if (count == MountTopology::capacity || count < 2)
+            return -TU_EBUSY;
+        Path recovery, dev;
+        const auto& ops = *disk->node->mount->filesystem;
+        if (auto error = ops.lookup(*disk, "recovery", recovery))
+            return error;
+        if (auto error = ops.lookup(*disk, "dev", dev))
+            return error;
+        mounts[count++] = {mounts[0].root, recovery};
+        mounts[0].root = disk;
+        mounts[1].covered = dev;
+    }
     Prepared prepared;
     prepared.space = allocate_namespace();
     if (!prepared.space)
@@ -220,7 +237,7 @@ long initialize_boot_namespace() {
                     continue;
                 covered = Path(*prepared.views[parent], mounts[i].covered.get());
             }
-            prepared.views[i] = allocate_view(mounts[i].root, covered);
+            prepared.views[i] = allocate_view(mounts[i].root, covered, i ? 0 : restrictions);
             if (!prepared.views[i])
                 return -TU_ENOMEM;
             order[built++] = i;
@@ -239,7 +256,16 @@ long initialize_boot_namespace() {
             }
         mount_detail::register_space(*prepared.space);
     }
-    __atomic_store_n(&boot_space, prepared.space, __ATOMIC_RELEASE);
+    if (disk)
+        if (auto error = publish_boot_root(disk))
+            return error;
+    MountNamespace* old;
+    {
+        LockedIrq guard(boot_lock);
+        old = boot_space;
+        boot_space = prepared.space;
+    }
+    release(old);
     prepared.space = nullptr;
     return 0;
 }

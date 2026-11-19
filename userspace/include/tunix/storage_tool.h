@@ -98,6 +98,34 @@ static inline int tu_storage_number(const char **text, uint64_t *value)
     } while (*s >= '0' && *s <= '9');
     *text = s; *value = n; return 0;
 }
+
+/* Text is canonical (case-insensitive hex); the broker carries raw UUID
+ * bytes so it can use the existing fixed-size authenticated control record. */
+static inline int tu_storage_uuid(const char* text, struct tunix_storage_service_request* r) {
+    size_t length = strlen(text);
+    unsigned bytes = length == 36 ? 16 : length == 9 ? 4 : 0;
+    if (!bytes)
+        return -1;
+    unsigned char* id = (unsigned char*)r->slots;
+    for (unsigned i = 0; i < bytes; ++i) {
+        if ((bytes == 4 ? i == 2 : i == 4 || i == 6 || i == 8 || i == 10) && *text++ != '-')
+            return -1;
+        unsigned value = 0;
+        for (unsigned n = 0; n < 2; ++n) {
+            unsigned char c = *text++;
+            if (c >= '0' && c <= '9')
+                value = value * 16 + c - '0';
+            else if ((c | 32) >= 'a' && (c | 32) <= 'f')
+                value = value * 16 + (c | 32) - 'a' + 10;
+            else
+                return -1;
+        }
+        id[i] = (unsigned char)value;
+    }
+    r->partition = bytes;
+    r->kind = TU_STORAGE_BROKER_UUID_DATA;
+    return 0;
+}
 static inline int tu_storage_acquire(const char *name, unsigned kind, unsigned access, int partition_only)
 {
     const char *p, *scope_text = getenv("TUNIX_STORAGE_FD");
@@ -105,16 +133,31 @@ static inline int tu_storage_acquire(const char *name, unsigned kind, unsigned a
     struct tunix_storage_service_request r = {0};
     struct tunix_storage_service_reply reply;
     int fd = -1, rc, error;
-    if (strncmp(name, "tunix:disk", 10)) { errno = EINVAL; return -1; }
-    p = name + 10;
-    if (tu_storage_number(&p, &device) || device == UINT64_MAX) goto invalid;
-    if (*p == 'p') { ++p; if (tu_storage_number(&p, &partition) || !partition || partition > 128) goto invalid; }
-    if (*p || (partition_only && !partition) || (partition && kind != TU_STORAGE_BROKER_DATA)) goto invalid;
+    if (strncmp(name, "tunix:", 6))
+        goto invalid;
+    p = name + 6;
+    if (strncmp(p, "disk", 4)) {
+        if (kind != TU_STORAGE_BROKER_DATA || tu_storage_uuid(p, &r))
+            goto invalid;
+    } else {
+        p += 4;
+        if (tu_storage_number(&p, &device) || device == UINT64_MAX)
+            goto invalid;
+        if (*p == 'p') {
+            ++p;
+            if (tu_storage_number(&p, &partition) || !partition || partition > 128)
+                goto invalid;
+        }
+        if (*p || (partition_only && !partition) || (partition && kind != TU_STORAGE_BROKER_DATA))
+            goto invalid;
+        r.kind = kind;
+        r.device = device + 1;
+        r.partition = partition;
+    }
     if (!scope_text || tu_storage_number(&scope_text, &scope) || *scope_text || scope > 0x7fffffff) {
         errno = ENOTCONN; return -1;
     }
-    r.operation = TU_STORAGE_BROKER_OPEN; r.kind = kind;
-    r.device = device + 1; r.partition = partition;
+    r.operation = TU_STORAGE_BROKER_OPEN;
     if (kind == TU_STORAGE_BROKER_EDIT) r.slots[0] = r.slots[1] = UINT64_MAX;
     r.access = access;
     if (geteuid() && tu_storage_password(r.password, sizeof(r.password))) return -1;

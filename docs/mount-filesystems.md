@@ -19,18 +19,19 @@ df -kP /home
 df -i
 ```
 
-Create target directories beforehand. Sources are registered `diskNpM` names
+Create target directories beforehand. Sources are registered `diskNpM` or `tunix:diskNpM` names
 (the same zero-based disk/one-based partition naming as `lsblk`), filesystem
 `UUID=`, filesystem `LABEL=`, or `PARTUUID=`. GPT GUID text uses canonical endian
-formatting; MBR PARTUUID uses the disk signature and two hexadecimal partition
-digits. FAT UUID uses its eight-digit serial with a hyphen. Labels match exactly;
+formatting. `tunix:<uuid>` is the native spelling of `UUID=<uuid>` and identifies
+the filesystem. Reformatting can change it. MBR PARTUUID uses the disk signature
+and two hexadecimal partition digits. FAT UUID uses its eight-digit serial with a hyphen. Labels match exactly;
 ambiguous selectors fail. These selectors authorize no raw `/dev` disk IO.
 Source resolution is an explicit administrative probe, unlike passive `lsblk`.
 
 Supported options are `ro/rw`, `nosuid/suid`, `noexec/exec`, `nodev/dev`,
 `auto/noauto`, `nofail/fail` and `defaults`. Unknown options fail. Stored ext2
 ownership/modes/ACLs remain authoritative; FAT uses its existing synthetic policy.
-Forced/lazy unmount, remount, loop images, bind subtrees and fsck are not provided.
+Forced/lazy unmount, remount, loop images and bind subtrees are not provided.
 The existing shared/slave propagation graph applies to attachment edits;
 propagation configuration remains a trusted kernel API.
 
@@ -38,25 +39,49 @@ propagation configuration remains a trusted kernel API.
 
 ```
 # source       target     type  options                  dump pass
-UUID=<uuid>    /mnt/data  ext2  rw,nosuid,nodev           0    0
+tunix:9ab6cf97-de52-4bf1-8a6b-1200ee066002 / ext2 rw    0    1
+UUID=<uuid>    /mnt/data  ext2  rw,nosuid,nodev           0    2
 LABEL=SHARED   /mnt/share fat32 ro,noauto,nofail          0    0
 ```
 
 Octal escapes such as `\040`, `\011` and `\134` encode field contents. A comment
 begins with `#` after whitespace. Files are bounded to 64 KiB/128 entries. The
 shared parser validates every entry, option and numeric field before any edit.
-Duplicate target strings fail. `dump` and `pass` are retained metadata; no dump
-or automatic fsck runs. Fresh roots install a commented template.
+Duplicate targets fail. The fifth field is reserved for dump. The sixth field
+controls boot checking. Zero skips it, one is conventional for root, and two
+is conventional for other automatic mounts. Root is checked first when enabled.
+Other positive pass numbers run in ascending order, serially within each pass.
+`noauto` skips the volume. A failed `nofail` check skips its mount but permits
+boot to continue. Manual `mount` and `mount -a` do not run repairs.
 
-Init applies automatic entries before launching services. Missing fstab is valid
-for recovery. Initial root selection stays in the boot profile: a `/` entry
-checks the current source/type and explicitly requested policies. It never mounts
-a replacement over root. `mount -a` skips compatible already-mounted entries;
-`noauto` skips automatic application. Runtime failures can leave a successful
-prefix mounted. Each failure is reported, `nofail` permits it, and required
-failures produce nonzero status. Init keeps terminal/input and an embedded recovery console available on required
-failures, skipping optional NIC/network/compatibility startup. It does not roll
-back or silently replay the prefix.
+### Boot and recovery
+
+GRUB's Multiboot2 `root=UUID=...` (or another mount selector) locates the
+filesystem containing `/etc/fstab`. Without a locator the disk-boot profile
+supplies a controller/unit/partition. The reviewed physical NVMe profile also
+requires its authorized partition and device to match. Generated roots contain
+their own filesystem UUID and a pass-1 root row. The native installer writes
+the destination UUID after formatting.
+
+Signed init starts on the embedded filesystem. The kernel reads at most 64 KiB
+from the candidate's regular `/etc/fstab` through a temporary read-only ext2
+view, retaining layout and metadata validation even on an unclean volume.
+Init parses the whole file and checks that the root row identifies the admitted
+candidate. Its embedded, statically linked `e2fsck -p` performs safe repairs
+through an exclusive partition-relative descriptor. Then the kernel publishes
+the root with its configured options, devfs at `/dev`, and embedded tools at
+`/recovery`. Legacy tables without a root row keep pass zero and the profile's
+ext2 root. Init uses the outcome of activation to select disk services.
+
+Secondary ext2 and FAT32 checks use the embedded `e2fsck -p` and `fsck.fat -a`
+before mounting. Mount authority alone cannot open a check descriptor. Signed
+init opens it CLOEXEC, the checker child enables inheritance for this descriptor,
+and its lifetime excludes overlapping mounts and raw writers. A clean or
+corrected result allows mounting. An ext2 reboot request invokes the normal
+reboot path. An unreadable root table, ambiguous source, operational failure
+or problem requiring manual repair goes to the embedded console. Required
+secondary failures also suppress optional services. Existing successful mounts
+remain available; the host's offline repair tools still work.
 
 ## Native authority and publication
 
@@ -143,6 +168,7 @@ domains on opposite sides of a shared physical page, with host byte comparison.
 startup UUID/LABEL resolution, noauto/nofail, repeated mount -a, backing reuse,
 capability attenuation, confinement, busy refusal, readonly policy, df and
 persistent reopen. Host e2fsck/fsck.fat and direct payload reads verify results.
+`test-boot-fsck[-uefi]` additionally starts with unclean ext2 and FAT32 volumes and exercises the embedded checkers. `test-root-recovery[-uefi]` checks dirty-root repair and persistence. It also verifies that pass-zero and mismatched-root refusals preserve both disks.
 All fixtures operate on regular temporary files and never format host disks.
 
 The 2026-11-14 Ryzen/KVM qualification passed Intel and AMD IOMMU fixtures,

@@ -36,8 +36,8 @@ test $((pass + xfail)) -eq 40
 echo "dosfstools upstream: $pass passed, $xfail expected failures"
 printf 'label: gpt\n,300M,U\n' | sfdisk --wipe never --wipe-partitions never tunix:disk1
 if mkfs.fat -F 32 tunix:disk1 || mkfs.fat -F 32 tunix:disk0p1; then exit 1; fi
-mkfs.fat -F 32 -s 1 -n TUNIXESP tunix:disk1p1
-fsck.fat -n tunix:disk1p1
+mkfs.fat -F 32 -s 1 -i 1A2B3C4D -n TUNIXESP tunix:disk1p1
+fsck.fat -n tunix:1a2b-3C4D
 fatlabel tunix:disk1p1 NEWESP
 test "$(fatlabel tunix:disk1p1)" = NEWESP
 mkdir -p /mnt/esp
@@ -45,5 +45,5 @@ mount -t fat32 disk1p1 /mnt/esp
 if mkfs.fat -F 32 tunix:disk1p1; then exit 1; fi
 echo "guest FAT $sector" >/mnt/esp/proof.txt
 umount /mnt/esp
-fsck.fat -n tunix:disk1p1
+fsck.fat -n tunix:1a2b-3C4D
 echo 'Native FAT utilities passed'

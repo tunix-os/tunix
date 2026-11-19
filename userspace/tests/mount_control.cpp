@@ -181,7 +181,7 @@ extern "C" void mount_storage_tests() {
         }
         check(!unmount(handle, "/mnt/alias"), "individual policy retirement");
     }
-    check(!mount(handle, "disk0p1", "/mnt/alias", "ext2"), "compatible root instance reuse");
+    check(!mount(handle, "tunix:disk0p1", "/mnt/alias", "ext2"), "compatible root instance reuse");
     check(!mount(handle, "disk0p2", "/mnt/fat", "fat32"), "same-disk FAT beside ext2");
     DIR* parent = opendir("/mnt");
     struct stat covered{}, ordinary{};

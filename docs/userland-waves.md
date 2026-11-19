@@ -72,7 +72,7 @@ root from that saved package lock.
 | 9.5 | Ext2 format, inspection, labeling and repair | `make test-e2fsprogs` checks repair statuses, ACLs, directory indexing and interoperability with host e2fsprogs. |
 | 9.6 | GRUB utilities and x86-64 EFI modules | `make test-grub-install` prepares a second disk inside Tunix, detaches the source, resets OVMF variables and boots the new installation. |
 
-The filesystem tools take ordinary image paths or `tunix:diskNpM` targets.
+The filesystem tools take ordinary image paths or partition targets named `tunix:diskNpM` or `tunix:<filesystem-uuid>`.
 Disk selectors require the calling session's storage-srv capability. Format
 and repair use an exclusive partition writer. The host checks both GPT copies,
 filesystem consistency and persisted content on disposable images.

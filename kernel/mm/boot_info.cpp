@@ -148,6 +148,42 @@ bool BootInfo::parse(const void* data, size_t available) {
     return false;
 }
 
+bool BootInfo::root_source(char* output, size_t capacity) const {
+    if (!capacity || !output)
+        return false;
+    *output = 0;
+    bool seen = false;
+    for (size_t offset = 8; offset < size_;) {
+        const auto* tag = data_ + offset;
+        const size_t length = u32(tag + 4);
+        offset += (length + 7) & ~size_t(7);
+        if (u32(tag) != 1)
+            continue;
+        if (seen || length < 9 || tag[length - 1])
+            return false;
+        seen = true;
+        for (size_t p = 8; p < length - 1;) {
+            if (tag[p] == ' ' || tag[p] == '\t') {
+                ++p;
+                continue;
+            }
+            const size_t start = p;
+            while (p < length - 1 && tag[p] != ' ' && tag[p] != '\t') {
+                if (!tag[p++])
+                    return false;
+            }
+            if (p - start >= 5 && __builtin_memcmp(tag + start, "root=", 5) == 0) {
+                const size_t bytes = p - start - 5;
+                if (*output || !bytes || bytes >= capacity)
+                    return false;
+                __builtin_memcpy(output, tag + start + 5, bytes);
+                output[bytes] = 0;
+            }
+        }
+    }
+    return true;
+}
+
 // Prefer the extended RSDP tag when both versions are present. The view
 // borrows loader storage; the ACPI parser performs checksum validation.
 ByteView BootInfo::acpi_rsdp() const {

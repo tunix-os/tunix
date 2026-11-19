@@ -74,7 +74,6 @@ long path_scoped_locked(const MountTopology&, const Path&, char*, size_t);
 // filesystem aliases instead use independently retained MountViews.
 // Boot-only publication before process creation. Keeps embedded recovery and devfs.
 long publish_boot_root(const Path&);
-void disk_root_boot();
 
 class MountBinding {
 public:

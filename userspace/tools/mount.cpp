@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <tunix/power.h>
 
 namespace {
 using namespace tunix::fstab;
@@ -24,6 +26,10 @@ struct TableFile {
         const int fd = open(path, O_RDONLY);
         if (fd < 0)
             return optional && errno == ENOENT;
+        return read_fd(fd, path);
+    }
+
+    bool read_fd(int fd, const char* path) {
         constexpr size_t limit = 65536;
         text = static_cast<char*>(malloc(limit + 1));
         table = static_cast<Table*>(calloc(1, sizeof(Table)));
@@ -114,6 +120,89 @@ int apply(int handle, const Row& row, bool check = false) {
     return tunix_mount_control(&add);
 }
 
+// The kernel claims one offline partition and keeps its extent leased until
+// the last checker FD closes. The helper never needs a discovery or layout grant.
+int check_offline(const Row& row, bool root = false) {
+    auto open = request(TU_MOUNT_BOOT_CHECK_FD);
+    if (root)
+        strcpy(open.target, "/");
+    if (!copy(open.source, sizeof(open.source), row.source))
+        return -1;
+    const int fd = tunix_mount_control(&open);
+    if (fd < 0)
+        return -1;
+    const bool ext2 = !strcmp(row.type, "ext2");
+    const char* checker = root   ? "/sbin/boot-e2fsck"
+                          : ext2 ? "/recovery/sbin/boot-e2fsck"
+                                 : "/recovery/sbin/boot-fsck.fat";
+    char devfd[32];
+    snprintf(devfd, sizeof(devfd), "/dev/fd/%d", fd);
+    dprintf(STDERR_FILENO, "fsck: pass %u checking %s (%s)\n", row.pass, row.source, row.target);
+    // Boot's terminal service is not running yet. Relay the checker's stdout
+    // and stderr through PID 1's boot console, including loader diagnostics.
+    int output[2];
+    if (pipe2(output, O_CLOEXEC)) {
+        const int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    const pid_t pid = fork();
+    if (!pid) {
+        if (dup2(output[1], STDOUT_FILENO) < 0 || dup2(output[1], STDERR_FILENO) < 0)
+            _exit(8);
+        close(output[0]);
+        close(output[1]);
+        if (fcntl(fd, F_SETFD, 0) != -1)
+            execl(checker, checker, ext2 ? "-p" : "-a", devfd, (char*)nullptr);
+        perror(checker);
+        _exit(8);
+    }
+    const int saved = errno;
+    close(fd);
+    close(output[1]);
+    if (pid < 0) {
+        close(output[0]);
+        errno = saved;
+        return -1;
+    }
+    char buffer[512];
+    for (;;) {
+        const ssize_t bytes = read(output[0], buffer, sizeof(buffer));
+        if (bytes < 0 && errno == EINTR)
+            continue;
+        if (bytes <= 0)
+            break;
+        for (ssize_t sent = 0; sent < bytes;) {
+            const ssize_t count = write(STDERR_FILENO, buffer + sent, bytes - sent);
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0)
+                break;
+            sent += count;
+        }
+    }
+    close(output[0]);
+    int status;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    if (WIFEXITED(status)) {
+        const int code = WEXITSTATUS(status);
+        if (code < 2) {
+            dprintf(STDERR_FILENO, "fsck: %s %s\n", row.source, code ? "repaired" : "clean");
+            return 0;
+        }
+        if (ext2 && (code == 2 || code == 3)) {
+            fprintf(stderr, "fsck: %s requires reboot after repair\n", row.source);
+            tunix_power(TU_POWER_REBOOT);
+        }
+        fprintf(stderr, "fsck: %s exited with status %d\n", checker, code);
+    }
+    errno = EIO;
+    return -1;
+}
+
 int snapshot() {
     auto get = request(TU_MOUNT_SNAPSHOT);
     return tunix_mount_control(&get);
@@ -168,6 +257,34 @@ int list() {
 }
 }
 
+// Only the locator comes from the boot profile. Read policy without mounting
+// the candidate; the checker executes entirely from the embedded image.
+int activate_fstab_root() {
+    auto get = request(TU_MOUNT_BOOT_FSTAB);
+    strcpy(get.target, "/");
+    TableFile file;
+    const int fd = tunix_mount_control(&get);
+    if (fd < 0 || !file.read_fd(fd, "boot /etc/fstab"))
+        return -1;
+    auto activate = request(TU_MOUNT_BOOT_ACTIVATE);
+    strcpy(activate.target, "/");
+    for (unsigned i = 0; i < file.table->count; ++i) {
+        const auto& row = file.table->rows[i];
+        if (strcmp(row.target, "/"))
+            continue;
+        if (!row.automatic || strcmp(row.type, "ext2")) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (!copy(activate.source, sizeof(activate.source), row.source) ||
+            (row.pass && check_offline(row, true)))
+            return -1;
+        activate.options = row.flags;
+        break;
+    }
+    return tunix_mount_control(&activate);
+}
+
 // Init and mount -a share the same preflight/parser and ordered application.
 // Required failures are reported; already successful mounts are never rolled
 // back or replayed. Boot callers decide whether to enter recovery afterward.
@@ -185,11 +302,54 @@ int mount_fstab(bool boot) {
         return 1;
     }
     int failed = 0;
+    bool skip[capacity]{};
+    if (boot) {
+        // Check the running root identity before allowing repairs on any disk.
+        // A mistaken root selector must never hand an unrelated volume to fsck.
+        for (unsigned i = 0; i < file.table->count; ++i) {
+            const auto& row = file.table->rows[i];
+            if (!row.automatic || strcmp(row.target, "/"))
+                continue;
+            skip[i] = true;
+            if (apply(handle, row, true)) {
+                perror("fstab root");
+                if (row.required) {
+                    close(handle);
+                    return 1;
+                }
+            }
+        }
+        // Stable pass order even if fstab is unsorted. Do not allocate or
+        // iterate up to an administrator-supplied (potentially huge) pass.
+        unsigned previous = 0;
+        for (;;) {
+            unsigned pass = 0;
+            for (unsigned i = 0; i < file.table->count; ++i) {
+                const auto& row = file.table->rows[i];
+                if (!skip[i] && row.automatic && row.pass > previous && (!pass || row.pass < pass))
+                    pass = row.pass;
+            }
+            if (!pass)
+                break;
+            for (unsigned i = 0; i < file.table->count; ++i) {
+                const auto& row = file.table->rows[i];
+                if (skip[i] || !row.automatic || row.pass != pass)
+                    continue;
+                if (check_offline(row)) {
+                    fprintf(stderr, "fsck: %s on %s: %s%s\n", row.source, row.target,
+                            strerror(errno), row.required ? "" : " (nofail)");
+                    skip[i] = true;
+                    failed |= row.required;
+                }
+            }
+            previous = pass;
+        }
+    }
     for (unsigned i = 0; i < file.table->count; ++i) {
         const auto& row = file.table->rows[i];
-        if (!row.automatic)
+        if (!row.automatic || skip[i])
             continue;
-        // Root selection already happened in the kernel. A root entry checks
+        // Root activation has already completed. A root entry checks
         // the actual source/type/explicit policy; it cannot retarget boot root.
         int result = apply(handle, row, true);
         if (result && strcmp(row.target, "/") && errno == EXDEV)

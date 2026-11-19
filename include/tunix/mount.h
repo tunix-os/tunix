@@ -2,7 +2,7 @@
  * Native, descriptor-scoped filesystem administration.
  * Namespace inspect/copy/join rights do not grant mount control. Handles are
  * transferable, mandatory CLOEXEC and retain their original namespace/subtree.
- * Source names (disk0p1, UUID=, PARTUUID=, LABEL=) describe volumes, not raw IO.
+ * Sources include disk0p1, tunix:disk0p1, tunix:<filesystem-uuid>, UUID=, PARTUUID= and LABEL=.
  */
 #pragma once
 #include <stdint.h>
@@ -22,7 +22,10 @@ enum {
     TU_MOUNT_ADD = 2,
     TU_MOUNT_REMOVE = 3,
     TU_MOUNT_SNAPSHOT = 4,
-    TU_MOUNT_CHECK = 5
+    TU_MOUNT_CHECK = 5,
+    TU_MOUNT_BOOT_CHECK_FD = 6, ///< Signed init only: exclusive offline partition FD for fsck.
+    TU_MOUNT_BOOT_FSTAB = 7,    ///< Signed init: read the candidate root table before mounting.
+    TU_MOUNT_BOOT_ACTIVATE = 8  ///< Signed init: adopt the checked candidate as the system root.
 };
 
 enum {
@@ -47,6 +50,10 @@ struct tunix_mount_record {
 
 /** Fixed v1 request. Unused scalars are zero; unused strings are empty. OPEN/NARROW return a descriptor;
  * SNAPSHOT returns a readable descriptor containing complete fixed-size records.
+ * BOOT_FSTAB returns the candidate root table as a readable byte stream.
+ * BOOT_CHECK_FD returns a bounded offline checker FD for source. Target "/" also
+ * requires it to match the bootstrap candidate. BOOT_ACTIVATE applies options
+ * to the candidate root. All three boot operations require the signed init role.
  * allowed_options permits optional restrictions to be omitted; bits outside it
  * are mandatory on every delegated attachment. Empty source grants all volumes
  * for OPEN, or preserves the parent's volume scope for NARROW. */
@@ -64,7 +71,7 @@ struct tunix_mount_request {
 static_assert(sizeof(tunix_mount_record) == 1208 && sizeof(tunix_mount_request) == 1200);
 extern "C" {
 #endif
-/** Returns a new FD for OPEN/NARROW/SNAPSHOT, zero for edits/CHECK; -1 and errno
+/** Returns a new FD for opens, narrowing and snapshots, zero for edits/CHECK; -1 and errno
  * on failure. No checked-copy output occurs after a mount edit commits. */
 int tunix_mount_control(const struct tunix_mount_request*);
 #ifdef __cplusplus

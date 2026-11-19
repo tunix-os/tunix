@@ -83,3 +83,7 @@ IMAGE(87, 144, 63, "groupmod", tunix_process, "process.elf")
 IMAGE(88, 145, 63, "groupdel", tunix_process, "process.elf")
 
 IMAGE(89, 146, 60, "storage-srv", tunix_storage, "storage-srv.elf")
+#if TUNIX_ROOT_DISK
+IMAGE(90, 147, 60, "boot-e2fsck", tunix_boot_ext, "boot-e2fsck")
+IMAGE(91, 148, 60, "boot-fsck.fat", tunix_boot_fat, "boot-fsck.fat")
+#endif

@@ -8,7 +8,7 @@ import busybox_manifest
 MANIFEST = Path(__file__).resolve().parents[1] / 'kernel/include/kernel/embedded_images.def'
 
 
-def entries(shell, include_bash=False):
+def entries(shell, include_bash=False, disk_boot=False):
     result = {}
     # Directory identities match the embedded VFS; parent paths are resolved in
     # declaration order rather than maintaining a second install-path table.
@@ -20,6 +20,9 @@ def entries(shell, include_bash=False):
             continue
         if line == '#if TUNIX_BASH':
             enabled = include_bash or shell == 'bash'
+            continue
+        if line == '#if TUNIX_ROOT_DISK':
+            enabled = disk_boot
             continue
         if line == '#else':
             enabled = not enabled

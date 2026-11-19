@@ -24,6 +24,10 @@ extern "C" const uint8_t tunix_init_start[], tunix_init_end[], tunix_child_start
     tunix_nic_driver_start[], tunix_nic_driver_end[], tunix_nic_info_start[], tunix_nic_info_end[],
     tunix_terminal_start[], tunix_terminal_end[], tunix_input_start[], tunix_input_end[];
 
+#if TUNIX_ROOT_DISK
+extern "C" const uint8_t tunix_boot_ext_start[], tunix_boot_ext_end[], tunix_boot_fat_start[], tunix_boot_fat_end[];
+#endif
+
 #if TUNIX_BASH
 extern "C" const uint8_t tunix_bash_start[], tunix_bash_end[];
 #endif

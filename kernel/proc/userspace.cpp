@@ -363,8 +363,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             }
         }
     } else {
-        p->filesystem->mounts = vfs::boot_mount_namespace();
-        vfs::retain(*p->filesystem->mounts);
+        p->filesystem->mounts = vfs::acquire_boot_namespace();
         p->filesystem->root = vfs::namespace_root(*p->filesystem->mounts);
         p->filesystem->cwd = p->filesystem->root;
         if (!vfs::attach_console(*p->files, p->filesystem->mounts)) {
@@ -2461,7 +2460,6 @@ bool start() {
                    fat32::boot_test();
                    ext2::boot_test();
                    nvme::persistence_boot();
-                   vfs::disk_root_boot();
                    if (vfs::initialize_boot_namespace())
                        debug::panic("vfs", "boot mount namespace import failed");
                    if (!vm::pager::start())

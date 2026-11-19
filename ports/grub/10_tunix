@@ -5,12 +5,15 @@ set -eu
 case "$GRUB_DEVICE_BOOT_UUID" in
     ''|*[!0-9A-Fa-f-]*) echo 'Expected a filesystem UUID for the Tunix kernel' >&2; exit 1 ;;
 esac
+case "$GRUB_DEVICE_UUID" in
+    ''|*[!0-9A-Fa-f-]*) echo 'Expected a filesystem UUID for the Tunix root' >&2; exit 1 ;;
+esac
 cat <<END
 set timeout=1
 menuentry 'Tunix' {
     search --no-floppy --fs-uuid --set=root $GRUB_DEVICE_BOOT_UUID
     insmod all_video
-    multiboot2 /boot/tunix.elf
+    multiboot2 /boot/tunix.elf root=UUID=$GRUB_DEVICE_UUID
     set gfxpayload=800x600x32,auto
     boot
 }

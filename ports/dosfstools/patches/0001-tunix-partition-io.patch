@@ -23,7 +23,7 @@
  {
 -    if ((fd = open(path, rw ? O_RDWR : O_RDONLY)) < 0) {
 +#ifdef __tunix__
-+    if (strncmp(path, "tunix:disk", 10) == 0)
++    if (strncmp(path, "tunix:", 6) == 0)
 +        fd = tu_storage_partition(path, rw);
 +    else
 +#endif
@@ -77,7 +77,7 @@
  	die("-c and -l are incompatible");	/* exclusive of each other! */
  
 +#ifdef __tunix__
-+    if (strncmp(device_name, "tunix:disk", 10) == 0) {
++    if (strncmp(device_name, "tunix:", 6) == 0) {
 +        if (create || fill_mbr_partition > 0)
 +            die("A Tunix partition target cannot create a file or contain an MBR.");
 +        dev = tu_storage_partition(device_name, 1);

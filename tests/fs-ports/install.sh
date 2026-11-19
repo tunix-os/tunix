@@ -18,6 +18,13 @@ mv "$dest/usr/share/install-tunix.elf" "$dest/boot/tunix.elf"
 mount -t fat32 disk1p2 "$dest/boot/efi"
 test "$(grub-probe --target=device "$dest/boot")" = tunix:disk1p1
 test "$(grub-probe --target=device "$dest/boot/efi")" = tunix:disk1p2
+# The copied fstab names the live source. Preserve its policy and other rows
+# while selecting the freshly formatted installation filesystem on next boot.
+root_uuid=$(grub-probe --target=fs_uuid "$dest/boot")
+test -n "$root_uuid"
+sed -E "s@^[^#[:space:]]+([[:space:]]+/[[:space:]])@UUID=$root_uuid\1@" \
+    "$dest/etc/fstab" >"$dest/etc/fstab.new"
+mv "$dest/etc/fstab.new" "$dest/etc/fstab"
 mkdir -p "$dest/boot/grub"
 grub-mkconfig --root-directory="$dest" -o "$dest/boot/grub/grub.cfg"
 grub-script-check "$dest/boot/grub/grub.cfg"

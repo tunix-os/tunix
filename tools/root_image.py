@@ -11,6 +11,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import uuid
 import busybox_manifest
 import recovery_manifest
 
@@ -36,7 +37,7 @@ def debugfs_path(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None):
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid):
     """Populate a fresh OS tree from the shared recovery inventory."""
     if login not in ("firstboot", "autologin", "demo"):
         raise ValueError("unsupported root login policy")
@@ -52,7 +53,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'var/tmp').chmod(0o1777)
     # Zsh's default HOME holds history and completion caches for the root user.
     (tree / 'root').chmod(0o700)
-    inventory = recovery_manifest.entries(shell, include_bash)
+    inventory = recovery_manifest.entries(shell, include_bash, disk_boot=True)
     for destination, (kind, source) in inventory.items():
         target = tree / destination
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -106,19 +107,19 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/services').write_text('http 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
     for path in ('etc/network/resolver.conf', 'etc/profile', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
+    root_source = f'tunix:{uuid.UUID(str(root_uuid))}'
     (tree / 'etc/fstab').write_text(
         '# source target type options dump pass\n'
-        '# Initial root is selected by the boot profile; a / row validates it.\n'
+        f'{root_source} / ext2 rw 0 1\n'
         '# UUID=<filesystem-uuid> /mnt/data ext2 defaults,noauto 0 0\n'
         '# disk0p2 /mnt/shared fat32 rw,nosuid,nodev,noexec,nofail 0 0\n'
-        '# dump/pass are retained metadata; automatic fsck is not implemented.\n')
+        '# Pass 0 skips checking; use pass 2 to check secondary volumes before mount.\n')
     (tree / 'etc/fstab').chmod(0o644)
     (tree / 'etc/storage-srv.conf').write_text(
         '# Startup ceilings; user-srv authentication and kernel grants also apply.\n'
         '# Decimal rights: PROBE=1 READ=2 WRITE=4 LAYOUT=8 LAYOUT_META=32.\n'
         'workers=2\nroot_rights=47\nadmin_rights=47\n')
     (tree / 'etc/storage-srv.conf').chmod(0o644)
-    (tree / 'etc/tunix-root').write_text('tunix ext2 root v1\n')
     tree.chmod(0o755)
     assembly = None
     if packages:
@@ -196,8 +197,9 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
     with tempfile.TemporaryDirectory(prefix='root-image-', dir=path.parent) as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
+        root_uuid = uuid.uuid4()
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
-                               tmp / 'seed.json' if package_seed else None)
+                               tmp / 'seed.json' if package_seed else None, root_uuid=root_uuid)
         for source, destination, *mode in fixture_files:
             target = tree / destination
             if not target.resolve().is_relative_to(tree) or target.exists() or target.is_symlink():
@@ -210,7 +212,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         with raw.open('wb') as out:
             out.truncate(size)
         command('mke2fs','-q','-F','-t','ext2','-b','4096','-I','256','-m','0',
-                '-O','none,filetype,ext_attr,sparse_super,large_file','-d',str(tree),str(raw))
+                '-O','none,filetype,ext_attr,sparse_super,large_file','-U',str(root_uuid),'-d',str(tree),str(raw))
         paths = ['/','/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
         batch = tmp / 'owners'
         batch.write_text('\n'.join(f'set_inode_field {debugfs_path(p)} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
@@ -222,11 +224,13 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         header[450] = 0x83
         struct.pack_into('<II',header,454,FIRST//512,size//512)
         result = tmp / 'image'
-        with result.open('wb') as out, raw.open('rb') as data:
+        # Use a fresh sparse destination. A hole inside the raw partition reads
+        # as zero; preserving it avoids allocating the full 16-GiB demo image.
+        with result.open('wb') as out:
             out.write(header)
-            shutil.copyfileobj(data,out)
-            out.flush()
-            os.fsync(out.fileno())
+            out.truncate(FIRST + size)
+        command('dd', f'if={raw}', f'of={result}', 'bs=64K', 'oflag=seek_bytes',
+                f'seek={FIRST}', 'conv=notrunc,sparse,fsync', 'status=none')
         result.chmod(0o600)
         if package_seed:
             if not (tmp / 'seed.json').is_file():

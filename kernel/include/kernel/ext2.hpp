@@ -64,7 +64,7 @@ struct Entry {
 // Publication is all-or-none; open failures may overwrite the scratch workspace.
 class Volume {
 public:
-    long open(partition::Reader, Workspace&);
+    long open(partition::Reader, Workspace&, bool inspect_unclean = false);
     long inode(uint32_t, Inode&) const;
     /// Validated inode-record dependency, partition-relative; no media access.
     long inode_storage(uint32_t number, uint64_t& offset, size_t& bytes) const;

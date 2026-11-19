@@ -153,7 +153,7 @@
  #endif
  
 +#ifdef __tunix__
-+  if (!strncmp (os_dev, "tunix:disk", 10))
++  if (!strncmp (os_dev, "tunix:", 6))
 +    {
 +      /* EFI removable installation writes ordinary files on a mounted ESP.
 +         The hostdisk interface only needs to read the filesystem identity. */
@@ -172,7 +172,7 @@
  {
 +#ifdef __tunix__
 +  /* A broker target already denotes a partition-relative address space. */
-+  if (!strncmp (os_dev, "tunix:disk", 10)) {
++  if (!strncmp (os_dev, "tunix:", 6)) {
 +    *is_part = 0;
 +    return xstrdup (os_dev);
 +  }

@@ -19,6 +19,17 @@ inline bool valid(const tunix_storage_service_request& r, uint64_t next, unsigne
         if (r.password[at++])
             return false;
     if (r.operation == TU_STORAGE_BROKER_OPEN) {
+        if (r.kind == TU_STORAGE_BROKER_UUID_DATA) {
+            if (descriptors || r.device || r.first || r.sectors ||
+                (r.partition != 4 && r.partition != 16) || !r.access ||
+                (r.access & ~(TU_STORAGE_READ | TU_STORAGE_WRITE)))
+                return false;
+            const auto* id = reinterpret_cast<const unsigned char*>(r.slots);
+            for (unsigned i = r.partition; i < sizeof(r.slots); ++i)
+                if (id[i])
+                    return false;
+            return true;
+        }
         if (descriptors || !r.device || r.partition > TUNIX_STORAGE_PARTITIONS ||
             r.kind < TU_STORAGE_BROKER_DATA || r.kind > TU_STORAGE_BROKER_LAYOUT_READ)
             return false;

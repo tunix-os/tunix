@@ -84,5 +84,15 @@
       "e2fsck",
       "{destdir}/usr/sbin/fsck.ext2"
     ]
-  ]
+  ],
+  "features": {
+    "recovery": {
+      "default": false,
+      "on": {
+        "make_args": [
+          "LDFLAGS=-static"
+        ]
+      }
+    }
+  }
 }

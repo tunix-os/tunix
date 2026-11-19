@@ -16,6 +16,8 @@
 #include <kernel/clock_references.hpp>
 #include <kernel/timer.hpp>
 
+namespace kernel::storage { struct Volume; }
+
 namespace kernel::user {
 constexpr unsigned max_signal_depth = 4;
 struct Process;
@@ -138,6 +140,8 @@ FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
 long enter_fs_context(FsContext&);
 long mount_control(uintptr_t request);
+/// Boot-only leaf for an offline userspace checker. Mount admission checks the signed init role.
+long open_boot_check_partition(const storage::Volume&);
 long storage_control(uintptr_t request);
 void login_peer_snapshot(Process&, tunix_login_peer&);
 long login_control(uint64_t operation, uintptr_t request);

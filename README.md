@@ -61,7 +61,7 @@ partition/mount metadata; USB output covers managed USB2 transports. Observation
 for fetching into `/home`, numeric address overrides and ISO-sized root images.
 
 Native `mount`, `umount` and `df` provide [scoped filesystem administration](docs/mount-filesystems.md).
-Init applies optional `/etc/fstab` entries after boot root selection.
+On disk boots, embedded init reads `/etc/fstab`, runs the requested checks offline, and mounts the configured filesystems.
 
 Root-only `reboot` and `shutdown` provide immediate [ACPI power control](docs/power.md),
 with writable filesystems frozen and flushed before reset or S5.
@@ -142,7 +142,9 @@ Use `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img` for a persistent root in
 
 Exit a disk-root session with `shutdown` (or `/recovery/bin/shutdown` on older
 images), then close QEMU after the guest powers off. Closing the VM directly
-leaves ext2 marked dirty, even after `sync`; the next boot uses embedded recovery.
+leaves ext2 marked dirty even after `sync`. On fresh roots the next boot runs
+embedded `e2fsck -p` before mounting. Problems requiring manual intervention
+leave the recovery console available. See [fstab and boot checks](docs/mount-filesystems.md).
 With the VM stopped, `make demo-check` checks this exact image and
 `make demo-repair` runs offline e2fsck without recreating it. Back up valuable data
 before repair. Both shortcuts honor `DEMO_BUILD_DIR` and `DEMO_ROOT_IMAGE`;

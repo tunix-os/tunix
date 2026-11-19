@@ -27,6 +27,7 @@ extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
 extern "C" void mount_capability_tests();
 int mount_fstab(bool boot);
+int activate_fstab_root();
 extern "C" void compatibility_service_tests();
 extern "C" void service_stream_tests();
 extern "C" void sync_tests();
@@ -1432,6 +1433,13 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+#if TUNIX_ROOT_DISK
+    const bool disk_root_active = activate_fstab_root() == 0;
+    if (!disk_root_active)
+        dprintf(2, "root: disk refused: %s; using embedded recovery\n", strerror(errno));
+#else
+    constexpr bool disk_root_active = false;
+#endif
 #ifdef TUNIX_RANDOM_UNSEEDED_TEST
     {
         char bytes[32]{};
@@ -1609,7 +1617,8 @@ extern "C" int main(int argc, char** argv, char**) {
     // Root selection is complete. Additional mounts precede services so each
     // service captures the intended filesystem view. Keep PID 1 alive on errors
     // and report the applied prefix for an administrator to repair explicitly.
-    const bool filesystems_ready = !mount_fstab(true);
+    const bool filesystems_ready = (!TUNIX_ROOT_DISK || disk_root_active) && !mount_fstab(true);
+    const bool embedded_console = disk_root_active && !filesystems_ready;
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
     auto terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
@@ -1661,8 +1670,6 @@ extern "C" int main(int argc, char** argv, char**) {
     print("input-test: peer retirement and fresh service enrollment passed\n");
 #endif
 #if TUNIX_ROOT_DISK
-    struct stat disk_root;
-    const bool disk_root_active = !stat("/etc/tunix-root", &disk_root);
 #if TUNIX_USER_TEST
     if (disk_root_active && filesystems_ready)
         user_service_tests();
@@ -1947,7 +1954,7 @@ extern "C" int main(int argc, char** argv, char**) {
     // Exclusive numbered files retain previous boots, including the last log
     // after a forced reset. At most sixteen 4-MiB collectors' files are kept;
     // Linux or an administrator archives/removes them explicitly.
-    if (filesystems_ready && access("/etc/tunix-root", F_OK) == 0 && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
+    if (filesystems_ready && disk_root_active && (mkdir("/var/log", 0700) == 0 || errno == EEXIST)) {
         char log_path[64]{};
         bool available = false;
         for (unsigned slot = 0; slot < 16; ++slot) {
@@ -2024,7 +2031,7 @@ extern "C" int main(int argc, char** argv, char**) {
             environment[--environment_count] = nullptr;
 #endif
             char* arguments[] = {name, interactive, nullptr};
-            execve(filesystems_ready ? name : "/recovery/bin/sh", arguments, environment);
+            execve(embedded_console ? "/recovery/bin/sh" : name, arguments, environment);
 #if TUNIX_ROOT_DISK
             // Existing data images are never rewritten by a build. An older root
             // without sh can still reach the embedded recovery command suite.
@@ -2045,11 +2052,11 @@ extern "C" int main(int argc, char** argv, char**) {
             if (nic_running) environment[environment_count++] = ethernet;
             if (compatibility_running) environment[environment_count++] = compatibility_scope;
             char* arguments[] = {name, profile, rc, interactive, nullptr};
-            execve(filesystems_ready ? name : "/recovery/bin/bash", arguments, environment);
+            execve(embedded_console ? "/recovery/bin/bash" : name, arguments, environment);
 #else
             char name[] = "/bin/keytest";
             char* arguments[] = {name, nullptr};
-            execve(filesystems_ready ? name : "/recovery/bin/keytest", arguments, nullptr);
+            execve(embedded_console ? "/recovery/bin/keytest" : name, arguments, nullptr);
 #endif
             fail("interactive process exec");
         }
