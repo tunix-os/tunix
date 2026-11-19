@@ -165,7 +165,7 @@ def inventory_one(path):
     raise ValueError('unsupported existing file: ' + str(path))
 
 
-def audit_payload(payload):
+def audit_payload(payload, *, efi_modules=False):
     """Reject accidental host ELFs and loader conventions not yet supported."""
     static_runtime = False
     for path in sorted(payload.rglob('*')):
@@ -180,15 +180,18 @@ def audit_payload(payload):
             # A development object is link input. It must never be installed as
             # an executable or admitted by the runtime ELF policy.
             relative = path.relative_to(payload)
+            firmware = (efi_modules and relative.parent == Path('usr/lib/grub/x86_64-efi')
+                        and (relative.suffix == '.mod' or relative.name == 'kernel.img'))
+            development = relative.parts[:2] == ('usr', 'lib') and relative.suffix == '.o'
             shoff, = struct.unpack_from('<Q', header, 40)
             ehsize, _, phnum, shentsize, shnum, shstr = struct.unpack_from('<6H', header, 52)
             if (header[4:7] != b'\x02\x01\x01' or header[18:20] != b'\x3e\x00'
-                    or relative.parts[:2] != ('usr', 'lib') or relative.suffix != '.o'
+                    or not (development or firmware)
                     or path.stat().st_mode & 0o111 or ehsize != 64 or phnum or shentsize != 64
                     or not shnum or shstr >= shnum or shoff < 64
                     or shoff + 64 * shnum > path.stat().st_size):
                 raise ValueError('invalid native development object: ' + str(path))
-            static_runtime = True
+            static_runtime |= development
             continue
         report = subprocess.check_output(['readelf', '-hlndWr', str(path)], text=True)
         if 'DYN ' not in report or 'SHSTK' not in report:
@@ -403,7 +406,7 @@ class Ports:
         environment.update(CC=prefix + 'gcc', LD=prefix + 'ld', AR=prefix + 'ar', RANLIB=prefix + 'ranlib',
                            NM=prefix + 'nm', STRIP=prefix + 'strip', PKG_CONFIG=prefix + 'pkg-config',
                            CC_FOR_BUILD=host_command.strip(), HOSTCC=host_command.strip(),
-                           LC_ALL='C', TZ='UTC', CONFIG_SITE=str(directory / 'config.site') if
+                           LC_ALL='C', TZ='UTC', PYTHONDONTWRITEBYTECODE='1', CONFIG_SITE=str(directory / 'config.site') if
                            (directory / 'config.site').exists() else '/dev/null',
                            SOURCE_DATE_EPOCH=str(recipe.get('source_date_epoch', 0)))
         environment['TUNIX_SYSROOT'] = str(sdk / 'sysroot')
@@ -659,7 +662,7 @@ class Ports:
             if not any(parent.is_symlink() for parent in info_index.parents if parent != payload):
                 if info_index.is_file() and not info_index.is_symlink():
                     info_index.unlink()
-            static_runtime = audit_payload(payload)
+            static_runtime = audit_payload(payload, efi_modules=(name == 'grub'))
             files = inventory(payload)
             manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(recipe),
                             build_key=key, selection_key=static_key if static_runtime else selection_key,

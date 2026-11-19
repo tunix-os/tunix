@@ -22,7 +22,9 @@ kernel VFS/cache/block operations, with no service RPC for each read or write.
 They support relative read/write, positional IO, seek, stat and native geometry.
 Writable descriptors retain existing nonoverlapping backing admission; mounted
 or retained overlapping filesystem backing refuses a writer. Explicit sync uses
-the existing cache/backend flush path. Read-only probes/readers can share a live
+the existing cache/backend flush path. Raw writes copy a bounded chunk from
+userspace before reserving physical-cache publication credit. Under pressure
+the writer advances bounded writeback before dirtying more pages. Read-only probes/readers can share a live
 canonical epoch; no media admission lock survives a userspace copy.
 
 Raw-write authority cannot overwrite partition-table regions or boot code.

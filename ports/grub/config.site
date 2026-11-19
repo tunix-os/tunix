@@ -1,0 +1,6 @@
+# GRUB calls its firmware compiler TARGET_CC. CC still builds the Tunix tools.
+TARGET_CC=gcc
+TARGET_NM=nm
+TARGET_RANLIB=ranlib
+TARGET_STRIP=strip
+TARGET_OBJCOPY=objcopy

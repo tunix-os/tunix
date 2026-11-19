@@ -1,0 +1,226 @@
+--- a/build-aux/config.sub
++++ b/build-aux/config.sub
+@@ -1731,7 +1731,7 @@
+ 	     | os9* | macos* | osx* | ios* \
+ 	     | mpw* | magic* | mmixware* | mon960* | lnews* \
+ 	     | amigaos* | amigados* | msdos* | newsos* | unicos* | aof* \
+-	     | aos* | aros* | cloudabi* | sortix* | twizzler* \
++	     | aos* | aros* | cloudabi* | tunix* | sortix* | twizzler* \
+ 	     | nindy* | vxsim* | vxworks* | ebmon* | hms* | mvs* \
+ 	     | clix* | riscos* | uniplus* | iris* | isc* | rtu* | xenix* \
+ 	     | mirbsd* | netbsd* | dicos* | openedition* | ose* \
+--- a/grub-core/lib/gnulib/getopt-cdefs.h
++++ b/grub-core/lib/gnulib/getopt-cdefs.h
+@@ -28,7 +28,7 @@
+ /* getopt-core.h and getopt-ext.h are shared with GNU libc, and expect
+    a number of the internal macros supplied to GNU libc's headers by
+    sys/cdefs.h.  Provide fallback definitions for all of them.  */
+-#if 1
++#if !defined(__tunix__)
+ # include <sys/cdefs.h>
+ #endif
+ 
+--- a/grub-core/osdep/getroot.c
++++ b/grub-core/osdep/getroot.c
+@@ -1,4 +1,6 @@
+-#ifdef __linux__
++#if defined(__tunix__)
++#include "basic/getroot.c"
++#elif defined(__linux__)
+ #include "linux/getroot.c"
+ #elif defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
+ #include "freebsd/getroot.c"
+--- a/grub-core/osdep/hostdisk.c
++++ b/grub-core/osdep/hostdisk.c
+@@ -1,4 +1,6 @@
+-#ifdef __linux__
++#if defined(__tunix__)
++#include "tunix/hostdisk.c"
++#elif defined(__linux__)
+ #include "linux/hostdisk.c"
+ #elif defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
+ #include "freebsd/hostdisk.c"
+--- a/grub-core/osdep/random.c
++++ b/grub-core/osdep/random.c
+@@ -1,6 +1,6 @@
+ #if defined (_WIN32) || defined (__CYGWIN__)
+ #include "windows/random.c"
+-#elif defined (__linux__) || defined (__FreeBSD__) \
++#elif defined (__tunix__) || defined (__linux__) || defined (__FreeBSD__) \
+   || defined (__FreeBSD_kernel__) || defined (__OpenBSD__) \
+   || defined (__GNU__) || defined (__NetBSD__) \
+   || defined (__APPLE__) || defined(__sun__) || defined (__HAIKU__)
+--- /dev/null
++++ b/grub-core/osdep/tunix/hostdisk.c
+@@ -0,0 +1,24 @@
++/* Tunix reports geometry on the admitted partition descriptor. */
++#include <sys/ioctl.h>
++#include <tunix/storage.h>
++#include <grub/emu/hostdisk.h>
++
++grub_int64_t
++grub_util_get_fd_size_os (grub_util_fd_t fd, const char *name __attribute__ ((unused)),
++                          unsigned *log_secsize)
++{
++  struct tunix_storage_geometry g;
++  if (ioctl (fd, TUNIX_STORAGE_GEOMETRY, &g) < 0 ||
++      g.version != TUNIX_STORAGE_VERSION || g.size != sizeof (g) ||
++      (g.sector_bytes != 512 && g.sector_bytes != 4096) ||
++      g.sectors > INT64_MAX / g.sector_bytes)
++    return -1;
++  if (log_secsize)
++    *log_secsize = g.sector_bytes == 512 ? 9 : 12;
++  return g.sectors * g.sector_bytes;
++}
++
++void
++grub_hostdisk_flush_initial_buffer (const char *name __attribute__ ((unused)))
++{
++}
+--- a/grub-core/osdep/unix/getroot.c
++++ b/grub-core/osdep/unix/getroot.c
+@@ -19,6 +19,9 @@
+ #include <config-util.h>
+ #include <config.h>
+ 
++#ifdef __tunix__
++#include <tunix/mount.h>
++#endif
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <assert.h>
+@@ -500,6 +503,46 @@
+   if (!dir)
+     grub_util_error (_("failed to get canonical path of `%s'"), dir_in);
+ 
++#ifdef __tunix__
++  {
++    struct tunix_mount_request request = { .version = TU_MOUNT_VERSION,
++      .bytes = sizeof (request), .operation = TU_MOUNT_SNAPSHOT, .handle = -1 };
++    struct tunix_mount_record row;
++    size_t longest = 0;
++    char *source = NULL;
++    int fd = tunix_mount_control (&request);
++    if (fd < 0 || stat (dir, &st) < 0)
++      grub_util_error ("cannot inspect mount for %s: %s", dir, strerror (errno));
++    for (;;)
++      {
++        size_t size = 0;
++        while (size < sizeof (row))
++          {
++            ssize_t n = read (fd, (char *)&row + size, sizeof (row) - size);
++            if (n < 0 && errno == EINTR) continue;
++            if (n < 0 || (!n && size)) grub_util_error ("invalid mount snapshot");
++            if (!n) break;
++            size += n;
++          }
++        if (!size) break;
++        size_t len = strlen (row.target);
++        if (row.filesystem != st.st_dev || len <= longest ||
++            strncmp (dir, row.target, len) || (len > 1 && dir[len] && dir[len] != '/'))
++          continue;
++        longest = len;
++        free (source);
++        source = !strncmp (row.source, "disk", 4) ? xasprintf ("tunix:%s", row.source) : NULL;
++      }
++    close (fd);
++    free (dir);
++    if (!source) return NULL;
++    os_dev = xmalloc (2 * sizeof (*os_dev));
++    os_dev[0] = source;
++    os_dev[1] = NULL;
++    return os_dev;
++  }
++#endif
++
+ #ifdef __linux__
+   if (!os_dev)
+     os_dev = grub_find_root_devices_from_mountinfo (dir, NULL);
+--- a/grub-core/osdep/unix/hostdisk.c
++++ b/grub-core/osdep/unix/hostdisk.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include <config-util.h>
++#ifdef __tunix__
++#include <tunix/storage_tool.h>
++#endif
+ 
+ #include <grub/disk.h>
+ #include <grub/partition.h>
+@@ -174,6 +177,15 @@
+   flags |= O_CLOEXEC;
+ #endif
+ 
++#ifdef __tunix__
++  if (!strncmp (os_dev, "tunix:disk", 10))
++    {
++      /* EFI removable installation writes ordinary files on a mounted ESP.
++         The hostdisk interface only needs to read the filesystem identity. */
++      if ((flags & O_ACCMODE) != O_RDONLY) { errno = EROFS; return -1; }
++      return tu_storage_partition (os_dev, 0);
++    }
++#endif
+   return open (os_dev, flags, S_IROTH | S_IRGRP | S_IRUSR | S_IWUSR);
+ }
+ #endif
+--- a/util/getroot.c
++++ b/util/getroot.c
+@@ -151,6 +151,13 @@
+ static char *
+ convert_system_partition_to_system_disk (const char *os_dev, int *is_part)
+ {
++#ifdef __tunix__
++  /* A broker target already denotes a partition-relative address space. */
++  if (!strncmp (os_dev, "tunix:disk", 10)) {
++    *is_part = 0;
++    return xstrdup (os_dev);
++  }
++#endif
+ #if GRUB_UTIL_FD_STAT_IS_FUNCTIONAL
+   struct stat st;
+ 
+--- a/util/grub-mkconfig.in
++++ b/util/grub-mkconfig.in
+@@ -37,6 +37,8 @@
+ export pkgdatadir
+ 
+ grub_cfg=""
++GRUB_INSTALL_ROOT=/
++export GRUB_INSTALL_ROOT
+ grub_mkconfig_dir="${sysconfdir}"/grub.d
+ 
+ self=`basename $0`
+@@ -57,6 +59,7 @@
+     gettext_printf "Usage: %s [OPTION]\n" "$self"
+     gettext "Generate a grub config file"; echo
+     echo
++    print_option_help "--root-directory=DIR" "probe the installed Tunix root at DIR"
+     print_option_help "-o, --output=$(gettext FILE)" "$(gettext "output generated config to FILE [default=stdout]")"
+     print_option_help "-h, --help" "$(gettext "print this message and exit")"
+     print_option_help "-V, --version" "$(gettext "print the version information and exit")"
+@@ -88,6 +91,9 @@
+     -V | --version)
+ 	echo "$self (${PACKAGE_NAME}) ${PACKAGE_VERSION}"
+ 	exit 0 ;;
++    --root-directory)
++        GRUB_INSTALL_ROOT=$(argument "$option" "$@"); shift ;;
++    --root-directory=*) GRUB_INSTALL_ROOT=${option#*=} ;;
+     -o | --output)
+ 	grub_cfg=`argument $option "$@"`; shift;;
+     --output=*)
+@@ -132,12 +138,12 @@
+ fi
+ 
+ # Device containing our userland.  Typically used for root= parameter.
+-GRUB_DEVICE="`${grub_probe} --target=device /`"
++GRUB_DEVICE="`${grub_probe} --target=device "${GRUB_INSTALL_ROOT}"`"
+ GRUB_DEVICE_UUID="`${grub_probe} --device ${GRUB_DEVICE} --target=fs_uuid 2> /dev/null`" || true
+ GRUB_DEVICE_PARTUUID="`${grub_probe} --device ${GRUB_DEVICE} --target=partuuid 2> /dev/null`" || true
+ 
+ # Device containing our /boot partition.  Usually the same as GRUB_DEVICE.
+-GRUB_DEVICE_BOOT="`${grub_probe} --target=device /boot`"
++GRUB_DEVICE_BOOT="`${grub_probe} --target=device "${GRUB_INSTALL_ROOT%/}/boot"`"
+ GRUB_DEVICE_BOOT_UUID="`${grub_probe} --device ${GRUB_DEVICE_BOOT} --target=fs_uuid 2> /dev/null`" || true
+ 
+ # Disable os-prober by default due to security reasons.

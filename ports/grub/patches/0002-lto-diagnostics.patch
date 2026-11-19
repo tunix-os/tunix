@@ -1,0 +1,23 @@
+--- a/util/setup.c
++++ b/util/setup.c
+@@ -758,7 +758,8 @@
+ 	char *dest_ofpath;
+ 	dest_ofpath
+ 	  = grub_util_devname_to_ofpath (grub_util_biosdisk_get_osdev (root_dev->disk));
+-	/* FIXME handle NULL result */
++	if (!dest_ofpath)
++	  grub_util_error ("%s", _("cannot determine Open Firmware device path"));
+ 	grub_util_info ("dest_ofpath is `%s'", dest_ofpath);
+ 	strncpy (boot_devpath, dest_ofpath,
+ 		 GRUB_BOOT_MACHINE_BOOT_DEVPATH_END
+--- a/grub-core/fs/zfs/zfsinfo.c
++++ b/grub-core/fs/zfs/zfsinfo.c
+@@ -352,7 +352,7 @@
+   char *fsname;
+   char *bootfs;
+   char *poolname;
+-  grub_uint64_t mdnobj;
++  grub_uint64_t mdnobj = 0;
+ 
+   if (argc < 1)
+     return grub_error (GRUB_ERR_BAD_ARGUMENT, N_("one argument expected"));

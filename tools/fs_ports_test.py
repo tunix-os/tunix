@@ -5,6 +5,7 @@ import binascii
 import json
 from pathlib import Path
 import re
+import secrets
 import struct
 import subprocess
 import tarfile
@@ -155,17 +156,30 @@ def check_ext2(part, sector):
         raise RuntimeError('ext2 data or named ACL missing')
 
 
+def check_install(args, work, vm, scratch, sector, part, token):
+    subprocess.run(['e2fsck', '-fn', part], check=True)
+    extract_partition(scratch, sector, 2, part)
+    subprocess.run(['fsck.fat', '-n', part], check=True)
+    subprocess.run(['mdir', '-i', part, '::/EFI/BOOT/BOOTX64.EFI'], check=True)
+    # Remove the source namespace and bootstrap IDE disk. Fresh OVMF variables
+    # force firmware to find the removable boot path on the installation itself.
+    boot(args, work, vm / 'installed-only.serial', [(scratch, sector)],
+         'cat /etc/installed-wave9', token)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['fat', 'ext2'])
+    parser.add_argument('stage', choices=['fat', 'ext2', 'install'])
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--overlay', type=Path, required=True)
     uefi.arguments(parser)
     args = parser.parse_args()
     build = args.build_dir.resolve()
-    vm = build / 'fs-ports-vm'
+    install = args.stage == 'install'
+    vm = build / ('fs-install-vm' if install else 'fs-ports-vm')
     subprocess.run(['make', 'disk-uefi', 'root-programs', f'BUILD_DIR={vm}', 'ROOT_DISK=1',
-                    'ROOT_TRANSPORT=nvme', 'BUSYBOX=1', 'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0'],
+                    'ROOT_TRANSPORT=nvme', 'BUSYBOX=1', 'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0',
+                    *(['LTO_DEFAULT=1'] if install else [])],
                    check=True, close_fds=False)
     args.uefi = True
     with tempfile.TemporaryDirectory(prefix='fs-ports-', dir=vm) as temporary:
@@ -173,22 +187,30 @@ def main():
         fixtures = [(f'tests/fs-ports/{args.stage}.sh', 'usr/bin/fs-port-test')]
         if args.stage == 'fat':
             fixtures.append((dosfstools_tests(build, work), 'usr/share/dosfstools-tests.tar'))
+        if args.stage == 'install':
+            fixtures.append((vm / 'kernel/tunix.elf', 'usr/share/install-tunix.elf'))
+            fixtures.append(('tests/toolchain/cmake-process.cmake', 'usr/share/cmake-process-test.cmake'))
         source = work / 'source.img'
         root_image.create(source, vm / 'userspace', shell='busybox', packages=args.overlay,
-                          login='autologin', fixture_files=fixtures, size_mb=1536)
-        markers = {'fat': 'Native FAT utilities passed', 'ext2': 'Native ext2 utilities passed'}
-        for sector in (512, 4096):
+                          login='autologin', fixture_files=fixtures, size_mb=3072 if install else 1536)
+        markers = {'fat': 'Native FAT utilities passed', 'ext2': 'Native ext2 utilities passed',
+                   'install': 'Native GRUB installation passed'}
+        for sector in ((512,) if args.stage == 'install' else (512, 4096)):
             scratch = work / 'target.img'
             with scratch.open('wb') as out:
-                out.truncate(384 << 20)
+                out.truncate((2432 if args.stage == 'install' else 384) << 20)
             # Keep the input root pristine across independent sector-size runs.
             root = work / 'test-root.img'
             subprocess.run(['cp', '--reflink=auto', '--sparse=always', source, root], check=True)
+            token = secrets.token_hex(12)
+            argument = token if args.stage == 'install' else str(sector)
             boot(args, work, vm / f'{args.stage}-{sector}.serial', [(root, 512), (scratch, sector)],
-                 f'sh /usr/bin/fs-port-test {sector}', markers[args.stage], vm / 'images/tunix-uefi.img')
+                 f'sh /usr/bin/fs-port-test {argument}', markers[args.stage], vm / 'images/tunix-uefi.img')
             part = work / 'partition.img'
             extract_partition(scratch, sector, 1, part)
-            if args.stage == 'ext2':
+            if args.stage == 'install':
+                check_install(args, work, vm, scratch, sector, part, token)
+            elif args.stage == 'ext2':
                 check_ext2(part, sector)
             else:
                 check_fat(part, sector)

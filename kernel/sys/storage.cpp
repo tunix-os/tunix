@@ -274,10 +274,18 @@ long data_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint6
         if (writing) {
             if (!transfer.in(transfer.context, done, data.scratch, count))
                 error = -TU_EFAULT;
-            else
-                error = data.writer.write(data.first * data.device->geometry.sector_bytes + offset +
-                                              done,
-                                          data.scratch, count);
+            else {
+                // Raw formatters can dirty more pages than the physical cache
+                // holds. Reserve this chunk through the same pressure/writeback
+                // gate as filesystem edits, after the faultable input copy.
+                const auto relative = data.first * data.device->geometry.sector_bytes + offset + done;
+                const unsigned pages = unsigned(((relative % 4096) + count + 4095) / 4096);
+                error = data.writer.begin_edit(pages);
+                if (!error) {
+                    error = data.writer.write(relative, data.scratch, count);
+                    data.writer.end_edit();
+                }
+            }
         } else if (data.access & TU_STORAGE_WRITE) {
             error =
                 data.writer.read(data.first * data.device->geometry.sector_bytes + offset + done,

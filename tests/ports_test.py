@@ -45,7 +45,15 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     misplaced.parent.mkdir()
     crt.rename(misplaced)
     rejected(lambda: audit_payload(objects))
-    misplaced.rename(crt)
+    module = objects / 'usr/lib/grub/x86_64-efi/normal.mod'
+    module.parent.mkdir(parents=True)
+    misplaced.rename(module)
+    rejected(lambda: audit_payload(objects))
+    assert not audit_payload(objects, efi_modules=True)
+    module.chmod(0o755)
+    rejected(lambda: audit_payload(objects, efi_modules=True))
+    module.chmod(0o644)
+    module.rename(crt)
     crt.write_bytes(crt.read_bytes()[:64])
     rejected(lambda: audit_payload(objects))
     recipes = base / 'recipes'

@@ -20,7 +20,7 @@ Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
 including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
 [terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), and the
-[Wave 7 pager/editor/disk utilities](wave7-tools.md) and [tpkg](tpkg.md), by default. Disk startup prefers
+[Wave 7 pager/editor/disk utilities](wave7-tools.md) and [tpkg](tpkg.md). Demo also includes native GCC/G++, CMake, htop, dosfstools, e2fsprogs and GRUB. The build and installation tests are listed in [Wave 9](userland-waves.md). Disk startup prefers
 zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.

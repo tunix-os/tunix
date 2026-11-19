@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "name": "grub",
+  "package_version": "2.14",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/grub/grub-2.14.tar.xz",
+    "sha256": "bc8d3c73535b8838d8c8e2654d73edc4e6ae8c8acdb45d5df5dc9a1547446d43"
+  },
+  "host_tools": [
+    "gcc",
+    "make",
+    "nm",
+    "ranlib",
+    "strip",
+    "objcopy",
+    "python3",
+    "patch",
+    "install"
+  ],
+  "configure_args": [
+    "--target=x86_64",
+    "--with-platform=efi",
+    "--sysconfdir=/etc",
+    "--disable-grub-mount",
+    "--disable-grub-mkfont",
+    "--disable-device-mapper",
+    "--disable-nls"
+  ],
+  "install_files": [
+    {
+      "from": "grub-install",
+      "to": "usr/sbin/grub-install",
+      "mode": "755"
+    },
+    {
+      "from": "grub-probe",
+      "to": "usr/sbin/grub-probe",
+      "mode": "755"
+    },
+    {
+      "from": "grub-mkconfig",
+      "to": "usr/sbin/grub-mkconfig",
+      "mode": "755"
+    },
+    {
+      "from": "grub-mkimage",
+      "to": "usr/bin/grub-mkimage",
+      "mode": "755"
+    },
+    {
+      "from": "grub-script-check",
+      "to": "usr/bin/grub-script-check",
+      "mode": "755"
+    },
+    {
+      "from": "grub-mkrelpath",
+      "to": "usr/bin/grub-mkrelpath",
+      "mode": "755"
+    },
+    {
+      "from": "grub-file",
+      "to": "usr/bin/grub-file",
+      "mode": "755"
+    },
+    {
+      "from": "grub-editenv",
+      "to": "usr/bin/grub-editenv",
+      "mode": "755"
+    },
+    {
+      "from": "grub-mkconfig_lib",
+      "to": "usr/share/grub/grub-mkconfig_lib",
+      "mode": "644"
+    }
+  ],
+  "install_commands": [
+    [
+      "python3",
+      "{recipe}/install-modules.py",
+      "{output}",
+      "{destdir}"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/10_tunix",
+      "{destdir}/etc/grub.d/10_tunix"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/grub/COPYING"
+    ]
+  ]
+}

@@ -1,0 +1,32 @@
+--- a/grub-core/osdep/basic/platform.c
++++ b/grub-core/osdep/basic/platform.c
+@@ -27,6 +27,10 @@
+ const char *
+ grub_install_get_default_x86_platform (void)
+ {
++#ifdef __tunix__
++  return "x86_64-efi";
++#else
+   return "i386-pc";
++#endif
+ }
+ 
+--- a/util/grub-install.c
++++ b/util/grub-install.c
+@@ -909,6 +909,16 @@
+     }
+ 
+   platform = grub_install_get_target (grub_install_source_directory);
++#ifdef __tunix__
++  if (platform != GRUB_INSTALL_PLATFORM_X86_64_EFI)
++    grub_util_error ("%s", _("this Tunix installation supports x86-64 EFI"));
++  if (!removable && update_nvram)
++    grub_util_error ("%s", _("firmware boot-entry updates are unavailable; use --removable or --no-nvram"));
++  /* The broker exposes partition-relative devices. Firmware sees whole disks
++     and must understand their partition maps before the UUID search. */
++  grub_install_push_module ("part_gpt");
++  grub_install_push_module ("part_msdos");
++#endif
+ 
+   {
+     char *platname = grub_install_get_platform_name (platform);
