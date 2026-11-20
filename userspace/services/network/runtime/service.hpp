@@ -787,6 +787,10 @@ class Runtime {
         // can consume its private decoded frame synchronously once older local
         // handoffs are drained. Loopback and listener dispatch stay queued.
         bool local_ingress(unsigned owner, bool listener) {
+            // Attribute established wire ingress before batching or dropping a segment.
+            if (receiving_batch && !listener && profile::active)
+                ++profile_local.values[owner == index ? profile::tcp_nic_same_owner
+                                                      : profile::tcp_nic_cross_owner];
             return receiving_batch && owner == index && !listener &&
                    !incoming_tcp[index].packet && !building_tcp.count &&
                    runtime.tcp_input_[index][index].empty();

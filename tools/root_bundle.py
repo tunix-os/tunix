@@ -24,6 +24,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='root-bundle-', dir=args.output) as temp:
         tree = Path(temp) / 'root'
         inventory = root_image.stage_tree(args.programs, tree, root_uuid=args.root_uuid)
+        # Disk ports load this SONAME on exec. Keep both sides of service-backed
+        # libc dispatch in the same installation and checksum inventory.
+        libc = tree / 'lib/libc.so.1'
+        shutil.copyfile(args.programs / libc.name, libc)
+        libc.chmod(0o755)
         if args.interfaces:
             policy = args.interfaces.read_bytes()
             if not policy or len(policy) > 16384 or b'\0' in policy:

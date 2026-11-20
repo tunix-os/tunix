@@ -216,6 +216,12 @@ separate profiling-disabled samples. Normal turns perform no profiling TSC reads
 or counter publication. Query explicit names: kernel `sysctl -a` does not
 enumerate this provider.
 
+During a transfer, the deltas of `net.profile_tcp_nic_same_owner` and
+`net.profile_tcp_nic_cross_owner` count TCP segments for non-listener bindings
+seen in a NIC receive batch. They distinguish logical NIC/TCP owner placement
+before queueing or drops, across both IP families. They count control segments
+as well as data. A scheduler migration does not change logical ownership.
+
 NIC profiling also counts `net.profile_rx_batches` (nonempty CQ snapshots),
 `net.profile_rx_credit_batches` (snapshots returning at least the current RX
 posting ceiling), and `net.profile_tx_pressure` (turns with output left after

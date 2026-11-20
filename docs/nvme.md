@@ -234,7 +234,8 @@ python3 tools/root_bundle.py --programs build/n100-root/userspace \
 The optional `--interfaces FILE` stages an explicit network policy before manifest
 hashing. Without it, the archive retains the default loopback policy.
 
-The archive includes the complete selected recovery inventory, disk conveniences,
+The archive includes the complete selected recovery inventory, the matching
+`/lib/libc.so.1` for dynamically linked ports, disk conveniences,
 `/tunix/installed/tunix-root.efi` and `/etc/tunix-install.json` with file hashes,
 modes and symlink targets. Archive ownership is root; `/tmp` is mode 1777.
 Neither command installs, mounts, formats or changes a host boot entry. Deployment

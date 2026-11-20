@@ -87,7 +87,7 @@ nvme-persist-uefi:
 N100_ROOT_BUILD_DIR ?= $(BUILD_DIR)/n100-root
 .PHONY: n100-root-uefi
 n100-root-uefi:
-	$(MAKE) disk-uefi root-programs check-gpr BUILD_DIR="$(N100_ROOT_BUILD_DIR)" \
+	$(MAKE) disk-uefi root-programs shared-libc check-gpr BUILD_DIR="$(N100_ROOT_BUILD_DIR)" \
 	  $(foreach option,$(DIAGNOSTIC_DISABLED_OPTIONS),$(option)=0) \
 	  DIAGNOSTIC_BOOT=0 N100_HANDOFF=1 USB_BOOT=1 NVME_BOOT=1 NVME_PERSIST_TEST=1 \
 	  NVME_PERSIST_PARTUUID="$(NVME_PERSIST_PARTUUID)" NVME_PERSIST_FSUUID="$(NVME_PERSIST_FSUUID)" \
