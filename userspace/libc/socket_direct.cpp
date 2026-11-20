@@ -1,6 +1,7 @@
 #include "socket_direct.hpp"
 #include "service_stream_adapter.hpp"
 #include <tunix/network_direct.hpp>
+#include <tunix/network_receive.hpp>
 #include <netinet/in.h>
 #include <sys/uio.h>
 #include <signal.h>
@@ -53,6 +54,64 @@ bool copy(void* destination, const void* source, size_t size) {
     return !tunix_copy_checked(destination, source, size);
 }
 
+// Bulk readers pay for backing on first demand. Cache failed probes per
+// thread and binding to keep unsupported or competing readers inexpensive.
+Result cached_read(tunix_service_control_page* control, msghdr* header, msghdr& message,
+                   const iovec* vectors, size_t total, bool peek) {
+    namespace rx = network::receive;
+    const auto invoke = [&](unsigned op, unsigned demand) {
+        tunix_service_binding b{1, sizeof(b), TU_INTERFACE_NETWORK, 0, -1, 0,
+                                control->identity, 0, demand, 0};
+        const int saved = errno;
+        tunix_service_binding_control(op, &b);
+        errno = saved;
+    };
+    auto mapped = __atomic_load_n(&control->receive_data, __ATOMIC_ACQUIRE);
+    if (!mapped && total >= rx::page) {
+        static __thread uint64_t attempted[16];
+        auto& id = attempted[control->identity % 16];
+        if (__atomic_exchange_n(&id, control->identity, __ATOMIC_RELAXED) != control->identity) {
+            invoke(TU_BINDING_RECEIVE_WINDOW, total > UINT32_MAX ? UINT32_MAX : unsigned(total));
+            mapped = __atomic_load_n(&control->receive_data, __ATOMIC_ACQUIRE);
+        }
+    }
+    if (!mapped || !Shared::opened(control)) return {};
+    const auto* h = reinterpret_cast<const rx::Header*>(mapped & ~uint64_t(rx::page - 1));
+    auto* cursor = reinterpret_cast<rx::Cursor*>(control->receive_cursor);
+    const unsigned pages = mapped % rx::page;
+    if (!cursor || pages < 2 || pages > rx::maximum_pages) return {};
+    auto pos = __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE);
+    if ((pos & rx::busy) || __atomic_load_n(&h->withdrawing, __ATOMIC_SEQ_CST) ||
+        pos >= __atomic_load_n(&h->tail, __ATOMIC_ACQUIRE)) return {};
+    if (!__atomic_compare_exchange_n(&cursor->position, &pos, pos | rx::busy, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) return {};
+    const auto start = __atomic_load_n(&h->start, __ATOMIC_ACQUIRE);
+    const auto tail = __atomic_load_n(&h->tail, __ATOMIC_ACQUIRE);
+    size_t done = 0;
+    Result result{};
+    if (Shared::opened(control) && !__atomic_load_n(&h->withdrawing, __ATOMIC_SEQ_CST) &&
+        start <= pos && pos < tail && tail - start <= rx::capacity(pages)) {
+        const size_t count = total < tail - pos ? total : tail - pos;
+        const auto* source = rx::payload(h) + (pos - start);
+        for (size_t i = 0; i < message.msg_iovlen && done < count; ++i) {
+            const auto bytes = vectors[i].iov_len < count - done ? vectors[i].iov_len : count - done;
+            if (bytes && !copy(vectors[i].iov_base, source + done, bytes)) break;
+            done += bytes;
+        }
+        message.msg_flags = 0;
+        result = Result::completed(done == count && copy(header, &message, sizeof(message))
+                                   ? long(done) : -EFAULT);
+    }
+    const auto commit = pos + (!peek && result.value > 0 ? done : 0);
+    auto claimed = pos | rx::busy;
+    if (!__atomic_compare_exchange_n(&cursor->position, &claimed, commit, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+        return Result::unknown();
+    if (commit == tail || __atomic_load_n(&h->withdrawing, __ATOMIC_SEQ_CST))
+        invoke(TU_BINDING_KICK, 0);
+    return result;
+}
+
 Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
                 socklen_t* external_length = nullptr, bool descriptor_io = false) {
     auto* control = static_cast<tunix_service_control_page*>(binding);
@@ -93,6 +152,10 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     socklen_t name_length = h.msg_namelen;
     if (external_length && !copy(&name_length, external_length, sizeof(name_length)))
         return Result::completed(-EFAULT);
+    if (stream && !sending && total && !h.msg_name && !external_length) {
+        const auto cached = cached_read(control, header, h, vectors, total, flags & MSG_PEEK);
+        if (!cached.fallback()) return cached;
+    }
     network::socket::Address peer{};
     network::socket::Address6 peer6{};
     if (sending && h.msg_name) {

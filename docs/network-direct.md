@@ -75,8 +75,13 @@ Readiness retains the v1 envelope layout. The kernel snapshots its four state
 fields, publishes a newer sequence under the broker lock, wakes mediated
 waiters, and signals the matching endpoint's poll source. A newer sequence
 can release a lease waiter even when its readiness bits stay the same.
-A separate provider operation wakes direct completion waiters after response
-publication. This keeps ordinary completions out of the dispatcher's work queue.
+The kernel records direct kicks by provider incarnation and enrolled logical
+owner. After capturing the broker generation, the dispatcher takes pending owner
+bits and checks copied-command availability. An idle direct kick needs no
+message allocation. A kick racing the scan advances the captured generation.
+The worker publishes the response sequence before checking the binding's kernel
+waiter count. The matching waiter arms before rechecking completion. Only a
+batch with a waiting client needs the completion-wake syscall.
 
 ## Lifetime and authority
 
@@ -102,8 +107,11 @@ all group memberships retire, a fresh group has fresh lanes. No request is
 replayed to recover capacity. Lifecycle RPC uses a prepaid message envelope;
 broker capacity is separately bounded.
 
-FD close/replacement, attenuation, F_SETFL, exec and process retirement use the
-common registry. Fork inherits permanently closed mappings at the same addresses;
+FD close/replacement, attenuation, exec and process retirement use the common
+revocation registry. Socket F_SETFL updates the read-only flags on every live
+membership of that description. Direct offers always return promptly; a copied
+retry checks the current file status before blocking. Toggling O_NONBLOCK on a
+dup therefore preserves direct enrollment and consumes no extra mapping slots. Fork inherits permanently closed mappings at the same addresses;
 fresh enrollment is required. Cross-process CLONE_VM/CLONE_FILES closes existing
 admission and stays mediated until ownership is exclusive again. Confirmed detach
 permits server-address reclamation; uncertain detach retains inert mappings.
@@ -140,6 +148,53 @@ platform profiles and both OS peers. Results are indexed in
 `build/network-n6-final-validation.log`; network transcripts and peer identities
 are under `build/nic-multi/n6-*`. `build/network-n6-qualification.json` records
 source/image hashes. Doxygen builds with zero warnings.
+
+## Wakes and file status
+
+A grouped binding records the exact provider incarnation and logical owner.
+A sleeping client publishes its waiter count and rechecks the completion
+sequence before parking. The owner publishes the response before checking that
+count. The dispatcher takes coalesced owner bits and pending copied-command
+state after capturing its event generation; a racing publication forces a
+rescan. Copied RPC completion wakes its slot and readiness wakes the endpoint's
+waiters. Provider loss wakes every affected class. Ordinary file status changes
+mirror into each enrolled control under the binding authority gate. Duplicate
+FDs share the update and blocking fallback consults the open description.
+
+## TCP receive windows
+
+A bulk stream read may fund two extra mappings on its existing binding. The
+kernel publishes their addresses in the read-only control record. The payload
+is read-only to the client. Both peers can update the separate cursor. IPv4
+and IPv6 share this protocol. Small reads can reuse a window already funded
+by a bulk read. An unfunded socket continues using transactional offers.
+
+The TCP owner publishes a prefix of contiguous received bytes. Its contents stay immutable while the owner appends to untouched suffix storage.
+Libc claims its absolute cursor, performs checked scatter and message-header
+copyout, then commits consumption with one compare-and-exchange. Peek and
+failed copyout leave the cursor unchanged. The owner collects the committed
+prefix before any competing reader, shutdown or release. It retains one byte
+for ordinary delivery so a local read can never clear the last byte behind a
+published poll event. Exhausting a batch hints the owner to refill it.
+
+A competing operation excludes new claims before collecting the cursor. A
+stalled claim has a five-second deadline after withdrawal begins. Expiry
+disables that publication and prevents the reader from committing stale data.
+An application can acknowledge only bytes within its own published prefix.
+Protected mappings follow ordinary binding retirement and inert fork
+inheritance. A child may still read its inherited socket through fresh enrollment.
+Allocation failure preserves ordinary socket I/O. Windows are charged against
+the existing protected-mapping budgets and allocated for one reader at a time
+per socket.
+
+## Descriptor probes
+
+A successful `dup2(fd, fd)` validates the descriptor under the file-table lock
+and preserves the same membership, flags and mapping addresses. This matters to
+ports such as gnulib, which use self-duplication in select. Failed closes and
+unchanged rights limits also preserve existing memberships. Replacement of a
+distinct target, actual rights reduction, exec and descriptor-table sharing
+still coordinate retirement under the enrollment gate.
 
 ## IPv6 envelopes
 

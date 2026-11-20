@@ -44,7 +44,7 @@ public:
         return nullptr;
     }
 
-    Entry* resolve(Address address, uint64_t now) {
+    Entry* resolve(Address address, uint64_t now, bool* timers_changed = nullptr) {
         if (!address.unicast())
             return nullptr;
         if (auto* entry = find(address)) {
@@ -53,6 +53,7 @@ public:
             if (entry->state == State::stale) {
                 entry->state = State::delay;
                 entry->deadline = now + 5 * second;
+                if (timers_changed) *timers_changed = true;
             }
             return entry;
         }
@@ -69,6 +70,7 @@ public:
         slot->address = address;
         slot->state = State::incomplete;
         slot->deadline = now;
+        if (timers_changed) *timers_changed = true;
         return slot;
     }
 

@@ -344,7 +344,7 @@ int main() {
     assert(!supported_xid(0x54000000) && !supported_xid(0x6c000000));
     assert(!supported_xid(UINT32_MAX) && !supported_xid(0));
     assert(rtl.regions[0].bar == 2 && rtl.regions[0].offset == 0 && rtl.regions[0].bytes == 4096 &&
-           rtl.limits.dma_bytes == 65 * 4096);
+           rtl.limits.dma_bytes == tunix::rtl8169::arena_bytes);
     auto excessive = rtl.limits;
     excessive.iova.end += 4096;
     assert(!within(excessive, rtl.limits));

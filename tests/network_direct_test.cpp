@@ -103,8 +103,11 @@ static void bounded_round_robin() {
         requests[i].sequence = 1;
     }
     for (unsigned turn = 0; turn < 30; ++turn) {
-        assert(owner.poll([] { return uint64_t(1); }, run, [](socket::Message&) {}, 1));
         const unsigned selected = turn % 3;
+        controls[selected].waiter = turn % 2;
+        bool wake = false;
+        assert(owner.poll([] { return uint64_t(1); }, run, [](socket::Message&) {}, 1, &wake));
+        assert(wake == bool(controls[selected].waiter));
         assert(responses[selected].sequence == turn / 3 + 1);
         requests[selected].sequence = responses[selected].sequence + 1;
         for (unsigned i = 0; i < 3; ++i)

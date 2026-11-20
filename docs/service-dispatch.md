@@ -60,8 +60,11 @@ Short index/table locks never span user copies, VM changes or service calls.
 Close, replacement and attenuation use the common FilesChange hook. It checks for
 actual matching bindings before acquiring a provider gate; a binding in another
 backend does not justify taking that gate. F_SETFL takes the description's own
-policy gate through withdrawal and flag publication, including descriptions
-shared by independent FD tables. Process transitions use the common registry and skip policies without a live
+policy gate through flag publication, including descriptions shared by independent
+FD tables. Terminal and stream bindings withdraw first. Direct socket offers
+already execute nonblocking, and the copied path checks current flags before a
+wait. The socket backend therefore updates its enrolled read-only flag mirrors
+under the gate. Cost scales with the memberships of the changed description. Process transitions use the common registry and skip policies without a live
 binding for that process. Image exclusion or the published dying flag prevents
 new admission during this check. Terminal foreground transitions remain specific
 to terminal policy.

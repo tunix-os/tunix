@@ -410,6 +410,31 @@ size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
             done += size_t(count);
             continue;
         }
+        // A request large enough to fill an empty buffer can go directly to
+        // the descriptor. Submit its tail in the same write; callers flushing
+        // each variable-size record would otherwise issue a second syscall.
+        if (file->buffering == _IOFBF && !file->end && file->capacity &&
+            size - done >= file->capacity) {
+            const size_t bulk = size - done;
+            size_t emitted = 0;
+            while (emitted < bulk) {
+                const auto n = write(file->fd, source + done + emitted, bulk - emitted);
+                if (n <= 0) {
+                    file->error = true;
+                    if (!n) errno = EIO;
+                    // Preserve at most the partial block a buffered flush
+                    // would have retained. Never read beyond caller storage.
+                    const auto remaining = bulk - emitted;
+                    file->end = file->capacity - emitted % file->capacity;
+                    if (file->end > remaining) file->end = remaining;
+                    memcpy(file->buffer, source + done + emitted, file->end);
+                    return done + emitted;
+                }
+                emitted += size_t(n);
+            }
+            done += emitted;
+            continue;
+        }
         if (file->end == file->capacity && flush_output(file)) {
             break;
         }

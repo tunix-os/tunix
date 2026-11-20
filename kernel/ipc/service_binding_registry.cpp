@@ -19,7 +19,7 @@ long control(unsigned operation, uintptr_t address) {
     tunix_service_binding request{};
     if (!user::copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
-    if (operation > TU_BINDING_RELEASE || request.version != 1 || request.bytes != sizeof(request) ||
+    if (operation > TU_BINDING_RECEIVE_WINDOW || request.version != 1 || request.bytes != sizeof(request) ||
         request.flags || request.reserved || request.reserved2 || request.control)
         return -TU_EINVAL;
     Pool* selected = nullptr;
@@ -48,8 +48,10 @@ long control(unsigned operation, uintptr_t address) {
         return selected->enroll(process, unsigned(request.descriptor), address, publish);
     }
     if (request.descriptor != -1 || !request.identity ||
-        (operation != TU_BINDING_WAIT && request.sequence))
+        (operation != TU_BINDING_WAIT && operation != TU_BINDING_RECEIVE_WINDOW && request.sequence))
         return -TU_EINVAL;
+    if (operation == TU_BINDING_RECEIVE_WINDOW)
+        return selected->receive_window(process, request.identity, request.sequence);
     if (operation == TU_BINDING_RELEASE)
         return selected->release(process, request.identity);
     return selected->wait(process, request.identity, request.sequence,
@@ -62,11 +64,20 @@ void retire_process(user::Process& process) {
         pool->retire_process(process);
 }
 
-FilesChange::FilesChange(vfs::Files& files, int descriptor) : files_(files) {
+FilesChange::FilesChange(vfs::Files& files) : files_(files) {
     if (!files_.enrollment_gate.lock())
         debug::panic("service-binding", "descriptor mutation outside thread context");
+}
+
+void FilesChange::retire(unsigned descriptor) {
+    if (descriptor < vfs::max_descriptors)
+        for (auto* pool : pools)
+            pool->retire_files(files_, int(descriptor));
+}
+
+void FilesChange::retire_all() {
     for (auto* pool : pools)
-        pool->retire_files(files_, descriptor);
+        pool->retire_files(files_, -1);
 }
 
 void FilesChange::release() {
@@ -88,9 +99,16 @@ DescriptionChange::DescriptionChange(vfs::File& file) {
         // additions must keep matches disjoint; names/FD numbers never select it.
         pool_ = pool;
         pool_->lock();
-        pool_->withdraw_description(file);
+        mirrors_ = pool_->flag_mirrors(file);
+        if (!mirrors_)
+            pool_->withdraw_description(file);
         break;
     }
+}
+
+void DescriptionChange::published(unsigned flags) {
+    for (auto* m = mirrors_ ? *mirrors_ : nullptr; m; m = m->next)
+        __atomic_store_n(m->flags, flags, __ATOMIC_RELEASE);
 }
 
 DescriptionChange::~DescriptionChange() {

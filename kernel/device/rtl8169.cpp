@@ -31,7 +31,11 @@ void ack(volatile uint32_t* r) {
 }
 
 bool pending(volatile uint32_t* r) {
-    return (word(r, 0x3e) & interrupts) != 0;
+    // The recheck itself substitutes for a hardware IRQ. Consume its latched
+    // W1C causes before publishing the scan hint, including while IMR is zero.
+    const auto cause = word(r, 0x3e) & interrupts;
+    if (cause) word(r, 0x3e) = uint16_t(cause);
+    return cause != 0;
 }
 
 bool quiescent(volatile uint32_t* r) {

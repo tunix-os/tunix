@@ -249,6 +249,7 @@ public:
                 datagram.destination == autoconf::dhcp6::client_port) {
                 if (!packet.source.unicast() || packet.destination.multicast())
                     return true;
+                dirty_ = true;
                 autoconf::dhcp6::Reply reply;
                 if (autoconf::dhcp6::decode_reply(datagram.payload, client_.identity(), reply) ==
                     autoconf::dhcp6::Decode::okay)
@@ -292,14 +293,15 @@ public:
     }
 
     int send(Address source, Address destination, uint8_t protocol, Bytes bytes, uint64_t now) {
-        dirty_ = true;
-        return engine_.send(source, destination, protocol, bytes, now);
+        const int result = engine_.send(source, destination, protocol, bytes, now);
+        dirty_ |= engine_.needs_timer_scan();
+        return result;
     }
 
     void receive(const internet::Ethernet& ethernet, uint64_t now) {
         now_ = now;
-        dirty_ = true;
         engine_.receive(ethernet, now);
+        dirty_ |= engine_.needs_timer_scan();
     }
 
     void tick(uint64_t now) {

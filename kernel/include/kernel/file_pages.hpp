@@ -26,6 +26,12 @@ struct Resident;
 struct ReadAhead;
 struct WriteBehind;
 
+enum class WritePolicy {
+    byte_edit,             ///< Backend needs existing page contents.
+    replace_pages,         ///< Complete-page replacements can skip old fills.
+    replace_in_place       ///< Already allocated append sectors also retain identity.
+};
+
 /** Per-filesystem coherence boundary. Independent ext2 publications share the
  * gate; alias changes, fills, writeback and VM retirement require exclusivity.
  * Filesystem lifecycle/inode/group leases precede this gate. User copies never
@@ -192,9 +198,13 @@ struct Source {
      * for overwrites. Caller copies input before admission, then calls its
      * transactional backend and publishes size only for committed bytes. Failure
      * leaves existing data coherent and permits retry; no allocation to cancel.
-     * replace_full skips cold fills only for complete 4-KiB logical pages; the
-     * backend must stage complete replacement bytes without reading old data. */
-    long prepare_write(uint64_t offset, size_t bytes, bool replace_full = false);
+     * replace_pages skips cold fills only for complete 4-KiB logical pages; the
+     * backend must stage complete replacement bytes without reading old data.
+     * replace_in_place additionally promises that an append within allocated
+     * sectors leaves their physical addresses unchanged. The backend must read
+     * partial-block baselines through the canonical cache and publish complete
+     * replacement pages, including a zeroed tail after the new EOF. */
+    long prepare_write(uint64_t offset, size_t bytes, WritePolicy policy = WritePolicy::byte_edit);
     /** Ext2 inode read lease held, Domain unlocked. Populate one random/faulted
      * range from its stable layout. EAGAIN selects the canonical batch path. */
     long warm_demand(uint64_t page, unsigned maximum = 1);

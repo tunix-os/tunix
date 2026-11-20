@@ -1579,12 +1579,38 @@ long Source::map_range(uint64_t first, unsigned count, Layout* output) {
     return 0;
 }
 
-long Source::prepare_write(uint64_t offset, size_t bytes, bool replace_full) {
+long Source::prepare_write(uint64_t offset, size_t bytes, WritePolicy policy) {
+    const bool replace_full = policy != WritePolicy::byte_edit;
     if (offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
     if (!bytes)
         return 0;
     const auto first = offset / 4096, last = (offset + bytes - 1) / 4096;
+    if (policy == WritePolicy::replace_in_place && offset == size && last - first <= cache::io_pages) {
+        // No layout reader may publish an old EOF proof. A writeback snapshot
+        // of sectors whose ownership stays fixed can finish by dirty version.
+        collect_reads(UINT64_MAX, true);
+        invalidate_layout();
+        cache::cancel_readahead(cache);
+        for (auto page = first; page <= last; ++page) {
+            auto* r = find(*this, page);
+            if (!r) continue;
+            if (page == first && offset % 4096 && r->active) {
+                unsigned covered = unsigned(offset % 4096);
+                const auto needed = bytes < 4096 - covered ? covered + bytes : 4096;
+                for (unsigned i = 0; i < r->layout.count && covered < needed; ++i) {
+                    const auto& e = r->layout.extents[i];
+                    if (e.offset > covered) break;
+                    if (e.offset + e.bytes > covered) covered = e.offset + e.bytes;
+                }
+                if (covered >= needed) continue;
+            }
+            // Newly allocated sub-page blocks or a resident beyond the old
+            // EOF need the ordinary ownership withdrawal before replacement.
+            return retire_range(page, last - page + 1);
+        }
+        return 0;
+    }
     bool relayout = offset > size || bytes > size - offset;
     for (auto page = first; !relayout && page <= last; ++page) {
         Layout result;

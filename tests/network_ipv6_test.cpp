@@ -271,6 +271,7 @@ void link_engine() {
     const auto length =
         encode_udp(source, target, 1000, 2000, {payload, 3}, datagram, sizeof(datagram));
     assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
+    assert(owner->needs_timer_scan());
     auto frames = output.frames;
     owner->tick(2 * Configuration::second);
     assert(output.frames == frames + 1); // Resolve target while payload remains queued.
@@ -283,7 +284,9 @@ void link_engine() {
     const auto packet_size = encode(target, source, 58, 255, {na, na_size}, packet, sizeof(packet));
     owner->receive({own, peer, 0x86dd, {packet, packet_size}}, 2 * Configuration::second);
     owner->tick(2 * Configuration::second);
-    assert(output.frames == frames + 2);
+    assert(output.frames == frames + 2 && !owner->needs_timer_scan());
+    assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
+    assert(!owner->needs_timer_scan()); // Reachable next hop kept its original deadline.
     Packet sent;
     Datagram udp;
     assert(decode({output.bytes + 14, output.length - 14}, sent) == Decode::okay &&

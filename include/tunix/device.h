@@ -21,7 +21,7 @@
  * The kernel retains an additional control page outside the CPU mapping.
  * NIC_INFO.sequence reports negotiated pairs (1..16); PREPARE.policy identifies
  * the reviewed backend (2=82574L, 3=modern virtio-net).
- * RTL8168H: 260 KiB arena and the complete 4-KiB BAR2 register page. Unlike
+ * RTL8168H: 648 KiB arena and the complete 4-KiB BAR2 register page. Unlike
  * virtual providers, this explicitly includes NIC-local reset/PHY/indirect
  * configuration; external IOMMU/interrupt remapping remains kernel-owned.
  * Policy 4 selects this opt-in, exact-board provider.
@@ -39,6 +39,7 @@ enum {
     TUNIX_DEVICE_SCOPE,
     TUNIX_DEVICE_NIC_INFO, /* argument: MAC, low byte first; bytes: maximum raw frame (no FCS); sequence: queue pairs. */
     TUNIX_DEVICE_START_IO, /* After queue setup in ACTIVE; reviewed provider enables RX/TX. */
+    TUNIX_DEVICE_REARM_PENDING, /* Sole IRQ consumer scanned its queues after POLLIN. */
 };
 
 enum {

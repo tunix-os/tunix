@@ -906,7 +906,7 @@ int dup(int fd) {
 
 int dup2(int fd, int newfd) {
     const auto result = call(TU_DUP2, fd, newfd);
-    if (result >= 0) __tunix_service_reset(int(result));
+    if (result >= 0 && fd != newfd) __tunix_service_reset(int(result));
     return result;
 }
 

@@ -18,7 +18,12 @@ The IPv4 or [IPv6 owner](network-ipv6.md) must first validate IP addresses,
 lengths and applicable checksums and complete reassembly. Family traits share
 the same connection, listener, SYN-cache and offer machinery. TCP checks protocol, minimum header, data offset and the mandatory
 pseudoheader checksum. Failure leaves the destination object unchanged. Input
-is borrowed immutable private storage; decoding never modifies it or owns its pin.
+is borrowed immutable private storage. During a NIC drain, consecutive segments
+for one remote flow share an immutable packet pin and a queue entry. Segment ends
+preserve wire boundaries. The receiving worker spends one scheduling credit per
+segment and can resume the batch after a timer or another flow. A same-owner
+established flow can use the NIC’s private snapshot directly after earlier local
+handoffs have drained.
 
 Options follow FreeBSD's parsing policy: MSS, window scale and SACK-permitted are
 recognized only on SYN; SACK blocks only off SYN. Window scale clamps to 14.
@@ -88,7 +93,11 @@ Local output backpressure cannot charge the same expiration repeatedly. Persist
 probes retain bytes; keepalive is opt-in (two-hour idle, nine 75-second probes).
 Handshake expiry is 75 seconds. TIME_WAIT lasts 60 seconds and restarts on an exact
 repeated FIN. FIN_WAIT_2 has a 60-second timeout only after final socket release;
-a live reader is not expired merely because it finished writing.
+a live reader can continue after shutting down its write side. On final descriptor
+release, unread payload (including out-of-order bytes) causes an abortive close.
+An empty receive buffer returns its chunks immediately. The orphan retains the
+sequence state needed to finish sending and acknowledge a peer FIN. New incoming
+payload after final close triggers a reset because no reader can receive it.
 
 ## Listener and socket admission
 
@@ -291,14 +300,20 @@ presence bitmap. Growing rearranges a bounded pointer table without moving queue
 payload. One extra chunk covers every consumed-prefix alignment, so consuming
 application data cannot need an allocation to reopen existing credit. Word scans
 skip empty/full bitmap ranges for reassembly, SACK, overlap and FIN retirement;
-missing spans are copied in batches while preserving first-arrival bytes.
+missing spans are copied in batches while preserving first-arrival bytes. Four
+recently reported contiguous SACK ranges accelerate repeated ACKs. The bitmap
+recovers older or newly adjacent ranges, including after sequence wrap. Window
+autosizing counts newly contiguous bytes once when a gap closes.
 
 One scheduler-managed refill worker per network service allocates, prefaults and
 frees chunks outside packet owners. List-transfer mailboxes publish backing to
 owner caches; no asynchronous message contains a connection pointer. Late refill
 cannot target a retired socket. Owners normally cache 16 chunks, refill below
-eight and allow up to 65 cached chunks to fund a full-size pending growth. Surplus
-and budget pressure trim cached backing; active promised credit is retained.
+eight. The helper keeps a single batch in flight for each owner through collection.
+An underfunded connection can adopt a partial batch, preserving a handshake
+reserve and its full growth target. A contiguous FIN followed by the final read
+returns the payload backing while retaining sequence history for duplicate FINs.
+Surplus and budget pressure trim cached backing; active promised credit is retained.
 The cache reserve adjusts downward with smaller budgets. Admission can refuse an
 active open with ENOBUFS or drop a SYN until cached funding is available.
 

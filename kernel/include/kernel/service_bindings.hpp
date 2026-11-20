@@ -9,6 +9,13 @@ struct Process;
 }
 
 namespace kernel::service_binding {
+/// Backend-gate protected list of status mirrors for one open file description.
+struct FlagMirror {
+    uint32_t* flags = nullptr;
+    FlagMirror* next = nullptr;
+    FlagMirror** previous = nullptr;
+};
+
 /**
  * Policies own their authority gate and service protocol. The pool owns CPU
  * mappings and file/space pins. Lifecycle callbacks run outside the index lock;
@@ -43,6 +50,12 @@ struct Backend {
     uint64_t (*notification_key)(const vfs::File&) = nullptr;
     void (*kick_key)(uint64_t) =
         nullptr; ///< Notification after index unlock; no file pointer escapes.
+    void (*kick_lane)(uint64_t incarnation, unsigned lane) = nullptr;
+    /// Only for protocols whose direct offers are always nonblocking. A no-effect
+    /// rejection rechecks current file flags on the mediated path.
+    FlagMirror*& (*flag_mirrors)(vfs::File&) = nullptr;
+    long (*attach_receive)(vfs::File&, uint64_t identity, uintptr_t cursor, uintptr_t data,
+                           unsigned pages) = nullptr;
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -79,6 +92,11 @@ class Pool {
         vfs::Files* files = nullptr;
         vfs::File* file = nullptr;
         int descriptor = -1;
+        unsigned lane = 0;
+        FlagMirror mirror;
+        uint64_t rx_physical = 0;
+        uintptr_t rx_client[2]{}, rx_server[2]{};
+        unsigned rx_pages = 0;
         uintptr_t client_address[3]{}, server_address[3]{};
         tunix_service_control_page* control = nullptr;
         bool attached = false, exposed = false, charged = false;
@@ -105,6 +123,7 @@ class Pool {
     static bool complete(void*);
     static uint32_t* sequence(const Binding&);
     void drop(Binding&);
+    void drop_receive(Binding&, bool detached, bool exposed);
     bool prepare_group(Binding&, unsigned lanes, unsigned lane);
     void drop_group(Binding&, bool detached);
     void destroy_group(Group&);
@@ -140,6 +159,7 @@ public:
      * @return Zero on retirement, or negative ENOENT for a stale/foreign identity.
      */
     long release(user::Process&, uint64_t identity);
+    long receive_window(user::Process&, uint64_t identity, unsigned demand);
     /// Kick the provider, optionally waiting for the requested response sequence.
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
     /// Callers already hold this backend's authority gate for withdrawals.
@@ -152,6 +172,9 @@ public:
     void withdraw_matching(bool (*)(const vfs::File&, const void*), const void*);
     void withdraw_process(user::Process&);
     void withdraw_description(vfs::File&);
+    FlagMirror** flag_mirrors(vfs::File& file) {
+        return backend_.flag_mirrors ? &backend_.flag_mirrors(file) : nullptr;
+    }
     void retire_process(user::Process&);
     void retire_files(vfs::Files&, int descriptor);
     /// Close matching controls; zero selects all. Broker lock -> short pool index lock, no waits.
@@ -172,7 +195,11 @@ class FilesChange {
     bool held_ = true;
 
 public:
-    explicit FilesChange(vfs::Files&, int descriptor = -1);
+    explicit FilesChange(vfs::Files&);
+    /// Call after validating a real mutation, before publishing the changed slot.
+    void retire(unsigned descriptor);
+    /// Whole-table transitions such as exec or sharing a table across processes.
+    void retire_all();
     ~FilesChange();
     void release();
     FilesChange(const FilesChange&) = delete;
@@ -185,10 +212,12 @@ public:
  */
 class DescriptionChange {
     Pool* pool_ = nullptr;
+    FlagMirror** mirrors_ = nullptr;
 
 public:
     explicit DescriptionChange(vfs::File&);
     ~DescriptionChange();
+    void published(unsigned flags);
     DescriptionChange(const DescriptionChange&) = delete;
     DescriptionChange& operator=(const DescriptionChange&) = delete;
 };

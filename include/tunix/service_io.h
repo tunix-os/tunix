@@ -15,7 +15,9 @@ struct tunix_service_control_page {
     uint32_t open, waiter; ///< Admission flag and mediated-wait notification state.
     uint64_t identity, request_address, response_address; ///< Kernel-published identity and mapping addresses.
     uint32_t descriptor, rights, flags,
-        protocol; ///< Immutable backend metadata; zero unless specified.
+        protocol; ///< Kernel-published socket kind.
+    uint64_t receive_cursor; ///< Optional TCP receive cursor mapping.
+    uint64_t receive_data; ///< RO receive mapping; low 12 bits carry its page count.
 };
 
 /** Native enrollment/wait API. Interface IDs select protocols, never authority.
@@ -23,7 +25,7 @@ struct tunix_service_control_page {
  * returned interface/identity, descriptor=-1 and control=0. RELEASE uses the same
  * fields with sequence=0 and retires only this process-owned binding, not its FD. All reserved fields
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
-enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE };
+enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE, TU_BINDING_RECEIVE_WINDOW };
 
 enum {
     TU_INTERFACE_TERMINAL = 1,
@@ -38,7 +40,7 @@ struct tunix_service_binding {
     int32_t descriptor; ///< ENROLL source FD; -1 for operations on an existing identity.
     uint32_t reserved;
     uint64_t identity, control; ///< Binding key and ENROLL-only protected control output.
-    uint32_t sequence, reserved2; ///< WAIT response sequence; RELEASE/KICK require zero.
+    uint32_t sequence, reserved2; ///< WAIT response sequence; RELEASE/KICK require zero; RECEIVE_WINDOW uses requested read size.
 };
 #ifdef __cplusplus
 static_assert(sizeof(tunix_service_binding) == 48);

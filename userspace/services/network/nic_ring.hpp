@@ -82,10 +82,10 @@ public:
         return true;
     }
 
-    bool complete(uint64_t request, uint32_t error, uint32_t length) {
+    bool complete(uint64_t request, uint32_t error, uint32_t length, bool require_committed = false) {
         Completion result;
         uint64_t next;
-        if (!ledger_.complete(request, error, length, result, next))
+        if (!ledger_.complete(request, error, length, result, next, require_committed))
             return false;
         publish(result, next);
         return true;

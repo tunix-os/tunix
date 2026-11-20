@@ -318,6 +318,34 @@ extern "C" void libc_stdio_tests() {
     check(!fclose(output), "close retry stream");
     close(descriptors[0]);
 
+    // A large fully buffered call writes from caller storage, including its
+    // unaligned tail. On EAGAIN retain only the failed buffer for retry.
+    check(!pipe(descriptors) && !fcntl(descriptors[1], F_SETFL, O_NONBLOCK),
+          "bulk stream pipe");
+    output = fdopen(descriptors[1], "w");
+    char tiny[7];
+    check(output && !setvbuf(output, tiny, _IOFBF, sizeof(tiny)) &&
+              fwrite("bulk-tail", 1, 9, output) == 9 &&
+              read(descriptors[0], line, 9) == 9 && !memcmp(line, "bulk-tail", 9),
+          "bulk output writes the trailing bytes once");
+    queued = 0;
+    for (;;) {
+        const auto n = write(descriptors[1], bytes, sizeof(bytes));
+        if (n < 0) break;
+        check(n > 0, "bulk pipe fill progress");
+        queued += size_t(n);
+    }
+    check(errno == EAGAIN && fwrite("retry-bulk", 1, 10, output) == 0 &&
+              ferror(output) && errno == EAGAIN, "bulk output handles failed flush");
+    while (queued) {
+        const auto n = read(descriptors[0], bytes, queued < sizeof(bytes) ? queued : sizeof(bytes));
+        check(n > 0, "bulk pipe drain progress");
+        queued -= size_t(n);
+    }
+    clearerr(output);
+    check(!fflush(output) && read(descriptors[0], line, 7) == 7 && !memcmp(line, "retry-b", 7),
+          "bulk output retry retains exactly the failed buffer");
+    check(!fclose(output) && !close(descriptors[0]), "close bulk stream");
     check(fopen("/bin/init", "w") == nullptr && errno == EROFS, "immutable truncation");
     check(fopen("/dev/null", "wx") == nullptr && errno == EEXIST, "exclusive existing node");
     check(fopen("/no-such-file", "w") == nullptr && errno == EROFS, "immutable creation");

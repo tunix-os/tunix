@@ -519,7 +519,7 @@ or substitutes for filesystem admission. `vm.range_mapping=0` bypasses the optio
 range backend/cache and selects the original page callback for comparison.
 
 `Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain existing
-canonical pages. Ext2 opts into `replace_full`: complete 4-KiB logical pages skip
+canonical pages. Ext2 opts into `replace_in_place`: complete 4-KiB logical pages skip
 cold fills; partial boundaries still acquire their old contents. FAT32 retains
 bounded range warming with single-page demand fallback. Growth and hole filling
 retire only affected layouts, including a former EOF tail exposed by sparse
@@ -911,3 +911,17 @@ worker is single-threaded; domain preparation/collection and metadata publicatio
 still limit scaling. Keep the measured defaults for now; the
 [comparison report](storage-benchmark.md#independent-stream-scaling) records the
 cross-LLC limits and the evidence needed before changing queue or locking policy.
+
+
+### Appending through a resident EOF page
+
+Ext2 appends preserve the physical sectors already allocated to the old EOF
+page. The VM can keep that page dirty while a canonical replacement extends
+its valid prefix. Preparation cancels speculative reads and invalidates layout
+proofs. It checks the resident extent list for coverage of every newly written
+byte within that page. An allocation into a hole or a new sub-page block still
+retires the affected ownership before publication. Sparse extensions also take
+the normal retirement path. Filesystems opt in only if partial-block reads
+observe the canonical cache and replacement clears bytes past the new EOF.
+The writeback version check protects changes made after a snapshot was issued.
+Explicit synchronization uses the existing file and device boundaries.

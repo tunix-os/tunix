@@ -202,7 +202,7 @@ bool initialize() {
 
 // Pin the sender and keep its callback context alive until acknowledgment.
 // Enable IF while waiting so reciprocal requests cannot deadlock each other.
-bool call(x86::CpuId target, Function function, void* context) {
+static bool mailbox_call(x86::CpuId target, Function function, void* context, Function sender) {
     x86::IrqGuard entry; // Validate CPU-local context before migration can occur.
     if (target.value >= online_count() || !function || x86::current_cpu().interrupt_depth ||
         x86::current_cpu().draining_work || preempt::depth())
@@ -228,6 +228,7 @@ bool call(x86::CpuId target, Function function, void* context) {
     __atomic_store_n(&mailbox.request, sequence, __ATOMIC_RELEASE);
     if (!apic::send(x86::cpu_at(target).apic_id, mailbox_vector))
         debug::panic("smp", "IPI send failed");
+    if (sender) sender(context);
     const auto limit = clock::reference_now() + 1000000000;
     while (__atomic_load_n(&mailbox.done, __ATOMIC_ACQUIRE) != sequence) {
         if (clock::reference_now() >= limit)
@@ -237,6 +238,53 @@ bool call(x86::CpuId target, Function function, void* context) {
     mailbox.producers.unlock();
     x86::irq_restore(state);
     return true;
+}
+
+bool call(x86::CpuId target, Function function, void* context) {
+    return mailbox_call(target, function, context, nullptr);
+}
+
+bool sample_tsc(x86::CpuId target, uint64_t limit, uint64_t& before, uint64_t& remote,
+                uint64_t& after) {
+    // Measure a cache-line handshake between two awake CPUs. Including idle
+    // exit, IPI delivery and mailbox cleanup can swamp the precision budget.
+    // A missed handshake still yields a genuine, wider enclosing bracket.
+    struct Probe {
+        uint64_t timeout, start{}, counter{}, finish{};
+        bool ready{}, go{}, sampled{}, tight{};
+    } probe{limit * 8};
+    before = clock::tsc();
+    const bool ok = mailbox_call(target, [](void* opaque) {
+        auto& p = *static_cast<Probe*>(opaque);
+        const auto start = clock::tsc();
+        __atomic_store_n(&p.ready, true, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&p.go, __ATOMIC_ACQUIRE) && clock::tsc() - start < p.timeout)
+            x86::pause();
+        p.tight = __atomic_load_n(&p.go, __ATOMIC_ACQUIRE);
+        p.counter = clock::tsc();
+        __atomic_store_n(&p.sampled, true, __ATOMIC_RELEASE);
+    }, &probe, [](void* opaque) {
+        auto& p = *static_cast<Probe*>(opaque);
+        const auto start = clock::tsc();
+        while (!__atomic_load_n(&p.ready, __ATOMIC_ACQUIRE)) {
+            if (clock::tsc() - start >= p.timeout) return;
+            x86::pause();
+        }
+        p.start = clock::tsc();
+        __atomic_store_n(&p.go, true, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&p.sampled, __ATOMIC_ACQUIRE)) {
+            if (clock::tsc() - p.start >= p.timeout) return;
+            x86::pause();
+        }
+        p.finish = clock::tsc();
+    });
+    after = clock::tsc();
+    remote = probe.counter;
+    if (ok && probe.tight && probe.finish) {
+        before = probe.start;
+        after = probe.finish;
+    }
+    return ok;
 }
 
 // The sender owns a request slot until every target clears its bit.

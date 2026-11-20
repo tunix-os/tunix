@@ -55,6 +55,7 @@ extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* valu
 }
 
 int main(int argc, char**) {
+    bool saturated = false;
     Mappings failed;
     assert(failed.attach(0, 77) == -1 && !failed.value.identity && !failed.value.mapping[0]);
     failed.release();
@@ -104,7 +105,7 @@ int main(int argc, char**) {
     for (unsigned i = 0; i < 4; ++i)
         submissions[i] = {i + 1u, i + 10u, i + 1u, i + 1, 0, 128, Operation::transmit, 0, {}};
     producer->sequence = 4;
-    assert(server.tick(engine) && engine.pending() == 4 && server.peak_tx == 4);
+    assert(server.tick(engine, saturated) && engine.pending() == 4 && server.peak_tx == 4);
     for (unsigned i = 0; i < 4; ++i)
         for (unsigned j = 0; j < 128; ++j)
             assert(arena[0x6000 + i * 2048 + j] == i + 1);
@@ -114,18 +115,18 @@ int main(int argc, char**) {
     auto* tx = reinterpret_cast<raw_nic::E1000Queue::Tx*>(arena + 0x100);
     for (unsigned i = 0; i < 4; ++i)
         tx[i].status = i == 3 ? 3 : 1;
-    assert(server.tick(engine) && !engine.pending() && completed->sequence == 4);
+    assert(server.tick(engine, saturated) && !engine.pending() && completed->sequence == 4);
     for (unsigned i = 0; i < 4; ++i)
         assert(completions[i].request == i + 1 &&
                completions[i].error == unsigned(i == 3 ? EIO : 0) &&
                completions[i].length == unsigned(i == 3 ? 0 : 128));
     const Cancel fence{4, 0};
     command(ControlOperation::drain, &fence, sizeof(fence));
-    assert(server.tick(engine) && server.input());
+    assert(server.tick(engine, saturated) && server.input());
     consumed->sequence = 4;
     const uint8_t hint = 0;
     assert(server.control(sockets[0], &hint, 1, nullptr, 0));
-    assert(server.tick(engine));
+    assert(server.tick(engine, saturated));
     reply(0);
     for (unsigned i = 1; i <= 4; ++i) {
         const RegisterBuffer buffer{i, 0, 0, 0, 0};
@@ -133,7 +134,7 @@ int main(int argc, char**) {
         reply(0);
     }
     command(ControlOperation::close, nullptr, 0);
-    assert(server.tick(engine));
+    assert(server.tick(engine, saturated));
     reply(0);
     assert(!server.active());
     // A malformed producer cursor closes admission; cleanup requires an explicit
@@ -142,7 +143,7 @@ int main(int argc, char**) {
     command(ControlOperation::setup, &setup, sizeof(setup));
     reply(0);
     reinterpret_cast<Cursor*>(mapping.mapping[1])->sequence = 17;
-    assert(!server.tick(engine));
+    assert(!server.tick(engine, saturated));
     server.retired();
     assert(!server.active());
     // No posted RX credit must leave the hardware completion intact. Reposting
@@ -160,14 +161,14 @@ int main(int argc, char**) {
     memset(arena + 0x2000, 0xa5, 128);
     rx[0].length = 128;
     rx[0].status = 3;
-    assert(server.tick(engine) && rx[0].status == 3 && !server.dropped && !server.rx);
+    assert(server.tick(engine, saturated) && rx[0].status == 3 && !server.dropped && !server.rx);
     submissions = reinterpret_cast<Submission*>(mapping.mapping[0]);
     producer = reinterpret_cast<Cursor*>(mapping.mapping[1]);
     completed = reinterpret_cast<Cursor*>(mapping.mapping[4]);
     completions = reinterpret_cast<Completion*>(mapping.mapping[3]);
     submissions[0] = {1, 10, 1, 1, 0, 1514, Operation::receive_post, 0, {}};
     producer->sequence = 1;
-    assert(server.tick(engine) && !rx[0].status && server.rx == 1 && !server.dropped);
+    assert(server.tick(engine, saturated) && !rx[0].status && server.rx == 1 && !server.dropped);
     assert(completed->sequence == 1 && completions[0].length == 128);
     for (unsigned i = 0; i < 128; ++i)
         assert(buffers[0][i] == 0xa5);
@@ -175,7 +176,7 @@ int main(int argc, char**) {
     rx[1].length = 128;
     rx[1].status = 3;
     command(ControlOperation::close, nullptr, 0);
-    assert(server.tick(engine) && !rx[1].status && server.dropped == 1);
+    assert(server.tick(engine, saturated) && !rx[1].status && server.dropped == 1);
     reply(0);
     server.retired();
     close(sockets[0]);

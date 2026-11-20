@@ -50,6 +50,12 @@ public:
         return true;
     }
 
+    /// Consumer-only snapshot. A producer may publish immediately afterward.
+    bool empty() const {
+        return __atomic_load_n(&head_, __ATOMIC_RELAXED) ==
+               __atomic_load_n(&tail_, __ATOMIC_ACQUIRE);
+    }
+
     /// Producer-only capacity hint; consumer can only increase this space.
     bool available() const {
         return !__atomic_load_n(&closed_, __ATOMIC_RELAXED) &&

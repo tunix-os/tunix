@@ -128,7 +128,10 @@ public:
             closed_ = true;
             return Admission::malformed;
         }
-        for (auto& slot : slots_) {
+        // Sequential request IDs usually identify a free slot immediately.
+        // Sparse IDs and long-held older credits use bounded linear probing.
+        for (unsigned i = 0; i < Entries; ++i) {
+            auto& slot = slots_[(request.request + i) & (Entries - 1)];
             if (slot.state != State::free)
                 continue;
             slot.request = request;
@@ -168,9 +171,9 @@ public:
     /// Driver calls only after proving all CPU/device access for this request
     /// ended. Invalid completion lengths close the queue and retain every lease.
     bool complete(uint64_t request, uint32_t error, uint32_t length, Completion& result,
-                  uint64_t& cursor) {
+                  uint64_t& cursor, bool require_committed = false) {
         auto* slot = find(request);
-        if (!slot || (slot->state != State::queued && slot->state != State::committed))
+        if (!slot || (slot->state != State::committed && (require_committed || slot->state != State::queued)))
             return false;
         if ((error && length) ||
             (!error && (length < 60 || length > max_frame_ ||
@@ -248,9 +251,10 @@ private:
     };
 
     Slot* find(uint64_t request) {
-        for (auto& slot : slots_)
-            if (slot.state != State::free && slot.request.request == request)
-                return &slot;
+        for (unsigned i = 0; i < Entries; ++i) {
+            auto& slot = slots_[(request + i) & (Entries - 1)];
+            if (slot.state != State::free && slot.request.request == request) return &slot;
+        }
         return nullptr;
     }
 

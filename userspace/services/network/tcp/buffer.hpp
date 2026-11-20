@@ -105,11 +105,51 @@ class ReceiveBuffer {
     Storage storage_;
     uint32_t base_{}, next_{}, fin_{}, extent_{};
     bool have_fin_{}, eof_{};
-    uint32_t recent_{};
+    // Cache the four most recently reported contiguous out-of-order blocks.
+    // The presence bitmap remains authoritative when older blocks fall out.
+    Sack reports_[4]{};
+    unsigned reports_count_{};
     unsigned stored_{}, limit_ = Storage::initial_capacity;
 
     void presence_range(uint32_t sequence, unsigned count, bool set) {
         storage_.mark(uint32_t(sequence - base_), count, set);
+    }
+
+    void update_reports(uint32_t first, uint32_t last) {
+        if (stored_ == size()) {
+            reports_count_ = 0;
+            return;
+        }
+        unsigned kept = 0;
+        for (unsigned i = 0; i < reports_count_; ++i) {
+            auto r = reports_[i];
+            if (!after(r.first, next_) || !before(r.first, extent_)) continue;
+            if (after(r.last, extent_)) r.last = extent_;
+            reports_[kept++] = r;
+        }
+        reports_count_ = kept;
+        if (first == last || !after(first, next_) || !before(first, extent_)) return;
+        if (after(last, extent_)) last = extent_;
+        // A continuous accepted segment joins every cached block it touches.
+        // In the usual case that extends the previous block in constant time.
+        for (unsigned i = 0; i < kept; ++i) {
+            const auto r = reports_[i];
+            if (before(last, r.first) || after(first, r.last)) continue;
+            if (before(r.first, first)) first = r.first;
+            if (after(r.last, last)) last = r.last;
+        }
+        // A neighbor may have been evicted from the bounded reporting history.
+        // Recover its full extent before describing this block to the peer.
+        while (first != next_ && storage_.present(uint32_t(first - base_ - 1))) --first;
+        last = base_ + storage_.find(uint32_t(last - base_), uint32_t(extent_ - base_), false);
+        Sack next[4]{{first, last}};
+        unsigned n = 1;
+        for (unsigned i = 0; i < kept && n < 4; ++i) {
+            const auto r = reports_[i];
+            if (before(r.last, first) || after(r.first, last)) next[n++] = r;
+        }
+        memcpy(reports_, next, n * sizeof(Sack));
+        reports_count_ = n;
     }
 
 public:
@@ -131,7 +171,7 @@ public:
         storage_.reset();
         base_ = next_ = extent_ = sequence;
         have_fin_ = eof_ = false;
-        stored_ = 0;
+        stored_ = reports_count_ = 0;
     }
 
     uint32_t next() const {
@@ -173,6 +213,14 @@ public:
         return true;
     }
 
+    // After FIN has become contiguous and the reader consumed its final byte,
+    // duplicate FINs need only sequence state. Retain that state and the
+    // configured size for getsockopt while returning the private chunk backing.
+    // Final close can also retire an empty buffer once new payload is refused.
+    void retire_empty_storage() {
+        if (!stored_) storage_.trim(0);
+    }
+
     unsigned window_limit() const { return limit_; }
 
     bool eof() const {
@@ -196,7 +244,7 @@ public:
             stored_ += count;
             next_ += count;
             extent_ = next_;
-            recent_ = next_ - 1;
+
             changed = true;
         }
         if (!ordered && input.size) {
@@ -214,7 +262,7 @@ public:
                     storage_.write(first, {input.data + skip + first - offset, last - first});
                     storage_.mark(first, last - first, true);
                     stored_ += last - first;
-                    recent_ = base_ + last - 1;
+
                     if (after(base_ + last, extent_)) extent_ = base_ + last;
                     changed = true;
                     skip += last - offset;
@@ -237,6 +285,12 @@ public:
         }
         const auto bound = have_fin_ ? uint32_t(fin_ - base_) : uint32_t(extent_ - base_);
         next_ = base_ + storage_.find(size(), bound, false);
+        if (stored_ != size() || reports_count_) {
+            // Record only bytes admitted inside the funded receive extent.
+            const uint32_t first = before(sequence, base_) ? base_ : sequence;
+            const uint32_t admitted_end = after(end, extent_) ? extent_ : end;
+            update_reports(first, changed && before(first, admitted_end) ? admitted_end : first);
+        }
         if (have_fin_ && next_ == fin_)
             eof_ = true;
         return changed;
@@ -245,33 +299,33 @@ public:
     /** Report received blocks above the cumulative ACK, most recent first.
      * No DSACK in this profile. A byte bitmap bounds both storage and work. */
     unsigned sacks(Sack* output, unsigned capacity) const {
-        if (eof_ || stored_ == size())
-            return 0;
-        unsigned count = 0;
+        if (!capacity || eof_ || stored_ == size()) return 0;
+        unsigned count = 0, reported = 0;
+        for (; count < reports_count_ && count < capacity; ++count) {
+            output[count] = reports_[count];
+            reported += output[count].last - output[count].first;
+        }
+        if (count == capacity || reported == stored_ - size()) return count;
+        // Recover older blocks only if the option has space for another one.
         const unsigned extent = uint32_t(extent_ - base_);
-        for (unsigned offset = size(); offset < extent;) {
+        for (unsigned offset = size(); offset < extent && count < capacity;) {
             offset = storage_.find(offset, extent, true);
             if (offset == extent) break;
             const uint32_t first = base_ + offset;
             offset = storage_.find(offset, extent, false);
-            const Sack block{first, base_ + offset};
-            if (in_window(recent_, first, block.last - first)) {
-                if (capacity) {
-                    const unsigned end = count < capacity ? count++ : capacity - 1;
-                    for (unsigned i = end; i; --i)
-                        output[i] = output[i - 1];
-                    output[0] = block;
-                }
-            } else if (count < capacity)
-                output[count++] = block;
+            bool known = false;
+            for (unsigned i = 0; i < reports_count_; ++i)
+                known |= reports_[i].first == first;
+            if (!known) output[count++] = {first, base_ + offset};
         }
         return count;
     }
 
-    unsigned copy(uint8_t* output, unsigned capacity) const {
-        const auto count = size() < capacity ? size() : capacity;
+    unsigned copy(uint8_t* output, unsigned capacity, unsigned offset = 0) const {
+        const unsigned available = offset < size() ? size() - offset : 0;
+        const auto count = available < capacity ? available : capacity;
         if (count)
-            storage_.copy(0, output, count);
+            storage_.copy(offset, output, count);
         return count;
     }
 

@@ -29,6 +29,9 @@ enum Metric : unsigned {
     direct_wake_ticks,
     readiness_calls,
     readiness_ticks,
+    tcp_acks, tcp_sack_acks, tcp_credit_bytes, tcp_data, tcp_gaps, tcp_handoff_drops,
+    tcp_direct_reads, tcp_direct_read_bytes, tcp_broker_reads, tcp_broker_read_bytes,
+    tcp_window_bytes, tcp_window_batches,
     count
 };
 
@@ -53,7 +56,13 @@ inline constexpr const char* names[count] = {"net.profile_turns",
                                              "net.profile_direct_wakes",
                                              "net.profile_direct_wake_ticks",
                                              "net.profile_readiness_calls",
-                                             "net.profile_readiness_ticks"};
+                                             "net.profile_readiness_ticks",
+                                             "net.profile_tcp_acks", "net.profile_tcp_sack_acks",
+                                             "net.profile_tcp_credit_bytes", "net.profile_tcp_data",
+                                             "net.profile_tcp_gaps", "net.profile_tcp_handoff_drops",
+                                             "net.profile_tcp_direct_reads", "net.profile_tcp_direct_read_bytes",
+                                             "net.profile_tcp_broker_reads", "net.profile_tcp_broker_read_bytes",
+                                             "net.profile_tcp_window_bytes", "net.profile_tcp_window_batches"};
 
 /** Storage indexed by Metric. Workers mutate local copies; dispatcher-visible
  * copies publish each scalar atomically at the end of a completed turn. */

@@ -83,7 +83,10 @@ static void refill_accounting() {
     ReceivePool pool(budget, nullptr, &now, [](void* p) { return (*static_cast<uint64_t*>(p))++; });
     pool.request(1);
     now = 150;
-    pool.service(); pool.collect();
+    pool.service();
+    pool.request(1); // Batch published, but the owner hasn't collected it yet.
+    assert(!pool.service() && budget.charged() == sizeof(ReceiveChunk));
+    pool.collect();
     assert(pool.refill_max_delay_ns() == 50 && pool.refill_work_ns() == 1);
     pool.trim(0); pool.service();
     assert(pool.reclaimed() == 1 && !budget.charged());
@@ -174,7 +177,13 @@ static void grow_and_wrap() {
         assert(r.insert(r.next(), {data.data(), 12345}, true));
         assert(r.eof() && !r.window());
         assert(r.copy(output.data(), 12345) == 12345);
+        r.retire_empty_storage();
+        assert(pool.borrowed() == 3); // A final read offer can still be canceled.
         assert(r.consume(12345));
+        const auto after_fin = r.next();
+        r.retire_empty_storage();
+        assert(!pool.borrowed() && r.next() == after_fin && r.eof());
+        assert(!r.insert(after_fin - 1, {}, true));
     }
     assert(!pool.borrowed());
     pool.trim(0);

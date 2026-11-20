@@ -193,6 +193,37 @@ void scaled_receive_credit() {
 
 }
 
+// Low shared budget can fund only a prefix. Keep the target and grow again
+// after the budget is raised, without allocating on a packet-owner turn.
+void partial_receive_funding() {
+    using Buffer = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    ReceiveBudget budget(24 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    pool.request(5);
+    pool.service();
+    pool.collect();
+    Output output;
+    Connection<Output, Buffer> c(output, 1, 2, 1000, 2000, 100, 0, 65535, &pool, 1048576);
+    c.active_open();
+    auto synack = incoming(200, 101, syn | ack, 65535);
+    synack.options.has_scale = true;
+    c.input(synack, 1);
+    assert(c.configure_receive(1048576, false));
+    pool.service();
+    pool.collect();
+    c.tick(2);
+    assert(c.receive_limit() > 65535 && c.receive_limit() < c.receive_target());
+    assert(c.receive_target() == 1048576 && pool.cached() >= Buffer::funding_chunks(65535));
+    for (unsigned i = 0; i < 100; ++i) c.tick(3 + i);
+    assert(pool.growth_denied() == 1);
+    budget.limit(100 * sizeof(ReceiveChunk));
+    c.tick(104);
+    pool.service();
+    pool.collect();
+    c.tick(105);
+    assert(c.receive_limit() == 1048576);
+}
+
 void receive_autosizing(bool passive) {
     using LargeReceive = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
     ReceiveBudget budget(65 * sizeof(ReceiveChunk));
@@ -720,6 +751,20 @@ void selective_ack() {
     assert(receive.sacks(sacks, 4) == 1 && sacks[0].first == 104 && sacks[0].last == 116);
     receive.insert(100, {bytes, 4}, false);
     assert(receive.sacks(sacks, 4) == 0 && receive.size() == 16);
+
+    // The oldest block falls outside the four reported entries. Extending
+    // from its right neighbor must recover the full contiguous run, even
+    // when the sequence space wraps. FIN clips already queued higher data.
+    constexpr uint32_t base = UINT32_MAX - 6;
+    receive.reset(base);
+    for (unsigned off = 2; off <= 18; off += 4)
+        assert(receive.insert(base + off, {bytes, 2}, false));
+    assert(receive.sacks(sacks, 4) == 4 && sacks[0].first == base + 18);
+    assert(receive.insert(base + 4, {bytes, 2}, false));
+    assert(receive.sacks(sacks, 4) == 4 && sacks[0].first == base + 2 &&
+           sacks[0].last == base + 8);
+    assert(receive.insert(base + 7, {}, true));
+    assert(receive.sacks(sacks, 4) == 1 && sacks[0].last == base + 7);
 }
 
 void fin_zero_window_and_nagle() {
@@ -840,6 +885,31 @@ void scaled_cache() {
     assert(output.pop().bytes.size() == 1000);
 }
 
+void orphan_receive_funding() {
+    using Receiver = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    ReceiveBudget budget(8 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    pool.request(5);
+    pool.service();
+    pool.collect();
+    for (bool new_payload : {false, true}) {
+        Output out;
+        Connection<Output, Receiver> c(out, 1, 2, 1000, 2000, 100, 0, 65535, &pool);
+        c.established(200, 32768, 1460);
+        uint8_t data = 1;
+        c.input(incoming(201, 101, ack, 100, {&data, 1}), 1);
+        assert(c.consume(1) && pool.borrowed() == 5);
+        c.orphan();
+        assert(pool.borrowed() == 0);
+        c.input(incoming(202, 102), 2);
+        c.tick(3);
+        assert(c.state() == State::fin_wait_2 && pool.borrowed() == 0);
+        c.input(incoming(new_payload ? 202 : 201, 102, ack | fin, 100, {&data, 1}), 4);
+        assert(c.state() == (new_payload ? State::closed : State::time_wait));
+        assert(pool.borrowed() == 0);
+    }
+}
+
 void cache_and_lifetime() {
     SynCache<2> cache;
     Output output;
@@ -933,6 +1003,7 @@ void simultaneous() {
 int main() {
     receive_credit();
     scaled_receive_credit();
+    partial_receive_funding();
     receive_autosizing(false);
     receive_autosizing(true);
     rounded_ack_history();
@@ -948,6 +1019,7 @@ int main() {
     negotiation();
     selective_ack();
     scaled_cache();
+    orphan_receive_funding();
     cache_and_lifetime();
     path_mtu();
     timeout_flight_recovery();

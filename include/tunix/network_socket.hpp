@@ -22,7 +22,8 @@ enum class Operation : uint16_t {
     acknowledge = 15,
     attach_direct = 16, ///< Kernel-only mapping enrollment; never accepted from shared requests.
     detach_direct = 17,
-    management = 18 ///< Copied administrative descriptor; never accepted by direct lanes.
+    management = 18, ///< Copied administrative descriptor; never accepted by direct lanes.
+    attach_receive_window = 19 ///< Kernel-only extension of an existing read binding.
 };
 
 /** Internal broker envelope, never a caller-selected replacement for FD rights.
@@ -128,8 +129,10 @@ enum class Control : unsigned {
     resolver_start, ///< Unprivileged lookup handle through the selected network context.
     families,       ///< Read configured non-loopback families in the selected context.
     publish_families, ///< Exact signed provider publishes its configured family mask.
-    direct_complete   ///< Response sequences are published; wake shared-I/O waiters.
+    direct_complete,  ///< Response sequences are published; wake shared-I/O waiters.
+    take_work        ///< Capture pending direct owner hints and copied-work availability.
 };
+inline constexpr unsigned copied_work = 1u << 16; // Lower bits select logical socket owners.
 
 struct Message {
     Request request{};

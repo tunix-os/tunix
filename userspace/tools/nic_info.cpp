@@ -9,6 +9,7 @@
 #include <string.h>
 
 int main(int argc, char** argv) {
+    const bool counters = argc == 2 && !strcmp(argv[1], "--counters");
     const bool statistics = argc == 2 && !strcmp(argv[1], "--stats");
     const bool moderation = (argc == 2 || argc == 3) && !strcmp(argv[1], "--moderation");
     const bool setting = moderation && argc == 3;
@@ -20,8 +21,8 @@ int main(int argc, char** argv) {
             return 2;
         register_value = unsigned(value);
     }
-    if (argc > 1 && !statistics && !moderation) {
-        fputs("usage: nic-info [--stats | --moderation [RAW16]]\n", stderr);
+    if (argc > 1 && !statistics && !moderation && !counters) {
+        fputs("usage: nic-info [--stats | --counters | --moderation [RAW16]]\n", stderr);
         return 2;
     }
     // This inherited directory conveys connection rights only. No global name,
@@ -48,9 +49,9 @@ int main(int argc, char** argv) {
     }
     ucred peer{};
     socklen_t size = sizeof(peer);
-    const unsigned payload = moderation ? 2 : statistics ? 48 : 8;
+    const unsigned payload = counters ? 24 : moderation ? 2 : statistics ? 48 : 8;
     uint8_t message[raw_nic::header_size + 48];
-    const auto operation = moderation   ? raw_nic::moderation
+    const auto operation = counters ? raw_nic::counters : moderation   ? raw_nic::moderation
                            : statistics ? raw_nic::statistics
                                         : raw_nic::info;
     raw_nic::Header header{operation, endpoint.instance, 1, setting ? 2u : 0u, 0};
@@ -78,6 +79,14 @@ int main(int argc, char** argv) {
         puts(setting ? "nic-info: configuration outcome unknown; query --moderation before retrying"
                      : "nic-info: unavailable or invalid service reply");
         return 1;
+    }
+    if (counters) {
+        const auto* data = message + raw_nic::header_size;
+        printf("MAC RX=%llu TX=%llu RX-errors=%u RX-missed=%u align-errors=%u\n",
+               (unsigned long long)raw_nic::get(data, 8), (unsigned long long)raw_nic::get(data + 8, 8),
+               unsigned(raw_nic::get(data + 16, 4)), unsigned(raw_nic::get(data + 20, 2)),
+               unsigned(raw_nic::get(data + 22, 2)));
+        return 0;
     }
     if (moderation) {
         printf("ethernet: RTL8168H moderation=0x%04x (raw register encoding)\n",

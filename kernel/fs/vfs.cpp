@@ -1359,16 +1359,22 @@ long rights_get(Files& files, int fd, uint64_t& result) {
 }
 
 long rights_limit(Files& files, int fd, uint64_t rights) {
-    service_binding::FilesChange enrollment(files, fd);
     if (rights & ~uint64_t(TU_RIGHT_ALL))
         return -TU_EINVAL;
+    service_binding::FilesChange enrollment(files);
+    {
+        LockedIrq guard(files.lock);
+        if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+            return -TU_EBADF;
+        const auto previous = files.entries[fd].rights;
+        if (rights & ~previous)
+            return -TU_EPERM;
+        if (rights == previous)
+            return 0;
+    }
+    enrollment.retire(fd);
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
-        return -TU_EBADF;
-    auto& entry = files.entries[fd];
-    if (rights & ~entry.rights)
-        return -TU_EPERM;
-    entry.rights = rights;
+    files.entries[fd].rights = rights;
     return 0;
 }
 
@@ -1544,7 +1550,10 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
 }
 
 long close(Files& files, int fd) {
-    service_binding::FilesChange enrollment(files, fd);
+    if (fd < 0 || unsigned(fd) >= max_descriptors)
+        return -TU_EBADF;
+    service_binding::FilesChange enrollment(files);
+    enrollment.retire(fd);
     File* old;
     bool notify;
     {
@@ -1565,6 +1574,7 @@ long close(Files& files, int fd) {
 
 void close_exec(Files& files) {
     service_binding::FilesChange enrollment(files);
+    enrollment.retire_all();
     File* retired[max_descriptors]{};
     unsigned count = 0;
     bool notify = false;
@@ -1586,7 +1596,23 @@ void close_exec(Files& files) {
 }
 
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
-    service_binding::FilesChange enrollment(files, target >= 0 ? target : int(max_descriptors));
+    // POSIX self-dup validates an existing descriptor without replacing it.
+    // Gnulib uses this as a validity probe when select checks socket readiness.
+    if (fd < 0 || target >= int(max_descriptors))
+        return -TU_EBADF;
+    if (target == fd) {
+        LockedIrq guard(files.lock);
+        return unsigned(fd) < files.capacity && files.entries[fd].file ? fd : -TU_EBADF;
+    }
+    service_binding::FilesChange enrollment(files);
+    if (target >= 0) {
+        {
+            LockedIrq guard(files.lock);
+            if (unsigned(fd) >= files.capacity || !files.entries[fd].file)
+                return -TU_EBADF;
+        }
+        enrollment.retire(target);
+    }
     for (;;) {
         File* retired = nullptr;
         bool notify = false;
@@ -1597,10 +1623,6 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
             if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
                 return -TU_EBADF;
             if (selected >= 0) {
-                if (unsigned(selected) >= max_descriptors)
-                    return -TU_EBADF;
-                if (fd == selected)
-                    return fd;
                 if (unsigned(selected) < files.capacity && files.entries[selected].reserved)
                     return -TU_EBUSY;
             } else {
@@ -1666,6 +1688,8 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         {
             service_binding::DescriptionChange changing(*file);
             result = update_flags();
+            if (!result)
+                changing.published(__atomic_load_n(&file->flags, __ATOMIC_ACQUIRE));
         }
         put(file); // Final backend release cannot retain the authority gate.
         return result;

@@ -1,3 +1,4 @@
+#include <tunix/network_receive.hpp>
 #include <kernel/user_iovecs.hpp>
 #include <kernel/network_socket.hpp>
 #include <kernel/ipc.hpp>
@@ -84,11 +85,15 @@ struct Provider {
     unsigned rpc_cursor = 0, release_cursor = 0;
     bool prefer_release = false; // Bounded alternation against continuous RPC admission.
     unsigned families = 0;
+    unsigned direct_lanes = 0, queued_commands = 0;
+    bool takes_work = false;
 } providers[providers_count];
 
 struct Endpoint {
+    service_binding::FlagMirror* mirrors = nullptr; // Protected by binding_authority.
     thread::Mutex operation;
     ipc::PollSource poll;
+    thread::WaitQueue changes; // Mediated readiness and read-lease sequence waiters.
     uint64_t provider = 0, number = 0, remote = 0, ready_sequence = 0, release_request = 0;
     uint32_t uid = 0, ready = 0, type = 2;
     uint64_t receive_timeout = 0, send_timeout = 0;
@@ -98,6 +103,7 @@ struct Endpoint {
 SegmentedSlots<Endpoint, 32, endpoints_count> endpoints;
 
 struct Slot {
+    thread::WaitQueue completion;
     bool used = false, fetched = false, done = false;
     wire::Message message;
 };
@@ -147,8 +153,12 @@ Provider* provider(uint64_t identity) {
 void notify() {
     events.wake_all();
     bindings.wake();
-    for (auto& e : endpoints)
+    for (auto& slot : slots)
+        slot.completion.wake_all();
+    for (auto& e : endpoints) {
+        e.changes.wake_all();
         e.poll.notify();
+    }
 }
 
 void disconnect(uint64_t identity) {
@@ -180,7 +190,8 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
     for (;;) {
         {
             LockedIrq guard(lock);
-            if (!provider(endpoint.provider))
+            auto* current = provider(endpoint.provider);
+            if (!current)
                 return -TU_EIO;
             for (auto& candidate : slots)
                 if (!candidate.used) {
@@ -203,6 +214,7 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
                 message.request.cookie = endpoint.number;
                 message.reply = {};
                 slot->message = message;
+                ++current->queued_commands;
                 slot->used = true;
                 slot->done = slot->fetched = false;
                 break;
@@ -214,8 +226,9 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
             return -TU_ENOMEM;
     }
     signal_provider();
-    const auto waited = events.wait(completed, slot, clock::now() + 5000000000ull);
+    const auto waited = slot->completion.wait(completed, slot, clock::now() + 5000000000ull);
     long result;
+    bool lost = false;
     {
         LockedIrq guard(lock);
         if (waited != thread::WaitResult::ready || !slot->done) {
@@ -225,6 +238,7 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
                  message.request.endpoint, message.request.cookie, uint64_t(slot->fetched), uint64_t(slot->done));
 #endif
             disconnect(endpoint.provider);
+            lost = true;
         }
         message = slot->message;
         result = message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
@@ -232,7 +246,7 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
                                                                  : 0;
         slot->used = false;
     }
-    notify();
+    if (lost) notify();
     return result;
 }
 
@@ -258,8 +272,8 @@ long call(Endpoint& endpoint, wire::Message& message) {
             return !provider(state.endpoint->provider) || state.endpoint->closing ||
                    state.endpoint->ready_sequence > state.sequence;
         };
-        user::InterruptWait registration(events);
-        const auto waited = events.wait(changed, &state, deadline, true);
+        user::InterruptWait registration(endpoint.changes);
+        const auto waited = endpoint.changes.wait(changed, &state, deadline, true);
         if (waited != thread::WaitResult::ready)
             return waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
         {
@@ -283,10 +297,12 @@ long finish(Endpoint& endpoint, wire::Message& message, bool success) {
                     message.reply.payload_bytes || message.reply.token || message.reply.result))
         result = -TU_EIO;
     if (result) {
-        LockedIrq guard(lock);
-        disconnect(endpoint.provider);
+        {
+            LockedIrq guard(lock);
+            disconnect(endpoint.provider);
+        }
+        notify();
     }
-    notify();
     return result;
 }
 
@@ -312,8 +328,8 @@ long wait(Endpoint& e, vfs::File& file, bool writing, unsigned flags, uint64_t d
         return !provider(s.endpoint->provider) || s.endpoint->closing ||
                (s.endpoint->ready & (s.bit | TU_POLLERR | TU_POLLHUP));
     };
-    user::InterruptWait registration(events);
-    const auto result = events.wait(predicate, &state, deadline, true);
+    user::InterruptWait registration(e.changes);
+    const auto result = e.changes.wait(predicate, &state, deadline, true);
     if (result == thread::WaitResult::ready) {
         LockedIrq guard(lock);
         // close_last wakes pinned operations before final File reclamation.
@@ -333,7 +349,8 @@ void close_last(vfs::File& file) {
         LockedIrq guard(lock);
         e.closing = true;
     }
-    notify();
+    e.changes.wake_all();
+    e.poll.notify();
 }
 
 void release(vfs::File& file) {
@@ -342,11 +359,13 @@ void release(vfs::File& file) {
         LockedIrq guard(lock);
         e.alive = false;
         e.closing = true;
-        if (!e.remote || !provider(e.provider))
+        auto* current = provider(e.provider);
+        if (!e.remote || !current)
             e.used = false;
+        else
+            ++current->queued_commands;
     }
     signal_provider(); // Prepaid final RELEASE is new provider work.
-    notify();
 }
 
 long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned flags, bool send,
@@ -719,6 +738,33 @@ const service_binding::Backend binding_backend{
             return 0;
         lane = unsigned(e.remote & (p->owners - 1));
         return p->owners;
+    },
+    nullptr, false, nullptr, nullptr,
+    [](uint64_t incarnation, unsigned lane) {
+        {
+            LockedIrq guard(lock);
+            auto* p = provider(incarnation);
+            if (!p || lane >= p->owners || (p->takes_work && (p->direct_lanes & (1u << lane))))
+                return;
+            p->direct_lanes |= 1u << lane;
+        }
+        signal_provider();
+    },
+    [](vfs::File& file) -> service_binding::FlagMirror*& {
+        return static_cast<Endpoint*>(file.context)->mirrors;
+    },
+    [](vfs::File& file, uint64_t id, uintptr_t cursor, uintptr_t data, unsigned pages) -> long {
+        auto& e = *static_cast<Endpoint*>(file.context);
+        binding_message = {};
+        binding_message.request.operation = wire::Operation::attach_receive_window;
+        const ::network::receive::Attachment attachment{id, cursor, data, pages, 0};
+        x86::copy_ram(binding_message.data, &attachment, sizeof(attachment));
+        binding_message.request.payload_bytes = sizeof(attachment);
+        const long result = call(e, binding_message);
+        if (result) return result;
+        const auto& reply = binding_message.reply;
+        return reply.outcome == wire::Outcome::completed && !reply.token && !reply.result &&
+               !reply.payload_bytes ? 0 : -TU_EIO;
     }};
 
 struct Management {
@@ -1017,6 +1063,16 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         notify();
         return 0;
     }
+    if (command == unsigned(wire::Control::take_work)) {
+        if (address) return -TU_EINVAL;
+        LockedIrq guard(lock);
+        auto* p = provider(process.incarnation);
+        if (!p) return -TU_EIO;
+        p->takes_work = true;
+        const auto work = p->direct_lanes | (p->queued_commands ? wire::copied_work : 0u);
+        p->direct_lanes = 0;
+        return work;
+    }
     if (command == unsigned(wire::Control::wake)) {
         signal_provider();
         notify();
@@ -1038,7 +1094,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             return -TU_EFAULT;
         if (state.reserved || state.ready & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
             return -TU_EINVAL;
-        ipc::PollSource* source = nullptr;
+        Endpoint* changed = nullptr;
         {
             LockedIrq guard(lock);
             if (!provider(process.incarnation)) return -TU_EIO;
@@ -1048,13 +1104,13 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 if (state.sequence <= e.ready_sequence) return 0;
                 e.ready = state.ready;
                 e.ready_sequence = state.sequence;
-                source = &e.poll; // Published segments live for the kernel lifetime.
+                changed = &e; // Published segments live for the kernel lifetime.
                 break;
             }
         }
-        if (!source) return -TU_ENOENT;
-        events.wake_all();
-        source->notify();
+        if (!changed) return -TU_ENOENT;
+        changed->changes.wake_all();
+        changed->poll.notify();
         return 0;
     }
     if (command > unsigned(wire::Control::readiness))
@@ -1117,6 +1173,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 have_message = true;
                 current->prefer_release = true;
             }
+            if (have_message)
+                --current->queued_commands;
         }
         if (!have_message)
             return -TU_EAGAIN;
@@ -1127,6 +1185,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         return 0;
     }
     long result = 0;
+    Slot* completed_slot = nullptr;
+    Endpoint* changed = nullptr;
     {
         LockedIrq guard(lock);
         if (!provider(process.incarnation))
@@ -1172,18 +1232,25 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 found->message.state_sequence = m.state_sequence;
                 x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
                 found->done = true;
+                completed_slot = found;
                 for (auto& e : endpoints)
                     if (e.used && e.provider == process.incarnation && e.number == r.cookie) {
                         if (m.state_sequence > e.ready_sequence) {
                             e.ready = m.readiness;
                             e.ready_sequence = m.state_sequence;
+                            changed = &e;
                         }
                         break;
                     }
             }
         }
     }
-    notify();
+    if (completed_slot) completed_slot->completion.wake_all();
+    if (changed) {
+        changed->changes.wake_all();
+        changed->poll.notify();
+    }
+    if (result == -TU_EIO) notify();
     return result;
 }
 
@@ -1254,8 +1321,11 @@ long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* q
         }
     }
     if (result == -TU_EIO) {
-        LockedIrq guard(lock);
-        disconnect(e->provider);
+        {
+            LockedIrq guard(lock);
+            disconnect(e->provider);
+        }
+        notify();
     }
     e->operation.unlock();
     vfs::put(file);
@@ -1369,8 +1439,11 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
         }
     }
     if (result == -TU_EIO) {
-        LockedIrq guard(lock);
-        disconnect(listener.provider);
+        {
+            LockedIrq guard(lock);
+            disconnect(listener.provider);
+        }
+        notify();
     }
     listener.operation.unlock();
     vfs::put(file);

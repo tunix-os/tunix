@@ -1,6 +1,7 @@
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
+#include <tunix/network_receive.hpp>
 #include "../proc/user_internal.hpp"
 
 namespace kernel::service_binding {
@@ -23,6 +24,11 @@ uint32_t* Pool::sequence(const Binding& b) {
 }
 
 void Pool::drop(Binding& b) {
+    if (b.mirror.previous) {
+        *b.mirror.previous = b.mirror.next;
+        if (b.mirror.next)
+            b.mirror.next->previous = b.mirror.previous;
+    }
     {
         LockedIrq guard(index_lock_);
         if (b.control)
@@ -32,6 +38,7 @@ void Pool::drop(Binding& b) {
     // replace its aliases with prepared inert backing as well: a delayed/stuck
     // worker must never mistake a new binding at the same VA for its old one.
     const bool detached = !b.attached || backend_.detach(*b.file, b.identity, b.incarnation);
+    drop_receive(b, detached, b.control && b.control->receive_data);
     if (!b.group) {
         for (unsigned i = 0; i < 3; ++i) {
             if (b.server_address[i]) {
@@ -317,6 +324,12 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             {
                 LockedIrq guard(index_lock_);
                 b->control = control;
+                if (auto** head = flag_mirrors(*b->file)) {
+                    b->mirror = {&control->flags, *head, head};
+                    if (*head)
+                        (*head)->previous = &b->mirror.next;
+                    *head = &b->mirror;
+                }
             }
             // Even an uncertain attach reply requires coordinated retirement.
             b->attached = true;
@@ -346,6 +359,74 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
 
 // Retirement shares enrollment's lock order and prepaid inert mapping policy.
 // The image gate at the syscall boundary excludes concurrent fork/exec.
+void Pool::drop_receive(Binding& b, bool detached, bool exposed) {
+    if (!b.rx_physical) return;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (b.rx_client[i] &&
+            !(exposed ? user::close_service_mapping(*b.client, b.rx_client[i], &b)
+                      : user::revoke_service_mapping(*b.client, b.rx_client[i], &b)))
+            debug::panic("socket-rx", "client mapping retirement");
+        if (b.rx_server[i] &&
+            !(detached ? user::revoke_service_mapping(*b.server, b.rx_server[i], &b)
+                       : user::close_service_mapping(*b.server, b.rx_server[i], &b)))
+            debug::panic("socket-rx", "provider mapping retirement");
+        b.rx_client[i] = b.rx_server[i] = 0;
+    }
+    memory::pages.release(b.rx_physical, b.rx_pages + 1);
+    b.rx_physical = b.rx_pages = 0;
+}
+
+long Pool::receive_window(user::Process& process, uint64_t identity, unsigned demand) {
+    namespace rx = ::network::receive;
+    static_assert(sizeof(tunix_service_control_page) <= control_stride);
+    if (!backend_.attach_receive || !demand) return -TU_ENOTSUP;
+    Enrollment enrollment(*process.files);
+    Guard gate(backend_);
+    Binding* b;
+    {
+        LockedIrq guard(index_lock_);
+        b = find({this, &process, identity, 0});
+    }
+    if (!b || !b->control || !__atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE) ||
+        !(b->control->rights & TU_RIGHT_READ) ||
+        (b->control->protocol != 1 && b->control->protocol != 5) ||
+        !backend_.eligible(process, *b->file))
+        return -TU_ENOTSUP;
+    if (b->rx_physical) return 0;
+    b->rx_pages = rx::pages_for(demand);
+    b->rx_physical = memory::pages.allocate(b->rx_pages + 1);
+    if (!b->rx_physical) return -TU_ENOMEM;
+    auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->rx_physical);
+    __builtin_memset(bytes, 0, (b->rx_pages + 1) * rx::page);
+    reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto physical = b->rx_physical + i * rx::page;
+        const auto size = (i ? b->rx_pages : 1) * rx::page;
+        auto map = [&](user::Space& space, uintptr_t& address, bool writable) {
+            address = user::reserve_service_mapping(space, physical, size, b);
+            return address && user::prepare_service_mapping_close(space, address, b) &&
+                   user::activate_service_mapping(space, address, b,
+                       user::read | (writable ? unsigned(user::write) : 0u));
+        };
+        if (!map(*b->client, b->rx_client[i], !i) || !map(*b->server, b->rx_server[i], true)) {
+            drop_receive(*b, true, false);
+            return -TU_ENOMEM;
+        }
+    }
+    const long result = backend_.attach_receive(*b->file, identity, b->rx_server[0],
+                                                b->rx_server[1], b->rx_pages);
+    if (result) {
+        // A lost reply may have exposed provider pointers. Ordinary binding
+        // detach coordinates their lifetime, retaining inert aliases on doubt.
+        if (result != -TU_EBUSY) drop(*b);
+        else drop_receive(*b, true, false);
+        return result;
+    }
+    b->control->receive_cursor = b->rx_client[0];
+    __atomic_store_n(&b->control->receive_data, b->rx_client[1] | b->rx_pages, __ATOMIC_RELEASE);
+    return 0;
+}
+
 long Pool::release(user::Process& process, uint64_t identity) {
     Enrollment enrollment(*process.files);
     Guard backend(backend_);
@@ -362,7 +443,8 @@ long Pool::release(user::Process& process, uint64_t identity) {
 
 long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bool kick_only) {
     Wait wait{this, &process, identity, sequence};
-    uint64_t notification_key = 0;
+    uint64_t notification_key = 0, incarnation = 0;
+    unsigned lane = 0;
     {
         LockedIrq guard(index_lock_);
         auto* b = find(wait);
@@ -371,12 +453,21 @@ long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bo
         if (!kick_only) {
             if (!sequence)
                 return -TU_EINVAL;
-            __atomic_store_n(&b->control->waiter, 1u, __ATOMIC_RELEASE);
+            const auto published = __atomic_load_n(Pool::sequence(*b), __ATOMIC_ACQUIRE);
+            if (published >= sequence)
+                return published == sequence ? 0 : -TU_EIO;
+            // Pair with the provider's store/load fence after publishing a reply.
+            // Concurrent service waits on the same binding retain their own count.
+            __atomic_add_fetch(&b->control->waiter, 1u, __ATOMIC_SEQ_CST);
         }
+        incarnation = b->incarnation;
+        lane = b->lane;
         if (backend_.notification_key)
             notification_key = backend_.notification_key(*b->file);
     }
-    if (backend_.notification_key && backend_.kick_key)
+    if (backend_.kick_lane)
+        backend_.kick_lane(incarnation, lane);
+    else if (backend_.notification_key && backend_.kick_key)
         backend_.kick_key(notification_key);
     else
         backend_.kick();
@@ -387,7 +478,7 @@ long Pool::wait(user::Process& process, uint64_t identity, uint32_t sequence, bo
     auto* b = find(wait);
     if (!b)
         return -TU_EIO;
-    __atomic_store_n(&b->control->waiter, 0u, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&b->control->waiter, 1u, __ATOMIC_RELEASE);
     return status == thread::WaitResult::ready &&
                    __atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE) &&
                    __atomic_load_n(Pool::sequence(*b), __ATOMIC_ACQUIRE) == wait.sequence

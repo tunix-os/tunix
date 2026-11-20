@@ -64,6 +64,23 @@ static void network_group_fixture() {
         lanes += !shared;
     }
     check(lanes == TUNIX_NETWORK_OWNERS, "one direct lane per logical owner");
+    // TLS clients toggle nonblocking mode on a shared description around reads.
+    const int watched = sockets[0];
+    uint64_t rights = 0;
+    check(dup2(watched, watched) == watched && close(-1) == -1 && errno == EBADF &&
+              dup2(-1, watched) == -1 && errno == EBADF &&
+              !tunix_fd_rights_get(watched, &rights) && !tunix_fd_rights_limit(watched, rights) &&
+              controls[0]->open && network_enroll(watched) == controls[0],
+          "descriptor probes preserve the original direct membership");
+    const int alias = dup(sockets[0]);
+    check(alias >= 0, "duplicate socket for flags");
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned flags = i & 1 ? O_NONBLOCK : 0;
+        check(!fcntl(alias, F_SETFL, flags) && controls[0]->open &&
+                  (__atomic_load_n(&controls[0]->flags, __ATOMIC_ACQUIRE) & O_NONBLOCK) == flags,
+              "socket status change preserves enrolled binding");
+    }
+    close(alias);
     for (unsigned i = 0; i < count; ++i) {
         const char payload[2]{char(i), 'g'};
         char received[2]{};

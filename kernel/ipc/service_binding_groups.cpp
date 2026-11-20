@@ -68,6 +68,7 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
     const unsigned control_offset = g.issued++ * control_stride;
     ++g.members;
     b.group = &g;
+    b.lane = lane;
     b.physical = g.physical + control_offset;
     b.completion = reinterpret_cast<uint32_t*>(memory::direct_base + g.physical +
                                                (control_pages + lanes + lane) * 4096);

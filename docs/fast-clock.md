@@ -107,3 +107,10 @@ Required/AUTO/masked KVM service runs passed, and subsequent native network boot
 qualified all four CPUs and passed raw/fast ordering. Those native boots needed
 32 attempts per AP with no late samples; the retry branch itself is covered by
 the deterministic host tests, not claimed as exercised on hardware.
+
+Local calibration brackets each reference read with TSC samples, using a
+bounded sample for the CPU epoch and both endpoints for the LAPIC/TSC rate.
+The cross-CPU probe first wakes the AP in the mailbox and then times a shared
+request/response while both CPUs are active. Firmware delays and AP wake latency
+can be much larger than the actual uncertainty of the clock comparison. The
+50-us admission threshold and fallback to the reference clock still apply.

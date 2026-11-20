@@ -68,7 +68,8 @@ class ReceivePool {
     ReceiveBudget& budget_;
     ReceiveChunk *free_{}, *incoming_{}, *retiring_{};
     unsigned cached_{}, borrowed_{}, requested_{};
-    bool closed_{};
+    bool closed_{}, refill_outstanding_{}; // Owner-only through collection.
+    bool refill_complete_{}; // Helper releases after publishing the whole batch.
     void (*notify_)(void*){};
     void* context_{};
     uint64_t growth_{}, growth_denied_{}, zero_windows_{};
@@ -164,6 +165,10 @@ public:
     }
 
     void collect() {
+        if (!refill_outstanding_ || !__atomic_load_n(&refill_complete_, __ATOMIC_ACQUIRE))
+            return;
+        __atomic_store_n(&refill_complete_, false, __ATOMIC_RELAXED);
+        refill_outstanding_ = false;
         auto* list = __atomic_exchange_n(&incoming_, nullptr, __ATOMIC_ACQUIRE);
         while (list) {
             auto* next = list->next;
@@ -178,21 +183,16 @@ public:
     void request(unsigned chunks) {
         // Reclaim wakes owners when budget becomes available. Do not enqueue
         // futile work (or read a clock) on every packet turn under pressure.
-        if (closed_ || !chunks || !budget_.room())
+        if (closed_ || refill_outstanding_ || !chunks || !budget_.room())
             return;
-        auto old = __atomic_load_n(&requested_, __ATOMIC_RELAXED);
-        while (old < chunks) {
-            // Timestamp precedes release publication. The sole helper snapshots
-            // it BEFORE clearing requested_, so a later request cannot replace
-            // the timestamp associated with the batch it is consuming.
-            if (!old && clock_)
-                __atomic_store_n(&requested_at_, clock_(context_), __ATOMIC_RELAXED);
-            if (__atomic_compare_exchange_n(&requested_, &old, chunks, false,
-                                             __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-                if (notify_) notify_(context_);
-                break;
-            }
-        }
+        // A batch remains outstanding while the helper prefaults it, even
+        // after the helper has consumed the request word. The next owner turn
+        // collects and recomputes the deficit from actual free chunks.
+        refill_outstanding_ = true;
+        if (clock_)
+            __atomic_store_n(&requested_at_, clock_(context_), __ATOMIC_RELAXED);
+        __atomic_store_n(&requested_, chunks, __ATOMIC_RELEASE);
+        if (notify_) notify_(context_);
     }
 
     /// No allocation or wait. Only the receiving owner touches borrowed chunks.
@@ -258,6 +258,7 @@ public:
         __atomic_fetch_add(&reclaimed_, uint64_t(reclaimed), __ATOMIC_RELAXED);
         bool changed = reclaimed != 0;
         ReceiveChunk* list = nullptr;
+        const bool refilling = count != 0;
         while (count-- && budget_.acquire()) {
             auto* chunk = static_cast<ReceiveChunk*>(allocate(sizeof(ReceiveChunk)));
             if (!chunk) {
@@ -278,6 +279,8 @@ public:
             list = chunk;
         }
         publish(incoming_, list);
+        if (refilling)
+            __atomic_store_n(&refill_complete_, true, __ATOMIC_RELEASE);
         if (clock_) {
             const auto end = clock_(context_);
             if (end >= began) __atomic_fetch_add(&refill_work_ns_, end - began, __ATOMIC_RELAXED);

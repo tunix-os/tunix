@@ -21,7 +21,7 @@ class Transport {
     } leases_[2][16]{};
 
     unsigned rx_credits_ = 8, tx_credits_ = 4;
-    bool stopping_{};
+    bool stopping_{}, batching_{}, kick_pending_{};
     uint64_t received_{}, transmitted_{};
     void* input_context_{};
     void (*input_)(void*, Bytes){};
@@ -140,6 +140,10 @@ public:
         return true;
     }
 
+    // The owner calls pump() before it parks or enters a configuration barrier.
+    // IPv6 output and link-control packets can therefore share its SQ doorbell.
+    void begin_batch() { batching_ = true; }
+
     /** Submit a bounded owner-generated link control frame through the same
      * TX leases. A full queue leaves the caller's action pending. */
     bool control_output(Bytes frame, bool& submitted) {
@@ -153,7 +157,9 @@ public:
             if (!submit(0, slot, unsigned(frame.size)))
                 return false;
             submitted = true;
-            return client_.kick();
+            if (!batching_) return client_.kick();
+            kick_pending_ = true;
+            return true;
         }
         return true;
     }
@@ -191,7 +197,10 @@ public:
             *progress |= changed;
         // SQ publication and CQ credit return both need a hint. Idle inspection
         // must not send a packet that merely wakes the driver to inspect again.
-        return !changed || client_.kick();
+        batching_ = false;
+        const bool kick = changed || kick_pending_;
+        kick_pending_ = false;
+        return !kick || client_.kick();
     }
 
     /** Stop output, return all leases, then unregister and unmap. Failure retains

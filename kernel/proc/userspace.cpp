@@ -352,6 +352,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             release_files(p->files);
             p->files = parent->files;
             service_binding::FilesChange enrollment(*p->files);
+            enrollment.retire_all();
             vfs::retain(*p->files);
             __atomic_add_fetch(&p->files->process_owners, 1u, __ATOMIC_ACQ_REL);
         } else {
@@ -2185,7 +2186,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_NETWORK_SOCKET) {
         // Validate before narrowing: oversized context commands must not bypass
         // the image gate used to serialize selection against task creation.
-        if (target > unsigned(::network::socket::Control::direct_complete))
+        if (target > unsigned(::network::socket::Control::take_work))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
         if (target == 0 || target == 4 ||
@@ -2206,9 +2207,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return stream_service::control(unsigned(target), output, scope);
     }
     if (operation == TU_SERVICE_BINDING) {
-        if (scope || target > TU_BINDING_RELEASE)
+        if (scope || target > TU_BINDING_RECEIVE_WINDOW)
             return -TU_EINVAL;
-        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE) {
+        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE || target == TU_BINDING_RECEIVE_WINDOW) {
             auto& process = *current_task()->process;
             ImageGuard image(process);
             return image ? service_binding::control(unsigned(target), output) : -TU_EAGAIN;

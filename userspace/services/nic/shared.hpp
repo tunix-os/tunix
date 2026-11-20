@@ -35,10 +35,22 @@ class Shared {
             uint32_t bytes{};
         } memory[16];
 
-        struct Pending {
-            Submission request{};
-            bool committed{};
-        } pending[16];
+        // Admission validates strictly increasing IDs. Its FIFO is already
+        // the desired dispatch order. Only explicit cancellation searches it.
+        Submission queued[16]{};
+        unsigned head{}, count{}, in_flight{};
+
+        Submission& at(unsigned n) { return queued[(head + n) % 16]; }
+        void pop() { head = (head + 1) % 16; --count; }
+        bool remove(uint64_t id) {
+            for (unsigned i = 0; i < count; ++i) {
+                if (at(i).request != id) continue;
+                for (unsigned j = i + 1; j < count; ++j) at(j - 1) = at(j);
+                --count;
+                return true;
+            }
+            return false;
+        }
 
         uint64_t last{};
         bool closing{}, draining{}, sealed{};
@@ -59,10 +71,7 @@ class Shared {
         }
 
         bool busy() const {
-            for (const auto& p : pending)
-                if (p.request.request)
-                    return true;
-            return false;
+            return count || in_flight;
         }
 
         ~Lane() {
@@ -269,9 +278,7 @@ public:
         case Op::cancel:
             error = lane->ring.cancel(request.cancel.target_request);
             if (!error) {
-                for (auto& p : lane->pending)
-                    if (p.request.request == request.cancel.target_request)
-                        p = {};
+                if (!lane->remove(request.cancel.target_request)) return false;
                 notify_ = true;
             }
             break;
@@ -300,22 +307,15 @@ public:
         return true;
     }
 
-    bool tick(HardwareQueue& hardware) {
+    bool tick(HardwareQueue& hardware, bool& saturated) {
         HardwareQueue::Result result;
         while (hardware.reap(result)) {
             auto* lane = lanes_[0];
-            if (!lane || !lane->ring.complete(result.request, result.error ? EIO : 0,
-                                              result.error ? 0 : result.length))
+            if (!lane || !lane->in_flight ||
+                !lane->ring.complete(result.request, result.error ? EIO : 0,
+                                     result.error ? 0 : result.length, true))
                 return false;
-            bool found = false;
-            for (auto& p : lane->pending)
-                if (p.request.request == result.request && p.committed) {
-                    p = {};
-                    found = true;
-                    break;
-                }
-            if (!found)
-                return false;
+            --lane->in_flight;
             ++tx;
             notify_ = true;
         }
@@ -335,44 +335,28 @@ public:
                         break;
                     if (state != Ring::Poll::accepted)
                         return false;
-                    bool installed = false;
-                    for (auto& p : lane->pending)
-                        if (!p.request.request) {
-                            p = {submission, false};
-                            installed = true;
-                            break;
-                        }
-                    if (!installed)
-                        return false;
+                    if (lane->count == 16) return false;
+                    lane->at(lane->count++) = submission;
                     lane->last = submission.request;
+                    saturated |= budget + 1 == 16;
                 }
             }
             if (lane->closing) {
-                for (auto& p : lane->pending)
-                    if (p.request.request && !p.committed) {
-                        if (lane->ring.cancel(p.request.request))
-                            return false;
-                        p = {};
-                        notify_ = true;
-                    }
+                while (lane->count) {
+                    if (lane->ring.cancel(lane->at(0).request)) return false;
+                    lane->pop();
+                    notify_ = true;
+                }
             } else if (lane == lanes_[0]) {
-                for (unsigned budget = 0; budget < hardware.capacity(); ++budget) {
-                    if (hardware.pending() == hardware.capacity())
-                        break;
-                    Lane::Pending* next = nullptr;
-                    for (auto& p : lane->pending)
-                        if (p.request.request && !p.committed &&
-                            (!next || p.request.request < next->request.request))
-                            next = &p;
-                    if (!next)
-                        break;
-                    auto* b = lane->buffer(next->request.buffer);
-                    if (!b || !lane->ledger.commit(next->request.request) ||
-                        !hardware.submit(next->request.request,
-                                         b->address + b->offset + next->request.offset,
-                                         next->request.length))
+                while (lane->count && hardware.pending() < hardware.capacity()) {
+                    const auto& next = lane->at(0);
+                    auto* b = lane->buffer(next.buffer);
+                    if (!b || !lane->ledger.commit(next.request) ||
+                        !hardware.submit(next.request, b->address + b->offset + next.offset,
+                                         next.length))
                         return false;
-                    next->committed = true;
+                    lane->pop();
+                    ++lane->in_flight;
                     if (hardware.pending() > peak_tx)
                         peak_tx = hardware.pending();
                 }
@@ -380,11 +364,7 @@ public:
         }
         for (unsigned budget = 0; budget < 16; ++budget) {
             auto* lane = lanes_[1];
-            Lane::Pending* next = nullptr;
-            if (lane && !lane->closing)
-                for (auto& p : lane->pending)
-                    if (p.request.request && (!next || p.request.request < next->request.request))
-                        next = &p;
+            auto* next = lane && !lane->closing && lane->count ? &lane->at(0) : nullptr;
             // A live consumer may temporarily exhaust its posted RX credits.
             // Keep completed frames in the private DMA ring until it reposts,
             // instead of draining and discarding the remainder of a TCP burst.
@@ -393,24 +373,25 @@ public:
                 break;
             // The ledger already checked a full-frame span for this RX credit.
             // Copy directly from private DMA while the driver owns the descriptor.
-            auto* b = next ? lane->buffer(next->request.buffer) : nullptr;
+            auto* b = next ? lane->buffer(next->buffer) : nullptr;
             if (next && !b)
                 return false;
             uint8_t discard[max_frame];
-            auto* destination = b ? b->address + b->offset + next->request.offset : discard;
+            auto* destination = b ? b->address + b->offset + next->offset : discard;
             unsigned length = 0;
             const auto received = hardware.receive(destination, length);
             if (received == HardwareQueue::Receive::empty)
                 break;
             if (received != HardwareQueue::Receive::frame)
                 return false;
+            saturated |= budget + 1 == 16;
             if (!next) {
                 ++dropped;
                 continue;
             }
-            if (!lane->ring.complete(next->request.request, 0, length))
+            if (!lane->ring.complete(next->request, 0, length))
                 return false;
-            *next = {};
+            lane->pop();
             ++rx;
             notify_ = true;
         }

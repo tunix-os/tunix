@@ -353,6 +353,24 @@ void* append(void* pointer) {
 }
 
 extern "C" void filesystem_tests() {
+    // Model TLS record writes: most appends straddle the previous dirty EOF
+    // page. This also crosses changing sub-page ownership on 1/2-KiB ext2.
+    {
+        int fd = open("/mnt/append-tail-test", O_CREAT | O_EXCL | O_RDWR, 0600);
+        REQUIRE(fd >= 0);
+        static uint8_t block[8000];
+        for (unsigned pass = 0; pass < 7; ++pass) {
+            for (unsigned i = 0; i < sizeof(block); ++i) block[i] = uint8_t(3 * i + pass);
+            REQUIRE(write(fd, block, sizeof(block)) == ssize_t(sizeof(block)));
+        }
+        REQUIRE(!fsync(fd));
+        for (unsigned pass = 0; pass < 7; ++pass) {
+            REQUIRE(pread(fd, block, sizeof(block), pass * sizeof(block)) == ssize_t(sizeof(block)));
+            for (unsigned i = 0; i < sizeof(block); ++i) REQUIRE(block[i] == uint8_t(3 * i + pass));
+        }
+        REQUIRE(!close(fd) && !unlink("/mnt/append-tail-test"));
+    }
+
     timespec now;
     REQUIRE(!clock_gettime(CLOCK_REALTIME, &now) && now.tv_sec > 1700000000);
     REQUIRE(time(nullptr) >= now.tv_sec);

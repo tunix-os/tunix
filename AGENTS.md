@@ -381,7 +381,9 @@ changing dispatch or binding lifetime. The common libc cache routes only built-i
 adapters; fallback requires proof of no submitted effects. Common kernel binding
 pools own protected mapping/FD/space lifetimes; backend policies retain authority
 and wire protocols. VFS and process changes call the common registry. F_SETFL
-must hold the owning policy gate through withdrawal and flag publication.
+holds the owning policy gate through flag publication. Socket offers are always
+nonblocking and retain their bindings with updated flag mirrors; terminal and
+stream policies still withdraw before publication.
 Pin/classify the immutable file before taking the provider gate; a worker's
 unrelated I/O must not wait for its own attachment RPC. Detach must report whether
 the worker dropped pointers: uncertain server VAs stay inert and never recycle.

@@ -14,18 +14,18 @@ class Queue {
     volatile Descriptor* tx_ = nullptr;
     uint8_t* arena_ = nullptr;
     volatile uint8_t* registers_ = nullptr;
-    uint64_t requests_[tunix::rtl8169::descriptors]{};
-    unsigned lengths_[tunix::rtl8169::descriptors]{};
+    uint64_t requests_[tunix::rtl8169::tx_descriptors]{};
+    unsigned lengths_[tunix::rtl8169::tx_descriptors]{};
     unsigned rx_head_ = 0, tx_head_ = 0, tx_tail_ = 0, pending_ = 0;
     bool kick_ = false, failed_ = false;
     uint64_t dropped_ = 0;
 
-    static constexpr uint32_t end(unsigned slot) {
-        return slot == tunix::rtl8169::descriptors - 1 ? tunix::rtl8169::ring_end : 0;
+    static constexpr uint32_t end(unsigned slot, unsigned count) {
+        return slot == count - 1 ? tunix::rtl8169::ring_end : 0;
     }
 
 public:
-    static constexpr unsigned capacity = tunix::rtl8169::descriptors;
+    static constexpr unsigned capacity = tunix::rtl8169::tx_descriptors;
 
     struct Result {
         uint64_t request;
@@ -44,14 +44,16 @@ public:
         registers_ = static_cast<volatile uint8_t*>(registers);
         rx_ = reinterpret_cast<volatile Descriptor*>(arena_ + rx_ring);
         tx_ = reinterpret_cast<volatile Descriptor*>(arena_ + tx_ring);
-        for (unsigned i = 0; i < capacity; ++i) {
+        for (unsigned i = 0; i < rx_descriptors; ++i) {
             rx_[i].address = iova + rx_buffers + i * buffer_bytes;
             rx_[i].options = 0;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            rx_[i].command = own | end(i, rx_descriptors) | buffer_bytes;
+        }
+        for (unsigned i = 0; i < tx_descriptors; ++i) {
             tx_[i].address = iova + tx_buffers + i * buffer_bytes;
             tx_[i].options = 0;
-            tx_[i].command = end(i);
-            __atomic_thread_fence(__ATOMIC_RELEASE);
-            rx_[i].command = own | end(i) | buffer_bytes;
+            tx_[i].command = end(i, tx_descriptors);
         }
         return true;
     }
@@ -85,7 +87,7 @@ public:
         d.address = iova + tx_buffers + tx_tail_ * buffer_bytes;
         d.options = 0;
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        d.command = own | end(tx_tail_) | first_fragment | last_fragment | length;
+        d.command = own | end(tx_tail_, tx_descriptors) | first_fragment | last_fragment | length;
         ++pending_;
         tx_tail_ = (tx_tail_ + 1) % capacity;
         kick_ = true;
@@ -123,14 +125,14 @@ public:
         using namespace tunix::rtl8169;
         if (!arena_ || failed_ || !out)
             return Receive::malformed;
-        for (unsigned scanned = 0; scanned < capacity; ++scanned) {
+        for (unsigned scanned = 0; scanned < rx_descriptors; ++scanned) {
             auto& d = rx_[rx_head_];
             const auto status = d.command;
             if (status & own)
                 return Receive::empty;
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             if (d.address != iova + rx_buffers + rx_head_ * buffer_bytes ||
-                (status & ring_end) != end(rx_head_)) {
+                (status & ring_end) != end(rx_head_, rx_descriptors)) {
                 failed_ = true;
                 return Receive::malformed;
             }
@@ -144,8 +146,8 @@ public:
                 memcpy(out, arena_ + rx_buffers + rx_head_ * buffer_bytes, size - 4);
             d.options = 0;
             __atomic_thread_fence(__ATOMIC_RELEASE);
-            d.command = own | end(rx_head_) | buffer_bytes;
-            rx_head_ = (rx_head_ + 1) % capacity;
+            d.command = own | end(rx_head_, rx_descriptors) | buffer_bytes;
+            rx_head_ = (rx_head_ + 1) % rx_descriptors;
             if (!valid)
                 ++dropped_;
             if (valid) {

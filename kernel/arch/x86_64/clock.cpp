@@ -55,6 +55,16 @@ uint64_t raw_reference() {
     return (pm_memory ? *pm_memory : x86::in32(pm_port)) & reference_mask;
 }
 
+// Short counters use the reference lock for wrap extension. Read a raw value
+// under that lock before calling this helper, so observations stay ordered.
+uint64_t reference_ns(uint64_t raw) {
+    if (reference_mask == UINT64_MAX)
+        return reference_scale.ns(raw - reference_origin);
+    extended += (raw - previous) & reference_mask;
+    previous = raw;
+    return reference_scale.ns(extended);
+}
+
 bool advancing() {
     const auto first = raw_reference();
     for (unsigned i = 0; i < 1000000; ++i) {
@@ -76,12 +86,9 @@ uint64_t tsc() {
 uint64_t reference_now() {
     // A 64-bit HPET needs neither wrap extension nor a shared write/lock.
     if (reference_mask == UINT64_MAX)
-        return reference_scale.ns(raw_reference() - reference_origin);
+        return reference_ns(raw_reference());
     LockedIrq guard(reference_lock);
-    const auto raw = raw_reference();
-    extended += (raw - previous) & reference_mask;
-    previous = raw;
-    return reference_scale.ns(extended);
+    return reference_ns(raw_reference());
 }
 
 void delay(uint64_t ns) {
@@ -199,36 +206,58 @@ bool initialize() {
 // Event hardware remains local even when all clocks later share one TSC epoch.
 bool initialize_local() {
     auto& cpu = x86::current_cpu();
-    // Local calibration remains separate from global clocksource admission.
-    const auto first = reference_now();
-    cpu.tsc_epoch = tsc();
-    const auto last = reference_now();
-    cpu.clock_epoch = first + (last - first) / 2;
-    cpu.use_tsc = tsc_qualified && cpu.capabilities.invariant_tsc && last - first < 50000;
+    apic::write(0x320, (1u << 16) | apic::timer_vector);
+    apic::write(0x3e0, 3); // Divide by 16; frequency below includes this divider.
+    // Sample both counters around the same reference read. A firmware pause
+    // or another CPU holding the wrap-extension lock can otherwise inflate
+    // only the reference interval and falsely halve the apparent TSC rate.
+    struct Sample { uint64_t ns, cycles, width; uint32_t lapic; };
+    auto sample = [] {
+        auto read = [] {
+            const auto before = tsc();
+            const auto raw = raw_reference();
+            const auto lapic = apic::read(0x390);
+            const auto after = tsc();
+            return Sample{reference_ns(raw), before + (after - before) / 2, after - before, lapic};
+        };
+        if (reference_mask == UINT64_MAX)
+            return read();
+        // Other CPUs may be busy polling the wrapping PM timer during AP
+        // bring-up. Waiting for its lock precedes both hardware samples.
+        LockedIrq guard(reference_lock);
+        return read();
+    };
+    uint64_t measured_tsc = 0;
+    uint64_t bracket_ticks = UINT64_MAX;
+    bool precise = false;
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        apic::write(0x380, UINT32_MAX);
+        const auto start = sample();
+        delay(5000000);
+        const auto end = sample();
+        apic::write(0x380, 0);
+        if (end.ns <= start.ns || end.cycles <= start.cycles || start.lapic <= end.lapic)
+            continue;
+        const auto ns = end.ns - start.ns;
+        cpu.lapic_hz = uint64_t(start.lapic - end.lapic) * 1000000000ull / ns;
+        measured_tsc = (end.cycles - start.cycles) * 1000000000ull / ns;
+        // The same bounded reference sample establishes the local epoch. An
+        // unrelated, pre-calibration read pair can straddle a firmware pause.
+        cpu.clock_epoch = end.ns;
+        cpu.tsc_epoch = end.cycles;
+        bracket_ticks = end.width;
+        precise = start.width < tsc_hz / 20000 && end.width < tsc_hz / 20000;
+        if (precise) break;
+    }
+    const auto difference = measured_tsc > tsc_hz ? measured_tsc - tsc_hz : tsc_hz - measured_tsc;
+    cpu.use_tsc = tsc_qualified && cpu.capabilities.invariant_tsc && precise &&
+                  difference <= tsc_hz / 50;
     cpu.deadline_timer = cpu.use_tsc && cpu.capabilities.tsc_deadline;
 #ifdef TUNIX_FORCE_COUNTDOWN
     cpu.deadline_timer = false;
 #endif
-    apic::write(0x320, (1u << 16) | apic::timer_vector);
-    apic::write(0x3e0, 3); // Divide by 16; frequency below includes this divider.
-    apic::write(0x380, UINT32_MAX);
-    const auto start = reference_now(), cycle_start = tsc();
-    delay(5000000);
-    const auto cycle_end = tsc();
-    const auto elapsed = UINT32_MAX - apic::read(0x390);
-    const auto ns = reference_now() - start;
-    apic::write(0x380, 0);
-    if (!elapsed || !ns)
-        return false;
-    cpu.lapic_hz = uint64_t(elapsed) * 1000000000ull / ns;
-    const auto measured_tsc = (cycle_end - cycle_start) * 1000000000ull / ns;
-    const auto difference = measured_tsc > tsc_hz ? measured_tsc - tsc_hz : tsc_hz - measured_tsc;
-    if (difference > tsc_hz / 50) {
-        cpu.use_tsc = false;
-        cpu.deadline_timer = false;
-    }
-    KLOG(info, "clock", "local TSC bracket-ns=%u measured-hz=%u accepted=%u",
-         last - first, measured_tsc, uint64_t(cpu.use_tsc));
+    KLOG(info, "clock", "local TSC bracket-ticks=%u measured-hz=%u accepted=%u",
+         bracket_ticks, measured_tsc, uint64_t(cpu.use_tsc));
     if (cpu.lapic_hz < 10000)
         return false;
     // The selected backend is immutable after calibration. Program its LVT
@@ -303,11 +332,9 @@ void finalize() {
             continue;
         TscQualification samples;
         while (samples.pending()) {
-            uint64_t remote = 0;
-            const auto before = tsc();
-            const bool completed = smp::call({cpu}, [](void* p) { *static_cast<uint64_t*>(p) = tsc(); }, &remote);
-            const auto after = tsc();
+            uint64_t before, remote, after;
             const auto limit = tsc_hz / 20000; // <=50 us, unchanged admission bound.
+            const bool completed = smp::sample_tsc({cpu}, limit, before, remote, after);
             const auto elapsed = after >= before ? after - before : UINT64_MAX;
             if (elapsed > worst_round_trip)
                 worst_round_trip = elapsed;

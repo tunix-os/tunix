@@ -234,7 +234,9 @@ private:
         if (--slots_[index].references) return false;
         retired_[retired_count_++] = index;
         --live_;
-        return true;
+        // The allocator drains the whole list under this mutex. Only its
+        // empty-to-nonempty edge can make a sleeping allocator runnable.
+        return retired_count_ == 1;
     }
 
     void release(Key key) {

@@ -98,6 +98,22 @@ void returned_credit_notification() {
     }
 }
 
+void batched_credit_return() {
+    unsigned wakes = 0;
+    Pool pool(11, [](void* p) { ++*static_cast<unsigned*>(p); }, &wakes);
+    Pool::Pin pins[8];
+    for (unsigned pass = 1; pass <= 2; ++pass) {
+        for (auto& pin : pins) {
+            pin = pool.create(nullptr, 0);
+            assert(pin);
+        }
+        for (auto& pin : pins) pin.reset();
+        assert(wakes == pass && !pool.available());
+        pool.collect();
+        assert(pool.available() == 8);
+    }
+}
+
 void timers() {
     network::runtime::OwnerTimers<unsigned, 8> timers;
     decltype(timers)::Ticket tickets[8];
@@ -397,6 +413,7 @@ extern "C" int tunix_network_runtime_test() {
     queues();
     packets();
     returned_credit_notification();
+    batched_credit_return();
     timers();
     credits();
     lookup_retirement();

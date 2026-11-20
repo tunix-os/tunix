@@ -51,6 +51,7 @@
 // Native owner adaptation of synchronized input/close and tcp_output window
 // update/delayed-ACK policies; see TCP-PORT.md for the pinned FreeBSD sources.
 #pragma once
+#include "../profile.hpp"
 #include "buffer.hpp"
 #include "recovery.hpp"
 #include "receive_policy.hpp"
@@ -84,7 +85,7 @@ template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = u
     State state_ = State::closed;
     SendBuffer<> send_;
     Receiver receive_;
-    unsigned receive_max_, receive_target_;
+    unsigned receive_max_, receive_target_, unfunded_target_{};
     ReceivePool* receive_pool_{};
     ReceiveAutotune receive_auto_;
     bool receive_automatic_{}, zero_advertised_{};
@@ -225,6 +226,11 @@ template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = u
             zero_advertised_ = !header.window;
             const unsigned shift = (flags & syn) || !scaling_ ? 0 : local_scale_;
             const uint32_t credit = uint32_t(header.window) << shift;
+            if (profile::active && !(flags & (syn | rst))) {
+                ++profile::active->values[profile::tcp_acks];
+                profile::active->values[profile::tcp_sack_acks] += options.sacks != 0;
+                profile::active->values[profile::tcp_credit_bytes] += credit;
+            }
             if (credit >= advertised_remaining()) {
                 advertised_ack_ = header.acknowledgement;
                 advertised_bytes_ = credit;
@@ -338,21 +344,33 @@ template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = u
     }
 
     void receive_data(const Segment& segment, uint32_t sequence) {
+        // After final close there is no reader. Reset on previously unseen
+        // payload (half-duplex close), but still process an overlapping FIN
+        // whose payload is entirely a retransmission of consumed bytes.
+        if (orphaned_ && !receive_.eof() && segment.payload.size &&
+            after(sequence + uint32_t(segment.payload.size), receive_.next())) {
+            abort(ECONNRESET, true);
+            return;
+        }
         const bool eof = receive_.eof();
         const auto previous = receive_.next();
         const bool reassembling = receive_.reassembling();
+        if (profile::active && segment.payload.size) {
+            ++profile::active->values[profile::tcp_data];
+            profile::active->values[profile::tcp_gaps] += after(sequence, previous);
+        }
         const bool changed = receive_.insert(sequence, segment.payload, segment.header.flags & fin);
         if (receive_automatic_ && segment.payload.size && !read_closed_) {
-            const bool ordered = changed && !reassembling && !receive_.reassembling() &&
-                                 sequence == previous &&
-                                 receive_.next() == previous + uint32_t(segment.payload.size);
-            if (ordered) {
+            // Count each delivered sequence byte once, including contiguous data
+            // released when a hole closes. Reordering must not continually erase
+            // evidence of a fast reader on a high bandwidth-delay path.
+            const auto delivered = receive_.next() - previous - unsigned(!eof && receive_.eof());
+            if (delivered) {
                 const auto maximum = scaling_ ? receive_max_ : 65535;
-                const auto target = receive_auto_.input(now_, rto_.smoothed(),
-                    unsigned(segment.payload.size), receive_.window_limit(), maximum,
-                    received_consumed_);
+                const auto target = receive_auto_.input(now_, rto_.smoothed(), delivered,
+                    receive_.window_limit(), maximum, received_consumed_);
                 if (target > receive_target_) receive_target_ = target;
-            } else receive_auto_.reset();
+            }
         }
         if (read_closed_)
             receive_.consume(receive_.size());
@@ -443,9 +461,11 @@ public:
             (!scaling_ && bytes > 65535)) return false;
         const auto old = receive_.window_limit();
         if (!receive_.grow(bytes)) {
-            if (receive_pool_) receive_pool_->growth(false);
+            if (receive_pool_ && unfunded_target_ != bytes) receive_pool_->growth(false);
+            unfunded_target_ = bytes;
             return false;
         }
+        unfunded_target_ = 0;
         if (receive_pool_ && bytes > old) receive_pool_->growth(true);
         receive_target_ = bytes;
         need_ack_ = true;
@@ -468,9 +488,40 @@ public:
     }
 
     void maintain_receive() {
-        if (!synchronized()) return;
+        if (!synchronized() || orphaned_) return;
+        if (receive_.eof()) {
+            receive_.retire_empty_storage();
+            return;
+        }
         const unsigned target = !scaling_ && receive_target_ > 65535 ? 65535 : receive_target_;
         if (target > receive_.window_limit()) {
+            if (receive_pool_ && unfunded_target_ == target) {
+                const unsigned needed = Receiver::funding_chunks(target) -
+                                        Receiver::funding_chunks(receive_.window_limit());
+                const unsigned cached = receive_pool_->cached();
+                if (cached < needed) {
+                    receive_pool_->request(needed - cached);
+                    // A competing flow or a budget reduction can leave just
+                    // part of a refill available. Adopt its useful prefix
+                    // before the owner trims surplus; retain the desired target
+                    // for the next refill. Keep raw SYN credit available.
+                    const unsigned reserve = Receiver::funding_chunks(65535);
+                    if (cached <= reserve) return;
+                    const unsigned funded = Receiver::funding_chunks(receive_.window_limit())
+                                            + cached - reserve;
+                    unsigned lo = receive_.window_limit(), hi = target;
+                    while (hi - lo > 1) {
+                        const unsigned mid = lo + (hi - lo) / 2;
+                        if (Receiver::funding_chunks(mid) <= funded) lo = mid;
+                        else hi = mid;
+                    }
+                    if (lo > receive_.window_limit()) {
+                        (void)grow_receive(lo);
+                        receive_target_ = unfunded_target_ = target;
+                    }
+                    return;
+                }
+            }
             (void)grow_receive(target);
         } else if (target < receive_.window_limit() &&
                    (receive_.eof() || receive_.size() + advertised_remaining() <= target) &&
@@ -577,8 +628,8 @@ public:
         return count;
     }
 
-    unsigned copy(uint8_t* bytes, unsigned capacity) const {
-        return receive_.copy(bytes, capacity);
+    unsigned copy(uint8_t* bytes, unsigned capacity, unsigned offset = 0) const {
+        return receive_.copy(bytes, capacity, offset);
     }
 
     bool consume(unsigned count) {
@@ -616,10 +667,13 @@ public:
      * but bound FIN_WAIT_2 only for orphans; an application can still be reading. */
     void orphan() {
         orphaned_ = true;
-        if (receive_.size()) {
+        if (receive_.occupied()) {
             abort(ECONNRESET, true); // Closing with unread data is an abortive close.
             return;
         }
+        // FIN retransmission, peer FIN and TIME_WAIT need sequence state only.
+        // Return even large autotuned windows immediately to competing flows.
+        receive_.retire_empty_storage();
         shutdown(1);
         if (state_ == State::fin_wait_2)
             expire_at_ = deadline(now_, 60 * second);

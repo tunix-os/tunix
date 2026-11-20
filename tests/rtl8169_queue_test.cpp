@@ -51,9 +51,9 @@ int main() {
     Result result{};
     assert(!q.reap(result));
     for (unsigned round = 0; round < 3; ++round) {
-        for (unsigned i = 0; i < descriptors; ++i)
-            assert(q.submit(1 + round * descriptors + i, packet, max_frame));
-        assert(q.pending() == descriptors && !q.submit(999, packet, 60));
+        for (unsigned i = 0; i < tx_descriptors; ++i)
+            assert(q.submit(1 + round * tx_descriptors + i, packet, max_frame));
+        assert(q.pending() == tx_descriptors && !q.submit(999, packet, 60));
         assert(!q.reap(result) && registers[0x38] == 0);
         q.flush();
         assert(registers[0x38] == 0x40);
@@ -62,17 +62,17 @@ int main() {
         assert(registers[0x38] == 0);
         tx[1].command &= ~own;
         assert(!q.reap(result)); // Later completion cannot release the front.
-        for (unsigned i = 0; i < descriptors; ++i) {
+        for (unsigned i = 0; i < tx_descriptors; ++i) {
             assert(tx[i].address == iova + tx_buffers + i * buffer_bytes);
             assert(!memcmp(memory.data() + tx_buffers + i * buffer_bytes, packet, max_frame));
             tx[i].command &= ~own;
-            assert(q.reap(result) && result.request == 1 + round * descriptors + i &&
+            assert(q.reap(result) && result.request == 1 + round * tx_descriptors + i &&
                    result.length == max_frame);
         }
         assert(!q.pending());
-        for (unsigned i = 0; i < descriptors; ++i) {
+        for (unsigned i = 0; i < rx_descriptors; ++i) {
             memcpy(memory.data() + rx_buffers + i * buffer_bytes, packet, max_frame);
-            rx[i].command = (i == descriptors - 1 ? ring_end : 0) | first_fragment | last_fragment |
+            rx[i].command = (i == rx_descriptors - 1 ? ring_end : 0) | first_fragment | last_fragment |
                             (max_frame + 4);
             memset(received, 0xcc, sizeof(received));
             unsigned length = 0;

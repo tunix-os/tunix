@@ -65,6 +65,7 @@ struct Worker {
     Header first{};
     bool delegated{}, ready{};
     uint64_t raw_tx{}, raw_rx{}, waits{};
+    bool irq_pending{};
     // Advisory samples only: the dispatcher never reads mutable queue state.
     uint64_t sampled_tx{}, sampled_rx{}, sampled_dropped{}, sampled_waits{};
     void sample() {
@@ -77,7 +78,7 @@ struct Worker {
     Worker(Driver& d, unsigned i, uint64_t instance) : driver(d), index(i), shared(instance) {}
     bool stopped() const;
     SharedEvent event();
-    bool wait(uint64_t observed, pollfd* fds, unsigned count, uint64_t deadline);
+    bool wait(uint64_t observed, pollfd* input, uint64_t deadline, bool shared_wait = false);
     bool transmit(const uint8_t* bytes, unsigned size);
     unsigned receive(uint8_t* bytes);
     bool connection(int fd);
@@ -89,6 +90,32 @@ struct Driver {
     unsigned pairs{};
     uint64_t policy{};
     volatile uint8_t* realtek_registers = nullptr;
+    uint8_t* realtek_arena = nullptr;
+    int counters(uint8_t* out) const {
+        using namespace tunix::rtl8169;
+        if (!realtek_registers) return ENOTSUP;
+        auto* reg = reinterpret_cast<volatile uint32_t*>(realtek_registers);
+        if (reg[0x10 / 4] & 9) return EBUSY;
+        const auto command = realtek_registers[0x37];
+        if (command == 0xff || !(command & 8)) return EIO;
+        // RTL8168H CounterDump DMA. A timed-out command retains its dedicated
+        // destination for the entire grant, and a busy dump is never replaced.
+        reg[0x14 / 4] = 0;
+        (void)realtek_registers[0x37];
+        reg[0x10 / 4] = iova + tally;
+        reg[0x10 / 4] = (iova + tally) | 8;
+        const auto deadline = now() + 10000000;
+        while (reg[0x10 / 4] & 8) {
+            if (now() >= deadline) return ETIMEDOUT;
+            sched_yield();
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        memcpy(out, realtek_arena + tally + 8, 8);
+        memcpy(out + 8, realtek_arena + tally, 8);
+        memcpy(out + 16, realtek_arena + tally + 24, 8);
+        return 0;
+    }
+
     uint32_t reported_link = UINT32_MAX;
     uint64_t next_link_sample = 0;
     uint32_t link() const {
@@ -103,8 +130,12 @@ struct Driver {
         next_link_sample = now() + 1000000000;
         const auto state = link();
         if (state != reported_link) {
-            dprintf(2, "rtl8169: carrier=%s speed=%u duplex=%s\n",
-                    !(state & 1) ? "unknown" : state & 2 ? "up" : "down", state >> 16, (state & 3) != 3 ? "unknown" : state & 4 ? "full" : "half");
+            const bool up = (state & 3) == 3;
+            const auto phy = up ? realtek_registers[0x6c] : 0;
+            dprintf(2, "rtl8169: carrier=%s speed=%u duplex=%s pause-rx=%u pause-tx=%u\n",
+                    !(state & 1) ? "unknown" : up ? "up" : "down", state >> 16,
+                    !up ? "unknown" : state & 4 ? "full" : "half",
+                    unsigned(bool(phy & 0x20)), unsigned(bool(phy & 0x40)));
             reported_link = state;
         }
     }
@@ -118,7 +149,7 @@ struct Driver {
             waits += __atomic_load_n(&workers[i]->sampled_waits, __ATOMIC_RELAXED);
         }
         put(out + 8, tx, 8); put(out + 16, rx, 8); put(out + 24, dropped, 8);
-        put(out + 32, interrupts, 8); put(out + 40, waits, 8);
+        put(out + 32, __atomic_load_n(&interrupts, __ATOMIC_RELAXED), 8); put(out + 40, waits, 8);
     }
     int irq = -1;
     bool stop{}, failed{};
@@ -139,7 +170,10 @@ struct Driver {
         auto* arena = reinterpret_cast<void*>(r.mapping[1]);
         policy = r.policy;
         const auto arena_bytes = r.bytes;
-        if (policy == 4) realtek_registers = static_cast<volatile uint8_t*>(registers);
+        if (policy == 4) {
+            realtek_registers = static_cast<volatile uint8_t*>(registers);
+            realtek_arena = static_cast<uint8_t*>(arena);
+        }
         irq = r.descriptors[0];
         r = request(TUNIX_DEVICE_ACTIVATE);
         check(call(0, r), "NIC activation");
@@ -172,12 +206,36 @@ struct Driver {
 bool Worker::stopped() const { return __atomic_load_n(&driver.stop, __ATOMIC_ACQUIRE); }
 SharedEvent Worker::event() { return {driver.events[index]}; }
 
-bool Worker::wait(uint64_t observed, pollfd* fds, unsigned count, uint64_t deadline) {
-    if (stopped() || now() >= deadline) return false;
+// A single-pair device has exactly one descriptor consumer. Include its IRQ
+// directly in that consumer's wait set. The dispatcher fans out only shared
+// multi-pair interrupts, where the hardware does not identify a single owner.
+bool Worker::wait(uint64_t observed, pollfd* input, uint64_t deadline, bool shared_wait) {
+    if (stopped()) return false;
+    if (deadline && deadline != UINT64_MAX && now() >= deadline) return false;
+    if (irq_pending) {
+        auto arm = request(TUNIX_DEVICE_REARM_PENDING);
+        if (!call(driver.irq, arm)) return false;
+        irq_pending = false;
+    }
+    pollfd descriptors[2]{{driver.pairs == 1 ? driver.irq : -1, POLLIN, 0}};
+    if (input) descriptors[1] = *input;
     bool ready;
     ++waits;
     sample();
-    const auto result = event().wait(observed, fds, count, deadline, ready);
+    int result;
+    if (shared_wait) {
+        auto* peer = &shared.notification();
+        result = event().wait_many(observed, &peer, 1, descriptors, input ? 2 : 1,
+                                   deadline, ready, (waits & 63) != 0 && deadline);
+    } else {
+        result = event().wait(observed, descriptors, input ? 2 : 1, deadline, ready);
+    }
+    if (input) input->revents = result >= 0 ? descriptors[1].revents : 0;
+    if (result >= 0 && descriptors[0].revents) {
+        if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        irq_pending = true;
+        __atomic_fetch_add(&driver.interrupts, uint64_t(1), __ATOMIC_RELAXED);
+    }
     return !stopped() && (result >= 0 || errno == EINTR);
 }
 
@@ -193,7 +251,7 @@ bool Worker::transmit(const uint8_t* bytes, unsigned size) {
             ++raw_tx;
             return true;
         }
-        if (hardware.failed() || !wait(observed, nullptr, 0, deadline)) return false;
+        if (hardware.failed() || !wait(observed, nullptr, deadline)) return false;
     }
 }
 
@@ -205,7 +263,7 @@ unsigned Worker::receive(uint8_t* bytes) {
         const auto result = hardware.receive(bytes, size);
         hardware.flush();
         if (result == HardwareQueue::Receive::frame) { ++raw_rx; return size; }
-        if (result == HardwareQueue::Receive::malformed || !wait(observed, nullptr, 0, deadline))
+        if (result == HardwareQueue::Receive::malformed || !wait(observed, nullptr, deadline))
             return 0;
     }
 }
@@ -226,25 +284,29 @@ bool Worker::connection(int fd) {
         return true; // No hardware request was submitted.
     uint64_t last = h.sequence;
     bool shared_client = false;
+    unsigned drain_work = 0;
     for (;;) {
         // Capture before every queue scan; a dispatcher IRQ during that scan
         // must prevent the following event wait from sleeping indefinitely.
         const auto observed = event().observe();
         shared.capture();
         if (stopped()) return true;
-        if (shared_client && (!shared.tick(hardware) || !shared.flush(fd))) return false;
+        const auto completed = shared.tx + shared.rx + shared.dropped;
+        bool saturated = false;
+        if (shared_client && (!shared.tick(hardware, saturated) || !shared.flush(fd))) return false;
+        if (shared_client && driver.pairs == 1 && shared.notification().active()) {
+            const auto progress = shared.tx + shared.rx + shared.dropped - completed;
+            drain_work += unsigned(progress);
+            // Rescan while making progress. At one hardware-ring worth of work
+            // also inspect control FDs so a busy client cannot conceal closure.
+            if (progress && drain_work < hardware.capacity()) continue;
+            saturated |= progress != 0;
+            drain_work = 0;
+        }
         pollfd input{fd, short((!shared_client || shared.input() ? POLLIN : 0) |
                               (shared_client && shared.output() ? POLLOUT : 0)), 0};
-        if (shared.notification().active()) {
-            auto* peer = &shared.notification();
-            bool ready;
-            ++waits;
-            sample();
-            const auto result = event().wait_many(observed, &peer, 1, &input, 1, UINT64_MAX, ready,
-                                                   (waits & 63) != 0);
-            if (stopped()) return true;
-            if (result < 0 && errno != EINTR) return false;
-        } else if (!wait(observed, &input, 1, UINT64_MAX)) return stopped();
+        if (!wait(observed, &input, saturated ? 0 : UINT64_MAX, shared.notification().active()))
+            return stopped();
         if (!(input.revents & (POLLIN | POLLHUP | POLLERR))) continue;
         if (shared_client && !shared.input()) continue;
         iovec vector{message, sizeof(message)};
@@ -336,7 +398,7 @@ void Worker::run() {
         const auto observed = event().observe();
         if (stopped()) return;
         const auto fd = __atomic_load_n(&client, __ATOMIC_ACQUIRE);
-        if (fd < 0) { if (!wait(observed, nullptr, 0, UINT64_MAX)) return; continue; }
+        if (fd < 0) { if (!wait(observed, nullptr, UINT64_MAX)) { if (!stopped()) driver.fail(); return; } continue; }
         if (!connection(fd)) { driver.fail(); return; }
         // Make the slot reusable before close publishes EOF to the old peer.
         // A reconnect observing EOF must not spuriously collide with a retired
@@ -385,7 +447,7 @@ extern "C" int main(int argc, char** argv, char** env) {
     for (;;) {
         const auto observed = SharedEvent{driver.events[16]}.observe();
         if (__atomic_load_n(&driver.failed, __ATOMIC_ACQUIRE)) break;
-        pollfd fds[19]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {driver.irq, POLLIN, 0}};
+        pollfd fds[19]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {driver.pairs > 1 ? driver.irq : -1, POLLIN, 0}};
         driver.report_link();
         uint64_t deadline = driver.realtek_registers ? driver.next_link_sample : UINT64_MAX;
         for (unsigned i = 0; i < 16; ++i) {
@@ -406,7 +468,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             const auto sequence = r.sequence;
             r = request(TUNIX_DEVICE_ARM); r.argument = sequence;
             if (!call(driver.irq, r)) break;
-            ++driver.interrupts;
+            __atomic_fetch_add(&driver.interrupts, uint64_t(1), __ATOMIC_RELAXED);
             for (unsigned i = 0; i < driver.pairs; ++i) driver.publish(i);
         }
         if (fds[1].revents & POLLIN) {
@@ -438,7 +500,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             Header h{};
             unsigned group = 0;
             bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == statistics || h.operation == moderation);
+                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == statistics || h.operation == counters || h.operation == moderation);
             if (okay && h.operation == moderation) {
                 uint8_t response[header_size + 2]{};
                 h.operation |= reply;
@@ -452,6 +514,16 @@ extern "C" int main(int argc, char** argv, char** env) {
                     put(response + header_size, value, 2);
                     h.bytes = 2;
                 }
+                encode(response, h);
+                (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+                close(p.fd); p = {};
+                continue;
+            }
+            if (okay && h.operation == counters) {
+                uint8_t response[header_size + 24]{};
+                h.error = p.delegated ? EACCES : driver.counters(response + header_size);
+                h.operation |= reply;
+                h.bytes = h.error ? 0 : 24;
                 encode(response, h);
                 (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
                 close(p.fd); p = {};

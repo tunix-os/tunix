@@ -223,3 +223,23 @@ posting TX). These indicate software batching pressure, not hardware ring loss.
 All 16 slots per direction are registered at startup; changing ceilings requires
 no new shared objects or mappings. Lowering a ceiling leaves existing leases
 valid until real completion, and retirement scans every registered slot.
+
+TCP ingress profiling counts accepted-owner data segments (`net.profile_tcp_data`),
+segments starting beyond the cumulative ACK (`net.profile_tcp_gaps`) and failed
+owner handoffs (`net.profile_tcp_handoff_drops`). Gaps include reordering.
+`net.profile_tcp_acks`, `net.profile_tcp_sack_acks` and
+`net.profile_tcp_credit_bytes` accumulate emitted ACKs, ACKs carrying SACK and
+scaled advertised credit. Divide credit by ACK count over the same interval for
+a packet-weighted mean advertised window.
+
+With owner profiling enabled, `net.profile_tcp_direct_reads` and
+`net.profile_tcp_broker_reads` count application TCP read offers by transport.
+The matching `_read_bytes` values count offered payload, including peeks and
+later cancellations. Sample differences across a single transfer.
+
+
+With `net.profile=1`, `net.profile_tcp_window_bytes` counts TCP stream bytes
+collected from committed application cursors. `net.profile_tcp_window_batches`
+counts immutable receive publications. Compare their interval deltas with
+`net.profile_tcp_direct_reads` and `net.profile_tcp_broker_reads` to distinguish
+local consumption from transactional reads. Peeks do not consume bytes.

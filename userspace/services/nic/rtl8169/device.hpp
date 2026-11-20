@@ -215,7 +215,10 @@ class Device {
         paged_write(0, 13, 0x4007);
         paged_modify(0, 14, 6, 0);
         paged_write(0, 13, 0);
-        paged_write(0, 4, 0x01e1); // 10/100 half/full, no pause negotiation yet.
+        // IEEE 802.3 symmetric PAUSE for normal-MTU full-duplex links.
+        // Autonegotiation leaves flow control off when the partner declines.
+        // The 8168H MAC FIFO watermarks are programmed in configure_mac().
+        paged_write(0, 4, 0x01e1 | (1u << 10));
         paged_write(0, 9, 0x0200); // 1000BASE-T full duplex.
         paged_write(0, 0, 0x9140); // Standard PHY soft reset with autonegotiation enabled.
         (void)phy_ready();

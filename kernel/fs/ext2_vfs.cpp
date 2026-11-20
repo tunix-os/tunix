@@ -401,7 +401,7 @@ long truncate_file(vfs::File& file, uint64_t size) {
 // Shared range preparation preserves unaffected canonical pages for both disk formats.
 long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::ext2_prepare, bytes);
-    return node.pages.prepare_write(offset, bytes, true);
+    return node.pages.prepare_write(offset, bytes, file_pages::WritePolicy::replace_in_place);
 }
 
 // A session owns all staging and ordered group leases. Its transport takes the

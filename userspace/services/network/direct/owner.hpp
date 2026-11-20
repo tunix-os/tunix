@@ -273,7 +273,8 @@ public:
     /** At most one batch per binding per turn. Malformed peers can poison only
      * their own binding; they cannot force unbounded work or select another socket. */
     template <class Run, class Clock, class Publish>
-    bool poll(Clock clock, Run& run, Publish publish, unsigned maximum = 512) {
+    bool poll(Clock clock, Run& run, Publish publish, unsigned maximum = 512,
+              bool* wake_waiters = nullptr) {
         bool progress = false;
         unsigned serviced = 0;
         const auto size = bindings_.size(), start = poll_cursor_ % size;
@@ -323,6 +324,12 @@ public:
                    offsetof(Response, data) - sizeof(uint32_t) + response_.size);
             response->datagram6 = response_.datagram6;
             __atomic_store_n(&response->sequence, sequence, __ATOMIC_RELEASE);
+            if (wake_waiters && !*wake_waiters) {
+                // Order the published response before inspecting kernel waiters.
+                // A later waiter will observe the sequence before it can sleep.
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                *wake_waiters = __atomic_load_n(&control->waiter, __ATOMIC_ACQUIRE) != 0;
+            }
             progress = true;
             ++serviced;
             poll_cursor_ = slot + 1;

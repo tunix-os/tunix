@@ -115,7 +115,38 @@ static void tcp_live(unsigned interfaces) {
         pressure_sent += n;
     }
     check(full && pressure_sent >= 32768, "TCP retained send window filled");
-    size_t pressure_read = 0;
+    auto* reader = network_enroll(accepted);
+    tunix_service_binding window{1, sizeof(window), TU_INTERFACE_NETWORK, 0, -1, 0,
+                                 reader->identity, 0, sizeof(pressure), 0};
+    check(!tunix_service_binding_control(TU_BINDING_RECEIVE_WINDOW, &window) && reader->receive_data,
+          "TCP receive window funded for enrolled reader");
+    auto* cursor = reinterpret_cast<const network::receive::Cursor*>(reader->receive_cursor);
+    const auto start = clock();
+    while (__atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE) == network::receive::closed &&
+           clock() - start < CLOCKS_PER_SEC)
+        sched_yield();
+    const auto pos = __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE);
+    check(pos != network::receive::closed &&
+              recv(accepted, bad, 1, 0) == -1 && errno == EFAULT &&
+              recv(accepted, pressure, 1, MSG_PEEK) == 1 && pressure[0] == 0x5a &&
+              __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE) == pos &&
+              recv(accepted, pressure, 1, 0) == 1 &&
+              __atomic_load_n(&cursor->position, __ATOMIC_ACQUIRE) == pos + 1,
+          "TCP local read cursor commits after copy, keeps peek and faults unconsumed");
+    const auto competing = fork();
+    check(competing >= 0, "TCP window fork");
+    if (!competing) {
+        // A child can read the inherited descriptor, but its copies of the
+        // parent's mappings are inert. Its read must pass the owning cursor.
+        const bool inert = !reader->open && !cursor->position;
+        const auto n = recv(accepted, pressure, 1, 0);
+        _exit(inert && n == 1 && pressure[0] == 0x5a ? 0 : 1);
+    }
+    int competing_status = 0;
+    check(waitpid(competing, &competing_status, 0) == competing &&
+              WIFEXITED(competing_status) && !WEXITSTATUS(competing_status),
+          "TCP competing fork reader reconciles committed prefix");
+    size_t pressure_read = 2;
     while (pressure_read < pressure_sent) {
         check(poll(&data, 1, 5000) == 1, "TCP window reopening progress");
         const auto n = recv(accepted, pressure, sizeof(pressure), 0);

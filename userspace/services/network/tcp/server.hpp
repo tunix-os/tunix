@@ -1,6 +1,7 @@
 #pragma once
 #include "connection.hpp"
 #include "directory.hpp"
+#include "read_window.hpp"
 #include "../socket_ids.hpp"
 #include <tunix/network_socket.hpp>
 #include <poll.h>
@@ -33,10 +34,11 @@ class Server {
         typename Listener::Ticket admission;
         typename Listener::Offer accepted;
         uint64_t accept_cookie{};
-        unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
+        unsigned active_index{}, count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
         bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{}, internal{};
         bool withdrawn{};
+        ReadWindow window;
         alignas(Conn) uint8_t storage[sizeof(Conn)];
 
         Conn& tcp() {
@@ -48,7 +50,10 @@ class Server {
     Transport& transport_;
     socket::Tokens& tokens_;
     unsigned owner_;
-    unsigned occupied_{};
+    // Connection storage is large and stable (offers and timers refer to
+    // it). Keep only slot indices dense so idle slots cost no packet-path
+    // cache lines. Destruction swaps the last live index into the hole.
+    unsigned active_[Capacity]{}, occupied_{};
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
     unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
@@ -99,10 +104,11 @@ class Server {
     }
 
     Socket* find(uint64_t id) {
-        if (!occupied_) return nullptr;
-        for (auto& s : sockets_)
-            if (s.used && s.binding.endpoint == id)
-                return &s;
+        if (!id) return nullptr;
+        for (unsigned i = 0; i < occupied_; ++i) {
+            auto& s = sockets_[active_[i]];
+            if (s.binding.endpoint == id) return &s;
+        }
         return nullptr;
     }
 
@@ -113,7 +119,8 @@ class Server {
                 if (!id)
                     return nullptr;
                 s.used = true;
-                ++occupied_;
+                s.active_index = occupied_;
+                active_[occupied_++] = unsigned(&s - sockets_);
                 s.binding.endpoint = id;
                 s.binding.owner = owner_;
                 return &s;
@@ -164,12 +171,15 @@ class Server {
         if (s.binding.tuple.local_port && !s.withdrawn)
             directory_.release(s.binding);
         if (s.connection) {
+            s.window.detach(s.tcp(), now_);
             if (reset && !clearing_)
                 s.tcp().abort(ECONNRESET, true);
             s.tcp().~Conn();
         }
+        const auto moved = active_[--occupied_];
+        active_[s.active_index] = moved;
+        sockets_[moved].active_index = s.active_index;
         s.~Socket();
-        --occupied_;
         new (&s) Socket{};
     }
 
@@ -316,6 +326,17 @@ public:
         clearing_ = false;
     }
 
+    bool attach_window(uint64_t endpoint, uint64_t cookie, const receive::Attachment& a) {
+        auto* s = find(endpoint);
+        return s && s->connection && s->cookie == cookie && !s->orphan && !s->withdrawn && s->window.attach(a);
+    }
+
+    void detach_window(uint64_t endpoint, uint64_t cookie, uint64_t binding) {
+        auto* s = find(endpoint);
+        if (s && s->connection && s->cookie == cookie && s->window.identity() == binding)
+            s->window.detach(s->tcp(), now_);
+    }
+
     bool contains(uint64_t endpoint) {
         return find(endpoint) != nullptr;
     }
@@ -371,6 +392,13 @@ public:
             }
         } else if (!s || s->cookie != r.cookie || s->internal != internal || s->orphan)
             error = EBADF;
+        else if (s->connection &&
+                 (r.operation == Op::receive || r.operation == Op::shutdown ||
+                  r.operation == Op::release) &&
+                 !s->window.withdraw(s->tcp(), now, r.operation == Op::release)) {
+            lease_busy = true;
+            error = r.operation == Op::receive ? EAGAIN : EBUSY;
+        }
         else if (r.operation == Op::release) {
             if (s->connection && s->tcp().state() != State::closed) {
                 s->orphan = true;
@@ -537,6 +565,13 @@ public:
                 else {
                     m.reply.result = s->count;
                     m.reply.payload_bytes = sizeof(meta) + s->count;
+                    if (profile::active && !internal) {
+                        // The kernel and direct owner have disjoint request ID
+                        // spaces. Count offers here, including MSG_PEEK/retries.
+                        const bool direct = r.request >> 63;
+                        ++profile::active->values[direct ? profile::tcp_direct_reads : profile::tcp_broker_reads];
+                        profile::active->values[direct ? profile::tcp_direct_read_bytes : profile::tcp_broker_read_bytes] += s->count;
+                    }
                 }
             } else if (s->tcp().error()) {
                 error = s->tcp().error();
@@ -757,6 +792,7 @@ public:
             const bool close_listener = !(s.offer && s.offered == socket::Operation::accept);
             if (s.binding.tuple.local_port)
                 directory_.release(s.binding, close_listener);
+            if (s.connection) s.window.detach(s.tcp(), now_);
             s.withdrawn = true;
             s.admission.withdraw();
             if (s.listener && close_listener)
@@ -804,10 +840,13 @@ public:
 
     uint64_t next_deadline() {
         uint64_t result = cache_.next_deadline();
-        if (!occupied_) return result;
-        for (auto& s : sockets_)
-            if (s.used && s.connection && s.tcp().next_deadline() < result)
-                result = s.tcp().next_deadline();
+        for (unsigned i = 0; i < occupied_; ++i) {
+            auto& s = sockets_[active_[i]];
+            if (!s.connection) continue;
+            if (s.window.deadline() < result) result = s.window.deadline();
+            const auto next = s.tcp().next_deadline();
+            if (next < result) result = next;
+        }
         return result;
     }
 
@@ -815,16 +854,24 @@ public:
         if (!occupied_ && !cache_.size()) return;
         now_ = now;
         cache_.tick(now, transport_);
-        for (auto& s : sockets_) {
-            if (!s.used || !synchronize(s))
+        // Removing the current slot can move a previously visited slot down.
+        for (unsigned i = occupied_; i--;) {
+            auto& s = sockets_[active_[i]];
+            if (!synchronize(s))
                 continue;
-            if (s.connection)
+            bool released = false;
+            if (s.connection) {
+                if (s.window.deadline() != UINT64_MAX)
+                    released = s.window.withdraw(s.tcp(), now);
+                else if (!s.offer && !s.orphan && !s.withdrawn)
+                    s.window.refresh(s.tcp());
                 s.tcp().tick(now);
+            }
             if (s.orphan && s.tcp().state() == State::closed) {
                 destroy(s);
                 continue;
             }
-            if (s.published && readiness(s) != s.last_ready) {
+            if (s.published && (released || readiness(s) != s.last_ready)) {
                 socket::Message m;
                 state(s, m);
                 publish(m);

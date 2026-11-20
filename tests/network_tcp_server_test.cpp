@@ -318,7 +318,50 @@ void cold_connect() {
     assert(!pool.borrowed());
 }
 
+static void shared_receive_window() {
+    struct Stream {
+        unsigned offset{};
+        unsigned readable() const { return 32 - offset; }
+        unsigned copy(uint8_t* out, unsigned n, unsigned skip = 0) {
+            for (unsigned i = 0; i < n; ++i) out[i] = offset + skip + i;
+            return n;
+        }
+        bool consume(unsigned n) { assert(n <= readable()); offset += n; return true; }
+    } stream;
+    alignas(4096) uint8_t data[8192]{};
+    receive::Cursor cursor{receive::closed};
+    receive::Attachment mapping{17, uintptr_t(&cursor), uintptr_t(data), 2, 0};
+    ReadWindow window;
+    assert(window.attach(mapping) && !window.attach(mapping));
+    window.refresh(stream);
+    auto& header = *reinterpret_cast<receive::Header*>(data);
+    const auto first = cursor.position;
+    assert(header.tail == first + 31 && receive::payload(&header)[30] == 30);
+    cursor.position += 7;
+    window.refresh(stream);
+    assert(stream.offset == 7 && header.start == first);
+    cursor.position |= receive::busy;
+    assert(!window.withdraw(stream, 12) && header.withdrawing);
+    cursor.position = first + 11;
+    assert(window.withdraw(stream, 13) && stream.offset == 11 && cursor.position == receive::closed);
+    window.refresh(stream);
+    assert(cursor.position > first + 31 && receive::payload(&header)[0] == 11);
+    cursor.position |= receive::busy;
+    assert(!window.withdraw(stream, 20));
+    assert(window.withdraw(stream, window.deadline()) && stream.offset == 11);
+    window.refresh(stream);
+    assert(cursor.position == receive::closed);
+    window.detach(stream, 100);
+    assert(window.attach(mapping));
+    window.refresh(stream);
+    cursor.position = header.tail;
+    window.refresh(stream);
+    assert(cursor.position == receive::closed && stream.readable() == 1);
+    window.detach(stream, 110);
+}
+
 int main() {
+    shared_receive_window();
     cold_connect();
     scenario(false);
     scenario(true);

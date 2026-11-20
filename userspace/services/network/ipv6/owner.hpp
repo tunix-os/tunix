@@ -41,6 +41,9 @@ template <class Output> class Owner {
         uint8_t protocol{}, first[8]{};
     } sent_[32]{};
 
+    // Cached timer scans remain valid across established TCP traffic. Queued
+    // frames still get a retry when traffic indicates possible TX progress.
+    bool timers_changed_ = true, pending_output_ = false;
     unsigned next_sent_{};
     bool control_owner_ = true;
     unsigned fragment_lane_{}, fragment_lanes_ = 1;
@@ -182,6 +185,7 @@ template <class Output> class Owner {
 
     void upper(Packet packet, uint64_t now) {
         if (packet.next == 58) {
+            timers_changed_ = true;
             if (packet.payload.size < 8 ||
                 checksum(packet.source, packet.destination, 58, packet.payload))
                 return;
@@ -258,6 +262,10 @@ template <class Output> class Owner {
 public:
     explicit Owner(Output& output) : output_(output) {}
 
+    bool needs_timer_scan() const {
+        return timers_changed_ || pending_output_;
+    }
+
     Configuration& configuration() {
         return configuration_;
     }
@@ -299,6 +307,8 @@ public:
     }
 
     void reset() {
+        timers_changed_ = true;
+        pending_output_ = false;
         configuration_ = {};
         neighbors_.clear();
         multicast_ = {};
@@ -312,6 +322,7 @@ public:
     }
 
     void discard_output() {
+        pending_output_ = false;
         for (auto& pending : pending_)
             pending.active = false;
     }
@@ -351,7 +362,7 @@ public:
             if (needed > free)
                 return EAGAIN;
             if (!destination.multicast()) {
-                const auto* neighbor = neighbors_.resolve(next, now);
+                const auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
                 if (!neighbor)
                     return ENOBUFS;
                 if (neighbor->state == Neighbors<>::State::failed)
@@ -370,6 +381,7 @@ public:
                     continue;
                 const size_t length = payload.size - offset < chunk ? payload.size - offset : chunk;
                 const bool more = offset + length < payload.size;
+                pending_output_ = true;
                 pending = {true,
                            source,
                            destination,
@@ -397,7 +409,7 @@ public:
                          payload, now, true)
                        ? 0
                        : EAGAIN;
-        auto* neighbor = neighbors_.resolve(next, now);
+        auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
         if (!neighbor)
             return ENOBUFS;
         if (neighbor->usable())
@@ -409,6 +421,7 @@ public:
             return EHOSTUNREACH;
         for (auto& pending : pending_)
             if (!pending.active) {
+                pending_output_ = true;
                 pending = {true,
                            source,
                            destination,
@@ -450,6 +463,7 @@ public:
         }
         incoming_mac_ = ethernet.source;
         if (decoded == Decode::fragment) {
+            timers_changed_ = true;
             size_t length;
             if (reassembly_.insert(packet, now, assembled_, sizeof(assembled_), length) !=
                 Reassembly<8, 8192>::Result::complete)
@@ -472,6 +486,7 @@ public:
     }
 
     void tick(uint64_t now) {
+        timers_changed_ = false;
         if (control_owner_)
             configuration_.tick(
                 now,
@@ -519,6 +534,7 @@ public:
             if (decode({assembled_, length}, packet) == Decode::fragment)
                 error(packet, 3, 1, 0, now);
         });
+        pending_output_ = false;
         for (auto& pending : pending_) {
             if (!pending.active)
                 continue;
@@ -535,6 +551,7 @@ public:
                       pending.protocol, pending.hop_limit, {pending.data, pending.length}, now,
                       true))
                 pending.active = false;
+            pending_output_ |= pending.active;
         }
     }
 

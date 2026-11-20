@@ -126,5 +126,5 @@ matching installed payloads, readonly fsck and fresh error-free logs passed.
 Compact evidence lives in `build/nic-events-final.json`,
 `build/nic-events-tail.json`, `build/httpget64-bells[-copied]/` and
 `build/rtl8169/bells-{copied,shared}-native-20261109.json`. Bulk capture/disk and
-transfer staging is disposable after verification. Broader batching remains
-separate work.
+transfer staging is disposable after verification. The wired single-queue IRQ and receive-batch measurements are in the
+[RTL8168H driver report](rtl8169.md#wired-n100-batch-and-loss-measurements).

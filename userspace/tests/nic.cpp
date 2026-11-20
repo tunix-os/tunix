@@ -1,3 +1,4 @@
+#include <tunix/network_receive.hpp>
 #include "../services/nic/protocol.hpp"
 #include "../services/network/control.hpp"
 #include "../services/supervisor.hpp"

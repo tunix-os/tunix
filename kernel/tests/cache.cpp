@@ -1023,10 +1023,10 @@ void self_test() {
     }
     require(!invalidate(prepared.cache, 0, 3));
     const auto singles = probe.singles, ranges = probe.ranges;
-    require(!prepared.prepare_write(0, 3 * page_size, true));
+    require(!prepared.prepare_write(0, 3 * page_size, file_pages::WritePolicy::replace_pages));
     require(probe.singles == singles && probe.ranges == ranges);
     // Only partial boundary pages retain old bytes; the middle page stays cold.
-    require(!prepared.prepare_write(1, 3 * page_size - 2, true));
+    require(!prepared.prepare_write(1, 3 * page_size - 2, file_pages::WritePolicy::replace_pages));
     require(probe.singles == singles + 2 && probe.ranges == ranges);
     domain->unlock();
     prepared.destroy();

@@ -407,16 +407,21 @@ unsigned arena_pages(const Device& d) {
 
 void interrupt(void* context) {
     auto& d = *static_cast<Device*>(context);
-    d.provider->ack(regs(d));
+    const bool latched = d.provider->policy == &nic::rtl8169_policy;
+    if (!latched) d.provider->ack(regs(d));
     if (auto* g = __atomic_load_n(&d.routed, __ATOMIC_ACQUIRE)) {
         {
             LockedIrq guard(g->event_lock);
+            // A posted MSI can arrive after REARM already claimed its W1C
+            // cause. Only a fresh cause needs a new queue scan.
+            if (latched && !d.provider->pending(regs(d)) && g->event_active) return;
             mask(d);
             g->event.publish();
         }
         g->events.notify();
     } else {
         mask(d);
+        if (latched) d.provider->ack(regs(d));
     }
 }
 
@@ -1523,14 +1528,27 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 g.io_started = true;
                 return 0;
             }
-            if (h.kind == Kind::interrupt && request.operation == TUNIX_DEVICE_ARM) {
+            if (h.kind == Kind::interrupt && (request.operation == TUNIX_DEVICE_ARM ||
+                                              request.operation == TUNIX_DEVICE_REARM_PENDING)) {
                 auto& d = devices[g.device];
                 LockedIrq guard(g.event_lock);
                 if (!g.event_active || __atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
                     return -TU_EPERM;
                 }
-                if (!g.event.acknowledge(request.argument)) {
+                // A pending event masks the vector and coalesces further causes until
+                // this point. The device-specific recheck below closes the arm race.
+                const auto observed = request.operation == TUNIX_DEVICE_ARM
+                                          ? request.argument : g.event.sequence;
+                if (!g.event.acknowledge(observed)) {
                     return -TU_EINVAL;
+                }
+                // RTL8168H latches causes while masked. Hand a newly latched
+                // burst back to the queue owner without toggling PCI MSI or
+                // unmasking the MAC between two immediately runnable scans.
+                if (d.provider->policy == &nic::rtl8169_policy && d.provider->pending(regs(d))) {
+                    g.event.publish();
+                    g.events.notify();
+                    return 0;
                 }
                 if (!d.message_registers.arm())
                     uncertain();
