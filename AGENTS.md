@@ -27,7 +27,9 @@ per-edit durability by default.
 - Design for many cores, processes, devices and bursts. Avoid arbitrary workload
   caps. Distinguish hardware/ABI constraints, accountable resource budgets,
   tunable defaults and scheduling quanta. Prefer demand-funded owner-local state,
-  document remaining limits and test growth, pressure and reclamation.
+  document remaining limits and test growth, pressure and reclamation. See
+  [the capacity audit](docs/capacity-audit.md) before extending network queues,
+  device registries or VM/VFS admission limits.
 - Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
   with x86_64 assembly for boot, interrupt entry, and context/state switching.
 - Keep storage, memory and core process machinery in the kernel, with isolated

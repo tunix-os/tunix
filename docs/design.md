@@ -649,3 +649,6 @@ implements private/shared/slave propagation; delegated compatibility publication
 is fixed to read-only, non-executable `/proc` and `/sys` trees. See
 [observation compatibility](observation-compatibility.md) for APIs, bounds, existing-root setup
 and validation. This subset does not claim full Linux proc/sys compatibility.
+
+The [capacity audit](capacity-audit.md) identifies remaining software ceilings
+in network, device, VM and VFS paths and the tests required to replace them.

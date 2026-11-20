@@ -9,6 +9,7 @@
 #include <string.h>
 
 int main(int argc, char** argv) {
+    const bool latency = argc == 2 && !strcmp(argv[1], "--rx-latency");
     const bool counters = argc == 2 && !strcmp(argv[1], "--counters");
     const bool statistics = argc == 2 && !strcmp(argv[1], "--stats");
     const bool moderation = (argc == 2 || argc == 3) && !strcmp(argv[1], "--moderation");
@@ -24,8 +25,8 @@ int main(int argc, char** argv) {
             return 2;
         register_value = unsigned(value);
     }
-    if (argc > 1 && !statistics && !moderation && !counters && !pressure) {
-        fputs("usage: nic-info [--stats | --counters | --rx-pressure [on|off] | --moderation [RAW16]]\n", stderr);
+    if (argc > 1 && !statistics && !moderation && !latency && !counters && !pressure) {
+        fputs("usage: nic-info [--stats | --counters | --rx-pressure [on|off] | --rx-latency | --moderation [RAW16]]\n", stderr);
         return 2;
     }
     // This inherited directory conveys connection rights only. No global name,
@@ -52,9 +53,9 @@ int main(int argc, char** argv) {
     }
     ucred peer{};
     socklen_t size = sizeof(peer);
-    const unsigned payload = (counters || pressure) ? 24 : moderation ? 2 : statistics ? 48 : 8;
-    uint8_t message[raw_nic::header_size + 48];
-    const auto operation = pressure ? raw_nic::rx_pressure : counters ? raw_nic::counters : moderation   ? raw_nic::moderation
+    const unsigned payload = latency ? 72 : (counters || pressure) ? 24 : moderation ? 2 : statistics ? 48 : 8;
+    uint8_t message[raw_nic::header_size + 72];
+    const auto operation = latency ? raw_nic::rx_latency : pressure ? raw_nic::rx_pressure : counters ? raw_nic::counters : moderation   ? raw_nic::moderation
                            : statistics ? raw_nic::statistics
                                         : raw_nic::info;
     raw_nic::Header header{operation, endpoint.instance, 1, setting ? 2u : 0u, 0};
@@ -86,6 +87,16 @@ int main(int argc, char** argv) {
         puts(setting ? "nic-info: configuration outcome unknown; query --moderation before retrying"
                      : "nic-info: unavailable or invalid service reply");
         return 1;
+    }
+    if (latency) {
+        const auto* data = message + raw_nic::header_size;
+        for (unsigned i = 0; i < 7; ++i)
+            printf("RX-starved <%u us: %llu\n", 8u << (2*i),
+                   (unsigned long long)raw_nic::get(data + 8*i, 8));
+        printf("RX-starved >=32768 us: %llu max-ns=%llu\n",
+               (unsigned long long)raw_nic::get(data + 56, 8),
+               (unsigned long long)raw_nic::get(data + 64, 8));
+        return 0;
     }
     if (pressure) {
         const auto* data = message + raw_nic::header_size;

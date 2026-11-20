@@ -17,7 +17,7 @@ struct ReceiveChunk {
     ReceivePool* owner{};
     bool borrowed{};
     uint8_t present[bytes / 8];
-    uint8_t data[bytes];
+    alignas(uint64_t) uint8_t data[bytes];
 };
 
 /** Shared process budget. Only refill workers charge/release actual allocations;

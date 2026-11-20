@@ -1,4 +1,5 @@
 #pragma once
+#include "../tcp/handoff.hpp"
 #include "../../benchmark_wait.hpp"
 #include "../udp/server.hpp"
 #include "work_schedule.hpp"
@@ -172,6 +173,10 @@ class Runtime {
         TcpInput incoming_tcp[16]{}, building_tcp{};
         uint8_t building_bytes[8192];
         unsigned building_owner{};
+        tcp::HandoffBacklog<TcpInput> backlog[16];
+        unsigned retained_batches{};
+        unsigned pending_tcp{}; // Producer-only destination mask.
+        bool awaiting_space[16]{}; // Consumer clears the armed edge after a pop.
         bool receiving_batch{};
         uint64_t ingress_now{};
         bool batching_hints{};
@@ -792,21 +797,74 @@ class Runtime {
                 ++profile_local.values[owner == index ? profile::tcp_nic_same_owner
                                                       : profile::tcp_nic_cross_owner];
             return receiving_batch && owner == index && !listener &&
-                   !incoming_tcp[index].packet && !building_tcp.count &&
+                   !incoming_tcp[index].packet && backlog[index].empty() && !building_tcp.count &&
                    runtime.tcp_input_[index][index].empty();
         }
 
+        bool try_publish_tcp(unsigned owner, TcpInput& batch, const uint8_t* data, unsigned size) {
+            auto& lane = runtime.tcp_input_[index][owner];
+            const auto occupied = lane.occupancy();
+            if (occupied >= lane.capacity / 2) {
+                // Fund one observed flight ahead while the lane still has room.
+                // This is a refill watermark, not a limit on retained traffic.
+                const auto demand = unsigned(occupied) + retained_batches / 2;
+                if (receive_pool.cached() < demand / 2)
+                    receive_pool.request(demand - receive_pool.cached());
+            }
+            if (occupied >= lane.capacity) return false;
+            batch.packet = pool.create(data, size);
+            if (!batch.packet) return false;
+            // Only this producer advances tail. Available space cannot disappear.
+            if (!lane.push(batch)) fatal();
+            hint(owner);
+            return true;
+        }
+
         void publish_tcp(unsigned owner, TcpInput& batch, internet::Bytes bytes) {
-            batch.packet = pool.create(bytes.data, bytes.size);
-            if (!batch.packet || !runtime.tcp_input_[index][owner].push(batch)) {
-                if (profile::active) {
-                    profile_local.values[profile::tcp_handoff_drops] += batch.count;
-                    const auto cause = batch.packet ? profile::tcp_drop_lane : profile::tcp_drop_pool;
-                    profile_local.values[cause] += batch.count;
-                }
+            auto& queue = backlog[owner];
+            if (queue.empty() && try_publish_tcp(owner, batch, bytes.data, bytes.size)) return;
+            // Refill ahead of exhaustion, outside the packet callback. A deeper
+            // burst asks for proportionally more spare chunks next turn.
+            const auto spare = receive_pool.cached();
+            const auto demand = 8u + retained_batches / 2;
+            if (spare < demand) receive_pool.request(demand - spare);
+            if (queue.retain(receive_pool, batch, bytes.data, bytes.size)) {
+                if (profile::active) ++profile_local.values[profile::tcp_deferred];
+                ++retained_batches;
+                pending_tcp |= 1u << owner;
                 return;
             }
-            hint(owner);
+            if (profile::active) {
+                profile_local.values[profile::tcp_handoff_drops] += batch.count;
+                profile_local.values[profile::tcp_drop_pool] += batch.count;
+            }
+        }
+
+        bool retry_tcp() {
+            bool progress = false;
+            for (unsigned mask = pending_tcp; mask; mask &= mask - 1) {
+                const unsigned owner = __builtin_ctz(mask);
+                auto& q = backlog[owner];
+                // Arm before checking space: a racing pop either sees the arm
+                // or its released slot is visible to this producer's recheck.
+                (void)__atomic_exchange_n(&awaiting_space[owner], true, __ATOMIC_ACQ_REL);
+                for (unsigned i = 0; i < 8 && q.retry(receive_pool,
+                        [&](TcpInput& batch, const uint8_t* data, unsigned bytes) {
+                            return try_publish_tcp(owner, batch, data, bytes);
+                        }); ++i) {
+                    if (profile::active) ++profile_local.values[profile::tcp_retried];
+                    --retained_batches;
+                    progress = true;
+                }
+                if (q.empty()) pending_tcp &= ~(1u << owner);
+            }
+            return progress;
+        }
+
+        void discard_backlog() {
+            for (auto& q : backlog)
+                while (!q.empty()) q.release(receive_pool);
+            pending_tcp = retained_batches = 0;
         }
 
         void flush_tcp() {
@@ -1129,6 +1187,7 @@ class Runtime {
                 if (__atomic_load_n(&runtime.configuration_ack_[index], __ATOMIC_RELAXED) !=
                     stamp) {
                     if (phase == 2) {
+                        discard_backlog();
                         for (auto& link : links)
                             if (link.internet) {
                                 link.internet->discard_output();
@@ -1257,8 +1316,12 @@ class Runtime {
             }
             case 1: {
                 auto& stream = incoming_tcp[from];
-                if (!stream.packet && !runtime.tcp_input_[from][index].pop(stream))
-                    return false;
+                if (!stream.packet) {
+                    if (!runtime.tcp_input_[from][index].pop(stream)) return false;
+                    auto* producer = runtime.workers_[from];
+                    if (__atomic_exchange_n(&producer->awaiting_space[index], false, __ATOMIC_ACQ_REL))
+                        hint(from);
+                }
                 // The producer verified the checksum on its private snapshot.
                 // The pin preserves those exact bytes across owner migration.
                 tcp::Segment segment;
@@ -1609,7 +1672,7 @@ class Runtime {
                 for (auto& link : links)
                     if (link.internet)
                         link.transport->begin_batch();
-                bool work = false;
+                bool work = retry_tcp();
                 socket::Message* command = nullptr;
                 for (unsigned budget = 0;
                      budget < worker_batch && runtime.commands_[index].pop(command); ++budget) {
@@ -3032,6 +3095,7 @@ public:
             w->streams.clear();
             w->server6.clear();
             w->streams6.clear();
+            w->discard_backlog();
             w->receive_pool.close();
         }
         __atomic_store_n(&refiller_stop_, true, __ATOMIC_RELEASE);

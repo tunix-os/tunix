@@ -1,4 +1,5 @@
 #include "userspace/services/network/tcp/buffer.hpp"
+#include "userspace/services/network/tcp/handoff.hpp"
 #include <assert.h>
 #include <atomic>
 #include <stdio.h>
@@ -299,7 +300,38 @@ static void wide_window() {
     assert(pool.borrowed() == Wide::funding_chunks(65535));
 }
 
+static void handoff_bursts() {
+    struct Item { unsigned seq; };
+    ReceiveBudget budget(80 * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    HandoffBacklog<Item> stalled, other;
+    pool.request(80);
+    assert(pool.service());
+    pool.collect();
+    for (unsigned i = 0; i < 79; ++i) {
+        Item item{i};
+        uint8_t byte = i;
+        assert(stalled.retain(pool, item, &byte, 1));
+    }
+    Item item{100};
+    uint8_t byte = 100;
+    assert(other.retain(pool, item, &byte, 1));
+    assert(!stalled.retain(pool, item, &byte, 1));
+    assert(!stalled.retry(pool, [](auto&, auto*, auto) { return false; }));
+    assert(other.retry(pool, [](auto& i, auto* b, auto n) { return i.seq == 100 && n == 1 && *b == 100; }));
+    for (unsigned seq = 0; seq < 78; ++seq)
+        assert(stalled.retry(pool, [&](auto& i, auto* b, auto n) {
+            return i.seq == seq && n == 1 && *b == seq;
+        }));
+    stalled.release(pool); // Administrative withdrawal, no publication.
+    assert(stalled.empty() && other.empty() && !pool.borrowed());
+    pool.close();
+    pool.service();
+    assert(!budget.charged());
+}
+
 int main() {
+    handoff_bursts();
     wide_window();
     exhausted_notifications();
     refill_accounting();

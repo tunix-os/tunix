@@ -510,7 +510,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             Header h{};
             unsigned group = 0;
             bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == moderation);
+                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
             if (okay && h.operation == moderation) {
                 uint8_t response[header_size + 2]{};
                 h.operation |= reply;
@@ -529,25 +529,32 @@ extern "C" int main(int argc, char** argv, char** env) {
                 close(p.fd); p = {};
                 continue;
             }
-            if (okay && (h.operation == counters || h.operation == rx_pressure)) {
-                uint8_t response[header_size + 24]{};
+            if (okay && (h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency)) {
+                const unsigned payload = h.operation == rx_latency ? 72 : 24;
+                uint8_t response[header_size + 72]{};
                 if (p.delegated || !driver.realtek_registers) {
                     h.error = p.delegated ? EACCES : ENOTSUP;
                 } else if (h.operation == counters) {
                     h.error = driver.counters(response + header_size);
+                } else if (h.operation == rx_latency) {
+                    auto& s = driver.workers[0]->shared;
+                    auto* out = response + header_size;
+                    for (unsigned i = 0; i < 8; ++i)
+                        put(out + i * 8, __atomic_load_n(&s.latency_bins[i], __ATOMIC_RELAXED), 8);
+                    put(out + 64, __atomic_load_n(&s.max_blocked_ns, __ATOMIC_RELAXED), 8);
                 } else if (h.bytes && wire[header_size] > 1) {
                     h.error = EINVAL;
                 } else {
                     auto& s = driver.workers[0]->shared;
-                    if (h.bytes)
-                        __atomic_store_n(&s.measure_rx, bool(wire[header_size]), __ATOMIC_RELAXED);
+                    if (h.bytes && (__atomic_load_n(&s.measure_rx, __ATOMIC_RELAXED) & 1) != wire[header_size])
+                        __atomic_fetch_add(&s.measure_rx, 1ull, __ATOMIC_RELAXED);
                     auto* out = response + header_size;
                     put(out, __atomic_load_n(&s.rx_blocked, __ATOMIC_RELAXED), 8);
                     put(out + 8, __atomic_load_n(&s.full_blocked, __ATOMIC_RELAXED), 8);
                     put(out + 16, __atomic_load_n(&s.full_funded, __ATOMIC_RELAXED), 8);
                 }
                 h.operation |= reply;
-                h.bytes = h.error ? 0 : 24;
+                h.bytes = h.error ? 0 : payload;
                 encode(response, h);
                 (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
                 close(p.fd); p = {};

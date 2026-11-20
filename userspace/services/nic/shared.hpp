@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <new>
+#include <time.h>
 
 namespace raw_nic {
 /** Single driver owner; control admission is fallible, the packet path allocates
@@ -123,6 +124,7 @@ class Shared {
     void destroy(Lane*& lane) {
         if (!lane)
             return;
+        if (lane == lanes_[1]) blocked_since = 0;
         if (lane == lanes_[0])
             notification_.bind(nullptr, nullptr);
         lane->ledger.close();
@@ -173,7 +175,24 @@ public:
     }
 
     uint64_t tx{}, rx{}, dropped{};
-    bool measure_rx{}; // Dispatcher enables with the root diagnostic request.
+    // Low bit enables sampling; a new epoch discards unfinished observations.
+    uint64_t measure_rx{}, sampled_epoch{}, blocked_since{}, latency_bins[8]{}, max_blocked_ns{};
+    static uint64_t sample_time() {
+        timespec t{};
+        return clock_gettime(CLOCK_MONOTONIC, &t) ? 0 : uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+    }
+    void end_starvation() {
+        const auto now = sample_time();
+        if (now >= blocked_since) {
+            const auto ns = now - blocked_since;
+            unsigned bin = 0;
+            while (bin < 7 && ns >= (8000ull << (2 * bin))) ++bin;
+            __atomic_fetch_add(&latency_bins[bin], 1ull, __ATOMIC_RELAXED);
+            if (ns > __atomic_load_n(&max_blocked_ns, __ATOMIC_RELAXED))
+                __atomic_store_n(&max_blocked_ns, ns, __ATOMIC_RELAXED);
+        }
+        blocked_since = 0;
+    }
     uint64_t rx_blocked{}, full_blocked{}, full_funded{}; // Atomic advisory scan counts.
     unsigned peak_tx{};
 
@@ -486,12 +505,16 @@ public:
             // Keep completed frames in the private DMA ring until it reposts,
             // instead of draining and discarding the remainder of a TCP burst.
             // Absent/closing lanes still drain: peer loss cannot pin teardown.
-            if (lane && !lane->closing && !budget &&
-                __atomic_load_n(&measure_rx, __ATOMIC_RELAXED)) {
+            const auto epoch = !budget ? __atomic_load_n(&measure_rx, __ATOMIC_RELAXED) : sampled_epoch;
+            if (epoch != sampled_epoch || !lane || lane->closing) blocked_since = 0;
+            sampled_epoch = epoch;
+            if (lane && !lane->closing && !budget && (epoch & 1)) {
                 // Sample once after admitting posted credits, before descriptor
                 // recycling. Repeated scans can observe the same hardware burst.
-                if (!next && hardware.rx_ready())
+                if (!next && hardware.rx_ready()) {
                     __atomic_fetch_add(&rx_blocked, uint64_t(1), __ATOMIC_RELAXED);
+                    if (!blocked_since) blocked_since = sample_time();
+                }
                 if (hardware.rx_ready(true))
                     __atomic_fetch_add(next ? &full_funded : &full_blocked, uint64_t(1),
                                        __ATOMIC_RELAXED);
@@ -516,6 +539,7 @@ public:
                 ++dropped;
                 continue;
             }
+            if (blocked_since) end_starvation();
             if (!lane->ring.complete(next->request, 0, length))
                 return false;
             lane->pop();

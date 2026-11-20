@@ -242,12 +242,21 @@ at build time; zero uses each driver's recommendation.
 
 TCP ingress profiling counts accepted-owner data segments (`net.profile_tcp_data`),
 segments starting beyond the cumulative ACK (`net.profile_tcp_gaps`) and failed
-owner handoffs (`net.profile_tcp_handoff_drops`). Gaps include reordering. With profiling enabled, the handoff total is the sum
-of segments rejected at the destination lane (`net.profile_tcp_drop_lane`),
-without an immutable packet slot (`net.profile_tcp_drop_pool`), or above the
-handoff slot size (`net.profile_tcp_drop_size`). One rejected batch can account
-for several segments. Compare interval deltas after traffic stops because live
-keys are sampled independently.
+owner handoffs (`net.profile_tcp_handoff_drops`). Gaps include reordering. The handoff total counts discarded
+segments; one rejected batch can account for several. The earlier
+`net.profile_tcp_drop_lane` counter remains readable. Oversized payloads are
+counted in `net.profile_tcp_drop_size`. Compare interval deltas after traffic
+stops because live keys are sampled independently.
+
+TCP ingress first tries the private SPSC lane. Each worker keeps a separate
+overflow FIFO per destination. At half occupancy the producer requests spare
+backing based on the observed batch count. It borrows prefaulted chunks from
+`net.tcp.rx_pool_bytes` for the batch metadata and bytes. Profiles count batches
+retained and later published in `net.profile_tcp_deferred` and
+`net.profile_tcp_retried`. A lack of prepaid backing can still discard segments
+and increments `net.profile_tcp_drop_pool`. A full lane alone no longer counts
+as a dropped segment. Retry work is bounded per destination per turn.
+
 `net.profile_tcp_acks`, `net.profile_tcp_sack_acks` and
 `net.profile_tcp_credit_bytes` accumulate emitted ACKs, ACKs carrying SACK and
 scaled advertised credit. Divide credit by ACK count over the same interval for

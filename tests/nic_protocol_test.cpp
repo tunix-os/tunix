@@ -8,7 +8,7 @@ int main() {
     uint8_t message[max_message]{};
     Header output{99, 9, 9, 9, 9};
     for (const auto op : {info, transmit, receive, queue_open, queue_geometry, statistics,
-                          moderation, counters, rx_pressure}) {
+                          moderation, counters, rx_pressure, rx_latency}) {
         for (unsigned bytes = 0; bytes <= max_frame + 1; ++bytes) {
             Header h{op, 1, 1, bytes, 0};
             encode(message, h);
@@ -33,10 +33,10 @@ int main() {
         encode(message, {uint16_t(moderation | reply), 1, 1, n, 0});
         assert(decode(message, header_size + n, output) == (n == 2));
     }
-    for (const auto op : {counters, rx_pressure}) {
-        for (unsigned bytes = 0; bytes <= 32; ++bytes) {
+    for (const auto op : {counters, rx_pressure, rx_latency}) {
+        for (unsigned bytes = 0; bytes <= 73; ++bytes) {
             encode(message, {uint16_t(op | reply), 1, 1, bytes, 0});
-            assert(decode(message, header_size + bytes, output) == (bytes == 24));
+            assert(decode(message, header_size + bytes, output) == (bytes == (op == rx_latency ? 72u : 24u)));
         }
     }
     const Header good{info, 1, 1, 0, 0};

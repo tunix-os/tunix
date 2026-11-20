@@ -56,6 +56,14 @@ public:
                __atomic_load_n(&tail_, __ATOMIC_ACQUIRE);
     }
 
+    static constexpr size_t capacity = Capacity;
+
+    /// Producer snapshot for anticipatory funding. The consumer can only free space.
+    size_t occupancy() const {
+        const auto tail = __atomic_load_n(&tail_, __ATOMIC_RELAXED);
+        return tail - __atomic_load_n(&head_, __ATOMIC_ACQUIRE);
+    }
+
     /// Producer-only capacity hint; consumer can only increase this space.
     bool available() const {
         return !__atomic_load_n(&closed_, __ATOMIC_RELAXED) &&
