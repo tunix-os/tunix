@@ -152,19 +152,25 @@ bool initialize(Controller& c) {
          uint64_t(c.identity.namespaces), uint64_t(c.identity.transfer_bytes));
     if (!identify(c, 0, 2))
         return false;
-    uint32_t ids[max_namespaces];
+    uint32_t ids[block::max_devices];
     size_t count = 0;
-    if (!namespace_list(static_cast<uint8_t*>(c.identify.base), 4096, 0, ids, max_namespaces,
+    const auto available = block::max_devices - block::device_count();
+    if (!namespace_list(static_cast<uint8_t*>(c.identify.base), 4096, 0, ids, available,
                         count) ||
-        !count || count > c.identity.namespaces ||
-        count + block::device_count() > block::max_devices)
+        !count || count > c.identity.namespaces)
+        return false;
+    auto* storage = static_cast<Namespace*>(
+        memory::allocate(count * sizeof(Namespace), alignof(Namespace)));
+    if (!storage)
         return false;
     for (size_t n = 0; n < count; ++n) {
-        auto& ns = c.namespaces[n];
+        auto& ns = *new (&storage[n]) Namespace{};
         ns.controller = &c;
         ns.id = ids[n];
-        if (!identify(c, ids[n], 0))
+        if (!identify(c, ids[n], 0)) {
+            memory::deallocate(storage);
             return false;
+        }
         if (!identify_namespace(static_cast<uint8_t*>(c.identify.base), 4096, c.identity,
                                 ns.identity)) {
             auto* p = static_cast<uint8_t*>(c.identify.base);
@@ -175,8 +181,9 @@ bool initialize(Controller& c) {
         }
         if (c.physical_readonly && !TUNIX_NVME_PERSIST_TEST)
             ns.identity.geometry.writable = false;
-        ++c.namespace_count;
     }
+    c.namespaces = storage;
+    __atomic_store_n(&c.namespace_count, unsigned(count), __ATOMIC_RELEASE);
     return true;
 }
 
@@ -191,17 +198,28 @@ bool start_io(Controller& c) {
     const unsigned vectors = (*msix & 0x7ff) + 1;
     const uint64_t table_begin = table & ~7u, table_end = table_begin + vectors * 16;
     const uint64_t pba_begin = pba & ~7u, pba_end = pba_begin + ((vectors + 63) / 64) * 8;
-    const uint64_t registers_end =
-        0x1000 + (max_io_queues * 2 + 1) * c.capability.doorbell_stride + 4;
-    if ((table & 7) || (pba & 7) || vectors < 2 || table_begin < registers_end ||
-        pba_begin < registers_end || table_end > c.bar_bytes || pba_end > c.bar_bytes ||
+    if ((table & 7) || (pba & 7) || vectors < 2 ||
+        table_end > c.bar_bytes || pba_end > c.bar_bytes ||
         (table_begin < pba_end && pba_begin < table_end))
-        return false; // Initial reviewed Q35 profile keeps MSI-X inside BAR0.
+        return false; // The reviewed controller keeps MSI-X inside BAR0.
+    // Both MSI-X structures must follow the doorbells actually in use.
+    auto registers = c.capability;
+    if (!capability(read(c, 0) | (uint64_t(read(c, 4)) << 32), read(c, 8),
+                    table_begin < pba_begin ? table_begin : pba_begin, registers))
+        return false;
     unsigned wanted = smp::online_count();
     if (wanted > max_io_queues)
-        wanted = max_io_queues;
+        wanted = max_io_queues; // Preassigned interrupt-remap range and driver policy.
     if (wanted >= vectors)
         wanted = vectors - 1;
+    if (wanted > registers.io_doorbell_pairs)
+        wanted = registers.io_doorbell_pairs;
+    // Fund at least two entries per queue before requesting the count. Excess
+    // queue pairs must not cause a controller with viable geometry to fail.
+    const auto arena_pages = c.domain.arena_bytes() / 4096;
+    const auto funded = arena_pages > 4 ? (arena_pages - 4) / (2 + 2 * c.slot_pages) : 0;
+    if (wanted > funded)
+        wanted = unsigned(funded);
     if (!wanted)
         return false;
     Command features;

@@ -19,7 +19,7 @@ struct MappedSpace {
     Object* object = nullptr; ///< Retained by each region's file/image backing.
     user::Space* space = nullptr; ///< Weak identity; reclaim must try-retain before use.
     user::Region* regions = nullptr; ///< Published list protected by space topology.
-    unsigned references = 0; ///< Published plus transaction-reserved region memberships.
+    size_t references = 0; ///< Published plus transaction-reserved region memberships.
 };
 
 /** Common reverse-map admission for ordinary files and immutable image pages.
@@ -29,17 +29,16 @@ struct MappedSpace {
  * without allocating scratch proportional to the number of processes.
  */
 struct Mappings {
-    static constexpr unsigned maximum_regions = 65536; ///< Per-object metadata bound.
     SpinLock lock; ///< Short index/admission operations; never acquire VM topology here.
     ObjectIndex spaces; ///< One MappedSpace per participating address space.
-    unsigned regions = 0; ///< Published and reserved region memberships.
+    size_t regions = 0; ///< Published and reserved region memberships.
     bool retiring = false; ///< Closes new-space admission and cache fault publication.
     uint64_t generation = 0; ///< Invalidates fills prepared before revocation.
     thread::Mutex gate; ///< Serializes sleepable revocation through cache invalidation.
     thread::WaitQueue changed; ///< New mappings/faults retry after retirement ends.
 
     /// Observational quota count; does not pin or stabilize membership.
-    unsigned count() const {
+    size_t count() const {
         return __atomic_load_n(&regions, __ATOMIC_ACQUIRE);
     }
 };

@@ -18,8 +18,8 @@ struct Fixture {
     udp::Bindings<> bindings{1};
     tcp::Directory<> directory{1};
     Pool pool{1};
-    udp::Server<Pool, Fixture, 8> datagrams{0, bindings, *this, tokens};
-    tcp::Server<Fixture, 4> streams{0, directory, *this, tokens};
+    udp::Server<Pool, Fixture> datagrams{0, bindings, *this, tokens};
+    tcp::Server<Fixture> streams{0, directory, *this, tokens};
     SocketTransport<Fixture, 2> io{*this};
     bool room = true, admitted = true;
     uint32_t entropy = 4321;

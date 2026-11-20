@@ -324,8 +324,6 @@ bool prepare_cache_mapping(Region& region, cache::Object* object, Space& space,
                     *retry = true;
                 break;
             }
-            if (mappings.regions == cache::Mappings::maximum_regions)
-                break;
             if (!membership && prepared) {
                 membership = prepared;
                 prepared = nullptr;
@@ -335,7 +333,7 @@ bool prepare_cache_mapping(Region& region, cache::Object* object, Space& space,
             }
             if (membership) {
                 ++membership->references;
-                __atomic_add_fetch(&mappings.regions, 1u, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&mappings.regions, size_t(1), __ATOMIC_RELEASE);
                 region.cache_mapping = membership;
                 break;
             }
@@ -375,7 +373,7 @@ void retire_mapping(Region& region) {
                 if (region.mapping_next)
                     region.mapping_next->mapping_previous = region.mapping_previous;
             }
-            __atomic_sub_fetch(&mappings.regions, 1u, __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&mappings.regions, size_t(1), __ATOMIC_RELEASE);
             if (!--membership->references) {
                 (void)mappings.spaces.remove(membership->index);
                 retired = true;

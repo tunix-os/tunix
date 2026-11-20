@@ -50,8 +50,8 @@ There are four provider slots, 2048 retained descriptions, 512 descriptions per
 real UID and 256 concurrent copied RPC slots. Descriptions grow in 32-record
 segments, RPC storage in four-record segments, outside the broker lock. Published
 addresses stay stable; the bounded high-water backing remains until shutdown.
-Each UDP owner still admits at most 64 protocol endpoints, so smaller owner
-configurations can reach that independent limit first. An exhausted RPC pool returns ENOBUFS
+UDP owners allocate stable socket objects on admission. The kernel broker and
+shared binding directory enforce their own admission limits. An exhausted RPC pool returns ENOBUFS
 before publication. Final close queues a prepaid release without waiting under
 FD locks; its slot remains charged until exact provider acknowledgement or role
 loss. Retained references keep their original endpoint charged. No timeout proves

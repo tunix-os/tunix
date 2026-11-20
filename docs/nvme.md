@@ -22,14 +22,17 @@ Native qualification status is recorded in [the hardware report](n100-hardware.m
 
 Startup checks the CAP/VS register profile, 4-KiB host pages, conventional NVM
 command set and doorbell bounds. Identify validates queue-entry sizes, transfer
-limits and active namespace IDs. Namespaces may be sparse; ID 1 is not assumed.
+limits and active namespace IDs. Namespace IDs may be sparse. The decoder accepts a full 1,024-ID Identify page,
+and the driver sizes stable namespace records to the identities admitted by the
+block registry.
 Only unshared namespaces with 512- or 4096-byte logical sectors, no metadata and
 no protection information are accepted. Unsupported versions, formats, shared
 namespaces, duplicate IDs and exhausted bounds fail enrollment explicitly.
 NGUID/EUI-64 are retained as descriptive Identify data, not authority.
 
 The current MSI-X profile requires the table and PBA inside BAR0, disjoint from
-registers/doorbells and each other. All vectors are masked during setup; only
+active registers and doorbells and from each other. The available aperture
+contributes to the queue negotiation. All vectors are masked during setup; only
 configured queue entries are unmasked after remapping and lifecycle activation.
 Admin commands use bounded polling during startup. Runtime completion is
 interrupt-driven. Interrupt handlers increment a sticky sequence and wake a
@@ -40,8 +43,8 @@ worker; they never copy data, allocate or wait.
 | Resource | Current bound |
 | --- | --- |
 | Controllers | 2 |
-| Namespaces | 16 per controller, also subject to the global 16-device registry |
-| I/O queue pairs | Up to 4, negotiated against CPU, controller and vector limits |
+| Namespaces | Available slots in the system-wide 16-device registry |
+| I/O queue pairs | Up to 4, negotiated against CPUs, controller, vectors, doorbells and the granted DMA budget |
 | Ordinary transfer | Up to 256 KiB, reduced by Identify MDTS |
 | Request ledger | Per namespace/queue: 32 ordinary slots plus 2 prepaid writeback slots |
 | Reserved transfer | Up to 64 KiB, reduced by Identify MDTS |

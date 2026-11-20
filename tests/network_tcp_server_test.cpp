@@ -56,7 +56,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     ReceivePool first_pool(budget), second_pool(budget);
     using Receiver = std::conditional_t<Pooled, ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>,
                                         ReceiveBuffer<65536>>;
-    using Streams = Server<Transport, 4, Receiver>;
+    using Streams = Server<Transport, Receiver>;
     auto server = std::make_unique<Streams>(1, directory, transport, tokens,
                                            Pooled ? &first_pool : nullptr);
     auto peer = std::make_unique<Streams>(0, directory, transport, tokens,
@@ -280,7 +280,7 @@ void cold_connect() {
     ReceiveBudget budget(5 * sizeof(ReceiveChunk));
     ReceivePool pool(budget);
     using Receiver = ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>;
-    auto server = std::make_unique<Server<Transport, 4, Receiver>>(0, directory, transport, tokens, &pool);
+    auto server = std::make_unique<Server<Transport, Receiver>>(0, directory, transport, tokens, &pool);
     using Op = socket::Operation;
     auto create = request(Op::create); create.request.argument[0] = 1;
     server->request(create, 0);
@@ -360,7 +360,40 @@ static void shared_receive_window() {
     window.detach(stream, 110);
 }
 
+void grow_live_endpoints() {
+    Directory<> directory(1);
+    socket::Tokens tokens;
+    Transport transport;
+    Server<Transport> server(0, directory, transport, tokens);
+    using Op = socket::Operation;
+
+    uint64_t ids[257];
+    for (unsigned i = 0; i < 257; ++i) {
+        auto create = request(Op::create, 0, i + 1);
+        create.request.argument[0] = 1;
+        server.request(create, 0);
+        assert(create.reply.outcome == socket::Outcome::offered && !create.reply.error);
+        ids[i] = create.reply.result;
+        auto commit = request(Op::acknowledge, ids[i], i + 1);
+        commit.request.argument[0] = create.reply.request;
+        commit.request.argument[1] = create.reply.token;
+        server.request(commit, 0);
+        assert(!commit.reply.error);
+    }
+    for (unsigned i = 0; i < 257; i += 2) {
+        auto close = request(Op::release, ids[i], i + 1);
+        server.request(close, 0);
+        assert(!close.reply.error && !server.contains(ids[i]));
+    }
+    for (unsigned i = 1; i < 257; i += 2)
+        assert(server.contains(ids[i]));
+    server.clear();
+    for (auto id : ids)
+        assert(!server.contains(id));
+}
+
 int main() {
+    grow_live_endpoints();
     shared_receive_window();
     cold_connect();
     scenario(false);

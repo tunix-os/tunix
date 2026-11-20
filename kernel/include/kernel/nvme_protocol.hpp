@@ -4,11 +4,13 @@
 namespace kernel::nvme {
 // Bounded first profile: ordinary NVM command set, 4-KiB host pages, PRPs.
 constexpr unsigned page_bytes = 4096, max_transfer = 262144, max_queue_depth = 64;
-constexpr unsigned max_controllers = 2, max_io_queues = 4, max_namespaces = 16;
+constexpr unsigned namespace_ids_per_page = page_bytes / sizeof(uint32_t);
+constexpr unsigned max_controllers = 2, max_io_queues = 4;
 
 /** Checked controller limits; queue and MMIO allocation still require ownership. */
 struct Capability {
     uint32_t queue_entries = 0;   ///< Capped CAP.MQES + 1, before DMA-budget negotiation.
+    uint32_t io_doorbell_pairs = 0; ///< Complete I/O queue pairs addressable in the BAR.
     uint32_t doorbell_stride = 0; ///< Byte spacing, checked against the owned BAR.
     uint64_t transition_ns = 0;   ///< CAP.TO-derived enable/disable deadline interval.
 };

@@ -251,8 +251,9 @@ void contain(iommu::Engine* engine) {
             __atomic_add_fetch(&q.sequence, uint64_t(1), __ATOMIC_RELEASE);
             q.event.wake_all();
         }
-        for (auto& ns : c.namespaces)
-            notify(ns);
+        const auto namespaces = __atomic_load_n(&c.namespace_count, __ATOMIC_ACQUIRE);
+        for (unsigned n = 0; n < namespaces; ++n)
+            notify(c.namespaces[n]);
     }
 }
 

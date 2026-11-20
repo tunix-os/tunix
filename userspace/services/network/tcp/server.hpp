@@ -3,6 +3,7 @@
 #include "directory.hpp"
 #include "read_window.hpp"
 #include "../socket_ids.hpp"
+#include "../socket_table.hpp"
 #include <tunix/network_socket.hpp>
 #include <poll.h>
 #include <new>
@@ -13,7 +14,7 @@ namespace network::tcp {
  * until the kernel confirms checked copyout and FD publication. All connection
  * buffers are embedded by default; pooled receivers borrow prefunded chunks.
  * SYNs retain small cache entries and reserve credit before advertising it. */
-template <class Transport, unsigned Capacity = 64, class Receiver = ReceiveBuffer<65536>,
+template <class Transport, class Receiver = ReceiveBuffer<65536>,
           class Family = IPv4Family>
 class Server {
     using Address = typename Family::Address;
@@ -34,9 +35,9 @@ class Server {
         typename Listener::Ticket admission;
         typename Listener::Offer accepted;
         uint64_t accept_cookie{};
-        unsigned active_index{}, count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
+        unsigned count{}, backlog{}, last_ready{}, offered_error{}, receive_override{};
         socket::Operation offered{}, last_finish{};
-        bool used{}, published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{}, internal{};
+        bool published{}, connection{}, orphan{}, peek{}, keepalive{}, nodelay{}, internal{};
         bool withdrawn{};
         ReadWindow window;
         alignas(Conn) uint8_t storage[sizeof(Conn)];
@@ -44,16 +45,14 @@ class Server {
         Conn& tcp() {
             return *reinterpret_cast<Conn*>(storage);
         }
-    } sockets_[Capacity]{};
+        Socket *next{}, *previous{}, *hash_next{};
+    };
+    socket::SocketTable<Socket> sockets_;
 
     Dir& directory_;
     Transport& transport_;
     socket::Tokens& tokens_;
     unsigned owner_;
-    // Connection storage is large and stable (offers and timers refer to
-    // it). Keep only slot indices dense so idle slots cost no packet-path
-    // cache lines. Destruction swaps the last live index into the hole.
-    unsigned active_[Capacity]{}, occupied_{};
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
     unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
@@ -104,28 +103,14 @@ class Server {
     }
 
     Socket* find(uint64_t id) {
-        if (!id) return nullptr;
-        for (unsigned i = 0; i < occupied_; ++i) {
-            auto& s = sockets_[active_[i]];
-            if (s.binding.endpoint == id) return &s;
-        }
-        return nullptr;
+        return sockets_.find(id);
     }
 
     Socket* allocate() {
-        for (auto& s : sockets_)
-            if (!s.used) {
-                const auto id = tokens_.endpoint(owner_);
-                if (!id)
-                    return nullptr;
-                s.used = true;
-                s.active_index = occupied_;
-                active_[occupied_++] = unsigned(&s - sockets_);
-                s.binding.endpoint = id;
-                s.binding.owner = owner_;
-                return &s;
-            }
-        return nullptr;
+        auto* socket = sockets_.create(tokens_.endpoint(owner_));
+        if (socket)
+            socket->binding.owner = owner_;
+        return socket;
     }
 
     ReceivePolicy receive_policy_for(unsigned override) const {
@@ -176,11 +161,7 @@ class Server {
                 s.tcp().abort(ECONNRESET, true);
             s.tcp().~Conn();
         }
-        const auto moved = active_[--occupied_];
-        active_[s.active_index] = moved;
-        sockets_[moved].active_index = s.active_index;
-        s.~Socket();
-        new (&s) Socket{};
+        sockets_.remove(s);
     }
 
     // Accept commits are published by the listener owner. The flow owner adopts
@@ -297,7 +278,7 @@ public:
     uint64_t receive_occupied() const {
         uint64_t bytes = 0;
         for (const auto& s : sockets_)
-            if (s.used && s.connection)
+            if (s.connection)
                 bytes += reinterpret_cast<const Conn*>(s.storage)->receive_occupied();
         return bytes;
     }
@@ -320,9 +301,8 @@ public:
         // Do not manufacture fresh output leases while draining socket backing.
         clearing_ = true;
         cache_.clear();
-        for (auto& s : sockets_)
-            if (s.used)
-                destroy(s);
+        while (auto* socket = sockets_.first())
+            destroy(*socket);
         clearing_ = false;
     }
 
@@ -365,7 +345,7 @@ public:
             s->tcp().observe_time(now);
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
-                if (existing.used && existing.cookie == r.cookie && existing.internal == internal)
+                if (existing.cookie == r.cookie && existing.internal == internal)
                     s = &existing;
         int error = 0;
         bool lease_busy = false;
@@ -778,7 +758,7 @@ public:
     /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
     template <class Local> bool configuration_allowed(Local local) const {
         for (const auto& socket : sockets_)
-            if (socket.used && !socket.withdrawn && socket.binding.tuple.local &&
+            if (!socket.withdrawn && socket.binding.tuple.local &&
                 !local(socket.binding.tuple.local))
                 return false;
         return cache_.configuration_allowed(local);
@@ -787,7 +767,7 @@ public:
     template <class Local, class Publish> void withdraw(Local local, Publish publish) {
         cache_.withdraw(local);
         for (auto& s : sockets_) {
-            if (!s.used || s.withdrawn || !s.binding.tuple.local || local(s.binding.tuple.local))
+            if (s.withdrawn || !s.binding.tuple.local || local(s.binding.tuple.local))
                 continue;
             const bool close_listener = !(s.offer && s.offered == socket::Operation::accept);
             if (s.binding.tuple.local_port)
@@ -834,14 +814,13 @@ public:
         ack_delay_ns_ = delay_ns;
         coalesce_windows_ = windows;
         for (auto& socket : sockets_)
-            if (socket.used && socket.connection)
+            if (socket.connection)
                 socket.tcp().ack_policy(delay_ns, windows, now);
     }
 
     uint64_t next_deadline() {
         uint64_t result = cache_.next_deadline();
-        for (unsigned i = 0; i < occupied_; ++i) {
-            auto& s = sockets_[active_[i]];
+        for (auto& s : sockets_) {
             if (!s.connection) continue;
             if (s.window.deadline() < result) result = s.window.deadline();
             const auto next = s.tcp().next_deadline();
@@ -851,12 +830,13 @@ public:
     }
 
     template <class Publish> void tick(uint64_t now, Publish publish) {
-        if (!occupied_ && !cache_.size()) return;
+        if (!sockets_.first() && !cache_.size()) return;
         now_ = now;
         cache_.tick(now, transport_);
-        // Removing the current slot can move a previously visited slot down.
-        for (unsigned i = occupied_; i--;) {
-            auto& s = sockets_[active_[i]];
+        // Synchronization or orphan retirement can destroy the current endpoint.
+        for (auto* socket = sockets_.first(); socket;) {
+            auto& s = *socket;
+            socket = s.next;
             if (!synchronize(s))
                 continue;
             bool released = false;

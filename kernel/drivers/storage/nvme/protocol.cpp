@@ -41,9 +41,13 @@ bool capability(uint64_t cap, uint32_t version, uint64_t bar_bytes, Capability& 
     if (next.queue_entries > max_queue_depth)
         next.queue_entries = max_queue_depth;
     next.doorbell_stride = 4u << ((cap >> 32) & 15);
-    // Check space for both doorbells of the highest supported I/O queue.
-    if (bar_bytes < 0x1000ull + (max_io_queues * 2 + 1) * next.doorbell_stride + 4)
+    // Queue zero is the admin pair. Admit only complete SQ/CQ pairs; the
+    // host may negotiate fewer I/O queues than the BAR can address.
+    if (bar_bytes < 0x1004ull + 3ull * next.doorbell_stride)
         return false;
+    const auto last_doorbell = (bar_bytes - 0x1004) / next.doorbell_stride;
+    const auto pairs = (last_doorbell - 1) / 2;
+    next.io_doorbell_pairs = pairs < UINT16_MAX ? uint32_t(pairs) : UINT16_MAX;
     next.transition_ns = (((cap >> 24) & 255) + 1) * 500000000ull;
     out = next;
     return true;
@@ -92,9 +96,8 @@ bool identify_namespace(const uint8_t* p, size_t size, const ControllerIdentity&
 
 bool namespace_list(const uint8_t* p, size_t size, uint32_t after, uint32_t* ids, size_t capacity,
                     size_t& count) {
-    if (!p || size != page_bytes || !ids || capacity > max_namespaces || after == UINT32_MAX)
+    if (!p || size != page_bytes || !ids || capacity > namespace_ids_per_page || after == UINT32_MAX)
         return false;
-    uint32_t next[max_namespaces]{};
     size_t n = 0;
     bool ended = false;
     for (size_t i = 0; i < page_bytes / 4; ++i) {
@@ -105,11 +108,11 @@ bool namespace_list(const uint8_t* p, size_t size, uint32_t after, uint32_t* ids
         }
         if (ended || id == UINT32_MAX || id <= after || n == capacity)
             return false;
-        next[n++] = id;
+        ++n;
         after = id;
     }
     for (size_t i = 0; i < n; ++i)
-        ids[i] = next[i];
+        ids[i] = u32(p + i * sizeof(uint32_t));
     count = n;
     return true;
 }

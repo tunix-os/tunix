@@ -162,9 +162,9 @@ class Runtime {
         Server<Pool, Worker> server;
         tcp::ReceivePool receive_pool;
         using Receive = tcp::ReceiveBuffer<(1u << 30), tcp::PooledReceiveStorage<>>;
-        tcp::Server<Worker, 64, Receive> streams;
-        udp::Server<Pool, Worker, 64, IPv6Family> server6;
-        tcp::Server<Worker, 64, Receive, IPv6Family> streams6;
+        tcp::Server<Worker, Receive> streams;
+        udp::Server<Pool, Worker, IPv6Family> server6;
+        tcp::Server<Worker, Receive, IPv6Family> streams6;
         ipv6::Configuration configuration6[2];
         uint64_t generation6{};
         bool input6_turn[16]{};

@@ -101,8 +101,9 @@ payload after final close triggers a reset because no reader can receive it.
 
 ## Listener and socket admission
 
-Each owner has 64 socket slots and 64 small SYN-cache entries. Receive backing
-is borrowed when needed rather than embedded in every unused slot. SYN-cache
+Each owner allocates stable socket objects on admission and indexes live
+endpoints by ID. Each owner has 64 small SYN-cache entries. Receive backing
+is borrowed as connections need it. SYN-cache
 entries reserve their advertised initial credit before emitting a SYN-ACK and
 transfer that reservation to the full connection on promotion. A listener
 has a bounded backlog (1–32); half-open and completed children share that budget.
@@ -195,9 +196,8 @@ lock. Bind/connect/child publication takes the port lock first, then the tuple
 lock; removal withdraws the tuple before releasing the port reservation. Both
 indexes start with 64 records per shard and grow in stable 64-record segments,
 up to 1024 per shard. Allocation occurs before either metadata lock, followed
-by locked capacity revalidation. Segments remain until service shutdown. This
-removes the old 63-child single-listener limit; each owner still has 64 socket
-slots and endpoint/process quotas remain independent. OOM, exhausted capacity
+by locked capacity revalidation. Segments remain until service shutdown. The tuple
+index grows independently of the endpoint and listener quotas. OOM, exhausted capacity
 or an admission race returns ENOBUFS without partial publication. A full tuple
 shard rejects publication without
 changing the existing bind. Connected endpoints cannot change their four-tuple

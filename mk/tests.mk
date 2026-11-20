@@ -2120,7 +2120,7 @@ test-network-udp-tsan:
 test: test-network-udp-server
 test-network-udp-server: $(BUILD_DIR)/tests/network_udp_server_test
 	$<
-$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp
+$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2149,7 +2149,7 @@ $(BUILD_DIR)/tests/network_tcp_connection_test: tests/network_tcp_connection_tes
 test: test-network-tcp-server
 test-network-tcp-server: $(BUILD_DIR)/tests/network_tcp_server_test
 	$<
-$(BUILD_DIR)/tests/network_tcp_server_test: tests/network_tcp_server_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp
+$(BUILD_DIR)/tests/network_tcp_server_test: tests/network_tcp_server_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2719,7 +2719,7 @@ test: test-network-ipv6-sockets
 test-network-ipv6-sockets: $(BUILD_DIR)/tests/network_ipv6_socket_test
 	$<
 
-$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp
+$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie $< -pthread -o $@
 

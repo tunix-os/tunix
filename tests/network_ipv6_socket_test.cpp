@@ -69,7 +69,7 @@ void udp_socket() {
     udp::Bindings<16, 64, IPv6Family> bindings(1);
     Transport transport;
     socket::Tokens tokens;
-    auto server = std::make_unique<udp::Server<Pool, Transport, 2, IPv6Family>>(0, bindings,
+    auto server = std::make_unique<udp::Server<Pool, Transport, IPv6Family>>(0, bindings,
                                                                                 transport, tokens);
     auto create = request(socket::Operation::create);
     create.request.argument[0] = IPv6Family::udp_kind;
@@ -103,7 +103,7 @@ void tcp_socket() {
     Transport transport;
     socket::Tokens tokens;
     auto server =
-        std::make_unique<tcp::Server<Transport, 2, tcp::ReceiveBuffer<65536>, IPv6Family>>(
+        std::make_unique<tcp::Server<Transport, tcp::ReceiveBuffer<65536>, IPv6Family>>(
             0, directory, transport, tokens);
     auto create = request(socket::Operation::create);
     create.request.argument[0] = IPv6Family::tcp_kind;

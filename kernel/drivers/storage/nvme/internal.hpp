@@ -101,7 +101,7 @@ struct Controller {
     Capability capability;
     ControllerIdentity identity;
     Queue admin, io[max_io_queues];
-    Namespace namespaces[max_namespaces];
+    Namespace* namespaces = nullptr; ///< Stable storage sized to admitted identities.
     memory::PageAllocation identify{};
     uint64_t identify_iova = 0;
     unsigned namespace_count = 0, queue_count = 0;

@@ -1,6 +1,7 @@
 #pragma once
 #include "endpoint.hpp"
 #include "../socket_ids.hpp"
+#include "../socket_table.hpp"
 #include "delivery.hpp"
 #include <tunix/network_socket.hpp>
 #include <poll.h>
@@ -14,7 +15,7 @@ using Tokens = socket::Tokens;
  * can select a pointer. Bindings are shared metadata; queues and offer ledgers
  * remain owner-local. Transport supplies immutable route selection and bounded
  * all-or-nothing output admission, never a synchronous wait on another owner. */
-template <class Pool, class Transport, unsigned Capacity = 64, class Family = IPv4Family> class Server {
+template <class Pool, class Transport, class Family = IPv4Family> class Server {
     using Address = typename Family::Address;
     using Wire = typename Family::Wire;
     static constexpr size_t maximum_data = socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
@@ -28,14 +29,15 @@ template <class Pool, class Transport, unsigned Capacity = 64, class Family = IP
         socket::Operation offered{}, last_finish{};
         uint64_t error_generation{}, offered_error_generation{};
         unsigned last_ready{}, error{}, receive_buffer = 65536, send_buffer = 65536;
-        bool active{}, published{}, internal{}; // Trusted owner-local endpoint realm.
+        bool published{}, internal{}; // Trusted owner-local endpoint realm.
         bool withdrawn{};
-    } sockets_[Capacity];
+        Socket *next{}, *previous{}, *hash_next{};
+    };
+    socket::SocketTable<Socket> sockets_;
 
     Table& bindings_;
     Transport& transport_;
     unsigned owner_;
-    unsigned occupied_{};
     Tokens& tokens_;
 
     static bool fields(const socket::Request& r, bool internal) {
@@ -74,11 +76,7 @@ template <class Pool, class Transport, unsigned Capacity = 64, class Family = IP
     }
 
     Socket* find(uint64_t id) {
-        if (!occupied_) return nullptr;
-        for (auto& s : sockets_)
-            if (s.active && s.binding.endpoint == id)
-                return &s;
-        return nullptr;
+        return sockets_.find(id);
     }
 
     void destroy(Socket& s) {
@@ -86,9 +84,7 @@ template <class Pool, class Transport, unsigned Capacity = 64, class Family = IP
             bindings_.release(s.binding);
         // Reconstruct owner-confined state only after withdrawing lookup and
         // releasing all queued pins. Other owners retain values, never pointers.
-        s.~Socket();
-        --occupied_;
-        new (&s) Socket;
+        sockets_.remove(s);
     }
 
     bool offer(Socket& s, socket::Message& m, socket::Operation operation, uint64_t token = 0) {
@@ -152,9 +148,8 @@ public:
     }
 
     void clear() {
-        for (auto& s : sockets_)
-            if (s.active)
-                destroy(s);
+        while (auto* socket = sockets_.first())
+            destroy(*socket);
     }
 
     /** Caller owns Message exclusively until reply publication. It contains a
@@ -181,7 +176,7 @@ public:
         auto* s = find(r.endpoint);
         if (r.operation == Op::create)
             for (auto& existing : sockets_)
-                if (existing.active && existing.cookie == r.cookie && existing.internal == internal)
+                if (existing.cookie == r.cookie && existing.internal == internal)
                     s = &existing;
         int error = 0;
         bool lease_busy = false;
@@ -192,20 +187,15 @@ public:
             if (s || r.endpoint || r.argument[0] != Family::udp_kind || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
-                for (auto& candidate : sockets_)
-                    if (!candidate.active) {
-                        s = &candidate;
-                        break;
-                    }
+                const auto id = tokens_.endpoint(owner_);
+                s = sockets_.create(id);
                 if (!s)
-                    error = ENOBUFS;
+                    error = id ? ENOBUFS : EOVERFLOW;
                 else {
-                    s->active = true;
-                    ++occupied_;
                     s->cookie = r.cookie;
                     s->internal = internal;
-                    s->binding = {1, tokens_.endpoint(owner_), owner_};
-                    if (!s->binding.endpoint || !offer(*s, m, Op::create)) {
+                    s->binding = {1, id, owner_};
+                    if (!offer(*s, m, Op::create)) {
                         destroy(*s);
                         s = nullptr;
                         error = EOVERFLOW;
@@ -433,7 +423,7 @@ public:
     /** Owner paused at a callback boundary: concrete local bindings pin addresses. */
     template <class Local> bool configuration_allowed(Local local) const {
         for (const auto& socket : sockets_)
-            if (socket.active && !socket.withdrawn && socket.binding.address &&
+            if (!socket.withdrawn && socket.binding.address &&
                 !local(socket.binding.address))
                 return false;
         return true;
@@ -443,7 +433,7 @@ public:
      * and in-flight copyout offers until their ordinary retirement. */
     template <class Local, class Publish> void withdraw(Local local, Publish publish) {
         for (auto& s : sockets_) {
-            if (!s.active || s.withdrawn || !s.binding.address || local(s.binding.address))
+            if (s.withdrawn || !s.binding.address || local(s.binding.address))
                 continue;
             bindings_.release(s.binding);
             s.withdrawn = true;
@@ -460,10 +450,9 @@ public:
 
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
-        if (!occupied_) return;
         const bool writable = transport_.writable();
         for (auto& s : sockets_)
-            if (s.active && s.published && !s.withdrawn &&
+            if (s.published && !s.withdrawn &&
                 bool(s.last_ready & POLLOUT) != (s.queue.writable() && writable)) {
                 socket::Message m;
                 state(s, m);

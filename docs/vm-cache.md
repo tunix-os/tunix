@@ -168,9 +168,11 @@ Executable frames are private translations, not mutable shared-file aliases.
 `msync(MS_SYNC)` flushes the owning filesystem domain and reports errors.
 MS_ASYNC currently completes synchronously; MS_INVALIDATE is accepted with either
 mode because aliases already share canonical bytes. munmap is not an fsync.
-The common reverse-map bound is 65,536 regions per cache object (including
-fork/split reservations), and each filesystem can use available RAM under the shared
-cache policy. Eviction selects the oldest eligible resident. Exclusive alias retirement and coarse sync scope remain deliberate limits.
+File and image reverse-map membership grows with allocated region and per-space
+metadata. Retirement visits spaces in bounded batches. Each filesystem can
+use available RAM under the shared cache policy. Eviction selects the oldest
+eligible resident. Exclusive alias retirement and coarse sync scope remain
+deliberate limits.
 Contiguous logical reads use bounded demand warming; regular ext2 writes use
 concurrent inode/group sessions as described below.
 Shared file-backed futex keys are rejected; process-private futexes remain usable.

@@ -15,6 +15,10 @@ int main() {
     assert(nvme::capability(cap, 0x10400, 16384, limits));
     assert(limits.queue_entries == 64 && limits.doorbell_stride == 4);
     assert(limits.transition_ns == 2000000000ull);
+    assert(nvme::capability(cap, 0x10400, 0x1010, limits) && limits.io_doorbell_pairs == 1);
+    assert(!nvme::capability(cap, 0x10400, 0x100f, limits));
+    assert(nvme::capability(cap | (3ull << 32), 0x10400, 0x1064, limits) &&
+           limits.io_doorbell_pairs == 1);
     assert(!nvme::capability(cap | (1ull << 48), 0x10400, 16384, limits));
     assert(!nvme::capability(cap & ~(1ull << 37), 0x10400, 16384, limits));
     assert(!nvme::capability(cap | (15ull << 32), 0x10400, 16384, limits));
@@ -73,6 +77,18 @@ int main() {
     put(bytes + 12, 0, 4);
     assert(!nvme::namespace_list(bytes, sizeof(bytes), 1, ids, 1, count));
     assert(!nvme::namespace_list(bytes, sizeof(bytes), 3, ids, 16, count));
+
+    uint32_t full_page[nvme::namespace_ids_per_page]{};
+    for (unsigned i = 0; i < nvme::namespace_ids_per_page; ++i)
+        put(bytes + i * 4, 2 * (i + 1), 4);
+    assert(nvme::namespace_list(bytes, sizeof(bytes), 0, full_page,
+                                nvme::namespace_ids_per_page, count));
+    assert(count == nvme::namespace_ids_per_page && full_page[count - 1] == 2048);
+    put(bytes + sizeof(bytes) - 4, 2046, 4);
+    full_page[0] = 91;
+    assert(!nvme::namespace_list(bytes, sizeof(bytes), 0, full_page,
+                                 nvme::namespace_ids_per_page, count));
+    assert(count == nvme::namespace_ids_per_page && full_page[0] == 91);
 
     uint64_t pages[nvme::max_transfer / 4096];
     for (unsigned i = 0; i < nvme::max_transfer / 4096; ++i)

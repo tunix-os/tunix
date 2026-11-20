@@ -231,7 +231,7 @@ static int udp_live(int scope, unsigned interfaces) {
     // deliberately stops NIC owners and proceeds to driver-loss qualification.
     const timespec delay{0, 20000000};
     nanosleep(&delay, nullptr);
-    constexpr unsigned quota_limit = TUNIX_NETWORK_OWNERS < 8 ? TUNIX_NETWORK_OWNERS * 64 : 512;
+    constexpr unsigned quota_limit = 512; // Retained endpoint quota for this UID.
     int quota[quota_limit];
     unsigned made = 0;
     for (; made < quota_limit; ++made) {
@@ -239,8 +239,13 @@ static int udp_live(int scope, unsigned interfaces) {
         if (quota[made] < 0)
             break;
     }
-    check(made == quota_limit && socket(AF_INET, SOCK_DGRAM, 0) == -1 && errno == ENOBUFS,
-          "UDP bounded owner/UID endpoint admission");
+    // The live fixture can retain other descriptions for this UID, so the
+    // test does not own all 512 charges. Require growth past the former owner
+    // limits in the two-owner profile and admission refusal at the UID budget.
+    if (made == quota_limit)
+        check(socket(AF_INET, SOCK_DGRAM, 0) == -1, "UDP UID budget refusal");
+    check(made > quota_limit / 2 && errno == ENOBUFS,
+          "UDP demand growth through the UID endpoint quota");
     for (unsigned i = 0; i < made; ++i)
         close(quota[i]);
     nanosleep(&delay, nullptr);

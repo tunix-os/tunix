@@ -65,7 +65,7 @@ int main() {
     udp::Tokens tokens;
     udp::Tokens exhausted(UINT64_MAX);
     assert(exhausted.take() == UINT64_MAX && !exhausted.take());
-    udp::Server<Pool, Transport, 2> server(0, bindings, transport, tokens);
+    udp::Server<Pool, Transport> server(0, bindings, transport, tokens);
     using Op = socket::Operation;
     auto create = request(Op::create);
     create.request.argument[0] = 2;
@@ -74,7 +74,7 @@ int main() {
     assert(!create.reply.error && create.reply.outcome == socket::Outcome::offered &&
            create.reply.token);
     // A second owner uses the same service-wide identity allocator.
-    udp::Server<Pool, Transport, 2> other_owner(1, bindings, transport, tokens);
+    udp::Server<Pool, Transport> other_owner(1, bindings, transport, tokens);
     auto other_create = request(Op::create, 2);
     other_create.request.argument[0] = 2;
     other_owner.request(other_create);
