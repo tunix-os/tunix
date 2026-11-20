@@ -523,12 +523,12 @@ Only owned semantic results enter the view/generation-keyed cache; keep SOA-back
 negative lifetimes, type-specific NODATA, alias-aware NXDOMAIN and absolute
 cross-packet CNAME expiry. Cache-pressure misses never fail an otherwise valid lookup.
 TCP receive storage uses owner-local prefunded 16-KiB chunks and one unpinned
-refiller per service. Defaults are a 65535-byte initial target, 1-MiB ceiling,
+refiller per service. Defaults are a 65535-byte initial target, 32-MiB autotuning ceiling,
 FreeBSD-derived autosizing and a 64-MiB shared allocation budget. Preserve frozen
 SYN policy/reservations, funded credit, highest advertised right edge, separate
 actual-ACK history for PAWS, read offers and wrap-safe pointer-only growth/trim.
 Explicit SO_RCVBUF disables autosizing and is inherited by accepted children;
-minimum sizing must exceed the selected scale quantum. Join owners, clear socket
+minimum sizing must fit at least one selected scale quantum. Join owners, clear socket
 and SYN reservations, close pools, then join refiller before destroying backing.
 Read docs/network-tcp.md for controls, stats and fallback. Run host connection,
 server, receive-pool/TSan and autotune targets, real OS peers, the eight-profile

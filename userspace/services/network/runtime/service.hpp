@@ -153,7 +153,7 @@ class Runtime {
         bool recovery_fenced{};
         Server<Pool, Worker> server;
         tcp::ReceivePool receive_pool;
-        using Receive = tcp::ReceiveBuffer<1048576, tcp::PooledReceiveStorage<>>;
+        using Receive = tcp::ReceiveBuffer<(1u << 30), tcp::PooledReceiveStorage<>>;
         tcp::Server<Worker, 64, Receive> streams;
         udp::Server<Pool, Worker, 64, IPv6Family> server6;
         tcp::Server<Worker, 64, Receive, IPv6Family> streams6;
@@ -972,7 +972,13 @@ class Runtime {
         void publish(socket::Message& m) {
             if (!m.state_sequence || resolver.observe(m))
                 return;
+            profile::Stamp start{};
+            if (profile::active) start = profile::stamp();
             const auto result = control(socket::Control::readiness, &m);
+            if (profile::active) {
+                ++profile_local.values[profile::readiness_calls];
+                profile::elapsed(profile_local, profile::readiness_ticks, start, profile::stamp());
+            }
             if (result < 0 && errno != ENOENT)
                 fatal();
         }
@@ -1458,10 +1464,6 @@ class Runtime {
                 cache_target = cache_target < 5 ? 5 : cache_target > 16 ? 16 : cache_target;
                 if (receive_pool.cached() < cache_target / 2)
                     receive_pool.request(cache_target - receive_pool.cached());
-                else if (receive_pool.cached() > 65 ||
-                         (runtime.receive_budget_.charged() > runtime.receive_budget_.limit() &&
-                          receive_pool.cached() > cache_target))
-                    receive_pool.trim(cache_target);
                 const auto target = __atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE);
                 if (!streams.receive_policy(
                         {target < 65535 ? target : 65535,
@@ -1627,8 +1629,14 @@ class Runtime {
                                 [&](socket::Message& m) { publish(m); },
                                 runtime.work_settings_.load(runtime::WorkSettings::direct_batch))) {
                     work = true;
-                    if (control(socket::Control::wake) < 0)
+                    profile::Stamp start{};
+                    if (profile::active) start = profile::stamp();
+                    if (control(socket::Control::direct_complete) < 0)
                         fatal();
+                    if (profile::active) {
+                        ++profile_local.values[profile::direct_wakes];
+                        profile::elapsed(profile_local, profile::direct_wake_ticks, start, profile::stamp());
+                    }
                 }
                 measurement.phase(profile::maintenance_ticks);
                 const auto maintenance_now = nic::Client::now();
@@ -1658,6 +1666,11 @@ class Runtime {
                     if (link.ipv6)
                         link.ipv6->tick(maintenance_now);
                 streams.tick(maintenance_now, [&](socket::Message& m) { publish(m); });
+                // Both protocol families must see the refill before cached surplus is retired.
+                if (receive_pool.cached() > 65 ||
+                         (runtime.receive_budget_.charged() > runtime.receive_budget_.limit() &&
+                          receive_pool.cached() > cache_target))
+                    receive_pool.trim(cache_target);
                 // An idle owner observes closure in its combined wait. Under
                 // sustained traffic, bound lifetime checks too: one busy NIC
                 // must not hide another NIC's dead control connection forever.
@@ -1799,7 +1812,7 @@ class Runtime {
     bool coalesce_windows_ = true;
     bool profile_enabled_{}; // Opt-in measurement; ordinary packet paths do not read TSC.
     unsigned rx_credits_ = 8, tx_credits_ = 4;
-    unsigned receive_window_ = 65535, receive_max_ = 1048576;
+    unsigned receive_window_ = 65535, receive_max_ = tcp::default_receive_ceiling;
     bool receive_auto_ = true; // Qualified fixed-window/automatic N100 comparison.
     runtime::WorkSettings work_settings_;
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
@@ -2373,7 +2386,7 @@ class Runtime {
                     (key == delay_key && t.value > 200000) ||
                     ((key == rx_key || key == tx_key) && (!t.value || t.value > 16)) ||
                     (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
-                    (key == receive_max_key && (t.value < receive_window_ || t.value > 1048576)) ||
+                    (key == receive_max_key && (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
                     (key == receive_auto_key && t.value > 1) ||
                     (key == receive_pool_key &&
                      (t.value < pool_minimum() || t.value > 1073741824))) {
@@ -2473,7 +2486,8 @@ class Runtime {
                 t.initial = t.value = 0;
                 if (key == receive_max_key) {
                     t.minimum = receive_window_;
-                    t.maximum = t.initial = 1048576;
+                    t.maximum = tcp::wire_receive_ceiling;
+                    t.initial = tcp::default_receive_ceiling;
                     t.value = receive_max_;
                 } else if (key == receive_auto_key) {
                     t.maximum = t.initial = 1;

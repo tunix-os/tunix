@@ -391,9 +391,15 @@ public:
             // Absent/closing lanes still drain: peer loss cannot pin teardown.
             if (lane && !lane->closing && !next)
                 break;
-            uint8_t frame[max_frame];
+            // The ledger already checked a full-frame span for this RX credit.
+            // Copy directly from private DMA while the driver owns the descriptor.
+            auto* b = next ? lane->buffer(next->request.buffer) : nullptr;
+            if (next && !b)
+                return false;
+            uint8_t discard[max_frame];
+            auto* destination = b ? b->address + b->offset + next->request.offset : discard;
             unsigned length = 0;
-            const auto received = hardware.receive(frame, length);
+            const auto received = hardware.receive(destination, length);
             if (received == HardwareQueue::Receive::empty)
                 break;
             if (received != HardwareQueue::Receive::frame)
@@ -402,10 +408,6 @@ public:
                 ++dropped;
                 continue;
             }
-            auto* b = lane->buffer(next->request.buffer);
-            if (!b)
-                return false;
-            memcpy(b->address + b->offset + next->request.offset, frame, length);
             if (!lane->ring.complete(next->request.request, 0, length))
                 return false;
             *next = {};

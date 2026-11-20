@@ -71,6 +71,13 @@ sequence to avoid a lost wakeup. They neither expose internal EBUSY nor revoke a
 reader merely to query the socket. Direct ACK/cancel needs no mediated operation
 mutex, so it can release that wait.
 
+Readiness retains the v1 envelope layout. The kernel snapshots its four state
+fields, publishes a newer sequence under the broker lock, wakes mediated
+waiters, and signals the matching endpoint's poll source. A newer sequence
+can release a lease waiter even when its readiness bits stay the same.
+A separate provider operation wakes direct completion waiters after response
+publication. This keeps ordinary completions out of the dispatcher's work queue.
+
 ## Lifetime and authority
 
 The kernel retains at most 32 application/provider groups and 2048 live network

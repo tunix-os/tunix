@@ -25,6 +25,12 @@ class Owner {
     Request snapshot_;
     Response response_;
 
+    // Broker payload is length-delimited. Only initialized bytes inside the
+    // declared prefix are consumed or returned to a client.
+    void reset_message() {
+        memset(static_cast<void*>(&message_), 0, offsetof(socket::Message, data));
+    }
+
     template <class Run> void command(Binding& b, socket::Operation operation, Run& run) {
         if (next_request_ < (uint64_t(1) << 63)) {
             b.poisoned = true;
@@ -46,7 +52,7 @@ class Owner {
     template <class Run> bool finish(Binding& b, bool consume, Run& run) {
         if (!b.offer)
             return false;
-        message_ = {};
+        reset_message();
         message_.request.argument[0] = b.offered_request;
         message_.request.argument[1] = b.offer;
         command(b, consume ? socket::Operation::acknowledge : socket::Operation::cancel, run);
@@ -59,7 +65,8 @@ class Owner {
 
     template <class Run, class Clock> void execute(Binding& b, Clock& clock, Run& run) {
         auto& r = snapshot_;
-        response_ = {};
+        memset(static_cast<void*>(&response_), 0, offsetof(Response, data));
+        response_.datagram6 = {};
         response_.result = -TU_EINVAL;
         if (r.reserved || r.destination > 1 || r.peer.reserved[0] || r.peer.reserved[1])
             return;
@@ -102,7 +109,7 @@ class Owner {
             unsigned offset = 0;
             response_.result = 0;
             for (unsigned i = 0; i < r.count; ++i) {
-                message_ = {};
+                reset_message();
                 message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
                 message_.request.argument[1] = r.destination;
                 const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
@@ -143,7 +150,7 @@ class Owner {
                 response_.result = -TU_ENOTSUP;
                 return;
             }
-            message_ = {};
+            reset_message();
             message_.request.argument[0] = r.size;
             message_.request.argument[1] =
                 1 | ((r.flags & TU_MSG_PEEK) ? 2 : 0) | ((r.flags & TU_MSG_TRUNC) ? 4 : 0);
@@ -290,7 +297,10 @@ public:
             const auto completed = __atomic_load_n(&response->sequence, __ATOMIC_RELAXED);
             if (sequence == completed)
                 continue;
-            memcpy(&snapshot_, request, sizeof(snapshot_));
+            memcpy(static_cast<void*>(&snapshot_), request, offsetof(Request, data));
+            snapshot_.peer6 = request->peer6;
+            if (snapshot_.operation == Operation::send && snapshot_.size <= capacity)
+                memcpy(snapshot_.data, request->data, snapshot_.size);
             // A lane is shared only within an exact application/provider group.
             // Identity selects a previously admitted membership of THIS lane;
             // it can never select an arbitrary endpoint or another process.
@@ -302,7 +312,7 @@ public:
                 b.poisoned = true;
                 continue;
             }
-            message_ = {};
+            reset_message();
             execute(b, clock, run);
             // Only the final owner state is needed for this ordered batch.
             // Coalesce readiness publication rather than trapping per chunk.
@@ -310,7 +320,8 @@ public:
             response_.identity = b.mapping.identity;
             memcpy(reinterpret_cast<uint8_t*>(response) + sizeof(uint32_t),
                    reinterpret_cast<const uint8_t*>(&response_) + sizeof(uint32_t),
-                   sizeof(response_) - sizeof(uint32_t));
+                   offsetof(Response, data) - sizeof(uint32_t) + response_.size);
+            response->datagram6 = response_.datagram6;
             __atomic_store_n(&response->sequence, sequence, __ATOMIC_RELEASE);
             progress = true;
             ++serviced;

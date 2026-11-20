@@ -1106,3 +1106,20 @@ active. This run does not add required-WAITPKG or sustained physical-pressure
 performance evidence. See [compressed paging qualification](vm-compression-validation.md)
 for payload identity, pool statistics, KVM pressure coverage and matched startup
 measurements. Temporary native fixtures and captures are removed after readback.
+
+## UUID-selected ext2 root and packaged userland (2026-11-19)
+
+Commit `ddd6d8a` booted once through the installed UEFI entry with full LTO
+and the N100 USB, Realtek and NVMe drivers. The temporary demo installation
+used the existing ext2 filesystem UUID in a pass-1 fstab row. Mount inspection
+confirmed a writable `disk0p3` root, devfs, devpts and embedded recovery.
+Both VT-d units were active with DMA and interrupt remapping. The USB console
+accepted a login and launched zsh 5.9.2.
+
+Native GCC 15.2 compiled and ran a C program. CMake, htop, curl and OpenSSL
+reported their versions. The Realtek link negotiated 1 Gbit/s full duplex,
+obtained an IPv4 address via DHCP and downloaded a 1 MiB file using curl.
+After a clean ACPI reboot, Linux read the same SHA-256 from ext2 and completed
+all five offline e2fsck passes. The previous Tunix installation was restored,
+a second offline check passed, and GRUB's one-time selection was empty.
+Dirty-volume repair remains covered by disposable VM tests.

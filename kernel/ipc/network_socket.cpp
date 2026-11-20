@@ -1022,6 +1022,41 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         notify();
         return 0;
     }
+    if (command == unsigned(wire::Control::direct_complete)) {
+        if (address) return -TU_EINVAL;
+        bindings.wake();
+        return 0;
+    }
+    if (command == unsigned(wire::Control::readiness)) {
+        // No datagram is transferred. Snapshot only the contiguous state fields
+        // of the v1 envelope and preserve sequence-only wakeups for RPC retries.
+        struct State { uint64_t ready, endpoint, sequence, reserved; } state;
+        constexpr auto offset = offsetof(wire::Message, readiness);
+        static_assert(offset + sizeof(State) == offsetof(wire::Message, data));
+        if (address > UINTPTR_MAX - offset ||
+            !user::copy_from(*process.space, &state, address + offset, sizeof(state)))
+            return -TU_EFAULT;
+        if (state.reserved || state.ready & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
+            return -TU_EINVAL;
+        ipc::PollSource* source = nullptr;
+        {
+            LockedIrq guard(lock);
+            if (!provider(process.incarnation)) return -TU_EIO;
+            for (auto& e : endpoints) {
+                if (!e.used || e.provider != process.incarnation || e.remote != state.endpoint)
+                    continue;
+                if (state.sequence <= e.ready_sequence) return 0;
+                e.ready = state.ready;
+                e.ready_sequence = state.sequence;
+                source = &e.poll; // Published segments live for the kernel lifetime.
+                break;
+            }
+        }
+        if (!source) return -TU_ENOENT;
+        events.wake_all();
+        source->notify();
+        return 0;
+    }
     if (command > unsigned(wire::Control::readiness))
         return -TU_EINVAL;
     Buffer storage;
@@ -1098,68 +1133,53 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             return -TU_EIO;
         if (m.reserved || m.readiness & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
             return -TU_EINVAL;
-        if (command == unsigned(wire::Control::readiness)) {
-            bool found = false;
-            for (auto& e : endpoints)
-                if (e.used && e.provider == process.incarnation && e.remote == m.state_endpoint) {
-                    if (m.state_sequence > e.ready_sequence) {
-                        e.ready = m.readiness;
-                        e.ready_sequence = m.state_sequence;
+        Slot* found = nullptr;
+        for (auto& slot : slots)
+            if (slot.used && slot.fetched && !slot.done &&
+                slot.message.request.request == m.reply.request &&
+                slot.message.request.incarnation == process.incarnation) {
+                found = &slot;
+                break;
+            }
+        if (!found) {
+            bool released = false;
+            if (m.reply.operation == wire::Operation::release && !m.reply.error &&
+                m.reply.abi_version == wire::version &&
+                m.reply.incarnation == process.incarnation &&
+                m.reply.outcome == wire::Outcome::completed && !m.reply.token &&
+                !m.reply.result && !m.reply.payload_bytes)
+                for (auto& e : endpoints)
+                    if (e.used && e.releasing && !e.alive &&
+                        e.provider == process.incarnation && e.remote == m.reply.endpoint &&
+                        e.number == m.reply.cookie && e.release_request == m.reply.request) {
+                        e.used = false;
+                        released = true;
+                        break;
                     }
-                    found = true;
-                    break;
-                }
-            if (!found)
-                result = -TU_ENOENT;
+            if (!released)
+                result = -TU_EINVAL;
         } else {
-            Slot* found = nullptr;
-            for (auto& slot : slots)
-                if (slot.used && slot.fetched && !slot.done &&
-                    slot.message.request.request == m.reply.request &&
-                    slot.message.request.incarnation == process.incarnation) {
-                    found = &slot;
-                    break;
-                }
-            if (!found) {
-                bool released = false;
-                if (m.reply.operation == wire::Operation::release && !m.reply.error &&
-                    m.reply.abi_version == wire::version &&
-                    m.reply.incarnation == process.incarnation &&
-                    m.reply.outcome == wire::Outcome::completed && !m.reply.token &&
-                    !m.reply.result && !m.reply.payload_bytes)
-                    for (auto& e : endpoints)
-                        if (e.used && e.releasing && !e.alive &&
-                            e.provider == process.incarnation && e.remote == m.reply.endpoint &&
-                            e.number == m.reply.cookie && e.release_request == m.reply.request) {
-                            e.used = false;
-                            released = true;
-                            break;
-                        }
-                if (!released)
-                    result = -TU_EINVAL;
+            const auto& r = found->message.request;
+            if (m.reply.abi_version != wire::version || m.reply.operation != r.operation ||
+                m.reply.request != r.request || m.reply.endpoint != r.endpoint ||
+                m.reply.incarnation != r.incarnation || m.reply.cookie != r.cookie ||
+                m.reply.error > 4095 || m.reply.payload_bytes > wire::maximum_payload ||
+                unsigned(m.reply.outcome) < 1 || unsigned(m.reply.outcome) > 4) {
+                disconnect(process.incarnation);
+                result = -TU_EIO;
             } else {
-                const auto& r = found->message.request;
-                if (m.reply.abi_version != wire::version || m.reply.operation != r.operation ||
-                    m.reply.request != r.request || m.reply.endpoint != r.endpoint ||
-                    m.reply.incarnation != r.incarnation || m.reply.cookie != r.cookie ||
-                    m.reply.error > 4095 || m.reply.payload_bytes > wire::maximum_payload ||
-                    unsigned(m.reply.outcome) < 1 || unsigned(m.reply.outcome) > 4) {
-                    disconnect(process.incarnation);
-                    result = -TU_EIO;
-                } else {
-                    found->message.reply = m.reply;
-                    found->message.state_sequence = m.state_sequence;
-                    x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
-                    found->done = true;
-                    for (auto& e : endpoints)
-                        if (e.used && e.provider == process.incarnation && e.number == r.cookie) {
-                            if (m.state_sequence > e.ready_sequence) {
-                                e.ready = m.readiness;
-                                e.ready_sequence = m.state_sequence;
-                            }
-                            break;
+                found->message.reply = m.reply;
+                found->message.state_sequence = m.state_sequence;
+                x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
+                found->done = true;
+                for (auto& e : endpoints)
+                    if (e.used && e.provider == process.incarnation && e.number == r.cookie) {
+                        if (m.state_sequence > e.ready_sequence) {
+                            e.ready = m.readiness;
+                            e.ready_sequence = m.state_sequence;
                         }
-                }
+                        break;
+                    }
             }
         }
     }

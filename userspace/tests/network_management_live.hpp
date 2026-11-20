@@ -120,11 +120,16 @@ static void network_management_live(int scope) {
                   "owner budget live update and restore");
         }
     }
-    const unsigned receive_values[]{32767, 1048577, 32768, 65536, 262144, 65535};
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, "net.tcp.recv_window_max");
+    check(!tunix_network_management(reader, &tune) && tune.tuning.value == (32u << 20) &&
+              tune.tuning.maximum == (65535u << 14), "TCP receive autotune limits");
+    const auto maximum = unsigned(tune.tuning.value);
+    const unsigned receive_values[]{32767, maximum + 1, 32768, maximum, 65535};
     for (auto value : receive_values) {
         prepare_tune(TU_SYSCTL_WRITE, value);
         strcpy(tune.tuning.name, "net.tcp.recv_window");
-        if (value < 32768 || value > 1048576)
+        if (value < 32768 || value > maximum)
             check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
                   "TCP receive credit range");
         else

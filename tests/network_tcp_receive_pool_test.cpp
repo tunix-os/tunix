@@ -259,7 +259,39 @@ static void mailbox_race() {
     // Destructor drains late incoming chunks after the worker is joined.
 }
 
+// Grow a rotated ring across both the inline and second-level index
+// boundaries. Unavailable index backing must leave old payload intact.
+static void wide_window() {
+    constexpr unsigned high = 40u << 20;
+    using Wide = ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>;
+    static_assert(sizeof(Wide) < 1024);
+    ReceiveBudget budget(Wide::funding_chunks(high) * sizeof(ReceiveChunk));
+    ReceivePool pool(budget);
+    Wide r(pool);
+    r.reset(UINT32_MAX - 12000);
+    assert(!r.window_limit(65535));
+    pool.service(); pool.collect();
+    assert(r.window_limit(65535));
+    std::vector<uint8_t> data(65535, 0x5c);
+    assert(r.insert(r.next(), {data.data(), data.size()}, false));
+    assert(r.consume(17000));
+    assert(!r.grow(high));
+    pool.service(); pool.collect();
+    assert(r.grow(high));
+    const uint8_t byte = 0xaf;
+    assert(r.insert(r.next() + (36u << 20), {&byte, 1}, false));
+    assert(!r.shrink(65535));
+    assert(r.consume(48000));
+    uint8_t tail[535]{};
+    assert(r.copy(tail, sizeof(tail)) == sizeof(tail));
+    for (auto b : tail) assert(b == 0x5c);
+    r.reset(0);
+    assert(r.shrink(65535));
+    assert(pool.borrowed() == Wide::funding_chunks(65535));
+}
+
 int main() {
+    wide_window();
     exhausted_notifications();
     refill_accounting();
     byte_oracle();

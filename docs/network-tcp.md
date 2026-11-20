@@ -236,10 +236,19 @@ expanded connections from those expanded away from their listener owner.
 
 ## Receive credit and autosizing
 
-The default is a 65535-byte initial target, autosizing enabled, a 1-MiB growth
+The default is a 65535-byte initial target, autosizing enabled, a 32-MiB growth
 ceiling and a 64-MiB service-wide receive-pool budget. Scale selection follows
 the pinned FreeBSD `tcp_usrreq.c` loop and is frozen before the SYN. Initial raw
 SYN credit is at most 65535 bytes; subsequent growth needs no renegotiation.
+The desktop default follows current Linux's upper autotuning default. It limits
+payload credit; Linux's tcp_rmem limit counts socket memory. The runtime upper
+bound is the RFC 7323 wire maximum. The shared budget includes metadata and
+limits actual growth across sockets. Large rings borrow their pointer index
+from the same prefaulted pool. Small sockets keep the index inline.
+Linux 6.18 initializes its RAM-dependent autotuning maximum to at most 32 MiB.
+FreeBSD 15.0 sets its receive autosizing maximum to 8 MiB.
+[Linux TCP initialization](https://github.com/torvalds/linux/blob/v6.18/net/ipv4/tcp.c)
+and [FreeBSD TCP input](https://github.com/freebsd/freebsd-src/blob/releng/15.0/sys/netinet/tcp_input.c).
 SYN-cache entries retain their original local policy, peer options and funded
 initial credit through retries and promotion. Retransmitted handshakes cannot
 supply RTT samples; successful unambiguous active/passive handshakes can.
@@ -253,7 +262,8 @@ disables automatic recommendations. Growth is admitted only after backing is
 available; transient cache shortage retains existing credit and requests refill.
 
 `SO_RCVBUF` accepts positive targets up to the permitted ceiling and clamps tiny
-requests to 256 bytes, keeping the buffer above the scale quantum. Listener
+requests to 256 bytes. At handshake a small manual target also limits the
+negotiated shift so that at least one quantum fits. Listener
 settings are inherited at SYN admission. A setter cannot change an established
 scale or exceed its ceiling. Lower targets take effect gradually: queued bytes,
 out-of-order data, outstanding read offers and the highest previously advertised
@@ -312,7 +322,7 @@ Default changes affect future handshakes; existing scales/ceilings stay frozen.
 | Control | Default | Meaning |
 | --- | --- | --- |
 | `net.tcp.recv_window` | 65535 | Initial target; fixed target when autosizing is off; 32768 through current maximum |
-| `net.tcp.recv_window_max` | 1048576 | Future handshake ceiling, at least the initial target and at most 1 MiB |
+| `net.tcp.recv_window_max` | 33554432 | Future handshake ceiling, at least the initial target and at most 65535 × 16384 bytes |
 | `net.tcp.recv_autotune` | 1 | Enable automatic growth for future sockets without explicit receive settings |
 | `net.tcp.rx_pool_bytes` | 67108864 | Shared chunk budget; dynamic minimum covers owner reserves; maximum 1 GiB |
 

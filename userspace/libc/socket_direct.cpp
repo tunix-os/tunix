@@ -156,14 +156,18 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     }
     // Do not overwrite busy or the published sequence during preparation.
     memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
-           sizeof(prepared) - 8);
+           offsetof(wire::Request, data) - 8 + (sending ? count : 0));
+    request->peer6 = prepared.peer6;
     if (!Shared::opened(control))
         return unknown(control, __builtin_LINE());
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     if (!Shared::await(control, response, sequence))
         return unknown(control, __builtin_LINE());
     wire::Response result{};
-    memcpy(&result, response, sizeof(result));
+    memcpy(static_cast<void*>(&result), response, offsetof(wire::Response, data));
+    result.datagram6 = response->datagram6;
+    if (!sending && result.size <= count)
+        memcpy(result.data, response->data, result.size);
     if (!Shared::opened(control) || result.sequence != sequence ||
         __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) != sequence ||
         result.result < -4095 || result.reserved || result.identity != control->identity)
@@ -234,12 +238,12 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         copied = copy(header, &h, sizeof(h));
     if (!Shared::opened(control))
         return unknown(control, __builtin_LINE());
-    prepared = {};
+    memset(static_cast<void*>(&prepared), 0, offsetof(wire::Request, data));
     prepared.identity = control->identity;
     prepared.operation = copied ? wire::Operation::commit : wire::Operation::cancel;
     prepared.token = result.token;
     memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
-           sizeof(prepared) - 8);
+           offsetof(wire::Request, data) - 8);
     __atomic_store_n(&request->sequence, ++sequence, __ATOMIC_RELEASE);
     const bool acknowledged = Shared::await(control, response, sequence);
     const bool accepted =

@@ -39,6 +39,10 @@
 #include "sequence.hpp"
 
 namespace network::tcp {
+// Linux desktop autotuning default and RFC 7323's largest wire credit.
+inline constexpr unsigned default_receive_ceiling = 32u << 20;
+inline constexpr unsigned wire_receive_ceiling = 65535u << 14;
+
 /** Frozen handshake policy, independent of currently funded storage.
  * The initial raw SYN window fits 16 bits; ceiling selects the smallest scale
  * covering future growth, following FreeBSD tcp_usrreq request_r_scale. The
@@ -51,7 +55,7 @@ struct ReceivePolicy {
 
     bool valid() const {
         return initial && initial <= 65535 && ceiling >= initial &&
-               ceiling <= (65535u << 14) &&
+               ceiling <= wire_receive_ceiling &&
                (!target || (target >= initial && target <= ceiling)) && initial >= (1u << scale());
     }
 

@@ -54,7 +54,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     Transport transport;
     ReceiveBudget budget(40 * sizeof(ReceiveChunk));
     ReceivePool first_pool(budget), second_pool(budget);
-    using Receiver = std::conditional_t<Pooled, ReceiveBuffer<1048576, PooledReceiveStorage<>>,
+    using Receiver = std::conditional_t<Pooled, ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>,
                                         ReceiveBuffer<65536>>;
     using Streams = Server<Transport, 4, Receiver>;
     auto server = std::make_unique<Streams>(1, directory, transport, tokens,
@@ -85,7 +85,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     server->request(bind, 0);
     assert(!bind.reply.error);
     if constexpr (Manual) {
-        assert(server->receive_policy({65535, 1048576}));
+        assert(server->receive_policy({65535, default_receive_ceiling}));
         auto set = request(Op::set_option, id);
         set.request.argument[0] = 2;
         set.request.payload_bytes = 8;
@@ -108,7 +108,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
         set = request(Op::set_option, id);
         set.request.argument[0] = 2;
         set.request.payload_bytes = 8;
-        value = 98304;
+        value = 17u << 20;
         memcpy(set.data, &value, 8);
         server->request(set, 0);
         assert(!set.reply.error);
@@ -124,7 +124,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     syn_packet.header = {2000, 12345, 200, 0, 32768, 0, syn};
     if constexpr (Pooled) {
         auto& pool = distributed ? second_pool : first_pool;
-        assert(flow->receive_policy({65535, 1048576}));
+        assert(flow->receive_policy({65535, default_receive_ceiling}));
         // No SYN credit without funding. The requested refill goes only to this
         // owner's cache; a duplicate SYN can retry once it has arrived.
         flow->input(id, tuple, syn_packet, 1);
@@ -262,7 +262,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     flow->request(rcv, 12);
     uint64_t size = 0;
     memcpy(&size, rcv.data, sizeof(size));
-    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == (Manual ? 98304 : 65535));
+    assert(!rcv.reply.error && rcv.reply.payload_bytes == 8 && size == (Manual ? (17u << 20) : 65535u));
     auto snd = request(Op::get_option, child, 88);
     snd.request.argument[0] = 3;
     flow->request(snd, 12);
@@ -279,7 +279,7 @@ void cold_connect() {
     Transport transport;
     ReceiveBudget budget(5 * sizeof(ReceiveChunk));
     ReceivePool pool(budget);
-    using Receiver = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
+    using Receiver = ReceiveBuffer<(1u << 30), PooledReceiveStorage<>>;
     auto server = std::make_unique<Server<Transport, 4, Receiver>>(0, directory, transport, tokens, &pool);
     using Op = socket::Operation;
     auto create = request(Op::create); create.request.argument[0] = 1;
@@ -289,6 +289,16 @@ void cold_connect() {
     commit.request.argument[0] = create.reply.request;
     commit.request.argument[1] = create.reply.token;
     server->request(commit, 0);
+    // A tiny explicit buffer on a large-ceiling installation still admits
+    // the handshake and advertises its actual unscaled initial credit.
+    assert(server->receive_policy({65535, default_receive_ceiling}));
+    auto set = request(Op::set_option, id);
+    set.request.argument[0] = 2;
+    uint64_t tiny = 1;
+    set.request.payload_bytes = sizeof(tiny);
+    memcpy(set.data, &tiny, sizeof(tiny));
+    server->request(set, 0);
+    assert(!set.reply.error);
     socket::Address address{};
     write32(address.address, 0x7f000002); write16(address.port, 9000);
     auto connect = request(Op::connect, id);
@@ -303,6 +313,7 @@ void cold_connect() {
     connect = request(Op::connect, id); connect.request.payload_bytes = sizeof(address);
     memcpy(connect.data, &address, sizeof(address)); server->request(connect, 2);
     assert(connect.reply.error == EINPROGRESS && transport.packets.size() == 1);
+    assert(transport.packets.front().window == 256);
     server->clear();
     assert(!pool.borrowed());
 }

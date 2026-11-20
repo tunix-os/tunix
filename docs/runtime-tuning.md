@@ -70,7 +70,7 @@ authorized caller explicitly reapplies policy.
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
 | `net.tcp.recv_window` | 65535; 32768 through current ceiling | Future handshake target; fixed when autosizing is off |
-| `net.tcp.recv_window_max` | 1048576 bytes | Future handshake growth ceiling; existing scales/ceilings stay frozen |
+| `net.tcp.recv_window_max` | 32 MiB; up to 65535 × 16384 bytes | Future handshake growth ceiling; existing scales/ceilings stay frozen |
 | `net.tcp.recv_autotune` | 1; 0–1 | FreeBSD-derived automatic receive growth for future sockets without explicit sizing |
 | `net.tcp.rx_pool_bytes` | 67108864; dynamic minimum through 1 GiB | Shared receive allocation budget; reduction retains existing/in-flight credit |
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
@@ -202,7 +202,8 @@ Read-only `net.profile_*` counters are cumulative until provider restart; compar
 before/after samples around a transfer. Counters cover turns, clock calls, NIC
 RX/TX frames, kick attempts, received hints and waits. Stage counters ending in
 `_ticks` measure control/cross-owner work, NIC transport, direct socket dispatch,
-maintenance and waiting. `net.profile_clock_ticks` is nested within those stages,
+maintenance and waiting. Direct completion wake and ordered readiness publication have
+separate call and nested elapsed-tick counters. `net.profile_clock_ticks` is nested within those stages,
 not an additional phase.
 
 Timestamps use ordered TSC reads. They measure elapsed time including interrupts

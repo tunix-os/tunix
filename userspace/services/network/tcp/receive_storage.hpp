@@ -111,11 +111,52 @@ public:
  * Maximum is a credit ceiling, not a per-connection payload preallocation.
  * Presence bits accompany chunks through rotation; released prefixes are cleared
  * before reuse. No pointer into the backing may escape a receive copy operation. */
-template <unsigned Maximum = 1048576> class PooledReceiveStorage {
+template <unsigned Maximum = (1u << 30)> class PooledReceiveStorage {
     static constexpr unsigned chunk_bytes = ReceiveChunk::bytes;
     static constexpr unsigned slots = (Maximum + chunk_bytes - 1) / chunk_bytes + 1;
     ReceivePool& pool_;
-    ReceiveChunk* chunks_[slots]{};
+    // Ordinary sockets stay entirely inline. Larger rings borrow index blocks
+    // from the same prefaulted, budgeted pool as their payload. No allocation
+    // or maximum-window scratch array is needed on a packet owner's stack.
+    static constexpr unsigned local_slots = slots < 65 ? slots : 65;
+    static constexpr unsigned entries = chunk_bytes / sizeof(ReceiveChunk*);
+    static constexpr unsigned index_count(unsigned n) {
+        return n <= local_slots ? 0 : (n - local_slots + entries - 1) / entries;
+    }
+    ReceiveChunk* local_[local_slots]{};
+    ReceiveChunk* indices_[index_count(slots) ? index_count(slots) : 1]{};
+
+    ReceiveChunk* at(unsigned n) const {
+        if (n < local_slots) return local_[n];
+        n -= local_slots;
+        ReceiveChunk* p;
+        memcpy(&p, indices_[n / entries]->data + (n % entries) * sizeof(p), sizeof(p));
+        return p;
+    }
+
+    void set(unsigned n, ReceiveChunk* p) {
+        if (n < local_slots) local_[n] = p;
+        else {
+            n -= local_slots;
+            memcpy(indices_[n / entries]->data + (n % entries) * sizeof(p), &p, sizeof(p));
+        }
+    }
+
+    void reverse(unsigned begin, unsigned end) {
+        while (begin < end && begin < --end) {
+            auto* p = at(begin);
+            set(begin++, at(end));
+            set(end, p);
+        }
+    }
+
+    void linearize() {
+        if (!first_) return;
+        reverse(0, first_);
+        reverse(first_, count_);
+        reverse(0, count_);
+        first_ = 0;
+    }
     unsigned count_{}, first_{}, head_{};
 
     static ReceivePool& checked_pool(ReceivePool* pool) {
@@ -124,8 +165,8 @@ template <unsigned Maximum = 1048576> class PooledReceiveStorage {
     }
 
     ReceiveChunk& chunk(unsigned offset) const {
-        const unsigned index = (first_ + (head_ + offset) / chunk_bytes) % count_;
-        return *chunks_[index];
+        const unsigned index = first_ + (head_ + offset) / chunk_bytes;
+        return *at(index < count_ ? index : index - count_);
     }
 
 public:
@@ -133,65 +174,62 @@ public:
     explicit PooledReceiveStorage(ReceivePool& pool) : pool_(pool) {}
     explicit PooledReceiveStorage(ReceivePool* pool) : pool_(checked_pool(pool)) {}
     ~PooledReceiveStorage() {
-        for (unsigned i = 0; i < count_; ++i)
-            pool_.give(chunks_[i]);
+        trim(0);
     }
     PooledReceiveStorage(const PooledReceiveStorage&) = delete;
     PooledReceiveStorage& operator=(const PooledReceiveStorage&) = delete;
 
     static constexpr unsigned funding_chunks(unsigned bytes) {
+        const auto n = data_chunks(bytes);
+        return n + index_count(n);
+    }
+
+    static constexpr unsigned data_chunks(unsigned bytes) {
         return bytes ? (bytes + chunk_bytes - 1) / chunk_bytes + 1 : 0;
     }
 
-    /// Atomic funding: an unsuccessful request retains the old layout/credit.
+    /// All index and payload backing must be available before growth starts.
     bool reserve(unsigned bytes) {
-        if (bytes > Maximum)
-            return false;
-        const unsigned needed = funding_chunks(bytes);
-        if (needed <= count_)
-            return true;
-        if (needed - count_ > pool_.cached()) {
-            pool_.request(needed - count_ - pool_.cached());
+        if (bytes > Maximum) return false;
+        const unsigned needed = data_chunks(bytes);
+        if (needed <= count_) return true;
+        const unsigned extra = needed - count_ + index_count(needed) - index_count(count_);
+        if (extra > pool_.cached()) {
+            pool_.request(extra - pool_.cached());
             return false;
         }
-        ReceiveChunk* ordered[slots];
-        for (unsigned i = 0; i < count_; ++i)
-            ordered[i] = chunks_[(first_ + i) % count_];
-        for (unsigned i = count_; i < needed; ++i) {
-            ordered[i] = pool_.take();
-            if (!ordered[i]) __builtin_trap(); // Cached count is owner-private.
-        }
-        memcpy(chunks_, ordered, needed * sizeof(*chunks_));
-        count_ = needed;
-        first_ = 0;
+        linearize();
+        for (unsigned i = index_count(count_); i < index_count(needed); ++i)
+            indices_[i] = pool_.take();
+        while (count_ < needed)
+            set(count_++, pool_.take());
         return true;
     }
 
     /// Caller proves the removed extent has no queued bytes or old credit.
     void trim(unsigned bytes) {
-        const auto needed = funding_chunks(bytes);
+        const auto needed = data_chunks(bytes);
         if (needed >= count_) return;
-        ReceiveChunk* ordered[slots];
-        for (unsigned i = 0; i < count_; ++i)
-            ordered[i] = chunks_[(first_ + i) % count_];
-        for (unsigned i = needed; i < count_; ++i)
-            pool_.give(ordered[i]);
-        memcpy(chunks_, ordered, needed * sizeof(*chunks_));
-        count_ = needed;
-        first_ = 0;
+        const auto old_indices = index_count(count_);
+        if (needed) linearize();
+        while (count_ > needed)
+            pool_.give(at(--count_));
+        for (unsigned i = index_count(needed); i < old_indices; ++i)
+            pool_.give(indices_[i]);
+        if (!needed) head_ = first_ = 0;
     }
 
     void reset() {
         for (unsigned i = 0; i < count_; ++i)
-            memset(chunks_[i]->present, 0, sizeof(chunks_[i]->present));
+            memset(at(i)->present, 0, sizeof(ReceiveChunk::present));
         head_ = first_ = 0;
     }
 
     void advance(unsigned bytes) {
         while (bytes >= chunk_bytes - head_) {
             bytes -= chunk_bytes - head_;
-            memset(chunks_[first_]->present, 0, sizeof(chunks_[first_]->present));
-            first_ = (first_ + 1) % count_;
+            memset(at(first_)->present, 0, sizeof(ReceiveChunk::present));
+            if (++first_ == count_) first_ = 0;
             head_ = 0;
         }
         head_ += bytes;

@@ -127,7 +127,8 @@ enum class Control : unsigned {
     management_request,
     resolver_start, ///< Unprivileged lookup handle through the selected network context.
     families,       ///< Read configured non-loopback families in the selected context.
-    publish_families ///< Exact signed provider publishes its configured family mask.
+    publish_families, ///< Exact signed provider publishes its configured family mask.
+    direct_complete   ///< Response sequences are published; wake shared-I/O waiters.
 };
 
 struct Message {

@@ -125,7 +125,13 @@ class Server {
         const auto target = override ? override : receive_window_;
         // An explicit socket setting admitted earlier survives a later reduction
         // of the default ceiling. The service hard maximum remains unchanged.
-        const auto ceiling = target > receive_ceiling_ ? target : receive_ceiling_;
+        auto ceiling = target > receive_ceiling_ ? target : receive_ceiling_;
+        // Even a tiny manual receive buffer must represent at least one scaled
+        // quantum. A later policy increase cannot invalidate a listener override.
+        if (target < (1u << 14)) {
+            const unsigned quantum = 1u << (31u - unsigned(__builtin_clz(target)));
+            if (ceiling > 65535u * quantum) ceiling = 65535u * quantum;
+        }
         return {target < 65535 ? target : 65535, ceiling, target,
                 !override && receive_autotune_, override != 0};
     }
@@ -558,8 +564,6 @@ public:
                     value = unsigned(requested);
                     if (option == 2) {
                         // Like other UNIX stacks, clamp tiny socket requests.
-                        // This also keeps every advertised window above the
-                        // largest quantum of our 1-MiB handshake ceiling.
                         if (value && value < 256) value = 256;
                         if (!requested || requested > receive_ceiling_ ||
                             (s->connection && !s->tcp().configure_receive(value, false)))
@@ -658,7 +662,7 @@ public:
                 if (!child)
                     return;
                 child->binding.tuple = tuple;
-                const unsigned policy = entry->ticket.policy();
+                const auto policy = entry->ticket.policy();
                 child->keepalive = policy & (1u << 8);
                 child->nodelay = policy & (1u << 9);
                 child->binding.reuse = policy & (1u << 10);

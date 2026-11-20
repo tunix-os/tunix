@@ -25,6 +25,10 @@ enum Metric : unsigned {
     rx_batches,
     rx_credit_batches,
     tx_pressure,
+    direct_wakes,
+    direct_wake_ticks,
+    readiness_calls,
+    readiness_ticks,
     count
 };
 
@@ -45,7 +49,11 @@ inline constexpr const char* names[count] = {"net.profile_turns",
                                              "net.profile_nic_wakes",
                                              "net.profile_rx_batches",
                                              "net.profile_rx_credit_batches",
-                                             "net.profile_tx_pressure"};
+                                             "net.profile_tx_pressure",
+                                             "net.profile_direct_wakes",
+                                             "net.profile_direct_wake_ticks",
+                                             "net.profile_readiness_calls",
+                                             "net.profile_readiness_ticks"};
 
 /** Storage indexed by Metric. Workers mutate local copies; dispatcher-visible
  * copies publish each scalar atomically at the end of a completed turn. */
