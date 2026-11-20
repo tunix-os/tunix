@@ -7,9 +7,9 @@ namespace network::nic {
  * construction. No raw peer pointer or handle may establish this view by itself.
  * All calls use the same owner as Queue/Buffers. No callbacks, waits or allocation.
  */
-template <unsigned Entries, unsigned BufferCount> class Ring {
+class Ring {
 public:
-    using Ledger = Queue<Entries, BufferCount>;
+    using Ledger = Queue;
     enum class Poll { accepted, empty, pressure, closed, malformed };
 
     struct View {
@@ -37,7 +37,7 @@ public:
             return Poll::closed;
         uint64_t producer;
         if (!cursor(*view_.submit_producer, producer) ||
-            producer - observed_ > Entries - (observed_ - consumed_)) {
+            producer - observed_ > ledger_.capacity() - (observed_ - consumed_)) {
             ledger_.close();
             return Poll::malformed;
         }
@@ -52,8 +52,8 @@ public:
         Submission request;
         // Byte atomics make the host race harness well-defined even when a
         // hostile producer mutates a published record. Only this copy is parsed.
-        const auto* from =
-            reinterpret_cast<const uint8_t*>(&view_.submissions[consumed_ & (Entries - 1)]);
+        const auto* from = reinterpret_cast<const uint8_t*>(
+            &view_.submissions[consumed_ & (ledger_.capacity() - 1)]);
         auto* to = reinterpret_cast<uint8_t*>(&request);
         for (unsigned i = 0; i < sizeof(request); ++i)
             to[i] = __atomic_load_n(from + i, __ATOMIC_RELAXED);
@@ -112,7 +112,7 @@ private:
     void publish(const Completion& result, uint64_t next) {
         // The ledger reserved this CQ slot before accepting the request. A peer
         // changing its cursor cannot make us overwrite any unacknowledged slot.
-        view_.completions[published_ & (Entries - 1)] = result;
+        view_.completions[published_ & (ledger_.capacity() - 1)] = result;
         published_ = next;
         __atomic_store_n(&view_.complete_producer->sequence, next, __ATOMIC_RELEASE);
     }

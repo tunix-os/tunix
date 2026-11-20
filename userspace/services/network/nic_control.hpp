@@ -15,6 +15,7 @@ public:
     struct Request {
         Control header{};
         Setup setup{};
+        Bank bank{};
         RegisterBuffer buffer{};
         Cancel cancel{};
     };
@@ -48,6 +49,11 @@ public:
             payload = sizeof(Setup);
             expected_handles = 0; // Components are already bound by kernel enrollment.
             break;
+        case ControlOperation::register_bank:
+        case ControlOperation::unregister_bank:
+            payload = sizeof(Bank);
+            expected_handles = header.operation == ControlOperation::register_bank;
+            break;
         case ControlOperation::register_buffer:
             payload = sizeof(RegisterBuffer);
             expected_handles = 1;
@@ -69,6 +75,12 @@ public:
             return fail();
         const auto* body = static_cast<const uint8_t*>(snapshot) + sizeof(Control);
         switch (header.operation) {
+        case ControlOperation::register_bank:
+        case ControlOperation::unregister_bank:
+            memcpy(&result.bank, body, sizeof(Bank));
+            if (!result.bank.first || !result.bank.count)
+                return fail();
+            break;
         case ControlOperation::setup:
             memcpy(&result.setup, body, sizeof(Setup));
             if (result.setup.reserved || (result.setup.features & ~shared_notifications) ||

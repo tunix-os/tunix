@@ -8,7 +8,8 @@ using namespace network::nic;
 tunix_nic_queue mapping{};
 uint8_t* buffers[4]{};
 unsigned buffer_calls{};
-unsigned direction = 1;
+unsigned direction = 1, entries = 16;
+uint64_t forced_identity{};
 }
 
 // The host transport fixture does not park a guest task. Wake-count/race and
@@ -26,14 +27,15 @@ extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* valu
             errno = EPERM;
             return -1;
         }
-        value->entries = 16;
+        value->entries = entries;
         value->direction = direction;
         value->driver = 7;
-        for (auto& address : value->mapping) {
+        for (unsigned i = 0; i < 6; ++i) {
+            const unsigned bytes = (i == 0 || i == 3) && entries > 64 ? entries * 64 : 4096;
             auto* data =
-                mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             assert(data != MAP_FAILED);
-            address = uintptr_t(data);
+            value->mapping[i] = uintptr_t(data);
         }
         mapping = *value;
         return 0;
@@ -46,7 +48,7 @@ extern "C" int tunix_nic_queue_control(unsigned operation, tunix_nic_queue* valu
         memset(data, int(buffer_calls + 1), 4096);
         buffers[buffer_calls++] = static_cast<uint8_t*>(data);
         value->mapping[0] = uintptr_t(data);
-        value->identity = buffer_calls;
+        value->identity = forced_identity ? forced_identity : buffer_calls;
         value->entries = 4096;
         return 0;
     }
@@ -179,6 +181,45 @@ int main(int argc, char**) {
     assert(server.tick(engine, saturated) && !rx[1].status && server.dropped == 1);
     reply(0);
     server.retired();
+    // Whole banks are a separate enrollment mode. Overlaps and failed removal
+    // keep the original mapping live until both the lease and its CQ credit retire.
+    entries = 128;
+    sequence = buffer_calls = 0;
+    const Setup bank_setup{entries, 2, 1514, entries, 0, 0};
+    command(ControlOperation::setup, &bank_setup, sizeof(bank_setup));
+    reply(0);
+    const Bank first{1, 2}, next{3, 2}, wrong{1, 4};
+    command(ControlOperation::register_bank, &wrong, sizeof(wrong), 1);
+    reply(EINVAL); // Four slots do not fit the transferred page.
+    forced_identity = 19;
+    command(ControlOperation::register_bank, &first, sizeof(first), 1);
+    reply(0);
+    command(ControlOperation::register_bank, &next, sizeof(next), 1);
+    reply(EEXIST);
+    command(ControlOperation::register_buffer, &rx_buffer, sizeof(rx_buffer), 1);
+    reply(EINVAL);
+    submissions = reinterpret_cast<Submission*>(mapping.mapping[0]);
+    submissions[0] = {1, 1, 1, 2, 0, 1514, Operation::receive_post, 0, {}};
+    reinterpret_cast<Cursor*>(mapping.mapping[1])->sequence = 1;
+    assert(server.tick(engine, saturated));
+    command(ControlOperation::unregister_bank, &first, sizeof(first));
+    reply(EBUSY);
+    const Cancel stop{1, 0};
+    command(ControlOperation::cancel, &stop, sizeof(stop));
+    reply(0);
+    command(ControlOperation::unregister_bank, &first, sizeof(first));
+    reply(EBUSY);
+    reinterpret_cast<Cursor*>(mapping.mapping[5])->sequence = 1;
+    assert(server.tick(engine, saturated));
+    command(ControlOperation::unregister_bank, &first, sizeof(first));
+    reply(0);
+    forced_identity = 20;
+    command(ControlOperation::register_bank, &first, sizeof(first), 1);
+    reply(0);
+    command(ControlOperation::close, nullptr, 0);
+    assert(server.tick(engine, saturated));
+    reply(0);
+    assert(!server.active());
     close(sockets[0]);
     close(sockets[1]);
     puts(

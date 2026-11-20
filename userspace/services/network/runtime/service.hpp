@@ -795,8 +795,11 @@ class Runtime {
         void publish_tcp(unsigned owner, TcpInput& batch, internet::Bytes bytes) {
             batch.packet = pool.create(bytes.data, bytes.size);
             if (!batch.packet || !runtime.tcp_input_[index][owner].push(batch)) {
-                if (profile::active)
+                if (profile::active) {
                     profile_local.values[profile::tcp_handoff_drops] += batch.count;
+                    const auto cause = batch.packet ? profile::tcp_drop_lane : profile::tcp_drop_pool;
+                    profile_local.values[cause] += batch.count;
+                }
                 return;
             }
             hint(owner);
@@ -812,7 +815,10 @@ class Runtime {
         void enqueue_tcp(unsigned owner, TcpInput& delivery, internet::Bytes bytes) {
             if (bytes.size > sizeof(building_bytes)) {
                 // The immutable packet pool admits at most one slot per handoff.
-                if (profile::active) ++profile_local.values[profile::tcp_handoff_drops];
+                if (profile::active) {
+                    ++profile_local.values[profile::tcp_handoff_drops];
+                    ++profile_local.values[profile::tcp_drop_size];
+                }
                 return;
             }
             if (!receiving_batch) {
@@ -1838,6 +1844,9 @@ class Runtime {
                         for (const auto& link : links)
                             if (link.dhcp_enabled && link.dhcp.deadline() < deadline)
                                 deadline = link.dhcp.deadline();
+                    for (const auto& link : links)
+                        if (link.transport && link.transport->deadline() < deadline)
+                            deadline = link.transport->deadline();
                     if (!deadline)
                         continue; // Local packet created behind this turn's scan.
                     const auto now = nic::Client::now();
@@ -1932,7 +1941,7 @@ class Runtime {
     unsigned ack_delay_us_ = 20000;
     bool coalesce_windows_ = true;
     bool profile_enabled_{}; // Opt-in measurement; ordinary packet paths do not read TSC.
-    unsigned rx_credits_ = 8, tx_credits_ = 4;
+    unsigned rx_credits_ = 0, tx_credits_ = 4;
     unsigned receive_window_ = 65535, receive_max_ = tcp::default_receive_ceiling;
     bool receive_auto_ = true; // Qualified fixed-window/automatic N100 comparison.
     runtime::WorkSettings work_settings_;
@@ -2505,7 +2514,7 @@ class Runtime {
                 if ((!key && (!t.value || t.value > 64)) ||
                     ((key == 1 || key == windows_key) && t.value > 1) ||
                     (key == delay_key && t.value > 200000) ||
-                    ((key == rx_key || key == tx_key) && (!t.value || t.value > 16)) ||
+                    ((key == rx_key || key == tx_key) && ((!t.value && key == tx_key) || t.value > nic::max_entries)) ||
                     (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
                     (key == receive_max_key && (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
                     (key == receive_auto_key && t.value > 1) ||
@@ -2579,9 +2588,9 @@ class Runtime {
                 strcpy(t.unit, key == delay_key ? "us" : "bool");
             }
             if (key == rx_key || key == tx_key) {
-                t.minimum = 1;
-                t.maximum = 16;
-                t.initial = key == rx_key ? 8 : 4;
+                t.minimum = key == tx_key;
+                t.maximum = nic::max_entries;
+                t.initial = key == rx_key ? 0 : 4;
                 t.value = key == rx_key ? rx_credits_ : tx_credits_;
                 strcpy(t.name, key == rx_key ? "net.nic.rx_credits" : "net.nic.tx_credits");
                 strcpy(t.unit, "buffers");
@@ -2844,7 +2853,7 @@ public:
         // interface incarnation stamp, not a capability or a borrowed mapping.
         for (unsigned i = 0; i < count_; ++i) {
             nic::Client query;
-            if (!query.open(6 + i) || query.groups > worker_count_)
+            if (!query.open(6 + i, nullptr, 0, 0, nic::min_entries) || query.groups > worker_count_)
                 _exit(1);
             groups_[i] = query.groups;
             const auto identity = query.lanes[0].identity();

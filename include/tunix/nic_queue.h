@@ -5,6 +5,10 @@
 #pragma once
 #include <stdint.h>
 #define TUNIX_NIC_QUEUE_VERSION 1u
+/* Admitted v1 geometry; packet backing is charged independently per object. */
+#define TU_NIC_QUEUE_MIN_ENTRIES 16u
+#define TU_NIC_QUEUE_MAX_ENTRIES 4096u
+#define TU_NIC_BUFFER_MAX_BYTES 65536u
 #define TU_NIC_QUEUE_CREATE 1u
 #define TU_NIC_QUEUE_ATTACH 2u
 #define TU_NIC_QUEUE_RELEASE 3u

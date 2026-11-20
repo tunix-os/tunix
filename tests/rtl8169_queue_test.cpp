@@ -47,6 +47,13 @@ int main() {
     uint8_t packet[max_frame], received[max_frame + 16];
     for (unsigned i = 0; i < max_frame; ++i)
         packet[i] = uint8_t(i * 13);
+    assert(!q.rx_ready() && !q.rx_ready(true));
+    rx[0].command &= ~own;
+    assert(q.rx_ready() && !q.rx_ready(true));
+    rx[rx_descriptors - 1].command &= ~own;
+    assert(q.rx_ready(true));
+    rx[rx_descriptors - 1].command |= own;
+    rx[0].command |= own;
     using Result = raw_nic::rtl8169::Queue::Result;
     Result result{};
     assert(!q.reap(result));
@@ -74,11 +81,13 @@ int main() {
             memcpy(memory.data() + rx_buffers + i * buffer_bytes, packet, max_frame);
             rx[i].command = (i == rx_descriptors - 1 ? ring_end : 0) | first_fragment | last_fragment |
                             (max_frame + 4);
+            assert(q.rx_ready() && !q.rx_ready(true));
             memset(received, 0xcc, sizeof(received));
             unsigned length = 0;
             assert(q.receive(received, length) == raw_nic::rtl8169::Queue::Receive::frame);
             assert(length == max_frame && !memcmp(received, packet, length));
             assert(received[max_frame] == 0xcc && (rx[i].command & own));
+            assert(!q.rx_ready() && !q.rx_ready(true));
         }
     }
     // Wire errors get dropped/rearmed, rather than taking down a driver service.

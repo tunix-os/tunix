@@ -7,6 +7,12 @@ for example, a Ryzen 9950X, PCIe Gen 5 SSD and 64 GiB of DDR5-6000 RAM. It aims
 for scalability, performance, practical security and deliberate use of modern
 CPU extensions. It is not a mission-critical or maximum-assurance OS.
 
+Scale capacity with available resources and workload demand. Prefer per-owner
+allocation and accounted growth for queues and registries. Give each hard limit
+a concrete reason (hardware geometry, wire format, or an explicit resource
+budget), document exhaustion behavior and test above ordinary defaults. Bound
+work per turn separately so fairness continues to hold as capacity grows.
+
 Representative desktop and development guests start at 8 GiB of RAM. Smaller
 guests exercise deliberate cache pressure, compression and low-memory recovery.
 

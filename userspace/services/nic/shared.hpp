@@ -15,14 +15,15 @@ namespace raw_nic {
  * The outer dispatcher supplies IRQ/stop waits and retires the device on failure.
  */
 class Shared {
+    static constexpr unsigned scan_quantum = 16; // Fairness per turn, independent of lane depth.
     using Control = network::nic::Control;
     using Op = network::nic::ControlOperation;
     using Submission = network::nic::Submission;
-    using Ring = network::nic::Ring<16, 16>;
+    using Ring = network::nic::Ring;
 
     struct Lane {
         network::nic::Mappings mappings;
-        network::nic::Buffers<16> buffers;
+        network::nic::Buffers buffers;
         Ring::Ledger ledger;
         Ring ring;
         network::nic::ControlDecoder decoder;
@@ -33,15 +34,24 @@ class Shared {
             uint8_t* address{};
             uint64_t offset{}, extent{};
             uint32_t bytes{};
-        } memory[16];
+        };
+
+        network::nic::LaneArray<Buffer> memory;
 
         // Admission validates strictly increasing IDs. Its FIFO is already
         // the desired dispatch order. Only explicit cancellation searches it.
-        Submission queued[16]{};
-        unsigned head{}, count{}, in_flight{};
+        network::nic::LaneArray<Submission> queued;
+        unsigned head{}, count{}, in_flight{}, bank_slots{};
+        bool individual{}, bank_mode{};
 
-        Submission& at(unsigned n) { return queued[(head + n) % 16]; }
-        void pop() { head = (head + 1) % 16; --count; }
+        Submission& at(unsigned n) {
+            return queued[(head + n) & (queued.size() - 1)];
+        }
+
+        void pop() {
+            head = (head + 1) & (queued.size() - 1);
+            --count;
+        }
         bool remove(uint64_t id) {
             for (unsigned i = 0; i < count; ++i) {
                 if (at(i).request != id) continue;
@@ -57,17 +67,37 @@ class Shared {
         uint64_t fence{};
 
         Lane(network::nic::Mappings maps)
-            : mappings(maps), ledger(maps.identity(), network::nic::Operation(maps.value.direction),
-                                     max_frame, buffers),
+            : mappings(maps), buffers(maps.value.entries),
+              ledger(maps.identity(), network::nic::Operation(maps.value.direction), max_frame,
+                     buffers, maps.value.entries),
               ring(ledger, {maps.submissions(), maps.cursor(1), maps.cursor(2), maps.completions(),
                             maps.cursor(4), maps.cursor(5)}),
-              decoder(maps.identity()) {}
+              decoder(maps.identity()), memory(maps.value.entries), queued(maps.value.entries) {}
 
         Buffer* buffer(uint32_t id) {
+            if (id && memory[(id - 1) & (memory.size() - 1)].id == id)
+                return &memory[(id - 1) & (memory.size() - 1)];
             for (auto& b : memory)
                 if (b.id == id)
                     return &b;
             return nullptr;
+        }
+
+        // A dense bank owns its whole object. Enrollment cost follows mapped
+        // banks, even when thousands of packet slots are available or unfunded.
+        bool overlaps(uint64_t object, uint64_t offset, uint64_t end) const {
+            for (unsigned first = 0; first < bank_slots;) {
+                const auto& bank = memory[first];
+                if (bank.object == object)
+                    return true;
+                first += bank.bytes / network::nic::packet_stride;
+            }
+            if (individual)
+                for (const auto& b : memory)
+                    if (b.id && b.object == object && offset < b.offset + b.extent &&
+                        b.offset < end)
+                        return true;
+            return false;
         }
 
         bool busy() const {
@@ -76,7 +106,7 @@ class Shared {
 
         ~Lane() {
             for (auto& b : memory)
-                if (b.address)
+                if (b.bytes)
                     munmap(b.address, b.bytes);
             mappings.release();
         }
@@ -143,6 +173,8 @@ public:
     }
 
     uint64_t tx{}, rx{}, dropped{};
+    bool measure_rx{}; // Dispatcher enables with the root diagnostic request.
+    uint64_t rx_blocked{}, full_blocked{}, full_funded{}; // Atomic advisory scan counts.
     unsigned peak_tx{};
 
     bool flush(int fd) {
@@ -198,8 +230,10 @@ public:
                 respond(header, errno);
                 return true;
             }
-            if (maps.value.entries != 16 || maps.value.direction != header.identity.queue ||
-                maps.value.driver != instance_) {
+            if (maps.value.entries < network::nic::min_entries ||
+                maps.value.entries > network::nic::max_entries ||
+                (maps.value.entries & (maps.value.entries - 1)) ||
+                maps.value.direction != header.identity.queue || maps.value.driver != instance_) {
                 maps.release();
                 return false;
             }
@@ -210,6 +244,13 @@ public:
                 return true;
             }
             lane = new (storage) Lane(maps);
+            if (lane->ledger.closed() || !lane->memory.size() || !lane->queued.size()) {
+                lane->~Lane();
+                free(lane);
+                lane = nullptr;
+                respond(header, ENOMEM);
+                return true;
+            }
         }
         network::nic::ControlDecoder::Request request;
         if (!lane->decoder.decode(wire, bytes, count, request))
@@ -217,16 +258,85 @@ public:
         int error = 0;
         switch (header.operation) {
         case Op::setup:
-            if (!fresh || request.setup.entries != 16 ||
+            if (!fresh || request.setup.entries != lane->ledger.capacity() ||
                 request.setup.direction != lane->mappings.value.direction ||
-                request.setup.max_frame != max_frame || request.setup.max_buffers != 16 ||
-                lane->last)
+                request.setup.max_frame != max_frame ||
+                request.setup.max_buffers != lane->buffers.capacity() || lane->last)
                 return false;
             if (request.setup.features & network::nic::shared_notifications)
                 notification_.bind(lane->mappings.notice(2), lane->mappings.notice(1));
             break;
+        case Op::register_bank: {
+            const auto bank = request.bank;
+            if (lane->closing || lane->draining || lane->individual ||
+                bank.first != lane->bank_slots + 1 ||
+                bank.count > lane->memory.size() - lane->bank_slots) {
+                error = EINVAL;
+                break;
+            }
+            tunix_nic_queue map{TUNIX_NIC_QUEUE_VERSION,
+                                sizeof(map),
+                                handles[0],
+                                lane->mappings.value.direction,
+                                0,
+                                0,
+                                0,
+                                0,
+                                {}};
+            if (tunix_nic_queue_control(TU_NIC_BUFFER_MAP, &map)) {
+                error = errno;
+                break;
+            }
+            auto* base = reinterpret_cast<uint8_t*>(map.mapping[0]);
+            if (map.entries != uint64_t(bank.count) * network::nic::packet_stride)
+                error = EINVAL;
+            // A bank takes the whole object. Disallow aliases across directions
+            // and legacy registrations under the same authority.
+            for (auto* other : lanes_)
+                if (other && other->overlaps(map.identity, 0, map.entries))
+                    error = EEXIST;
+            if (error || !lane->buffers.add_bank(bank, map.direction, map.identity)) {
+                munmap(base, map.entries);
+                if (!error)
+                    error = EINVAL;
+                break;
+            }
+            for (unsigned i = 0; i < bank.count; ++i) {
+                const unsigned id = bank.first + i;
+                lane->memory[id - 1] = {id,
+                                        map.identity,
+                                        base,
+                                        size_t(i) * network::nic::packet_stride,
+                                        network::nic::packet_stride,
+                                        i ? 0u : map.entries};
+            }
+            lane->bank_slots += bank.count;
+            lane->bank_mode = true;
+            break;
+        }
+        case Op::unregister_bank: {
+            const auto bank = request.bank;
+            if (!bank.first || bank.first > lane->bank_slots ||
+                bank.count != lane->bank_slots - bank.first + 1) {
+                error = EINVAL;
+                break;
+            }
+            auto& first = lane->memory[bank.first - 1];
+            if (!first.bytes || first.bytes != size_t(bank.count) * network::nic::packet_stride) {
+                error = EINVAL;
+                break;
+            }
+            error = lane->buffers.remove_bank(bank);
+            if (!error) {
+                munmap(first.address, first.bytes);
+                for (unsigned i = bank.first - 1; i < lane->bank_slots; ++i)
+                    lane->memory[i] = {};
+                lane->bank_slots -= bank.count;
+            }
+            break;
+        }
         case Op::register_buffer: {
-            if (lane->closing || lane->draining || !request.buffer.extent ||
+            if (lane->bank_mode || lane->closing || lane->draining || !request.buffer.extent ||
                 request.buffer.access != lane->mappings.value.direction) {
                 error = EINVAL;
                 break;
@@ -245,19 +355,21 @@ public:
                 break;
             }
             auto* address = reinterpret_cast<uint8_t*>(mapping.mapping[0]);
-            for (auto* other : lanes_)
-                if (other)
-                    for (const auto& b : other->memory)
-                        if (b.id && b.object == mapping.identity &&
-                            request.buffer.offset < b.offset + b.extent &&
-                            b.offset < request.buffer.offset + request.buffer.extent)
-                            error = EEXIST;
+            const auto offset = request.buffer.offset;
+            if (offset > mapping.entries || request.buffer.extent > mapping.entries - offset)
+                error = EINVAL;
+            else
+                for (auto* other : lanes_)
+                    if (other &&
+                        other->overlaps(mapping.identity, offset, offset + request.buffer.extent))
+                        error = EEXIST;
             if (!error)
                 error = lane->buffers.add(request.buffer, mapping.identity, mapping.entries);
             if (error) {
                 munmap(address, mapping.entries);
                 break;
             }
+            lane->individual = true;
             for (auto& b : lane->memory)
                 if (!b.id) {
                     b = {request.buffer.buffer, mapping.identity,      address,
@@ -267,6 +379,10 @@ public:
             break;
         }
         case Op::unregister_buffer: {
+            if (lane->bank_mode) {
+                error = EINVAL; // A bank must be withdrawn as a unit.
+                break;
+            }
             error = lane->buffers.remove(request.buffer.buffer);
             if (!error) {
                 auto* b = lane->buffer(request.buffer.buffer);
@@ -326,7 +442,7 @@ public:
             if (!lane->ring.acknowledge())
                 return false;
             if (!lane->closing && !lane->sealed) {
-                for (unsigned budget = 0; budget < 16; ++budget) {
+                for (unsigned budget = 0; budget < scan_quantum; ++budget) {
                     if (lane->draining && lane->last == lane->fence)
                         break;
                     Submission submission;
@@ -335,10 +451,11 @@ public:
                         break;
                     if (state != Ring::Poll::accepted)
                         return false;
-                    if (lane->count == 16) return false;
+                    if (lane->count == lane->queued.size())
+                        return false;
                     lane->at(lane->count++) = submission;
                     lane->last = submission.request;
-                    saturated |= budget + 1 == 16;
+                    saturated |= budget + 1 == scan_quantum;
                 }
             }
             if (lane->closing) {
@@ -362,13 +479,23 @@ public:
                 }
             }
         }
-        for (unsigned budget = 0; budget < 16; ++budget) {
+        for (unsigned budget = 0; budget < scan_quantum; ++budget) {
             auto* lane = lanes_[1];
             auto* next = lane && !lane->closing && lane->count ? &lane->at(0) : nullptr;
             // A live consumer may temporarily exhaust its posted RX credits.
             // Keep completed frames in the private DMA ring until it reposts,
             // instead of draining and discarding the remainder of a TCP burst.
             // Absent/closing lanes still drain: peer loss cannot pin teardown.
+            if (lane && !lane->closing && !budget &&
+                __atomic_load_n(&measure_rx, __ATOMIC_RELAXED)) {
+                // Sample once after admitting posted credits, before descriptor
+                // recycling. Repeated scans can observe the same hardware burst.
+                if (!next && hardware.rx_ready())
+                    __atomic_fetch_add(&rx_blocked, uint64_t(1), __ATOMIC_RELAXED);
+                if (hardware.rx_ready(true))
+                    __atomic_fetch_add(next ? &full_funded : &full_blocked, uint64_t(1),
+                                       __ATOMIC_RELAXED);
+            }
             if (lane && !lane->closing && !next)
                 break;
             // The ledger already checked a full-frame span for this RX credit.
@@ -384,7 +511,7 @@ public:
                 break;
             if (received != HardwareQueue::Receive::frame)
                 return false;
-            saturated |= budget + 1 == 16;
+            saturated |= budget + 1 == scan_quantum;
             if (!next) {
                 ++dropped;
                 continue;

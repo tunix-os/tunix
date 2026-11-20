@@ -12,6 +12,9 @@ int main(int argc, char** argv) {
     const bool counters = argc == 2 && !strcmp(argv[1], "--counters");
     const bool statistics = argc == 2 && !strcmp(argv[1], "--stats");
     const bool moderation = (argc == 2 || argc == 3) && !strcmp(argv[1], "--moderation");
+    const bool pressure = (argc == 2 || argc == 3) && !strcmp(argv[1], "--rx-pressure");
+    if (pressure && argc == 3 && strcmp(argv[2], "on") && strcmp(argv[2], "off"))
+        return 2;
     const bool setting = moderation && argc == 3;
     unsigned register_value = 0;
     if (setting) {
@@ -21,8 +24,8 @@ int main(int argc, char** argv) {
             return 2;
         register_value = unsigned(value);
     }
-    if (argc > 1 && !statistics && !moderation && !counters) {
-        fputs("usage: nic-info [--stats | --counters | --moderation [RAW16]]\n", stderr);
+    if (argc > 1 && !statistics && !moderation && !counters && !pressure) {
+        fputs("usage: nic-info [--stats | --counters | --rx-pressure [on|off] | --moderation [RAW16]]\n", stderr);
         return 2;
     }
     // This inherited directory conveys connection rights only. No global name,
@@ -49,12 +52,16 @@ int main(int argc, char** argv) {
     }
     ucred peer{};
     socklen_t size = sizeof(peer);
-    const unsigned payload = counters ? 24 : moderation ? 2 : statistics ? 48 : 8;
+    const unsigned payload = (counters || pressure) ? 24 : moderation ? 2 : statistics ? 48 : 8;
     uint8_t message[raw_nic::header_size + 48];
-    const auto operation = counters ? raw_nic::counters : moderation   ? raw_nic::moderation
+    const auto operation = pressure ? raw_nic::rx_pressure : counters ? raw_nic::counters : moderation   ? raw_nic::moderation
                            : statistics ? raw_nic::statistics
                                         : raw_nic::info;
     raw_nic::Header header{operation, endpoint.instance, 1, setting ? 2u : 0u, 0};
+    if (pressure && argc == 3) {
+        header.bytes = 1;
+        message[raw_nic::header_size] = !strcmp(argv[2], "on");
+    }
     if (setting)
         raw_nic::put(message + raw_nic::header_size, register_value, 2);
     raw_nic::encode(message, header);
@@ -79,6 +86,13 @@ int main(int argc, char** argv) {
         puts(setting ? "nic-info: configuration outcome unknown; query --moderation before retrying"
                      : "nic-info: unavailable or invalid service reply");
         return 1;
+    }
+    if (pressure) {
+        const auto* data = message + raw_nic::header_size;
+        printf("RX scans queued-without-credit=%llu full-without-credit=%llu full-with-credit=%llu\n",
+               (unsigned long long)raw_nic::get(data, 8), (unsigned long long)raw_nic::get(data + 8, 8),
+               (unsigned long long)raw_nic::get(data + 16, 8));
+        return 0;
     }
     if (counters) {
         const auto* data = message + raw_nic::header_size;

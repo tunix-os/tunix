@@ -12,8 +12,8 @@ namespace network::nic {
 struct Mappings {
     tunix_nic_queue value{};
 
-    int create(int scope, unsigned direction) {
-        value = {TUNIX_NIC_QUEUE_VERSION, sizeof(value), scope, direction, 16, 0, 0, 0, {}};
+    int create(int scope, unsigned direction, unsigned entries = min_entries) {
+        value = {TUNIX_NIC_QUEUE_VERSION, sizeof(value), scope, direction, entries, 0, 0, 0, {}};
         const int result = tunix_nic_queue_control(TU_NIC_QUEUE_CREATE, &value);
         if (result)
             value = {}; // A failed copyout may have written only a prefix.

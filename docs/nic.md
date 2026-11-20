@@ -163,14 +163,14 @@ PS/2 input. Use `IOMMU_TEST_VENDOR=amd` or `intel` and run VMs sequentially.
 
 ## Protected shared transport
 
-The signed `network-srv` (role 8, UID/GID 7) receives one or two NIC scopes through
-`START_NETWORK`. It creates one owner thread per interface; each NIC retains a
-separate driver process, DMA domain and private arena. Normal init does not start
-this service yet. The current executable qualifies the transport and accepts
-supervisor attachment probes; Internet protocols and socket policy start in N3.
+Init launches signed `network-srv` (role 8, UID/GID 7) with its NIC scopes
+through `START_NETWORK`. Each admitted queue pair has one network owner and
+one driver owner. Each NIC retains a separate driver process, DMA domain and
+private arena. Without an admitted NIC the network service provides loopback.
 
-The driver implements 16-entry TX and RX SQ/CQ lanes, up to 16 registered intervals
-per lane, and four outstanding hardware TX descriptors. Ring and cancellation
+TX and RX SQ/CQ depth is negotiated separately. Drivers and clients allocate
+private ledgers to the enrolled geometry. The network owner funds packet storage
+in banks as demand grows; hardware descriptor depth is device-specific. Ring and cancellation
 records are defined in `userspace/services/network/nic_contract.hpp`; the reusable
 client, mappings and owner ledger live beside it. Driver control/packet dispatch
 is in `userspace/services/nic/shared.hpp`. No per-packet allocation or central
@@ -310,8 +310,9 @@ must finish before backing reuse; unknown completion retains the full grant.
 
 `NIC_QUEUE_PAIRS=1|2|4|8|16` bounds compiled backing. Negotiation takes the smaller
 of that bound and the device's actual maximum. A single remapped MSI-X route
-wakes the dispatcher, which publishes advisory events to persistent affined
-pair workers. Each pair has 16 RX and 16 TX entries with private 2048-byte buffers.
+wakes the dispatcher, which publishes advisory events to scheduler-managed
+pair workers. Each private virtqueue has 16 descriptors with 2048-byte packet buffers.
+The shared network/driver SQ and CQ have their own negotiated depth.
 No checksum/GSO/RSS offload is negotiated. RX snapshots precede descriptor repost;
 short valid frames are zero-padded to the common 60-byte Ethernet contract.
 

@@ -26,9 +26,10 @@ terminal CQE; failed validation that destroys framing instead closes the queue.
 
 Registration fixes buffer object, extent, access direction and attachment. SQEs
 carry only registered IDs and checked offset/length ranges. A lease cannot be in
-flight twice. The initial profile requires strictly increasing nonzero buffer IDs per attachment
-and lease IDs per queue. IDs never repeat; exhaustion requires
-a fresh admitted attachment after retirement. An SQ producer relinquishes byte
+flight twice. Individual registration requires strictly increasing nonzero buffer IDs.
+Dense banks instead occupy consecutive slots. An acknowledged whole-tail bank
+withdrawal allows its slots to be backed again. Request and lease IDs increase
+across every such replacement. An SQ producer relinquishes byte
 access when publishing, including before the driver has consumed the record.
 
 TX length is one whole frame within negotiated bounds. Initial RX posting requires
@@ -47,8 +48,7 @@ offload metadata requires negotiated capabilities and a versioned extension.
 ## Queue pressure, cancellation and loss
 
 Full completion capacity stops admission, never overwrites unread CQEs. Posted RX
-requests have reserved terminal capacity; no RX credit means count/drop incoming
-frames while continuing TX/control work. Fair work budgets prevent RX flood from
+requests have reserved terminal capacity; while a live lane lacks credit, leave frames in its finite hardware ring and continue TX/control work. Fair work budgets prevent RX flood from
 starving timers or retirement. Completion order may differ from submission order;
 per-flow transmit enqueue ordering is separately maintained by the owner.
 
@@ -72,7 +72,10 @@ full CQ, RX starvation, cancellation/completion races and peer loss. These cases
 use the N2 private queue state machine and ring adapter in `nic_queue.hpp` and
 `nic_ring.hpp`; `nic_control.hpp` decodes private control snapshots. Host and native
 fixtures qualify these primitives. Kernel enrollment, delegation and real shared NIC traffic are qualified separately
-by `test-nic-multi[-uefi]`; layout assertions alone are not protocol qualification.
+by `test-nic-multi[-uefi]`. Its Internet fixture enrolls a 128-entry ring,
+funds 128 RX slots, withdraws idle posts down to eight, then grows to 64 before
+retirement. The host ledger test fills 4,096 entries and reuses withdrawn slots
+after CQ consumption.
 
 ## Control records and admission
 
@@ -92,6 +95,8 @@ exchanging setup records. No caller-provided shared object can replace a queue p
 | SETUP | Setup / no handles | Exact kernel-enrolled six-component bundle attached through the authenticated transport |
 | REGISTER_BUFFER | RegisterBuffer / one shared object | New nonzero ID and checked nonempty interval registered for the queue direction |
 | UNREGISTER_BUFFER | RegisterBuffer with only buffer nonzero / none | No in-flight lease or queued terminal result references it; otherwise EBUSY |
+| REGISTER_BANK | Bank / one fixed shared object | Append consecutive 2048-byte slots covering exactly one distinct object; direction fixes mapping rights |
+| UNREGISTER_BANK | Bank / none | Remove one complete tail bank after all leases and CQ references retire |
 | CANCEL | Cancel / none | Exact live target selected before commitment; target CQE will carry ECANCELED |
 | DRAIN | Cancel with target_request=last published data request / none | Admission sealed at that fence; all admitted work through fence has terminal results and device access ended |
 | CLOSE | empty / none | Admission sealed, queued work cancelled where possible, CPU/device access retired |
@@ -128,10 +133,13 @@ retirement failure: report EIO through control lifetime and retain uncertain bac
 not a successful close acknowledgment. Safe retirement may reclaim data results
 without individual CQ delivery only after the closed incarnation is observable.
 
-The initial driver profile implements 16 entries per lane, 16 registrations per
-lane, 60–1514-byte frames and four outstanding TX descriptors. The generic wire
-capacity bounds do not promise larger live hardware queues. Fixed native shared
-packet objects are at most 64 KiB; resize-capable objects are refused.
+Queue depth is fixed for the lifetime of an enrolled mapping. Legacy QUEUE_OPEN
+retains its reserved bytes. QUEUE_GEOMETRY additionally reports separate TX/RX
+depth recommendations; the client and driver still validate actual kernel
+geometry at SETUP. Individual registrations and dense banks are mutually
+exclusive within a lane. Fixed packet objects currently admit at most 64 KiB
+each. Multiple banks may back the same lane. The data path uses 60–1514-byte
+frames independently of the private hardware descriptor count.
 
 Temporary exhaustion of a live lane's RX credits leaves completed frames in
 private hardware buffers. The driver resumes delivery after repost; it still

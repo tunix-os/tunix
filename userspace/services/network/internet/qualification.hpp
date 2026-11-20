@@ -71,6 +71,19 @@ inline void qualify(nic::Client& client) {
         }
     }
     nic::require(owner->mtu(peer) == 576, "Internet PMTU application");
+    // Grow across multiple packet banks and ring pages, then withdraw live
+    // idle posts. Credit reduction must work even if the wire goes quiet.
+    const unsigned targets[]{128, 8, 64};
+    for (unsigned target : targets) {
+        transport.credits(target, 4);
+        const auto limit = nic::Client::now() + 5000000000;
+        do {
+            const auto now = nic::Client::now();
+            nic::require(now < limit && transport.pump(*owner, now), "elastic RX bank checkpoint");
+            const timespec wait{0, 1000000};
+            nanosleep(&wait, nullptr);
+        } while (transport.funded_rx() != target);
+    }
     owner->shutdown();
     nic::require(transport.retire(), "Internet transport retirement");
     owner->~Owner();

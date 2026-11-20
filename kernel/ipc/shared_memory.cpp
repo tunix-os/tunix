@@ -1,4 +1,5 @@
 #include <kernel/ipc.hpp>
+#include <tunix/nic_queue.h>
 #include <kernel/shared_limits.hpp>
 #include <kernel/heap.hpp>
 #include "../proc/user_internal.hpp"
@@ -116,7 +117,7 @@ long nic_buffer_map(int descriptor, bool write, uint64_t& address, uint64_t& ide
     if (file.operations == &operations) {
         auto& shared = *static_cast<SharedFile*>(file.context);
         if (!shared.resizable && user::shared_size(*shared.object) &&
-            user::shared_size(*shared.object) <= 65536 &&
+            user::shared_size(*shared.object) <= TU_NIC_BUFFER_MAX_BYTES &&
             (!write ||
              (__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDWR)) {
             const unsigned permissions = user::read | (write ? unsigned(user::write) : 0u);

@@ -75,12 +75,12 @@ static void network_management_live(int scope) {
               "window update policy checkpoint");
     }
     const char* credit_names[]{"net.nic.rx_credits", "net.nic.tx_credits"};
-    const unsigned credit_values[]{0, 17, 16, 1, 16};
+    const unsigned credit_values[]{0, 17, 64, 4097, 1};
     for (const auto* name : credit_names) {
         for (unsigned value : credit_values) {
             prepare_tune(TU_SYSCTL_WRITE, value);
             strcpy(tune.tuning.name, name);
-            if (!value || value > 16)
+            if ((!value && !strcmp(name, "net.nic.tx_credits")) || value > 4096)
                 check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
                       "NIC posting credit bounds");
             else {
@@ -90,7 +90,7 @@ static void network_management_live(int scope) {
                       "NIC credit checkpoint");
             }
         }
-        prepare_tune(TU_SYSCTL_WRITE, !strcmp(name, "net.nic.rx_credits") ? 8 : 4);
+        prepare_tune(TU_SYSCTL_WRITE, !strcmp(name, "net.nic.rx_credits") ? 0 : 4);
         strcpy(tune.tuning.name, name);
         check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
     }

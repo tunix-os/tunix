@@ -273,10 +273,20 @@ bool Worker::connection(int fd) {
     Header h = first;
     auto* payload = message + header_size;
     put(payload, driver.mac, 6); put(payload + 6, max_frame, 2);
-    h.bytes = h.operation == queue_open ? 16 : 8;
-    if (h.operation == queue_open) {
+    const bool geometry = h.operation == queue_geometry;
+    const bool opening = geometry || h.operation == queue_open;
+    h.bytes = opening ? 16 : 8;
+    if (opening) {
         put(payload + 8, driver.pairs, 2); put(payload + 10, index, 2);
-        put(payload + 12, 0, 4); // No RSS/hash or checksum-offload promises.
+        put(payload + 12, 0, 4); // Legacy queue_open retains its reserved field.
+        if (geometry) {
+            // A records page already backs 64 slots. A deeper hardware ring
+            // provides a useful burst target without imposing a software limit.
+            constexpr unsigned page_slots = 4096 / sizeof(network::nic::Submission);
+            const unsigned rx = driver.policy == 4 ? tunix::rtl8169::rx_descriptors : page_slots;
+            put(payload + 12, page_slots, 2);
+            put(payload + 14, rx, 2);
+        }
     }
     h.operation |= reply;
     encode(message, h);
@@ -500,7 +510,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             Header h{};
             unsigned group = 0;
             bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == statistics || h.operation == counters || h.operation == moderation);
+                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == moderation);
             if (okay && h.operation == moderation) {
                 uint8_t response[header_size + 2]{};
                 h.operation |= reply;
@@ -519,9 +529,23 @@ extern "C" int main(int argc, char** argv, char** env) {
                 close(p.fd); p = {};
                 continue;
             }
-            if (okay && h.operation == counters) {
+            if (okay && (h.operation == counters || h.operation == rx_pressure)) {
                 uint8_t response[header_size + 24]{};
-                h.error = p.delegated ? EACCES : driver.counters(response + header_size);
+                if (p.delegated || !driver.realtek_registers) {
+                    h.error = p.delegated ? EACCES : ENOTSUP;
+                } else if (h.operation == counters) {
+                    h.error = driver.counters(response + header_size);
+                } else if (h.bytes && wire[header_size] > 1) {
+                    h.error = EINVAL;
+                } else {
+                    auto& s = driver.workers[0]->shared;
+                    if (h.bytes)
+                        __atomic_store_n(&s.measure_rx, bool(wire[header_size]), __ATOMIC_RELAXED);
+                    auto* out = response + header_size;
+                    put(out, __atomic_load_n(&s.rx_blocked, __ATOMIC_RELAXED), 8);
+                    put(out + 8, __atomic_load_n(&s.full_blocked, __ATOMIC_RELAXED), 8);
+                    put(out + 16, __atomic_load_n(&s.full_funded, __ATOMIC_RELAXED), 8);
+                }
                 h.operation |= reply;
                 h.bytes = h.error ? 0 : 24;
                 encode(response, h);
@@ -538,7 +562,7 @@ extern "C" int main(int argc, char** argv, char** env) {
                 close(p.fd); p = {};
                 continue;
             }
-            if (okay && h.operation == queue_open) {
+            if (okay && (h.operation == queue_open || h.operation == queue_geometry)) {
                 group = get(wire + header_size, 4);
                 okay = p.delegated && group < driver.pairs;
             }

@@ -76,8 +76,8 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
-| `net.nic.rx_credits` | 8; 1–16 buffers | Per-interface RX posting ceiling; lower values retire higher slots through real completions |
-| `net.nic.tx_credits` | 4; 1–16 buffers | Per-interface TX posting ceiling; accepted TX remains owned until completion |
+| `net.nic.rx_credits` | 0; 0–4096 buffers | Zero adapts to burst pressure per queue. Positive values request a fixed posting target, clamped to the negotiated queue depth |
+| `net.nic.tx_credits` | 4; 1–4096 buffers | Per-queue posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
 | `net.work.cross_items` | 96; 1–4096 items | Total cross-owner callbacks per turn, shared across all sources/classes |
 | `net.work.cross_us` | 1000; 1–100000 us | Cross-owner time target, checked at timer checkpoints; no callback preemption |
@@ -220,13 +220,28 @@ NIC profiling also counts `net.profile_rx_batches` (nonempty CQ snapshots),
 `net.profile_rx_credit_batches` (snapshots returning at least the current RX
 posting ceiling), and `net.profile_tx_pressure` (turns with output left after
 posting TX). These indicate software batching pressure, not hardware ring loss.
-All 16 slots per direction are registered at startup; changing ceilings requires
-no new shared objects or mappings. Lowering a ceiling leaves existing leases
-valid until real completion, and retirement scans every registered slot.
+Automatic RX starts with eight posted buffers. A CQ snapshot returning the
+posting target grows the target geometrically; a quiet interval halves it.
+Payload banks are charged on demand. Resource pressure leaves funded credits
+usable and schedules a retry. Shrinking cancels surplus posts and releases whole
+idle tail banks after the peer has observed completion consumption. With profiling enabled, `net.profile_rx_bank_grows`,
+`net.profile_rx_bank_trims` and `net.profile_rx_bank_refusals` count successful
+growth, released banks and resource refusals beyond startup. The sysctl
+reads back the requested policy; each queue applies it within its geometry.
+
+Queue depth is negotiated at enrollment. The driver recommends one page of
+records (64 entries) per direction, or 256 RX entries on the N100 Realtek.
+`NIC_QUEUE_ENTRIES=N` selects an explicit power of two from 16 through 4096
+at build time; zero uses each driver's recommendation.
 
 TCP ingress profiling counts accepted-owner data segments (`net.profile_tcp_data`),
 segments starting beyond the cumulative ACK (`net.profile_tcp_gaps`) and failed
-owner handoffs (`net.profile_tcp_handoff_drops`). Gaps include reordering.
+owner handoffs (`net.profile_tcp_handoff_drops`). Gaps include reordering. With profiling enabled, the handoff total is the sum
+of segments rejected at the destination lane (`net.profile_tcp_drop_lane`),
+without an immutable packet slot (`net.profile_tcp_drop_pool`), or above the
+handoff slot size (`net.profile_tcp_drop_size`). One rejected batch can account
+for several segments. Compare interval deltas after traffic stops because live
+keys are sampled independently.
 `net.profile_tcp_acks`, `net.profile_tcp_sack_acks` and
 `net.profile_tcp_credit_bytes` accumulate emitted ACKs, ACKs carrying SACK and
 scaled advertised credit. Divide credit by ACK count over the same interval for

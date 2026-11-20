@@ -42,14 +42,14 @@ void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
     }
 #endif
     network::nic::Client client;
-    check(client.open(scope, tokens, index), "protected queue enrollment");
+    check(client.open(scope, tokens, index, 0, network::nic::min_entries), "protected queue enrollment");
 #if TUNIX_NIC_MULTI_TEST
     network::nic::qualify(client);
 #endif
     check(client.close_clean(), "shared queue retirement");
 #if TUNIX_NIC_MULTI_TEST
     network::nic::Client internet;
-    check(internet.open(scope), "Internet queue enrollment");
+    check(internet.open(scope, nullptr, 0, 0, 128), "Internet queue enrollment");
     network::internet::qualify(internet);
     check(internet.close_clean(), "Internet queue retirement");
     if (internet.groups > 1)

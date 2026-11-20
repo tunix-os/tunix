@@ -1,8 +1,60 @@
 #pragma once
 #include "nic_contract.hpp"
 #include <errno.h>
+#include <stdlib.h>
 
 namespace network::nic {
+
+/// Lane-owned metadata allocated once at enrollment. All packet-path operations
+/// use the admitted size. Allocation failure is reported before SETUP succeeds.
+template <typename T> class LaneArray {
+    T* data_;
+    unsigned count_;
+
+public:
+    explicit LaneArray(unsigned count)
+        : data_(count && count <= max_entries ? static_cast<T*>(calloc(count, sizeof(T)))
+                                              : nullptr),
+          count_(data_ ? count : 0) {
+        // Entries are implicit-lifetime records with an all-zero empty state.
+        static_assert(__is_trivially_copyable(T));
+    }
+
+    LaneArray(const LaneArray&) = delete;
+    LaneArray& operator=(const LaneArray&) = delete;
+
+    ~LaneArray() {
+        free(data_);
+    }
+
+    unsigned size() const {
+        return count_;
+    }
+
+    T* begin() {
+        return data_;
+    }
+
+    const T* begin() const {
+        return data_;
+    }
+
+    T* end() {
+        return count_ ? data_ + count_ : data_;
+    }
+
+    const T* end() const {
+        return count_ ? data_ + count_ : data_;
+    }
+
+    T& operator[](unsigned index) {
+        return data_[index];
+    }
+
+    const T& operator[](unsigned index) const {
+        return data_[index];
+    }
+};
 
 /** Private registration table for one admitted attachment, shared by its RX/TX
  * queues. One owner serializes all calls; remote commands must use owner lanes.
@@ -10,8 +62,7 @@ namespace network::nic {
  * or peer-selected integer. The caller retains that backing until remove succeeds.
  * This layer validates geometry/lifetime; it grants no mapping or DMA authority.
  */
-template <unsigned Capacity> class Buffers {
-    static_assert(Capacity > 0);
+class Buffers {
 
 public:
     struct Entry {
@@ -20,19 +71,26 @@ public:
         bool busy{};
     };
 
-    Buffers() = default;
+    explicit Buffers(unsigned capacity) : entries_(capacity) {}
+
+    unsigned capacity() const {
+        return entries_.size();
+    }
     Buffers(const Buffers&) = delete;
     Buffers& operator=(const Buffers&) = delete;
 
     int add(const RegisterBuffer& request, uint64_t object, uint64_t object_size) {
-        if (!object || !request.buffer || request.buffer <= last_id_ || request.reserved ||
-            (request.access != 1 && request.access != 2) || !request.extent ||
+        if (!capacity() || !object || !request.buffer || request.buffer <= last_id_ ||
+            request.reserved || (request.access != 1 && request.access != 2) || !request.extent ||
             request.offset > object_size || request.extent > object_size - request.offset)
             return EINVAL;
-        Entry* free = nullptr;
+        Entry* free = &entries_[(request.buffer - 1) & (capacity() - 1)];
+        if (free->id)
+            free = nullptr;
         for (auto& entry : entries_) {
             if (!entry.id) {
-                free = &entry;
+                if (!free)
+                    free = &entry;
                 continue;
             }
             // Both intervals have already been checked against the backing size.
@@ -47,6 +105,37 @@ public:
         return 0;
     }
 
+    // Dense banks own complete distinct objects (validated by the caller).
+    // Strictly increasing consecutive IDs allow direct addressing without a
+    // registration scan per packet or quadratic enrollment work per bank.
+    bool add_bank(Bank bank, uint32_t access, uint64_t object) {
+        if (!object || (access != 1 && access != 2) || bank.first != last_id_ + uint64_t(1) ||
+            last_id_ > capacity() || !bank.count || bank.count > capacity() - last_id_)
+            return false;
+        for (unsigned i = 0; i < bank.count; ++i) {
+            const unsigned id = bank.first + i;
+            entries_[id - 1] = {object, size_t(i) * packet_stride, packet_stride, id, access,
+                                false};
+        }
+        last_id_ += bank.count;
+        return true;
+    }
+
+    // Bank slots can be reused after the entire tail is idle. Wire lease and
+    // request identities continue increasing across every backing replacement.
+    int remove_bank(Bank bank) {
+        if (last_id_ > capacity() || !bank.first || !bank.count ||
+            uint64_t(bank.first) + bank.count - 1 != last_id_)
+            return EINVAL;
+        for (unsigned i = bank.first - 1; i < last_id_; ++i)
+            if (entries_[i].busy)
+                return EBUSY;
+        for (unsigned i = bank.first - 1; i < last_id_; ++i)
+            entries_[i] = {};
+        last_id_ -= bank.count;
+        return 0;
+    }
+
     int remove(uint32_t id) {
         auto* entry = find(id);
         if (!entry)
@@ -58,6 +147,8 @@ public:
     }
 
     const Entry* inspect(uint32_t id) const {
+        if (id && capacity() && entries_[(id - 1) & (capacity() - 1)].id == id)
+            return &entries_[(id - 1) & (capacity() - 1)];
         for (const auto& entry : entries_)
             if (id && entry.id == id)
                 return &entry;
@@ -65,16 +156,13 @@ public:
     }
 
 private:
-    template <unsigned, unsigned> friend class Queue;
+    friend class Queue;
 
     Entry* find(uint32_t id) {
-        for (auto& entry : entries_)
-            if (id && entry.id == id)
-                return &entry;
-        return nullptr;
+        return const_cast<Entry*>(inspect(id));
     }
 
-    Entry entries_[Capacity]{};
+    LaneArray<Entry> entries_;
     uint32_t last_id_{};
 };
 
@@ -88,23 +176,28 @@ private:
  * the returned CQE to its ring slot, then release-publish the returned cursor.
  * Call acknowledge only with an acquired, privately validated consumer snapshot.
  */
-template <unsigned Entries, unsigned BufferCount> class Queue {
-    static_assert(Entries >= min_entries && Entries <= max_entries && !(Entries & (Entries - 1)));
+class Queue {
 
 public:
     enum class Admission { accepted, pressure, closed, malformed };
 
-    Queue(Identity identity, Operation direction, uint32_t max_frame, Buffers<BufferCount>& buffers,
-          uint64_t origin = 0)
+    Queue(Identity identity, Operation direction, uint32_t max_frame, Buffers& buffers,
+          unsigned entries, uint64_t origin = 0)
         : identity_(identity), direction_(direction), max_frame_(max_frame), buffers_(buffers),
-          produced_(origin), consumed_(origin) {
-        closed_ = !identity.driver_instance || !identity.attachment || !identity.queue ||
+          slots_(entries), completed_(entries), produced_(origin), consumed_(origin) {
+        closed_ = capacity() < min_entries || (capacity() & (capacity() - 1)) ||
+                  !buffers.capacity() || !completed_.size() || !identity.driver_instance ||
+                  !identity.attachment || !identity.queue ||
                   (direction != Operation::transmit && direction != Operation::receive_post) ||
                   max_frame < 60 || max_frame > 1514;
     }
 
     Queue(const Queue&) = delete;
     Queue& operator=(const Queue&) = delete;
+
+    unsigned capacity() const {
+        return slots_.size();
+    }
 
     bool matches(Identity identity) const {
         return identity.driver_instance == identity_.driver_instance &&
@@ -115,7 +208,7 @@ public:
     Admission admit(const Submission& request) {
         if (closed_ || sealed_)
             return Admission::closed;
-        if (used_ == Entries)
+        if (used_ == capacity())
             return Admission::pressure;
         auto* buffer = buffers_.find(request.buffer);
         if (!request.request || request.request <= last_request_ || !request.lease ||
@@ -130,8 +223,8 @@ public:
         }
         // Sequential request IDs usually identify a free slot immediately.
         // Sparse IDs and long-held older credits use bounded linear probing.
-        for (unsigned i = 0; i < Entries; ++i) {
-            auto& slot = slots_[(request.request + i) & (Entries - 1)];
+        for (unsigned i = 0; i < capacity(); ++i) {
+            auto& slot = slots_[(request.request + i) & (capacity() - 1)];
             if (slot.state != State::free)
                 continue;
             slot.request = request;
@@ -193,7 +286,7 @@ public:
             return false;
         }
         while (consumed_ != cursor) {
-            auto& slot = slots_[completed_[consumed_ & (Entries - 1)]];
+            auto& slot = slots_[completed_[consumed_ & (capacity() - 1)]];
             release(slot);
             ++consumed_;
         }
@@ -251,8 +344,8 @@ private:
     };
 
     Slot* find(uint64_t request) {
-        for (unsigned i = 0; i < Entries; ++i) {
-            auto& slot = slots_[(request + i) & (Entries - 1)];
+        for (unsigned i = 0; i < capacity(); ++i) {
+            auto& slot = slots_[(request + i) & (capacity() - 1)];
             if (slot.state != State::free && slot.request.request == request) return &slot;
         }
         return nullptr;
@@ -260,12 +353,12 @@ private:
 
     bool terminal(Slot& slot, uint32_t error, uint32_t length, Completion& result,
                   uint64_t& cursor) {
-        if (produced_ - consumed_ >= Entries)
+        if (produced_ - consumed_ >= capacity())
             return false;
         const auto& request = slot.request;
         result = {request.request, request.cookie, request.lease, request.buffer, length, error, 0,
                   {0, 0, 0}};
-        completed_[produced_ & (Entries - 1)] = unsigned(&slot - slots_);
+        completed_[produced_ & (capacity() - 1)] = unsigned(&slot - slots_.begin());
         slot.state = State::terminal;
         cursor = ++produced_;
         return true;
@@ -280,9 +373,10 @@ private:
     const Identity identity_;
     const Operation direction_;
     const uint32_t max_frame_;
-    Buffers<BufferCount>& buffers_;
-    Slot slots_[Entries]{};
-    unsigned completed_[Entries]{}, used_{};
+    Buffers& buffers_;
+    LaneArray<Slot> slots_;
+    LaneArray<unsigned> completed_;
+    unsigned used_{};
     uint64_t produced_, consumed_, last_request_{}, last_lease_{};
     bool closed_{}, sealed_{};
 };

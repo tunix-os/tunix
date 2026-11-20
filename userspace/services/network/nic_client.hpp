@@ -14,7 +14,14 @@
 #define TUNIX_NIC_SHARED_EVENTS 1
 #endif
 
+#ifndef TUNIX_NIC_QUEUE_ENTRIES
+#define TUNIX_NIC_QUEUE_ENTRIES 0
+#endif
+
 namespace network::nic {
+static_assert(!TUNIX_NIC_QUEUE_ENTRIES ||
+              (TUNIX_NIC_QUEUE_ENTRIES >= min_entries && TUNIX_NIC_QUEUE_ENTRIES <= max_entries &&
+               !(TUNIX_NIC_QUEUE_ENTRIES & (TUNIX_NIC_QUEUE_ENTRIES - 1))));
 /** One owner per connection. Control RPCs use absolute deadlines and never replay
  * submitted operations on timeout. Data/CQ cursors remain caller-owned; a lost
  * connection means unknown outcomes until whole-queue retirement is established.
@@ -125,7 +132,8 @@ public:
         }
     }
 
-    bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0, unsigned group = 0) {
+    bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0, unsigned group = 0,
+              unsigned entries = TUNIX_NIC_QUEUE_ENTRIES) {
         tunix_service_endpoint provider{};
         if (tunix_service_query(scope, &provider)) {
             dprintf(2, "network-srv: query scope=%d errno=%d\n", scope, errno);
@@ -137,7 +145,8 @@ public:
             return false;
         }
         uint8_t wire[raw_nic::header_size + 16]{};
-        raw_nic::Header query{raw_nic::queue_open, provider.instance, 1, 4, 0};
+        const auto opening = entries ? raw_nic::queue_open : raw_nic::queue_geometry;
+        raw_nic::Header query{opening, provider.instance, 1, 4, 0};
         raw_nic::encode(wire, query);
         raw_nic::put(wire + raw_nic::header_size, group, 4);
         if (send(fd, wire, raw_nic::header_size + 4, MSG_NOSIGNAL) != raw_nic::header_size + 4 ||
@@ -147,8 +156,8 @@ public:
         }
         const auto bytes = recv(fd, wire, sizeof(wire), 0);
         if (bytes <= 0 || !raw_nic::decode(wire, size_t(bytes), query) || query.error ||
-            query.operation != (raw_nic::queue_open | raw_nic::reply) ||
-            query.instance != provider.instance || query.sequence != 1) {
+            query.operation != (opening | raw_nic::reply) || query.instance != provider.instance ||
+            query.sequence != 1) {
             dprintf(2, "network-srv: raw query receive bytes=%ld errno=%d\n", long(bytes), errno);
             return false;
         }
@@ -156,13 +165,20 @@ public:
         groups = raw_nic::get(wire + raw_nic::header_size + 8, 2);
         if (!groups || groups > 16 || group >= groups ||
             raw_nic::get(wire + raw_nic::header_size + 10, 2) != group ||
-            raw_nic::get(wire + raw_nic::header_size + 12, 4)) return false;
+            (entries && raw_nic::get(wire + raw_nic::header_size + 12, 4)))
+            return false;
         for (unsigned i = 0; i < 2; ++i) {
-            if (lanes[i].create(scope, i + 1)) {
+            const unsigned depth =
+                entries ? entries : raw_nic::get(wire + raw_nic::header_size + 12 + 2 * i, 2);
+            if (depth < min_entries || depth > max_entries || (depth & (depth - 1)))
+                return false;
+            if (lanes[i].create(scope, i + 1, depth)) {
                 dprintf(2, "network-srv: create queue %u errno=%d\n", i, errno);
                 return false;
             }
-            Setup setup{16, i + 1, 1514, 16, !i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0, 0};
+            Setup setup{
+                depth, i + 1, 1514, depth, !i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0,
+                0};
             if (tokens && !i) {
                 const auto own = lanes[i].value.identity;
                 __atomic_store_n(&tokens[index], own, __ATOMIC_RELEASE);

@@ -2052,15 +2052,15 @@ test: test-network-runtime
 .PHONY: test-network-nic-queue
 test-network-nic-queue: $(BUILD_DIR)/tests/network_nic_queue_test
 	$<
-$(BUILD_DIR)/tests/network_nic_queue_test: tests/network_nic_queue_test.cpp $(wildcard userspace/services/network/*.hpp)
+$(BUILD_DIR)/tests/network_nic_queue_test: tests/network_nic_queue_test.cpp include/tunix/nic_queue.h $(wildcard userspace/services/network/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 test: test-network-nic-queue
 
 .PHONY: test-network-nic-queue-tsan
 test-network-nic-queue-tsan:
 	@mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_nic_queue_test.cpp -o "$(BUILD_DIR)/tests/network_nic_queue_tsan"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_nic_queue_test.cpp -o "$(BUILD_DIR)/tests/network_nic_queue_tsan"
 	"$(BUILD_DIR)/tests/network_nic_queue_tsan"
 
 .PHONY: test-e1000-queue

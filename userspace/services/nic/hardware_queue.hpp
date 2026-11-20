@@ -64,6 +64,7 @@ public:
         return modern_ ? virtio::Pair::depth : E1000Queue::tx_capacity;
     }
 
+    bool rx_ready(bool last = false) const { return realtek_active_ && realtek_.rx_ready(last); }
     uint64_t wire_drops() const { return realtek_active_ ? realtek_.dropped() : 0; }
     unsigned pending() const {
         if (realtek_active_)

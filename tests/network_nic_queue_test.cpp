@@ -1,13 +1,14 @@
 #include "userspace/services/network/nic_ring.hpp"
 #include "userspace/services/network/nic_control.hpp"
+#include "userspace/services/network/nic_receive_target.hpp"
 #include <assert.h>
 #include <stdio.h>
 #include <pthread.h>
 
 namespace {
 using namespace network::nic;
-using Registry = Buffers<32>;
-using Ledger = Queue<16, 32>;
+using Registry = Buffers;
+using Ledger = Queue;
 using Admission = Ledger::Admission;
 constexpr Identity identity{7, 11, 19};
 
@@ -96,7 +97,7 @@ void control() {
 }
 
 void registration() {
-    Registry buffers;
+    Registry buffers{32};
     assert(!buffers.add({1, 1, 0, 2048, 0}, 99, 4096));
     assert(buffers.add({2, 2, 1024, 2048, 0}, 99, 4096) == EEXIST);
     assert(!buffers.add({2, 2, 2048, 2048, 0}, 99, 4096));
@@ -110,9 +111,9 @@ void registration() {
 }
 
 void credits() {
-    Registry buffers;
+    Registry buffers{32};
     populate(buffers, 17);
-    Ledger ledger(identity, Operation::transmit, 1514, buffers, UINT64_MAX - 7);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, 16, UINT64_MAX - 7);
     for (unsigned i = 1; i <= 16; ++i)
         assert(ledger.admit(submission(i, i)) == Admission::accepted);
     assert(ledger.admit(submission(17, 17)) == Admission::pressure);
@@ -137,10 +138,61 @@ void credits() {
         assert(!buffers.remove(i));
 }
 
+void adaptive_receive_target() {
+    ReceiveTarget rx(256);
+    rx.observe(1, 7, 8, true);
+    rx.observe(1, 8, 8, false); // Cancelled surplus posts create no demand.
+    assert(rx.slots() == 8);
+    for (unsigned funded = 8; funded < 256; funded *= 2) {
+        rx.observe(2, funded, funded - 1, true);
+        assert(rx.slots() == funded); // An unfunded target cannot compound.
+        rx.observe(3, funded, funded, true);
+        assert(rx.slots() == funded * 2);
+    }
+    rx.observe(4, 256, 256, true);
+    assert(rx.slots() == 256);
+    rx.tick(rx.deadline() - 1);
+    assert(rx.slots() == 256);
+    for (unsigned expected = 128; expected >= 8; expected /= 2) {
+        rx.tick(rx.deadline());
+        assert(rx.slots() == expected);
+    }
+    assert(rx.deadline() == UINT64_MAX);
+    rx.configure(4096);
+    assert(rx.slots() == 256);
+    rx.configure(17);
+    rx.observe(5, 17, 18, true);
+    assert(rx.slots() == 17 && rx.deadline() == UINT64_MAX);
+    rx.configure(0);
+    assert(rx.slots() == 8);
+}
+
+void negotiated_depth() {
+    const unsigned depths[]{32, 64, 256, max_entries};
+    for (const unsigned depth : depths) {
+        Registry buffers(depth);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers, depth, UINT64_MAX - 8);
+        for (unsigned first = 1; first <= depth; first += 32)
+            assert(buffers.add_bank({first, 32}, 1, first));
+        for (unsigned id = 1; id <= depth; ++id)
+            assert(ledger.admit(submission(id, id)) == Admission::accepted);
+        const Bank tail{depth - 31, 32};
+        assert(buffers.remove_bank(tail) == EBUSY);
+        Completion result{};
+        uint64_t cursor{};
+        for (unsigned id = depth; id; --id)
+            assert(ledger.complete(id, 0, 60, result, cursor));
+        assert(buffers.remove_bank(tail) == EBUSY);
+        assert(ledger.acknowledge(cursor) && !buffers.remove_bank(tail));
+        assert(buffers.add_bank(tail, 1, depth + 1));
+        assert(ledger.admit(submission(depth, depth + 1)) == Admission::accepted);
+    }
+}
+
 void cancellation_and_loss() {
-    Registry buffers;
+    Registry buffers{32};
     populate(buffers, 3);
-    Ledger ledger(identity, Operation::transmit, 1514, buffers);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
     Completion result{};
     uint64_t cursor{};
     assert(ledger.cancel(1, result, cursor) == ENOENT);
@@ -165,9 +217,9 @@ void cancellation_and_loss() {
 
 void malformed() {
     for (unsigned fault = 0; fault < 12; ++fault) {
-        Registry buffers;
+        Registry buffers{32};
         populate(buffers, 2);
-        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
         assert(ledger.admit(submission(1, 1)) == Admission::accepted);
         auto request = submission(2, 2);
         switch (fault) {
@@ -215,11 +267,11 @@ void malformed() {
 }
 
 void receive_and_isolation() {
-    Registry first, second;
+    Registry first(32), second(32);
     populate(first, 2, 2);
     populate(second, 2, 2);
-    Ledger a(identity, Operation::receive_post, 1514, first);
-    Ledger b({8, 12, 20}, Operation::receive_post, 1514, second);
+    Ledger a(identity, Operation::receive_post, 1514, first, 16);
+    Ledger b({8, 12, 20}, Operation::receive_post, 1514, second, 16);
     assert(a.matches(identity) && !b.matches(identity));
     auto request = submission(1, 1, Operation::receive_post);
     assert(a.admit(request) == Admission::accepted && b.admit(request) == Admission::accepted);
@@ -234,18 +286,18 @@ void receive_and_isolation() {
     request = submission(2, 2, Operation::receive_post);
     request.length = 1513;
     assert(b.admit(request) == Admission::malformed);
-    Registry replacement;
+    Registry replacement(32);
     populate(replacement, 1, 2);
-    Ledger c({8, 13, 21}, Operation::receive_post, 1514, replacement);
+    Ledger c({8, 13, 21}, Operation::receive_post, 1514, replacement, 16);
     assert(!c.matches({8, 12, 20}) && !c.outstanding());
 }
 
 void rings() {
-    using Transport = Ring<16, 32>;
-    Registry buffers;
+    using Transport = Ring;
+    Registry buffers{32};
     populate(buffers, 17);
     constexpr uint64_t origin = UINT64_MAX - 7;
-    Ledger ledger(identity, Operation::transmit, 1514, buffers, origin);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, 16, origin);
     Submission sq[16]{};
     Completion cq[16]{};
     Cursor sp{origin, {}}, sc{origin, {}}, cp{origin, {}}, cc{origin, {}};
@@ -281,17 +333,17 @@ void rings() {
 }
 
 struct ConcurrentRing {
-    Registry buffers;
-    Ledger ledger{identity, Operation::transmit, 1514, buffers};
+    Registry buffers{32};
+    Ledger ledger{identity, Operation::transmit, 1514, buffers, 16};
     Submission sq[16]{};
     Completion cq[16]{};
     Cursor sp{}, sc{}, cp{}, cc{};
-    Ring<16, 32> transport{ledger, {sq, &sp, &sc, cq, &cp, &cc}};
+    Ring transport{ledger, {sq, &sp, &sc, cq, &cp, &cc}};
     static constexpr unsigned count = 4096;
 
     static void* driver(void* argument) {
         auto& self = *static_cast<ConcurrentRing*>(argument);
-        using Poll = Ring<16, 32>::Poll;
+        using Poll = Ring::Poll;
         for (unsigned done = 0; done < count;) {
             Submission request{};
             const auto result = self.transport.poll(request);
@@ -335,11 +387,11 @@ void concurrent_ring() {
 }
 
 void corrupt_cursors() {
-    using Transport = Ring<16, 32>;
+    using Transport = Ring;
     for (unsigned fault = 0; fault < 4; ++fault) {
-        Registry buffers;
+        Registry buffers{32};
         populate(buffers, 1);
-        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
         Submission sq[16]{};
         Completion cq[16]{};
         Cursor sp{}, sc{}, cp{}, cc{};
@@ -368,9 +420,9 @@ void corrupt_cursors() {
 
 void completion_errors() {
     for (unsigned fault = 0; fault < 3; ++fault) {
-        Registry buffers;
+        Registry buffers{32};
         populate(buffers, 1);
-        Ledger ledger(identity, Operation::transmit, 1514, buffers);
+        Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
         assert(ledger.admit(submission(1, 1)) == Admission::accepted && ledger.commit(1));
         Completion result{};
         uint64_t cursor{};
@@ -378,9 +430,9 @@ void completion_errors() {
         assert(ledger.closed() && buffers.remove(1) == EBUSY);
         assert(ledger.reclaim_retired());
     }
-    Registry buffers;
+    Registry buffers{32};
     populate(buffers, 1);
-    Ledger ledger(identity, Operation::transmit, 1514, buffers);
+    Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
     auto request = submission(1, UINT64_MAX);
     assert(ledger.admit(request) == Admission::accepted);
     Completion result{};
@@ -394,6 +446,8 @@ extern "C" int tunix_network_nic_queue_test() {
     control();
     registration();
     credits();
+    adaptive_receive_target();
+    negotiated_depth();
     cancellation_and_loss();
     malformed();
     receive_and_isolation();

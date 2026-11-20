@@ -34,6 +34,14 @@ public:
     };
     enum class Receive { empty, frame, malformed };
 
+    /// DMA completes descriptors in order. Inspect ownership only, without
+    /// consuming a frame. The slot preceding head completes last in a full lap.
+    bool rx_ready(bool last = false) const {
+        using namespace tunix::rtl8169;
+        const unsigned index = last ? (rx_head_ + rx_descriptors - 1) % rx_descriptors : rx_head_;
+        return rx_ && !(rx_[index].command & own);
+    }
+
     /// Fresh stopped grant only; program descriptor bases separately before START_IO.
     bool initialize(void* registers, void* arena, size_t bytes) {
         using namespace tunix::rtl8169;

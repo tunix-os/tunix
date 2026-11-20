@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/nic_queue.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -9,7 +10,7 @@ namespace network::nic {
  */
 constexpr uint32_t version = 1;
 constexpr uint64_t shared_notifications = 1; ///< SETUP feature: directional cursor-page bells.
-constexpr uint32_t min_entries = 16, max_entries = 4096;
+constexpr uint32_t min_entries = TU_NIC_QUEUE_MIN_ENTRIES, max_entries = TU_NIC_QUEUE_MAX_ENTRIES;
 
 enum class Operation : uint16_t { transmit = 1, receive_post = 2 };
 
@@ -80,7 +81,9 @@ enum class ControlOperation : uint16_t {
     cancel = 4,
     drain = 5,
     close = 6,
-    query = 7
+    query = 7,
+    register_bank = 8,
+    unregister_bank = 9
 };
 
 /** Fixed control envelope. Payload/ancillary counts are operation-specific.
@@ -122,6 +125,12 @@ struct RegisterBuffer {
     uint64_t reserved;
 };
 
+// A bank registers a whole fixed object as contiguous, disjoint packet slots.
+constexpr unsigned packet_stride = 2048;
+
+struct Bank {
+    uint32_t first, count;
+};
 struct Cancel {
     uint64_t target_request; ///< Data request in the envelope's queue.
     uint64_t reserved;
@@ -130,7 +139,7 @@ struct Cancel {
 static_assert(sizeof(Control) == 64 && offsetof(Control, identity) == 16);
 static_assert(offsetof(Control, payload_bytes) == 40);
 static_assert(sizeof(Setup) == 32 && sizeof(RegisterBuffer) == 32);
-static_assert(sizeof(Cancel) == 16);
+static_assert(sizeof(Cancel) == 16 && sizeof(Bank) == 8);
 }
 
 namespace network::nic {

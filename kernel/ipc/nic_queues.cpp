@@ -141,8 +141,8 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
     }
     if (operation == TU_NIC_QUEUE_CREATE) {
         if (role != service_image::Role::network || request.identity || request.driver ||
-            (request.direction != 1 && request.direction != 2) || request.entries < 16 ||
-            request.entries > 4096 || (request.entries & (request.entries - 1)))
+            (request.direction != 1 && request.direction != 2) || request.entries < TU_NIC_QUEUE_MIN_ENTRIES ||
+            request.entries > TU_NIC_QUEUE_MAX_ENTRIES || (request.entries & (request.entries - 1)))
             return -TU_EINVAL;
         for (auto address : request.mapping)
             if (address)
