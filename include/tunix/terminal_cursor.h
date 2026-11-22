@@ -1,7 +1,7 @@
 #pragma once
 
 /** Private terminal cell-rendering shapes. Visibility is carried by the cursor
- * position (2000 means hidden); blink timing belongs to terminal-srv. */
+ * position (the viewport cell count means hidden); blink timing belongs to terminal-srv. */
 enum {
     TU_CURSOR_UNDERLINE = 0,
     TU_CURSOR_BLOCK = 1,

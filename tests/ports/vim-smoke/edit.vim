@@ -6,7 +6,7 @@ try
   call assert_false(has('gui_running'))
   call assert_true(has('terminal'))
   call assert_true(has('channel'))
-  call assert_equal(80, &columns)
+  call assert_equal(str2nr($TUNIX_TEST_COLUMNS), &columns)
   call assert_equal(1.0, sin(0.0) + cos(0.0))
   call assert_equal(1024.0, pow(2.0, 10.0))
   call assert_equal(3.0, sqrt(9.0))

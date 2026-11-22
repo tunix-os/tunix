@@ -124,7 +124,9 @@ directions with a 1 GiB file. `make benchmark-compile` measures how native
 CMake compilation scales from one to 24 jobs using the packaged toolchain.
 See the [workloads and measured times](docs/vm-cache.md#compilation-and-memory-pressure-qualification).
 
-For a normal user session, run `make demo`. It builds a production profile under
+For a normal user session, run `make demo`. GRUB requests 1920×1080 over UEFI,
+with 1280×720, 800×600 and firmware-selected fallbacks. Use e.g.
+`make demo UEFI_GFXPAYLOAD=800x600x32,auto` to select another mode. It builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots zsh
 on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,
@@ -364,17 +366,17 @@ filesystem GRUB can read and add an entry like this, adjusting GRUB's root and p
 menuentry "tunix" {
     insmod all_video
     multiboot2 /boot/tunix.elf
-    set gfxpayload=800x600x32,auto
+    set gfxpayload=1920x1080x32,1280x720x32,800x600x32,auto
     boot
 }
 ```
 
 The [GRUB mode list](https://www.gnu.org/software/grub/manual/grub/html_node/gfxpayload.html)
-tries 800x600x32 first and falls back to an available graphics mode.
+tries 1920×1080 first and falls back to an available graphics mode.
 GRUB exits EFI boot services and supplies the memory map, ACPI data and
 framebuffer. Tunix uses its existing protected-mode entry, then enters long mode;
 no EFI stub or runtime-service dependency is needed. A supported RGB framebuffer
-(24/32-bit, at least 640x400) provides an 80x25 text console and software cursor.
+(24/32-bit, at least 640x400) provides a full-width text console with 8×16 glyphs (240×67 at 1080p) and a software cursor.
 COM1 diagnostics and PS/2 input remain available. Opt-in [USB keyboard support](docs/usb.md)
 uses kernel xHCI transport and a signed userspace input service. Secure Boot,
 EFI runtime services and accelerated graphics are outside this implementation.

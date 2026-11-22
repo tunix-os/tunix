@@ -39,7 +39,7 @@ void data_access_tests(int fd) {
     check(killpg(-1, 0) == -1 && errno == EINVAL, "negative killpg rejected");
     check(!killpg(0, 0) && !killpg(getpgrp(), 0), "killpg group selectors");
     winsize viewport{};
-    check(!ioctl(fd, TIOCGWINSZ, &viewport) && viewport.ws_row == 25 && viewport.ws_col == 80 &&
+    check(!ioctl(fd, TIOCGWINSZ, &viewport) && viewport.ws_row >= 25 && viewport.ws_col >= 80 &&
               !viewport.ws_xpixel && !viewport.ws_ypixel,
           "service viewport");
     check(ioctl(fd, TIOCGWINSZ, nullptr) == -1 && errno == EFAULT, "viewport copyout validation");

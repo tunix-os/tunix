@@ -126,7 +126,7 @@ bool update_cells(unsigned first, const uint16_t* cells, unsigned count, unsigne
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return false;
-    display::detail::update_cells(base, previous_cursor, previous_shape, first, cells, count,
+    display::detail::update_cells(base, width * height, previous_cursor, previous_shape, first, cells, count,
                                   cursor, shape, paint);
     if (cursor < width * height) {
         row = cursor / width;

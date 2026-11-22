@@ -1,7 +1,11 @@
 #include "../userspace/services/terminal/cursor.hpp"
 #include <cassert>
 #include <cstring>
-using terminal_service::Screen;
+struct Screen : terminal_service::Screen {
+    uint16_t grid[4000]{};
+    bool damage[25]{};
+    Screen() { initialize(80, 25, grid, damage); }
+};
 
 void feed(Screen& s, const char* text) {
     s.feed(reinterpret_cast<const uint8_t*>(text), strlen(text));
@@ -23,8 +27,8 @@ int main() {
     feed(s, "xY");
     assert(s.row == 24 && s.column == 1 && (s.cells[1920] & 255) == 'Y');
     feed(s, "\033[H\033[2J");
-    for (auto c : s.cells)
-        assert((c & 255) == ' ');
+    for (unsigned i = 0; i < s.width * s.height; ++i)
+        assert((s.cells[i] & 255) == ' ');
     // Every byte boundary may be a separate service output packet.
     const char* sequence = "\033[10;20H\033[92mZ\033[K";
     for (const char* p = sequence; *p; ++p)

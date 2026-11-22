@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 namespace {
 uint64_t now() {
@@ -31,7 +32,7 @@ struct Console {
     bool active = false;
     terminal_service::Line line;
     terminal_service::Screen screen;
-    unsigned last_cursor = 2001, last_shape = TU_CURSOR_NONE;
+    unsigned last_cursor = UINT32_MAX, last_shape = TU_CURSOR_NONE;
     terminal_service::CursorBlink blink;
     uint64_t cursor_retry = UINT64_MAX;
 
@@ -51,23 +52,29 @@ struct Console {
         const auto cursor =
             blink.position(screen, screen.visible && screen.cursor_blink ? now() : 0);
         bool painted = false;
-        for (unsigned row = 0; row < 25; ++row) {
+        for (unsigned row = 0; row < screen.height; ++row) {
             if (!screen.dirty[row])
                 continue;
             message = {};
-            message.argument = row * 80;
-            message.size = 160;
-            message.token = cursor;
-            message.readable = screen.cursor_shape;
-            memcpy(message.data, screen.cells + row * 80, 160);
-            long result;
-            for (unsigned retry = 0; retry < 8; ++retry) {
-                result = tunix_terminal_service(TU_TERMINAL_CELLS, &message);
-                if (result != -1 || errno != EAGAIN)
-                    break;
+            for (unsigned x = 0; x < screen.width;) {
+                message.argument = row * screen.width + x;
+                const unsigned remaining = screen.width - x;
+                constexpr unsigned chunk = sizeof(message.data) / sizeof(uint16_t);
+                const unsigned count = remaining < chunk ? remaining : chunk;
+                message.size = count * 2;
+                message.token = cursor;
+                message.readable = screen.cursor_shape;
+                memcpy(message.data, screen.cells + message.argument, message.size);
+                long result;
+                for (unsigned retry = 0; retry < 8; ++retry) {
+                    result = tunix_terminal_service(TU_TERMINAL_CELLS, &message);
+                    if (result != -1 || errno != EAGAIN)
+                        break;
+                }
+                if (result < 0)
+                    return false;
+                x += count;
             }
-            if (result < 0)
-                return false;
             screen.dirty[row] = false;
             painted = true;
         }
@@ -248,9 +255,9 @@ bool select_console(unsigned index) {
     active_vt = index;
     selected = &consoles[index];
     selected->active = true;
-    for (auto& dirty : selected->screen.dirty)
-        dirty = true;
-    selected->last_cursor = 2001;
+    for (unsigned y = 0; y < selected->screen.height; ++y)
+        selected->screen.dirty[y] = true;
+    selected->last_cursor = UINT32_MAX;
     tunix_terminal_message message{};
     message.argument = index;
     return !tunix_terminal_service(TU_TERMINAL_VT_SELECT, &message) && selected->drain();
@@ -382,14 +389,26 @@ int run(int argc, char** argv) {
         return 1;
     if (tunix_terminal_service(TU_TERMINAL_BIND, nullptr) < 0)
         return 1;
+    tunix_terminal_message geometry{};
+    if (tunix_terminal_service(TU_TERMINAL_GEOMETRY, &geometry) < 0)
+        return 1;
+    const auto columns = geometry.argument, rows = geometry.size;
+    const size_t cells = size_t(columns) * rows;
+    for (auto& vt : consoles) {
+        auto* grid = static_cast<uint16_t*>(calloc(cells, 2 * sizeof(uint16_t)));
+        auto* damage = static_cast<bool*>(calloc(rows, sizeof(bool)));
+        if (!grid || !damage)
+            return 1;
+        vt.screen.initialize(columns, rows, grid, damage);
+    }
 #if TUNIX_SELF_TESTS
     tunix_terminal_message invalid{};
-    invalid.argument = 2000;
+    invalid.argument = geometry.argument * geometry.size;
     invalid.size = 2;
     if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
         return 9;
     invalid = {};
-    invalid.token = 2001;
+    invalid.token = geometry.argument * geometry.size + 1;
     if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
         return 9;
     invalid = {};
@@ -481,8 +500,8 @@ int run(int argc, char** argv) {
             break;
         case TU_TERMINAL_SIZE: {
             // Report the service's logical viewport, not GOP pixel dimensions.
-            const tunix_winsize size{terminal_service::Screen::height,
-                                     terminal_service::Screen::width, 0, 0};
+            const tunix_winsize size{uint16_t(console.screen.height),
+                                     uint16_t(console.screen.width), 0, 0};
             memcpy(m.data, &size, sizeof(size));
             m.size = sizeof(size);
             break;

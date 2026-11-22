@@ -1,6 +1,6 @@
 # Userspace terminal screen
 
-The signed terminal service owns the initial 80-column, 25-row ASCII screen,
+The signed terminal service owns the boot-sized ASCII screen,
 ANSI parser, colors, cursor and one alternate screen. Normal application writes
 still use terminal descriptors and existing direct/mediated transports. Line
 processing precedes screen parsing. Output packets may split escape sequences;
@@ -51,11 +51,11 @@ shell default on leaving the terminal. Per-user Vim settings may override it.
 TU_TERMINAL_CELLS is a private command for the currently bound, authenticated
 terminal service. It copies at most 128 uint16 cells from the existing message;
 argument selects the first cell, size is an even byte count and token selects a
-cursor cell or 2000 for hidden. The readable field carries a validated
+cursor cell or the viewport cell count for hidden. The readable field carries a validated
 `TU_CURSOR_UNDERLINE/BLOCK/BAR` shape, independently of readiness messages.
 The kernel validates all bounds and renders the
 copied cells through the existing VGA/GOP backend, with no framebuffer mapping,
-DMA authority or user pointer retained. The service sends dirty rows (80 cells)
+DMA authority or user pointer retained. The service sends dirty rows in chunks of up to 128 cells
 and cursor changes. Submission is bounded and retries transient display contention
 at most eight times for a row; failure ends the service rather than acknowledging
 an uncertain display operation indefinitely. There is no atomic whole-frame swap.
@@ -118,8 +118,7 @@ with both IOMMU vendors and the injected-NMI fatal-display test. Reports are in
 ## Viewport query
 
 `ioctl(fd, TIOCGWINSZ, &size)` is backed by a copied TU_TERMINAL_SIZE request to
-the signed terminal service. It reports the Screen viewport (currently 25 rows,
-80 columns), not firmware framebuffer resolution; pixel fields are zero. The
+the signed terminal service. It reports the physical console grid (one 8×16 glyph per cell on RGB, 80×25 on VGA); pixel fields are zero. The
 existing message layout is unchanged. The kernel validates reply size and nonzero
 rows/columns before copyout. Background queries are read-only and do not signal
 SIGTTOU. Nonterminal descriptors return ENOTTY, invalid destinations EFAULT,

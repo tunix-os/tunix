@@ -4,13 +4,16 @@
 #include <kernel/irq_state.hpp>
 #include <kernel/diagnostic.hpp>
 #include "font8x8.hpp"
+#include <kernel/virtual_memory.hpp>
 
 namespace kernel::display {
 namespace {
 // A separate five-line fatal band remains writable even over an interrupted
 // ordinary renderer. It is reserved only in the diagnostic profile.
-constexpr unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
-uint16_t cells[columns * rows], painted[columns * rows];
+unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
+uint16_t diagnostic_cells[80 * 20 * 2];
+uint16_t* cells;
+uint16_t* painted;
 unsigned row, column;
 unsigned previous_cursor = 2000, previous_shape = TU_CURSOR_UNDERLINE;
 bool ready, graphics, writing;
@@ -126,6 +129,9 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
 }
 }
 
+unsigned width() { return columns; }
+unsigned height() { return rows; }
+
 bool initialize(const memory::BootInfo& boot) {
     fb = boot.framebuffer();
     if (!fb.bytes || fb.type == 2) {
@@ -135,6 +141,22 @@ bool initialize(const memory::BootInfo& boot) {
         ready = true;
         return true;
     }
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+        cells = diagnostic_cells;
+    } else {
+        columns = fb.width / 8;
+        rows = fb.height / 16;
+        if (columns > UINT16_MAX || rows > UINT16_MAX)
+            return false; // winsize must be able to represent the handed-off viewport.
+        const size_t bytes = size_t(columns) * rows * 2 * sizeof(uint16_t);
+        const auto pages = (bytes + memory::page_size - 1) / memory::page_size;
+        const auto physical = memory::pages.allocate(pages);
+        if (!physical)
+            return false;
+        cells = static_cast<uint16_t*>(memory::physical_pointer({physical}));
+    }
+    painted = cells + columns * rows;
+    previous_cursor = columns * rows;
     graphics = true;
     pixels = reinterpret_cast<volatile uint8_t*>(memory::framebuffer_base +
                                                  (fb.address & (memory::page_size - 1)));
@@ -162,7 +184,7 @@ void write(const char* text, console::Color color) {
 
 bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
                   unsigned shape) {
-    if (!ready || first > columns * rows || count > columns * rows - first || cursor > 2000 ||
+    if (!ready || first > columns * rows || count > columns * rows - first || cursor > columns * rows ||
         shape > TU_CURSOR_BAR)
         return false;
     if (!graphics)
@@ -174,7 +196,7 @@ bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsign
         __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
         return false;
     }
-    detail::update_cells(cells, previous_cursor, previous_shape, first, source, count, cursor,
+    detail::update_cells(cells, columns * rows, previous_cursor, previous_shape, first, source, count, cursor,
                          shape, paint);
     if (cursor < columns * rows) {
         row = cursor / columns;
@@ -201,7 +223,7 @@ void freeze_with_message(const char* text) {
         // Only the first fatal owner enters here. These pixels share neither
         // cursor state nor cells with normal output, so no writer lock or
         // interrupted-context handshake is needed.
-        constexpr unsigned first = rows * columns, end = 25 * columns;
+        const unsigned first = rows * columns, end = 25 * columns;
         const auto foreground = palette[uint8_t(console::Color::light_red)];
         for (unsigned cell = first; cell < end; ++cell)
             paint_glyph(cell, ' ', foreground, TU_CURSOR_NONE);

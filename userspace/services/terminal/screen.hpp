@@ -5,12 +5,12 @@
 
 namespace terminal_service {
 /** Owner-confined virtual console, described by the `tunix` terminfo entry.
- * ASCII cells, VGA-compatible attributes and a fixed 80x25 viewport. Parser
+ * ASCII cells, VGA-compatible attributes and the boot display viewport. Parser
  * state survives arbitrary write boundaries; all coordinates stay bounded.
  * See docs/terminal-screen.md for the application-facing capability contract. */
 struct Screen {
-    static constexpr unsigned width = 80, height = 25;
-    uint16_t cells[2000]{}, saved[2000]{};
+    unsigned width{}, height{};
+    uint16_t *cells{}, *saved{};
     unsigned row = 0, column = 0, saved_row = 0, saved_column = 0;
     unsigned cursor_row = 0, cursor_column = 0, top = 0, bottom = height - 1;
     unsigned saved_top = 0, saved_bottom = height - 1;
@@ -25,7 +25,7 @@ struct Screen {
     uint64_t activity = 0; ///< Output activity restarts the visible blink phase.
     bool private_mode = false, visible = true, alternate = false, wrap = false;
     bool reverse = false;
-    bool dirty[25]{};
+    bool* dirty{};
 
     constexpr uint8_t cell_attribute() const {
         // Store logical colors separately so repeated SGR 7 is idempotent and
@@ -33,8 +33,16 @@ struct Screen {
         return reverse ? uint8_t((attribute << 4) | (attribute >> 4)) : attribute;
     }
 
-    constexpr Screen() {
-        clear(0, 2000);
+    // Storage belongs to the VT and survives terminal reset and alternate-screen switches.
+    void initialize(unsigned w, unsigned h, uint16_t* grid, bool* damage) {
+        *this = Screen{};
+        width = w;
+        height = h;
+        cells = grid;
+        saved = grid + w * h;
+        dirty = damage;
+        bottom = saved_bottom = h - 1;
+        clear(0, width * height);
     }
 
     constexpr void clear(unsigned begin, unsigned end) {
@@ -112,7 +120,7 @@ struct Screen {
                 visible = c == 'h';
             if (params[0] == 1049 && alternate != (c == 'h')) {
                 if (c == 'h') {
-                    for (unsigned i = 0; i < 2000; ++i)
+                    for (unsigned i = 0; i < width * height; ++i)
                         saved[i] = cells[i];
                     saved_shape = cursor_shape;
                     saved_blink = cursor_blink;
@@ -127,9 +135,9 @@ struct Screen {
                     row = column = 0;
                     top = 0;
                     bottom = height - 1;
-                    clear(0, 2000);
+                    clear(0, width * height);
                 } else {
-                    for (unsigned i = 0; i < 2000; ++i)
+                    for (unsigned i = 0; i < width * height; ++i)
                         cells[i] = saved[i];
                     cursor_shape = saved_shape;
                     cursor_blink = saved_blink;
@@ -143,8 +151,8 @@ struct Screen {
                     wrap = saved_wrap;
                 }
                 alternate = c == 'h';
-                for (auto& d : dirty)
-                    d = true;
+                for (unsigned y = 0; y < height; ++y)
+                    dirty[y] = true;
             }
             return;
         }
@@ -225,9 +233,9 @@ struct Screen {
         }
         case 'J':
             if (params[0] == 2)
-                clear(0, 2000);
+                clear(0, width * height);
             else if (!params[0])
-                clear(position, 2000);
+                clear(position, width * height);
             else if (params[0] == 1)
                 clear(0, position + 1);
             break;
@@ -286,7 +294,7 @@ struct Screen {
                 state = c == '[' ? 2 : 0;
                 if (c == 'c') {
                     const auto revision = activity;
-                    *this = Screen{};
+                    initialize(width, height, cells, dirty);
                     activity = revision;
                 } else if (c == '7')
                     save_cursor();

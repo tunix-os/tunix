@@ -102,7 +102,7 @@ def main():
                     if 'return' in response:
                         return response['return']
 
-            def display_contains(expected):
+            def display_contains(expected, bottom_right=False, retry_until=None):
                 if not args.uefi:
                     capture = work / 'vga.bin'
                     command('human-monitor-command', {
@@ -112,6 +112,8 @@ def main():
                     return
                 # Decode actual rendered pixels, independently of serial and
                 # the kernel's RAM cell buffer. QEMU exposes the display as PPM.
+                if retry_until is None:
+                    retry_until = time.monotonic() + 3
                 capture = work / 'display.ppm'
                 command('screendump', {'filename': str(capture)})
                 magic, dimensions, maximum, pixels = capture.read_bytes().split(b'\n', 3)
@@ -125,9 +127,10 @@ def main():
                     if len(values) == 8:
                         glyphs.append(tuple(int(value, 16) for value in values))
                 alphabet = {glyphs[code]: chr(code) for code in range(32, 127)}
+                print(f'QEMU RGB display {width}x{height}, {width // 8}x{height // 16} cells', flush=True)
                 screen = ''
-                for row in range(25):
-                    for column in range(80):
+                for row in range(height // 16):
+                    for column in range(width // 8):
                         bits = []
                         for y in range(8):
                             pattern = 0
@@ -138,7 +141,11 @@ def main():
                             bits.append(pattern)
                         screen += alphabet.get(tuple(bits), '?')
                     screen += '\n'
-                if expected not in screen:
+                if (bottom_right and not screen.rstrip('\n').endswith(expected)) or expected not in screen:
+                    # Serial output is published before the VT finishes painting dirty rows.
+                    if time.monotonic() < retry_until:
+                        time.sleep(.05)
+                        return display_contains(expected, bottom_right, retry_until)
                     raise RuntimeError(f'expected text missing from RGB display: {screen!r}')
 
             def wait_new(marker, previous):
@@ -269,6 +276,16 @@ def main():
                         keys(list('echo') + ['spc'] + list('pager') + ['minus'] + list('int') + ['ret'])
                         wait('\npager-int\r\n')
                         display_contains('pager-int')
+                    if args.top and args.uefi:
+                        # Clamp CUP to the last cell, paint it, then move home so
+                        # the following shell prompt cannot scroll the marker.
+                        symbols = {' ': 'spc', "'": 'apostrophe', 'X': 'shift-x',
+                                   'H': 'shift-h', ';': 'semicolon', '[': 'bracket_left',
+                                   chr(92): 'backslash'}
+                        prompts = transcript().count('tunix$ ')
+                        keys([symbols.get(c, c) for c in r"printf '\033[999;999HX\033[H'"] + ['ret'])
+                        wait_new('tunix$ ', prompts)
+                        display_contains('X', bottom_right=True)
                     if args.top:
                         keys(['t', 'o', 'p', 'ret'])
                         wait('top: sample 1')

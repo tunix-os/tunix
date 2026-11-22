@@ -7,6 +7,8 @@
 namespace kernel::display {
 // After permanent paging, before SMP. No firmware calls or allocating writes.
 bool initialize(const memory::BootInfo& boot);
+unsigned width();
+unsigned height();
 void write(const char* text, console::Color color = console::Color::light_gray);
 bool update_cells(unsigned first, const uint16_t* cells, unsigned count, unsigned cursor,
                   unsigned shape = TU_CURSOR_UNDERLINE);

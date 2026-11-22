@@ -47,6 +47,9 @@ per-edit durability by default.
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
   filesystem for normal boot. Opt-in kernel AHCI and writable FAT32/ext2 data
   filesystems are implemented; ext2 can also supply a persistent disk root.
+- Demo boots through UEFI and prefers 1920×1080. UEFI_GFXPAYLOAD selects the
+  GRUB mode list. Derive physical VT geometry from the accepted framebuffer;
+  BIOS VGA, diagnostic paging, and PTY sizes have their own contracts.
 - Keep visible VGA text or UEFI RGB framebuffer output as well as COM1 serial/debug output. The kernel prints
   `Hello world from tunix (x86_64 kernel)!` during boot.
 

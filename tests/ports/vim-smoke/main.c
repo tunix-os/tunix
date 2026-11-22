@@ -43,6 +43,11 @@ static pid_t launch(const char* script, int swap, const char* recovery) {
         int log = open("/home/vim-test.log", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (log < 0 || dup2(log, 1) < 0 || dup2(log, 2) < 0) _exit(125);
         close(log);
+        struct winsize viewport;
+        CHECK(!ioctl(0, TIOCGWINSZ, &viewport));
+        char columns[16];
+        snprintf(columns, sizeof(columns), "%u", viewport.ws_col);
+        CHECK(!setenv("TUNIX_TEST_COLUMNS", columns, 1));
         if (recovery)
             execl("/usr/bin/vim", "vim", "-u", "NONE", "-i", "NONE", "-es", "-r", recovery, "-S", script, (char*)0);
         else

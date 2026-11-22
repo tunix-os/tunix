@@ -17,7 +17,7 @@ enum {
     TU_TERMINAL_NEXT_NOWAIT = 10,
     TU_TERMINAL_NEXT_TIMED = 11,
     // Signed terminal owner only: argument=first cell, size=even byte count,
-    // data=uint16 ASCII/attribute cells; token=cursor cell or 2000 (hidden).
+    // data=uint16 ASCII/attribute cells; token=cursor cell or viewport cell count (hidden).
     // readable=TU_CURSOR_* shape from terminal_cursor.h; timing stays in the service.
     TU_TERMINAL_CELLS = 12,
     TU_TERMINAL_PTY_NEXT = 13, // argument selects a logical owner lane (1..2).
@@ -27,6 +27,7 @@ enum {
     TU_TERMINAL_VT_SELECT = 18, // Signed terminal owner: argument=physical VT index.
     TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
     TU_TERMINAL_VT_BLOCK = 20, // Physical owner: same deadline convention as PTY_BLOCK.
+    TU_TERMINAL_GEOMETRY = 21, // Signed owner: returns columns in argument and rows in size.
     TU_TERMINAL_VT_COUNT = 4,
     TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.

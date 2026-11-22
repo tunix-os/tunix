@@ -36,6 +36,22 @@ def exercise(qmp, serial, *, uefi=False):
     type_text('vim /home/vim-interactive.txt\n')
     wait('[New', start)
     wait('\x1b[2 q', start) # System vimrc requests a steady normal-mode block.
+    # Compare Vim's own idea of the viewport with the physical scanout.
+    columns, rows = 80, 25
+    if uefi:
+        from iommu_test import qmp_commands
+        capture = serial.resolve().with_suffix('.geometry.ppm')
+        try:
+            qmp_commands(qmp, [('screendump', {'filename': str(capture)})])
+            with capture.open('rb') as image:
+                assert image.readline().strip() == b'P6'
+                width, height = map(int, image.readline().split())
+            columns, rows = width // 8, height // 16
+        finally:
+            capture.unlink(missing_ok=True)
+    start_grid = serial.stat().st_size
+    type_text(":echo printf('vim-grid=%dx%d', &columns, &lines)\n")
+    wait(f'vim-grid={columns}x{rows}', start_grid)
     # Remove mapping ambiguity; normal Vim still owns escape/arrow decoding.
     type_text(':set nocompatible noshowcmd noruler laststatus=0\n')
     type_text('iHello from native Vim?')

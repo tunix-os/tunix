@@ -30,7 +30,7 @@ int main() {
     auto update = [&](unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
                       unsigned shape = TU_CURSOR_UNDERLINE) {
         paints = 0;
-        update_cells(cells, previous, previous_shape, first, source, count, cursor, shape, paint);
+        update_cells(cells, 8, previous, previous_shape, first, source, count, cursor, shape, paint);
         for (unsigned i = 0; i < 8; ++i)
             assert(rendered[i] == cells[i] &&
                    overlay[i] == (cursor == i ? shape : unsigned(TU_CURSOR_NONE)));

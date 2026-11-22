@@ -306,6 +306,17 @@ long control(uint64_t operation, uintptr_t buffer) {
     }
     if (user::active_service_role(process) != service_image::Role::terminal)
         return -TU_EPERM;
+    if (operation == TU_TERMINAL_GEOMETRY) {
+        {
+            LockedIrq guard(lock);
+            if (owner != &process || !connected)
+                return -TU_EIO;
+        }
+        tunix_terminal_message geometry{};
+        geometry.argument = display::width();
+        geometry.size = display::height();
+        return user::copy_to(*process.space, buffer, &geometry, sizeof(geometry)) ? 0 : -TU_EFAULT;
+    }
     if (operation == TU_TERMINAL_VT_SELECT) {
         tunix_terminal_message selection{};
         if (!user::copy_from(*process.space, &selection, buffer, sizeof(selection)))
@@ -452,8 +463,9 @@ long control(uint64_t operation, uintptr_t buffer) {
                 else
                     signal_foreground(int(message.argument), tunix_terminal_vt_index(message.terminal));
             } else if (operation == TU_TERMINAL_CELLS) {
-                if (message.size % 2 || message.argument > 2000 ||
-                    message.size / 2 > 2000 - message.argument || message.token > 2000 ||
+                const unsigned total = display::width() * display::height();
+                if (message.size % 2 || message.argument > total ||
+                    message.size / 2 > total - message.argument || message.token > total ||
                     message.readable > TU_CURSOR_BAR)
                     return -TU_EINVAL;
                 uint16_t cells[TU_TERMINAL_TRANSFER / 2];

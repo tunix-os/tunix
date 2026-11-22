@@ -23,7 +23,11 @@ header:
     .balign 8
     .short 5, 1                   /* optional RGB framebuffer preference */
     .long 20
+#if TUNIX_DIAGNOSTIC_BOOT
     .long 800, 600, 32
+#else
+    .long 1920, 1080, 32
+#endif
     .balign 8
     .short 0, 0                   /* end tag */
     .long 8

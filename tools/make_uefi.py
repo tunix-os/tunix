@@ -2,6 +2,7 @@
 """Build a removable EFI GRUB disk without mounting or touching host disks."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -20,7 +21,11 @@ def main():
     parser.add_argument('--grub-font', type=Path, default=Path('/usr/share/grub/unicode.pf2'))
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--grub-mkstandalone', default='grub-mkstandalone')
+    parser.add_argument('--gfxpayload', default='1920x1080x32,1280x720x32,800x600x32,auto')
     args = parser.parse_args()
+    if not all(re.fullmatch(r'auto|[1-9][0-9]*x[1-9][0-9]*(?:x(?:24|32))?', mode)
+               for mode in args.gfxpayload.split(',')):
+        parser.error('invalid GRUB graphics mode list')
     if not args.kernel.read_bytes().startswith(b'\x7fELF'):
         parser.error('kernel must be an ELF')
     outputs = [args.output] + ([args.efi_output] if args.efi_output else [])
@@ -56,7 +61,7 @@ def main():
         else:
             config.write_text('insmod all_video\n'
                               'multiboot2 (memdisk)/boot/tunix.elf\n'
-                              'set gfxpayload=800x600x32,auto\nboot\n')
+                              f'set gfxpayload={args.gfxpayload}\nboot\n')
         subprocess.run([args.grub_mkstandalone, '-O', 'x86_64-efi', '-d', args.grub_dir,
                         '--locales=', '--fonts=', '--modules=multiboot2 all_video',
                         '-o', str(loader), f'boot/grub/grub.cfg={config}',
