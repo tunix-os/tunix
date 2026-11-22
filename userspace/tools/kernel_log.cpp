@@ -8,6 +8,9 @@
 #include <poll.h>
 #include <time.h>
 #include <fcntl.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <getopt.h>
 
 namespace {
 struct Entry {
@@ -65,7 +68,114 @@ bool valid(const tunix_log_record& r) {
            !(r.flags & ~(TU_LOG_TIMESTAMP | TU_LOG_TRUNCATED | TU_LOG_LOSS | TU_LOG_EARLY));
 }
 
-bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording, bool color = false) {
+struct HumanTime {
+    timespec wall{}, monotonic{};
+    uint64_t minute = UINT64_MAX;
+    uint64_t previous{};
+
+    explicit HumanTime(bool enabled) {
+        if (enabled && (clock_gettime(CLOCK_REALTIME, &wall) ||
+                        clock_gettime(CLOCK_MONOTONIC, &monotonic)))
+            wall = {};
+    }
+
+    bool print(FILE* output, uint64_t timestamp) {
+        if (!wall.tv_sec)
+            return false;
+        time_t absolute = wall.tv_sec - monotonic.tv_sec + time_t(timestamp / 1000000000);
+        const auto fraction = wall.tv_nsec - monotonic.tv_nsec +
+                              long(timestamp % 1000000000);
+        if (fraction < 0)
+            --absolute;
+        else if (fraction >= 1000000000)
+            ++absolute;
+        tm calendar{};
+        char label[32];
+        if (absolute < 0 || !localtime_r(&absolute, &calendar) ||
+            !strftime(label, sizeof(label), "%b%d %H:%M", &calendar))
+            return false;
+        if (minute != uint64_t(absolute) / 60) {
+            minute = uint64_t(absolute) / 60;
+            fprintf(output, "[%s] ", label);
+        } else {
+            const auto difference =
+                timestamp >= previous ? timestamp - previous : previous - timestamp;
+            fprintf(output, "[%c%llu.%06llu] ", timestamp >= previous ? '+' : '-',
+                    (unsigned long long)(difference / 1000000000),
+                    (unsigned long long)(difference / 1000 % 1000000));
+        }
+        previous = timestamp;
+        return true;
+    }
+};
+
+// less reads the pipe and takes keyboard input from the controlling terminal.
+struct Pager {
+    FILE* output = nullptr;
+    pid_t pid = -1;
+    struct sigaction previous{};
+    bool ignored_pipe = false, color_supported = false;
+
+    bool open(bool color) {
+        color_supported = access("/usr/bin/less", X_OK) == 0;
+        const char* program = color_supported ? "/usr/bin/less" : "/bin/less";
+        if (access(program, X_OK))
+            return false;
+        int ends[2];
+        if (pipe2(ends, O_CLOEXEC))
+            return false;
+        output = fdopen(ends[1], "w");
+        if (!output) {
+            close(ends[0]);
+            close(ends[1]);
+            return false;
+        }
+        pid = fork();
+        if (!pid) {
+            close(ends[1]);
+            if (ends[0] == STDIN_FILENO) {
+                if (fcntl(STDIN_FILENO, F_SETFD, 0) < 0)
+                    _exit(126);
+            } else {
+                if (dup2(ends[0], STDIN_FILENO) < 0)
+                    _exit(126);
+                close(ends[0]);
+            }
+            execl(program, "less", color_supported && color ? "-R" : (char*)nullptr,
+                  (char*)nullptr);
+            perror("dmesg pager");
+            _exit(126);
+        }
+        close(ends[0]);
+        if (pid < 0) {
+            fclose(output);
+            output = nullptr;
+            return false;
+        }
+        struct sigaction ignore{};
+        ignore.sa_handler = SIG_IGN;
+        ignored_pipe = !sigaction(SIGPIPE, &ignore, &previous);
+        return true;
+    }
+
+    int finish(int result, int error) {
+        if (pid <= 0)
+            return result;
+        fclose(output);
+        if (ignored_pipe)
+            sigaction(SIGPIPE, &previous, nullptr);
+        int status;
+        pid_t child;
+        do {
+            child = waitpid(pid, &status, 0);
+        } while (child < 0 && errno == EINTR);
+        if (child < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
+            return 1;
+        return result && error != EPIPE ? result : 0;
+    }
+};
+
+bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording, bool color, HumanTime* human) {
     qsort(entries, count, sizeof(*entries), compare);
     for (unsigned i = 0; i < count; ++i) {
         // The worst escaped native record fits within 2048 bytes. Stop before
@@ -88,9 +198,11 @@ bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, boo
             continue;
         }
         if (r.flags & TU_LOG_TIMESTAMP) {
-            fprintf(output, "[%llu.%06llu]%s ", (unsigned long long)(r.timestamp_ns / 1000000000),
-                   (unsigned long long)((r.timestamp_ns / 1000) % 1000000),
-                   r.timestamp_ns < watermark ? " [late]" : "");
+            if (!human || !human->print(output, r.timestamp_ns))
+                fprintf(output, "[%llu.%06llu] ", (unsigned long long)(r.timestamp_ns / 1000000000),
+                        (unsigned long long)((r.timestamp_ns / 1000) % 1000000));
+            if (r.timestamp_ns < watermark)
+                fputs("[late] ", output);
             if (r.timestamp_ns > watermark)
                 watermark = r.timestamp_ns;
         } else if (r.flags & TU_LOG_EARLY)
@@ -113,40 +225,12 @@ bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, boo
     // Persist every emitted batch, including a final USB-containment record.
     return !recording || !count || fsync(fileno(output)) == 0;
 }
-}
-
-int kernel_log_main(int argc, char** argv) {
-    bool follow = false;
-    const char* destination = nullptr;
-    enum class Color { automatic, always, never };
-    Color coloring = Color::automatic;
-    for (int i = 1; i < argc; ++i) {
-        if ((!strcmp(argv[i], "-w") || !strcmp(argv[i], "--follow")) && !follow)
-            follow = true;
-        else if (!strcmp(argv[i], "--record") && !follow && i + 1 < argc) {
-            follow = true;
-            destination = argv[++i];
-        } else if (!strcmp(argv[i], "--color") || !strcmp(argv[i], "--color=always"))
-            coloring = Color::always;
-        else if (!strcmp(argv[i], "--color=auto"))
-            coloring = Color::automatic;
-        else if (!strcmp(argv[i], "--color=never"))
-            coloring = Color::never;
-        else {
-            fputs("usage: dmesg [-w|--follow | --record FILE] [--color=auto|always|never]\n", stderr);
-            return 2;
-        }
-    }
-    // Persisted diagnostics remain plain text. Pipelines may request SGR tags
-    // explicitly (e.g. dmesg --color=always | less -R); ordinary redirection is plain.
-    const bool color = !destination && (coloring == Color::always ||
-                                       (coloring == Color::automatic && isatty(STDOUT_FILENO)));
+int dump(bool follow, const char* destination, FILE* output, bool color, HumanTime* human) {
     const int fd = tunix_log_open(follow ? TU_LOG_FOLLOW | TU_LOG_NONBLOCK : 0);
     if (fd < 0) {
         perror("dmesg");
         return 1;
     }
-    FILE* output = stdout;
     if (destination) {
         const int disk = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (disk < 0) {
@@ -192,7 +276,7 @@ int kernel_log_main(int argc, char** argv) {
         tunix_log_record record{};
         const auto size = read(fd, &record, sizeof(record));
         if (size == 0) {
-            return emit(entries, count, watermark, output, destination != nullptr, color) ? 0 : 1;
+            return emit(entries, count, watermark, output, destination != nullptr, color, human) ? 0 : 1;
         }
         if (size > 0) {
             if (size != sizeof(record) || !valid(record)) {
@@ -204,7 +288,7 @@ int kernel_log_main(int argc, char** argv) {
                     fputs("dmesg: snapshot capacity exceeded\n", stderr);
                     return 1;
                 }
-                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -214,7 +298,7 @@ int kernel_log_main(int argc, char** argv) {
                 started = now();
             entries[count++] = {record, ordinal++};
             if (follow && (count == capacity || now() - started >= reorder_ns)) {
-                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -234,7 +318,7 @@ int kernel_log_main(int argc, char** argv) {
         if (count) {
             const auto elapsed = now() - started;
             if (elapsed >= reorder_ns) {
-                if (!emit(entries, count, watermark, output, destination != nullptr, color)) {
+                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
                     fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
                     return 1;
                 }
@@ -254,4 +338,71 @@ int kernel_log_main(int argc, char** argv) {
             return 1;
         }
     }
+}
+}
+
+int kernel_log_main(int argc, char** argv) {
+    bool follow = false, human = false, no_pager = false;
+    const char* destination = nullptr;
+    enum class Color { automatic, always, never };
+    Color coloring = Color::automatic;
+    constexpr int record_option = 256, color_option = 257;
+    constexpr option options[] = {
+        {"human", no_argument, nullptr, 'H'},
+        {"nopager", no_argument, nullptr, 'P'},
+        {"follow", no_argument, nullptr, 'w'},
+        {"record", required_argument, nullptr, record_option},
+        {"color", optional_argument, nullptr, color_option},
+        {}
+    };
+    const auto usage = [] {
+        fputs("usage: dmesg [-w|--follow | --record FILE] [-H|--human] "
+              "[-P|--nopager] [--color=auto|always|never]\n", stderr);
+        return 2;
+    };
+    optind = 0;
+    for (int flag; (flag = getopt_long(argc, argv, "HPw", options, nullptr)) != -1;) {
+        switch (flag) {
+        case 'H': human = true; break;
+        case 'P': no_pager = true; break;
+        case 'w':
+        case record_option:
+            if (follow)
+                return usage();
+            follow = true;
+            if (flag == record_option)
+                destination = optarg;
+            break;
+        case color_option:
+            if (!optarg || !strcmp(optarg, "always"))
+                coloring = Color::always;
+            else if (!strcmp(optarg, "auto"))
+                coloring = Color::automatic;
+            else if (!strcmp(optarg, "never"))
+                coloring = Color::never;
+            else
+                return usage();
+            break;
+        default:
+            return usage();
+        }
+    }
+    if (optind != argc)
+        return usage();
+    // Persisted diagnostics remain plain text. Pipelines may request SGR tags
+    // explicitly (e.g. dmesg --color=always | less -R); ordinary redirection is plain.
+    bool color = !destination && (coloring == Color::always ||
+                                       (coloring == Color::automatic && isatty(STDOUT_FILENO)));
+    if (human && destination) {
+        fputs("dmesg: --record uses stable monotonic timestamps\n", stderr);
+        return 2;
+    }
+    Pager pager;
+    if (human && !follow && !no_pager && isatty(STDOUT_FILENO) &&
+        pager.open(color) && !pager.color_supported)
+        color = false; // BusyBox less escapes terminal control bytes.
+    HumanTime format(human);
+    const int result = dump(follow, destination, pager.output ? pager.output : stdout,
+                            color, human ? &format : nullptr);
+    return pager.finish(result, errno);
 }

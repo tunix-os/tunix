@@ -1,3 +1,4 @@
+#include <tunix_build_version.h>
 #include <kernel/console.hpp>
 #include <kernel/display.hpp>
 #include <kernel/debug.hpp>
@@ -79,6 +80,7 @@ bool initialize(uintptr_t boot_info) {
     }
     diagnostic::checkpoint("07 memory and display ready");
     console::write("Hello world from tunix (x86_64 kernel)!\n");
+    console::printf("Tunix %s\n", TUNIX_BUILD_VERSION);
     console::printf("tunix: firmware=%s display=%s\n", boot.efi() ? "UEFI" : "BIOS",
                     boot.framebuffer().bytes && boot.framebuffer().type == 1 ? "RGB" : "VGA");
     if constexpr (TUNIX_SELF_TESTS) {

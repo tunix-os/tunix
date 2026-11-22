@@ -415,6 +415,8 @@ struct Statistics {
 };
 
 Statistics statistics();
+/// Physical backing owned by the cache, including reusable frames. O(1) sample.
+unsigned backing_pages();
 // One bounded backing flush per step; worker starts after deterministic boot tests.
 bool writeback_step(bool pressure = true); ///< Pressure bypasses dirty-age delay.
 /// Sleepable boot admission after fixed-pool self-tests, before filesystem mounts.

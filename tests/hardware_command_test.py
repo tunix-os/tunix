@@ -32,7 +32,17 @@ with tempfile.TemporaryDirectory(prefix="tunix-cpu-blk-usb-") as directory:
             assert [r['segment'] for r in value['records']]==[0,1]
             assert value['records'][0]['vendor']==0x1234
         output=subprocess.run([str(link)],check=True,capture_output=True,text=True).stdout
-        assert 'complete, 2 records' in output
+        if name == 'lspci':
+            ids = Path(directory) / 'pci.ids'
+            ids.write_text('1234  Test Vendor\n\tabcd  Test Device\nC 01  Storage\n\t06  SATA\n')
+            formatted = subprocess.run([str(link), '-nn', '-i', str(ids), '-s', '0001:04:05.1',
+                                        '-d', '1234:abcd:0106'], check=True,
+                                       capture_output=True, text=True).stdout
+            assert formatted == '0001:04:05.1 SATA [0106]: Test Vendor Test Device [1234:abcd] (rev 02)\n'
+            numeric = subprocess.run([str(link), '-n'], check=True, capture_output=True, text=True).stdout
+            assert len(numeric.splitlines()) == 2 and '0000:04:05.1 0106: 1234:abcd' in numeric
+        else:
+            assert 'complete, 2 records' in output
         assert subprocess.run([str(link),'--invalid'],capture_output=True).returncode==2
         partial=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='partial'),capture_output=True,text=True)
         assert partial.returncode==1 and json.loads(partial.stdout)['status']=='partial'

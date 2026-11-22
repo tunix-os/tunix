@@ -75,6 +75,13 @@ escaped. `--record FILE` always writes plain text, including with a color option
 The early-boot zero display does not mark the underlying timestamp as valid or
 change merge ordering.
 
+`dmesg -H` (`--human`) prints a calendar marker when the minute changes and
+relative deltas within that minute. Calendar conversion uses the realtime and
+monotonic clocks sampled at launch. Records with unavailable calendar conversion
+use monotonic output. On a terminal, snapshots open the installed `less` pager
+automatically. `-P` (`--nopager`), follow mode and redirected output stream
+directly. The recovery BusyBox pager displays plain text.
+
 ## Validation
 
 `make test-log-ring` exercises wraparound, snapshot overruns, failed-copyout retry

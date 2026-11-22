@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "layout.hpp"
 #include "link.hpp"
 #include <tunix/service.h>
@@ -172,7 +173,9 @@ bool outputs() {
 }
 }
 
-extern "C" int main() {
+extern "C" int main(int argc, char** argv) {
+    if (tunix::service::report_version(argc, argv, "input-srv"))
+        return 0;
     if (tunix_service_role() != TU_ROLE_INPUT || tunix_input_service(TU_INPUT_BIND, nullptr))
         return 1;
     setvbuf(stdout, nullptr, _IONBF, 0);

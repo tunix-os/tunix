@@ -113,3 +113,33 @@ caller's namespace, and GRUB reads the filesystem UUID through a scoped
 partition descriptor. EFI installation writes ordinary files on the mounted
 volumes. The installed kernel must select its intended root device and
 partition in its boot profile.
+
+## Wave 10 — system tools and observation
+
+- `dmesg -H` groups native log records by calendar minute with relative
+  timestamps and pages terminal snapshots. Use `-P` to bypass the pager.
+  Follow mode streams directly and the recording format remains monotonic.
+  See [Kernel log](kernel-log.md).
+- Development images report `0.0.1-<short-commit>` in the boot banner,
+  `uname -r` and each bundled service and driver's `--version` output.
+  `make tunix-version` prints the selected string. Release builds use
+  `TUNIX_RELEASE=1` to select `0.0.1`. Git-less development builds use
+  `0.0.1-unknown`. The suffix identifies the checked-out commit. Local
+  changes still participate in the existing executable hashes and signatures.
+  Third-party drivers may version their own binaries independently. Record
+  the Tunix build version and use the matching SDK headers for the target
+  kernel and service APIs. Version strings are descriptive metadata.
+- `lspci` resolves vendor, device and class names from `/usr/share/pci.ids`.
+  Use `-n` for numbers, `-nn` for names and numbers, `-D` for PCI domains,
+  `-s` for slot selection, `-d` for ID selection, `-i` for a local override
+  and `-v` for the native capability summary. The existing `--json` schema
+  remains numeric. The bundled [PCI ID Repository snapshot](../data/pci/pci.ids)
+  is pinned to commit `7b231cfd76ccfeb2d465575bb95993bbfbc291a7` from
+  [pciutils/pciids](https://github.com/pciutils/pciids). Keep its license header
+  when updating the file.
+- The Tunix terminfo entry and input service agree on F1 through F12.
+  htop's memory meter separates file-backed cache from used pages using
+  the [system observation API](process-observation.md#system-statistics).
+
+`make -j32 test-htop` checks the disk-root commands, a file-cache growth
+sample and physical F2/F10 delivery in QEMU, alongside the native PTY test.

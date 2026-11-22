@@ -99,6 +99,18 @@ bool Layout::emit(unsigned key, Emit output, void* context) {
     else {
         const char* sequence = nullptr;
         switch (key) {
+        case 58: sequence = "\033OP"; break;
+        case 59: sequence = "\033OQ"; break;
+        case 60: sequence = "\033OR"; break;
+        case 61: sequence = "\033OS"; break;
+        case 62: sequence = "\033[15~"; break;
+        case 63: sequence = "\033[17~"; break;
+        case 64: sequence = "\033[18~"; break;
+        case 65: sequence = "\033[19~"; break;
+        case 66: sequence = "\033[20~"; break;
+        case 67: sequence = "\033[21~"; break;
+        case 68: sequence = "\033[23~"; break;
+        case 69: sequence = "\033[24~"; break;
         case 79:
             sequence = "\033[C";
             break;

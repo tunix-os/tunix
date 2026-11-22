@@ -10,7 +10,7 @@ demo-prebuilts:
 demo-offline:
 	+$(MAKE) demo TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock" BOOT_CHECKERS_LOCK="$(DEMO_PREBUILTS)/boot-checkers.lock"
 
-.PHONY: test-htop
-test-htop: sdk
-	+$(PYTHON) tools/ports.py stage --port htop --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --htop
+.PHONY: test-htop test-htop-uefi
+test-htop test-htop-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --port htop $(if $(filter %-uefi,$@),--port less) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --htop $(if $(filter %-uefi,$@),--uefi)

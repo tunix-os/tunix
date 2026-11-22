@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include <tunix.h>
 #include <tunix/compatibility.h>
 #include <tunix/service.h>
@@ -100,6 +101,8 @@ int format(unsigned key) {
 }
 
 int main(int argc, char** argv) {
+    if (tunix::service::report_version(argc, argv, "compat-srv"))
+        return 0;
     if (argc != 3 || strcmp(argv[1], "--service-provider") ||
         tunix_service_role() != TU_ROLE_COMPATIBILITY ||
         tunix_compat_control(TU_COMPAT_ENROLL, nullptr))

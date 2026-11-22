@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "runtime.hpp"
 #include <tunix/service.h>
 #if TUNIX_USER_TEST
@@ -12,6 +13,8 @@
 #include <unistd.h>
 
 extern "C" int main(int argc, char** argv, char** environment) {
+    if (tunix::service::report_version(argc, argv, "user-srv"))
+        return 0;
     if (tunix_service_role() != TU_ROLE_USER || argc != 3 ||
         strcmp(argv[1], "--service-provider") || !environment || *environment || getuid() != 0 ||
         geteuid() != 0 || getgid() != 0)

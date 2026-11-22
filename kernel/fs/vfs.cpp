@@ -38,6 +38,7 @@ extern "C" const uint8_t tunix_busybox_start[], tunix_busybox_end[];
 
 extern "C" const uint8_t tunix_power_start[], tunix_power_end[];
 extern "C" const uint8_t tunix_process_start[], tunix_process_end[];
+extern "C" const uint8_t tunix_pci_ids_start[], tunix_pci_ids_end[];
 extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
@@ -54,11 +55,13 @@ namespace {
 constexpr unsigned image_slots[]{
 #define DIRECTORY(slot, inode, parent, name) slot,
 #define IMAGE(slot, inode, parent, name, symbol, artifact) slot,
+#define DATA(slot, inode, parent, name, symbol, artifact) slot,
 #define LINK(slot, inode, parent, name, target) slot,
 #define TEXT(slot, inode, parent, name, text) slot,
 #include <kernel/embedded_images.def>
 #undef DIRECTORY
 #undef IMAGE
+#undef DATA
 #undef LINK
 #undef TEXT
 };
@@ -591,6 +594,10 @@ bool initialize() {
     nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0555, 0, symbol##_start, \
                    size_t(symbol##_end - symbol##_start), &regular_ops}; \
     dentries[slot] = {name, &dentries[parent], &nodes[slot]};
+#define DATA(slot, inode, parent, name, symbol, artifact) \
+    nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0444, 0, symbol##_start, \
+                   size_t(symbol##_end - symbol##_start), &regular_ops}; \
+    dentries[slot] = {name, &dentries[parent], &nodes[slot]};
 #define TEXT(slot, inode, parent, name, text) \
     nodes[slot] = {&root_mount, inode, TU_S_IFREG | 0444, 0, \
                    reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1, &regular_ops}; \
@@ -602,6 +609,7 @@ bool initialize() {
 #include <kernel/embedded_images.def>
 #undef DIRECTORY
 #undef IMAGE
+#undef DATA
 #undef LINK
 #undef TEXT
 #if TUNIX_BUSYBOX

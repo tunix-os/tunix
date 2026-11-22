@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "device.hpp"
 #include "../reference/runtime.hpp"
 #include <tunix/capability.h>
@@ -105,6 +106,8 @@ int controlled_device(char** env, uint64_t instance) {
 }
 
 extern "C" int main(int argc, char** argv, char** env) {
+    if (tunix::service::report_version(argc, argv, "edu-drv"))
+        return 0;
     using edu::check;
     if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) {
         return bootstrap(env);

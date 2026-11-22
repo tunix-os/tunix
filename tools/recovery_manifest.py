@@ -5,7 +5,8 @@ import re
 import ast
 import busybox_manifest
 
-MANIFEST = Path(__file__).resolve().parents[1] / 'kernel/include/kernel/embedded_images.def'
+SOURCE_TREE = Path(__file__).resolve().parents[1]
+MANIFEST = SOURCE_TREE / 'kernel/include/kernel/embedded_images.def'
 
 
 def entries(shell, include_bash=False, disk_boot=False):
@@ -35,10 +36,13 @@ def entries(shell, include_bash=False, disk_boot=False):
             slot, parent, name = directory.groups()
             if slot in directories or parent not in directories:
                 raise ValueError(f'invalid recovery directory: {line}')
-            directories[slot] = '/'.join(filter(None, (directories[parent], name)))
+            path = '/'.join(filter(None, (directories[parent], name)))
+            if path in directories.values():
+                raise ValueError(f'duplicate recovery directory: {path}')
+            directories[slot] = path
             continue
         match = re.fullmatch(
-            r'(IMAGE|LINK|TEXT)\([0-9 +A-Z_]+, [0-9]+, ([0-9]+), "([a-z0-9.-]+)", (.*)\)', line)
+            r'(IMAGE|DATA|LINK|TEXT)\([0-9 +A-Z_]+, [0-9]+, ([0-9]+), "([a-z0-9.-]+)", (.*)\)', line)
         if not match:
             raise ValueError(f'unsupported recovery inventory entry: {line}')
         kind, parent, name, tail = match.groups()
@@ -47,7 +51,7 @@ def entries(shell, include_bash=False, disk_boot=False):
             if not isinstance(source, str) or '\0' in source:
                 raise ValueError(f'invalid recovery text: {line}')
         else:
-            source = re.fullmatch(r'tunix_[a-z_]+, "([a-z0-9.-]+)"', tail) if kind == 'IMAGE' else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
+            source = re.fullmatch(r'tunix_[a-z_]+, "([a-z0-9./-]+)"', tail) if kind in ('IMAGE', 'DATA') else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
             if not source:
                 raise ValueError(f'invalid recovery source: {line}')
         if enabled:

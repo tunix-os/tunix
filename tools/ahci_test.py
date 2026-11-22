@@ -415,7 +415,7 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
         work = Path(work)
         data = []
-        for n in range(2):
+        for n in range(1 if args.one_disk else 2):
             path = work / f'data{n}.raw'
             with path.open('wb') as f:
                 f.truncate(16 * 1024 * 1024)
@@ -488,7 +488,7 @@ def run(args):
                 command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
             command += ['-fw_cfg', f'name=opt/tunix/ahci-test,string={"ext2" if args.profile in ("exec", "ext2-write") else "fat32" if args.profile == "fat32-write" else args.profile}']
-        for n, path in enumerate(data[:1] if args.one_disk else data):
+        for n, path in enumerate(data):
             if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error'):
                 command += ['-blockdev', json.dumps({'driver': 'file', 'node-name': 'file0', 'filename': str(path)}),
                             '-blockdev', json.dumps({'driver': 'blkdebug', 'node-name': 'debug0', 'image': 'file0',
@@ -631,6 +631,8 @@ def run(args):
                                     observed = storage_fixture.exercise(qmp, serial)
                                 elif args.htop:
                                     observed = exercise_sdk_shell(qmp, serial, htop=True)
+                                    import wave10_fixture
+                                    wave10_fixture.exercise(qmp, serial)
                                 elif args.wave7_tools:
                                     import wave7_fixture
                                     observed = wave7_fixture.exercise(qmp, serial, uefi=args.uefi)

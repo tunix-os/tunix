@@ -93,6 +93,9 @@ int main() {
     auto loss = message("", 0, TU_LOG_LOSS);
     loss.lost = 7;
     source.push_back(loss);
+    const auto human = run(false, 0, "-HP");
+    assert(human.find("[0.000000] cpu=0 [info] test: early") != std::string::npos);
+    assert(human.find("later") != std::string::npos);
     const auto text = run(false);
     assert(opened_flags == 0);
     assert(text.find("[0.000000] cpu=0 [info] test: early") != std::string::npos);
@@ -170,7 +173,7 @@ int main() {
     entry.record.text_bytes = sizeof(entry.record.text);
     uint64_t watermark = 0;
     unsigned batches = 0;
-    while (emit(&entry, 1, watermark, bounded, true))
+    while (emit(&entry, 1, watermark, bounded, true, false, nullptr))
         assert(++batches < 4096);
     assert(ftello(bounded) <= 4 * 1024 * 1024);
     fclose(bounded);

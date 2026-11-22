@@ -2439,6 +2439,10 @@ Counters counters() {
             __atomic_load_n(&activity.throttles, __ATOMIC_RELAXED)};
 }
 
+unsigned backing_pages() {
+    return __atomic_load_n(&frame_count, __ATOMIC_RELAXED);
+}
+
 Statistics statistics() {
     Statistics result{};
     result.budget = budget();

@@ -45,6 +45,14 @@ int main() {
     auto size = text.size();
     assert(layout.tick(9000000000, emit, &text) && text.size() == size);
     layout.reset();
+    keys = {};
+    keys.set(59);
+    assert(layout.update(keys, 0, emit, &text) && text.ends_with("\033OQ"));
+    layout.reset();
+    keys = {};
+    keys.set(67);
+    assert(layout.update(keys, 0, emit, &text) && text.ends_with("\033[21~"));
+    layout.reset();
     unsigned selected = 99;
     layout.switch_console = [](void* context, unsigned index) {
         *static_cast<unsigned*>(context) = index;

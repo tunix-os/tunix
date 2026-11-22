@@ -973,7 +973,9 @@ extern "C" void process_accounting_tests() {
                                    : command < 13 ? "/bin/lsblk"
                                                   : "/bin/lsusb";
                 char* inventory[] = {const_cast<char*>(name),
-                                     command % 2 == 0 ? const_cast<char*>("--json") : nullptr,
+                                     command % 2 == 0 ? const_cast<char*>("--json")
+                                     : command == 9    ? const_cast<char*>("-nn")
+                                                       : nullptr,
                                      nullptr};
                 execve(path, inventory, env);
             } else
@@ -1013,12 +1015,15 @@ extern "C" void process_accounting_tests() {
             check(strstr(text, "cpu=") && strstr(text, "[info]"), "dmesg native output");
         else if (command >= 13)
             check(strstr(text, "unavailable"), "USB disabled inventory status");
-        else if (command >= 7)
-            check(strstr(text, command % 2 == 0 ? "\"status\":\"complete\""
-                               : command < 9    ? "CPU: complete"
-                               : command < 11   ? "PCI: complete"
-                                                : "BLOCK: complete"),
-                  "inventory command output");
+        else if (command >= 7) {
+            const char* expected = command % 2 == 0 ? "\"status\":\"complete\""
+                                   : command < 9    ? "CPU: complete"
+                                   : command < 11   ? " [8086:"
+                                                    : "BLOCK: complete";
+            if (!strstr(text, expected))
+                printf("inventory command %d expected %s: %.512s\n", command, expected, text);
+            check(strstr(text, expected), "inventory command output");
+        }
         if (command == 6)
             check(strstr(text, "STIME") && strstr(text, "ps -Af"), "ps full listing");
     }

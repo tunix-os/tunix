@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include <tunix.h>
 #include <tunix/service.h>
 #include <tunix/stream_service.h>
@@ -116,6 +117,8 @@ bool direct() {
 }
 
 extern "C" int main(int argc, char** argv) {
+    if (tunix::service::report_version(argc, argv, "stream-srv"))
+        return 0;
     if (argc != 3 || strcmp(argv[1], "--service-provider") ||
         tunix_service_role() != TU_ROLE_STREAM)
         return 77;

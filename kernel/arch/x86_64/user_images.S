@@ -211,3 +211,10 @@ tunix_boot_fat_start:
 .incbin TUNIX_BOOT_FSCK_FAT
 tunix_boot_fat_end:
 #endif
+
+.section .rodata.user_images,"a"
+.balign 16
+.global tunix_pci_ids_start, tunix_pci_ids_end
+tunix_pci_ids_start:
+.incbin "data/pci/pci.ids"
+tunix_pci_ids_end:

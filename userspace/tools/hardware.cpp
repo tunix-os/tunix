@@ -70,31 +70,6 @@ void cpu_record(tunix_cpu_record r, const tunix_cpu_detail& d, bool json) {
            (unsigned long long)tunix_sync_usable_waits());
 }
 
-void pci_record(const tunix_pci_record& r, const tunix_pci_detail& d, bool json) {
-    if (json) {
-        printf("{\"identity\":%llu,\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u,"
-               "\"vendor\":%u,\"device\":%u,\"class_revision\":%u,\"flags\":%u,"
-               "\"capabilities\":%u,\"ambiguous_capabilities\":%u,\"parent\":",
-               (unsigned long long)r.identity, r.segment, r.bus, r.slot, r.function, r.vendor,
-               r.device, r.class_revision, r.flags, d.capabilities, d.ambiguous);
-        if (r.flags & TU_PCI_PARENT_VALID)
-            printf("{\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u}", r.parent_segment,
-                   r.parent_bus, r.parent_slot, r.parent_function);
-        else
-            fputs("null", stdout);
-        putchar('}');
-        return;
-    }
-    printf("%04x:%02x:%02x.%u %04x:%04x     %06x:%02x%s\n", r.segment, r.bus, r.slot, r.function,
-           r.vendor, r.device, r.class_revision >> 8, r.class_revision & 255,
-           r.flags & TU_PCI_DIAGNOSTIC_ONLY ? " diagnostic-only" : "");
-    printf("    capabilities=%03x ambiguous=%03x", d.capabilities, d.ambiguous);
-    if (r.flags & TU_PCI_PARENT_VALID)
-        printf(" parent=%04x:%02x:%02x.%u", r.parent_segment, r.parent_bus, r.parent_slot,
-               r.parent_function);
-    putchar('\n');
-}
-
 const char* filesystem_name(unsigned type) {
     return type == TU_FS_EXT2 ? "ext2" : type == TU_FS_FAT32 ? "fat32" : "?";
 }
@@ -332,12 +307,13 @@ int usb_main(bool json) {
 }
 }
 
+int pci_main(int argc, char** argv);
+
 int hardware_main(int argc, char** argv, unsigned kind) {
-    const bool cpu = kind == TU_HARDWARE_CPU, block = kind == TU_HARDWARE_BLOCK;
-    const char* name = cpu                       ? "lscpu"
-                       : block                   ? "lsblk"
-                       : kind == TU_HARDWARE_USB ? "lsusb"
-                                                 : "lspci";
+    if (kind == TU_HARDWARE_PCI)
+        return pci_main(argc, argv);
+    const bool block = kind == TU_HARDWARE_BLOCK;
+    const char* name = block ? "lsblk" : kind == TU_HARDWARE_USB ? "lsusb" : "lscpu";
     bool json = false;
     if (argc == 2 && !strcmp(argv[1], "--json"))
         json = true;
@@ -359,15 +335,15 @@ int hardware_main(int argc, char** argv, unsigned kind) {
         struct tunix_hardware_query detail{};
         detail.version = TU_HARDWARE_VERSION;
         detail.bytes = sizeof(detail);
-        detail.kind = cpu ? TU_HARDWARE_CPU_DETAIL : TU_HARDWARE_PCI_DETAIL;
+        detail.kind = TU_HARDWARE_CPU_DETAIL;
         detail.generation = q.generation;
         detail.cursor = q.cursor;
         if (tunix_hardware_query(&q)) {
             perror("hardware query");
             return 1;
         }
-        if (!block && (tunix_hardware_query(&detail) || detail.count != q.count ||
-                       detail.cursor != q.cursor || detail.total != q.total)) {
+        if (tunix_hardware_query(&detail) || detail.count != q.count ||
+            detail.cursor != q.cursor || detail.total != q.total) {
             fputs("hardware detail query failed or disagreed with inventory\n", stderr);
             return 1;
         }
@@ -377,15 +353,8 @@ int hardware_main(int argc, char** argv, unsigned kind) {
                 printf("{\"version\":1,\"status\":\"%s\",\"total\":%u,\"records\":[",
                        state(q.status), q.total);
             else {
-                printf("%s: %s, %u records\n",
-                       cpu     ? "CPU"
-                       : block ? "BLOCK"
-                               : "PCI",
-                       state(q.status), q.total);
-                puts(
-                    cpu ? "CPU APIC VENDOR        SIGNATURE CORE PACKAGE LLC-KiB PCID-active CET-active"
-                    : block ? "NAME       SECTORS SECTOR-BYTES WRITABLE FLUSH"
-                            : "ADDRESS       VENDOR:DEVICE CLASS:REV");
+                printf("CPU: %s, %u records\n", state(q.status), q.total);
+                puts("CPU APIC VENDOR        SIGNATURE CORE PACKAGE LLC-KiB PCID-active CET-active");
             }
             header = true;
         }
@@ -393,11 +362,7 @@ int hardware_main(int argc, char** argv, unsigned kind) {
             if (json && !first)
                 putchar(',');
             first = false;
-            if (cpu)
-                cpu_record(q.records.cpus[i], detail.records.cpu_details[i], json);
-
-            else
-                pci_record(q.records.pci[i], detail.records.pci_details[i], json);
+            cpu_record(q.records.cpus[i], detail.records.cpu_details[i], json);
         }
     } while (q.count);
     if (json)

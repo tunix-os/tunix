@@ -76,6 +76,14 @@ and validity for each online CPU (up to 64), including kernel workers. Aggregate
 CPU load can be derived from interval deltas; this is not user/system/IRQ/idle
 attribution. This call rejects capability-mode callers.
 
+`tunix_system_query_v3` extends the v2 CPU sample with managed pages,
+physical file-cache backing and estimated available pages. Available pages
+combine the free bitmap, allocator's per-CPU free reserve and file-cache
+backing, clamped to managed RAM. Cache pages may need writeback or a pin to
+retire before reclaim. The cache sample uses an existing O(1) physical-frame
+counter, so aliases and file mappings do not multiply it. The older system
+query layouts retain their original meanings.
+
 Scheduler accounting has one cache-line-aligned shard per CPU per kernel process
 owner, plus CPU totals. Only the owning CPU writes its shard with interrupts
 masked. There is no process-wide atomic increment shared by executing CPUs.
@@ -477,7 +485,8 @@ The demo includes htop 3.5.3 with the narrow ncurses ABI. Its process table uses
 v3 batches. Per-process CPU percentages compare scheduled time across two
 samples of the same incarnation. Each logical CPU meter uses deltas of the v2
 user, kernel, IRQ and idle counters. RSS is resident mapped RAM. The memory
-meter excludes free pages in the allocator's per-CPU reserves. Load averages,
+meter reports used as managed RAM minus estimated available RAM. File and block
+cache occupy their own buf/cache segment. Load averages,
 disk swap accounting and priority changes have no native htop backend. Signal
 delivery uses the caller's ordinary process permissions.
 

@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "line.hpp"
 #include "clients.hpp"
 #include "pty.hpp"
@@ -540,6 +541,8 @@ int run(int argc, char** argv) {
 }
 
 extern "C" int main(int argc, char** argv) {
+    if (tunix::service::report_version(argc, argv, "terminal-srv"))
+        return 0;
     const int result = run(argc, argv);
     dprintf(2, "terminal-srv: stopped error=%d errno=%d\n", result, errno);
     return result;

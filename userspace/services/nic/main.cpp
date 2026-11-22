@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "../benchmark_wait.hpp"
 #include "protocol.hpp"
 #include "hardware_queue.hpp"
@@ -425,6 +426,9 @@ struct Pending { int fd = -1; bool delegated{}; uint64_t deadline{}; };
 }
 
 extern "C" int main(int argc, char** argv, char** env) {
+    const char* program = argc && strstr(argv[0], "rtl8169") ? "rtl8169-drv" : "nic-drv";
+    if (tunix::service::report_version(argc, argv, program))
+        return 0;
 #if TUNIX_NETWORK_BENCHMARK
     network_benchmark::configure_wait("nic");
 #endif

@@ -76,6 +76,18 @@ struct tunix_system_info_v2 {
     struct tunix_cpu_times times[TU_SYSTEM_INFO_CPUS];
 };
 
+/** System query v3 adds a page-accounting sample to the v2 CPU data.
+ * base.cached_pages remains the allocator's free per-CPU reserve.
+ * file_cache_pages counts physical file and block cache backing once.
+ * available_pages estimates capacity from free pages, the free reserve and
+ * cache backing. Cache reclaim can require writeback or outstanding pins
+ * to retire. The counters are sampled independently.
+ */
+struct tunix_system_info_v3 {
+    struct tunix_system_info_v2 v2;
+    uint64_t managed_pages, file_cache_pages, available_pages;
+};
+
 // V3 carries bounded observation metadata; v1/v2 layouts remain unchanged.
 #define TU_PROCESS_INFO_VERSION_3 3
 #define TU_PROCESS_INFO_ARGS 512
@@ -136,6 +148,7 @@ int tunix_process_query_v2(struct tunix_process_query_v2*);
 int tunix_process_query_v3(struct tunix_process_query_v3*);
 int tunix_process_query_v4(struct tunix_process_query_v4*);
 int tunix_system_query_v2(struct tunix_system_info_v2*);
+int tunix_system_query_v3(struct tunix_system_info_v3*);
 #ifdef __cplusplus
 }
 #endif

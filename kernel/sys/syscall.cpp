@@ -1,3 +1,4 @@
+#include <tunix_build_version.h>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -51,7 +52,7 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9) return -TU_EINVAL;
         // This is the kernel's own bootstrap identity, independent of libc or
         // environment variables. Hostname mutation/UTS namespaces are future work.
-        constexpr tunix_utsname identity{"Tunix", "tunix", "development", "unversioned", "x86_64"};
+        constexpr tunix_utsname identity{"Tunix", "tunix", TUNIX_BUILD_VERSION, TUNIX_BUILD_VERSION, "x86_64"};
         return copy_to(*p.space, a, &identity, sizeof(identity)) ? 0 : -TU_EFAULT;
     }
     case TU_SYSCTL: {

@@ -62,6 +62,9 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         elif kind == 'TEXT':
             target.write_text(source)
             target.chmod(0o644)
+        elif kind == 'DATA':
+            shutil.copyfile(recovery_manifest.SOURCE_TREE / source, target)
+            target.chmod(0o644)
         elif source != 'busybox.elf':
             shutil.copyfile(programs / source, target)
             target.chmod(0o755)

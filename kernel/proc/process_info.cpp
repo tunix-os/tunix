@@ -4,6 +4,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/frame_cache.hpp>
+#include <kernel/file_cache.hpp>
 #include <new>
 
 namespace kernel::user {
@@ -11,13 +12,14 @@ long system_query(uintptr_t address) {
     auto& caller = *current_task()->process;
     if (capability_mode(caller))
         return -TU_EPERM;
-    tunix_system_info_v2 buffer{};
-    auto& out = buffer.base;
+    tunix_system_info_v3 buffer{};
+    auto& out = buffer.v2.base;
     uint32_t header[2];
     if (!copy_from(*caller.space, header, address, sizeof(header)))
         return -TU_EFAULT;
-    const bool extended = header[0] == 2;
-    const auto bytes = extended ? sizeof(buffer) : sizeof(out);
+    const bool memory_sample = header[0] == 3;
+    const bool extended = memory_sample || header[0] == 2;
+    const auto bytes = memory_sample ? sizeof(buffer) : extended ? sizeof(buffer.v2) : sizeof(out);
     if ((header[0] != 1 && !extended) || header[1] != bytes)
         return -TU_EINVAL;
     out.version = header[0];
@@ -25,6 +27,12 @@ long system_query(uintptr_t address) {
     out.sampled_ns = clock::now();
     out.free_pages = memory::pages.free_pages();
     out.cached_pages = memory::cached_frames();
+    if (memory_sample) {
+        buffer.managed_pages = memory::pages.managed_pages();
+        buffer.file_cache_pages = cache::backing_pages();
+        const auto available = out.free_pages + out.cached_pages + buffer.file_cache_pages;
+        buffer.available_pages = available < buffer.managed_pages ? available : buffer.managed_pages;
+    }
     out.page_bytes = 4096;
     out.online_cpus = smp::online_count();
     static_assert(x86::max_cpus <= TU_SYSTEM_INFO_CPUS);
@@ -36,7 +44,7 @@ long system_query(uintptr_t address) {
                 : 0;
         account::Times time;
         if (extended && process::cpu_times(cpu, out.sampled_ns, time)) {
-            buffer.times[cpu] = {time.user, time.kernel, time.irq, time.idle};
+            buffer.v2.times[cpu] = {time.user, time.kernel, time.irq, time.idle};
             out.cpus[cpu].valid |= TU_CPU_MODES_VALID;
         }
     }

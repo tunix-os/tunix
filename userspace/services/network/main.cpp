@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "../benchmark_wait.hpp"
 #include "control.hpp"
 #include "runtime/service.hpp"
@@ -147,6 +148,8 @@ void* control_worker(void* argument) {
 }
 
 extern "C" int main(int argc, char** argv, char** env) {
+    if (tunix::service::report_version(argc, argv, "network-srv"))
+        return 0;
     if (tunix_service_role() != TU_ROLE_NETWORK)
         return 77;
 #if TUNIX_NETWORK_BENCHMARK

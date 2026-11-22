@@ -33,7 +33,7 @@
     return super;
  }
  
-@@ -43,14 +45,36 @@
+@@ -43,14 +45,38 @@
  
  void Machine_scan(Machine* super) {
     UnsupportedMachine* this = (UnsupportedMachine*) super;
@@ -45,20 +45,22 @@
 -   super->totalMem = 0;
 -   this->usedMem = 0;
 -   this->cachedMem = 0;
-+   struct tunix_system_info_v2 now = {.base = {.version = 2, .bytes = sizeof(now)}};
++   struct tunix_system_info_v3 sample = {.v2.base = {.version = 3, .bytes = sizeof(sample)}};
 +   memset(this->delta, 0, sizeof(this->delta));
-+   if (tunix_system_query_v2(&now) < 0)
++   if (tunix_system_query_v3(&sample) < 0)
 +      return;
++   const struct tunix_system_info_v2 now = sample.v2;
 +   super->existingCPUs = super->activeCPUs = now.base.online_cpus;
-+   long pages = sysconf(_SC_PHYS_PAGES);
-+   if (pages > 0 && (uint64_t)pages >= now.base.free_pages) {
-+      const unsigned kb = now.base.page_bytes / 1024;
-+      super->totalMem = (uint64_t)pages * kb;
-+      memory_t occupied = ((uint64_t)pages - now.base.free_pages) * kb;
-+      /* The allocator's per-CPU reserve is free RAM outside the page bitmap. */
-+      memory_t reserve = now.base.cached_pages * kb;
-+      this->usedMem = occupied > reserve ? occupied - reserve : 0;
-+   }
++   const uint64_t kb = now.base.page_bytes / 1024;
++   const uint64_t total = sample.managed_pages;
++   const uint64_t free = now.base.free_pages + now.base.cached_pages;
++   /* The counters are sampled independently during concurrent reclaim. */
++   const uint64_t occupied = total > free ? total - free : 0;
++   const uint64_t cached = occupied < sample.file_cache_pages
++                           ? occupied : sample.file_cache_pages;
++   super->totalMem = total * kb;
++   this->usedMem = (total - sample.available_pages) * kb;
++   this->cachedMem = cached * kb;
 +   for (unsigned i = 0; i < now.base.online_cpus && i < TU_SYSTEM_INFO_CPUS; ++i) {
 +      if (!(now.base.cpus[i].valid & this->previous.base.cpus[i].valid & TU_CPU_MODES_VALID))
 +         continue;
@@ -116,6 +118,15 @@
  };
  
  const unsigned int Platform_numberOfSignals = ARRAYSIZE(Platform_signals);
+@@ -49,7 +60,7 @@
+ 
+ const MemoryClass Platform_memoryClasses[] = {
+    [MEMORY_CLASS_USED] = { .label = "used", .countsAsUsed = true, .countsAsCache = false, .color = MEMORY_1 },
+-   [MEMORY_CLASS_CACHED] = { .label = "cached", .countsAsUsed = false, .countsAsCache = true, .color = MEMORY_2 },
++   [MEMORY_CLASS_CACHED] = { .label = "buf/cache", .countsAsUsed = false, .countsAsCache = true, .color = MEMORY_2 },
+ };
+ 
+ const unsigned int Platform_numberOfMemoryClasses = ARRAYSIZE(Platform_memoryClasses);
 @@ -87,7 +98,7 @@
     NULL
  };
@@ -144,7 +155,7 @@
  }
  
  pid_t Platform_getMaxPid(void) {
-@@ -118,20 +130,27 @@
+@@ -118,21 +130,28 @@
  }
  
  double Platform_setCPUValues(Meter* this, unsigned int cpu) {
@@ -171,12 +182,14 @@
  void Platform_setMemoryValues(Meter* this) {
     double* v = this->values;
 -   v[MEMORY_CLASS_USED] = NAN;
+-   v[MEMORY_CLASS_CACHED] = NAN;
 +   const UnsupportedMachine* host = (const UnsupportedMachine*)this->host;
 +   this->total = host->super.totalMem;
 +   v[MEMORY_CLASS_USED] = host->usedMem;
-    v[MEMORY_CLASS_CACHED] = NAN;
++   v[MEMORY_CLASS_CACHED] = host->cachedMem;
  
     this->curItems = 2;
+ }
 @@ -152,8 +171,8 @@
  }
  
@@ -199,6 +212,5 @@
  
  const char* Platform_getRelease(void) {
 -   return Platform_unsupported;
--}
 +   return "Tunix";
-+}
+ }

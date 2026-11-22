@@ -3,6 +3,7 @@
 
 include mk/config.mk
 include mk/lto.mk
+include mk/version.mk
 include mk/userspace.mk
 include mk/kernel.mk
 include mk/images.mk

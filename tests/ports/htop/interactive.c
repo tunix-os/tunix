@@ -10,6 +10,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <tunix/process_info.h>
 
 static void check(int ok, const char *what) {
     if (!ok) {
@@ -107,8 +109,33 @@ static void monitor(int htop, int interact) {
            interact ? "interactive" : "five refreshes", milliseconds()-start, child_us()-before);
 }
 
+static struct tunix_system_info_v3 memory_sample(void) {
+    struct tunix_system_info_v3 sample = {.v2.base = {.version = 3, .bytes = sizeof(sample)}};
+    check(tunix_system_query_v3(&sample) == 0, "system memory sample");
+    check(sample.v2.base.page_bytes && sample.managed_pages, "memory accounting");
+    return sample;
+}
+
+static void cache_meter(void) {
+    enum { blocks = 512, block_bytes = 65536 };
+    static char data[block_bytes];
+    struct tunix_system_info_v3 before = memory_sample();
+    char name[] = "/tmp/htop-cache.XXXXXX";
+    int fd = mkstemp(name);
+    check(fd >= 0, "cache fixture");
+    for (unsigned i = 0; i < blocks; ++i)
+        check(write(fd, data, sizeof(data)) == sizeof(data), "populate file cache");
+    struct tunix_system_info_v3 after = memory_sample();
+    check(after.file_cache_pages >= before.file_cache_pages +
+          blocks * block_bytes / (2 * after.v2.base.page_bytes), "file cache accounted separately");
+    check(after.available_pages <= after.managed_pages &&
+          after.available_pages >= after.file_cache_pages, "cache contributes to available pages");
+    check(close(fd) == 0 && unlink(name) == 0, "remove cache fixture");
+}
+
 int main(void) {
     check(!setgroups(0, NULL) && !setgid(1000) && !setuid(1000), "drop credentials");
+    cache_meter();
     monitor(1, 1);
     monitor(0, 0);
     monitor(1, 0);

@@ -1,3 +1,4 @@
+#include "../build_version.hpp"
 #include "runtime.hpp"
 #include <tunix/service.h>
 #include <stdlib.h>
@@ -6,6 +7,8 @@
 #include <unistd.h>
 
 extern "C" int main(int argc, char** argv, char** environment) {
+    if (tunix::service::report_version(argc, argv, "storage-srv"))
+        return 0;
     if (tunix_service_role() != TU_ROLE_STORAGE || argc != 3 ||
         strcmp(argv[1], "--service-provider") || !environment || *environment || getuid() != 8 ||
         geteuid() != 8 || getgid() != 8)

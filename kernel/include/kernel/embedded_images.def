@@ -87,3 +87,6 @@ IMAGE(89, 146, 60, "storage-srv", tunix_storage, "storage-srv.elf")
 IMAGE(90, 147, 60, "boot-e2fsck", tunix_boot_ext, "boot-e2fsck")
 IMAGE(91, 148, 60, "boot-fsck.fat", tunix_boot_fat, "boot-fsck.fat")
 #endif
+
+// Read-only PCI ID database shared by the embedded and ext2 roots.
+DATA(92, 149, 66, "pci.ids", tunix_pci_ids, "data/pci/pci.ids")

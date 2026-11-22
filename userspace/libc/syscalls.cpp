@@ -1537,6 +1537,10 @@ extern "C" int tunix_system_query_v2(struct tunix_system_info_v2* query) {
     return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
 }
 
+extern "C" int tunix_system_query_v3(struct tunix_system_info_v3* query) {
+    return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
+}
+
 extern "C" int tunix_log_open(unsigned flags) {
     return call(TU_LOG_OPEN, flags);
 }
