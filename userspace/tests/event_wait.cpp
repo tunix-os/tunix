@@ -15,10 +15,13 @@ void check(bool ok, const char* reason) {
         _exit(96);
     }
 }
-uint64_t deadline() {
+uint64_t monotonic_ns() {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec + 2000000000;
+    return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
+}
+uint64_t deadline() {
+    return monotonic_ns() + 2000000000;
 }
 // Many independent consumers share a producer and a private completion event.
 // Repeated park/enroll races exercise the same fanout pattern as network owners.
@@ -162,6 +165,30 @@ void independent_events(tunix::service::EventState* aggregate) {
               "multi directional park race");
     }
     check(!pthread_join(thread, nullptr), "directional join");
+    // Reconstruct the state after an older publication saw a fresh arm
+    // before kernel enrollment. The consumer has scanned that publication.
+    check(!consumer.arm() && !producer.publish(), "pre-enrollment empty wake");
+    consumer.capture();
+    const pid_t child = fork();
+    check(child >= 0, "final notification fork");
+    if (!child) {
+        const timespec delay{0, 10000000};
+        nanosleep(&delay, nullptr);
+        const auto attempts = producer.wakes;
+        check(!producer.publish() && producer.wakes == attempts + 1,
+              "empty wake must not consume ticket");
+        _exit(0);
+    }
+    specs[0].expected = local.observe();
+    specs[1] = consumer.predicate();
+    request.event_ready = 0;
+    request.deadline_ns = deadline();
+    check(!tunix_wait_events_many(&request) && request.event_ready == 2 &&
+          !fd.revents && monotonic_ns() < request.deadline_ns,
+          "final publication wakes parked owner before timeout");
+    consumer.disarm();
+    int status;
+    check(waitpid(child, &status, 0) == child && !status, "final notification child");
     // Fast-rescan is an internal opt-in: a changed predicate may bypass FD
     // inspection. Production NIC loops owe a separate bounded lifetime check.
     consumer.capture();

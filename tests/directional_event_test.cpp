@@ -10,6 +10,7 @@ DirectionalState a{}, b{};
 DirectionalEvent left, right;
 unsigned calls{};
 bool fail{}, rearm{};
+int matched = 1;
 }
 
 extern "C" int futex(uint32_t* address, int operation, uint32_t count, const timespec*) {
@@ -18,7 +19,7 @@ extern "C" int futex(uint32_t* address, int operation, uint32_t count, const tim
     ++calls;
     if (fail) { fail = false; errno = EINTR; return -1; }
     if (rearm) { rearm = false; right.disarm(); assert(!right.arm()); }
-    return 0;
+    return matched;
 }
 
 int main() {
@@ -45,6 +46,13 @@ int main() {
     right.disarm();
     for (unsigned i = 0; i < 10000; ++i) assert(!left.publish());
     assert(calls == 5 && left.wakes == 4 && left.publications == 10007);
+    assert(!right.arm());
+    matched = 0; // The peer armed, but its kernel subscription is still absent.
+    assert(!left.publish() && calls == 6);
+    matched = 1;
+    assert(!left.publish() && calls == 7); // Last completion must wake this same ticket.
+    assert(!left.publish() && calls == 7);
+    right.disarm();
     for (auto value : a.reserved) assert(!value);
     for (auto value : b.reserved) assert(!value);
     assert(!a.armed && !b.armed && !b.sequence);

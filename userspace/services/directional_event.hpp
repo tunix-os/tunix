@@ -19,8 +19,8 @@ struct alignas(64) DirectionalState {
 };
 
 /** One producer and one consumer per endpoint, serialized by its logical owner.
- * Capture before scanning. Every park gets a fresh ticket; publishing wakes at
- * most once per peer ticket. A wake is advisory, never a completion/retirement.
+ * Capture before scanning. Every park gets a fresh ticket; matched wakes coalesce
+ * for that peer ticket. A wake is advisory, never a completion/retirement.
  * Both mappings outlive every wait and publication; control FDs detect peer loss.
  */
 class DirectionalEvent {
@@ -45,10 +45,14 @@ public:
         const auto armed = __atomic_load_n(&peer_->armed, __ATOMIC_SEQ_CST);
         if (!armed || armed == notified_)
             return 0;
-        if (futex(reinterpret_cast<uint32_t*>(&own_->sequence), TU_FUTEX_WAKE,
-                  INT32_MAX, nullptr) < 0)
+        const int matched = futex(reinterpret_cast<uint32_t*>(&own_->sequence),
+                                  TU_FUTEX_WAKE, INT32_MAX, nullptr);
+        if (matched < 0)
             return errno;
-        notified_ = armed;
+        // The consumer can capture our increment, arm, and only then enter
+        // the kernel. A wake matching nobody cannot discharge that ticket.
+        if (matched)
+            notified_ = armed;
         ++wakes;
         return 0;
     }

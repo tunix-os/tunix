@@ -28,7 +28,9 @@ check can absorb its wake and strand an idle owner waiting for an ACK. After rel
 SQ entries, CQ entries or returned credits, advance the local sequence with a
 sequentially consistent operation, then inspect the peer's arm ticket. An unarmed
 peer requires no syscall. A nonzero fresh ticket needs one futex wake; remember
-that exact ticket only after successful wake. Further publications for that ticket
+that exact ticket only when the kernel reports a matched waiter. A zero-match
+wake can race enrollment after the peer already captured the published sequence.
+The next publication must retry while that ticket remains armed. Further publications for that ticket
 coalesce. A delayed publisher must not read a newer ticket after completing an old
 wake and mark it notified accidentally.
 
@@ -74,8 +76,8 @@ remain pinned independently by each peer; a replacement cannot adopt old state.
 
 ## Validation
 
-`test-directional-event` checks unarmed publication, one wake per ticket, delayed
-wake versus a fresh arm and failed-wake retry. `test-network-nic-transport` runs
+`test-directional-event` checks unarmed publication, coalescing after a matched
+wake, rearming during a wake, and retry after an error or a zero-match wake. `test-network-nic-transport` runs
 production transport fixtures in both modes. Live userspace tests qualify the
 multi-word ABI, read-only aliases, readiness masks, admission/copyout cleanup,
 rights, closure and real producer/park races. Required/AUTO/masked service tests
