@@ -55,7 +55,7 @@ def server(ipv6=False):
         thread.join()
 
 @contextlib.contextmanager
-def dns_server(ipv6=False):
+def dns_server(ipv6=False, hostname=b'tunix-http.test'):
     """Controlled DNS over the actual guest NIC/NAT path, with no external DNS."""
     sock = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(('::1' if ipv6 else '127.0.0.1', 0))
@@ -79,7 +79,7 @@ def dns_server(ipv6=False):
                 at += 1
                 kind, klass = struct.unpack_from('!HH', packet, at)
                 at += 4
-                assert b'.'.join(labels) == b'tunix-http.test' and klass == 1 and kind in (1, 28)
+                assert b'.'.join(labels) == hostname and klass == 1 and kind in (1, 28)
                 queries.append(kind)
                 if kind == 1:
                     answer = bytes.fromhex('c00c000100010000001e0004') + bytes([10, 0, 2, 2])

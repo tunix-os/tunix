@@ -166,6 +166,7 @@ enum tunix_syscall {
     TU_ARCH_PRCTL = 158,
     TU_GETTID = 186,
     TU_FUTEX = 202,
+    TU_CLOCK_SETTIME = 227,
     TU_CLOCK_GETTIME = 228,
     TU_SET_TID_ADDRESS = 218,
     TU_EXIT_GROUP = 231,

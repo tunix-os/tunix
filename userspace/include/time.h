@@ -17,6 +17,7 @@ extern "C" {
 #endif
 clock_t clock(void);
 int clock_getcpuclockid(pid_t, clockid_t*);
+int clock_settime(clockid_t, const struct timespec*);
 int clock_getres(clockid_t, struct timespec*);
 struct tm* gmtime(const time_t*);
 struct tm* gmtime_r(const time_t*, struct tm*);

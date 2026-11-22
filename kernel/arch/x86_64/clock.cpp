@@ -29,7 +29,7 @@ uint64_t tsc_hz;
 uint64_t reference_origin, common_cycles, common_ns;
 bool common_ready = false;
 tunix::clock::Page published;
-bool published_realtime;
+SpinLock publication_lock;
 
 bool unreliable_hpet() {
     uint32_t a, b, c, d;
@@ -270,14 +270,59 @@ bool initialize_local() {
 static_assert(x86::max_cpus == tunix::clock::maximum_cpus);
 
 void configure_userspace(bool enabled) {
-    // Changing only this atomic selector needs no metadata rewrite or seqlock.
-    // In-flight reads may finish; subsequent reads observe the new selection.
-    __atomic_store_n(&published.flags,
-                     enabled && common_tsc()
-                         ? tunix::clock::qualified_tsc |
-                               (published_realtime ? tunix::clock::realtime_valid : 0)
-                         : uint64_t(0),
-                     __ATOMIC_RELEASE);
+    LockedIrq guard(publication_lock);
+    const auto wall = __atomic_load_n(&published.flags, __ATOMIC_RELAXED) &
+                      tunix::clock::realtime_valid;
+    const auto source = enabled && common_tsc() ? tunix::clock::qualified_tsc : 0;
+    __atomic_store_n(&published.flags, wall | source, __ATOMIC_RELEASE);
+}
+
+namespace {
+void publish_wall_time(uint64_t epoch, uint64_t origin) {
+    // Serialize writers with fast-clock policy updates. Readers use the same
+    // sequence protocol as the userspace TSC conversion.
+    __atomic_add_fetch(&published.sequence, uint64_t(1), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&published.realtime_epoch, epoch, __ATOMIC_RELAXED);
+    __atomic_store_n(&published.realtime_origin, origin, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&published.flags, tunix::clock::realtime_valid, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&published.sequence, uint64_t(1), __ATOMIC_RELEASE);
+}
+}
+
+void initialize_wall_time(uint64_t epoch, uint64_t origin) {
+    publish_wall_time(epoch, origin); // BSP only, before any page mappings.
+}
+
+void set_realtime(uint64_t epoch) {
+    LockedIrq guard(publication_lock);
+    publish_wall_time(epoch, now());
+}
+
+bool realtime(uint64_t& output) {
+    for (;;) {
+        const auto sequence = __atomic_load_n(&published.sequence, __ATOMIC_ACQUIRE);
+        if (sequence & 1) {
+            asm volatile("pause");
+            continue;
+        }
+        const auto flags = __atomic_load_n(&published.flags, __ATOMIC_RELAXED);
+        if (!(flags & tunix::clock::realtime_valid))
+            return false;
+        const auto epoch = __atomic_load_n(&published.realtime_epoch, __ATOMIC_RELAXED);
+        const auto origin = __atomic_load_n(&published.realtime_origin, __ATOMIC_RELAXED);
+        const auto current = now();
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (sequence != __atomic_load_n(&published.sequence, __ATOMIC_RELAXED))
+            continue;
+        // A remote CPU can sample just below a freshly installed anchor
+        // within clocksource qualification error. Return the anchor until
+        // its local sample catches up.
+        const auto elapsed = current < origin ? 0 : current - origin;
+        if (elapsed > UINT64_MAX - epoch)
+            return false;
+        output = epoch + elapsed;
+        return true;
+    }
 }
 
 const tunix::clock::Page& user_page() {
@@ -369,17 +414,14 @@ void finalize() {
          tsc_hz / 20000);
     // Boot-only metadata publication. Sequence remains available for future
     // clocksource changes; readers never consume a partially changed epoch.
-    __atomic_store_n(&published.sequence, uint64_t(1), __ATOMIC_RELEASE);
+    __atomic_add_fetch(&published.sequence, uint64_t(1), __ATOMIC_SEQ_CST);
     published.cpus = smp::online_count();
     published.cycles = common_cycles;
     published.nanoseconds = common_ns;
     published.multiplier = tsc_scale.multiplier;
-    published_realtime = realtime_parameters(published.realtime_epoch, published.realtime_origin);
-    published.flags =
-        valid && tuning::get(tuning::fast_clock)
-            ? tunix::clock::qualified_tsc | (published_realtime ? tunix::clock::realtime_valid : 0)
-            : 0;
-    __atomic_store_n(&published.sequence, uint64_t(2), __ATOMIC_RELEASE);
+    if (valid && tuning::get(tuning::fast_clock))
+        published.flags |= tunix::clock::qualified_tsc;
+    __atomic_add_fetch(&published.sequence, uint64_t(1), __ATOMIC_RELEASE);
     __atomic_store_n(&common_ready, valid, __ATOMIC_RELEASE);
     KLOG(info, "clock", "common source=%s reference-reads=%s",
          valid ? "validated-TSC" : "reference",

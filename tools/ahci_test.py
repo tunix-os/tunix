@@ -439,8 +439,8 @@ def run(args):
                                       fixture_files=((args.scheduler_probe, 'bin/sched-interactive'),
                                                      (args.executables / 'libc.so.1', 'lib/libc.so.1'))
                                                     if args.scheduler_probe else (),
-                                      network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget else 'isolated',
-                                      size_mb=max(256 if args.scheduler_probe else 128, args.fsbench_large + max(128, args.fsbench_large // 4),
+                                      network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget or args.sntp else 'isolated',
+                                      size_mb=max(256, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             if args.mount_fs and n == 0:
                 import mount_fixture
@@ -481,7 +481,7 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
+        if args.httpget or args.sntp or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
             command[-1] += ',netdev=httpwire'
             command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
             if args.httpget_profile or args.httpget_capture:
@@ -676,8 +676,11 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
+                                if args.sntp:
+                                    import sntp_fixture
+                                    sntp_fixture.exercise(qmp, serial, *args.sntp_ports)
                                 if args.httpget or args.fsbench or peer:
                                     import httpget_fixture
                                     if affinity:
@@ -992,6 +995,7 @@ if __name__ == '__main__':
     parser.add_argument('--https-cpu-pm', action='store_true')
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
+    parser.add_argument('--sntp', action='store_true')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')
@@ -1059,6 +1063,8 @@ if __name__ == '__main__':
         parser.error('--dhcp-peer requires a dedicated --nic --shell --shell-kind busybox run')
     if args.dhcp and not args.httpget:
         parser.error('--dhcp requires --httpget')
+    if args.sntp and args.httpget:
+        parser.error('--sntp and --httpget are separate network fixtures')
     if args.httpget_ipv6 and not args.httpget:
         parser.error('--httpget-ipv6 requires --httpget')
     if args.httpget:
@@ -1067,6 +1073,13 @@ if __name__ == '__main__':
         import httpget_fixture
         httpget_fixture.PAYLOAD = bytes(range(256)) * (args.httpget_size_mib * 4096)
         with httpget_fixture.server(args.httpget_ipv6) as args.http_port:
+            run(args)
+    elif args.sntp:
+        if not (args.nic and args.shell and args.shell_kind == 'busybox'):
+            parser.error('--sntp requires --nic --shell --shell-kind busybox')
+        import sntp_fixture
+        with sntp_fixture.server() as ipv4, sntp_fixture.server(ipv6=True) as ipv6:
+            args.sntp_ports = ipv4, ipv6
             run(args)
     else:
         run(args)

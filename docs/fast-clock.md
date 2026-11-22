@@ -4,8 +4,39 @@ Libc `clock_gettime` for MONOTONIC and REALTIME reads a kernel-owned clock publi
 without a syscall when the kernel has qualified a common invariant TSC. Other
 clock IDs, older kernels without the publication, disabled fast reads and
 unqualified clock sources retain the syscall path. When qualified, kernel and libc realtime use the same monotonic clocksource,
-anchored to the boot RTC UTC epoch. Unqualified realtime retains the reference
-clock; unavailable RTC state retains the existing syscall error behavior.
+using a UTC anchor initialized from the RTC. Unqualified realtime uses the
+reference clock. A system without a valid RTC reports an unavailable wall clock
+until an administrator supplies an anchor.
+
+## Wall-clock adjustments and SNTP
+
+`clock_settime(CLOCK_REALTIME, ...)` replaces the UTC anchor for both kernel
+and fast userspace reads. It uses the existing machine-administration policy.
+The update leaves monotonic time, clocksource calibration and monotonic
+deadlines intact. It changes the running software clock. The hardware RTC is
+read during boot.
+
+The installed `sntp` client adapts the unicast path from Toybox 0.8.15.
+It uses the ordinary network service for IPv4, IPv6 and DNS. With no server
+argument it queries `pool.ntp.org` on UDP port 123. Plain `sntp` reports the
+remote time and estimated round-trip delay. `sntp -s` steps UTC once with
+administrator authority. `sntp -Ds` repeats in the foreground on a 1024-second
+interval after success, with a 64-second retry interval after failure.
+`-4` and `-6` select the address family, `-p` selects the port, and `-q`
+suppresses successful output. Local operators can supply an alternate server.
+On an IPv4-only boot, the client's retries account for ordinary UDP's
+[fragment-ID retirement interval](network-configuration.md#ipv4-id-history-and-recovery).
+
+SNTP uses an unauthenticated server reply and estimates one-way transit from the
+round trip. Peer address and an echoed random cookie filter unrelated replies.
+Era decoding uses the current clock as a pivot, with 2026 as the fallback when
+RTC time is unavailable. This client steps the wall clock in set mode. Frequency
+discipline, gradual slew and NTS are outside the current interface.
+
+`make test-sntp-uefi` exercises default DNS, IPv4 and IPv6, invalid replies and
+a clock step through the native client against a local peer. The fast-clock
+guest tests separately check clock-setting authority, fast/syscall agreement
+and monotonic continuity.
 
 ## Publication and ownership
 
@@ -18,7 +49,7 @@ cannot remove or write it. Backing belongs to the kernel for the boot lifetime;
 no device or service authority is involved.
 
 The page contains a version, size, metadata sequence, qualified-source flag,
-TSC epoch, nanosecond epoch, RTC UTC anchor and fixed-point conversion multiplier/shift. Metadata
+TSC epoch, nanosecond epoch, UTC anchor and fixed-point conversion multiplier/shift. Metadata
 is published once at boot. The selector can be disabled independently; any future
 metadata writer must use the sequence protocol. Readers retry only a bounded
 number of times before using the syscall.

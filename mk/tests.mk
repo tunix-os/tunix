@@ -2943,3 +2943,10 @@ benchmark-interactive: check-qemu
 	  $(if $(filter 1,$(INTERACTIVE_DOWNLOAD)),--nic --httpget --httpget-size-mib 64) $(if $(filter 0,$(INTERACTIVE_PROFILE)),--scheduler-no-trace) $(if $(filter 1,$(INTERACTIVE_PLACEMENT)),--scheduler-placement) $(if $(filter 1,$(INTERACTIVE_KEYS)),--scheduler-keys) --scheduler-probe "$(INTERACTIVE_BUILD)/probe" --disk "$(INTERACTIVE_BUILD)/images/tunix.img" \
 	  --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm) \
 	  --executables "$(INTERACTIVE_BUILD)/userspace" --output "$(INTERACTIVE_RESULTS)"
+
+.PHONY: test-sntp test-sntp-uefi
+test-sntp test-sntp-uefi: busybox-root-images
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic --sntp \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(BUILD_DIR)/busybox-root/sntp-results"

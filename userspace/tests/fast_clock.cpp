@@ -1,4 +1,5 @@
 #include <tunix.h>
+#include <tunix/capability.h>
 #include <tunix/clock_page.hpp>
 #include <tunix/sysctl.h>
 #include <sys/auxv.h>
@@ -93,6 +94,48 @@ extern "C" void fast_clock_tests() {
         const auto b = uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
         const auto c = uint64_t(after.tv_sec) * 1000000000 + after.tv_nsec;
         check(a <= b && b <= c, "realtime ordering");
+    }
+    timespec original_wall{};
+    const bool restore_wall = !clock_gettime(CLOCK_REALTIME, &original_wall);
+    const auto start = read();
+    const timespec target{1800000000, 123456789};
+    auto bad = target;
+    bad.tv_nsec = 1000000000;
+    check(clock_settime(CLOCK_REALTIME, &bad) == -1 && errno == EINVAL, "reject invalid UTC");
+    check(clock_settime(CLOCK_REALTIME, reinterpret_cast<const timespec*>(1)) == -1 &&
+              errno == EFAULT, "reject unreadable UTC");
+    check(clock_settime(CLOCK_MONOTONIC, &target) == -1 && errno == EINVAL,
+          "reject monotonic adjustment");
+    const auto unprivileged = fork();
+    if (!unprivileged) {
+        check(!setuid(1000), "drop wall-clock authority");
+        check(clock_settime(CLOCK_REALTIME, &target) == -1 && errno == EPERM,
+              "unprivileged clock set");
+        _exit(0);
+    }
+    reap(unprivileged);
+    const auto confined = fork();
+    if (!confined) {
+        check(!tunix_cap_enter(), "confine wall-clock setter");
+        check(clock_settime(CLOCK_REALTIME, &target) == -1 && errno == EPERM,
+              "confined root clock set");
+        _exit(0);
+    }
+    reap(confined);
+    check(!clock_settime(CLOCK_REALTIME, &target), "privileged clock set");
+    check(!clock_gettime(CLOCK_REALTIME, &sample) && sample.tv_sec == target.tv_sec &&
+              sample.tv_nsec >= target.tv_nsec, "UTC step visible");
+    timespec syscall_wall{};
+    check(!tunix_syscall6(TU_CLOCK_GETTIME, CLOCK_REALTIME, uintptr_t(&syscall_wall), 0, 0, 0, 0) &&
+              syscall_wall.tv_sec == target.tv_sec && syscall_wall.tv_nsec >= sample.tv_nsec,
+          "UTC step agrees with syscall");
+    check(read() >= start && read() - start < 1000000000, "UTC step preserves monotonic time");
+    if (restore_wall) {
+        const uint64_t elapsed = read() - start;
+        const uint64_t fraction = original_wall.tv_nsec + elapsed;
+        original_wall.tv_sec += fraction / 1000000000;
+        original_wall.tv_nsec = fraction % 1000000000;
+        check(!clock_settime(CLOCK_REALTIME, &original_wall), "restore test UTC");
     }
     cpu_set_t original{};
     check(!pthread_getaffinity_np(pthread_self(), sizeof(original), &original), "migration mask");

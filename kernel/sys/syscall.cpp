@@ -349,6 +349,22 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         task.clear_tid = a;
         return task.tid;
+    case TU_CLOCK_SETTIME: {
+        if (a != TU_CLOCK_REALTIME)
+            return -TU_EINVAL;
+        if (!may_administer_machine(p))
+            return -TU_EPERM;
+        tunix_timespec time{};
+        if (!copy_from(*p.space, &time, b, sizeof(time)))
+            return -TU_EFAULT;
+        if (time.tv_sec < 0 || time.tv_nsec < 0 || time.tv_nsec >= 1000000000)
+            return -TU_EINVAL;
+        const uint64_t seconds = time.tv_sec, fraction = time.tv_nsec;
+        if (seconds > (UINT64_MAX - fraction) / 1000000000)
+            return -TU_EOVERFLOW;
+        clock::set_realtime(seconds * 1000000000 + fraction);
+        return 0;
+    }
     case TU_CLOCK_GETTIME: {
         uint64_t now;
         if (a == TU_CLOCK_MONOTONIC)

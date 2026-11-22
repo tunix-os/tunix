@@ -1440,6 +1440,10 @@ extern "C" int tunix_usage_query(struct tunix_usage* value) {
     return call(TU_USAGE_QUERY, pointer(value));
 }
 
+int clock_settime(clockid_t clock, const timespec* value) {
+    return call(TU_CLOCK_SETTIME, clock, pointer(value));
+}
+
 int clock_getres(clockid_t clock, timespec* value) {
     return call(TU_CLOCK_GETRES, clock, pointer(value));
 }

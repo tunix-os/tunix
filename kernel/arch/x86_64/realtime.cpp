@@ -6,9 +6,6 @@
 
 namespace kernel::clock {
 namespace {
-uint64_t epoch, origin;
-bool available;
-
 uint8_t read(uint8_t index) {
     // Boot-only, before APs/AML/interrupt publication. Select with NMI enabled;
     // port 0x70 is not readable on all hardware, so never infer a saved mask.
@@ -37,6 +34,8 @@ void initialize_realtime() {
     if (!platform.has_fadt || (platform.boot_architecture & (1u << 5)) ||
         (platform.fadt_flags & (1u << 20)) || platform.rtc_century >= 0x80)
         return;
+    uint64_t epoch = 0;
+    bool available = false;
     const auto deadline = reference_now() + 100000000;
     // Bound both elapsed time and iteration count if hardware is broken. Two
     // decoded matches reject torn reads even if a VM pause spans an RTC update.
@@ -49,7 +48,7 @@ void initialize_realtime() {
             first > UINT64_MAX / 1000000000)
             continue;
         epoch = first * 1000000000;
-        origin = reference_now();
+        initialize_wall_time(epoch, reference_now());
         available = true;
         break;
     }
@@ -58,26 +57,4 @@ void initialize_realtime() {
          epoch / 1000000000);
 }
 
-bool realtime_parameters(uint64_t& nanosecond_epoch, uint64_t& monotonic_origin) {
-    if (!available)
-        return false;
-    nanosecond_epoch = epoch;
-    monotonic_origin = origin;
-    return true;
-}
-
-bool realtime(uint64_t& output) {
-    if (!available)
-        return false;
-    // Once qualified, wall time follows the same clocksource as monotonic time.
-    // RTC supplies UTC origin, not a second continuously sampled clocksource.
-    const auto current = common_tsc() ? now() : reference_now();
-    if (current < origin)
-        return false;
-    const auto elapsed = current - origin;
-    if (elapsed > UINT64_MAX - epoch)
-        return false;
-    output = epoch + elapsed;
-    return true;
-}
 }

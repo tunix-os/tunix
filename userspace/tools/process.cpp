@@ -178,6 +178,7 @@ int mount_main(int, char**);
 int df_main(int, char**);
 
 int kernel_log_main(int, char**);
+int sntp_main(int, char**);
 int network_config_main(int, char**);
 int network_admin_main(int, char**);
 int httpget_main(int, char**);
@@ -221,6 +222,8 @@ extern "C" int main(int argc, char** argv) {
         return hardware_main(argc, argv, TU_HARDWARE_USB);
     if (!strcmp(name, "lsblk"))
         return hardware_main(argc, argv, TU_HARDWARE_BLOCK);
+    if (!strcmp(name, "sntp"))
+        return sntp_main(argc, argv);
     if (!strcmp(name, "dmesg"))
         return kernel_log_main(argc, argv);
     const bool top = !strcmp(name, "top");

@@ -57,6 +57,10 @@ batch samples. See [process observation](docs/process-observation.md) and the
 in text or `--json` form. Block output covers registered disks and owner-published
 partition/mount metadata; USB output covers managed USB2 transports. Observation grants no device-control authority.
 
+`sntp` queries network time from `pool.ntp.org` by default. With administrator
+authority, `sntp -s` adjusts UTC once and `sntp -Ds` runs periodic synchronization
+in the foreground. See [Wall-clock adjustments and SNTP](docs/fast-clock.md#wall-clock-adjustments-and-sntp).
+
 `httpget` streams plain HTTP files to disk; see [downloads and QEMU NAT setup](docs/httpget.md)
 for fetching into `/home`, numeric address overrides and ISO-sized root images.
 
