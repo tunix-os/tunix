@@ -1,0 +1,304 @@
+--- a/config.sub
++++ b/config.sub
+@@ -1416,7 +1416,7 @@
+ 	      | -powermax* | -dnix* | -nx6 | -nx7 | -sei* | -dragonfly* \
+ 	      | -skyos* | -haiku* | -rdos* | -toppers* | -drops* | -es* \
+ 	      | -onefs* | -tirtos* | -phoenix* | -fuchsia* | -redox* | -bme* \
+-	      | -midnightbsd*)
++	      | -tunix* | -midnightbsd*)
+ 	# Remember, each alternative MUST END IN *, to match a version number.
+ 		;;
+ 	-qnx*)
+--- a/src/do_command.c
++++ b/src/do_command.c
+@@ -215,7 +215,7 @@
+ 		 * PID is part of the log message.
+ 		 */
+ 		if ((e->flags & DONT_LOG) == 0) {
+-			char *x = mkprints((u_char *) e->cmd, strlen(e->cmd));
++			char *x = mkprints((unsigned char *) e->cmd, strlen(e->cmd));
+ 
+ 			if (x == NULL) /* out of memory, better exit */
+ 				_exit(ERROR_EXIT);
+@@ -660,7 +660,7 @@
+ 			Debug(DPROC, ("\n"));
+ 	}
+ 	if ((e->flags & DONT_LOG) == 0) {
+-		char *x = mkprints((u_char *) e->cmd, strlen(e->cmd));
++		char *x = mkprints((unsigned char *) e->cmd, strlen(e->cmd));
+ 
+ 		log_it(usernm, getpid(), "CMDEND", x ? x : "**Unknown command**" , 0);
+ 		free(x);
+--- a/src/cron.c
++++ b/src/cron.c
+@@ -207,7 +207,6 @@
+ 	pid_t pid = getpid();
+ 	long oldGMToff;
+ 	struct timeval tv;
+-	struct timezone tz;
+ 	char buf[256];
+ 
+ 	if ((ProgramName=strrchr(argv[0], '/')) == NULL) {
+@@ -310,7 +309,7 @@
+ 	pid = getpid();
+ 
+ 	/* obtain a random scaling factor for RANDOM_DELAY */
+-	if (gettimeofday(&tv, &tz) != 0)
++	if (gettimeofday(&tv, NULL) != 0)
+ 		tv.tv_usec = 0;
+ 	srandom((unsigned int)(pid + tv.tv_usec));
+ 	RandomScale = (double)random() / (double)(1lu << 31);
+@@ -528,39 +527,10 @@
+ 	(void) job_runqueue();
+ }
+ 
+-static void find_jobs(int vtime, cron_db * db, int doWild, int doNonWild, long vGMToff) {
+-	char *orig_tz, *job_tz;
+-	struct tm *tm;
++static void find_jobs(int vtime, cron_db * db, int doWild, int doNonWild, long vGMToff ATTRIBUTE_UNUSED) {
+ 	int minute, hour, dom, month, dow;
+ 	user *u;
+ 	entry *e;
+-
+-	/* The support for the job-specific timezones is not perfect. There will
+-	 * be jobs missed or run twice during the DST change in the job timezone.
+-	 * It is recommended not to schedule any jobs during the hour when
+-	 * the DST changes happen if job-specific timezones are used.
+-	 *
+-	 * Make 0-based values out of tm values so we can use them as indices
+-	 */
+-#define maketime(tz1, tz2) do { \
+-	char *t = tz1; \
+-	if (t != NULL && *t != '\0') { \
+-		setenv("TZ", t, 1); \
+-		tm = localtime(&virtualGMTSecond); \
+-	} else { if ((tz2) != NULL) \
+-			setenv("TZ", (tz2), 1); \
+-		else \
+-			unsetenv("TZ"); \
+-		tm = gmtime(&virtualSecond); \
+-	} \
+-	minute = tm->tm_min -FIRST_MINUTE; \
+-	hour = tm->tm_hour -FIRST_HOUR; \
+-	dom = tm->tm_mday -FIRST_DOM; \
+-	month = tm->tm_mon +1 /* 0..11 -> 1..12 */ -FIRST_MONTH; \
+-	dow = tm->tm_wday -FIRST_DOW; \
+-	} while (0)
+-
+-	orig_tz = getenv("TZ");
+ 
+ 	/* the dom/dow situation is odd.  '* * 1,15 * Sun' will run on the
+ 	 * first and fifteenth AND every Sunday;  '* * * * Sun' will run *only*
+@@ -571,9 +541,14 @@
+ 	for (u = db->head; u != NULL; u = u->next) {
+ 		for (e = u->crontab; e != NULL; e = e->next) {
+ 			time_t virtualSecond = (time_t)(vtime - e->delay) * (time_t)SECONDS_PER_MINUTE;
+-			time_t virtualGMTSecond = virtualSecond - vGMToff;
+-			job_tz = env_get("CRON_TZ", e->envp);
+-			maketime(job_tz, orig_tz);
++			struct tm value;
++			if (gmtime_r(&virtualSecond, &value) == NULL)
++				continue;
++			minute = value.tm_min - FIRST_MINUTE;
++			hour = value.tm_hour - FIRST_HOUR;
++			dom = value.tm_mday - FIRST_DOM;
++			month = value.tm_mon + 1 - FIRST_MONTH;
++			dow = value.tm_wday - FIRST_DOW;
+ 
+ 			/* here we test whether time is NOW */
+ 			if (bit_test(e->minute, minute) &&
+@@ -584,12 +559,6 @@
+ 						: (bit_test(e->dow, dow) || bit_test(e->dom, dom))
+ 				)
+ 			) {
+-				if (job_tz != NULL && vGMToff != GMToff)
+-					/* do not try to run the jobs from different timezones
+-					 * during the DST switch of the default timezone.
+-					 */
+-					continue;
+-
+ 				if ((doNonWild &&
+ 						!(e->flags & (MIN_STAR | HR_STAR))) ||
+ 					(doWild && (e->flags & (MIN_STAR | HR_STAR))))
+@@ -597,10 +566,7 @@
+ 			}
+ 		}
+ 	}
+-	if (orig_tz != NULL)
+-		setenv("TZ", orig_tz, 1);
+-	else
+-		unsetenv("TZ");
++
+ }
+ 
+ /*
+@@ -608,20 +574,9 @@
+  * These are used for computing what time it really is right now.
+  * Note that clockTime is a unix wallclock time converted to minutes.
+  */
+-static void set_time(int initialize) {
+-	struct tm tm;
+-	static int isdst;
+-
++static void set_time(int initialize ATTRIBUTE_UNUSED) {
+ 	StartTime = time(NULL);
+-
+-	/* We adjust the time to GMT so we can catch DST changes. */
+-	tm = *localtime(&StartTime);
+-	if (initialize || tm.tm_isdst != isdst) {
+-		isdst = tm.tm_isdst;
+-		GMToff = get_gmtoff(&StartTime, &tm);
+-		Debug(DSCH, ("[%ld] GMToff=%ld\n", (long) getpid(), (long) GMToff));
+-	}
+-	clockTime = (int)((StartTime + GMToff) / (time_t) SECONDS_PER_MINUTE);
++	clockTime = (int)(StartTime / (time_t) SECONDS_PER_MINUTE);
+ }
+ 
+ /*
+--- a/src/entry.c
++++ b/src/entry.c
+@@ -45,7 +45,7 @@
+ 
+ typedef enum ecode {
+ 	e_none, e_minute, e_hour, e_dom, e_month, e_dow,
+-	e_cmd, e_timespec, e_username, e_option, e_memory
++	e_cmd, e_timespec, e_username, e_option, e_memory, e_timezone
+ } ecode_e;
+ 
+ static const char *ecodes[] = {
+@@ -59,7 +59,8 @@
+ 	"bad time specifier",
+ 	"bad username",
+ 	"bad option",
+-	"out of memory"
++	"out of memory",
++	"CRON_TZ must be UTC or UTC0 on Tunix"
+ };
+ 
+ typedef enum {
+@@ -333,6 +334,13 @@
+ 	}
+ 	memset(e->pwd->pw_passwd, 0, strlen(e->pwd->pw_passwd));
+ 
++	/* Tunix schedules in UTC; reject other zones instead of misfiring. */
++	p = env_get("CRON_TZ", envp);
++	if (p && *p && strcmp(p, "UTC") != 0 && strcmp(p, "UTC0") != 0) {
++		ecode = e_timezone;
++		goto eof;
++	}
++
+ 	p = env_get("RANDOM_DELAY", envp);
+ 	if (p) {
+ 		char *endptr;
+--- a/src/crontab.c
++++ b/src/crontab.c
+@@ -1097,9 +1097,20 @@
+ 				free_entry(e);
+ 			}
+ 			break;
+-		case TRUE:
+-			++envs;
+-			break;
++		case TRUE: {
++			/* Validate entries against the same environment as the daemon. */
++			if (++envs > MAX_USER_ENVS) {
++				eof = TRUE;
++				break;
++			}
++			char **updated = env_set(envp, envstr);
++			if (!updated) {
++				check_error("out of memory");
++				break;
++			}
++			envp = updated;
++			break;
++		}
+ 		}
+ 	}
+ 	env_free(envp);
+--- a/src/externs.h
++++ b/src/externs.h
+@@ -43,7 +43,7 @@
+ #endif
+ #define TZONE(tm) tzname[(tm).tm_isdst]
+ 
+-#if (defined(BSD)) && (BSD >= 199103) || defined(__linux) || defined(__sun) || defined(_AIX)
++#if (defined(BSD)) && (BSD >= 199103) || defined(__linux) || defined(__sun) || defined(_AIX) || defined(__tunix__)
+ # define HAVE_SAVED_UIDS
+ #endif
+ 
+--- a/src/security.c
++++ b/src/security.c
+@@ -259,8 +259,9 @@
+ }
+ 
+ int cron_change_user_permanently(struct passwd *pw, char *homedir) {
+-	if (setreuid(pw->pw_uid, pw->pw_uid) != 0) {
+-		log_it("CRON", getpid(), "ERROR", "setreuid failed", errno);
++	/* Drop the saved UID as well, so a scheduled job cannot recover root. */
++	if (setuid(pw->pw_uid) != 0) {
++		log_it("CRON", getpid(), "ERROR", "setuid failed", errno);
+ 		return -1;
+ 	}
+ 
+--- a/src/popen.c
++++ b/src/popen.c
+@@ -67,7 +67,7 @@
+ 	PID_T pid;
+ 	char *argv[MAX_ARGS];
+ 	ssize_t out;
+-	char buf[PIPE_BUF];
++	char buf[4096];
+ 	struct sigaction sa;
+ 	int fd;
+ 
+@@ -83,7 +83,7 @@
+ 			return (NULL);
+ 		if (fds > MAX_CLOSE_FD)
+ 			fds = MAX_CLOSE_FD; /* avoid allocating too much memory */
+-		if (!(pids = (PID_T *) malloc((u_int) ((size_t)fds * sizeof (PID_T)))))
++		if (!(pids = (PID_T *) malloc((size_t)fds * sizeof (PID_T))))
+ 			return (NULL);
+ 		memset((char *) pids, 0, (size_t)fds * sizeof (PID_T));
+ 	}
+@@ -137,12 +137,13 @@
+ 		if (cron_change_user_permanently(pw, env_get("HOME", jobenv)) != 0)
+ 			_exit(2);
+ 
+-		if (execvpe(argv[0], argv, jobenv) < 0) {
++		/* A custom mailer is an explicit executable path on Tunix. */
++		if (execve(argv[0], argv, jobenv) < 0) {
+ 			int save_errno = errno;
+ 
+ 			log_it("CRON", getpid(), "EXEC FAILED", program, save_errno);
+ 			if (*type != 'r') {
+-				while (0 != (out = read(STDIN, buf, PIPE_BUF))) {
++				while (0 != (out = read(STDIN, buf, sizeof(buf)))) {
+ 					if ((out == -1) && (errno != EINTR))
+ 						break;
+ 				}
+--- a/src/misc.c
++++ b/src/misc.c
+@@ -25,6 +25,10 @@
+ 
+ #include "config.h"
+ 
++#ifdef __tunix__
++# undef SYSLOG
++#endif
++
+ #include "globals.h"
+ 
+ #include <ctype.h>
+@@ -459,6 +463,11 @@
+ 
+ void log_it(const char *username, PID_T xpid, const char *event,
+ 	const char *detail, int err) {
++#ifdef __tunix__
++	dprintf(STDERR_FILENO, "(%s %ld) %s (%s)%s%s\n",
++		username, (long) xpid, event, detail,
++		err ? ": " : "", err ? strerror(err) : "");
++#endif
+ #if defined(LOG_FILE) || DEBUGGING
+ 	PID_T pid = xpid;
+ #endif

@@ -1,0 +1,491 @@
+--- a/runit-2.3.1/src/print-cc.sh
++++ b/runit-2.3.1/src/print-cc.sh
+@@ -1,4 +1,4 @@
+-cc="`head -n1 conf-cc`"
++cc="${CC:-`head -n1 conf-cc`} $CPPFLAGS $CFLAGS"
+ systype="`cat systype`"
+ 
+ cat warn-auto.sh
+--- a/runit-2.3.1/src/print-ld.sh
++++ b/runit-2.3.1/src/print-ld.sh
+@@ -1,4 +1,4 @@
+-ld="`head -n1 conf-ld`"
++ld="${CC:-`head -n1 conf-ld`} $LDFLAGS"
+ systype="`cat systype`"
+ 
+ cat warn-auto.sh
+--- a/runit-2.3.1/src/print-ar.sh
++++ b/runit-2.3.1/src/print-ar.sh
+@@ -1,7 +1,7 @@
+ cat warn-auto.sh
+ echo 'main="$1"; shift'
+ echo 'rm -f "$main"'
+-echo 'ar cr "$main" ${1+"$@"}'
++echo "${AR:-ar}" 'cr "$main" ${1+"$@"}'
+ case "`cat systype`" in
+   sunos-5.*) ;;
+   unix_sv*) ;;
+@@ -10,5 +10,5 @@
+   dgux-*) ;;
+   hp-ux-*) ;;
+   sco*) ;;
+-  *) echo 'ranlib "$main"' ;;
++  *) echo "${RANLIB:-ranlib}" ' "$main"' ;;
+ esac
+--- a/runit-2.3.1/src/Makefile
++++ b/runit-2.3.1/src/Makefile
+@@ -209,7 +209,7 @@
+ 	./choose cl trywaitp haswaitp.h1 haswaitp.h2 > haswaitp.h
+ 
+ iopause.h: choose compile iopause.h1 iopause.h2 load trypoll.c
+-	./choose clr trypoll iopause.h1 iopause.h2 > iopause.h
++	cat iopause.h2 > iopause.h
+ 
+ iopause.o: compile iopause.c iopause.h select.h tai.h taia.h uint64.h
+ 	./compile iopause.c
+@@ -338,7 +338,7 @@
+ 
+ sysdeps: compile direntry.h hasflock.h hasmkffo.h hassgact.h \
+ hassgprm.h haswaitp.h iopause.h load select.h systype \
+-uint64.h reboot_system.h uw_tmp.h socket.lib
++uint64.h socket.lib
+ 	rm -f sysdeps
+ 	cat systype compile load socket.lib >>sysdeps
+ 	grep sysdep direntry.h >>sysdeps
+@@ -350,12 +350,10 @@
+ 	grep sysdep iopause.h >>sysdeps
+ 	grep sysdep hasmkffo.h >>sysdeps
+ 	grep sysdep hasflock.h >>sysdeps
+-	grep sysdep reboot_system.h >>sysdeps
+-	grep sysdep uw_tmp.h >>sysdeps
+ 	cat sysdeps
+ 
+ systype: find-systype.sh trycpp.c x86cpuid.c
+-	sh find-systype.sh > systype
++	printf "%s\n" tunix-x86_64 > systype
+ 
+ tai_now.o: compile tai.h tai_now.c uint64.h
+ 	./compile tai_now.c
+@@ -401,7 +399,7 @@
+ 	taia_now.o taia_pack.o taia_sub.o taia_uint.o
+ 
+ uint64.h: choose compile load tryulong64.c uint64.h1 uint64.h2
+-	./choose clr tryulong64 uint64.h1 uint64.h2 > uint64.h
++	cat uint64.h2 > uint64.h
+ 
+ unix.a: alloc.o alloc_re.o buffer.o buffer_0.o buffer_1.o buffer_2.o \
+ buffer_get.o buffer_put.o buffer_read.o buffer_write.o coe.o env.o \
+--- a/runit-2.3.1/src/runsvdir.c
++++ b/runit-2.3.1/src/runsvdir.c
+@@ -2,6 +2,9 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <signal.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <time.h>
+ #include "direntry.h"
+ #include "strerr.h"
+ #include "error.h"
+@@ -19,19 +22,19 @@
+ #define USAGE " [-P] dir"
+ #define VERSION "$Id: 3ef5711e304a59f2004bf4922dc1848ef5249143 $"
+ 
+-#define MAXSERVICES 1000
+-
+ char *progname;
+ char *svdir;
+ unsigned long dev =0;
+ unsigned long ino =0;
+-struct {
++struct service {
+   unsigned long dev;
+   unsigned long ino;
+   int pid;
+   int isgone;
+-} sv[MAXSERVICES];
+-int svnum =0;
++};
++struct service *sv;
++size_t svnum;
++size_t svcapacity;
+ int check =1;
+ char *rplog =0;
+ int rploglen;
+@@ -54,7 +57,7 @@
+ void s_term(int unused) { exitsoon =1; }
+ void s_hangup(int unused) { exitsoon =2; }
+ 
+-void runsv(int no, char *name) {
++void runsv(size_t no, char *name) {
+   int pid;
+ 
+   if ((pid =fork()) == -1) {
+@@ -80,7 +83,7 @@
+ void runsvdir() {
+   DIR *dir;
+   direntry *d;
+-  int i;
++  size_t i;
+   struct stat s;
+ 
+   if (! (dir =opendir("."))) {
+@@ -106,9 +109,19 @@
+     }
+     if (i == svnum) {
+       /* new service */
+-      if (svnum >= MAXSERVICES) {
+-        warn3x("unable to start runsv ", d->d_name, ": too many services.");
+-        continue;
++      if (svnum == svcapacity) {
++        size_t capacity = svcapacity ? svcapacity * 2 : 16;
++        struct service *services;
++        if (capacity < svcapacity || capacity > SIZE_MAX / sizeof(*sv) ||
++            !(services = realloc(sv, capacity * sizeof(*sv)))) {
++          /* A partial scan cannot establish that other services went away. */
++          warn3x("unable to track service ", d->d_name, ": out of memory.");
++          closedir(dir);
++          check = 1;
++          return;
++        }
++        sv = services;
++        svcapacity = capacity;
+       }
+       sv[i].ino =s.st_ino;
+       sv[i].dev =s.st_dev;
+@@ -128,8 +141,11 @@
+   closedir(dir);
+ 
+   /* SIGTERM removed runsv's */
+-  for (i =0; i < svnum; i++) {
+-    if (! sv[i].isgone) continue;
++  for (i =0; i < svnum;) {
++    if (! sv[i].isgone) {
++      ++i;
++      continue;
++    }
+     if (sv[i].pid) kill(sv[i].pid, SIGTERM);
+     sv[i] =sv[--svnum];
+     check =1;
+@@ -155,13 +171,13 @@
+   }
+   io[0].fd =logpipe[0];
+   io[0].events =IOPAUSE_READ;
+-  taia_now(&stamplog);
++  taia_monotonic(&stamplog);
+   return(1);
+ }
+ 
+ int main(int argc, char **argv) {
+   struct stat s;
+-  time_t mtime =0;
++  struct timespec mtime = {0};
+   int wstat;
+   int curdir;
+   int pid;
+@@ -169,7 +185,7 @@
+   struct taia now;
+   struct taia stampcheck;
+   char ch;
+-  int i;
++  size_t i;
+ 
+   progname =*argv++;
+   if (! argv || ! *argv) usage();
+@@ -195,7 +211,7 @@
+     fatal("unable to open current directory", 0);
+   coe(curdir);
+ 
+-  taia_now(&stampcheck);
++  taia_monotonic(&stampcheck);
+ 
+   for (;;) {
+     /* collect children */
+@@ -211,14 +227,7 @@
+       }
+     }
+ 
+-    taia_now(&now);
+-    if (now.sec.x < (stampcheck.sec.x -3)) {
+-      /* time warp */
+-      warn3x("time warp: resetting time stamp.", 0, 0);
+-      taia_now(&stampcheck);
+-      taia_now(&now);
+-      if (rplog) taia_now(&stamplog);
+-    }
++    taia_monotonic(&now);
+     if (taia_less(&now, &stampcheck) == 0) {
+       /* wait at least a second */
+       taia_uint(&deadline, 1);
+@@ -226,15 +235,16 @@
+       
+       if (stat(svdir, &s) != -1) {
+         if (check || \
+-            s.st_mtime != mtime || s.st_ino != ino || s.st_dev != dev) {
++            s.st_mtim.tv_sec != mtime.tv_sec || s.st_mtim.tv_nsec != mtime.tv_nsec ||
++            s.st_ino != ino || s.st_dev != dev) {
+           /* svdir modified */
+           if (chdir(svdir) != -1) {
+-            mtime =s.st_mtime;
++            mtime =s.st_mtim;
+             dev =s.st_dev;
+             ino =s.st_ino;
+-            check =0;
+-            if (now.sec.x <= (4611686018427387914ULL +(uint64)mtime))
+-              sleep(1);
++            /* Filesystems with second-resolution mtimes can hide another
++             * edit during this second. Recheck once the second has passed. */
++            check = time(0) == mtime.tv_sec;
+             runsvdir();
+             while (fchdir(curdir) == -1) {
+               warn("unable to change directory, pausing", 0);
+--- a/runit-2.3.1/src/runsv.c
++++ b/runit-2.3.1/src/runsv.c
+@@ -318,7 +318,7 @@
+       fatal2("unable to start ", *run);
+   }
+   if (s->state != S_FINISH) {
+-    taia_now(&s->start);
++    taia_monotonic(&s->start);
+     s->state =S_RUN;
+   }
+   s->pid =p;
+@@ -416,7 +416,7 @@
+   svd[0].want =W_UP;
+   svd[0].islog =0;
+   svd[1].pid =0;
+-  taia_now(&svd[0].start);
++  taia_monotonic(&svd[0].start);
+   if (stat("down", &s) != -1) svd[0].want =W_DOWN;
+ 
+   if (stat("log", &s) == -1) {
+@@ -432,7 +432,7 @@
+       svd[1].ctrl =C_NOOP;
+       svd[1].want =W_UP;
+       svd[1].islog =1;
+-      taia_now(&svd[1].start);
++      taia_monotonic(&svd[1].start);
+       if (stat("log/down", &s) != -1)
+         svd[1].want =W_DOWN;
+       if (pipe(logpipe) == -1)
+@@ -541,7 +541,7 @@
+       x[2].fd =svd[1].fdcontrol;
+       x[2].events =IOPAUSE_READ;
+     }
+-    taia_now(&now);
++    taia_monotonic(&now);
+     taia_uint(&deadline, 3600);
+     taia_add(&deadline, &now, &deadline);
+ 
+@@ -575,7 +575,7 @@
+         svd[0].state =S_DOWN;
+         taia_uint(&deadline, 1);
+         taia_add(&deadline, &svd[0].start, &deadline);
+-        taia_now(&svd[0].start);
++        taia_monotonic(&svd[0].start);
+         update_status(&svd[0]);
+         if (taia_less(&svd[0].start, &deadline)) sleep(1);
+       }
+@@ -587,7 +587,7 @@
+           svd[1].ctrl &=~C_TERM;
+           taia_uint(&deadline, 1);
+           taia_add(&deadline, &svd[1].start, &deadline);
+-          taia_now(&svd[1].start);
++          taia_monotonic(&svd[1].start);
+           update_status(&svd[1]);
+           if (taia_less(&svd[1].start, &deadline)) sleep(1);
+         }
+--- a/runit-2.3.1/src/svlogd.c
++++ b/runit-2.3.1/src/svlogd.c
+@@ -255,6 +255,7 @@
+ 
+ unsigned int rotate(struct logdir *ld) {
+   char tmp[FMT_ULONG +1];
++  struct taia timestamp, elapsed;
+ 
+   if (ld->fddir == -1) { ld->tmax =0; return(0); }
+   if (ld->ppid) while(! processorstop(ld));
+@@ -270,15 +271,18 @@
+     ld->fnsave[26] ='s';
+   ld->fnsave[27] =0;
+   do {
+-    taia_now(&now);
+-    fmt_taia(ld->fnsave, &now);
++    taia_now(&timestamp);
++    fmt_taia(ld->fnsave, &timestamp);
+     errno =0;
+   } while ((stat(ld->fnsave, &st) != -1) || (errno != error_noent));
+ 
+-  if (ld->tmax && taia_less(&ld->trotate, &now)) {
+-    taia_uint(&ld->trotate, ld->tmax);
+-    taia_add(&ld->trotate, &now, &ld->trotate);
+-    if (taia_less(&ld->trotate, &trotate)) trotate =ld->trotate;
++  if (ld->tmax) {
++    taia_monotonic(&elapsed);
++    if (taia_less(&ld->trotate, &elapsed)) {
++      taia_uint(&ld->trotate, ld->tmax);
++      taia_add(&ld->trotate, &elapsed, &ld->trotate);
++      if (taia_less(&ld->trotate, &trotate)) trotate =ld->trotate;
++    }
+   }
+ 
+   if (ld->size > 0) {
+@@ -527,9 +531,10 @@
+   if ((i =stat("current", &st)) != -1) {
+     if (st.st_size && ! (st.st_mode & S_IXUSR)) {
+       ld->fnsave[25] ='.'; ld->fnsave[26] ='u'; ld->fnsave[27] =0;
++      struct taia timestamp;
+       do {
+-        taia_now(&now);
+-        fmt_taia(ld->fnsave, &now);
++        taia_now(&timestamp);
++        fmt_taia(ld->fnsave, &timestamp);
+         errno =0;
+       } while ((stat(ld->fnsave, &st) != -1) || (errno != error_noent));
+       while (rename("current", ld->fnsave) == -1)
+@@ -570,7 +575,7 @@
+   int ok =0;
+ 
+   tmaxflag =0;
+-  taia_now(&now);
++  taia_monotonic(&now);
+   for (l =0; l < dirn; ++l) {
+     logdir_close(&dir[l]);    
+     if (logdir_open(&dir[l], fndir[l])) ok =1;
+@@ -594,7 +599,7 @@
+     logdirs_reopen();
+     reopenasap =0;
+   }
+-  taia_now(&now);
++  taia_monotonic(&now);
+   taia_uint(&trotate, 2744);
+   taia_add(&trotate, &now, &trotate);
+   for (i =0; i < dirn; ++i)
+--- a/runit-2.3.1/src/taia.h
++++ b/runit-2.3.1/src/taia.h
+@@ -14,6 +14,7 @@
+ extern void taia_tai(const struct taia *,struct tai *);
+ 
+ extern void taia_now(struct taia *);
++extern void taia_monotonic(struct taia *);
+ 
+ extern double taia_approx(const struct taia *);
+ extern double taia_frac(const struct taia *);
+--- a/runit-2.3.1/src/taia_now.c
++++ b/runit-2.3.1/src/taia_now.c
+@@ -13,3 +13,14 @@
+   t->nano = 1000 * now.tv_usec + 500;
+   t->atto = 0;
+ }
++
++/* Service age, operation deadlines and rotation intervals use boot time.
++ * Wall-clock timestamps for log lines and archive names use taia_now(). */
++void taia_monotonic(struct taia *t)
++{
++  struct timespec now = {0};
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  tai_unix(&t->sec, now.tv_sec);
++  t->nano = now.tv_nsec;
++  t->atto = 0;
++}
+--- a/runit-2.3.1/src/lock_ex.c
++++ b/runit-2.3.1/src/lock_ex.c
+@@ -1,13 +1,16 @@
+ /* Public domain. */
+ 
+ #include <sys/types.h>
+-#include <sys/file.h>
+ #include <fcntl.h>
+ #include "hasflock.h"
+ #include "lock.h"
+ 
+ #ifdef HASFLOCK
++#include <sys/file.h>
+ int lock_ex(int fd) { return flock(fd,LOCK_EX); }
+ #else
+-int lock_ex(int fd) { return lockf(fd,1,0); }
++int lock_ex(int fd) {
++  struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
++  return fcntl(fd, F_SETLKW, &lock);
++}
+ #endif
+--- a/runit-2.3.1/src/lock_exnb.c
++++ b/runit-2.3.1/src/lock_exnb.c
+@@ -1,13 +1,16 @@
+ /* Public domain. */
+ 
+ #include <sys/types.h>
+-#include <sys/file.h>
+ #include <fcntl.h>
+ #include "hasflock.h"
+ #include "lock.h"
+ 
+ #ifdef HASFLOCK
++#include <sys/file.h>
+ int lock_exnb(int fd) { return flock(fd,LOCK_EX | LOCK_NB); }
+ #else
+-int lock_exnb(int fd) { return lockf(fd,2,0); }
++int lock_exnb(int fd) {
++  struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
++  return fcntl(fd, F_SETLK, &lock);
++}
+ #endif
+--- a/runit-2.3.1/src/sv.c
++++ b/runit-2.3.1/src/sv.c
+@@ -33,14 +33,14 @@
+ char *progname;
+ char *action;
+ char *acts;
+-char *varservice ="/service/";
++char *varservice ="/etc/service/";
+ char **service;
+ char **servicex;
+ unsigned int services;
+ unsigned int rc =0;
+ unsigned int lsb;
+ unsigned int verbose =0;
+-unsigned long wait =7;
++unsigned long wait_seconds =7;
+ unsigned int kll =0;
+ unsigned int islog =0;
+ struct taia tstart, tnow, tdiff;
+@@ -292,10 +292,10 @@
+   services =1;
+   lsb =(str_diff(progname, "sv"));
+   if ((x =env_get("SVDIR"))) varservice =x;
+-  if ((x =env_get("SVWAIT"))) scan_ulong(x, &wait);
++  if ((x =env_get("SVWAIT"))) scan_ulong(x, &wait_seconds);
+   while ((i =getopt(argc, (char* const*)argv, "w:vV")) != opteof) {
+     switch(i) {
+-    case 'w': scan_ulong(optarg, &wait);
++    case 'w': scan_ulong(optarg, &wait_seconds);
+     case 'v': verbose =1; break;
+     case 'V': strerr_warn1(VERSION, 0);
+     case '?': usage();
+@@ -307,7 +307,7 @@
+   if (!lsb) { service =argv; services =argc; }
+   if (!*service) usage();
+ 
+-  taia_now(&tnow); tstart =tnow;
++  taia_monotonic(&tnow); tstart =tnow;
+   if ((curdir =open_read(".")) == -1)
+     fatal("unable to open current directory");
+ 
+@@ -389,7 +389,7 @@
+             *service =0;
+           }
+         if (*service) { if (cbk(acts) != 0) *service =0; else done =0; }
+-        if (*service && taia_approx(&tdiff) > wait) {
++        if (*service && taia_approx(&tdiff) > wait_seconds) {
+           kll ? outs(KILL) : outs(TIMEOUT);
+           if (svstatus_get() > 0) { svstatus_print(*service); ++rc; }
+           flush("\n");
+@@ -401,7 +401,7 @@
+       }
+       if (done) break;
+       sleep_microseconds(420000);
+-      taia_now(&tnow);
++      taia_monotonic(&tnow);
+     }
+   return(rc > 99 ? 99 : rc);
+ }

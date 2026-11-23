@@ -676,8 +676,11 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
+                                if args.daemons:
+                                    import daemon_fixture
+                                    daemon_fixture.exercise(qmp, serial)
                                 if args.sntp:
                                     import sntp_fixture
                                     sntp_fixture.exercise(qmp, serial, *args.sntp_ports)
@@ -996,6 +999,7 @@ if __name__ == '__main__':
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
+    parser.add_argument('--daemons', action='store_true')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')

@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "name": "runit",
+  "package_version": "2.3.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/r/runit/runit_2.3.1.orig.tar.gz",
+    "sha256": "634f23c8c4d1d440043be0fe928ddf904626289e97bfe7c5826e93aaf2cc6fe9"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [],
+  "build_system": "make",
+  "make_args": [
+    "-C",
+    "runit-2.3.1/src",
+    "runsvdir",
+    "runsv",
+    "sv",
+    "svlogd"
+  ],
+  "cflags": [
+    "-std=gnu17",
+    "-O2",
+    "-DO_NDELAY=O_NONBLOCK"
+  ],
+  "install_files": [
+    {
+      "from": "runit-2.3.1/src/runsvdir",
+      "to": "usr/bin/runsvdir",
+      "mode": "755"
+    },
+    {
+      "from": "runit-2.3.1/src/runsv",
+      "to": "usr/bin/runsv",
+      "mode": "755"
+    },
+    {
+      "from": "runit-2.3.1/src/sv",
+      "to": "usr/bin/sv",
+      "mode": "755"
+    },
+    {
+      "from": "runit-2.3.1/src/svlogd",
+      "to": "usr/bin/svlogd",
+      "mode": "755"
+    },
+    {
+      "from": "runit-2.3.1/man/runsvdir.8",
+      "to": "usr/share/man/man8/runsvdir.8",
+      "source": true
+    },
+    {
+      "from": "runit-2.3.1/man/runsv.8",
+      "to": "usr/share/man/man8/runsv.8",
+      "source": true
+    },
+    {
+      "from": "runit-2.3.1/man/sv.8",
+      "to": "usr/share/man/man8/sv.8",
+      "source": true
+    },
+    {
+      "from": "runit-2.3.1/man/svlogd.8",
+      "to": "usr/share/man/man8/svlogd.8",
+      "source": true
+    },
+    {
+      "from": "runit-2.3.1/package/COPYING",
+      "to": "usr/share/licenses/runit/COPYING",
+      "source": true
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "-m755",
+      "{destdir}/etc/service"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/sntp/run",
+      "{destdir}/etc/sv/sntp/run"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/sntp/log/run",
+      "{destdir}/etc/sv/sntp/log/run"
+    ],
+    [
+      "install",
+      "-d",
+      "-m0700",
+      "{destdir}/var/log/sntp"
+    ],
+    [
+      "ln",
+      "-s",
+      "../sv/sntp",
+      "{destdir}/etc/service/sntp"
+    ]
+  ]
+}

@@ -104,6 +104,48 @@ void print(const char* text) {
     write(1, text, strlen(text));
 }
 
+#if TUNIX_ROOT_DISK
+pid_t start_daemon_supervisor() {
+    char program[] = "/usr/bin/runsvdir";
+    char service_directory[] = "/etc/service";
+    if (access(program, X_OK) || access(service_directory, X_OK))
+        return -1;
+
+    // /run currently lives on the disk root. Keep Cronie's @reboot marker
+    // across daemon restarts, and clear it once after mounting the boot view.
+    if (unlink("/run/cron.reboot") < 0 && errno != ENOENT)
+        perror("init: clear Cronie boot marker");
+
+    const auto child = fork();
+    if (child < 0) {
+        perror("init: runsvdir fork");
+        return -1;
+    }
+    if (!child) {
+        // This is an ordinary disk executable. It inherits the network context
+        // but no signed-role credentials or service management descriptors.
+        for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
+            close(fd);
+        const int input = open("/dev/null", O_RDONLY);
+        if (input < 0 || setsid() < 0 || chdir("/") < 0 || dup2(input, STDIN_FILENO) < 0) {
+            perror("init: runsvdir setup");
+            _exit(1);
+        }
+        if (input != STDIN_FILENO)
+            close(input);
+
+        char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+        char timezone[] = "TZ=UTC0";
+        char* environment[]{path, timezone, nullptr};
+        char* arguments[]{program, service_directory, nullptr};
+        execve(program, arguments, environment);
+        perror("init: runsvdir exec");
+        _exit(1);
+    }
+    return child;
+}
+#endif
+
 [[noreturn]] void fail(const char* test) {
     print("userspace: FAILED ");
     print(test);
@@ -1991,6 +2033,10 @@ extern "C" int main(int argc, char** argv, char**) {
         managed_login = logins.start(nic_running ? nic.scope() : -1,
                                     compatibility_running ? compatibility.scope() : -1);
 #endif
+#if TUNIX_ROOT_DISK
+    const pid_t daemon_supervisor =
+        filesystems_ready && disk_root_active ? start_daemon_supervisor() : -1;
+#endif
     pid_t interactive_child = -1;
     if (!managed_login) {
         interactive_child = fork();
@@ -2068,6 +2114,10 @@ extern "C" int main(int argc, char** argv, char**) {
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
             logins.collected(child, status);
+#if TUNIX_ROOT_DISK
+            if (child == daemon_supervisor)
+                print("init: ordinary daemon supervisor exited\n");
+#endif
             if (child == button_child) {
                 button_child = -1;
                 print("init: power-button reboot returned; press again to retry\n");

@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "name": "cronie",
+  "package_version": "1.7.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/cronie-crond/cronie/releases/download/cronie-1.7.2/cronie-1.7.2.tar.gz",
+    "sha256": "f1da374a15ba7605cf378347f96bc8b678d3d7c0765269c8242cfe5b0789c571"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "runit"
+  ],
+  "configure_args": [
+    "--sysconfdir=/etc",
+    "--localstatedir=/var",
+    "--runstatedir=/run",
+    "--enable-syscrontab",
+    "--disable-anacron",
+    "--without-pam",
+    "--without-selinux",
+    "--without-audit",
+    "--without-inotify"
+  ],
+  "cflags": [
+    "-std=gnu17",
+    "-O2"
+  ],
+  "install_files": [
+    {
+      "from": "src/crond",
+      "to": "usr/sbin/crond",
+      "mode": "755"
+    },
+    {
+      "from": "src/crontab",
+      "to": "usr/bin/crontab",
+      "mode": "755"
+    },
+    {
+      "from": "man/crond.8",
+      "to": "usr/share/man/man8/crond.8",
+      "source": true
+    },
+    {
+      "from": "man/cron.8",
+      "to": "usr/share/man/man8/cron.8",
+      "source": true
+    },
+    {
+      "from": "man/crontab.1",
+      "to": "usr/share/man/man1/crontab.1",
+      "source": true
+    },
+    {
+      "from": "man/crontab.5",
+      "to": "usr/share/man/man5/crontab.5",
+      "source": true
+    },
+    {
+      "from": "COPYING",
+      "to": "usr/share/licenses/cronie/COPYING",
+      "source": true
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "-m755",
+      "{destdir}/etc/service"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/run",
+      "{destdir}/etc/sv/crond/run"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/log/run",
+      "{destdir}/etc/sv/crond/log/run"
+    ],
+    [
+      "install",
+      "-d",
+      "-m0755",
+      "{destdir}/etc/cron.d"
+    ],
+    [
+      "install",
+      "-d",
+      "-m0700",
+      "{destdir}/var/spool/cron"
+    ],
+    [
+      "install",
+      "-d",
+      "-m0700",
+      "{destdir}/var/log/crond"
+    ],
+    [
+      "ln",
+      "-s",
+      "../sv/crond",
+      "{destdir}/etc/service/crond"
+    ]
+  ]
+}

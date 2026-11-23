@@ -24,3 +24,4 @@ interfaces.
 - @subpage md_docs_2runtime-tuning "Runtime kernel and service tuning"
 
 - @subpage multi_user "Accounts, authentication and console logins"
+- @subpage ordinary_daemons "Ordinary daemons and cron"
