@@ -6,8 +6,10 @@ extern "C" {
 #endif
 /* One producer and one consumer per ring, including close operations. Storage
  * must be shared, 64-byte aligned and remain mapped until both sides quiesce.
- * Keep each process's view private. Capacity must be a power of two. Geometry is supplied by trusted agreement,
- * never loaded from writable peer memory. Records are nonempty. */
+ * Keep each process's view private. Capacity must be a power of two and record
+ * lengths must fit in 32 bits. The total layout must fit in size_t. Geometry
+ * is supplied by trusted agreement, never loaded from writable peer memory.
+ * Records are nonempty. */
 typedef struct tunix_ring {
     void* storage;
     size_t capacity, payload, stride;

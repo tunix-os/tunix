@@ -90,8 +90,8 @@ normalize without signed overflow. The core seconds-to-calendar algorithm is
 unchanged. Native wrappers publish results only after successful conversion.
 
 strftime retains the upstream parser, ISO-week calculation and bounded-output
-algorithm. Its locale lookup uses immutable C-locale strings in time_impl.h;
-there is no public locale_t/nl_langinfo/strftime_l implementation. Native tm field
+algorithm. Its locale lookup uses immutable C calendar strings in time_impl.h.
+The native locale API publishes the same calendar conventions. Native tm field
 names replace musl's internal aliases, and the caller-supplied zone label is used
 for %Z. Tunix supplies gmtime/localtime/timegm/mktime/difftime wrappers and
 thread-local storage separately. Current-time acquisition and timezone database

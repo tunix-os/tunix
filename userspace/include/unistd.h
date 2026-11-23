@@ -62,6 +62,7 @@ extern int optind, opterr, optopt;
 int getopt(int, char* const[], const char*);
 int access(const char*, int);
 int faccessat(int, const char*, int, int);
+int fexecve(int, char* const[], char* const[]);
 unsigned sleep(unsigned);
 /** Replace/cancel ITIMER_REAL in one syscall; remaining seconds round upward. */
 unsigned alarm(unsigned);

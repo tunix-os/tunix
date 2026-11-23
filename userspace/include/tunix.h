@@ -82,6 +82,7 @@ struct sigaction {
 #define SIG_UNBLOCK TU_SIG_UNBLOCK
 #define SIG_SETMASK TU_SIG_SETMASK
 #define SA_RESTART TU_SA_RESTART
+#define SA_ONSTACK TU_SA_ONSTACK
 #define SA_SIGINFO TU_SA_SIGINFO
 #define SA_NODEFER TU_SA_NODEFER
 #define SA_NOCLDSTOP TU_SA_NOCLDSTOP
@@ -217,6 +218,7 @@ struct dirent {
 };
 typedef struct tunix_directory DIR;
 
+#define O_EXEC TU_O_EXEC
 enum {
     O_RDONLY = TU_O_RDONLY,
     O_WRONLY = TU_O_WRONLY,

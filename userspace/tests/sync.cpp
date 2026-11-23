@@ -1,5 +1,7 @@
 #include <pthread.h>
 #include <semaphore.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <tunix/sync.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -386,11 +388,67 @@ void suite(int mode) {
 }
 }
 
+namespace {
+struct BarrierTest {
+    pthread_barrier_t barrier;
+    unsigned serial;
+};
+
+void* barrier_rounds(void* storage) {
+    auto& test = *static_cast<BarrierTest*>(storage);
+    for (unsigned i = 0; i < 256; ++i) {
+        const int result = pthread_barrier_wait(&test.barrier);
+        check(!result || result == PTHREAD_BARRIER_SERIAL_THREAD, "barrier wait");
+        if (result == PTHREAD_BARRIER_SERIAL_THREAD)
+            __atomic_add_fetch(&test.serial, 1u, __ATOMIC_RELAXED);
+    }
+    return nullptr;
+}
+
+void barriers() {
+    BarrierTest test{};
+    pthread_t threads[32];
+    check(!pthread_barrier_init(&test.barrier, nullptr, sizeof(threads) / sizeof(*threads) + 1),
+          "private barrier init");
+    for (auto& thread : threads)
+        check(!pthread_create(&thread, nullptr, barrier_rounds, &test), "barrier participant");
+    barrier_rounds(&test);
+    for (auto thread : threads)
+        check(!pthread_join(thread, nullptr), "barrier participant join");
+    check(test.serial == 256 && !pthread_barrier_destroy(&test.barrier), "private barrier rounds");
+
+    const int backing = shm_open("/pthread-barrier-test", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(backing >= 0 && !shm_unlink("/pthread-barrier-test") &&
+          !ftruncate(backing, sizeof(BarrierTest)), "shared barrier object");
+    auto* shared = static_cast<BarrierTest*>(mmap(nullptr, sizeof(BarrierTest),
+        PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
+    check(shared != MAP_FAILED && !close(backing), "shared barrier backing");
+    pthread_barrierattr_t attr;
+    check(!pthread_barrierattr_init(&attr) &&
+          !pthread_barrierattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) &&
+          !pthread_barrier_init(&shared->barrier, &attr, 2) && !pthread_barrierattr_destroy(&attr),
+          "shared barrier init");
+    const auto child = fork();
+    check(child >= 0, "shared barrier fork");
+    if (!child) {
+        barrier_rounds(shared);
+        _exit(0);
+    }
+    barrier_rounds(shared);
+    int status;
+    check(waitpid(child, &status, 0) == child && !status && shared->serial == 256,
+          "shared barrier rounds");
+    check(!pthread_barrier_destroy(&shared->barrier) && !munmap(shared, sizeof(*shared)),
+          "shared barrier cleanup");
+}
+}
+
 extern "C" void sync_tests() {
     const auto child = fork();
     check(child >= 0, "test fork");
     if (!child) {
         attributes();
+        barriers();
         condition_races();
         const auto usable = tunix_sync_usable_waits();
         for (int mode = TUNIX_SYNC_AUTO; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
@@ -426,6 +484,10 @@ extern "C" void sync_tests() {
             check(!pthread_once(&once, initialize), "fast once");
         }
         check(!sem_init(&go, 0, 1) && !sem_wait(&go) && !sem_post(&go), "fast semaphore");
+        pthread_barrier_t singleton;
+        check(!pthread_barrier_init(&singleton, nullptr, 1) &&
+              pthread_barrier_wait(&singleton) == PTHREAD_BARRIER_SERIAL_THREAD &&
+              !pthread_barrier_destroy(&singleton), "uncontended single-participant barrier");
         tunix_sync_get_stats(&stats, 0);
         check(!stats.waits && !stats.wakes && !stats.hardware_attempts && !stats.pauses,
               "uncontended paths have no waits/syscalls");

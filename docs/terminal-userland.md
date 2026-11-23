@@ -74,7 +74,7 @@ ABI. History uses upstream link-based locking by default. The optional
 `HIST_FCNTL_LOCK` setting and `zsystem flock` use native file record locks.
 Login-name initialization falls back to the credential-derived
 username when login accounting is unavailable. Unsupported optional facilities,
-including the general libm math-function module, pathname UNIX sockets, the optional zsh PTY module,
+including the general libm math-function module, the zsh socket module, the optional zsh PTY module,
 login watching, legacy TCP/FTP helpers and sync builtins, are omitted;
 ordinary shell arithmetic includes native pow/fmod. No kernel API is fabricated
 to satisfy a configure probe.

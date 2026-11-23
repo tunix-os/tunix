@@ -251,6 +251,10 @@ int main(int argc, char** argv) {
     okay(writer.create(dir, "jobserver", TU_S_IFIFO | 0600, 0, 0, 1, file), "indexed FIFO");
     okay(writer.volume().lookup(dir, "jobserver", file), "indexed FIFO lookup");
     assert((file.mode & TU_S_IFMT) == TU_S_IFIFO && !file.size && !file.sectors);
+    okay(writer.create(dir, "service.sock", TU_S_IFSOCK | 0660, 1, 2, 1, file),
+         "indexed socket inode");
+    okay(writer.volume().lookup(dir, "service.sock", file), "indexed socket inode lookup");
+    assert(file.mode == (TU_S_IFSOCK | 0660) && !file.size && !file.sectors);
     okay(writer.close(), "close");
     // Reservation bytes and inode 7 are byte-for-byte unchanged by allocation.
     const unsigned block = writer.volume().block_bytes(),

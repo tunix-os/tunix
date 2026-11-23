@@ -1,5 +1,3 @@
-/* Native C/POSIX single-byte conversion. Unicode locale selection is not
- * implemented: reject invalid bytes rather than silently treating them as UTF-8. */
 #include <wchar.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,47 +6,154 @@
 #include <wctype.h>
 #include <ctype.h>
 
+namespace {
+enum Property : unsigned {
+    alphabetic = 1, uppercase = 2, lowercase = 4, space = 8, blank = 16,
+    control = 32, printable = 64, zero_width = 128, double_width = 256
+};
+struct PropertyRange { unsigned first, last, flags; };
+struct CaseMapping { unsigned from, to; };
+#include "unicode_ctype_data.inc"
+
+unsigned unicode_properties(unsigned scalar) {
+    if (scalar > 0x10ffff || MB_CUR_MAX == 1)
+        return 0;
+    size_t first = 0, end = sizeof(properties) / sizeof(*properties);
+    while (first < end) {
+        const auto middle = first + (end - first) / 2;
+        const auto& range = properties[middle];
+        if (scalar < range.first)
+            end = middle;
+        else if (scalar > range.last)
+            first = middle + 1;
+        else
+            return range.flags;
+    }
+    return 0;
+}
+
+template <size_t Count> wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count]) {
+    if (c > 0x10ffff || MB_CUR_MAX == 1)
+        return c;
+    size_t first = 0, end = Count;
+    while (first < end) {
+        const auto middle = first + (end - first) / 2;
+        if (table[middle].from < c)
+            first = middle + 1;
+        else
+            end = middle;
+    }
+    return first < Count && table[first].from == c ? table[first].to : c;
+}
+
+// The decoder holds up to 21 scalar bits plus lead length and continuations
+// remaining. Its state is private to the caller or to the current libc thread.
+size_t invalid(mbstate_t& state) {
+    state = {};
+    errno = EILSEQ;
+    return size_t(-1);
+}
+
+size_t decode(wchar_t* out, const char* text, size_t bytes, mbstate_t& state, bool utf8) {
+    if (!bytes)
+        return size_t(-2);
+    unsigned value = state.__state & 0x1fffff;
+    unsigned remaining = (state.__state >> 24) & 3;
+    unsigned length = state.__state >> 26;
+    size_t used = 0;
+    if (!remaining) {
+        const auto lead = static_cast<unsigned char>(text[used++]);
+        if (lead < 0x80) {
+            if (out)
+                *out = lead;
+            return lead != 0;
+        }
+        if (!utf8 || lead < 0xc2 || lead > 0xf4)
+            return invalid(state);
+        length = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        remaining = length - 1;
+        value = lead & (0x7f >> length);
+    }
+    if (!utf8)
+        return invalid(state);
+    while (remaining && used < bytes) {
+        const auto c = static_cast<unsigned char>(text[used++]);
+        if (c < 0x80 || c > 0xbf)
+            return invalid(state);
+        if (remaining == length - 1 &&
+            ((length == 3 && ((value == 0 && c < 0xa0) || (value == 13 && c >= 0xa0))) ||
+             (length == 4 && ((value == 0 && c < 0x90) || (value == 4 && c >= 0x90)))))
+            return invalid(state);
+        value = (value << 6) | (c & 63);
+        --remaining;
+    }
+    if (remaining) {
+        state.__state = value | (remaining << 24) | (length << 26);
+        return size_t(-2);
+    }
+    state = {};
+    if (out)
+        *out = wchar_t(value);
+    return used;
+}
+
+size_t encode(char* out, unsigned value, bool utf8) {
+    if (value < 0x80) {
+        *out = char(value);
+        return 1;
+    }
+    if (!utf8 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        errno = EILSEQ;
+        return size_t(-1);
+    }
+    const unsigned count = value < 0x800 ? 2 : value < 0x10000 ? 3 : 4;
+    for (unsigned i = count - 1; i; --i) {
+        out[i] = char(0x80 | (value & 63));
+        value >>= 6;
+    }
+    out[0] = char((0xff << (8 - count)) | value);
+    return count;
+}
+}
+
 extern "C" {
 int mbsinit(const mbstate_t* state) {
     return !state || !state->__state;
 }
 
-size_t mbrtowc(wchar_t* out, const char* text, size_t bytes, mbstate_t*) {
+size_t mbrtowc(wchar_t* out, const char* text, size_t bytes, mbstate_t* state) {
+    static thread_local mbstate_t implicit;
+    auto& active = state ? *state : implicit;
     if (!text)
-        return 0;
-    if (!bytes)
-        return size_t(-2);
-    const auto value = static_cast<unsigned char>(*text);
-    if (value > 127) {
-        errno = EILSEQ;
-        return size_t(-1);
-    }
-    if (out)
-        *out = value;
-    return value != 0;
+        return decode(nullptr, "", 1, active, MB_CUR_MAX == 4);
+    return decode(out, text, bytes, active, MB_CUR_MAX == 4);
 }
 
 size_t mbrlen(const char* text, size_t bytes, mbstate_t* state) {
-    return mbrtowc(nullptr, text, bytes, state);
+    static thread_local mbstate_t implicit;
+    return mbrtowc(nullptr, text, bytes, state ? state : &implicit);
 }
 
-size_t wcrtomb(char* out, wchar_t value, mbstate_t*) {
-    if (!out)
+size_t wcrtomb(char* out, wchar_t value, mbstate_t* state) {
+    if (!out) {
+        if (state)
+            *state = {};
         return 1;
-    if (static_cast<unsigned>(value) > 127) {
-        errno = EILSEQ;
-        return size_t(-1);
     }
-    *out = char(value);
-    return 1;
+    return encode(out, unsigned(value), MB_CUR_MAX == 4);
 }
 
 size_t mbsrtowcs(wchar_t* out, const char** source, size_t limit, mbstate_t* state) {
+    static thread_local mbstate_t implicit;
+    auto& active = state ? *state : implicit;
+    auto measured = active;
+    auto& cursor = out ? active : measured;
+    const bool utf8 = MB_CUR_MAX == 4;
     const char* text = *source;
     size_t done = 0;
     while (!out || done < limit) {
         wchar_t value = 0;
-        const auto result = mbrtowc(&value, text, 1, state);
+        const auto result = decode(&value, text, 4, cursor, utf8);
         if (result == size_t(-1)) {
             if (out)
                 *source = text;
@@ -56,37 +161,40 @@ size_t mbsrtowcs(wchar_t* out, const char** source, size_t limit, mbstate_t* sta
         }
         if (out)
             out[done] = value;
-        if (!value) {
+        if (!result) {
             if (out)
                 *source = nullptr;
             return done;
         }
         ++done;
-        ++text;
+        text += result;
     }
     *source = text;
     return done;
 }
 
-size_t wcsrtombs(char* out, const wchar_t** source, size_t limit, mbstate_t* state) {
+size_t wcsrtombs(char* out, const wchar_t** source, size_t limit, mbstate_t*) {
+    const bool utf8 = MB_CUR_MAX == 4;
     const wchar_t* text = *source;
     size_t done = 0;
     while (!out || done < limit) {
-        char value = 0;
-        const auto result = wcrtomb(&value, *text, state);
+        char encoded[4];
+        const auto result = encode(encoded, unsigned(*text), utf8);
         if (result == size_t(-1)) {
             if (out)
                 *source = text;
             return result;
         }
+        if (out && result > limit - done)
+            break;
         if (out)
-            out[done] = value;
-        if (!value) {
+            memcpy(out + done, encoded, result);
+        if (!*text) {
             if (out)
                 *source = nullptr;
             return done;
         }
-        ++done;
+        done += result;
         ++text;
     }
     *source = text;
@@ -94,7 +202,8 @@ size_t wcsrtombs(char* out, const wchar_t** source, size_t limit, mbstate_t* sta
 }
 
 int mbtowc(wchar_t* out, const char* text, size_t bytes) {
-    const auto result = mbrtowc(out, text, bytes, nullptr);
+    mbstate_t state{};
+    const auto result = text ? mbrtowc(out, text, bytes, &state) : 0;
     return result == size_t(-2) ? -1 : int(result);
 }
 
@@ -107,7 +216,8 @@ int wctomb(char* out, wchar_t value) {
 }
 
 size_t mbstowcs(wchar_t* out, const char* text, size_t limit) {
-    return mbsrtowcs(out, &text, limit, nullptr);
+    mbstate_t state{};
+    return mbsrtowcs(out, &text, limit, &state);
 }
 
 size_t wcstombs(char* out, const wchar_t* text, size_t limit) {
@@ -241,7 +351,14 @@ size_t wcsxfrm(wchar_t* out, const wchar_t* text, size_t n) {
 }
 
 int wcwidth(wchar_t c) {
-    return !c ? 0 : unsigned(c) - 32 < 95 ? 1 : -1;
+    if (unsigned(c) < 128)
+        return !c ? 0 : unsigned(c) - 32 < 95 ? 1 : -1;
+    const auto flags = unicode_properties(unsigned(c));
+    if (!(flags & printable))
+        return -1;
+    if (flags & zero_width)
+        return 0;
+    return flags & double_width ? 2 : 1;
 }
 
 int wcswidth(const wchar_t* text, size_t n) {
@@ -250,7 +367,7 @@ int wcswidth(const wchar_t* text, size_t n) {
         const auto step = wcwidth(text[i]);
         if (step < 0)
             return -1;
-        if (width == INT_MAX) {
+        if (step > INT_MAX - width) {
             errno = EOVERFLOW;
             return -1;
         }
@@ -259,22 +376,31 @@ int wcswidth(const wchar_t* text, size_t n) {
     return width;
 }
 
-// Classify only values representable in the C locale. This check also keeps
-// WEOF and arbitrary wide scalars out of the narrow ctype domain.
-#define WIDE_CLASS(name) int isw##name(wint_t c) { return c < 128 && is##name(int(c)); }
-WIDE_CLASS(alnum)
-WIDE_CLASS(alpha)
-WIDE_CLASS(blank)
-WIDE_CLASS(cntrl)
-WIDE_CLASS(digit)
-WIDE_CLASS(graph)
-WIDE_CLASS(lower)
-WIDE_CLASS(print)
-WIDE_CLASS(punct)
-WIDE_CLASS(space)
-WIDE_CLASS(upper)
-WIDE_CLASS(xdigit)
+#define WIDE_CLASS(name, flags)                          \
+    int isw##name(wint_t c) {                            \
+        return c < 128 ? is##name(int(c)) : bool(unicode_properties(c) & (flags)); \
+    }
+WIDE_CLASS(alnum, alphabetic)
+WIDE_CLASS(alpha, alphabetic)
+WIDE_CLASS(blank, blank)
+WIDE_CLASS(cntrl, control)
+WIDE_CLASS(digit, 0)
+WIDE_CLASS(lower, lowercase)
+WIDE_CLASS(print, printable)
+WIDE_CLASS(space, space)
+WIDE_CLASS(upper, uppercase)
+WIDE_CLASS(xdigit, 0)
 #undef WIDE_CLASS
+
+int iswgraph(wint_t c) {
+    const auto flags = unicode_properties(c);
+    return c < 128 ? isgraph(int(c)) : (flags & printable) && !(flags & space);
+}
+
+int iswpunct(wint_t c) {
+    const auto flags = unicode_properties(c);
+    return c < 128 ? ispunct(int(c)) : (flags & printable) && !(flags & (space | alphabetic));
+}
 
 wctype_t wctype(const char* name) {
     constexpr const char* names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph",
@@ -293,8 +419,8 @@ int iswctype(wint_t c, wctype_t property) {
                ? classes[property - 1](c) : 0;
 }
 
-wint_t towlower(wint_t c) { return c < 128 ? wint_t(tolower(int(c))) : c; }
-wint_t towupper(wint_t c) { return c < 128 ? wint_t(toupper(int(c))) : c; }
+wint_t towlower(wint_t c) { return c < 128 ? wint_t(tolower(int(c))) : unicode_case(c, lower_cases); }
+wint_t towupper(wint_t c) { return c < 128 ? wint_t(toupper(int(c))) : unicode_case(c, upper_cases); }
 
 wctrans_t wctrans(const char* name) {
     return !strcmp(name, "tolower") ? 1 : !strcmp(name, "toupper") ? 2 : 0;

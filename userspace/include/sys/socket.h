@@ -68,7 +68,8 @@ static inline struct cmsghdr* __tunix_cmsg_next(const struct msghdr* message,
 #define CMSG_NXTHDR(m, c) __tunix_cmsg_next((m), (c))
 
 enum {
-    SCM_RIGHTS = 1,
+    SCM_RIGHTS = TU_SCM_RIGHTS,
+    SCM_CREDENTIALS = TU_SCM_CREDENTIALS,
     MSG_CTRUNC = TU_MSG_CTRUNC,
     MSG_CMSG_CLOEXEC = TU_MSG_CMSG_CLOEXEC,
     MSG_PEEK = TU_MSG_PEEK,
@@ -92,9 +93,10 @@ enum {
     SO_RCVTIMEO = 20,
     SO_SNDTIMEO = 21,
     SO_SNDBUF = 7,
-    SO_RCVBUF = 8,
+    SO_RCVBUF = TU_SO_RCVBUF,
     SO_TYPE = TU_SO_TYPE,
     SO_ERROR = TU_SO_ERROR,
+    SO_PASSCRED = TU_SO_PASSCRED,
     SO_PEERCRED = TU_SO_PEERCRED,
     SHUT_RD = 0,
     SHUT_WR = 1,

@@ -435,10 +435,12 @@ def run(args):
                     subprocess.run(['cp', '--reflink=auto', '--sparse=always',
                                     args.root_source, path], check=True)
                 else:
+                    fixtures = [(args.unix_socket_probe, 'tmp/unix-socket-probe')] if args.unix_socket_probe else []
+                    if args.scheduler_probe:
+                        fixtures += [(args.scheduler_probe, 'bin/sched-interactive'),
+                                     (args.executables / 'libc.so.1', 'lib/libc.so.1')]
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
-                                      fixture_files=((args.scheduler_probe, 'bin/sched-interactive'),
-                                                     (args.executables / 'libc.so.1', 'lib/libc.so.1'))
-                                                    if args.scheduler_probe else (),
+                                      fixture_files=fixtures,
                                       network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget or args.sntp else 'isolated',
                                       size_mb=max(256, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
@@ -676,8 +678,13 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
+                                if args.unix_socket_probe:
+                                    from httpget_fixture import guest_command
+                                    guest_command(qmp, serial, '/tmp/unix-socket-probe',
+                                                  '\nunix sockets: pathname transports passed\r\n')
+                                    print('PASS: pathname Unix sockets in the ext2 guest')
                                 if args.daemons:
                                     import daemon_fixture
                                     daemon_fixture.exercise(qmp, serial)
@@ -1000,6 +1007,7 @@ if __name__ == '__main__':
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
     parser.add_argument('--daemons', action='store_true')
+    parser.add_argument('--unix-socket-probe', type=Path)
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')
@@ -1069,6 +1077,9 @@ if __name__ == '__main__':
         parser.error('--dhcp requires --httpget')
     if args.sntp and args.httpget:
         parser.error('--sntp and --httpget are separate network fixtures')
+    if args.unix_socket_probe and not (args.profile == 'root' and args.shell and
+                                       args.shell_kind == 'busybox' and not args.root_source):
+        parser.error('--unix-socket-probe requires a generated BusyBox root')
     if args.httpget_ipv6 and not args.httpget:
         parser.error('--httpget-ipv6 requires --httpget')
     if args.httpget:

@@ -1,4 +1,5 @@
 #include <tunix/cpu_features.h>
+#include <tunix/capability.h>
 #include <tunix.h>
 #include <sys/random.h>
 #include <spawn.h>
@@ -112,7 +113,8 @@ extern "C" void libc_random_spawn_tests() {
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
     check(!posix_spawn_file_actions_init(&actions) && !posix_spawnattr_init(&attr), "spawn init");
-    check(!posix_spawn_file_actions_addopen(&actions, 9, "/dev/zero", O_RDONLY, 0) &&
+    check(!posix_spawn_file_actions_addchdir(&actions, "/dev") &&
+              !posix_spawn_file_actions_addopen(&actions, 9, "zero", O_RDONLY, 0) &&
               !posix_spawn_file_actions_adddup2(&actions, 9, 10) &&
               !posix_spawn_file_actions_addclose(&actions, 9),
           "spawn actions");
@@ -142,9 +144,12 @@ extern "C" void libc_random_spawn_tests() {
           "unsupported scheduling");
     check(!posix_spawn_file_actions_destroy(&actions) && !posix_spawn_file_actions_init(&actions),
           "spawn action reset");
+    const int directory = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    check(directory >= 0 && !posix_spawn_file_actions_addfchdir_np(&actions, directory),
+          "descriptor working directory");
     for (int descriptor = 3; descriptor <= 9; ++descriptor)
         check(!posix_spawn_file_actions_addclose(&actions, descriptor), "reserve action fd range");
-    check(!posix_spawn_file_actions_addopen(&actions, 10, "/dev/zero", O_RDONLY | O_CLOEXEC, 0) &&
+    check(!posix_spawn_file_actions_addopen(&actions, 10, "zero", O_RDONLY | O_CLOEXEC, 0) &&
               !posix_spawn_file_actions_adddup2(&actions, 10, 10),
           "same-FD CLOEXEC action");
     check(!posix_spawn(&child, "/bin/child", &actions, &attr, args, env) &&
@@ -152,6 +157,29 @@ extern "C" void libc_random_spawn_tests() {
           "private error channel and same-FD inheritance");
     check(!posix_spawn_file_actions_destroy(&actions) && !posix_spawnattr_destroy(&attr),
           "spawn destroy");
+    check(!close(directory), "close spawn directory");
+    const int executable = open("/bin/keytest", O_EXEC | O_CLOEXEC);
+    check(executable >= 0, "open descriptor executable");
+    char forbidden;
+    check(read(executable, &forbidden, 1) == -1 && errno == EPERM,
+          "execute-only descriptor has no data rights");
+    const int limited = dup(executable);
+    check(limited >= 0 && !tunix_fd_rights_limit(limited, TU_RIGHT_STAT) &&
+          fexecve(limited, args, env) == -1 && errno == EPERM && !close(limited),
+          "descriptor execution respects attenuation");
+    const pid_t confined = fork();
+    check(confined >= 0, "descriptor exec fork");
+    if (!confined) {
+        char mode[] = "descriptor-exec";
+        char descriptor[16];
+        snprintf(descriptor, sizeof(descriptor), "%d", executable);
+        char* command[] = {program, mode, descriptor, nullptr};
+        check(!tunix_cap_enter(), "enter capability mode before descriptor exec");
+        fexecve(executable, command, env);
+        check(false, "execute static image by descriptor in capability mode");
+    }
+    check(waitpid(confined, &status, 0) == confined && status == 0 && !close(executable),
+          "confined descriptor executable and CLOEXEC");
     puts("userspace: Fortuna devices, random APIs and spawn lifecycle passed");
 }
 #endif

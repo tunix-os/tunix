@@ -24,20 +24,6 @@
 +#else
 @@ -586,0 +595 @@
 +#endif
---- a/src/checkpoint.c
-+++ b/src/checkpoint.c
-@@ -140,0 +141,3 @@
-+#if defined __tunix__
-+      FATAL_ERROR ((0, EOPNOTSUPP, _("checkpoint wait requires sigwait support")));
-+#else
-@@ -143,0 +147 @@
-+#endif
-@@ -430,0 +435,3 @@
-+#if defined __tunix__
-+            FATAL_ERROR ((0, EOPNOTSUPP, _("checkpoint wait requires sigwait support")));
-+#else
-@@ -432,0 +440 @@
-+#endif
 --- a/src/buffer.c
 +++ b/src/buffer.c
 @@ -1147,0 +1148,24 @@

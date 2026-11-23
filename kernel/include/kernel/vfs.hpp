@@ -9,6 +9,8 @@
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
 
+namespace kernel::ipc { struct EventDomain; }
+
 namespace kernel::vfs {
 struct Node;
 struct MountNamespace;
@@ -172,6 +174,7 @@ struct Descriptor {
 
 struct Files {
     thread::Mutex enrollment_gate;
+    ipc::EventDomain* event_domain = nullptr; ///< Lazily published under the enrollment gate.
     unsigned record_activity = 0; ///< Active record locks and waiters, published by their registry.
     unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
@@ -203,6 +206,9 @@ long resolve(const Path& base, const char* path, Path& result,
              const security::Credentials* credentials = nullptr, bool confined = false,
              bool follow_final = true, MountNamespace* space = nullptr);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
+/// Snapshot an already resolved executable under its retained attachment policy.
+long executable_image(const Path&, Image&, const security::Credentials*);
+long executable_image(const File&, Image&, const security::Credentials*);
 long path(const Path& node, char* output, size_t capacity, MountNamespace* space = nullptr);
 bool directory(const Node& node);
 bool directory(const Dentry& entry);

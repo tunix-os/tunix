@@ -633,9 +633,10 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     thread_exit();
 }
 
-// Pin the libc control independently of the kernel task lease. A concurrent
-// join/detach cannot reclaim identity storage while the syscall resolves it.
-static long affinity_request(pthread_t id, unsigned operation, tunix_thread_affinity& request) {
+// Pin only while obtaining the identity. The syscall can run a user signal
+// handler before returning. A handler that exits must not strand a libc pin.
+static long thread_request(pthread_t id, long operation, uint64_t argument,
+                           tunix_thread_affinity* affinity = nullptr) {
     registry.lock();
     auto* c = lookup(id);
     if (!c || c->life == Life::exiting || c->life == Life::exited) {
@@ -646,15 +647,20 @@ static long affinity_request(pthread_t id, unsigned operation, tunix_thread_affi
     registry.unlock();
     while (!__atomic_load_n(&c->clock_ready, __ATOMIC_ACQUIRE))
         wait(&c->clock_ready, 0);
-    request.target = c->clock_target;
-    const auto result = raw(TU_THREAD_AFFINITY, operation, uintptr_t(&request));
+    const auto target = c->clock_target;
     registry.lock();
     __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
     wake(&c->references);
     queue_candidate(c);
     registry.unlock();
     notify_reaper();
-    return result;
+    if (affinity) {
+        affinity->target = target;
+        return raw(operation, argument, uintptr_t(affinity));
+    }
+    if (operation == TU_THREAD_SIGNAL)
+        return raw(operation, uintptr_t(&target), argument);
+    return raw(operation, argument, uintptr_t(&target));
 }
 
 int pthread_setaffinity_np(pthread_t id, size_t bytes, const cpu_set_t* set) {
@@ -662,14 +668,14 @@ int pthread_setaffinity_np(pthread_t id, size_t bytes, const cpu_set_t* set) {
         return EINVAL;
     tunix_thread_affinity request{};
     request.mask = set->__bits;
-    return int(-affinity_request(id, TU_AFFINITY_SET, request));
+    return int(-thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_SET, &request));
 }
 
 int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
     if (bytes != sizeof(cpu_set_t) || !set)
         return EINVAL;
     tunix_thread_affinity request{};
-    const auto result = affinity_request(id, TU_AFFINITY_GET, request);
+    const auto result = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET, &request);
     if (result)
         return int(-result);
     set->__bits = request.mask;
@@ -679,27 +685,17 @@ int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
 int pthread_getcpuclockid(pthread_t id, clockid_t* result) {
     if (!result)
         return EINVAL;
-    registry.lock();
-    auto* c = lookup(id);
-    if (!c || c->life == Life::exiting || c->life == Life::exited) {
-        registry.unlock();
-        return ESRCH;
-    }
-    __atomic_add_fetch(&c->references, 1u, __ATOMIC_RELAXED);
-    registry.unlock();
-    while (!__atomic_load_n(&c->clock_ready, __ATOMIC_ACQUIRE))
-        wait(&c->clock_ready, 0);
-    const auto value = raw(TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP, uintptr_t(&c->clock_target));
-    registry.lock();
-    __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
-    wake(&c->references);
-    queue_candidate(c);
-    registry.unlock();
-    notify_reaper();
+    const auto value = thread_request(id, TU_CLOCK_REFERENCE, TU_CLOCK_LOOKUP);
     if (value < 0)
         return int(-value);
     *result = int(value);
     return 0;
+}
+
+int pthread_kill(pthread_t id, int signo) {
+    if (signo < 0 || signo >= NSIG)
+        return EINVAL;
+    return int(-thread_request(id, TU_THREAD_SIGNAL, signo));
 }
 
 int pthread_join(pthread_t id, void** result) {

@@ -41,7 +41,10 @@ typedef struct {
 } pthread_rwlockattr_t;
 
 typedef uint32_t pthread_once_t;
+typedef struct { uint64_t __opaque[5]; } pthread_barrier_t;
+typedef struct { unsigned __shared; } pthread_barrierattr_t;
 
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
 #define PTHREAD_MUTEX_INITIALIZER {{0}}
 #define PTHREAD_COND_INITIALIZER {{0}}
 #define PTHREAD_RWLOCK_INITIALIZER {{0}}
@@ -100,6 +103,13 @@ int pthread_key_delete(pthread_key_t);
 void* pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void*);
 int pthread_once(pthread_once_t*, void (*)(void));
+int pthread_barrierattr_init(pthread_barrierattr_t*);
+int pthread_barrierattr_destroy(pthread_barrierattr_t*);
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t*, int*);
+int pthread_barrierattr_setpshared(pthread_barrierattr_t*, int);
+int pthread_barrier_init(pthread_barrier_t*, const pthread_barrierattr_t*, unsigned);
+int pthread_barrier_destroy(pthread_barrier_t*);
+int pthread_barrier_wait(pthread_barrier_t*);
 int pthread_atfork(void (*)(void), void (*)(void), void (*)(void));
 int pthread_mutexattr_init(pthread_mutexattr_t*);
 int pthread_mutexattr_destroy(pthread_mutexattr_t*);

@@ -15,7 +15,7 @@ objects have distinct semantics and are not aliases for one universal queue.
 | Shared rings | Sustained service throughput | Persistent mappings, batching, bounded waits and notifications |
 | Pipes and FIFOs | UNIX applications | Byte streams with atomic-write, EOF and signal semantics |
 | UNIX sockets | Portable local IPC | Stream, datagram and sequenced-packet interfaces |
-| Readiness | Multiplexing | Common subscriptions for poll/select and later kqueue/epoll |
+| Readiness | Multiplexing | poll/select, combined waits and persistent event sets |
 | POSIX and SysV IPC | Portability | Separate semantic layers over common primitives |
 
 Anonymous channels/socketpair and scoped discovery are implemented. Ext2 named FIFOs use the same kernel byte-stream transport as anonymous
@@ -90,7 +90,9 @@ are deferred; retain the current scheduler policy.
 Process-shared futexes use backing-object-plus-offset keys and owning references
 across unmap/remap/fork; private keys use address-space-plus-VA identity.
 Shared rings are single-producer/single-consumer per direction; use multiple queues
-for concurrency. Validate indices, lengths and ownership transitions. Shared data
+for concurrency. Capacity is a power of two sized to the backing, and each record
+length fits in an unsigned 32-bit field. Validate indices, lengths and ownership
+transitions. Shared data
 remains mutable by the peer; copy security-sensitive metadata into private memory
 before using it. Receiver read-only permissions do not make data immutable while
 another writable alias exists. Sealing must account for all such mappings.
@@ -121,10 +123,10 @@ process-shared synchronization, SPSC rings, POSIX named shared memory/semaphores
 priority queues, and SysV shared attachments/typed messages/atomic semaphore sets
 with SEM_UNDO. Later sections define each acceptance point, quota and limit.
 
-This is not full POSIX/XSI or Linux binary compatibility. Pathname-bound sockets
-still need integration with the mutable VFS; native scoped discovery
-does not provide those pathname APIs. Live mapped-object truncation, mq_notify,
-realtime IPC waits/timestamps and general endpoint transfer remain follow-up work.
+The [pathname socket layer](#pathname-unix-sockets) uses the mutable VFS.
+POSIX/XSI and Linux compatibility remain partial. Live mapped-object truncation,
+mq_notify, realtime IPC waits/timestamps and general endpoint transfer remain
+follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
@@ -167,9 +169,14 @@ permitted target. Same-session SIGCONT is also permitted.
 path-based exec, foreign PID signals/group lookups and group mutation are denied.
 Explicit-directory openat/fstatat can traverse descendants but reject absolute
 paths and every `..` component, including within each expanded symlink target.
-Native fexecve remains unsupported,
-so services enter capability mode after exec/startup. Existing descriptors and
-explicit device grants remain usable. `tunix_device_rights_limit()` only reduces
+`fexecve` requires TU_RIGHT_EXEC and applies current execute permissions and
+the retained mount policy to the descriptor's image. In capability mode it
+accepts static ELF images and suppresses set-ID privilege gains. Dynamic ELF
+execution outside capability mode resolves its interpreter through the current
+namespace. Script execution uses the pathname exec API. `O_EXEC` opens a
+descriptor with execute, stat and descriptor-transfer authority after checking
+execute permission. Existing descriptors and explicit device grants remain
+usable. `tunix_device_rights_limit()` only reduces
 the inherited device mask; UID changes do not implicitly revoke granted devices.
 Dropping that mask blocks later I/O/bind/wait/ack admission, but unbind may release
 an owned binding. Already-admitted operations may finish, as with FD attenuation.
@@ -221,7 +228,33 @@ selection, and the handler's saved context restores the original mask. If a
 peer consumed the process-directed signal, return restores the mask without
 turning the operation into an indefinite sigsuspend. Readiness, timeout and
 error returns also restore it. Timeout inputs remain unchanged; these waits
-are not restarted by SA_RESTART. kqueue and epoll remain future work.
+are not restarted by SA_RESTART.
+
+### Persistent event sets
+
+`tunix_event_set_*` and libc's `epoll_create1`, `epoll_ctl`,
+`epoll_wait` and `epoll_pwait` wrappers maintain subscriptions across waits.
+Each source can queue at most one pending readiness hint per registration.
+Waits inspect queued candidates, recheck their readiness and rotate still-ready
+sources to the tail. An idle set performs no descriptor walk. Only a batch
+with more than sixteen ready candidates needs temporary result storage. On
+allocation failure, wait returns a smaller batch.
+
+The process that created the set controls it in its original descriptor table.
+Registrations borrow the exact source slot with POLL rights. Slot replacement,
+close and removal of POLL rights retire the registration and discard queued
+hints. Forked children can close inherited set descriptors and create their own.
+Set descriptors close on exec. Registration storage is allocated on demand,
+with one registration per descriptor in a set and a system-wide wired-memory
+budget of 1/256 of managed RAM. A failed user copy leaves the event
+available for retry. Recovery checks the registration version so a concurrent
+MOD or slot replacement takes precedence.
+
+A source must provide native readiness notifications. Edge subscribers get an
+initial readiness check and subsequent source notifications. They drain the
+descriptor to EAGAIN because notifications can coalesce. One-shot delivery
+disarms the registration until MOD rearms it. Nested readiness sets, RDHUP and a
+kqueue wrapper remain follow-up work.
 
 `readv`/`writev` submit at most IOV_MAX=1024 elements as one logical backend
 operation. The kernel snapshots vector metadata, checks address/aggregate-size
@@ -250,7 +283,7 @@ fork/UID changes do not rewrite that identity. SHUT_WR preserves incoming replie
 while allowing the peer to drain queued bytes and observe EOF. Shutdown affects
 all duplicates of the endpoint and requires TU_RIGHT_SOCKET_CONTROL, as do the
 implemented socket options. Connected datagrams, ancillary records and native scoped connection setup are
-described below; pathname-bound sockets remain pending.
+described below.
 
 ## Copy tuning and benchmark reproduction
 
@@ -274,9 +307,11 @@ continues to reject SIMD.
 ## Descriptor transfer and native scoped services
 
 The copied-IPC interfaces support `sendmsg`/`recvmsg` with up to 1024 iovecs and
-four SCM_RIGHTS descriptors per record on UNIX sequenced-packet and connected datagram pairs. Stream message
-calls accept scatter/gather data but reject ancillary sending until byte-position
-association is implemented. Queued descriptors hold admitted descriptor-owner
+four SCM_RIGHTS descriptors per control record on UNIX stream, sequenced-packet
+and datagram sockets. Stream sends associate the record with the first accepted
+data byte. A recvmsg ends before a second control record and returns the
+first record along with its byte. Stream control records are allocated on
+demand under the socket byte budget. Queued descriptors hold admitted descriptor-owner
 leases, file pins and a snapshot of the sender's per-FD rights. These owners keep
 last-close endpoints alive in transit; ordinary in-flight I/O pins do not. Closing
 or attenuating the original FD does not revoke the admitted transfer. Both the channel and source descriptors
@@ -286,7 +321,7 @@ with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 
 Namespace-backed files, [PTY endpoints](pty.md) and reviewed leaf descriptions
 (including shared memory and Internet sockets) may be transferred.
-Anonymous IPC endpoints, listeners and scope FDs return ENOTSUP, preventing
+Local IPC endpoints, listeners and scope FDs return ENOTSUP, preventing
 reference cycles without pretending to provide a general collector. Shared-memory objects
 contain no outgoing file references. Closing/shutting down a receiving endpoint
 drops queued references outside transport locks. Plain read/recv consumes and
@@ -297,16 +332,64 @@ Receive reserves FD slots, performs payload/control/header copies, then publishe
 the received slots. Failed copies remove reservations and preserve the queued
 record. Insufficient control space or a full descriptor table delivers available
 handles with MSG_CTRUNC and drops the remainder on consumption. No table or queue
-spinlock spans copyout, allocation or final file release. At most 64 records and
-four handles per record bound each direction's queued references. Unsupported
+spinlock spans copyout, allocation or final file release. A framed transport
+retains at most 64 records in either direction. Unsupported
 control messages/flags are rejected; credentials cannot be forged through a
 user-supplied ancillary structure.
 
 Connected SOCK_DGRAM pairs preserve records and empty messages, support descriptor
 passing, and do not interpret peer closure as stream EOF. With no queued data,
 nonblocking receive remains EAGAIN; sending to the lost peer returns ECONNREFUSED
-without SIGPIPE. Datagram named addressing and sendto/recvfrom address handling
-remain separate work.
+without SIGPIPE. Pathname datagrams support addressed I/O as described below.
+
+### Pathname Unix sockets
+
+`socket(AF_UNIX, ...)` supports datagram, stream, and sequenced-packet sockets.
+Datagrams support connected and addressed sends. Stream and sequenced-packet
+`listen` and `accept4` use an ordered backlog, funded on demand under the same
+system memory budget. Failed accept copyout leaves the child queued. Connected
+stream and sequenced-packet sockets report an immutable `SO_PEERCRED` snapshot.
+Ext2 creates an ordinary socket inode subject to the caller's mount namespace,
+umask and default ACL.
+Destination lookup checks directory search and write access to the inode.
+Capability mode blocks pathname lookup. Previously connected descriptors still
+work according to their FD rights.
+
+The socket retains its exact bound inode. Rename and unlink change what future
+lookups resolve, and existing connections retain their original endpoint.
+Closing the bound socket clears the live association. The inode remains visible
+until unlinked, and attempts to connect to a stale socket inode return
+`ECONNREFUSED`. Ordinary `open` on a socket inode returns `ENXIO`.
+
+Each receiver funds queued packets on demand, including empty messages and
+metadata. `SO_RCVBUF` controls its receive budget, with an initial default of
+256 KiB. Socket descriptions, queued packets and allocation reservations share
+a system budget of 1/128 of managed RAM. A full receiver stalls a blocking writer
+or returns `EAGAIN` to a nonblocking writer. Connected writers that observe
+backpressure can poll for space. Payload and ancillary copyout take place
+outside queue locks, and failed copyout leaves the packet queued.
+
+`SO_PASSCRED` returns kernel-stamped `SCM_CREDENTIALS` with the sending PID
+and real UID/GID sampled at submission, including sends from inherited sockets.
+Datagrams, streams and sequenced packets can carry attenuated `SCM_RIGHTS`. Applications
+can pass a shared-memory descriptor and map it on both sides for direct buffer
+access. For cooperating peers, initialize a `tunix_ring` in the object before
+sending it with `SCM_RIGHTS`. The receiver attaches with the agreed geometry.
+The ring helpers copy each record into shared storage on send and out on receive.
+A blocking ring operation parks in the kernel only when it has to wait, and
+publication wakes an enrolled sleeper. Any peer retaining a writable mapping
+can change its contents after publication.
+
+Ordinary socket sends give the kernel ownership of the accepted bytes. Callers
+can immediately overwrite or unmap their source buffer. Connected reads copy
+reserved queue spans directly into the receiver's buffer. A future zero-copy
+ownership-transfer protocol must explicitly define when writable aliases are
+revoked and when the sender may reuse the backing.
+
+`make test-unix-sockets` and `make test-unix-sockets-uefi` cover inode modes,
+permissions, failed-copyout retry, backpressure, credentials, half-close,
+shared-memory descriptor handoff, and rename/unlink/rebind on disposable ext2
+roots.
 
 Native discovery APIs are `tunix_service_scope`, `tunix_service_listen`,
 `tunix_service_connect` and `tunix_service_accept`. A scope is an anonymous
@@ -314,8 +397,7 @@ capability namespace inherited through ordinary FD inheritance, with opaque
 1..63-byte names (no slash), independent of filesystem paths. Publishing requires
 WRITE on the scope FD, connecting requires LOOKUP, and accepting requires READ
 on the listener FD. Capability mode permits these explicit-handle operations.
-This is not pathname-bound BSD socket compatibility; mutable VFS paths and
-socket/bind/listen/connect/accept pathname APIs still need their own integration.
+The capability namespace remains independent of the pathname socket layer.
 
 Scopes hold weak listener-name references under their lock. Listeners retain
 their scope; lookup pins a separate listener reference before unlocking. Closing

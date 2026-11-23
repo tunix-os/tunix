@@ -4,7 +4,7 @@
 
 typedef __WINT_TYPE__ wint_t;
 
-/** C/POSIX decoding is stateless; reserve representation for future locales. */
+/** Opaque restart state. Zero initialization selects the initial state. */
 typedef struct {
     uint32_t __state;
 } mbstate_t;
@@ -17,13 +17,14 @@ typedef struct {
 extern "C" {
 #endif
 int mbsinit(const mbstate_t*);
-/** Restartable C/POSIX conversion: ASCII only, EILSEQ for invalid bytes/scalars.
- * A zero input extent returns (size_t)-2; NULL input resets the stateless codec. */
+/** Restartable conversion for the active C or C.UTF-8 locale. Invalid
+ * sequences report EILSEQ. An incomplete character returns (size_t)-2. */
 size_t mbrlen(const char*, size_t, mbstate_t*);
 size_t mbrtowc(wchar_t*, const char*, size_t, mbstate_t*);
 size_t wcrtomb(char*, wchar_t, mbstate_t*);
-/** NULL output measures without advancing the input pointer. Otherwise limits
- * count output elements; a copied terminator sets the input pointer to NULL. */
+/** NULL output measures without advancing the input pointer or state.
+ * Otherwise limits count output elements, and a copied terminator sets the
+ * input pointer to NULL. */
 size_t mbsrtowcs(wchar_t*, const char**, size_t, mbstate_t*);
 size_t wcsrtombs(char*, const wchar_t**, size_t, mbstate_t*);
 wint_t btowc(int);

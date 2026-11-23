@@ -1,11 +1,16 @@
 #include <kernel/pager.hpp>
 #include <kernel/compression.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/ram_copy.hpp>
 #include <kernel/memory.hpp>
 #include "user_internal.hpp"
 #include <kernel/terminal.hpp>
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
 #include <tunix/jump.h>
+#include <tunix/cpu_clock.h>
+#include <new>
 
 namespace kernel::user {
 namespace {
@@ -17,11 +22,11 @@ static bool ensure_shadow_push(Task& task, uintptr_t ssp) {
     const auto low = task.shadow_base + 4096 + shadow_stack_bytes - old;
     if (ssp - 8 >= low)
         return true;
-    if (ssp != low || !task.admission.resize_shadow(task.shadow_charge, old + 4096))
+    if (ssp != low || !task.admission.resize_backing(task.shadow_charge, old + 4096))
         return false;
     if (populate_shadow_page(*task.process->space, task.shadow_base, low - 4096))
         return true;
-    if (!task.admission.resize_shadow(task.shadow_charge, old))
+    if (!task.admission.resize_backing(task.shadow_charge, old))
         debug::panic("cet", "shadow fault rollback");
     return false;
 }
@@ -43,6 +48,55 @@ bool ignored_default(int signo) {
 
 bool stop_default(int signo) {
     return signo == TU_SIGSTOP || signo == TU_SIGTSTP || signo == TU_SIGTTIN || signo == TU_SIGTTOU;
+}
+
+bool on_alternate_stack(const Task& task, uintptr_t sp) {
+    return task.alternate_stack_size && sp >= task.alternate_stack &&
+           sp - task.alternate_stack < task.alternate_stack_size;
+}
+
+SignalSave* allocate_signal_frame(Task& task) {
+    if (auto* spare = task.signal_spare) {
+        task.signal_spare = nullptr;
+        spare->previous = nullptr;
+        return spare;
+    }
+    task_resource::Ticket charge;
+    const auto bytes = sizeof(SignalSave) + x86::xstate::bytes();
+    if (!task.admission.resize_backing(charge, bytes, task_resource::Kind::metadata))
+        return nullptr;
+    auto* storage = memory::allocate(bytes, alignof(SignalSave));
+    if (!storage) {
+        task.admission.resize_backing(charge, 0);
+        return nullptr;
+    }
+    auto* save = new (storage) SignalSave{};
+    save->charge = static_cast<task_resource::Ticket&&>(charge);
+    __builtin_memset(save->image(), 0, x86::xstate::bytes());
+    return save;
+}
+
+void free_signal_frame(Task& task, SignalSave* save) {
+    task_resource::Ticket charge(static_cast<task_resource::Ticket&&>(save->charge));
+    save->~SignalSave();
+    memory::deallocate(save);
+    task.admission.resize_backing(charge, 0);
+}
+
+void pop_signal_frame(Task& task) {
+    auto* save = task.signal_frame;
+    task.signal_frame = save->previous;
+    if (task.signal_spare)
+        free_signal_frame(task, save);
+    else
+        task.signal_spare = save;
+}
+
+// Called with tasks_lock held. The accepting task's wait predicate only
+// examines this publication, so notifying cannot invert the task/queue locks.
+void notify_acceptor(Task& task) {
+    __atomic_store_n(&task.signal_wait_notified, true, __ATOMIC_RELEASE);
+    task.interrupt_wait->wake_one();
 }
 
 tunix_sigaction action(Process& p, int signo, bool delivery = false) {
@@ -103,6 +157,32 @@ void publish_job_stop(Process& p) {
         send_child_event(p, 5, signo);
 }
 
+void release_signal_frames(Task& task) {
+    while (task.signal_frame)
+        pop_signal_frame(task);
+    if (auto* spare = task.signal_spare) {
+        task.signal_spare = nullptr;
+        free_signal_frame(task, spare);
+    }
+}
+
+bool copy_signal_frames(Task& child, const Task& parent) {
+    auto** next = &child.signal_frame;
+    for (auto* saved = parent.signal_frame; saved; saved = saved->previous) {
+        auto* copy = allocate_signal_frame(child);
+        if (!copy)
+            return false; // The unpublished task's destructor releases the prefix.
+        copy->address = saved->address;
+        copy->shadow_ssp = saved->shadow_ssp;
+        copy->frame = saved->frame;
+        copy->mask = saved->mask;
+        x86::copy_ram(copy->image(), saved->image(), x86::xstate::bytes());
+        *next = copy;
+        next = &copy->previous;
+    }
+    return true;
+}
+
 InterruptWait::InterruptWait(thread::WaitQueue& queue) : task_(current_task()) {
     if (!task_)
         return;
@@ -149,15 +229,20 @@ void post_alarm(Process& p) {
         if (!(p.pending & bit(TU_SIGALRM)))
             p.info[TU_SIGALRM] = {TU_SIGALRM, 128, 0, 0, 0}; // Kernel-generated ordinary signal.
         p.pending |= bit(TU_SIGALRM);
-        for (auto* t = p.tasks; t; t = t->next)
+        for (auto* t = p.tasks; t; t = t->next) {
+            if (t->signal_wait_set & bit(TU_SIGALRM)) {
+                notify_acceptor(*t);
+                break;
+            }
             if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(TU_SIGALRM))) {
                 __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
                 wake = true;
                 break;
             }
+        }
     }
-    // Blocked alarms stay pending without waking a thread. Unmasking executes
-    // the normal return-to-userspace delivery gate.
+    // Without an interested waiter, masked alarms stay pending. Unmasking
+    // executes the normal return-to-userspace delivery gate.
     if (wake)
         wake_interruptible(p);
 }
@@ -212,12 +297,18 @@ void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target)
                 p.pending |= bit(signo);
                 p.info[signo] = info;
             }
-            for (auto* t = p.tasks; t; t = t->next)
-                if ((!target || target == t) &&
-                    !(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo))) {
+            for (auto* t = p.tasks; t; t = t->next) {
+                if (target && target != t)
+                    continue;
+                if (t->signal_wait_set & bit(signo)) {
+                    notify_acceptor(*t);
+                    break;
+                }
+                if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo))) {
                     __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
                     break; // Exactly one eligible task handles a process signal.
                 }
+            }
         }
     }
     wake_interruptible(p);
@@ -231,7 +322,7 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
     auto& p = *current_task()->process;
     tunix_sigaction replacement{};
     constexpr uint64_t flags = TU_SA_NOCLDSTOP | TU_SA_NOCLDWAIT | TU_SA_SIGINFO | TU_SA_RESTART |
-                               TU_SA_NODEFER | TU_SA_RESETHAND;
+                               TU_SA_NODEFER | TU_SA_RESETHAND | TU_SA_ONSTACK;
     if (address) {
         if (!copy_from(*p.space, &replacement, address, sizeof(replacement)))
             return -TU_EFAULT;
@@ -300,6 +391,107 @@ long signal_pending(uintptr_t address) {
     return copy_to(*p.space, address, &pending, 8) ? 0 : -TU_EFAULT;
 }
 
+long signal_altstack(uintptr_t sp, uintptr_t input, uintptr_t output) {
+    auto& task = *current_task();
+    auto& vm = *task.process->space;
+    const bool active = on_alternate_stack(task, sp);
+    tunix_sigstack replacement{};
+    if (input) {
+        if (!copy_from(vm, &replacement, input, sizeof(replacement)))
+            return -TU_EFAULT;
+        if (active)
+            return -TU_EPERM;
+        if (replacement.flags && replacement.flags != TU_SS_DISABLE)
+            return -TU_EINVAL;
+        if (!replacement.flags) {
+            if (replacement.size < TU_MINSIGSTKSZ)
+                return -TU_ENOMEM;
+            if (!valid_range(replacement.base, replacement.size))
+                return -TU_EINVAL;
+        }
+    }
+    if (output) {
+        const tunix_sigstack previous{task.alternate_stack,
+            !task.alternate_stack_size ? TU_SS_DISABLE : active ? TU_SS_ONSTACK : 0,
+            0, task.alternate_stack_size};
+        if (!copy_to(vm, output, &previous, sizeof(previous)))
+            return -TU_EFAULT;
+    }
+    if (input) {
+        task.alternate_stack = replacement.flags ? 0 : replacement.base;
+        task.alternate_stack_size = replacement.flags ? 0 : replacement.size;
+    }
+    return 0;
+}
+
+long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout) {
+    auto& task = *current_task();
+    auto& process = *task.process;
+    uint64_t selected;
+    if (!copy_from(*process.space, &selected, mask, sizeof(selected)))
+        return -TU_EFAULT;
+    selected &= ~unmaskable;
+    if (!selected || (selected & ~(supported & task.mask)))
+        return -TU_EINVAL;
+
+    uint64_t deadline = UINT64_MAX;
+    if (timeout) {
+        tunix_timespec time;
+        if (!copy_from(*process.space, &time, timeout, sizeof(time)))
+            return -TU_EFAULT;
+        if (time.tv_sec < 0 || time.tv_nsec < 0 || time.tv_nsec >= 1000000000)
+            return -TU_EINVAL;
+        const auto available = UINT64_MAX - 1 - clock::now();
+        const auto seconds = uint64_t(time.tv_sec), ns = uint64_t(time.tv_nsec);
+        deadline = seconds > available / 1000000000 || ns > available - seconds * 1000000000
+                       ? UINT64_MAX - 1 : UINT64_MAX - 1 - available + seconds * 1000000000 + ns;
+    }
+
+    thread::WaitQueue queue;
+    InterruptWait registration(queue);
+    tunix_siginfo info{};
+    auto waited = thread::WaitResult::ready;
+    for (;;) {
+        {
+            LockedIrq guard(process.tasks_lock);
+            // Prefer a thread-directed instance over a process-directed one.
+            auto& pending = (task.pending & selected) ? task.pending : process.pending;
+            if (const auto ready = pending & selected) {
+                const int signo = __builtin_ctzll(ready) + 1;
+                info = &pending == &task.pending ? task.info[signo] : process.info[signo];
+                pending &= ~bit(signo);
+                task.signal_wait_set = 0;
+                if (process.pending & selected)
+                    for (auto* peer = process.tasks; peer; peer = peer->next) {
+                        if (peer->signal_wait_set & process.pending) {
+                            notify_acceptor(*peer);
+                            break;
+                        }
+                    }
+                waited = thread::WaitResult::ready;
+                break;
+            }
+            if (waited != thread::WaitResult::ready) {
+                task.signal_wait_set = 0;
+                break;
+            }
+            task.signal_wait_set = selected;
+            __atomic_store_n(&task.signal_wait_notified, false, __ATOMIC_RELEASE);
+        }
+        waited = queue.wait(
+            [](void* raw) {
+                const auto& task = *static_cast<Task*>(raw);
+                return __atomic_load_n(&task.signal_wait_notified, __ATOMIC_ACQUIRE);
+            }, &task, deadline, true);
+    }
+    if (waited != thread::WaitResult::ready)
+        return waited == thread::WaitResult::timed_out ? -TU_EAGAIN
+             : waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EINVAL;
+    if (output && !copy_to(*process.space, output, &info, sizeof(info)))
+        return -TU_EFAULT;
+    return info.signo;
+}
+
 long signal_wait_mask(uintptr_t address) {
     if (!address)
         return 0;
@@ -354,7 +546,7 @@ long signal_suspend(uintptr_t address, bool pause) {
     return -TU_EINTR; // Signal delivery restores the old mask after its handler.
 }
 
-long signal_send(int32_t pid, int signo, int32_t tid) {
+long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
     if (signo < 0 || signo > 31)
         return -TU_EINVAL;
     auto& caller = *current_task();
@@ -362,7 +554,7 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         return -TU_EPERM;
     const auto authority = credentials(*caller.process);
     if (tid) {
-        auto* target = lookup_task(pid, tid);
+        auto* target = lookup_task(pid, tid, incarnation);
         if (!target)
             return -TU_ESRCH;
         auto* p = target->process;
@@ -378,7 +570,7 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
         {
             LockedIrq guard(p->tasks_lock);
             auto* t = target;
-            if (t->tid == tid && __atomic_load_n(&t->visible, __ATOMIC_ACQUIRE)) {
+            if (t->tid == tid && !t->exiting && __atomic_load_n(&t->visible, __ATOMIC_ACQUIRE)) {
                 found = true;
                 if (signo && signo != TU_SIGKILL && signo != TU_SIGSTOP && signo != TU_SIGCONT &&
                     a.handler != 1 &&
@@ -386,7 +578,9 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
                      (__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))) {
                     t->pending |= bit(signo);
                     t->info[signo] = {signo, -6, caller.process->pid, 0, 0};
-                    if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
+                    if (t->signal_wait_set & bit(signo))
+                        notify_acceptor(*t);
+                    else if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
                         __atomic_store_n(&t->thread->interrupt_requested, true, __ATOMIC_RELEASE);
                 }
             }
@@ -443,6 +637,21 @@ long signal_send(int32_t pid, int signo, int32_t tid) {
     return allowed ? 0 : found ? -TU_EPERM : -TU_ESRCH;
 }
 
+long thread_signal(uintptr_t address, int signo) {
+    auto& process = *current_task()->process;
+    tunix_clock_target target;
+    if (!copy_from(*process.space, &target, address, sizeof(target)))
+        return -TU_EFAULT;
+    if (target.pid <= 0 || target.tid <= 0 || !target.process_generation ||
+        !target.thread_incarnation)
+        return -TU_EINVAL;
+    if (target.pid != process.pid)
+        return -TU_EPERM;
+    if (target.process_generation != process.identity.generation)
+        return -TU_ESRCH;
+    return signal_send(target.pid, signo, target.tid, target.thread_incarnation);
+}
+
 // The current task exclusively owns its signal frames and shadow reservation.
 // Validate everything before changing either: a rejected request is retryable.
 long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value) {
@@ -459,18 +668,25 @@ long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value) {
         ((target.flags & TU_JUMP_MASK) && (target.mask & ~supported)) ||
         !valid_shadow_stack(task.shadow_base, current_ssp) ||
         !valid_shadow_stack(task.shadow_base, target.ssp) || target.ssp < current_ssp ||
-        target.rsp < frame.rsp || !valid_range(target.rsp, 1) ||
+        !valid_range(target.rsp, 1) ||
         !executable(*p.space, target.rip)) {
         return -TU_EINVAL;
     }
-    unsigned depth = task.signal_depth;
-    while (depth && target.ssp >= task.signals[depth - 1].shadow_ssp) {
-        --depth;
+    uintptr_t stack_floor = frame.rsp;
+    auto* retained = task.signal_frame;
+    while (retained && target.ssp >= retained->shadow_ssp) {
+        const auto interrupted_sp = retained->frame.rsp;
+        if (on_alternate_stack(task, stack_floor) && !on_alternate_stack(task, interrupted_sp))
+            stack_floor = interrupted_sp;
+        retained = retained->previous;
     }
+    if (target.rsp < stack_floor)
+        return -TU_EINVAL;
     // Unlike sigreturn, longjmp preserves the floating environment and PKRU at
     // invocation. Abandoned trusted xstate images are never imported from user
-    // memory or restored. A future delivery overwrites each retired frame.
-    task.signal_depth = depth;
+    // memory or restored.
+    while (task.signal_frame != retained)
+        pop_signal_frame(task);
     if (target.flags & TU_JUMP_MASK) {
         __atomic_store_n(&task.mask, target.mask & ~unmaskable, __ATOMIC_RELEASE);
     }
@@ -489,9 +705,9 @@ long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value) {
 long signal_return(x86::InterruptFrame& frame) {
     auto& task = *current_task();
     auto& p = *task.process;
-    if (!task.signal_depth)
+    if (!task.signal_frame)
         return -TU_EINVAL;
-    auto& save = task.signals[task.signal_depth - 1];
+    auto& save = *task.signal_frame;
     tunix_signal_frame user_frame;
     if (frame.rsp != save.address + 8 ||
         !copy_from(*p.space, &user_frame, save.address, sizeof(user_frame))) {
@@ -510,7 +726,6 @@ long signal_return(x86::InterruptFrame& frame) {
     sanitize(replacement);
     __atomic_store_n(&task.mask, user_frame.context.signal_mask & supported & ~unmaskable,
                      __ATOMIC_RELEASE);
-    --task.signal_depth;
     // User-supplied XRSTOR headers/MXCSR could fault in ring 0. The protected
     // image restores the interrupted state without trusting those encodings.
     if (x86::rdmsr(0x6a7) != save.shadow_ssp ||
@@ -518,7 +733,8 @@ long signal_return(x86::InterruptFrame& frame) {
         terminate(p, TU_SIGSEGV);
         return -TU_EFAULT;
     }
-    x86_xstate_restore(save.image);
+    x86_xstate_restore(save.image());
+    pop_signal_frame(task);
     frame = replacement;
     return long(frame.rax);
 }
@@ -613,7 +829,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
             terminate(p, signo);
             continue;
         }
-        if (task.signal_depth == max_signal_depth || !valid_context(p, frame)) {
+        if (!valid_context(p, frame)) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
@@ -632,7 +848,14 @@ void deliver_signals(x86::InterruptFrame& frame) {
             frame.rax = task.syscall_number;
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }
-        auto& save = task.signals[task.signal_depth];
+        auto* allocated = allocate_signal_frame(task);
+        if (!allocated) {
+            terminate(p, TU_SIGSEGV);
+            continue;
+        }
+        allocated->previous = task.signal_frame;
+        task.signal_frame = allocated;
+        auto& save = *allocated;
         save.frame = frame;
         save.mask = (task.suspended_mask || task.wait_mask) ? task.previous_mask : task.mask;
         save.shadow_ssp = x86::rdmsr(0x6a7);
@@ -642,13 +865,19 @@ void deliver_signals(x86::InterruptFrame& frame) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
-        x86_xstate_save_full(save.image);
-        // Preserve the SysV red zone and make handler RSP % 16 == 8.
-        if (frame.rsp < bottom + 128 + sizeof(tunix_signal_frame)) {
+        x86_xstate_save_full(save.image());
+        // Preserve the red zone even when nesting, and make handler RSP % 16 == 8.
+        const bool on_alternate = on_alternate_stack(task, frame.rsp);
+        const bool start_alternate = !on_alternate && task.alternate_stack_size &&
+                                     (a.flags & TU_SA_ONSTACK);
+        const auto top = start_alternate ? task.alternate_stack + task.alternate_stack_size
+                                         : frame.rsp;
+        const auto base = on_alternate || start_alternate ? task.alternate_stack : bottom;
+        if (top - base < 128 + sizeof(tunix_signal_frame) + 15 + 8) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
-        save.address = ((frame.rsp - 128 - sizeof(tunix_signal_frame)) & ~uintptr_t(15)) - 8;
+        save.address = ((top - 128 - sizeof(tunix_signal_frame)) & ~uintptr_t(15)) - 8;
         tunix_signal_frame signal_frame{};
         signal_frame.return_address = a.restorer;
         signal_frame.info = info;
@@ -661,7 +890,6 @@ void deliver_signals(x86::InterruptFrame& frame) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
-        ++task.signal_depth;
         task.suspended_mask = false;
         task.wait_mask = false;
         __atomic_store_n(&task.mask,

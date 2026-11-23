@@ -4,7 +4,11 @@
 
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
-#define MB_CUR_MAX 1
+#ifdef __cplusplus
+extern "C"
+#endif
+size_t __tunix_mb_cur_max(void);
+#define MB_CUR_MAX (__tunix_mb_cur_max())
 #define RAND_MAX 2147483647
 
 #ifdef __cplusplus

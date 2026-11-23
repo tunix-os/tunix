@@ -28,9 +28,30 @@ long semaphore_get(int key, int count, unsigned flags);
 long semaphore_control(int id, unsigned number, int command, uintptr_t argument);
 long semaphore_operate(int id, uintptr_t operations, size_t count);
 void semaphore_exit(user::Process& process);
-// Returns two owning endpoint references. The caller publishes or drops both.
-long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]);
+struct TransportAccounting {
+    bool (*charge)(size_t);
+    void (*uncharge)(size_t);
+};
+
+/// Shared byte budget for pathname sockets and dynamically allocated socket control records.
+extern const TransportAccounting local_socket_accounting;
+
+/** Returns two owning endpoint references. The caller publishes or drops both.
+ * A provided static accounting policy funds the backing in bytes. */
+long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2],
+                      const TransportAccounting* = nullptr);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
+/// Borrow the immutable peer snapshot while owning the transport file.
+const tunix_ucred& transport_peer(const vfs::File&);
+/// Private connection handles remain pinned by the public socket wrapper.
+long transfer_socket(vfs::File&, vfs::Transfer&, size_t, unsigned flags, bool send);
+long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send,
+                    uint64_t outer_rights);
+void shutdown_socket(vfs::File&, int how, bool drain);
+/** Append admitted SCM_RIGHTS owners to the caller's fixed-size slots.
+ * The caller releases any collected owners on error and after publication. */
+long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes,
+                           vfs::Descriptor* slots, unsigned& count);
 long nic_buffer_map(int, bool, uint64_t&, uint64_t&, uint32_t&);
 long network_delegate(uintptr_t);
 long nic_queue_control(unsigned, uintptr_t);

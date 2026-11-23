@@ -9,28 +9,42 @@
 namespace kernel::ipc {
 void PollSource::subscribe(PollLink& link) {
     LockedIrq guard(lock_);
+    if (link.source)
+        debug::panic("poll", "link registered twice");
     if (shared_waiters_)
         __atomic_add_fetch(shared_waiters_, 1u, __ATOMIC_SEQ_CST);
+    link.source = this;
+    link.previous = &head_;
     link.next = head_;
+    if (head_)
+        head_->previous = &link.next;
     head_ = &link;
 }
 
 void PollSource::unsubscribe(PollLink& link) {
     LockedIrq guard(lock_);
-    auto** current = &head_;
-    while (*current && *current != &link)
-        current = &(*current)->next;
-    if (*current) {
-        *current = link.next;
-        if (shared_waiters_)
-            __atomic_sub_fetch(shared_waiters_, 1u, __ATOMIC_RELEASE);
-    }
+    if (link.source != this)
+        return;
+    *link.previous = link.next;
+    if (link.next)
+        link.next->previous = link.previous;
+    link.previous = nullptr;
+    link.next = nullptr;
+    link.source = nullptr;
+    if (shared_waiters_)
+        __atomic_sub_fetch(shared_waiters_, 1u, __ATOMIC_RELEASE);
 }
 
 void PollSource::notify() {
     LockedIrq guard(lock_);
-    for (auto* link = head_; link; link = link->next)
-        link->waiter->notify();
+    for (auto* link = head_; link; link = link->next) {
+        if (link->relay)
+            link->relay->notify();
+        else if (link->callback)
+            link->callback(link->context);
+        else
+            link->waiter->notify();
+    }
 }
 
 namespace {

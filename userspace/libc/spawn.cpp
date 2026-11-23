@@ -28,6 +28,7 @@ bool valid_fd(int fd) {
 }
 
 constexpr unsigned inline_actions = 32;
+enum Action { close_fd = 1, duplicate_fd, open_path, change_directory, change_directory_fd };
 
 template <class List> auto* items(List* list) {
     return list->count <= inline_actions ? list->actions : list->overflow.items;
@@ -38,12 +39,13 @@ int add(posix_spawn_file_actions_t* actions, int kind, int fd, int target, const
     SavedErrno saved;
     if (!actions)
         return EINVAL;
-    if (!valid_fd(fd) || (kind == 2 && !valid_fd(target)))
+    if ((kind != change_directory && !valid_fd(fd)) ||
+        (kind == duplicate_fd && !valid_fd(target)))
         return EBADF;
     if (actions->count >= UINT_MAX / 2)
         return ENOMEM;
     char* copy = nullptr;
-    if (kind == 3) {
+    if (kind == open_path || kind == change_directory) {
         if (!path)
             return EINVAL;
         if (strnlen(path, PATH_MAX) == PATH_MAX)
@@ -78,7 +80,8 @@ bool mentioned(const posix_spawn_file_actions_t* actions, int fd) {
     if (actions)
         for (unsigned i = 0; i < actions->count; ++i) {
             const auto& a = items(actions)[i];
-            if (a.fd == fd || (a.kind == 2 && a.target == fd))
+            if ((a.kind != change_directory && a.fd == fd) ||
+                (a.kind == duplicate_fd && a.target == fd))
                 return true;
         }
     return false;
@@ -160,17 +163,17 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
         if (actions)
             for (unsigned i = 0; !error && i < actions->count; ++i) {
                 const auto& a = items(actions)[i];
-                if (a.kind == 1) {
+                if (a.kind == close_fd) {
                     if (close(a.fd) && errno != EBADF)
                         error = errno;
-                } else if (a.kind == 2) {
+                } else if (a.kind == duplicate_fd) {
                     if (a.fd == a.target) {
                         const int flags = fcntl(a.fd, F_GETFD);
                         if (flags < 0 || fcntl(a.fd, F_SETFD, flags & ~FD_CLOEXEC))
                             error = errno;
                     } else if (dup2(a.fd, a.target) < 0)
                         error = errno;
-                } else if (a.kind == 3) {
+                } else if (a.kind == open_path) {
                     close(a.fd);
                     const int fd = open(a.path, a.flags, a.mode);
                     if (fd < 0)
@@ -180,6 +183,9 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
                             error = errno;
                         close(fd);
                     }
+                } else if (a.kind == change_directory || a.kind == change_directory_fd) {
+                    if (a.kind == change_directory ? chdir(a.path) : fchdir(a.fd))
+                        error = errno;
                 } else
                     error = EINVAL;
             }
@@ -450,15 +456,31 @@ int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t* a) {
 }
 
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t* a, int fd) {
-    return add(a, 1, fd, 0, nullptr, 0, 0);
+    return add(a, close_fd, fd, 0, nullptr, 0, 0);
 }
 
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t* a, int fd, int target) {
-    return add(a, 2, fd, target, nullptr, 0, 0);
+    return add(a, duplicate_fd, fd, target, nullptr, 0, 0);
 }
 
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t* a, int fd, const char* path,
                                      int flags, mode_t mode) {
-    return add(a, 3, fd, 0, path, flags, mode);
+    return add(a, open_path, fd, 0, path, flags, mode);
+}
+
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t* actions, const char* path) {
+    return add(actions, change_directory, -1, 0, path, 0, 0);
+}
+
+int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t* actions, int fd) {
+    return add(actions, change_directory_fd, fd, 0, nullptr, 0, 0);
+}
+
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions, const char* path) {
+    return posix_spawn_file_actions_addchdir(actions, path);
+}
+
+int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+    return posix_spawn_file_actions_addfchdir(actions, fd);
 }
 }

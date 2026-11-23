@@ -284,6 +284,9 @@ int main(int argc, char** argv) {
     assert(!writer.create(root, "named-pipe", TU_S_IFIFO | 0640, 1, 2, 1, fresh));
     assert(!writer.volume().lookup(root, "named-pipe", fresh));
     assert(fresh.mode == (TU_S_IFIFO | 0640) && !fresh.size && !fresh.sectors);
+    assert(!writer.create(root, "service.sock", TU_S_IFSOCK | 0660, 1, 2, 1, fresh));
+    assert(!writer.volume().lookup(root, "service.sock", fresh));
+    assert(fresh.mode == (TU_S_IFSOCK | 0660) && !fresh.size && !fresh.sectors);
     char target[200];
     std::memset(target, 'a', sizeof(target));
     target[sizeof(target) - 1] = 0;

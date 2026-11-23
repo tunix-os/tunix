@@ -62,9 +62,8 @@ independently of the stream.
 
 ## C/POSIX conversion and classification
 
-`wchar.h` supplies stateless ASCII multibyte conversion, restartable array/cursor
-conversion, wide string/storage operations and C-locale display width. It is not
-a UTF-8 locale. Invalid bytes or wide scalars fail with EILSEQ. A zero input
+`wchar.h` supplies ASCII conversion in C and restartable UTF-8 conversion in
+C.UTF-8. Invalid bytes or wide scalars fail with EILSEQ. A zero input
 extent returns `(size_t)-2` without consuming data. Measuring with a NULL output
 leaves the source cursor unchanged; successful terminator conversion sets that
 cursor to NULL. Array limits count output elements. A zero-initialized mbstate_t
@@ -75,9 +74,16 @@ filename/content APIs continue to preserve raw bytes. The existing libc pattern
 matcher retains its separate private byte-decoding policy; adding public strict
 C-locale conversion does not change its UTF-8-byte preservation contract.
 
-`wctype.h` adds the twelve C-locale wide classifications, case mapping and
-named wctype/wctrans descriptors. Unknown names return zero, out-of-ASCII
-classifications are false, and non-ASCII/WEOF case mappings remain unchanged.
+`wctype.h` supplies the twelve wide classifications, simple scalar case
+mapping and named wctype/wctrans descriptors. The C locale uses ASCII.
+C.UTF-8 uses Unicode 17.0 data and assigns width per scalar, with zero-width
+combining and format characters and two columns for wide/fullwidth characters.
+Digits and hexadecimal digits use the ASCII sets. The generated tables and
+their regeneration script are derived from the [Unicode Character Database](https://www.unicode.org/Public/17.0.0/ucd/).
+Regenerate the checked-in table with
+`python3 tools/generate_unicode_ctype.py UCD.zip userspace/libc/unicode_ctype_data.inc`.
+The generator checks the archive's SHA-256 and the data license is in
+`third_party/unicode/LICENSE`.
 Legacy isascii/toascii are also available. GNU mempcpy returns the copy's end
 pointer and reuses the runtime-selected memcpy primitive. Its native object
 boundary prevents hosted LTO from lowering its own implementation recursively.

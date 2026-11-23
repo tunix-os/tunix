@@ -134,25 +134,29 @@ bool __tunix_utc_environment() {
     return !zone || !*zone || !strcmp(zone, "UTC") || !strcmp(zone, "UTC0");
 }
 
-bool __tunix_c_locale_environment(int category) {
+int __tunix_locale_encoding(const char*);
+
+int __tunix_locale_environment(unsigned mask) {
     Guard guard;
     const char* names[] = {"LC_CTYPE",   "LC_NUMERIC",  "LC_TIME",
                            "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES"};
     const char* all = find("LC_ALL", 6);
     const char* language = find("LANG", 4);
+    unsigned result = 0;
     for (int i = 0; i < LC_ALL; ++i) {
-        if (category != LC_ALL && category != i) {
+        if (!(mask & (1u << i))) {
             continue;
         }
         const char* selected = all && *all ? all : find(names[i], strlen(names[i]));
         if (!selected || !*selected) {
             selected = language && *language ? language : "C";
         }
-        if (strcmp(selected, "C") && strcmp(selected, "POSIX")) {
-            return false;
-        }
+        const int mode = __tunix_locale_encoding(selected);
+        if (mode < 0)
+            return -1;
+        result |= unsigned(mode) << i;
     }
-    return true;
+    return int(result);
 }
 
 void __tunix_environment_startup(char** initial) {

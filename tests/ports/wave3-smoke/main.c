@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/acl.h>
 #include <pthread.h>
 #include <time.h>
@@ -325,7 +327,51 @@ static void compression(void) {
     puts("Wave3 binary 8-MiB codecs, threaded xz, aliases and search/comparison scripts passed");
 }
 
+static void checkpoint_signal(void) {
+    int channel[2];
+    CHECK(!pipe2(channel, O_CLOEXEC));
+    save("checkpoint-input", "checkpoint\n", 11);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        close(channel[0]);
+        if (dup2(channel[1], STDERR_FILENO) < 0)
+            _exit(125);
+        close(channel[1]);
+        execl("/usr/bin/tar", "tar", "--checkpoint=1", "--checkpoint-action=echo=tunix-ready",
+              "--checkpoint-action=wait=USR1", "-cf", "checkpoint.tar", "checkpoint-input",
+              (char*) NULL);
+        _exit(126);
+    }
+    CHECK(!close(channel[1]));
+    char record[64];
+    size_t used = 0;
+    unsigned seen = 0;
+    for (;;) {
+        struct pollfd pending = {channel[0], POLLIN, 0};
+        CHECK(poll(&pending, 1, 3000) == 1);
+        char byte;
+        const ssize_t n = read(channel[0], &byte, 1);
+        CHECK(n >= 0);
+        if (!n)
+            break;
+        CHECK(used + 1 < sizeof(record));
+        record[used++] = byte;
+        if (byte == '\n') {
+            record[used] = '\0';
+            CHECK(strstr(record, "tunix-ready") && !kill(child, SIGUSR1));
+            used = 0;
+            ++seen;
+        }
+    }
+    int status;
+    CHECK(!close(channel[0]) && waitpid(child, &status, 0) == child && !status && seen);
+    RUN("tar", 0, "checkpoint-input\n", "-tf", "checkpoint.tar");
+    CHECK(!unlink("checkpoint.tar") && !unlink("checkpoint-input"));
+}
+
 static void archives(void) {
+    checkpoint_signal();
     CHECK(!mkdir("source", 0750) && !mkdir("source/sub", 0700));
     save("source/sub/space file", "archive payload\n", 16);
     CHECK(!chmod("source/sub/space file", 0640));

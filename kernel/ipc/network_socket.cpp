@@ -906,11 +906,6 @@ bool matches(const vfs::File& file) {
     return file.operations == &operations;
 }
 
-bool descriptor(int fd) {
-    Pinned p(fd, 0);
-    return !p.error;
-}
-
 void retire(user::Process& process) {
     {
         LockedIrq guard(lock);

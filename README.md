@@ -40,9 +40,11 @@ Opt-in [USB input](docs/usb.md) adds protected kernel xHCI transport, userspace 
 interpretation and a private shared link to that terminal service.
 Eligible foreground programs use [direct shared terminal I/O](docs/terminal-direct.md)
 through libc, with kernel-controlled lifetime and mediated fallback.
-Copied channels, pipes, poll/select, UNIX socket pairs, scoped services, shared-memory
-rings and initial POSIX/SysV IPC subsets are implemented. Writable ext2/FAT32 and an opt-in disk root are implemented;
-pathname socket/FIFO integration remains future work. [Native BusyBox](docs/busybox-port.md) supplies `sh` and common commands such as
+Copied channels, pipes, poll/select, [Unix sockets](docs/ipc.md#pathname-unix-sockets),
+scoped services, shared-memory rings and initial POSIX/SysV IPC subsets are
+implemented. Writable ext2/FAT32 and an opt-in disk root are implemented.
+Ext2 supports pathname sockets and named FIFOs.
+[Native BusyBox](docs/busybox-port.md) supplies `sh` and common commands such as
 `ls`, `cat`, `cp` and `grep`. `make run` embeds the reviewed applets and starts
 interactive ash on the PS/2 terminal. `make run BASH=1` selects the optional
 [native Bash port](docs/bash-port.md); `BUSYBOX=0` (or legacy `BASH=0`) selects

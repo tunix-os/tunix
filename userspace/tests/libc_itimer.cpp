@@ -14,6 +14,14 @@ namespace {
 sig_atomic_t alarms, recipient;
 static_assert(__atomic_always_lock_free(sizeof(sig_atomic_t), nullptr));
 
+void* accept_alarm(void* raw) {
+    const auto& mask = *static_cast<const sigset_t*>(raw);
+    const timespec limit{1, 0};
+    siginfo_t info{};
+    const int result = sigtimedwait(&mask, &info, &limit);
+    return reinterpret_cast<void*>(uintptr_t(result == SIGALRM && info.si_pid == getpid()));
+}
+
 unsigned delivered() { return unsigned(__atomic_load_n(&alarms, __ATOMIC_ACQUIRE)); }
 void reset() { __atomic_store_n(&alarms, 0, __ATOMIC_RELEASE); }
 
@@ -135,6 +143,30 @@ extern "C" void libc_itimer_tests() {
     set(0);
     check(!sigprocmask(SIG_SETMASK, &previous, nullptr) && delivered() == 1,
           "cancel preserves one pending signal");
+    check(!pthread_sigmask(SIG_BLOCK, &mask, nullptr), "block for synchronous acceptance");
+    const timespec immediate{};
+    check(sigtimedwait(&mask, nullptr, &immediate) == -1 && errno == EAGAIN,
+          "synchronous signal poll");
+    set(10000);
+    const timespec limit{1, 0};
+    siginfo_t info{};
+    check(sigtimedwait(&mask, &info, &limit) == SIGALRM && info.si_signo == SIGALRM &&
+              delivered() == 1,
+          "timer wakes synchronous signal waiter without a handler");
+    int signo = 0;
+    check(!raise(SIGALRM), "queue thread-directed signal");
+    errno = EDOM;
+    check(!sigwait(&mask, &signo) && signo == SIGALRM && errno == EDOM,
+          "sigwait accepts thread-directed signal and preserves errno");
+    pthread_t accepting;
+    const timespec park{0, 5000000};
+    check(!pthread_create(&accepting, nullptr, accept_alarm, &mask) &&
+          !nanosleep(&park, nullptr) && !pthread_kill(accepting, SIGALRM),
+          "pthread_kill publishes to a blocked thread's synchronous waiter");
+    void* accepted = nullptr;
+    check(!pthread_join(accepting, &accepted) && uintptr_t(accepted) == 1 &&
+          pthread_kill(accepting, 0) == ESRCH, "pthread_kill lifetime and target");
+    check(!pthread_sigmask(SIG_SETMASK, &previous, nullptr), "restore signal mask");
     action.sa_handler = SIG_IGN;
     check(!sigaction(SIGALRM, &action, nullptr), "ignore alarm");
     set(1000);

@@ -174,6 +174,7 @@ template <class T> T* object() {
 }
 
 void destroy_task_storage(Task* task) {
+    release_signal_frames(*task);
     auto charge = static_cast<task_resource::Ticket&&>(task->charge);
     auto shadow_charge = static_cast<task_resource::Ticket&&>(task->shadow_charge);
     auto admission = static_cast<ResourceCharge&&>(task->admission);
@@ -450,6 +451,10 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     task->shadow_charge = static_cast<task_resource::Ticket&&>(shadow_charge);
     task->admission = static_cast<ResourceCharge&&>(admission);
     task->process = &p;
+    if (source && !fresh_stack && !copy_signal_frames(*task, *source)) {
+        destroy_task_storage(task);
+        return nullptr;
+    }
     if (!register_task(*task, error)) {
         destroy_task_storage(task);
         return nullptr;
@@ -490,9 +495,6 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     t->machine.cr3 = p.space->root;
     if (source) {
         task->mask = __atomic_load_n(&source->mask, __ATOMIC_ACQUIRE);
-        task->signal_depth = source->signal_depth;
-        for (unsigned i = 0; i < task->signal_depth; ++i)
-            task->signals[i] = source->signals[i];
         // Kernel code is GPR-only; this captures exactly the calling user state.
         x86_xstate_save(source->thread->machine.image);
         auto* destination = static_cast<uint8_t*>(t->machine.image);
@@ -800,7 +802,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             service_image::Role required_role = service_image::Role::none,
             long* load_error = nullptr, bool secure = false,
             vfs::MountNamespace* filesystem = nullptr,
-            uint64_t stack_limit = ResourceLimits::default_stack) {
+            uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -828,6 +830,11 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     space->image_base = main.bias;
     entry = main.entry;
     if (main.interpreter[0]) {
+        if (confined) {
+            if (load_error)
+                *load_error = -TU_EPERM;
+            goto fail;
+        }
         if (!main.phdr)
             goto fail;
         const auto error =
@@ -1666,8 +1673,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
     }
     if (flags & TU_CLONE_SETTLS)
         task->thread->machine.fs_base = tls;
-    if (flags & TU_CLONE_VM)
-        task->signal_depth = 0;
+    if (!(flags & TU_CLONE_VM)) {
+        task->alternate_stack = caller.alternate_stack;
+        task->alternate_stack_size = caller.alternate_stack_size;
+    }
     if (flags & TU_CLONE_CHILD_CLEARTID)
         task->clear_tid = child_tid;
     const auto tid = task->tid;
@@ -1851,43 +1860,55 @@ long process_group(int operation, int32_t pid, int32_t group) {
     return result;
 }
 
-long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp) {
+long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
+                   bool from_fd) {
     auto& task = *current_task();
     auto& p = *task.process;
     ImageGuard image_guard(p);
     if (!image_guard)
         return -TU_EAGAIN;
-    if (capability_mode(p))
-        return -TU_EPERM; // Descriptor-based exec is a later explicit capability API.
+    const bool confined = capability_mode(p);
+    if (confined && !from_fd)
+        return -TU_EPERM;
     // The root account writer cannot shed its role while retaining its DAC identity.
     if (service_role(p) == service_image::Role::users || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
         return -TU_EPERM;
     const auto authority = credentials(p);
-    char name[TU_PATH_MAX];
-    const auto path_error = string(*p.space, path, name, sizeof(name));
-    if (path_error)
-        return path_error;
+    char name[TU_PATH_MAX] = "fd-exec";
     Image image;
-    const auto lookup_error =
-        vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts);
-    if (lookup_error)
-        return lookup_error;
+    if (from_fd) {
+        vfs::File* file;
+        if (auto error = vfs::get(*p.files, int32_t(path), TU_RIGHT_EXEC, file))
+            return error;
+        const auto error = vfs::executable_image(*file, image, &authority);
+        vfs::put(file);
+        if (error)
+            return error;
+    } else {
+        if (auto error = string(*p.space, path, name, sizeof(name)))
+            return error;
+        if (auto error =
+                vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts))
+            return error;
+    }
     Arguments args;
     if (auto error = arguments(*p.space, argv, envp, args))
         return error;
 
-    if (auto error = resolve_scripts(p, authority, name, image, args))
-        return error;
+    if (!from_fd)
+        if (auto error = resolve_scripts(p, authority, name, image, args))
+            return error;
     security::ExecIdentity identity;
     if (auto error =
-            security::exec_identity(authority, image.metadata(), p.no_new_privileges, identity))
+            security::exec_identity(authority, image.metadata(), p.no_new_privileges || confined,
+                                    identity))
         return error;
     const auto limit = main_stack_limit(*p.space);
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts, limit);
+                       &load_error, identity.secure, p.filesystem->mounts, limit, confined);
     if (!space)
         return load_error;
     if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {
@@ -2006,11 +2027,13 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (!release_shadow_stack(*old, old_shadow))
         debug::panic("exec", "old shadow reservation");
     if (task.shadow_charge.bytes() != shadow_initial_bytes &&
-        !task.admission.resize_shadow(task.shadow_charge, shadow_initial_bytes))
+        !task.admission.resize_backing(task.shadow_charge, shadow_initial_bytes))
         debug::panic("exec", "shadow backing accounting");
     release_owned_space(*old);
     task.clear_tid = 0;
-    task.signal_depth = 0;
+    release_signal_frames(task);
+    task.alternate_stack = 0;
+    task.alternate_stack_size = 0;
     rekey_task(task); // Atomically retire the old directed-signal identity.
     {
         ActionGuard guard(p.actions->lock);

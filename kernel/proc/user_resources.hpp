@@ -24,8 +24,10 @@ class ResourceCharge {
 public:
     ResourceCharge() = default;
     ~ResourceCharge();
-    /// Adjust resident shadow bytes under the original admission UID and current ceilings.
-    bool resize_shadow(task_resource::Ticket& ticket, size_t bytes);
+    /// Adjust storage under the original admission UID and current ceilings.
+    /// Metadata tickets can be acquired or released as a whole.
+    bool resize_backing(task_resource::Ticket& ticket, size_t bytes,
+                        task_resource::Kind kind = task_resource::Kind::backing);
     ResourceCharge(const ResourceCharge&) = delete;
     ResourceCharge& operator=(const ResourceCharge&) = delete;
 

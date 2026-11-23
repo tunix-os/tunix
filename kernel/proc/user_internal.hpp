@@ -19,7 +19,6 @@
 namespace kernel::storage { struct Volume; }
 
 namespace kernel::user {
-constexpr unsigned max_signal_depth = 4;
 struct Process;
 struct Task;
 struct Group;
@@ -36,12 +35,15 @@ struct IdRecord {
 using IdentityIndex = IdIndex<IdRecord, IndexMemory>;
 using UserIdentity = IdentityIndex::Identity;
 
-struct SignalSave {
+struct alignas(64) SignalSave {
+    SignalSave* previous = nullptr;
+    task_resource::Ticket charge;
     uintptr_t address = 0;
     uintptr_t shadow_ssp = 0;
     x86::InterruptFrame frame{};
     uint64_t mask = 0;
-    alignas(64) uint8_t image[x86::xstate::maximum_bytes]{};
+    void* image() { return this + 1; }
+    const void* image() const { return this + 1; }
 };
 
 struct Task {
@@ -59,6 +61,8 @@ struct Task {
     unsigned reaper_queue = 0; ///< Retirement shard; consumer CPU may change.
     bool visible = false, retiring = false;
     thread::WaitQueue* interrupt_wait = nullptr; // Pinned by InterruptWait registration.
+    uint64_t signal_wait_set = 0; // Protected by Process::tasks_lock.
+    bool signal_wait_notified = false; // Predicate for the accepting task's interrupt_wait.
     int32_t tid = 0;
     x86::InterruptFrame initial{};
     uint64_t mask = 0, pending = 0;
@@ -70,11 +74,13 @@ struct Task {
     uintptr_t shadow_base = 0;
     bool terminate = false, exiting = false;
     int exit_status = 0;
-    unsigned signal_depth = 0;
+    uintptr_t alternate_stack = 0;
+    size_t alternate_stack_size = 0;
     uint64_t syscall_number = UINT64_MAX;
     bool job_parked = false; // Counted only while stopped at a return-to-userspace gate.
     bool terminal_retry = false; // Restart terminal control after a default job stop.
-    SignalSave signals[max_signal_depth];
+    SignalSave* signal_frame = nullptr;
+    SignalSave* signal_spare = nullptr; ///< Lazily funded, reused by the next handler.
 };
 
 struct Actions {
@@ -315,7 +321,8 @@ long thread_affinity(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
                           tunix_process_info_v3* = nullptr);
-long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp);
+long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
+                   bool from_fd = false);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
                            const device::DeviceLimits&,
@@ -333,13 +340,18 @@ void auto_reap(Process&);
 long signal_action(int signo, uintptr_t action, uintptr_t previous);
 long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);
+long signal_accept(uintptr_t mask, uintptr_t info, uintptr_t timeout);
+long signal_altstack(uintptr_t sp, uintptr_t replacement, uintptr_t previous);
 long signal_suspend(uintptr_t mask, bool pause);
 long signal_wait_mask(uintptr_t mask);
 void signal_wait_restore(bool interrupted);
-long signal_send(int32_t pid, int signo, int32_t tid = 0);
+long signal_send(int32_t pid, int signo, int32_t tid = 0, uint64_t incarnation = 0);
+long thread_signal(uintptr_t target, int signo);
 long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value);
 long signal_return(x86::InterruptFrame& frame);
 void deliver_signals(x86::InterruptFrame& frame);
+bool copy_signal_frames(Task& child, const Task& parent);
+void release_signal_frames(Task& task);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);
 void wake_interruptible(Process& process);
 bool no_zombie(Process& process);

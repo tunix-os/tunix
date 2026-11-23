@@ -46,6 +46,12 @@ struct [[gnu::may_alias]] Rwlock {
     uint32_t dead, shared;
 };
 
+struct [[gnu::may_alias]] Barrier {
+    uint64_t generation, active, sleepers;
+    Lock lock;
+    uint32_t count, arrived, shared;
+};
+
 constexpr uint32_t exclusive = 1u << 31;
 constexpr uint64_t mutex_attr = 0x4d555458, cond_attr = 0x434f4e44, rw_attr = 0x52574c4b;
 static_assert(__atomic_always_lock_free(8, nullptr));
@@ -54,6 +60,7 @@ static_assert(sizeof(Condition) <= sizeof(pthread_cond_t));
 static_assert(sizeof(Attribute) <= sizeof(pthread_mutexattr_t));
 static_assert(sizeof(Semaphore) <= sizeof(sem_t));
 static_assert(sizeof(Rwlock) <= sizeof(pthread_rwlock_t));
+static_assert(sizeof(Barrier) == sizeof(pthread_barrier_t));
 
 template <typename Private, typename Public> Private& object(Public* p) {
     return *reinterpret_cast<Private*>(p);
@@ -316,6 +323,101 @@ timespec clamped(const timespec* time) {
 }
 
 extern "C" {
+int pthread_barrierattr_init(pthread_barrierattr_t* attr) {
+    if (!attr)
+        return EINVAL;
+    attr->__shared = PTHREAD_PROCESS_PRIVATE;
+    return 0;
+}
+
+int pthread_barrierattr_destroy(pthread_barrierattr_t* attr) {
+    if (!attr || attr->__shared > PTHREAD_PROCESS_SHARED)
+        return EINVAL;
+    attr->__shared = destroyed;
+    return 0;
+}
+
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t* attr, int* shared) {
+    if (!attr || !shared || attr->__shared > PTHREAD_PROCESS_SHARED)
+        return EINVAL;
+    *shared = int(attr->__shared);
+    return 0;
+}
+
+int pthread_barrierattr_setpshared(pthread_barrierattr_t* attr, int shared) {
+    if (!attr || attr->__shared > PTHREAD_PROCESS_SHARED ||
+        (shared != PTHREAD_PROCESS_SHARED && shared != PTHREAD_PROCESS_PRIVATE))
+        return EINVAL;
+    attr->__shared = unsigned(shared);
+    return 0;
+}
+
+int pthread_barrier_init(pthread_barrier_t* storage, const pthread_barrierattr_t* attr,
+                         unsigned count) {
+    const unsigned shared = attr ? attr->__shared : unsigned(PTHREAD_PROCESS_PRIVATE);
+    if (!storage || !count || shared > PTHREAD_PROCESS_SHARED)
+        return EINVAL;
+    object<Barrier>(storage) = {0, 0, 0, {}, count, 0, shared};
+    return 0;
+}
+
+int pthread_barrier_destroy(pthread_barrier_t* storage) {
+    if (!storage)
+        return EINVAL;
+    auto& barrier = object<Barrier>(storage);
+    barrier.lock.lock(barrier.shared);
+    int result = EINVAL;
+    if (barrier.count) {
+        if (__atomic_load_n(&barrier.active, __ATOMIC_ACQUIRE))
+            result = EBUSY;
+        else {
+            barrier.count = 0;
+            result = 0;
+        }
+    }
+    barrier.lock.unlock(barrier.shared);
+    return result;
+}
+
+int pthread_barrier_wait(pthread_barrier_t* storage) {
+    if (!storage)
+        return EINVAL;
+    auto& barrier = object<Barrier>(storage);
+    const bool shared = barrier.shared;
+    barrier.lock.lock(shared);
+    if (!barrier.count) {
+        barrier.lock.unlock(shared);
+        return EINVAL;
+    }
+    __atomic_add_fetch(&barrier.active, 1, __ATOMIC_RELAXED);
+    const auto generation = __atomic_load_n(&barrier.generation, __ATOMIC_RELAXED);
+    const bool serial = ++barrier.arrived == barrier.count;
+    if (serial) {
+        barrier.arrived = 0;
+        __atomic_store_n(&barrier.generation, generation + 1, __ATOMIC_SEQ_CST);
+    }
+    barrier.lock.unlock(shared);
+    int result = serial ? PTHREAD_BARRIER_SERIAL_THREAD : 0;
+    if (serial && __atomic_load_n(&barrier.sleepers, __ATOMIC_SEQ_CST))
+        wake(low_word(&barrier.generation), all, shared);
+    if (!serial && __atomic_load_n(&barrier.generation, __ATOMIC_ACQUIRE) == generation) {
+        brief_wait(low_word(&barrier.generation), uint32_t(generation));
+        // Either the completing participant sees enrollment or the enrolled
+        // waiter sees the newly published generation before entering the futex.
+        __atomic_add_fetch(&barrier.sleepers, 1, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&barrier.generation, __ATOMIC_SEQ_CST) == generation) {
+            const int error = park64(&barrier.generation, generation, nullptr, shared);
+            if (error && error != EINTR && error != EAGAIN) {
+                result = error;
+                break;
+            }
+        }
+        __atomic_sub_fetch(&barrier.sleepers, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_sub_fetch(&barrier.active, 1, __ATOMIC_RELEASE);
+    return result;
+}
+
 int pthread_mutex_init(pthread_mutex_t* m, const pthread_mutexattr_t* a) {
     if (!m || (a && object<const Attribute>(a).magic != mutex_attr))
         return EINVAL;

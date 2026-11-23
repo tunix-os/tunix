@@ -7,6 +7,9 @@
 #include <wctype.h>
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 
+static size_t encoding_width = 1;
+size_t __tunix_mb_cur_max(void) { return encoding_width; }
+
 int main(void) {
     mbstate_t state = {0};
     wchar_t w = 0, wide[16];
@@ -58,5 +61,32 @@ int main(void) {
     CHECK(iswctype(L'Z',wctype("upper")) && !iswctype(L'Z',wctype("lower")));
     CHECK(!wctype("unknown") && !wctrans("unknown") && !iswctype(L'a',0));
     CHECK(towctrans(L'a',wctrans("toupper")) == L'A' && towctrans(0x100,wctrans("tolower")) == 0x100);
+    encoding_width = 4;
+    CHECK(iswalpha(0xe9) && iswlower(0xe9) && towupper(0xe9) == 0xc9);
+    CHECK(iswupper(0x10400) && towlower(0x10400) == 0x10428);
+    CHECK(iswblank(0x2003) && iswspace(0x2003) && !iswgraph(0x2003));
+    CHECK(wcwidth(0x301) == 0 && wcwidth(0x4e2d) == 2 && wcwidth(0x200d) == 0);
+    CHECK(wcwidth(0x10ffff) == -1 && !iswprint(WEOF));
+    CHECK(mbrtowc(&w, "\360\237", 2, &state) == (size_t)-2 && !mbsinit(&state));
+    CHECK(mbrtowc(&w, "\230\200", 2, &state) == 2 && w == 0x1f600 && mbsinit(&state));
+    CHECK(wcrtomb(bytes, w, &state) == 4 && !memcmp(bytes, "\360\237\230\200", 4));
+    CHECK(mbrtowc(&w, "\355\240", 2, &state) == (size_t)-1 && mbsinit(&state));
+    CHECK(mbrtowc(&w, "\364\220", 2, &state) == (size_t)-1 && mbsinit(&state));
+    CHECK(mbrtowc(&w, "\340\237", 2, &state) == (size_t)-1 && mbsinit(&state));
+    CHECK(wcrtomb(bytes, 0xd800, &state) == (size_t)-1);
+    input = "a\303\251\360\237\230\200";
+    CHECK(mbsrtowcs(wide, &input, 16, &state) == 3 && !input);
+    source = wide;
+    CHECK(wcsrtombs(bytes, &source, 6, &state) == 3 && source == wide + 2);
+    CHECK(wcsrtombs(bytes + 3, &source, 5, &state) == 4 && !source);
+    CHECK(!strcmp(bytes, "a\303\251\360\237\230\200"));
+    for (unsigned code = 0; code <= 0x10ffff; ++code) {
+        if (code >= 0xd800 && code <= 0xdfff)
+            continue;
+        const size_t length = wcrtomb(bytes, (wchar_t)code, &state);
+        CHECK(length >= 1 && length <= 4);
+        CHECK(mbrtowc(&w, bytes, length, &state) == (code ? length : 0) &&
+              w == (wchar_t)code && mbsinit(&state));
+    }
     return 0;
 }

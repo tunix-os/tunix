@@ -101,7 +101,8 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
 }
 
 long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask, const char* target,
-               const security::Credentials& credentials, bool confined, MountNamespace* space) {
+               const security::Credentials& credentials, bool confined, MountNamespace* space,
+               Path* created) {
     NamespaceWrite topology(space, base);
     Path p, existing, made;
     char leaf[TU_NAME_MAX + 1];
@@ -115,7 +116,10 @@ long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask,
         return -TU_EEXIST;
     if (found != -TU_ENOENT)
         return found;
-    return create_node_locked(p, leaf, mode, mask, target, credentials, made);
+    const auto result = create_node_locked(p, leaf, mode, mask, target, credentials, made);
+    if (!result && created)
+        created->swap(made);
+    return result;
 }
 
 long remove_at(const Path& base, const char* name, bool directory,

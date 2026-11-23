@@ -12,6 +12,7 @@ constexpr unsigned file_type(uint16_t mode) {
     case TU_S_IFREG: return 1;
     case TU_S_IFDIR: return 2;
     case TU_S_IFIFO: return 5;
+    case TU_S_IFSOCK: return 6;
     case TU_S_IFLNK: return 7;
     default: return 0;
     }

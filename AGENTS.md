@@ -60,11 +60,12 @@ thread extended-state preservation. Ring-3 execution, private address spaces,
 COW fork, clone, exec, exit/wait, basic POSIX-oriented signals, minimal libc/init,
 and driver-thread IRQ notifications are implemented. The kernel VFS provides an
 immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds a terminal and
-userspace typing demo. Copied channels, pipes, poll/select, UNIX socket pairs,
-descriptor transfer, scoped
-services, shared backing/rings and bounded POSIX/SysV IPC subsets are implemented;
-writable FAT32/ext2 are implemented; the extensions listed in docs/ipc.md remain
-future work. Native BusyBox sh and its reviewed applets run by default with `make run`;
+userspace typing demo. Copied channels, pipes, poll/select, socket pairs,
+ext2 pathname Unix sockets and FIFOs, descriptor transfer, scoped services,
+shared backing/rings and bounded POSIX/SysV IPC subsets are implemented.
+Read docs/ipc.md for Unix socket lifetime and transfer contracts. Run
+`test-unix-sockets` and `test-unix-sockets-uefi` after pathname IPC changes.
+Native BusyBox sh and its reviewed applets run by default with `make run`;
 `BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/observation-compatibility.md`
 before changing servicefs: its trusted backend has bounded immutable manifests,
 per-open snapshots and mount retirement; the signed compatibility provider supplies
@@ -1215,7 +1216,7 @@ wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control and ISIG are
 implemented. USB_BOOT=1 routes normalized PS/2 state through the signed input
 service alongside USB keyboards; see docs/usb.md. Mouse input, PS/2 LEDs, extra
-layouts, pathname IPC and general userspace filesystem/device adapters remain deferred.
+layouts and general userspace filesystem/device adapters remain deferred.
 
 ## VM/isolation/loader validation additions
 
@@ -1344,11 +1345,12 @@ user pointers or MMIO, weaken checked-copy locking, or enable SIMD globally.
 ## IPC and shared-memory contracts
 
 Read `docs/ipc.md` for transport ownership and implemented limits. Copied
-channels/pipes, poll/select, UNIX stream/packet/datagram pairs, bounded SCM_RIGHTS,
+channels/pipes, poll/select, Unix stream/packet/datagram sockets, bounded SCM_RIGHTS,
 native scoped services, shared backing/seals, object-keyed futexes, process-shared
 mutex/condition/RW/semaphores, SPSC rings and initial SysV semaphore/message APIs
 are implemented, alongside POSIX named IPC and SysV shared attachments.
-Ext2 supports named FIFOs and devfs provides per-caller descriptor aliases. Pathname sockets remain unsupported. Do not claim full POSIX/XSI or Linux binary compatibility.
+Ext2 supports named FIFOs and pathname sockets. Devfs provides per-caller
+descriptor aliases. Do not claim full POSIX/XSI or Linux binary compatibility.
 
 Last-thread process retirement closes the file-table reference and applies SysV
 SEM_UNDO before waitable exit publication, independently of internal metadata
@@ -1363,10 +1365,9 @@ to prevent reference cycles. `make test-userspace` requires the new IPC markers;
 
 The IPC compatibility slice now also provides POSIX priority queues, named shared
 memory/semaphores, umask and SysV shared attachments. Consult docs/ipc.md for limits:
-live shared-memory resizing returns EBUSY, partial SysV unmapping returns EINVAL,
-realtime IPC time fields are zero, mq_notify and pathname socket/FIFO APIs remain
-pending. Named semaphore mapping-cache locks are included after once and before
-atexit in libc's fork lock order. SysV attachment references live in Space, copy
+partial SysV unmapping returns EINVAL, realtime IPC time fields are zero, and
+mq_notify remains pending. Named semaphore mapping-cache locks are included after
+once and before atexit in libc's fork lock order. SysV attachment references live in Space, copy
 on fork and retire with exec/exit; generic whole-range unmap also detaches them.
 Do not free attachment metadata before mapped backing references are retired.
 
@@ -1606,13 +1607,17 @@ all four rounding modes. Preserve `userspace: libc floating conversions passed`
 and `userspace: libc environment/locale/fork passed` guest markers. Environment
 mutation owns only libc allocations and joins the fork lock order before stdio
 and malloc. getenv returns borrowed storage; direct environ/putenv-buffer edits
-need application synchronization. Locale support is C/POSIX only; unsupported
-selections fail without changing the current locale.
+need application synchronization. C/POSIX and C.UTF-8 use immutable locale
+combinations with an optional per-thread selection. Regenerate Unicode tables
+from the pinned UCD archive described in docs/libc-portability.md. Run
+test-libc-wide and test-userspace after conversion or locale changes.
 
 
 Nonlocal jumps use the native tunix/jump.h register layout and TU_ARCH_JUMP
-operation. Keep the same-thread, upward SSP/RSP bounds checks and retire only
-crossed signal frames. Longjmp retains invocation FP/PKRU state; it does not
+operation. Keep the same-thread, upward SSP bounds and apply the RSP bound on
+the stack being resumed. Alternate-stack exits derive it from the kernel's
+saved interrupted frame. Retire only crossed signal frames. Longjmp retains
+invocation FP/PKRU state; it does not
 perform sigreturn or restore user-supplied xstate. Jump buffers must remain live
 and unmodified. Read docs/userspace.md before extending to alternate stacks or
 coroutines. Preserve `userspace: libc CET nonlocal jumps/signals passed` coverage.

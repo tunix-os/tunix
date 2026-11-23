@@ -1340,7 +1340,8 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
     if (!mounted_ || active_ || uid == UINT32_MAX || gid == UINT32_MAX)
         return -TU_EINVAL;
     const auto type = mode & TU_S_IFMT;
-    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFLNK && type != TU_S_IFIFO)
+    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFLNK && type != TU_S_IFIFO &&
+        type != TU_S_IFSOCK)
         return -TU_ENOTSUP;
     size_t length = 0;
     if (type == TU_S_IFLNK) {

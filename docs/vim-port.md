@@ -49,9 +49,9 @@ describes that emulator, while the physical console still uses `TERM=tunix` and
 its narrower display capabilities. Ncurses installs the upstream xterm,
 xterm-color and xterm-256color entries for applications inside that emulator.
 No editor-specific kernel API is added.
-Pathname UNIX channels (`ch_open('unix:...')`) return a failed channel because
-Tunix has no pathname UNIX socket transport; pipe/PTY jobs and Internet channels
-remain available. The PTY and terminal limits in [native PTYs](pty.md) apply.
+The current Vim port disables pathname Unix channels (`ch_open('unix:...')`).
+Pipe/PTY jobs and Internet channels are available. The PTY and terminal limits
+in [native PTYs](pty.md) apply.
 
 ## Native adaptations
 

@@ -8,6 +8,10 @@
 #include <strings.h>
 #include <sys/time.h>
 #include <sys/select.h>
+#include <sys/epoll.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <stdio.h>
 #include <tunix/capability.h>
 #include <wchar.h>
 #include <math.h>
@@ -27,6 +31,112 @@ void check(bool okay, const char* label) {
         write(2, "\n", 1);
         _exit(104);
     }
+}
+
+struct EventWaitTest {
+    int set;
+    int result = 0;
+    int error = 0;
+    epoll_event event{};
+};
+
+void* wait_event(void* pointer) {
+    auto& state = *static_cast<EventWaitTest*>(pointer);
+    state.result = epoll_wait(state.set, &state.event, 1, 1000);
+    state.error = errno;
+    return nullptr;
+}
+
+void event_set_checks() {
+    const int set = epoll_create1(EPOLL_CLOEXEC);
+    check(set >= 0 && fcntl(set, F_GETFD) == FD_CLOEXEC, "event set creation");
+    int pipes[384][2];
+    epoll_event event{}, events[8];
+    event.events = EPOLLIN;
+    for (unsigned i = 0; i < sizeof(pipes) / sizeof(*pipes); ++i) {
+        event.data.u64 = i;
+        check(!pipe2(pipes[i], O_NONBLOCK | O_CLOEXEC) &&
+              !epoll_ctl(set, EPOLL_CTL_ADD, pipes[i][0], &event), "grow persistent event set");
+    }
+    check(epoll_wait(set, events, 8, 0) == 0, "quiet event set");
+    const unsigned selected = 251;
+    auto& pipe = pipes[selected];
+    EventWaitTest waiting{set};
+    pthread_t worker;
+    const timespec brief{0, 5000000};
+    check(!pthread_create(&worker, nullptr, wait_event, &waiting) &&
+          !nanosleep(&brief, nullptr) && write(pipe[1], "x", 1) == 1 &&
+          !pthread_join(worker, nullptr) && waiting.result == 1 &&
+          waiting.event.data.u64 == selected, "source wakes sleeping event waiter");
+    check(epoll_wait(set, reinterpret_cast<epoll_event*>(1), 1, 0) == -1 && errno == EFAULT,
+          "failed event copyout");
+    check(epoll_wait(set, events, 8, 0) == 1 && events[0].data.u64 == selected &&
+          events[0].events == EPOLLIN, "sparse readiness and copyout retry");
+    event.data.u64 = 0xabc;
+    check(!epoll_ctl(set, EPOLL_CTL_MOD, pipe[0], &event) &&
+          epoll_wait(set, events, 8, 0) == 1 && events[0].data.u64 == 0xabc,
+          "level readiness and update");
+    const auto child = fork();
+    check(child >= 0, "event-set fork");
+    if (!child) {
+        check(epoll_wait(set, events, 8, 0) == -1 && errno == EPERM,
+              "child cannot observe parent's event set");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status, "event-set child status");
+
+    // Measure the sparse-ready case with the same live pipe in both APIs.
+    pollfd scan[sizeof(pipes) / sizeof(*pipes)];
+    for (unsigned i = 0; i < sizeof(scan) / sizeof(*scan); ++i)
+        scan[i] = {pipes[i][0], POLLIN, 0};
+    auto now = []() {
+        timespec t;
+        check(!clock_gettime(CLOCK_MONOTONIC, &t), "event benchmark clock");
+        return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+    };
+    constexpr unsigned iterations = 256;
+    const auto begin = now();
+    for (unsigned i = 0; i < iterations; ++i)
+        check(epoll_wait(set, events, 8, 0) == 1, "persistent sparse wait");
+    const auto persistent = (now() - begin) / iterations;
+    const auto start = now();
+    for (unsigned i = 0; i < iterations; ++i)
+        check(poll(scan, sizeof(scan) / sizeof(*scan), 0) == 1, "poll sparse wait");
+    const auto scanned = (now() - start) / iterations;
+    printf("userspace: persistent readiness sparse wait ns/op=%llu poll=%llu\n",
+           static_cast<unsigned long long>(persistent), static_cast<unsigned long long>(scanned));
+
+    event.events |= EPOLLONESHOT;
+    check(!epoll_ctl(set, EPOLL_CTL_MOD, pipe[0], &event) &&
+          epoll_wait(set, reinterpret_cast<epoll_event*>(1), 8, 0) == -1 && errno == EFAULT &&
+          epoll_wait(set, events, 8, 0) == 1 &&
+          epoll_wait(set, events, 8, 0) == 0, "one-shot copyout and retirement");
+    check(!epoll_ctl(set, EPOLL_CTL_MOD, pipe[0], &event) &&
+          epoll_wait(set, events, 8, 0) == 1, "one-shot rearm");
+    event.events = EPOLLIN | EPOLLET;
+    check(!epoll_ctl(set, EPOLL_CTL_MOD, pipe[0], &event) &&
+          epoll_wait(set, events, 8, 0) == 1 &&
+          epoll_wait(set, events, 8, 0) == 0, "edge registration and no level replay");
+    check(write(pipe[1], "z", 1) == 1 && epoll_wait(set, events, 8, 0) == 1,
+          "edge readiness after new data");
+    event.events = EPOLLIN;
+    check(!epoll_ctl(set, EPOLL_CTL_MOD, pipe[0], &event), "restore level-triggered readiness");
+    check(!tunix_fd_rights_limit(pipe[0], TU_RIGHT_READ) &&
+          epoll_wait(set, events, 8, 0) == 0, "revocation withdraws queued readiness");
+    check(epoll_ctl(set, EPOLL_CTL_ADD, pipe[0], &event) == -1 && errno == EPERM,
+          "POLL authority required");
+    check(dup2(pipes[0][0], pipe[0]) == pipe[0] && write(pipes[0][1], "y", 1) == 1 &&
+          epoll_wait(set, events, 8, 0) == 1 && events[0].data.u64 == 0,
+          "slot replacement cannot retarget a watch");
+    check(!epoll_ctl(set, EPOLL_CTL_DEL, pipes[0][0], nullptr) &&
+          epoll_wait(set, events, 8, 0) == 0, "event set deletion");
+    for (auto& pair : pipes)
+        check(!close(pair[0]) && !close(pair[1]), "retire watched pipes");
+    waiting = {set};
+    check(!pthread_create(&worker, nullptr, wait_event, &waiting) &&
+          !nanosleep(&brief, nullptr) && !close(set) && !pthread_join(worker, nullptr) &&
+          waiting.result == -1 && waiting.error == EBADF, "set close wakes waiter");
 }
 
 void path_checks() {
@@ -100,6 +210,7 @@ void* account_worker(void* other) {
 }
 
 extern "C" void libc_posix_tests() {
+    event_set_checks();
     utsname identity;
     check(!uname(&identity) && !strcmp(identity.sysname, "Tunix") &&
               !strcmp(identity.machine, "x86_64"),

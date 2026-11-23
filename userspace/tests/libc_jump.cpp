@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
 
 #if TUNIX_SELF_TESTS
 extern "C" long user_shadow_frontier_signal(int pid, int signo, long number);
@@ -95,6 +96,57 @@ void outer_handler(int) {
     // Normal sigreturn must still find the retained outer kernel frame.
 }
 
+volatile sig_atomic_t alternate_depth, alternate_peak;
+pid_t alternate_child;
+
+void alternate_handler(int signo) {
+    stack_t current{};
+    const stack_t disabled{nullptr, SS_DISABLE, 0};
+    check(!sigaltstack(nullptr, &current) && current.ss_flags == SS_ONSTACK,
+          "handler on alternate stack");
+    check(sigaltstack(&disabled, nullptr) == -1 && errno == EPERM,
+          "active stack replacement rejected");
+    const auto depth = alternate_depth + 1;
+    alternate_depth = depth;
+    alternate_peak = depth;
+    if (depth < 12)
+        check(!raise(signo), "recursive alternate signal");
+    else {
+        alternate_child = fork();
+        check(alternate_child >= 0, "fork from nested alternate handler");
+    }
+    alternate_depth = depth - 1;
+}
+
+void alternate_stack_tests() {
+    constexpr size_t bytes = 64 * 1024;
+    auto* mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(mapping != MAP_FAILED, "map alternate stack");
+    stack_t previous{};
+    const stack_t stack{mapping, 0, bytes};
+    check(!sigaltstack(&stack, &previous) && previous.ss_flags == SS_DISABLE,
+          "install alternate stack");
+    struct sigaction action{};
+    action.sa_handler = alternate_handler;
+    action.sa_flags = SA_ONSTACK | SA_NODEFER;
+    check(!sigaction(SIGUSR1, &action, nullptr) && !raise(SIGUSR1) &&
+          alternate_peak == 12 && !alternate_depth, "deep stack and complete sigreturn");
+    if (!alternate_child)
+        _exit(0); // The forked child reached the original stack through every frame.
+    int status;
+    check(waitpid(alternate_child, &status, 0) == alternate_child && !status,
+          "forked alternate stack returns");
+    action.sa_handler = escape_handler;
+    check(!sigaction(SIGUSR1, &action, nullptr), "alternate escape handler");
+    const int jumped = sigsetjmp(escape, 1);
+    if (!jumped)
+        check(raise(SIGUSR1) < 0, "alternate handler must jump");
+    check(jumped == 9 && !sigaltstack(nullptr, &previous) && !previous.ss_flags,
+          "siglongjmp leaves the alternate stack");
+    const stack_t disabled{nullptr, SS_DISABLE, 0};
+    check(!sigaltstack(&disabled, nullptr) && !munmap(mapping, bytes), "release alternate stack");
+}
+
 void* worker(void* foreign) {
     check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_JUMP, uintptr_t(foreign), 1, 0, 0, 0) == -EINVAL,
           "cross-thread target rejected");
@@ -133,6 +185,7 @@ extern "C" void libc_jump_tests() {
         if (!pid) {
             tunix_task_usage before{}, after{};
             check(!tunix_get_task_usage(&before), "initial shadow charge");
+            const auto initial_bytes = before.process_bytes;
             if (limited) {
                 struct rlimit cap{before.process_bytes, before.process_bytes};
                 check(!setrlimit(RLIMIT_TUNIX_TASK_BYTES, &cap), "cap shadow growth");
@@ -152,7 +205,11 @@ extern "C" void libc_jump_tests() {
             const auto inherited = fork();
             check(inherited >= 0, "grown shadow fork");
             if (!inherited) {
-                check(!tunix_get_task_usage(&before) && before.process_bytes == after.process_bytes,
+                // Only resident shadow pages cross this fork. The parent's
+                // idle signal-save cache stays with its thread.
+                check(!tunix_get_task_usage(&before) && before.process_bytes > initial_bytes &&
+                          before.process_bytes < after.process_bytes &&
+                          (before.process_bytes - initial_bytes) % 4096 == 0,
                       "inherited resident shadow charge");
                 _exit(0);
             }
@@ -211,6 +268,7 @@ extern "C" void libc_jump_tests() {
     asm volatile("stmxcsr %0" : "=m"(actual_mxcsr));
     asm volatile("ldmxcsr %0" : : "m"(initial_mxcsr));
     check(actual_mxcsr == handler_mxcsr, "jump retains invocation FP environment");
+    alternate_stack_tests();
     action.sa_handler = SIG_DFL;
     check(!sigaction(SIGUSR1, &action, nullptr) && !sigaction(SIGUSR2, &action, nullptr),
           "reset dispositions");

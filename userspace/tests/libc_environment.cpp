@@ -3,6 +3,8 @@
 #include <string.h>
 #include <strings.h>
 #include <locale.h>
+#include <langinfo.h>
+#include <wchar.h>
 #include <limits.h>
 #include <pthread.h>
 
@@ -69,6 +71,29 @@ extern "C" void libc_environment_tests() {
         check(!unsetenv("LC_ALL") && !setenv("LC_NUMERIC", "POSIX", 1) &&
                   setlocale(LC_NUMERIC, "") && !setlocale(LC_ALL, ""),
               "category selection");
+        check(!setenv("LC_CTYPE", "C.utf8", 1) && setlocale(LC_CTYPE, "") &&
+              MB_CUR_MAX == 4 && !strcmp(nl_langinfo(CODESET), "UTF-8"),
+              "UTF-8 locale from environment");
+        char* mixed = strdup(setlocale(LC_ALL, nullptr));
+        check(mixed && setlocale(LC_ALL, "C") && MB_CUR_MAX == 1 &&
+              setlocale(LC_ALL, mixed) && MB_CUR_MAX == 4 &&
+              !strcmp(setlocale(LC_NUMERIC, nullptr), "C"), "restore mixed locale");
+        free(mixed);
+        wchar_t converted;
+        check(mbrtowc(&converted, "\303\251", 2, nullptr) == 2 && converted == 0xe9,
+              "UTF-8 conversion through selected locale");
+        const locale_t global = duplocale(LC_GLOBAL_LOCALE);
+        const locale_t ascii = newlocale(LC_CTYPE_MASK, "C", global);
+        check(global && ascii && uselocale(ascii) == LC_GLOBAL_LOCALE && MB_CUR_MAX == 1 &&
+              !strcmp(nl_langinfo_l(CODESET, global), "UTF-8") &&
+              !strcmp(getlocalename_l(LC_CTYPE, global), "C.UTF-8") &&
+              !strcmp(getlocalename_l(LC_CTYPE, ascii), "C") &&
+              mbrtowc(&converted, "\303\251", 2, nullptr) == (size_t)-1 && errno == EILSEQ,
+              "thread locale override");
+        check(uselocale(nullptr) == ascii && uselocale(LC_GLOBAL_LOCALE) == ascii &&
+              MB_CUR_MAX == 4, "restore global locale");
+        freelocale(ascii);
+        freelocale(global);
         char transformed[4];
         check(strxfrm(transformed, "abcd", 3) == 4 && !memcmp(transformed, "abc", 3) &&
                   strcoll("a", "b") < 0 && !strcasecmp("aBc", "AbC") &&

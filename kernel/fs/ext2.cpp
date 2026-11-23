@@ -334,7 +334,8 @@ long Volume::inode(uint32_t number, Inode& output) const {
     node.number = number;
     node.mode = u16(data);
     const auto type = node.mode & TU_S_IFMT;
-    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != symlink && type != TU_S_IFIFO)
+    if (type != TU_S_IFREG && type != TU_S_IFDIR && type != symlink && type != TU_S_IFIFO &&
+        type != TU_S_IFSOCK)
         return -TU_ENOTSUP;
     if ((u32(data + 32) & ~0x310f8u) ||
         ((u32(data + 32) & htree::indexed) && (!(compat_ & 0x20) || type != TU_S_IFDIR)))
@@ -368,7 +369,9 @@ long Volume::inode(uint32_t number, Inode& output) const {
         return -TU_EIO;
     const auto attribute = u32(data + 104);
     const unsigned attribute_sectors = attribute ? block_bytes_ / 512 : 0;
-    if (type == TU_S_IFIFO && (node.size || node.sectors != attribute_sectors))
+    // FIFO and socket inodes carry metadata. Their live data is kernel IPC state.
+    if ((type == TU_S_IFIFO || type == TU_S_IFSOCK) &&
+        (node.size || node.sectors != attribute_sectors))
         return -TU_EIO;
     if (node.sectors < attribute_sectors || node.sectors % (block_bytes_ / 512) ||
         node.sectors > uint64_t(blocks_) * (block_bytes_ / 512))

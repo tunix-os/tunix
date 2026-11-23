@@ -30,11 +30,11 @@ No host libm, libc, Linux ABI or external locale runtime is linked into Tunix.
 ## Port boundaries
 
 C/POSIX locale classification is ASCII; filenames/content still preserve raw
-bytes. Translations and locale databases are excluded. GNU tar supports local
+bytes. C.UTF-8 enables Unicode character handling through libc. Translations
+and locale databases are excluded. GNU tar supports local
 files, pipelines, permissions, links and the native bounded POSIX.1e ACL API.
 SELinux and arbitrary extended attributes are excluded. Remote tape/rsh access
-fails with EOPNOTSUPP; checkpoint `wait=SIGNAL` is rejected because synchronous
-sigwait is not implemented. This does not restrict the normal archive path.
+fails with EOPNOTSUPP. Checkpoint `wait=SIGNAL` uses libc's synchronous signal wait.
 
 Interactive sdiff editing requires a separately ported editor.
 `find` has no mounted-filesystem table; predicates depending on that observation

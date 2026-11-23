@@ -48,7 +48,7 @@ or explicitly mounted ext2 executables through the kernel VFS, including
 relative paths. [Owned disk image snapshots](disk-exec.md) preserve lazy VM, fork,
 interpreter and native DSO lifetimes. Writable filesystems and privileged set-ID transitions are now implemented;
 see [the current filesystem contract](writable-filesystems.md). See [the IPC contract](ipc.md) for credentials, confinement,
-channels/pipes, UNIX socket pairs, scoped services, descriptor passing, shared
+channels/pipes, pathname Unix sockets and socket pairs, scoped services, descriptor passing, shared
 backing/seals, SPSC rings and the implemented POSIX/SysV compatibility subsets.
 
 Init receives a kernel-authorized service role tied to its authenticated static
@@ -348,11 +348,24 @@ currently covers waitpid, futex, irq_wait and terminal read; nanosleep returns E
 Sigsuspend restores the original mask after its handler. Signal entry preserves
 the SysV red zone and uses a validated restorer trampoline.
 
+`sigwait`, `sigwaitinfo` and `sigtimedwait` consume coalesced ordinary signals
+blocked by the calling thread. The kernel claims an instance under the process
+task lock, preferring thread-directed pending instances. The waiter parks on a
+private queue and timed waits use a relative monotonic timeout. A timeout
+returns EAGAIN. A failed optional siginfo copyout returns EFAULT after consuming
+the selected signal. `sigwait` reports errors directly and preserves errno.
+
 Signal handlers may modify the exposed GPR context. Interrupted SIMD state is
 saved in a protected kernel image and restored on sigreturn, avoiding untrusted
-XRSTOR encodings. Four nested handler frames are supported; exceeding this limit
-terminates the process with SIGSEGV. Alternate signal stacks, realtime queues,
-sigwait/sigtimedwait, editable SIMD ucontext and core files are deferred.
+XRSTOR encodings. Protected frames grow on demand and count against the task
+metadata budget and its process/UID limits. Each task lazily retains one spare
+for ordinary repeated delivery. Nested handlers use the available stack space,
+CET shadow stack and accounted metadata. Fork copies live frames and exec
+releases them. Resource exhaustion during delivery terminates with SIGSEGV.
+Use `sigaltstack` and `SA_ONSTACK` to put ordinary handler frames on a separate
+userspace stack. CET continues to use the task's shadow stack. Private fork
+inherits the alternate stack, while new threads and exec start with it disabled.
+Realtime queues, editable SIMD ucontext and core files remain deferred.
 Session membership also permits SIGCONT across differing UIDs within the same
 session; ordinary signal credential and capability-mode checks remain enforced.
 Controlling-terminal ownership and foreground control are implemented; see
@@ -874,12 +887,16 @@ application synchronization. The lock joins fork recovery before stdio and the
 allocator; it is reset in the child. The original main envp remains a startup
 snapshot; execve still receives an explicit environment vector.
 
-setlocale supports C and POSIX (both reported as C), including LC_ALL/category/
-LANG precedence for an empty name. Unsupported selections fail without changing
-the locale. Environment selection reads under the environment lock. localeconv
-provides C conventions, strcoll/strxfrm byte collation, and strcasecmp/strncasecmp
-ASCII case folding. Locale objects, other encodings and multibyte APIs remain
-unimplemented. The guest marker `userspace: libc environment/locale/fork passed`
+setlocale supports C (including POSIX) and C.UTF-8 (including C.utf8). Empty-name
+selection uses LC_ALL, category variables, and LANG in that order. Mixed LC_ALL
+selections can be saved and restored. Localeconv uses C conventions and
+strcoll/strxfrm use byte collation. C.UTF-8 changes the wide-character conversion,
+classification and width rules described in [portable libc](libc-portability.md).
+`newlocale` and `duplocale` return immutable category combinations. `uselocale`
+selects one for the calling thread. Newly created threads start with the global
+selection. `nl_langinfo_l` and `getlocalename_l` query an explicit locale without
+switching.
+The guest marker `userspace: libc environment/locale/fork passed`
 covers ownership, aliases, external vectors, locale precedence and mutation
 concurrent with fork.
 

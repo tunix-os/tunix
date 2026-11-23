@@ -2,6 +2,8 @@
 #include <kernel/wait.hpp>
 
 namespace kernel::ipc {
+class PollSource;
+
 struct PollWait {
     bool pending = false;
     thread::WaitQueue queue;
@@ -15,6 +17,13 @@ struct PollWait {
 struct PollLink {
     PollWait* waiter = nullptr;
     PollLink* next = nullptr;
+    PollLink** previous = nullptr;
+    PollSource* source = nullptr;
+    // Trusted wrapper links only. Their target is a leaf under this source.
+    PollSource* relay = nullptr;
+    /// Optional persistent observer. Called under the source lock.
+    void (*callback)(void*) = nullptr;
+    void* context = nullptr;
 };
 
 // Source -> wait queue -> thread -> run queue. Consumers never hold a wait

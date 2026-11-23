@@ -5,7 +5,8 @@ namespace kernel::vfs {
 long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
                         const char* target, const security::Credentials&, Path&);
 long create_at(const Path&, const char*, uint32_t mode, unsigned mask, const char* target,
-               const security::Credentials&, bool confined, MountNamespace* space = nullptr);
+               const security::Credentials&, bool confined, MountNamespace* space = nullptr,
+               Path* created = nullptr);
 long remove_at(const Path&, const char*, bool directory, const security::Credentials&,
                bool confined, MountNamespace* space = nullptr);
 long link_at(const Path&, const char*, const Path&, const char*, bool follow,

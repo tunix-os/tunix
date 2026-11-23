@@ -4,12 +4,14 @@
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/random.hpp>
 #include <kernel/network_socket.hpp>
+#include <kernel/local_socket.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/compatibility.hpp>
 #include <kernel/log.hpp>
 #include "../proc/user_internal.hpp"
 #include <kernel/console.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/event_set.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/smp.hpp>
@@ -20,6 +22,19 @@
 
 namespace kernel::user {
 namespace {
+enum class SocketBackend { internet, pathname, anonymous };
+
+SocketBackend socket_backend(int fd) {
+    vfs::File* file;
+    if (vfs::get(*current_task()->process->files, fd, 0, file))
+        return SocketBackend::anonymous;
+    const auto backend = network_socket::matches(*file) ? SocketBackend::internet
+                       : local_socket::matches(*file) ? SocketBackend::pathname
+                                                      : SocketBackend::anonymous;
+    vfs::put(file);
+    return backend;
+}
+
 long sleep(uintptr_t request, uintptr_t remainder) {
     auto& task = *current_task();
     tunix_timespec duration;
@@ -194,43 +209,71 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_SERVICE_ACCEPT:
         return ipc::service_accept(int(a), unsigned(b));
     case TU_SOCKET:
-        return network_socket::create(int(a), int(b), int(c));
+        return int(a) == TU_AF_UNIX ? local_socket::create(int(b), int(c))
+                                    : network_socket::create(int(a), int(b), int(c));
     case TU_LISTEN:
+        if (socket_backend(int(a)) == SocketBackend::pathname)
+            return local_socket::listen(int(a), int(b));
         return network_socket::listen(int(a), int(b));
     case TU_ACCEPT:
     case TU_ACCEPT4:
+        if (socket_backend(int(a)) == SocketBackend::pathname)
+            return local_socket::accept(int(a), b, c, frame.rax == TU_ACCEPT4 ? unsigned(d) : 0);
         return network_socket::accept(int(a), b, c, frame.rax == TU_ACCEPT4 ? unsigned(d) : 0);
     case TU_BIND:
     case TU_CONNECT:
+        if (socket_backend(int(a)) == SocketBackend::pathname)
+            return local_socket::address(int(a), unsigned(frame.rax), b, c);
         return network_socket::address(int(a), frame.rax == TU_BIND ? 2 : 3, b, c);
     case TU_GETSOCKNAME:
     case TU_GETPEERNAME:
+        if (socket_backend(int(a)) == SocketBackend::pathname)
+            return local_socket::address(int(a), unsigned(frame.rax), b, c);
         return network_socket::address(int(a), frame.rax == TU_GETSOCKNAME ? 9 : 10, b, c);
     case TU_SETSOCKOPT:
+        if (socket_backend(int(a)) == SocketBackend::pathname)
+            return local_socket::option(int(a), int(b), int(c), d, e, true);
         return network_socket::option(int(a), int(b), int(c), d, e, true);
     case TU_SENDMSG:
-    case TU_RECVMSG:
-        if (network_socket::descriptor(int(a)))
+    case TU_RECVMSG: {
+        const auto backend = socket_backend(int(a));
+        if (backend == SocketBackend::internet)
             return network_socket::message(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
+        if (backend == SocketBackend::pathname)
+            return local_socket::message(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
         return ipc::socket_message_header(int(a), b, unsigned(c), frame.rax == TU_SENDMSG);
+    }
     case TU_SENDTO:
-    case TU_RECVFROM:
-        if (network_socket::descriptor(int(a)))
+    case TU_RECVFROM: {
+        const auto backend = socket_backend(int(a));
+        if (backend == SocketBackend::internet)
             return network_socket::buffer(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO, e,
                                           frame.r9);
+        if (backend == SocketBackend::pathname)
+            return local_socket::buffer(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO, e,
+                                        frame.r9);
         if (e || frame.r9)
             return -TU_ENOTSUP;
         return ipc::socket_message(int(a), b, c, unsigned(d), frame.rax == TU_SENDTO);
+    }
     case TU_SOCKETPAIR:
         return ipc::socket_pair(int(a), int(b), int(c), d);
-    case TU_SHUTDOWN:
-        if (network_socket::descriptor(int(a)))
+    case TU_SHUTDOWN: {
+        const auto backend = socket_backend(int(a));
+        if (backend == SocketBackend::internet)
             return network_socket::shutdown(int(a), int(b));
+        if (backend == SocketBackend::pathname)
+            return local_socket::shutdown(int(a), int(b));
         return ipc::socket_shutdown(int(a), int(b));
-    case TU_GETSOCKOPT:
-        if (network_socket::descriptor(int(a)))
+    }
+    case TU_GETSOCKOPT: {
+        const auto backend = socket_backend(int(a));
+        if (backend == SocketBackend::internet)
             return network_socket::option(int(a), int(b), int(c), d, e, false);
+        if (backend == SocketBackend::pathname)
+            return local_socket::option(int(a), int(b), int(c), d, e, false);
         return ipc::socket_option(int(a), int(b), int(c), d, e);
+    }
     case TU_CHANNEL_PAIR:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::channel);
     case TU_PIPE:
@@ -268,6 +311,12 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
         return ipc::event_wait(a);
+    case TU_EVENT_SET_CREATE:
+        return ipc::event_set_create(unsigned(a));
+    case TU_EVENT_SET_CONTROL:
+        return ipc::event_set_control(int(a), unsigned(b), int(c), d);
+    case TU_EVENT_SET_WAIT:
+        return ipc::event_set_wait(int(a), b, int(c), int(d), e);
     case TU_GETRLIMIT:
     case TU_SETRLIMIT:
     case TU_TASK_USAGE:
@@ -309,6 +358,8 @@ long dispatch(x86::InterruptFrame& frame) {
         return wait_child(int32_t(a), b, unsigned(c));
     case TU_EXECVE:
         return execute_image(frame, a, b, c);
+    case TU_FEXECVE:
+        return execute_image(frame, a, b, c, true);
     case TU_GETPGRP:
         return __atomic_load_n(&p.group, __ATOMIC_ACQUIRE);
     case TU_GETSID:
@@ -330,6 +381,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b != 8)
             return -TU_EINVAL;
         return signal_pending(a);
+    case TU_SIGTIMEDWAIT:
+        return signal_accept(a, b, c);
+    case TU_SIGALTSTACK:
+        return signal_altstack(frame.rsp, a, b);
     case TU_SIGSUSPEND:
         if (b != 8)
             return -TU_EINVAL;
@@ -338,6 +393,8 @@ long dispatch(x86::InterruptFrame& frame) {
         return signal_suspend(0, true);
     case TU_KILL:
         return signal_send(int32_t(a), int(b));
+    case TU_THREAD_SIGNAL:
+        return thread_signal(a, int(b));
     case TU_TGKILL:
         if (int32_t(a) <= 0 || int32_t(b) <= 0)
             return -TU_EINVAL;

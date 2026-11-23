@@ -29,7 +29,6 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
 
 /// Classification only; dispatch entry points independently pin/check FD rights.
 bool matches(const vfs::File&);
-bool descriptor(int);
 
 /// Checked sockaddr conversion; no userspace address crosses the service wire.
 long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t length);

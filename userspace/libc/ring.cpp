@@ -127,8 +127,10 @@ ssize_t transfer(tunix_ring* ring, void* buffer, size_t bytes, int flags, const 
 }
 
 extern "C" size_t tunix_ring_bytes(size_t capacity, size_t payload) {
-    if (!capacity || (capacity & (capacity - 1)) || capacity > 65536 || !payload ||
-        payload > 1048576)
+    // Lengths occupy 32 bits in the ring ABI. Capacity is set by the
+    // caller's backing budget and the addressable size of the layout.
+    if (!capacity || (capacity & (capacity - 1)) || !payload || payload > UINT32_MAX ||
+        payload > SIZE_MAX - 11)
         return 0;
     const size_t stride = (payload + 11) & ~size_t(7);
     if (capacity > (SIZE_MAX - sizeof(Header)) / stride)

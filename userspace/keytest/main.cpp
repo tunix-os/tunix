@@ -214,7 +214,15 @@ static void* static_pie_thread(void*) {
 }
 #endif
 
-extern "C" int main(int, char**, char**) {
+extern "C" int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv, char**) {
+#if TUNIX_SELF_TESTS
+    if (argc == 3 && equal(argv[1], "descriptor-exec")) {
+        const int executable = int(strtol(argv[2], nullptr, 10));
+        if (fcntl(executable, F_GETFD) != -1 || errno != EBADF)
+            return 109;
+        return open("/dev/null", O_RDONLY) == -1 && errno == EPERM ? 0 : 110;
+    }
+#endif
     check(static_ifunc_probe() == 73, "static IFUNC");
     check(static_tls_probe++ == 73 && static_tls_probe == 74, "static PIE TLS");
     check(static_tls_pointer == &static_value && *static_tls_pointer == 19,

@@ -9,6 +9,7 @@ class Mutex;
 }
 
 namespace kernel::file_pages { struct Source; }
+namespace kernel::local_socket { struct Socket; }
 namespace kernel::vfs {
 struct Directory;
 struct Filesystem;
@@ -139,6 +140,7 @@ struct Node {
     void* fifo_state = nullptr;  ///< Active named pipe; protected by the inode metadata mutex.
     uint16_t record_channel = 0; ///< One-based wait channel while an advisory lock is contended.
     uint16_t record_head = 0; ///< One-based advisory range index, protected by the record-lock gate.
+    local_socket::Socket* local_socket = nullptr; ///< Weak live binding, guarded by the socket inode shard.
 };
 
 /** Name-to-inode link; retained references may outlive unlink or mount detachment.

@@ -1,4 +1,5 @@
 #include <kernel/record_locks.hpp>
+#include <kernel/event_set.hpp>
 #include <kernel/random.hpp>
 #include <kernel/pty.hpp>
 #include <kernel/mount_namespace.hpp>
@@ -832,7 +833,7 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
             continue;
         }
         if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK &&
-            type != TU_S_IFIFO)
+            type != TU_S_IFIFO && type != TU_S_IFSOCK)
             return -TU_ENOTSUP;
         node = static_cast<Path&&>(child);
     }
@@ -953,7 +954,12 @@ long image(const Path& base, const char* name, Image& output,
                                       secure, space);
     if (error)
         return error;
-    if (mount_restrictions(entry) & mount_noexec)
+    return executable_image(entry, output, credentials);
+}
+
+long executable_image(const Path& entry, Image& output,
+                      const security::Credentials* credentials) {
+    if (!entry || (mount_restrictions(entry) & mount_noexec))
         return -TU_EACCES;
     auto* node = entry->node;
     if (node->mount->filesystem == &embedded_fs) {
@@ -970,6 +976,15 @@ long image(const Path& base, const char* name, Image& output,
         return 0;
     }
     return snapshot(entry, credentials ? credentials->user.effective : 0, output, credentials, 1);
+}
+
+long executable_image(const File& file, Image& output,
+                      const security::Credentials* credentials) {
+    if (file.operations == &image_ops)
+        return -TU_ENOTSUP; // This descriptor reads a snapshot, not the current inode bytes.
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
+        return -TU_EBADF;
+    return executable_image(file.entry, output, credentials);
 }
 
 void stat(const Node& node, tunix_stat& output) {
@@ -1067,6 +1082,7 @@ void put(File* file) {
 void release(Files* files) {
     if (!files || __atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
         return;
+    ipc::event_table_release(*files);
     for (unsigned i = 0; i < files->capacity; ++i) {
         drop_slot(files->entries[i].file);
         put(files->entries[i].file);
@@ -1381,6 +1397,8 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
             return 0;
     }
     enrollment.retire(fd);
+    if (!(rights & TU_RIGHT_POLL))
+        ipc::event_set_retire(files, fd);
     LockedIrq guard(files.lock);
     files.entries[fd].rights = rights;
     return 0;
@@ -1418,8 +1436,11 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
                                  TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_NOCTTY |
-                                 TU_O_SYNC;
+                                 TU_O_SYNC | TU_O_EXEC;
     if (flags & ~allowed || (flags & TU_O_ACCMODE) == TU_O_ACCMODE)
+        return -TU_EINVAL;
+    const bool exec_only = flags & TU_O_EXEC;
+    if (exec_only && (flags & ~(TU_O_EXEC | TU_O_CLOEXEC | TU_O_NOFOLLOW)))
         return -TU_EINVAL;
     if ((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) &&
         (flags &
@@ -1441,7 +1462,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         return -TU_ENOMEM;
     }
     file->operations = &directory_ops;
-    file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC);
+    file->flags = flags & (TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC | TU_O_EXEC);
     const security::Credentials trusted{};
     const auto& authority = credentials ? *credentials : trusted;
     int alias = -1;
@@ -1473,11 +1494,18 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if ((node->node->mode & TU_S_IFMT) == TU_S_IFLNK)
             return -TU_ELOOP;
         const auto restrictions = mount_restrictions(node);
-        if (((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) && (restrictions & mount_noexec)) ||
+        if (((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_EXEC)) &&
+             (restrictions & mount_noexec)) ||
             ((node->node->mode & TU_S_IFMT) == TU_S_IFCHR && (restrictions & mount_nodev)))
             return -TU_EACCES;
         if ((flags & TU_O_DIRECTORY) && !directory(*node))
             return -TU_ENOTDIR;
+        if (exec_only && (node->node->mode & TU_S_IFMT) != TU_S_IFREG)
+            return -TU_EACCES;
+        // A filesystem socket node supplies a name for connect, not a file
+        // description that open can use to access a live endpoint.
+        if ((node->node->mode & TU_S_IFMT) == TU_S_IFSOCK)
+            return -TU_ENXIO;
         if (directory(*node) &&
             ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & (TU_O_CREAT | TU_O_TRUNC))))
             return -TU_EISDIR;
@@ -1485,7 +1513,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             ((flags & TU_O_ACCMODE) != TU_O_RDONLY || (flags & TU_O_TRUNC)))
             return -TU_EROFS;
         const auto mode = flags & TU_O_ACCMODE;
-        const unsigned access = mode == TU_O_RDONLY ? 4 : mode == TU_O_WRONLY ? 2 : 6;
+        const unsigned access = exec_only ? 1 : mode == TU_O_RDONLY ? 4 :
+                                 mode == TU_O_WRONLY ? 2 : 6;
         // O_CREAT succeeds with its requested access even if the new mode removes it.
         if (!created && credentials && !permitted(*node->node, authority, access))
             return -TU_EACCES;
@@ -1497,6 +1526,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         }
         file->entry = node;
         file->node = node->node;
+        if (exec_only)
+            return 0; // Publish pathname-backed executable authority only.
         file->operations = node->node->operations;
         if (file->operations->open)
             if (auto error = file->operations->open(*file, flags))
@@ -1546,7 +1577,9 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     if (!error && file->operations->open_unlocked)
         error = file->operations->open_unlocked(*file, flags, authority);
     const auto fd = reservation.slots[0];
-    Descriptor description{file, TU_RIGHT_ALL, bool(flags & TU_O_CLOEXEC)};
+    const uint64_t rights = exec_only ? TU_RIGHT_EXEC | TU_RIGHT_STAT | TU_RIGHT_TRANSFER :
+                                      TU_RIGHT_ALL;
+    Descriptor description{file, rights, bool(flags & TU_O_CLOEXEC)};
     if (!error && !commit_descriptors(files, reservation, &description))
         error = -TU_EIO;
     if (reservation.count)
@@ -1562,6 +1595,7 @@ long close(Files& files, int fd) {
         return -TU_EBADF;
     service_binding::FilesChange enrollment(files);
     enrollment.retire(fd);
+    ipc::event_set_retire(files, fd);
     File* old;
     bool notify;
     {
@@ -1583,6 +1617,7 @@ long close(Files& files, int fd) {
 void close_exec(Files& files) {
     service_binding::FilesChange enrollment(files);
     enrollment.retire_all();
+    ipc::event_set_retire(files, -1);
     File* retired[max_descriptors]{};
     unsigned count = 0;
     bool notify = false;
@@ -1620,6 +1655,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
                 return -TU_EBADF;
         }
         enrollment.retire(target);
+        ipc::event_set_retire(files, target);
     }
     for (;;) {
         File* retired = nullptr;

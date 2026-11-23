@@ -26,6 +26,13 @@ enum tunix_syscall {
     TU_MOUNT_CONTROL = 558,
     TU_LOGIN_CONTROL = 559,
     TU_STORAGE_CONTROL = 560,
+    TU_SIGTIMEDWAIT = 562,
+    TU_FEXECVE = 563,
+    TU_THREAD_SIGNAL = 564,
+    TU_EVENT_SET_CREATE = 565,
+    TU_EVENT_SET_CONTROL = 566,
+    TU_EVENT_SET_WAIT = 567,
+    TU_SIGALTSTACK = 568,
     TU_COMPATIBILITY = 553,
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
@@ -390,6 +397,7 @@ enum tunix_signal {
 #define TU_SA_NOCLDSTOP 1
 #define TU_SA_NOCLDWAIT 2
 #define TU_SA_SIGINFO 4
+#define TU_SA_ONSTACK 0x08000000
 #define TU_SA_RESTART 0x10000000
 #define TU_SA_NODEFER 0x40000000
 #define TU_SA_RESETHAND 0x80000000u
@@ -402,6 +410,14 @@ struct tunix_sigaction {
 struct tunix_siginfo {
     int32_t signo, code, pid, status;
     uint64_t address;
+};
+
+enum { TU_SS_ONSTACK = 1, TU_SS_DISABLE = 2, TU_MINSIGSTKSZ = 2048 };
+struct tunix_sigstack {
+    uintptr_t base;
+    int32_t flags;
+    uint32_t reserved;
+    size_t size;
 };
 
 /* GPR layout matches InterruptFrame after CR2. Sigreturn checks/sanitizes
@@ -434,6 +450,7 @@ enum { TU_DEVICE_PIT = 1 };
 
 /* File status belongs to an open description; CLOEXEC belongs to each fd.
  * Unsupported creation/mutation flags fail explicitly on the bootstrap root. */
+#define TU_O_EXEC 0x4000000 /* Execution-only descriptor, with stat/transfer. */
 enum {
     TU_O_RDONLY = 0,
     TU_O_WRONLY = 1,
@@ -478,7 +495,8 @@ enum {
     TU_S_IFDIR = 0040000,
     TU_S_IFCHR = 0020000,
     TU_S_IFBLK = 0060000,
-    TU_S_IFLNK = 0120000
+    TU_S_IFLNK = 0120000,
+    TU_S_IFSOCK = 0140000
 };
 
 /* Fixed-width tunix layout, not a claim of Linux struct/binary compatibility. */
@@ -622,7 +640,8 @@ enum tunix_fd_right {
     TU_RIGHT_SYNC = 1ull << 20,
     TU_RIGHT_PTY_PEER = 1ull << 21, // Grant/unlock or derive a PTY slave from its master.
     TU_RIGHT_LOCK = 1ull << 22,
-    TU_RIGHT_ALL = (1ull << 23) - 1
+    TU_RIGHT_EXEC = 1ull << 23,
+    TU_RIGHT_ALL = (1ull << 24) - 1
 };
 
 #define TU_IOV_MAX 1024
@@ -658,8 +677,14 @@ enum tunix_socket_constant {
     TU_SOL_SOCKET = 1,
     TU_SO_TYPE = 3,
     TU_SO_ERROR = 4,
-    TU_SO_PEERCRED = 17
+    TU_SO_RCVBUF = 8,
+    TU_SO_PASSCRED = 16,
+    TU_SO_PEERCRED = 17,
+    TU_SCM_RIGHTS = 1,
+    TU_SCM_CREDENTIALS = 2
 };
+
+#define TU_UNIX_PATH_MAX 108
 
 struct tunix_ucred {
     int32_t pid;

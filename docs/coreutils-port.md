@@ -93,9 +93,9 @@ report unavailability. This is not a synthetic `/proc/mounts` implementation.
 The upstream successful no-op for hosts lacking `sync` is deliberately rejected.
 Clock mutation and unsupported administrative options also return errors.
 
-System locale support remains C/POSIX with ASCII multibyte conversion. Raw
-filename/content bytes are preserved; this is not a UTF-8 locale or translated
-message catalog. Account lookup/enumeration retains descriptive bootstrap root
+Libc offers ASCII in C/POSIX and Unicode scalar handling in C.UTF-8. Filename and
+content bytes are preserved. The port uses C conventions and ships without
+translated message catalogs. Account lookup/enumeration retains descriptive bootstrap root
 metadata, with numeric IDs for other credentials; it is not an authentication
 or mutable `/etc/passwd` implementation. ACL permissions remain kernel-enforced.
 Extended attributes and SELinux/Smack contexts are outside this profile.

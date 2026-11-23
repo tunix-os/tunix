@@ -195,7 +195,8 @@ ResourceCharge& ResourceCharge::operator=(ResourceCharge&& other) noexcept {
     return *this;
 }
 
-bool ResourceCharge::resize_shadow(task_resource::Ticket& ticket, size_t bytes) {
+bool ResourceCharge::resize_backing(task_resource::Ticket& ticket, size_t bytes,
+                                    task_resource::Kind kind) {
     LockedIrq process_guard(process_->authority_lock);
     LockedIrq uid_guard(account_->lock);
     auto& p = process_->resource_usage;
@@ -211,8 +212,17 @@ bool ResourceCharge::resize_shadow(task_resource::Ticket& ticket, size_t bytes) 
             return false;
         }
     }
-    if (!ticket.resize_user_backing(bytes))
-        return false;
+    if (!bytes) {
+        task_resource::Ticket released(static_cast<task_resource::Ticket&&>(ticket));
+    } else if (old) {
+        if (!ticket.resize_user_backing(bytes))
+            return false;
+    } else {
+        if (task_resource::reserve(ticket, kind, task_resource::Origin::user, bytes) !=
+            task_resource::Error::none)
+            return false;
+        ticket.commit();
+    }
     p.bytes = p.bytes - old + bytes;
     u.bytes = u.bytes - old + bytes;
     bytes_ = bytes_ - old + bytes;

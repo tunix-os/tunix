@@ -1,4 +1,5 @@
 #include <net/if.h>
+#include <signal.h>
 #include <string.h>
 #include <fcntl.h>
 #include <tunix/login.h>
@@ -27,6 +28,8 @@
 
 static_assert(sizeof(struct statvfs) == sizeof(tunix_fs_info));
 static_assert(sizeof(struct itimerval) == sizeof(tunix_itimerval));
+static_assert(sizeof(siginfo_t) == sizeof(tunix_siginfo));
+static_assert(sizeof(stack_t) == sizeof(tunix_sigstack));
 static_assert(offsetof(struct statvfs, f_fstypename) == offsetof(tunix_fs_info, type));
 static_assert(sizeof(utsname) == sizeof(tunix_utsname));
 #include <sys/mman.h>
@@ -432,6 +435,10 @@ void __cxa_finalize(void* dso) {
 
 int execve(const char* p, char* const a[], char* const e[]) {
     return call(TU_EXECVE, pointer(p), pointer(a), pointer(e));
+}
+
+int fexecve(int fd, char* const a[], char* const e[]) {
+    return call(TU_FEXECVE, fd, pointer(a), pointer(e));
 }
 
 // Transport/bootstrap code can explicitly bypass dispatch without recursion.
@@ -1312,6 +1319,29 @@ int sigpending(sigset_t* mask) {
     return call(TU_SIGPENDING, pointer(mask), 8);
 }
 
+int sigtimedwait(const sigset_t* mask, siginfo_t* info, const timespec* timeout) {
+    return call(TU_SIGTIMEDWAIT, pointer(mask), pointer(info), pointer(timeout));
+}
+
+int sigwaitinfo(const sigset_t* mask, siginfo_t* info) {
+    return sigtimedwait(mask, info, nullptr);
+}
+
+int sigaltstack(const stack_t* replacement, stack_t* previous) {
+    return call(TU_SIGALTSTACK, pointer(replacement), pointer(previous));
+}
+
+int sigwait(const sigset_t* mask, int* signo) {
+    long result;
+    do {
+        result = tunix_syscall6(TU_SIGTIMEDWAIT, pointer(mask), 0, 0, 0, 0, 0);
+    } while (result == -TU_EINTR);
+    if (result < 0)
+        return int(-result);
+    *signo = int(result);
+    return 0;
+}
+
 int sigsuspend(const sigset_t* mask) {
     return call(TU_SIGSUSPEND, pointer(mask), 8);
 }
@@ -1402,6 +1432,19 @@ extern "C" int tunix_wait_events_many(struct tunix_event_wait_many* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
 
+extern "C" int tunix_event_set_create(unsigned flags) {
+    return call(TU_EVENT_SET_CREATE, flags);
+}
+
+extern "C" int tunix_event_set_control(int set, unsigned operation, int fd,
+                                       const tunix_ready_event* event) {
+    return call(TU_EVENT_SET_CONTROL, set, operation, fd, pointer(event));
+}
+
+extern "C" int tunix_event_set_wait(int set, tunix_ready_event* events, int maxevents, int timeout,
+                                    const uint64_t* mask) {
+    return call(TU_EVENT_SET_WAIT, set, pointer(events), maxevents, timeout, pointer(mask));
+}
 
 int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {
     return call(TU_FUTEX, pointer(a), op, value, pointer(timeout));

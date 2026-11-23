@@ -2755,7 +2755,7 @@ test-compression-tsan:
 test: test-libc-wide
 test-libc-wide: $(BUILD_DIR)/tests/libc_wide_test
 	$<
-$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/include/wchar.h userspace/include/wctype.h userspace/include/math.h
+$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/libc/unicode_ctype_data.inc userspace/include/wchar.h userspace/include/wctype.h userspace/include/math.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
 	  -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude \
@@ -2950,3 +2950,15 @@ test-sntp test-sntp-uefi: busybox-root-images
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/busybox-root/sntp-results"
+
+.PHONY: test-unix-sockets test-unix-sockets-uefi
+test-unix-sockets test-unix-sockets-uefi: busybox-root-images sdk
+	"$(SDK_DIR)/bin/x86_64-unknown-tunix-cc" -Wall -Wextra -Werror -static \
+	  tests/ports/unix-sockets/guest.c -o "$(BUILD_DIR)/busybox-root/unix-socket-probe"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(ROOT_TRANSPORT)" \
+	  --profile root --shell --shell-kind busybox --one-disk \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --unix-socket-probe "$(BUILD_DIR)/busybox-root/unix-socket-probe" \
+	  --executables "$(BUILD_DIR)/busybox-root/userspace" \
+	  --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(BUILD_DIR)/busybox-root/unix-socket-results"

@@ -5,8 +5,40 @@
 #include <strings.h>
 #include <limits.h>
 
+struct tunix_locale {
+    unsigned categories;
+    char composite[sizeof("LC_CTYPE=C.UTF-8;LC_NUMERIC=C.UTF-8;LC_TIME=C.UTF-8;"
+                          "LC_COLLATE=C.UTF-8;LC_MONETARY=C.UTF-8;LC_MESSAGES=C.UTF-8")];
+};
+
 namespace {
-char current[] = "C", decimal[] = ".", empty[] = "";
+char c_name[] = "C", utf8_name[] = "C.UTF-8", decimal[] = ".", empty[] = "";
+unsigned utf8_categories;
+constexpr unsigned all_categories = LC_ALL_MASK;
+constexpr const char* categories[] = {
+    "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES"
+};
+struct LocaleCatalog {
+    tunix_locale variants[LC_ALL_MASK + 1]{};
+    constexpr LocaleCatalog() {
+        for (unsigned mask = 0; mask <= all_categories; ++mask) {
+            auto& variant = variants[mask];
+            variant.categories = mask;
+            char* out = variant.composite;
+            for (unsigned category = 0; category < LC_ALL; ++category) {
+                for (auto* p = categories[category]; *p; ++p)
+                    *out++ = *p;
+                *out++ = '=';
+                const char* encoding = (mask & (1u << category)) ? "C.UTF-8" : "C";
+                while (*encoding)
+                    *out++ = *encoding++;
+                *out++ = category + 1 < LC_ALL ? ';' : '\0';
+            }
+        }
+    }
+};
+constexpr LocaleCatalog catalog;
+thread_local locale_t selected_locale; // nullptr selects the global locale.
 
 constexpr lconv c_conventions() {
     lconv value{};
@@ -26,8 +58,55 @@ constexpr lconv c_conventions() {
 
 constinit lconv conventions = c_conventions();
 
-bool supported(const char* name) {
-    return !strcmp(name, "C") || !strcmp(name, "POSIX");
+int encoding(const char* name, size_t length) {
+    if ((length == 1 && *name == 'C') || (length == 5 && !memcmp(name, "POSIX", 5)))
+        return 0;
+    if ((length == 7 && !memcmp(name, "C.UTF-8", 7)) ||
+        (length == 6 && !memcmp(name, "C.utf8", 6)))
+        return 1;
+    return -1;
+}
+
+int selection(int category, const char* name) {
+    const int single = encoding(name, strlen(name));
+    if (single >= 0)
+        return single ? int(all_categories) : 0;
+    if (category != LC_ALL)
+        return -1;
+    unsigned result = 0;
+    for (unsigned i = 0; i < LC_ALL; ++i) {
+        const auto length = strlen(categories[i]);
+        if (strncmp(name, categories[i], length) || name[length] != '=')
+            return -1;
+        name += length + 1;
+        const auto end = strchr(name, ';');
+        if (bool(end) != (i + 1 < LC_ALL))
+            return -1;
+        const int mode = encoding(name, end ? size_t(end - name) : strlen(name));
+        if (mode < 0)
+            return -1;
+        result |= unsigned(mode) << i;
+        if (end)
+            name = end + 1;
+    }
+    return int(result);
+}
+
+char* describe(int category, unsigned modes) {
+    if (category != LC_ALL)
+        return (modes & (1u << category)) ? utf8_name : c_name;
+    if (!modes || modes == all_categories)
+        return modes ? utf8_name : c_name;
+    return const_cast<char*>(catalog.variants[modes].composite);
+}
+
+int modes_for(locale_t locale) {
+    if (locale == LC_GLOBAL_LOCALE)
+        return int(__atomic_load_n(&utf8_categories, __ATOMIC_RELAXED));
+    const uintptr_t offset = uintptr_t(locale) - uintptr_t(catalog.variants);
+    if (offset >= sizeof(catalog.variants) || offset % sizeof(tunix_locale))
+        return -1;
+    return int(catalog.variants[offset / sizeof(tunix_locale)].categories);
 }
 
 unsigned fold(unsigned char c) {
@@ -36,7 +115,69 @@ unsigned fold(unsigned char c) {
 }
 
 extern "C" {
-bool __tunix_c_locale_environment(int);
+int __tunix_locale_environment(unsigned);
+int __tunix_locale_encoding(const char* name) {
+    return encoding(name, strlen(name));
+}
+
+size_t __tunix_mb_cur_max() {
+    const auto modes = selected_locale ? selected_locale->categories
+        : __atomic_load_n(&utf8_categories, __ATOMIC_RELAXED);
+    return (modes & LC_CTYPE_MASK) ? 4 : 1;
+}
+
+bool __tunix_locale_utf8(locale_t locale) {
+    const auto modes = modes_for(locale);
+    return modes >= 0 && (modes & LC_CTYPE_MASK);
+}
+
+locale_t newlocale(int mask, const char* name, locale_t base) {
+    const int inherited = base ? modes_for(base) : 0;
+    if (!name || (unsigned(mask) & ~all_categories) || inherited < 0 || base == LC_GLOBAL_LOCALE) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    const int modes = *name ? selection(LC_ALL, name) : __tunix_locale_environment(unsigned(mask));
+    if (modes < 0) {
+        errno = ENOENT;
+        return nullptr;
+    }
+    return &catalog.variants[(inherited & ~mask) | (modes & mask)];
+}
+
+locale_t duplocale(locale_t locale) {
+    const auto modes = modes_for(locale);
+    if (modes < 0) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    return &catalog.variants[modes];
+}
+
+void freelocale(locale_t) {
+    // Objects refer to immutable combinations of the supported categories.
+}
+
+locale_t uselocale(locale_t locale) {
+    const auto previous = selected_locale ? selected_locale : LC_GLOBAL_LOCALE;
+    if (!locale)
+        return previous;
+    if (modes_for(locale) < 0) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    selected_locale = locale == LC_GLOBAL_LOCALE ? nullptr : locale;
+    return previous;
+}
+
+const char* getlocalename_l(int category, locale_t locale) {
+    const int modes = modes_for(locale);
+    if (category < LC_CTYPE || category > LC_ALL || modes < 0) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    return describe(category, unsigned(modes));
+}
 
 char* setlocale(int category, const char* name) {
     if (category < LC_CTYPE || category > LC_ALL) {
@@ -44,25 +185,26 @@ char* setlocale(int category, const char* name) {
         return nullptr;
     }
     if (!name) {
-        return current;
+        return describe(category, __atomic_load_n(&utf8_categories, __ATOMIC_RELAXED));
     }
-    if (!*name) {
-        if (!__tunix_c_locale_environment(category)) {
-            errno = ENOENT;
-            return nullptr;
-        }
-        return current;
-    }
-    if (!supported(name)) {
+    const unsigned mask = category == LC_ALL ? all_categories : 1u << category;
+    const int modes = *name ? selection(category, name) : __tunix_locale_environment(mask);
+    if (modes < 0) {
         errno = ENOENT;
         return nullptr;
     }
-    return current;
+    auto old = __atomic_load_n(&utf8_categories, __ATOMIC_RELAXED);
+    unsigned updated;
+    do {
+        updated = (old & ~mask) | (unsigned(modes) & mask);
+    } while (!__atomic_compare_exchange_n(&utf8_categories, &old, updated, true,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return describe(category, updated);
 }
 
-char* nl_langinfo(nl_item item) {
-    // setlocale admits only C and its POSIX alias, so callers can borrow the
-    // process-lifetime catalog without locking or allocating strings.
+static char* langinfo(nl_item item, bool utf8) {
+    if (item == CODESET && utf8)
+        return const_cast<char*>("UTF-8");
     static constexpr const char* values[] = {
         "US-ASCII", // CODESET
         "%a %b %e %H:%M:%S %Y", // D_T_FMT
@@ -122,6 +264,14 @@ char* nl_langinfo(nl_item item) {
     };
     static_assert(sizeof(values) / sizeof(*values) == CRNCYSTR + 1);
     return item >= 0 && item <= CRNCYSTR ? const_cast<char*>(values[item]) : empty;
+}
+
+char* nl_langinfo(nl_item item) {
+    return langinfo(item, __tunix_mb_cur_max() == 4);
+}
+
+char* nl_langinfo_l(nl_item item, locale_t locale) {
+    return langinfo(item, __tunix_locale_utf8(locale));
 }
 
 struct lconv* localeconv() {

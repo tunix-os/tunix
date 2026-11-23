@@ -37,6 +37,16 @@ struct tunix_event_wait_many {
     uint32_t event_ready, reserved; ///< Ready-word bitmask; zero on input.
 };
 
+/// Persistent level-triggered descriptor subscriptions. The token is opaque to
+/// the kernel. Registration requires POLL rights on the exact descriptor slot.
+struct tunix_ready_event {
+    uint32_t events, reserved;
+    uint64_t token;
+};
+enum { TUNIX_EVENT_ADD = 1, TUNIX_EVENT_MODIFY = 2, TUNIX_EVENT_DELETE = 3 };
+#define TUNIX_EVENT_ONESHOT (1u << 30)
+#define TUNIX_EVENT_EDGE (1u << 31)
+
 #ifdef __cplusplus
 static_assert(sizeof(tunix_event_wait_many) == 56);
 static_assert(sizeof(tunix_event_wait) == 56);
@@ -46,6 +56,9 @@ extern "C" {
 int tunix_wait_events(struct tunix_event_wait* request);
 /// V2 multi-predicate counterpart; preserves independent backing and FD lifetime.
 int tunix_wait_events_many(struct tunix_event_wait_many* request);
+int tunix_event_set_create(unsigned flags);
+int tunix_event_set_control(int, unsigned, int, const struct tunix_ready_event*);
+int tunix_event_set_wait(int, struct tunix_ready_event*, int, int, const uint64_t*);
 #ifdef __cplusplus
 }
 #endif
