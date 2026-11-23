@@ -16,6 +16,12 @@ The update leaves monotonic time, clocksource calibration and monotonic
 deadlines intact. It changes the running software clock. The hardware RTC is
 read during boot.
 
+Absolute realtime waits track the current anchor. `clock_nanosleep` accepts
+realtime and monotonic clocks. Relative sleeps use elapsed monotonic time.
+Reading the clock through the fast publication and acquiring an available
+timed pthread lock both run in userspace. A parked deadline, setting UTC, and
+clock reads on an unqualified source use the kernel.
+
 The installed `sntp` client adapts the unicast path from Toybox 0.8.15.
 It uses the ordinary network service for IPv4, IPv6 and DNS. With no server
 argument it queries `pool.ntp.org` on UDP port 123. Plain `sntp` reports the
@@ -49,10 +55,10 @@ cannot remove or write it. Backing belongs to the kernel for the boot lifetime;
 no device or service authority is involved.
 
 The page contains a version, size, metadata sequence, qualified-source flag,
-TSC epoch, nanosecond epoch, UTC anchor and fixed-point conversion multiplier/shift. Metadata
-is published once at boot. The selector can be disabled independently; any future
-metadata writer must use the sequence protocol. Readers retry only a bounded
-number of times before using the syscall.
+TSC epoch, nanosecond epoch, UTC anchor and fixed-point conversion
+multiplier/shift. Boot publishes the calibration. Runtime UTC updates use the
+same sequence protocol, and the selector can be disabled independently.
+Readers retry only a bounded number of times before using the syscall.
 
 Each CPU has a separate cache-line floor. It is the kernel's canonical CPU
 floor, not a periodically updated copy. Kernel reads also retain the existing

@@ -124,9 +124,11 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     auto& space = *current_task()->process->space;
     uint64_t observed;
     const auto command = operation & ~TU_FUTEX_PRIVATE;
-    const bool wide = command == TU_FUTEX_WAIT64 || command == TU_FUTEX_WAIT64_MONOTONIC;
-    const bool absolute =
-        command == TU_FUTEX_WAIT_MONOTONIC || command == TU_FUTEX_WAIT64_MONOTONIC;
+    const bool realtime = command == TU_FUTEX_WAIT_REALTIME || command == TU_FUTEX_WAIT64_REALTIME;
+    const bool wide = command == TU_FUTEX_WAIT64 || command == TU_FUTEX_WAIT64_MONOTONIC ||
+                      command == TU_FUTEX_WAIT64_REALTIME;
+    const bool absolute = realtime || command == TU_FUTEX_WAIT_MONOTONIC ||
+                          command == TU_FUTEX_WAIT64_MONOTONIC;
     if (!wide)
         value = uint32_t(value);
     if ((address & (wide ? 7 : 3)))
@@ -161,7 +163,7 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
         tunix_timespec duration;
         if (!copy_from(space, &duration, timeout, sizeof(duration)))
             return -TU_EFAULT;
-        if (!wait_deadline(duration, clock::now(), absolute, deadline))
+        if (!wait_deadline(duration, absolute ? 0 : clock::now(), absolute, deadline))
             return -TU_EINVAL;
     } else if (absolute) {
         return -TU_EINVAL;
@@ -169,19 +171,19 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
     Waiter waiter{&lease.key, value, false, false, nullptr, nullptr, current_task()->thread, {}};
     futex_subscribe(waiter);
     InterruptWait registration(waiter.queue);
-    const auto result = waiter.queue.wait(
-        [](void* pointer) {
-            auto& waiter = *static_cast<Waiter*>(pointer);
-            if (__atomic_load_n(&waiter.notified, __ATOMIC_ACQUIRE))
-                return true;
-            uint64_t value;
-            if (!load_futex_word(*waiter.key, value)) {
-                waiter.invalid = true;
-                return true;
-            }
-            return value != waiter.expected;
-        },
-        &waiter, deadline, true);
+    const auto probe = [](void* pointer) {
+        auto& waiter = *static_cast<Waiter*>(pointer);
+        if (__atomic_load_n(&waiter.notified, __ATOMIC_ACQUIRE))
+            return true;
+        uint64_t value;
+        if (!load_futex_word(*waiter.key, value)) {
+            waiter.invalid = true;
+            return true;
+        }
+        return value != waiter.expected;
+    };
+    const auto result = realtime ? waiter.queue.wait_realtime(probe, &waiter, deadline, true)
+                                 : waiter.queue.wait(probe, &waiter, deadline, true);
     futex_unsubscribe(waiter);
     // Removal is the completion linearization point. A wake that claimed the
     // waiter before removal wins over a concurrent timeout or interruption;
@@ -192,6 +194,8 @@ long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout) 
         return -TU_EFAULT;
     if (result == thread::WaitResult::invalid)
         return -TU_EINVAL;
+    if (result == thread::WaitResult::clock_unavailable)
+        return -TU_EIO;
     if (result == thread::WaitResult::interrupted)
         return -TU_EINTR;
     if (result == thread::WaitResult::timed_out)

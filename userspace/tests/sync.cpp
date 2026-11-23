@@ -2,6 +2,7 @@
 #include <semaphore.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <tunix/sync.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -302,8 +303,8 @@ void attributes() {
           "expired condition/errno");
     check(pthread_cond_clockwait(&cond, &mutex, CLOCK_MONOTONIC, &invalid) == EINVAL,
           "invalid condition time");
-    check(pthread_cond_clockwait(&cond, &mutex, CLOCK_REALTIME, &expired) == ENOTSUP,
-          "no fake wall clock");
+    check(pthread_cond_clockwait(&cond, &mutex, CLOCK_REALTIME, &expired) == ETIMEDOUT,
+          "expired realtime condition");
     check(pthread_mutex_trylock(&mutex) == EBUSY && !pthread_mutex_unlock(&mutex),
           "expired condition reacquires");
     check(!pthread_mutex_destroy(&mutex), "replace normal mutex");
@@ -389,6 +390,102 @@ void suite(int mode) {
 }
 
 namespace {
+struct WallWaitTest {
+    sem_t ready, blocked;
+    timespec deadline;
+    int result = -1;
+    int sleeper = -1;
+};
+
+void* await_wall_deadline(void* raw) {
+    auto& test = *static_cast<WallWaitTest*>(raw);
+    check(!sem_post(&test.ready), "publish realtime waiter");
+    const int result = sem_timedwait(&test.blocked, &test.deadline) == 0 ? 0 : errno;
+    __atomic_store_n(&test.result, result, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+void* sleep_until_wall_deadline(void* raw) {
+    auto& test = *static_cast<WallWaitTest*>(raw);
+    check(!sem_post(&test.ready), "publish realtime sleeper");
+    const int result = clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &test.deadline, nullptr);
+    __atomic_store_n(&test.sleeper, result, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+void realtime_deadlines() {
+    const timespec past{};
+    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+    pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;
+    sem_t available;
+    check(!sem_init(&available, 0, 1), "realtime semaphore init");
+    tunix_sync_stats stats;
+    tunix_sync_get_stats(&stats, 1);
+    check(!pthread_mutex_timedlock(&lock, &past) && !pthread_mutex_unlock(&lock) &&
+          !pthread_rwlock_timedrdlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
+          !pthread_rwlock_timedwrlock(&rwlock, &past) && !pthread_rwlock_unlock(&rwlock) &&
+          !sem_timedwait(&available, &past), "available objects succeed with an expired deadline");
+    tunix_sync_get_stats(&stats, 0);
+    check(!stats.waits && !stats.wakes && !stats.hardware_attempts && !stats.pauses,
+          "uncontended timed waits avoid parks and speculation");
+    check(!pthread_mutex_lock(&lock) &&
+          pthread_cond_timedwait(&condition, &lock, &past) == ETIMEDOUT &&
+          !pthread_mutex_unlock(&lock) && !pthread_cond_destroy(&condition) &&
+          !pthread_mutex_destroy(&lock) && !pthread_rwlock_destroy(&rwlock) &&
+          sem_timedwait(&available, &past) == -1 && errno == ETIMEDOUT &&
+          !sem_destroy(&available), "default realtime timeout paths");
+
+    timespec wall, before;
+    check(!clock_gettime(CLOCK_MONOTONIC, &before) && !clock_gettime(CLOCK_REALTIME, &wall),
+          "read clock anchors");
+    WallWaitTest test{};
+    check(!sem_init(&test.ready, 0, 0) && !sem_init(&test.blocked, 0, 0),
+          "clock step semaphores");
+    test.deadline = wall;
+    test.deadline.tv_nsec += 120000000;
+    if (test.deadline.tv_nsec >= 1000000000) {
+        test.deadline.tv_nsec -= 1000000000;
+        ++test.deadline.tv_sec;
+    }
+    pthread_t waiter, sleeper;
+    const timespec enroll{0, 10000000}, old_deadline{0, 160000000};
+    const timespec backward{wall.tv_sec - 2, wall.tv_nsec};
+    const timespec forward{wall.tv_sec + 2, wall.tv_nsec};
+    check(!pthread_create(&waiter, nullptr, await_wall_deadline, &test) &&
+          !pthread_create(&sleeper, nullptr, sleep_until_wall_deadline, &test) &&
+          !sem_wait(&test.ready) && !sem_wait(&test.ready) && !nanosleep(&enroll, nullptr) &&
+          !clock_settime(CLOCK_REALTIME, &backward), "step wall clock before expiry");
+    check(!nanosleep(&old_deadline, nullptr) &&
+          __atomic_load_n(&test.result, __ATOMIC_ACQUIRE) == -1 &&
+          __atomic_load_n(&test.sleeper, __ATOMIC_ACQUIRE) == -1,
+          "backward step extends an armed deadline past its old monotonic target");
+    check(!clock_settime(CLOCK_REALTIME, &forward) && !pthread_join(waiter, nullptr) &&
+          !pthread_join(sleeper, nullptr) && test.result == ETIMEDOUT && !test.sleeper,
+          "forward step expires a realtime futex and absolute sleep");
+    timespec after;
+    check(!clock_gettime(CLOCK_MONOTONIC, &after), "monotonic after wall-clock steps");
+    wall.tv_sec += after.tv_sec - before.tv_sec;
+    wall.tv_nsec += after.tv_nsec - before.tv_nsec;
+    if (wall.tv_nsec < 0) {
+        wall.tv_nsec += 1000000000;
+        --wall.tv_sec;
+    } else if (wall.tv_nsec >= 1000000000) {
+        wall.tv_nsec -= 1000000000;
+        ++wall.tv_sec;
+    }
+    check(!clock_settime(CLOCK_REALTIME, &wall) && !sem_destroy(&test.blocked) &&
+          !sem_destroy(&test.ready), "restore wall clock");
+    errno = EDOM;
+    timespec untouched{7, 8};
+    check(!clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &past, &untouched) &&
+          untouched.tv_sec == 7 && untouched.tv_nsec == 8 && errno == EDOM &&
+          clock_nanosleep(CLOCK_MONOTONIC, 2, &past, nullptr) == EINVAL,
+          "clock_nanosleep return convention and absolute remainder");
+    write(1, "userspace: realtime deadline clock steps passed\n",
+          sizeof("userspace: realtime deadline clock steps passed\n") - 1);
+}
+
 struct BarrierTest {
     pthread_barrier_t barrier;
     unsigned serial;
@@ -448,6 +545,7 @@ extern "C" void sync_tests() {
     check(child >= 0, "test fork");
     if (!child) {
         attributes();
+        realtime_deadlines();
         barriers();
         condition_races();
         const auto usable = tunix_sync_usable_waits();

@@ -60,8 +60,15 @@ extern "C" void posix_queue_tests() {
     check(mq_clockreceive(queue, buffer, 16, nullptr, CLOCK_MONOTONIC, &expired) == -1 &&
               errno == ETIMEDOUT,
           "monotonic timeout");
-    check(mq_timedreceive(queue, buffer, 16, nullptr, &expired) == -1 && errno == ENOTSUP,
-          "realtime unavailable");
+    check(mq_timedreceive(queue, buffer, 16, nullptr, &expired) == -1 && errno == ETIMEDOUT,
+          "realtime timeout");
+    for (unsigned i = 0; i < 4; ++i)
+        check(!mq_timedsend(queue, "x", 1, i, &expired), "available send wins expired timeout");
+    check(mq_timedsend(queue, "x", 1, 0, &expired) == -1 && errno == ETIMEDOUT,
+          "full queue realtime send timeout");
+    for (unsigned i = 0; i < 4; ++i)
+        check(mq_timedreceive(queue, buffer, 16, nullptr, &expired) == 1,
+              "available receive wins expired timeout");
     pid_t child = fork();
     check(child >= 0, "permission fork");
     if (!child) {

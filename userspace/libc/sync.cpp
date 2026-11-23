@@ -76,7 +76,8 @@ uint64_t identity(bool shared = false) {
     return shared ? uint64_t(__tunix_thread_tid()) : pthread_self();
 }
 
-int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout) {
+int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout,
+                  clockid_t clock = CLOCK_MONOTONIC) {
     if (!public_mutex)
         return EINVAL;
     auto& m = object<Mutex>(public_mutex);
@@ -103,7 +104,7 @@ int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* 
         // fast-path owner may reset it to 1; this waiter republishes 2 before
         // sleeping. Timeout never clears another waiter's obligation.
         while (__atomic_exchange_n(&m.state, 2, __ATOMIC_ACQUIRE)) {
-            const int error = park(&m.state, 2, timeout, m.shared);
+            const int error = park(&m.state, 2, timeout, m.shared, clock);
             if (error != 0 && error != EINTR && error != EAGAIN)
                 return error;
         }
@@ -128,7 +129,8 @@ void remove(Condition& c, CondWaiter& w) {
         c.binding = nullptr;
 }
 
-int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* timeout) {
+int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* timeout,
+                          clockid_t clock) {
     if (!object<Mutex>(mutex).shared)
         return EINVAL;
     c.lock.lock(true);
@@ -147,7 +149,7 @@ int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* 
     c.lock.unlock(true);
     brief_wait(low_word(&c.sequence), uint32_t(sequence));
     while (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) == sequence) {
-        error = park64(&c.sequence, sequence, timeout, true);
+        error = park64(&c.sequence, sequence, timeout, true, clock);
         if (error && error != EAGAIN && error != EINTR)
             break;
     }
@@ -160,7 +162,8 @@ int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* 
     return acquired ? acquired : error;
 }
 
-int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const timespec* timeout) {
+int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const timespec* timeout,
+                   clockid_t clock = CLOCK_MONOTONIC) {
     if (!public_cond || !mutex)
         return EINVAL;
     auto& c = object<Condition>(public_cond);
@@ -168,7 +171,7 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     if (m.kind == PTHREAD_MUTEX_RECURSIVE && m.depth != 1)
         return EINVAL;
     if (c.shared)
-        return shared_condition_wait(c, mutex, timeout);
+        return shared_condition_wait(c, mutex, timeout, clock);
     CondWaiter waiter;
     c.lock.lock();
     if (c.clock == destroyed || (c.binding && c.binding != mutex)) {
@@ -192,7 +195,7 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     c.lock.unlock();
     brief_wait(&waiter.notified, 0);
     while (!load(&waiter.notified)) {
-        error = park(&waiter.notified, 0, timeout);
+        error = park(&waiter.notified, 0, timeout, false, clock);
         if (error && error != EINTR && error != EAGAIN)
             break;
     }
@@ -234,7 +237,8 @@ int sem_result(int error) {
     return -1;
 }
 
-int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout) {
+int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout,
+                   clockid_t clock = CLOCK_MONOTONIC) {
     if (!public_sem)
         return EINVAL;
     auto& s = object<Semaphore>(public_sem);
@@ -258,7 +262,7 @@ int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout) {
                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
                 return 0;
         } else {
-            error = park(low_word(&s.state), 0, timeout, s.shared);
+            error = park(low_word(&s.state), 0, timeout, s.shared, clock);
             if (error && error != EAGAIN)
                 break;
         }
@@ -267,7 +271,8 @@ int semaphore_wait(sem_t* public_sem, bool try_only, const timespec* timeout) {
     return error;
 }
 
-int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const timespec* timeout) {
+int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const timespec* timeout,
+               clockid_t clock = CLOCK_MONOTONIC) {
     if (!public_rw)
         return EINVAL;
     auto& r = object<Rwlock>(public_rw);
@@ -307,7 +312,7 @@ int rw_acquire(pthread_rwlock_t* public_rw, bool writer, bool try_only, const ti
             waiting = true;
             brief_wait(low_word(&r.state), active, WaitKind::lock);
         } else {
-            const int error = park(low_word(&r.state), active, timeout, r.shared);
+            const int error = park(low_word(&r.state), active, timeout, r.shared, clock);
             if (error && error != EINTR && error != EAGAIN) {
                 __atomic_fetch_sub(&r.state, waiter_unit, __ATOMIC_RELAXED);
                 return error;
@@ -468,7 +473,7 @@ int pthread_mutex_clocklock(pthread_mutex_t* m, clockid_t clock, const timespec*
     if (error)
         return error;
     const auto absolute = clamped(time);
-    return mutex_acquire(m, false, &absolute);
+    return mutex_acquire(m, false, &absolute, clock);
 }
 
 int pthread_mutex_timedlock(pthread_mutex_t* m, const timespec* time) {
@@ -508,7 +513,7 @@ int pthread_cond_clockwait(pthread_cond_t* c, pthread_mutex_t* m, clockid_t cloc
     if (error)
         return error;
     const auto absolute = clamped(time);
-    return condition_wait(c, m, &absolute);
+    return condition_wait(c, m, &absolute, clock);
 }
 
 int pthread_cond_timedwait(pthread_cond_t* c, pthread_mutex_t* m, const timespec* time) {
@@ -753,7 +758,7 @@ int sem_clockwait(sem_t* s, clockid_t clock, const timespec* time) {
     if (error)
         return sem_result(error);
     const auto absolute = clamped(time);
-    return sem_result(semaphore_wait(s, false, &absolute));
+    return sem_result(semaphore_wait(s, false, &absolute, clock));
 }
 
 int sem_timedwait(sem_t* s, const timespec* time) {
@@ -825,7 +830,7 @@ int pthread_rwlock_clockrdlock(pthread_rwlock_t* r, clockid_t clock, const times
     if (error)
         return error;
     const auto absolute = clamped(time);
-    return rw_acquire(r, false, false, &absolute);
+    return rw_acquire(r, false, false, &absolute, clock);
 }
 
 int pthread_rwlock_clockwrlock(pthread_rwlock_t* r, clockid_t clock, const timespec* time) {
@@ -833,7 +838,7 @@ int pthread_rwlock_clockwrlock(pthread_rwlock_t* r, clockid_t clock, const times
     if (error)
         return error;
     const auto absolute = clamped(time);
-    return rw_acquire(r, true, false, &absolute);
+    return rw_acquire(r, true, false, &absolute, clock);
 }
 
 int pthread_rwlock_timedrdlock(pthread_rwlock_t* r, const timespec* time) {

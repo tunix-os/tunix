@@ -550,8 +550,8 @@ only the name; open descriptions and blocked operations retain the queue. Names
 can be reused without retargeting old descriptors. Limits are 64 queues globally,
 16 per real UID, 1..64 messages, 1..4096 bytes/message and priorities 0..32767.
 Receive requires a buffer at least mq_msgsize; failed payload/priority copyout does
-not consume the reserved record. Standard realtime timed calls return ENOTSUP;
-`mq_clocksend/receive` support explicit CLOCK_MONOTONIC absolute deadlines.
+not consume the reserved record. Timed calls use absolute CLOCK_REALTIME
+deadlines by default. `mq_clocksend/receive` also accept CLOCK_MONOTONIC.
 Asynchronous mq_notify notification is not implemented.
 
 `shm_open/unlink`, `ftruncate`, `sem_open/close/unlink` and process-wide inherited

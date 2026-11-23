@@ -52,6 +52,16 @@ void WaitQueue::wake_all() {
         wake(*head_, WaitResult::ready);
 }
 
+void WaitQueue::recheck(Thread& thread) {
+    LockedIrq guard(lock_);
+    LockedIrq member(thread.lock);
+    if (thread.wait_queue != this || !thread.waiting)
+        return;
+    remove(thread);
+    thread.wait_result = WaitResult::ready;
+    wake_locked(thread);
+}
+
 // Checking the predicate and publishing the waiter share one queue lock.
 // This closes the lost-wakeup window between checking and going to sleep.
 WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline,

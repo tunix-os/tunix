@@ -9,6 +9,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/wait.hpp>
 
 namespace kernel::clock {
 namespace {
@@ -294,11 +295,35 @@ void initialize_wall_time(uint64_t epoch, uint64_t origin) {
 }
 
 void set_realtime(uint64_t epoch) {
-    LockedIrq guard(publication_lock);
-    publish_wall_time(epoch, now());
+    // Preserve clock-step ordering through the wake pass. Release the shared
+    // clock publication lock before entering any wait-queue lock.
+    static constinit thread::Mutex step;
+    if (!step.lock())
+        debug::panic("clock", "wall clock update outside thread context");
+    uint64_t previous = 0, generation;
+    bool previous_valid;
+    {
+        LockedIrq guard(publication_lock);
+        const auto at = now();
+        const auto old_epoch = __atomic_load_n(&published.realtime_epoch, __ATOMIC_RELAXED);
+        const auto origin = __atomic_load_n(&published.realtime_origin, __ATOMIC_RELAXED);
+        const auto elapsed = at < origin ? 0 : at - origin;
+        previous_valid = (__atomic_load_n(&published.flags, __ATOMIC_RELAXED) &
+                          tunix::clock::realtime_valid) && elapsed <= UINT64_MAX - old_epoch;
+        if (previous_valid)
+            previous = old_epoch + elapsed;
+        publish_wall_time(epoch, at);
+        generation = realtime_generation();
+    }
+    thread::recheck_realtime_waiters(generation, previous_valid, previous, epoch);
+    step.unlock();
 }
 
-bool realtime(uint64_t& output) {
+uint64_t realtime_generation() {
+    return __atomic_load_n(&published.sequence, __ATOMIC_ACQUIRE);
+}
+
+bool realtime_sample(RealtimeSample& output) {
     for (;;) {
         const auto sequence = __atomic_load_n(&published.sequence, __ATOMIC_ACQUIRE);
         if (sequence & 1) {
@@ -306,8 +331,6 @@ bool realtime(uint64_t& output) {
             continue;
         }
         const auto flags = __atomic_load_n(&published.flags, __ATOMIC_RELAXED);
-        if (!(flags & tunix::clock::realtime_valid))
-            return false;
         const auto epoch = __atomic_load_n(&published.realtime_epoch, __ATOMIC_RELAXED);
         const auto origin = __atomic_load_n(&published.realtime_origin, __ATOMIC_RELAXED);
         const auto current = now();
@@ -318,11 +341,19 @@ bool realtime(uint64_t& output) {
         // within clocksource qualification error. Return the anchor until
         // its local sample catches up.
         const auto elapsed = current < origin ? 0 : current - origin;
-        if (elapsed > UINT64_MAX - epoch)
+        if (!(flags & tunix::clock::realtime_valid) || elapsed > UINT64_MAX - epoch)
             return false;
-        output = epoch + elapsed;
+        output = {epoch + elapsed, current < origin ? origin : current, sequence};
         return true;
     }
+}
+
+bool realtime(uint64_t& output) {
+    RealtimeSample sample;
+    if (!realtime_sample(sample))
+        return false;
+    output = sample.wall;
+    return true;
 }
 
 const tunix::clock::Page& user_page() {

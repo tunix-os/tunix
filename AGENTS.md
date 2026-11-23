@@ -241,6 +241,9 @@ RDTSCP/floor/RDTSCP reads, checked result copies and syscall fallback for missin
 or unqualified sources. `kern.fast_clock` cannot override qualification. Run
 `test-clock-page`, normal and `FORCE_REFERENCE_CLOCK=1` userspace tests, and
 required/AUTO/masked service profiles after clock or mapping changes.
+Absolute realtime parks share the clock-step traversal in kernel/proc/realtime_wait.cpp.
+Keep monotonic waits out of that registry. The userspace suite checks that
+backward and forward steps affect armed realtime sleeps and futex waits.
 
 ## Power control
 

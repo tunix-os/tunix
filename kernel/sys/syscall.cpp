@@ -13,6 +13,7 @@
 #include <kernel/ipc.hpp>
 #include <kernel/event_set.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/user_deadline.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/power.hpp>
@@ -35,23 +36,31 @@ SocketBackend socket_backend(int fd) {
     return backend;
 }
 
-long sleep(uintptr_t request, uintptr_t remainder) {
+long sleep(uintptr_t request, uintptr_t remainder, unsigned clock_id = TU_CLOCK_MONOTONIC,
+           unsigned flags = 0) {
+    if ((clock_id != TU_CLOCK_REALTIME && clock_id != TU_CLOCK_MONOTONIC) ||
+        (flags & ~TU_TIMER_ABSTIME))
+        return -TU_EINVAL;
     auto& task = *current_task();
     tunix_timespec duration;
     if (!copy_from(*task.process->space, &duration, request, sizeof(duration)))
         return -TU_EFAULT;
-    const auto now = clock::now();
-    if (duration.tv_sec < 0 || duration.tv_nsec < 0 || duration.tv_nsec >= 1000000000 ||
-        uint64_t(duration.tv_sec) > (UINT64_MAX - now - uint64_t(duration.tv_nsec)) / 1000000000)
+    const bool absolute = flags & TU_TIMER_ABSTIME;
+    uint64_t deadline;
+    if (!wait_deadline(duration, absolute ? 0 : clock::now(), absolute, deadline))
         return -TU_EINVAL;
-    const auto deadline = now + uint64_t(duration.tv_sec) * 1000000000 + duration.tv_nsec;
-    const auto result =
-        task.thread->sleep_queue.wait([](void*) { return false; }, nullptr, deadline, true);
+    const auto never = [](void*) { return false; };
+    const auto result = absolute && clock_id == TU_CLOCK_REALTIME ?
+        task.thread->sleep_queue.wait_realtime(never, nullptr, deadline, true) :
+        task.thread->sleep_queue.wait(never, nullptr, deadline, true);
+    if (result == thread::WaitResult::clock_unavailable)
+        return -TU_EIO;
     if (result == thread::WaitResult::interrupted) {
         const auto current = clock::now();
         const auto left = deadline > current ? deadline - current : 0;
         const tunix_timespec remaining{int64_t(left / 1000000000), int64_t(left % 1000000000)};
-        if (remainder && !copy_to(*task.process->space, remainder, &remaining, sizeof(remaining)))
+        if (!absolute && remainder &&
+            !copy_to(*task.process->space, remainder, &remaining, sizeof(remaining)))
             return -TU_EFAULT;
         return -TU_EINTR;
     }
@@ -180,7 +189,9 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::posix_queue_attributes(int(a), b, c);
     case TU_MQ_SEND:
     case TU_MQ_RECEIVE:
-        return ipc::posix_queue_transfer(int(a), b, c, d, e, frame.rax == TU_MQ_SEND);
+        if (frame.r9 > 1)
+            return -TU_EINVAL;
+        return ipc::posix_queue_transfer(int(a), b, c, d, e, frame.rax == TU_MQ_SEND, frame.r9);
     case TU_MSGGET:
         return ipc::message_get(int(a), unsigned(b));
     case TU_MSGCTL:
@@ -455,6 +466,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return interval_timer(TU_ALARM, a, 0, 0);
     case TU_NANOSLEEP:
         return sleep(a, b);
+    case TU_CLOCK_NANOSLEEP:
+        if (a > UINT32_MAX || b > UINT32_MAX)
+            return -TU_EINVAL;
+        return sleep(c, d, unsigned(a), unsigned(b));
     case TU_YIELD:
         thread::yield();
         return 0;

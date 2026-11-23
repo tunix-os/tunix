@@ -557,20 +557,22 @@ ssize_t mq_receive(mqd_t fd, char* data, size_t bytes, unsigned* priority) {
 
 int mq_clocksend(mqd_t fd, const char* data, size_t bytes, unsigned priority, clockid_t clock,
                  const timespec* timeout) {
-    if (clock != CLOCK_MONOTONIC || !timeout) {
-        errno = clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+    if ((clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) || !timeout) {
+        errno = EINVAL;
         return -1;
     }
-    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout));
+    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout),
+                clock == CLOCK_REALTIME);
 }
 
 ssize_t mq_clockreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority, clockid_t clock,
                         const timespec* timeout) {
-    if (clock != CLOCK_MONOTONIC || !timeout) {
-        errno = clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+    if ((clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) || !timeout) {
+        errno = EINVAL;
         return -1;
     }
-    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout));
+    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout),
+                clock == CLOCK_REALTIME);
 }
 
 int mq_timedsend(mqd_t fd, const char* data, size_t bytes, unsigned priority,
@@ -1485,6 +1487,11 @@ extern "C" int tunix_usage_query(struct tunix_usage* value) {
 
 int clock_settime(clockid_t clock, const timespec* value) {
     return call(TU_CLOCK_SETTIME, clock, pointer(value));
+}
+
+int clock_nanosleep(clockid_t clock, int flags, const timespec* value, timespec* remainder) {
+    return -int(tunix_syscall6(TU_CLOCK_NANOSLEEP, clock, flags, pointer(value),
+                              pointer(remainder), 0, 0));
 }
 
 int clock_getres(clockid_t clock, timespec* value) {

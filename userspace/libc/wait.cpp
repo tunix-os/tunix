@@ -130,17 +130,21 @@ void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
     }
 }
 
-int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared) {
+int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared, clockid_t clock) {
     COUNT(waits);
-    const int operation = timeout ? TU_FUTEX_WAIT_MONOTONIC : TU_FUTEX_WAIT;
+    const int operation = !timeout ? TU_FUTEX_WAIT :
+                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT_REALTIME : TU_FUTEX_WAIT_MONOTONIC;
     return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
                                operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
                                uintptr_t(timeout), 0, 0));
 }
 
-int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared) {
+int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared,
+           clockid_t clock) {
     COUNT(waits);
-    const int operation = timeout ? TU_FUTEX_WAIT64_MONOTONIC : TU_FUTEX_WAIT64;
+    const int operation = !timeout ? TU_FUTEX_WAIT64 :
+                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT64_REALTIME :
+                                                   TU_FUTEX_WAIT64_MONOTONIC;
     return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
                                operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
                                uintptr_t(timeout), 0, 0));
@@ -153,8 +157,8 @@ void wake(uint32_t* word, unsigned count, bool shared) {
 }
 
 int deadline(clockid_t clock, const timespec* time) {
-    if (clock != CLOCK_MONOTONIC)
-        return clock == CLOCK_REALTIME ? ENOTSUP : EINVAL;
+    if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
+        return EINVAL;
     if (!time || time->tv_nsec < 0 || time->tv_nsec >= 1000000000)
         return EINVAL;
     // Negative seconds denote an expired deadline. Callers clamp these to zero

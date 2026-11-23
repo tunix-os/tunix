@@ -16,7 +16,7 @@ long posix_queue_open(uintptr_t name, unsigned flags, unsigned mode, uintptr_t a
 long posix_queue_unlink(uintptr_t name);
 long posix_queue_attributes(int fd, uintptr_t input, uintptr_t output);
 long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t priority,
-                          uintptr_t timeout, bool send);
+                          uintptr_t timeout, bool send, bool realtime);
 long sysv_memory_get(int key, size_t bytes, unsigned flags);
 long sysv_memory_attach(int id, uintptr_t address, unsigned flags);
 long sysv_memory_control(int id, int command, uintptr_t address);

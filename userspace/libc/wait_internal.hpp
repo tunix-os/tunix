@@ -6,8 +6,10 @@ void initialize_wait(); // Single-threaded startup, before any application const
 enum class WaitKind { event, lock };
 // Qualified hardware waits for events; WAITPKG lock acquisition prefers PAUSE.
 void brief_wait(uint32_t*, uint32_t, WaitKind = WaitKind::event);
-int park(uint32_t*, uint32_t, const timespec* = nullptr, bool shared = false);
-int park64(uint64_t*, uint64_t, const timespec* = nullptr, bool shared = true);
+int park(uint32_t*, uint32_t, const timespec* = nullptr, bool shared = false,
+         clockid_t clock = CLOCK_MONOTONIC);
+int park64(uint64_t*, uint64_t, const timespec* = nullptr, bool shared = true,
+           clockid_t clock = CLOCK_MONOTONIC);
 void wake(uint32_t*, unsigned = 1, bool shared = false);
 int deadline(clockid_t, const timespec*);
 

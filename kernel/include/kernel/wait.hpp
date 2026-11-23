@@ -3,7 +3,7 @@
 #include <kernel/spinlock.hpp>
 
 namespace kernel::thread {
-enum class WaitResult { ready, timed_out, invalid, interrupted };
+enum class WaitResult { ready, timed_out, invalid, interrupted, clock_unavailable };
 
 /**
  * Predicate executes under the queue lock, with IRQs masked; it must not block.
@@ -20,6 +20,10 @@ public:
     using Predicate = bool (*)(void*);
     WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
                     bool interruptible = false);
+    /// Wait for an absolute UTC deadline, including changes to the UTC anchor.
+    WaitResult wait_realtime(Predicate, void*, uint64_t deadline, bool interruptible = false);
+    /// Wake this thread only if its current wait belongs to this queue.
+    void recheck(Thread&);
     /// Make one queued waiter runnable; caller does not acquire its execution budget.
     void wake_one();
     /// Notify every currently queued waiter; predicates must still be rechecked.
@@ -33,6 +37,10 @@ private:
     void remove(Thread& thread);
     void wake(Thread& thread, WaitResult result);
 };
+
+/// Called after publishing a UTC anchor and before admitting another clock step.
+void recheck_realtime_waiters(uint64_t generation, bool previous_valid, uint64_t previous,
+                              uint64_t replacement);
 
 /**
  * A sticky event publishes completion to all observers. Reusing it requires

@@ -126,19 +126,19 @@ struct Lease {
     }
 };
 
-thread::WaitResult wait(Queue& queue, uint64_t sequence, uint64_t deadline) {
+thread::WaitResult wait(Queue& queue, uint64_t sequence, uint64_t deadline, bool realtime) {
     struct Context {
         Queue* queue;
         uint64_t sequence;
     } context{&queue, sequence};
 
     user::InterruptWait registration(queue.changed);
-    return queue.changed.wait(
-        [](void* p) {
-            auto& context = *static_cast<Context*>(p);
-            return __atomic_load_n(&context.queue->sequence, __ATOMIC_ACQUIRE) != context.sequence;
-        },
-        &context, deadline, true);
+    const auto changed = [](void* p) {
+        auto& context = *static_cast<Context*>(p);
+        return __atomic_load_n(&context.queue->sequence, __ATOMIC_ACQUIRE) != context.sequence;
+    };
+    return realtime ? queue.changed.wait_realtime(changed, &context, deadline, true)
+                    : queue.changed.wait(changed, &context, deadline, true);
 }
 
 long deadline_from(uintptr_t address, uint64_t& deadline) {
@@ -363,7 +363,7 @@ long posix_queue_attributes(int fd, uintptr_t input, uintptr_t output) {
 }
 
 long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t priority,
-                          uintptr_t timeout, bool send) {
+                          uintptr_t timeout, bool send, bool realtime) {
     Lease lease(fd, send ? TU_RIGHT_WRITE : TU_RIGHT_READ);
     if (lease.error)
         return lease.error;
@@ -442,11 +442,15 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
             notify(queue);
             return success ? long(length) : -TU_EFAULT;
         }
-        const auto result = wait(queue, sequence, deadline);
+        const auto result = wait(queue, sequence, deadline, realtime && timeout);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         if (result == thread::WaitResult::timed_out)
             return -TU_ETIMEDOUT;
+        if (result == thread::WaitResult::clock_unavailable)
+            return -TU_EIO;
+        if (result == thread::WaitResult::invalid)
+            return -TU_EINVAL;
     }
 }
 }

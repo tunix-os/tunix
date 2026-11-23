@@ -60,16 +60,23 @@ responsibility. Uncontended read/write acquisition and release stay in userspace
 
 ## Clocks
 
-CLOCK_REALTIME remains the POSIX default for condition attributes. Realtime
-clock reads are implemented, but realtime timed waits currently return ENOTSUP rather than
-interpreting wall time as time since boot. Use pthread_condattr_setclock with
-CLOCK_MONOTONIC, or the explicit pthread_cond_clockwait, pthread_mutex_clocklock,
-pthread_rwlock_clockrdlock/clockwrlock, and sem_clockwait interfaces. Their times
-are absolute monotonic deadlines, preserved across signals/retries. Invalid or
-overflowing times are rejected. Negative seconds are expired deadlines, clamped
-to boot time zero for the kernel ABI. Immediate mutex/semaphore acquisition may
-succeed with an expired deadline. Condition timeout still releases/reacquires.
-This is a POSIX-oriented subset, not full conformance to clock-selection options.
+`CLOCK_REALTIME` is the default clock for standard timed mutex, condition,
+rwlock and semaphore calls. Explicit `*_clockwait` and `*_clocklock` functions
+also accept `CLOCK_MONOTONIC`. Condition attributes can select either clock.
+Absolute deadlines remain in the selected clock domain across interruptions
+and retries. Invalid or overflowing times are rejected. Negative seconds in
+these timed synchronization calls represent expired deadlines. Available
+mutexes, rwlocks and semaphores can still be acquired entirely in userspace.
+Contended paths use the qualified short-wait policy before parking. A condition
+timeout releases and reacquires its mutex.
+
+The realtime park path registers a stack-owned wait in a CPU-sharded list and
+arms the existing monotonic timer against a coherent wall-clock sample. A UTC
+adjustment rechecks only admitted realtime waits and wakes them individually.
+A step that crosses a deadline latches expiration. After a backward step, a
+stale timer callback causes another wall-clock check. Each traversal holds a
+shard lock for one waiter at a time, and newly registered waits never extend
+an in-flight traversal. See [fast clocks](fast-clock.md).
 
 ## Hardware waits and qualification
 

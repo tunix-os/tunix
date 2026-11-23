@@ -27,6 +27,11 @@ void initialize_realtime();
 void initialize_wall_time(uint64_t epoch, uint64_t origin); ///< RTC publication during BSP startup.
 void set_realtime(uint64_t epoch); ///< Replace the UTC anchor without changing monotonic time.
 bool realtime(uint64_t& nanoseconds); // False when no valid wall-clock origin exists.
+struct RealtimeSample {
+    uint64_t wall, monotonic, generation;
+};
+bool realtime_sample(RealtimeSample&);
+uint64_t realtime_generation();
 bool initialize_local();              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
 void finalize();                      // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
