@@ -134,6 +134,12 @@ struct Operations {
     /// Anonymous byte objects explicitly opt into cursor seeking. This does not
     /// create pathname, image, mmap or directory authority for the descriptor.
     bool seekable = false;
+    /// Best-effort byte-range prefetch; caller holds a read-authorized file pin.
+    void (*prefetch)(File&, uint64_t offset, uint64_t length) = nullptr;
+    /// Reserve storage and extend EOF if needed, preserving existing bytes and position.
+    long (*allocate)(File&, uint64_t offset, uint64_t length) = nullptr;
+    /// Append atomically at EOF without modifying the open description's cursor.
+    long (*append_at_end)(File&, Transfer&, size_t) = nullptr;
 };
 
 struct File {
@@ -159,6 +165,7 @@ struct File {
     }; ///< Shared by dup/fork aliases of this description.
     int64_t position = 0;
     uint32_t flags = 0;
+    uint32_t read_advice = TU_FADV_NORMAL; ///< Relaxed access-pattern hint shared by dup/fork.
     void* context = nullptr;
 };
 
@@ -275,12 +282,14 @@ long open(Files& files, const Path& base, const char* path, unsigned flags,
           unsigned mode = 0666, unsigned mask = 0022, bool secure = false,
           MountNamespace* space = nullptr);
 long close(Files& files, int descriptor);
-long duplicate(Files& files, int fd, int minimum, int target, bool cloexec);
+long duplicate(Files& files, int fd, int minimum, int target, bool cloexec,
+               bool fcntl_minimum = false);
 long fcntl(Files& files, int fd, int command, uint64_t value);
 long read(File& file, Transfer& transfer, size_t bytes);
 long write(File& file, Transfer& transfer, size_t bytes);
 long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value);
 long seek(File& file, int64_t offset, int origin);
+long advise(Files&, int fd, int64_t offset, int64_t length, unsigned hint);
 long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space = nullptr);
 
 /**

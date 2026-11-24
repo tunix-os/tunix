@@ -622,9 +622,11 @@ class Ports:
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
-        elif system not in ('make', 'gcc-product', 'native-product'):
+        elif system not in ('make', 'data', 'gcc-product', 'native-product'):
             raise ValueError('unsupported build system: ' + system)
-        if system not in ('gcc-product', 'native-product'):
+        if system == 'data' and 'install_files' not in recipe:
+            raise ValueError('data recipe requires explicit install_files: ' + name)
+        if system not in ('data', 'gcc-product', 'native-product'):
             run(['make', *recipe.get('make_args', [])])
         package.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:

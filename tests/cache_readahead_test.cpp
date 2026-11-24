@@ -35,6 +35,13 @@ int main() {
     assert(!stream.observe(UINT64_MAX - 4095, UINT64_MAX, UINT64_MAX, 16).pages);
     assert(!stream.observe(0, page, page - 1, 16).pages);
     assert(!stream.observe(0, page, 16 * page, 0).pages);
+    Readahead advised;
+    next = advised.observe(6 * page, 7 * page, 20 * page, 8, true);
+    assert(next.first == 7 && next.pages == 8);
+    advised.issued(next);
+    assert(!advised.observe(7 * page, 8 * page, 20 * page, 8, true).pages);
+    next = advised.observe(17 * page, 18 * page, 20 * page, 8, true);
+    assert(next.first == 18 && next.pages == 2);
     Readahead large;
     bool full_window = false;
     for (unsigned i = 0; i < 400; ++i) {

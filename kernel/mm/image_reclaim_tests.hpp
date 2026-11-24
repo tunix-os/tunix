@@ -73,6 +73,10 @@ bool image_reclaim_self_test(const vfs::Image& image) {
         const bool restored = policy(1);
         if (!disabled || !restored)
             return false;
+        auto& locked = *scratch->spaces[0];
+        if (memory_lock(locked, TU_MLOCK, base, 4096, 4096) || reclaim(false) ||
+            !leaf_resident(locked, base) || memory_lock(locked, TU_MUNLOCKALL, 0, 0, 0))
+            return false;
         phase = 2;
         const auto chances = image_metric(6);
         if (reclaim(true) || image_metric(6) < chances + count || !reclaim(true))

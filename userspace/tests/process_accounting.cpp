@@ -242,7 +242,7 @@ void clock_reference_tests() {
         pthread_t thread;
         check(!pthread_create(&thread, nullptr, clock_target_worker, &worker),
               "clock target create");
-        clockid_t clock_id;
+        clockid_t clock_id = -1;
         errno = EBUSY;
         check(!pthread_getcpuclockid(thread, &clock_id) && errno == EBUSY,
               "pthread clock captures startup generation");

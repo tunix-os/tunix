@@ -239,6 +239,34 @@ void self_test() {
         require(domain->owned_mask(shared_page) == 15);
         uint8_t routed;
         require(!writer.read(aligned + 1024, &routed, 1) && routed == replacements[1].data[0]);
+        cache::FramePin original;
+        require(!cache::acquire_resident(a.cache, 0, page) && page.pin_frame(original));
+        page.reset();
+        // The old owner may overlap its own replacement. Existing foreign
+        // ownership still refuses the edit, even in the same physical page.
+        replacements[0].layout.extents[0].bytes = 2048;
+        require(batch.prepare(a, replacements, 1) == -TU_EIO);
+        batch.finish();
+        require(domain->pages == 2 && domain->owned_mask(shared_page) == 15);
+        replacements[0].layout.extents[0].bytes = 1024;
+        replacements[0].layout.count = 2;
+        replacements[0].layout.extents[1] = {aligned + 2048, 2048, 1024};
+        replacements[0].valid = 3072;
+        require(!writer.read(aligned + 2048, replacements[0].data + 2048, 1024));
+        require(!batch.prepare(a, replacements, 1) && batch.layout_change &&
+                domain->owned_mask(shared_page) == 15);
+        batch.finish();
+        require(domain->pages == 2 && domain->owned_mask(shared_page) == 15);
+        require(!batch.prepare(a, replacements, 1) && !domain->reserve(1) && !batch.publish());
+        cache::end_publication(*backing);
+        batch.finish();
+        cache::FramePin committed;
+        require(domain->pages == 2 && domain->owned_mask(shared_page) == 63 &&
+                !cache::acquire_resident(a.cache, 0, page) && page.pin_frame(committed) &&
+                original.physical() == committed.physical());
+        page.reset();
+        original.reset();
+        committed.reset();
         require(!domain->sync() && !a.retire_range(0, 1));
         require(domain->owned_mask(shared_page) == 12);
         require(!b.retire_range(0, 1) && !domain->owned_mask(shared_page) && !domain->pages);

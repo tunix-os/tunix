@@ -303,4 +303,22 @@ int strncasecmp(const char* left, const char* right, size_t count) {
 int strcasecmp(const char* left, const char* right) {
     return strncasecmp(left, right, SIZE_MAX);
 }
+
+// Both installed locale profiles share byte collation and English messages.
+int strcoll_l(const char* left, const char* right, locale_t) {
+    return strcoll(left, right);
+}
+
+size_t strxfrm_l(char* output, const char* input, size_t capacity, locale_t) {
+    return strxfrm(output, input, capacity);
+}
+
+int strcasecmp_l(const char* left, const char* right, locale_t) {
+    return strcasecmp(left, right);
+}
+
+int strncasecmp_l(const char* left, const char* right, size_t count, locale_t) {
+    return strncasecmp(left, right, count);
+}
+
 }

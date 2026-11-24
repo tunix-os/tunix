@@ -287,9 +287,8 @@ void attributes() {
               !pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_PRIVATE) &&
               !pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_PRIVATE),
           "private attribute reset");
-    check(pthread_mutexattr_setrobust(&ma, PTHREAD_MUTEX_ROBUST) == ENOTSUP &&
-              pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
-          "unsupported mutex modes");
+    check(pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
+          "unsupported mutex priority inheritance");
     clockid_t clock = -1;
     check(!pthread_condattr_getclock(&ca, &clock) && clock == CLOCK_REALTIME,
           "POSIX realtime default");
@@ -390,6 +389,101 @@ void suite(int mode) {
 }
 
 namespace {
+struct RobustTest {
+    pthread_mutex_t mutex;
+    sem_t entered;
+    unsigned completed;
+};
+
+void* recover_mutex(void* argument) {
+    auto& test = *static_cast<RobustTest*>(argument);
+    check(!sem_post(&test.entered), "publish robust waiter");
+    const auto error = pthread_mutex_lock(&test.mutex);
+    check(!error || (error == EOWNERDEAD && !test.completed &&
+                     !pthread_mutex_consistent(&test.mutex)), "recover dead shared owner");
+    ++test.completed;
+    check(!pthread_mutex_unlock(&test.mutex), "release restored mutex");
+    return nullptr;
+}
+
+void robust_mutexes() {
+    pthread_mutexattr_t attributes;
+    int mode;
+    check(!pthread_mutexattr_init(&attributes) &&
+              !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
+              !pthread_mutexattr_getrobust(&attributes, &mode) && mode == PTHREAD_MUTEX_ROBUST,
+          "robust mutex attributes");
+
+    // The robust list must handle workloads exceeding a small fixed entry limit.
+    constexpr unsigned locks = 2304;
+    auto* list = static_cast<pthread_mutex_t*>(mmap(nullptr, locks * sizeof(pthread_mutex_t),
+                                                    PROT_READ | PROT_WRITE,
+                                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(list != MAP_FAILED, "allocate large robust list");
+    for (unsigned i = 0; i < locks; ++i)
+        check(!pthread_mutex_init(&list[i], &attributes), "initialize robust lock");
+    pthread_t owner;
+    check(!pthread_create(
+              &owner, nullptr,
+              [](void* argument) -> void* {
+                  auto* list = static_cast<pthread_mutex_t*>(argument);
+                  for (unsigned i = 0; i < locks; ++i)
+                      check(!pthread_mutex_lock(&list[i]), "take robust lock");
+                  return nullptr;
+              },
+              list) && !pthread_join(owner, nullptr), "retire robust owner thread");
+    for (unsigned i = 0; i < locks; ++i) {
+        check(pthread_mutex_lock(&list[i]) == EOWNERDEAD, "each abandoned lock is recoverable");
+        if (i & 1) {
+            check(!pthread_mutex_consistent(&list[i]) && !pthread_mutex_unlock(&list[i]) &&
+                      !pthread_mutex_lock(&list[i]) && !pthread_mutex_unlock(&list[i]),
+                  "repair survives uncontended reuse");
+        } else {
+            check(!pthread_mutex_unlock(&list[i]) &&
+                      pthread_mutex_trylock(&list[i]) == ENOTRECOVERABLE,
+                  "release without repair becomes unrecoverable");
+        }
+        check(!pthread_mutex_destroy(&list[i]), "destroy retired robust mutex");
+    }
+    check(!munmap(list, locks * sizeof(*list)), "release large robust list");
+
+    const int backing = shm_open("/pthread-robust-test", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(backing >= 0 && !shm_unlink("/pthread-robust-test") &&
+              !ftruncate(backing, 4096), "create shared robust backing");
+    auto* shared = static_cast<RobustTest*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                                                MAP_SHARED, backing, 0));
+    check(shared != MAP_FAILED && !close(backing) &&
+              !sem_init(&shared->entered, PTHREAD_PROCESS_SHARED, 0) &&
+              !pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED) &&
+              !pthread_mutex_init(&shared->mutex, &attributes) &&
+              !pthread_mutexattr_destroy(&attributes), "allocate process-shared robust mutex");
+    const pid_t child = fork();
+    check(child >= 0, "fork robust owner");
+    if (!child) {
+        check(!pthread_mutex_lock(&shared->mutex) && !sem_post(&shared->entered),
+              "child holds shared robust mutex");
+        for (;;)
+            pause();
+    }
+    check(!sem_wait(&shared->entered), "child admitted as robust owner");
+    pthread_t waiters[4];
+    for (auto& waiter : waiters)
+        check(!pthread_create(&waiter, nullptr, recover_mutex, shared) &&
+                  !sem_wait(&shared->entered), "start shared robust contender");
+    const timespec settle{0, 5000000};
+    check(!nanosleep(&settle, nullptr) && !kill(child, SIGKILL), "kill parked robust owner");
+    for (auto& waiter : waiters)
+        check(!pthread_join(waiter, nullptr), "retire shared robust contender");
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFSIGNALED(status) &&
+              shared->completed == sizeof(waiters) / sizeof(*waiters),
+          "robust owner death wakes all sequentially");
+    check(!sem_destroy(&shared->entered) && !pthread_mutex_destroy(&shared->mutex) &&
+              !munmap(shared, 4096), "retire shared robust fixture");
+    constexpr char marker[] = "userspace: private and shared robust mutex recovery passed\n";
+    write(1, marker, sizeof(marker) - 1);
+}
+
 struct WallWaitTest {
     sem_t ready, blocked;
     timespec deadline;
@@ -545,6 +639,7 @@ extern "C" void sync_tests() {
     check(child >= 0, "test fork");
     if (!child) {
         attributes();
+        robust_mutexes();
         realtime_deadlines();
         barriers();
         condition_races();

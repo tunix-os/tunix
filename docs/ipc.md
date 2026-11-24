@@ -124,9 +124,8 @@ priority queues, and SysV shared attachments/typed messages/atomic semaphore set
 with SEM_UNDO. Later sections define each acceptance point, quota and limit.
 
 The [pathname socket layer](#pathname-unix-sockets) uses the mutable VFS.
-POSIX/XSI and Linux compatibility remain partial. Live mapped-object truncation,
-mq_notify, realtime IPC waits/timestamps and general endpoint transfer remain
-follow-up work.
+POSIX/XSI and Linux compatibility remain partial. General endpoint transfer
+remains follow-up work.
 Capability mode is explicit, inherited descriptors retain authority, and closing
 one handle does not revoke independently held references or mappings.
 
@@ -464,8 +463,10 @@ parking. Owner checks use kernel TIDs from the current TCB, so fork cannot dupli
 an owner's identity. Private condition variables retain their precise stack-node
 queues. Shared conditions use mapping-independent counters, a shared metadata lock
 and 64-bit futex events; wakeups may be spurious, so predicates require loops.
-No shared object embeds process-local pointers. Robust owner-death recovery,
-priority inheritance and cancellation remain unsupported.
+Shared synchronization state uses mapping-independent IDs and counters.
+Robust mutexes recover from owner death, and shared condition and semaphore
+waits support deferred cancellation. Priority inheritance remains deferred.
+See [userspace threading](userspace.md#thread-runtime).
 
 ## Reusable SPSC record rings
 
@@ -544,7 +545,7 @@ have their own limits below.
 queues: highest priority first, FIFO within a priority, including zero-byte messages.
 Names are `/name` with no further slash, at most 63 bytes. Objects retain creator
 UID/GID and umask-filtered mode; lookup checks access, and unlink is restricted to
-owner/root. Descriptors default CLOEXEC, preserve admitted authority across UID
+owner/root. Descriptors are CLOEXEC, preserve admitted authority across UID
 changes, share O_NONBLOCK through dup/fork and support poll/select. Unlink removes
 only the name; open descriptions and blocked operations retain the queue. Names
 can be reused without retargeting old descriptors. Limits are 64 queues globally,
@@ -552,7 +553,13 @@ can be reused without retargeting old descriptors. Limits are 64 queues globally
 Receive requires a buffer at least mq_msgsize; failed payload/priority copyout does
 not consume the reserved record. Timed calls use absolute CLOCK_REALTIME
 deadlines by default. `mq_clocksend/receive` also accept CLOCK_MONOTONIC.
-Asynchronous mq_notify notification is not implemented.
+`mq_notify` allows one process-owned registration per queue. `SIGEV_SIGNAL`
+reserves signal storage at registration and sends `SI_MESGQ` with the supplied
+payload on the next empty-to-nonempty transition. A blocked receiver takes
+precedence and leaves the subscription armed. The transition consumes a
+`SIGEV_NONE` registration without sending a signal. Explicit removal, close
+and owner exec/exit retire registrations. `SIGEV_THREAD` uses the same
+process-local callback delivery as [timers](userspace.md#process-interval-timers).
 
 `shm_open/unlink`, `ftruncate`, `sem_open/close/unlink` and process-wide inherited
 `umask` are implemented. Shared-memory objects begin at zero length, have stable

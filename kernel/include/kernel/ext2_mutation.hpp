@@ -141,7 +141,10 @@ public:
      * have updated the inode in its separate security transaction. */
     long write(Inode&, uint64_t, const void*, size_t, uint32_t now, bool reserved = false,
                bool synchronous = false, unsigned reservation_blocks = 64);
-    long truncate(Inode&, uint64_t, uint32_t now, unsigned reclaim_blocks = 4096);
+    /// Allocate and zero missing blocks for one transaction. Existing bytes survive.
+    long reserve(Inode&, uint64_t offset, size_t bytes, uint32_t now, unsigned reservation_blocks);
+    long truncate(Inode&, uint64_t, uint32_t now, unsigned reclaim_blocks = 4096,
+                  bool resident_boundary = false);
     long create(Inode& parent, const char*, uint16_t mode, uint32_t uid, uint32_t gid, uint32_t now,
                 Inode& output, const char* target = nullptr, unsigned umask = 0);
     long link(Inode& parent, const char*, Inode& target, uint32_t now);
@@ -181,7 +184,9 @@ private:
     long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false,
                bool replace = false);
     long patch(uint64_t, const void*, size_t);
-    long prepare_file(const Inode&);
+    long prepare_file(const Inode&, uint64_t boundary_page = UINT64_MAX);
+    long edit_file(Inode&, uint64_t offset, const void*, size_t, uint32_t now, bool reserved,
+                   bool synchronous, unsigned reservation_blocks);
     long commit(bool durable = true, bool synchronous = false);
     long fail(long);
     long counts(uint32_t group, int blocks, int inodes, int directories = 0);

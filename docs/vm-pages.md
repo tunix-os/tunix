@@ -70,6 +70,35 @@ after wait/monitor unsubscription and drops frame/source references before the
 space residency reservation. Short IRQ-masked word loads retain their existing
 shootdown acknowledgement rule rather than sleeping to fault a page in.
 
+## Userspace memory locks
+
+`mlock`, `munlock`, `mlockall` and `munlockall` use ordinary VM ranges. Kernel,
+device and service mappings and guard reservations have their own residency
+rules. `RLIMIT_MEMLOCK` is a byte allowance for page-rounded virtual ranges, with
+an 8 MiB soft and hard default. Repeated locks of the same virtual pages reuse
+the charge. Limits follow the process across fork and exec. A new address space
+starts unlocked, while threads sharing an address space see its same locks.
+
+The kernel splits only at the range edges and charges new coverage before
+population. Pending coverage excludes compression and pressure reclaim while
+ordinary faults populate the pages outside the topology writer. Failed requests
+return their new charge. Unmap releases the corresponding charge and ordinary
+COW replacements retain the virtual lock. File cache reclaim distinguishes
+pressure from explicit storage-layout invalidation. Ext2 writes and allocation
+that add extents retain the canonical frame and its translations. Ext2 and FAT32
+keep the surviving partial page resident when changing EOF, including changes
+to its sector ownership. Pages entirely beyond EOF lose their backing and
+fault as usual.
+
+`MCL_FUTURE` charges new anonymous, file, shared and executable mappings, and
+main-stack growth. Accessible extents populate before the mapping call returns.
+`PROT_NONE` reservations consume budget and populate when accessible pages are
+first used. Refused mappings return their charge and remove their provisional
+extent. Failure to grow the locked stack follows normal stack-fault delivery.
+Combined `MCL_CURRENT | MCL_FUTURE` closes new admission while preparing the
+current set. Failure preserves the previous policy. `munlockall`, fork into a
+new address space and exec clear the policy.
+
 ## Validation
 
 The bootstrap `vm-owned` test checks identities across fork/COW and physical reuse,

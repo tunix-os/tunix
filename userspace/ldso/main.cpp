@@ -440,12 +440,12 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
 
 // The interpreter's early diagnostics precede libc/TLS initialization. Its
 // deliberately minimal syscall object always uses checked kernel I/O.
-extern "C" long __tunix_service_write(int fd, const void* p, size_t n) {
+extern "C" long __tunix_service_write(int fd, const void* p, size_t n, long) {
     return __tunix_native_write(fd, p, n);
 }
 
 extern "C" void __tunix_service_reset(int) {}
 
-extern "C" long __tunix_service_read(int fd, void* p, size_t n) {
+extern "C" long __tunix_service_read(int fd, void* p, size_t n, long) {
     return __tunix_native_read(fd, p, n);
 }

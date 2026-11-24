@@ -7,6 +7,10 @@
 #include "wait_internal.hpp"
 #include "format_internal.h"
 #include "scan_internal.h"
+#include "thread_internal.hpp"
+#include "service_dispatch.hpp"
+#include "wide_internal.hpp"
+#include "wide_encode.h"
 
 namespace {
 // A TLS address identifies the logical caller without a clock/TID syscall and
@@ -87,6 +91,10 @@ struct MemoryStream {
     char* data;
     size_t allocated, length, offset;
     bool owns_data = false, append = false;
+    wchar_t** wide_output = nullptr;
+
+    bool grows() const { return output || wide_output; }
+    size_t unit() const { return wide_output ? sizeof(wchar_t) : 1; }
 };
 
 struct tunix_file {
@@ -98,6 +106,8 @@ struct tunix_file {
     pid_t pipe_child; ///< 0: ordinary stream; -1: preparing popen; positive: child PID.
     bool readable, writable, permanent;
     bool eof, error, used;
+    int8_t orientation; ///< Negative is byte, positive is wide.
+    bool wide_utf8; ///< LC_CTYPE fixed when wide I/O starts.
     int buffering, direction; // 0: neutral, 1: reading, 2: writing.
     unsigned char pushed[8]; ///< LIFO lookahead, including unbuffered and memory streams.
     unsigned pushed_count;
@@ -144,6 +154,22 @@ struct Guard {
     }
 };
 
+ssize_t stream_read(int fd, void* bytes, size_t count) {
+    const auto result = __tunix_service_read(fd, bytes, count, TU_READ);
+    if (result >= 0)
+        return result;
+    errno = int(-result);
+    return -1;
+}
+
+ssize_t stream_write(int fd, const void* bytes, size_t count) {
+    const auto result = __tunix_service_write(fd, bytes, count, TU_WRITE);
+    if (result >= 0)
+        return result;
+    errno = int(-result);
+    return -1;
+}
+
 int fail(FILE* file, int error) {
     file->error = true;
     errno = error;
@@ -154,8 +180,11 @@ int fail(FILE* file, int error) {
 // fflush can retry it without duplicating bytes already accepted by the kernel.
 int flush_output(FILE* file) {
     if (auto* memory = file->memory) {
-        if (memory->output) {
-            *memory->output = memory->data;
+        if (memory->grows()) {
+            if (memory->wide_output)
+                *memory->wide_output = reinterpret_cast<wchar_t*>(memory->data);
+            else
+                *memory->output = memory->data;
             *memory->size = memory->offset < memory->length ? memory->offset : memory->length;
         } else if (file->direction == 2 && memory->allocated) {
             const size_t at = memory->offset < memory->allocated ? memory->offset : memory->allocated - 1;
@@ -168,7 +197,7 @@ int flush_output(FILE* file) {
     }
     size_t done = 0;
     while (done < file->end) {
-        const auto count = write(file->fd, file->buffer + done, file->end - done);
+        const auto count = stream_write(file->fd, file->buffer + done, file->end - done);
         if (count <= 0) {
             if (!count) {
                 errno = EIO;
@@ -272,7 +301,18 @@ int synchronize(FILE* file) {
     return 0;
 }
 
-int prepare_read(FILE* file) {
+bool orient(FILE* file, int8_t mode) {
+    if (!file->orientation && mode) {
+        file->orientation = mode;
+        if (mode > 0)
+            file->wide_utf8 = MB_CUR_MAX == 4;
+    }
+    return file->orientation == mode;
+}
+
+int prepare_read(FILE* file, int8_t mode = -1) {
+    if (!orient(file, mode))
+        return fail(file, EINVAL);
     file->used = true;
     if (!file->readable || (file->fd < 0 && !file->memory)) {
         return fail(file, EBADF);
@@ -287,8 +327,8 @@ int prepare_read(FILE* file) {
     return 0;
 }
 
-int read_character(FILE* file) {
-    if (prepare_read(file)) {
+int read_character(FILE* file, int8_t mode = -1) {
+    if (prepare_read(file, mode)) {
         return EOF;
     }
     if (file->pushed_count)
@@ -306,7 +346,8 @@ int read_character(FILE* file) {
     if (file->eof) {
         return EOF;
     }
-    const auto count = read(file->fd, file->buffer, file->buffering == _IONBF ? 1 : file->capacity);
+    const auto count = stream_read(file->fd, file->buffer,
+                                   file->buffering == _IONBF ? 1 : file->capacity);
     if (count <= 0) {
         file->error |= count < 0;
         file->eof |= !count;
@@ -317,9 +358,62 @@ int read_character(FILE* file) {
     return file->buffer[0];
 }
 
+wint_t read_wide_character(FILE* file, bool* failed = nullptr) {
+    mbstate_t conversion{};
+    unsigned char partial[4];
+    unsigned buffered = 0;
+    for (;;) {
+        const auto byte = read_character(file, 1);
+        if (byte == EOF) {
+            const bool incomplete = buffered && file->eof;
+            if (failed)
+                *failed = incomplete || !file->eof;
+            if (incomplete) {
+                fail(file, EILSEQ);
+            } else {
+                // A retry after an I/O error must decode the same prefix.
+                while (buffered)
+                    file->pushed[file->pushed_count++] = partial[--buffered];
+            }
+            return WEOF;
+        }
+        if (!buffered && byte < 0x80)
+            return wint_t(byte);
+        partial[buffered++] = static_cast<unsigned char>(byte);
+        const auto character = static_cast<char>(byte);
+        wchar_t result;
+        const auto consumed =
+            tunix::wide::decode(&result, &character, 1, conversion, file->wide_utf8);
+        if (consumed == size_t(-2))
+            continue;
+        if (consumed == size_t(-1)) {
+            file->error = true;
+            if (failed)
+                *failed = true;
+            return WEOF;
+        }
+        return result;
+    }
+}
+
+wint_t push_wide_character(FILE* file, wint_t value) {
+    char encoded[4];
+    auto bytes = tunix::wide::encode(encoded, value, file->wide_utf8);
+    if (bytes == size_t(-1) || bytes > sizeof(file->pushed) - file->pushed_count)
+        return WEOF;
+    while (bytes)
+        file->pushed[file->pushed_count++] = static_cast<unsigned char>(encoded[--bytes]);
+    file->eof = false;
+    return value;
+}
+
 // Copy from the current read buffer, stopping immediately after delimiter.
 // Refill, pushback and direction changes retain read_character's semantics.
 size_t read_span(FILE* file, char* out, size_t limit, unsigned char delimiter) {
+    if (!orient(file, -1)) {
+        fail(file, EINVAL);
+        return 0;
+    }
     if (file->direction != 1 || file->pushed_count ||
         (!file->memory && file->position == file->end)) {
         const int c = read_character(file);
@@ -348,50 +442,71 @@ size_t read_span(FILE* file, char* out, size_t limit, unsigned char delimiter) {
     return size;
 }
 
-size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
+// Capacity, length and position count elements. Convert to bytes only after
+// checking that the full allocation and its trailing element are representable.
+size_t write_memory(FILE* file, const void* source, size_t size) {
+    auto& memory = *file->memory;
+    if (!size || (file->direction == 1 && synchronize(file)))
+        return 0;
+    if (memory.append)
+        memory.offset = memory.length;
+    if (!memory.grows() &&
+        (memory.offset > memory.allocated || size > memory.allocated - memory.offset)) {
+        size = memory.offset < memory.allocated ? memory.allocated - memory.offset : 0;
+        fail(file, ENOSPC);
+        if (!size)
+            return 0;
+    }
+
+    const size_t unit = memory.unit();
+    const size_t limit = SIZE_MAX / unit < size_t(INT64_MAX) ? SIZE_MAX / unit : INT64_MAX;
+    size_t end;
+    if (__builtin_add_overflow(memory.offset, size, &end) || end >= limit) {
+        fail(file, EOVERFLOW);
+        return 0;
+    }
+    if (memory.grows() && end + 1 > memory.allocated) {
+        size_t capacity = memory.allocated <= limit / 2 ? 2 * memory.allocated : limit;
+        if (capacity < end + 1)
+            capacity = end + 1;
+        auto* data = static_cast<char*>(realloc(memory.data, capacity * unit));
+        if (!data) {
+            file->error = true;
+            return 0;
+        }
+        memory.data = data;
+        memory.allocated = capacity;
+    }
+    if (memory.offset > memory.length)
+        memset(memory.data + memory.length * unit, 0, (memory.offset - memory.length) * unit);
+    memcpy(memory.data + memory.offset * unit, source, size * unit);
+    memory.offset = end;
+    if (end > memory.length) {
+        memory.length = end;
+        if (memory.grows())
+            memset(memory.data + end * unit, 0, unit);
+    }
+    file->direction = 2;
+    file->used = true;
+    return size;
+}
+
+bool wide_memory(const FILE* file) {
+    return file->memory && file->memory->wide_output;
+}
+
+size_t write_bytes(FILE* file, const unsigned char* source, size_t size, int8_t mode = -1) {
+    if (!orient(file, mode)) {
+        fail(file, EINVAL);
+        return 0;
+    }
     file->used = true;
     if (!file->writable || (file->fd < 0 && !file->memory)) {
         fail(file, EBADF);
         return 0;
     }
-    if (auto* memory = file->memory) {
-        if (file->direction == 1 && synchronize(file))
-            return 0;
-        if (memory->append)
-            memory->offset = memory->length;
-        const size_t requested = size;
-        if (!memory->output && (memory->offset > memory->allocated || size > memory->allocated - memory->offset)) {
-            size = memory->offset < memory->allocated ? memory->allocated - memory->offset : 0;
-            fail(file, ENOSPC);
-        }
-        size_t end;
-        if (__builtin_add_overflow(memory->offset, size, &end) || end >= size_t(INT64_MAX)) {
-            fail(file, EOVERFLOW);
-            return 0;
-        }
-        if (memory->output && end + 1 > memory->allocated) {
-            size_t capacity = memory->allocated > (end + 1) / 2 ? memory->allocated * 2 : end + 1;
-            auto* data = static_cast<char*>(realloc(memory->data, capacity));
-            if (!data) {
-                file->error = true;
-                return 0;
-            }
-            memory->data = data;
-            memory->allocated = capacity;
-        }
-        if (!size && requested)
-            return 0;
-        if (memory->offset > memory->length)
-            memset(memory->data + memory->length, 0, memory->offset - memory->length);
-        memcpy(memory->data + memory->offset, source, size);
-        memory->offset = end;
-        if (end > memory->length)
-            memory->length = end;
-        if (memory->output)
-            memory->data[memory->length] = 0;
-        file->direction = 2;
-        return size;
-    }
+    if (file->memory)
+        return write_memory(file, source, size);
     if (file->direction == 1 && synchronize(file)) {
         return 0;
     }
@@ -399,7 +514,7 @@ size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
     size_t done = 0;
     while (done < size) {
         if (file->buffering == _IONBF) {
-            const auto count = write(file->fd, source + done, size - done);
+            const auto count = stream_write(file->fd, source + done, size - done);
             if (count <= 0) {
                 file->error = true;
                 if (!count) {
@@ -418,7 +533,7 @@ size_t write_bytes(FILE* file, const unsigned char* source, size_t size) {
             const size_t bulk = size - done;
             size_t emitted = 0;
             while (emitted < bulk) {
-                const auto n = write(file->fd, source + done + emitted, bulk - emitted);
+                const auto n = stream_write(file->fd, source + done + emitted, bulk - emitted);
                 if (n <= 0) {
                     file->error = true;
                     if (!n) errno = EIO;
@@ -460,19 +575,21 @@ struct StreamFormat {
     FILE* file;
     unsigned char buffer[256];
     size_t used;
+    int8_t mode = -1;
+    bool input_utf8 = false;
 };
 
 int flush_format(StreamFormat& output) {
     const size_t count = output.used;
     output.used = 0;
-    return write_bytes(output.file, output.buffer, count) == count ? 0 : -1;
+    return write_bytes(output.file, output.buffer, count, output.mode) == count ? 0 : -1;
 }
 
 int format_write(void* context, const char* bytes, size_t count) {
     auto& output = *static_cast<StreamFormat*>(context);
     if (output.file->buffering != _IONBF) {
-        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count) ==
-                       count
+        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count,
+                           output.mode) == count
                    ? 0
                    : -1;
     }
@@ -482,14 +599,39 @@ int format_write(void* context, const char* bytes, size_t count) {
         return -1;
     }
     if (count > sizeof(output.buffer)) {
-        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count) ==
-                       count
+        return write_bytes(output.file, reinterpret_cast<const unsigned char*>(bytes), count,
+                           output.mode) == count
                    ? 0
                    : -1;
     }
     memcpy(output.buffer + output.used, bytes, count);
     output.used += count;
     return 0;
+}
+
+int wide_format_write(void* context, const wchar_t* text, size_t count) {
+    auto& output = *static_cast<StreamFormat*>(context);
+    if (wide_memory(output.file))
+        return write_memory(output.file, text, count) == count ? 0 : -1;
+    char buffer[256];
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (used + 4 > sizeof(buffer)) {
+            if (format_write(context, buffer, used))
+                return -1;
+            used = 0;
+        }
+        const auto bytes = tunix_encode_scalar(buffer + used, unsigned(text[i]),
+                                               output.file->wide_utf8);
+        if (bytes < 0) {
+            if (used && format_write(context, buffer, used))
+                return -1;
+            output.file->error = true;
+            return -1;
+        }
+        used += bytes;
+    }
+    return used ? format_write(context, buffer, used) : 0;
 }
 
 struct Mode {
@@ -539,6 +681,8 @@ FILE* stderr = &error_stream;
 int vfscanf(FILE* file, const char* format, va_list args) {
     flush_prompts(file);
     Guard guard(file);
+    if (!orient(file, -1))
+        return fail(file, EINVAL);
     return __tunix_scan_stream(file,
         [](void* context) { return read_character(static_cast<FILE*>(context)); },
         [](void* context, int value) {
@@ -569,17 +713,74 @@ int scanf(const char* format, ...) {
     return result;
 }
 
+int vfwscanf(FILE* file, const wchar_t* format, va_list args) {
+    flush_prompts(file);
+    Guard guard(file);
+    if (prepare_read(file, 1))
+        return EOF;
+    return __tunix_scan_wstream(file, [](void* context) {
+        bool failed = false;
+        const auto value = read_wide_character(static_cast<FILE*>(context), &failed);
+        return value != WEOF ? int(value) : failed ? -2 : -1;
+    }, [](void* context, int value) {
+        // Reading this scalar freed enough space to put its encoding back.
+        push_wide_character(static_cast<FILE*>(context), wint_t(value));
+    }, format, MB_CUR_MAX > 1, args);
+}
+
+int fwscanf(FILE* file, const wchar_t* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int result = vfwscanf(file, format, args);
+    va_end(args);
+    return result;
+}
+
+int vwscanf(const wchar_t* format, va_list args) {
+    return vfwscanf(stdin, format, args);
+}
+
+int wscanf(const wchar_t* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int result = vfwscanf(stdin, format, args);
+    va_end(args);
+    return result;
+}
+
 int vfprintf(FILE* file, const char* text, va_list args) {
     const int saved = errno;
     Guard guard(file);
+    if (!orient(file, -1))
+        return fail(file, EINVAL);
     if (!file->writable || (file->fd < 0 && !file->memory)) {
         fail(file, EBADF);
         return -1;
     }
     errno = saved; // Internal lock waits must not change the value used by %m.
     StreamFormat output{file, {}, 0};
-    tunix_format_sink sink{&output, format_write, 0};
+    tunix_format_sink sink{&output, format_write, 0, MB_CUR_MAX > 1};
     const int result = __tunix_format(&sink, text, args);
+    return output.used && flush_format(output) ? -1 : result;
+}
+
+int vfwprintf(FILE* file, const wchar_t* text, va_list args) {
+    const int saved = errno;
+    Guard guard(file);
+    if (!orient(file, 1))
+        return fail(file, EINVAL);
+    if (!file->writable || (file->fd < 0 && !file->memory))
+        return fail(file, EBADF);
+    errno = saved;
+    StreamFormat output{file, {}, 0, 1, MB_CUR_MAX > 1};
+    tunix_wformat_sink sink{&output, wide_format_write, [](void* context, wchar_t* value,
+                                                         const char* input) {
+        return tunix::wide::format_decode(value, input,
+                                          static_cast<StreamFormat*>(context)->input_utf8);
+    }, wide_memory(file) ? nullptr : format_write};
+    const int result = __tunix_wformat(&sink, text, args);
+    if (result < 0 && errno == EILSEQ)
+        file->error = true;
     return output.used && flush_format(output) ? -1 : result;
 }
 
@@ -625,14 +826,14 @@ FILE* fdopen(int fd, const char* text) {
     return file;
 }
 
-FILE* open_memstream(char** output, size_t* length) {
-    if (!output || !length) {
+static FILE* open_memory_output(char** output, wchar_t** wide_output, size_t* length) {
+    if ((!output && !wide_output) || !length) {
         errno = EINVAL;
         return nullptr;
     }
-    auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE) + BUFSIZ));
+    auto* file = static_cast<FILE*>(calloc(1, sizeof(FILE)));
     auto* memory = static_cast<MemoryStream*>(calloc(1, sizeof(MemoryStream)));
-    char* data = static_cast<char*>(calloc(1, 1));
+    char* data = static_cast<char*>(calloc(1, wide_output ? sizeof(wchar_t) : 1));
     if (!file || !memory || !data) {
         free(file);
         free(memory);
@@ -640,20 +841,26 @@ FILE* open_memstream(char** output, size_t* length) {
         return nullptr;
     }
     *memory = {output, length, data, 1, 0, 0};
+    memory->wide_output = wide_output;
     file->memory = memory;
     file->fd = -1;
     file->writable = true;
-    file->pushed_count = 0;
-    file->buffer = reinterpret_cast<unsigned char*>(file + 1);
-    file->capacity = BUFSIZ;
+    file->orientation = wide_output ? 1 : -1;
     file->buffering = _IOFBF;
-    *output = data;
-    *length = 0;
+    flush_output(file);
     stream_list.lock();
     file->next = streams;
     streams = file;
     stream_list.unlock();
     return file;
+}
+
+FILE* open_memstream(char** output, size_t* length) {
+    return open_memory_output(output, nullptr, length);
+}
+
+FILE* open_wmemstream(wchar_t** output, size_t* length) {
+    return open_memory_output(nullptr, output, length);
 }
 
 FILE* fmemopen(void* buffer, size_t size, const char* text) {
@@ -693,6 +900,7 @@ FILE* fmemopen(void* buffer, size_t size, const char* text) {
 }
 
 FILE* fopen(const char* path, const char* text) {
+    tunix::thread::DeferCancellation defer;
     Mode mode;
     if (!parse_mode(text, mode)) {
         return nullptr;
@@ -713,6 +921,7 @@ FILE* fopen(const char* path, const char* text) {
 /** Create an anonymous read/write scratch stream. The exclusive name is removed
  * before publication; fclose/exit releases the last reference and its storage. */
 FILE* tmpfile(void) {
+    tunix::thread::DeferCancellation defer;
     char name[] = "/tmp/tunix-stream-XXXXXX";
     const int fd = mkstemp(name);
     if (fd < 0)
@@ -733,6 +942,7 @@ FILE* tmpfile(void) {
 }
 
 FILE* freopen(const char* path, const char* text, FILE* file) {
+    tunix::thread::DeferCancellation defer;
     Mode mode;
     const bool valid = parse_mode(text, mode);
     Guard guard(file);
@@ -762,6 +972,7 @@ FILE* freopen(const char* path, const char* text, FILE* file) {
     if (file->permanent)
         file->retired = false;
     file->used = false;
+    file->orientation = 0;
     const int saved = errno;
     file->terminal = isatty(fd);
     errno = saved;
@@ -782,6 +993,7 @@ int fflush(FILE* file) {
 }
 
 int fclose(FILE* file) {
+    tunix::thread::DeferCancellation defer;
     file->lock.lock();
     const int result = flush_output(file);
     const bool close_failed = !file->memory && close(file->fd);
@@ -797,6 +1009,7 @@ int fclose(FILE* file) {
 }
 
 FILE* popen(const char* command, const char* mode) {
+    tunix::thread::DeferCancellation defer;
     if (!command || !mode || (mode[0] != 'r' && mode[0] != 'w') ||
         (mode[1] && (mode[1] != 'e' || mode[2]))) {
         errno = EINVAL;
@@ -860,6 +1073,7 @@ FILE* popen(const char* command, const char* mode) {
 }
 
 int pclose(FILE* file) {
+    tunix::thread::DeferCancellation defer;
     pid_t child;
     {
         Guard guard(file);
@@ -943,6 +1157,116 @@ int getc(FILE* file) {
 
 int getchar() {
     return fgetc(stdin);
+}
+
+int fwide(FILE* file, int mode) {
+    Guard guard(file);
+    if (mode)
+        orient(file, mode > 0 ? 1 : -1);
+    return file->orientation;
+}
+
+wint_t fgetwc(FILE* file) {
+    flush_prompts(file);
+    Guard guard(file);
+    return read_wide_character(file);
+}
+
+wint_t getwc(FILE* file) {
+    return fgetwc(file);
+}
+
+wint_t getwchar() {
+    return fgetwc(stdin);
+}
+
+wint_t fputwc(wchar_t value, FILE* file) {
+    Guard guard(file);
+    if (!orient(file, 1)) {
+        fail(file, EINVAL);
+        return WEOF;
+    }
+    if (wide_memory(file))
+        return write_memory(file, &value, 1) == 1 ? wint_t(value) : WEOF;
+    char encoded[4];
+    const auto bytes = tunix::wide::encode(encoded, unsigned(value), file->wide_utf8);
+    if (bytes == size_t(-1)) {
+        file->error = true;
+        return WEOF;
+    }
+    return write_bytes(file, reinterpret_cast<unsigned char*>(encoded), bytes, 1) == bytes
+               ? wint_t(value) : WEOF;
+}
+
+wint_t putwc(wchar_t value, FILE* file) {
+    return fputwc(value, file);
+}
+
+wint_t putwchar(wchar_t value) {
+    return fputwc(value, stdout);
+}
+
+wchar_t* fgetws(wchar_t* output, int count, FILE* file) {
+    flush_prompts(file);
+    Guard guard(file);
+    if (count <= 0) {
+        fail(file, EINVAL);
+        return nullptr;
+    }
+    if (prepare_read(file, 1))
+        return nullptr;
+    int written = 0;
+    while (written < count - 1) {
+        bool failed = false;
+        const auto value = read_wide_character(file, &failed);
+        if (value == WEOF) {
+            if (failed || !written)
+                return nullptr;
+            break;
+        }
+        output[written++] = wchar_t(value);
+        if (value == L'\n')
+            break;
+    }
+    output[written] = L'\0';
+    return output;
+}
+
+int fputws(const wchar_t* text, FILE* file) {
+    Guard guard(file);
+    if (!orient(file, 1))
+        return fail(file, EINVAL);
+    if (!file->writable || (file->fd < 0 && !file->memory))
+        return fail(file, EBADF);
+    if (wide_memory(file)) {
+        const auto length = wcslen(text);
+        return write_memory(file, text, length) == length ? 0 : EOF;
+    }
+    char buffer[BUFSIZ];
+    size_t used = 0;
+    while (*text) {
+        if (used + 4 > sizeof(buffer)) {
+            if (write_bytes(file, reinterpret_cast<unsigned char*>(buffer), used, 1) != used)
+                return EOF;
+            used = 0;
+        }
+        const auto bytes = tunix::wide::encode(buffer + used, unsigned(*text++), file->wide_utf8);
+        if (bytes == size_t(-1)) {
+            file->error = true;
+            return EOF;
+        }
+        used += bytes;
+    }
+    return write_bytes(file, reinterpret_cast<unsigned char*>(buffer), used, 1) == used ? 0 : EOF;
+}
+
+wint_t ungetwc(wint_t value, FILE* file) {
+    if (value == WEOF)
+        return WEOF;
+    Guard guard(file);
+    if (prepare_read(file, 1))
+        return WEOF;
+    return push_wide_character(file, value);
 }
 
 int fputc(int c, FILE* file) {
@@ -1063,7 +1387,7 @@ int fseeko(FILE* file, off_t offset, int origin) {
             errno = EINVAL;
             return -1;
         }
-        if (!memory->output && uint64_t(next) > memory->allocated) {
+        if (!memory->grows() && uint64_t(next) > memory->allocated) {
             errno = EINVAL;
             return -1;
         }

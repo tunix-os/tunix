@@ -23,6 +23,7 @@ struct Control {
     uint32_t references = 1;
     Control* cleanup_next = nullptr;
     bool cleanup_queued = false;
+    bool internal = false; ///< A libc helper never owns process lifetime.
     void* result = nullptr;
     void* stack_mapping = nullptr;
     size_t stack_bytes = 0;
@@ -34,6 +35,11 @@ struct Control {
     sigset_t signal_mask = 0;
     void* loader_tls = nullptr;
     const char* loader_error = nullptr;
+    uint32_t cancel_pending = 0; ///< Written by the requesting thread.
+    bool cancel_disabled = false; ///< Accessed only by this thread.
+    bool cancel_async = false;
+    unsigned cancel_deferred = 0; ///< Nested libc transactions with no safe unwind point.
+    __tunix_cleanup_frame* cleanup = nullptr; ///< Lexical frames on this thread's stack.
 
     struct Specific {
         uint64_t generation;
@@ -43,6 +49,24 @@ struct Control {
 
 static_assert(offsetof(Control, prefix) == 0);
 static_assert(offsetof(Control, kernel_tid) % alignof(uint32_t) == 0);
+/** Mark a syscall or return a negative errno before it starts. The caller
+ * owns any unwind, so a condition wait can reacquire its mutex first. */
+long cancellation_point(long syscall);
+
+/// Create a managed detached libc helper without extending process lifetime.
+int create_helper(void* (*start)(void*), void* argument);
+
+/** Defer cancellation across a libc transaction with no safe unwind point. */
+class DeferCancellation {
+public:
+    DeferCancellation();
+    ~DeferCancellation();
+    DeferCancellation(const DeferCancellation&) = delete;
+    DeferCancellation& operator=(const DeferCancellation&) = delete;
+
+private:
+    Control* control;
+};
 // Lifecycle, reclaimer and reference fields are protected by the registry lock.
 // kernel_tid is atomic: neither an exited result nor a zero completion word alone
 // grants ownership. Join/detach claim exactly one owner.

@@ -280,3 +280,11 @@ size_t strftime(char *restrict s, size_t n, const char *restrict f, const struct
 {
 	return __strftime_l(s, n, f, tm, 0);
 }
+
+size_t strftime_l(char *restrict s, size_t n, const char *restrict f,
+	const struct tm *restrict tm, locale_t locale)
+{
+	/* Both installed Tunix locales use the same LC_TIME data. */
+	(void)locale;
+	return __strftime_l(s, n, f, tm, 0);
+}

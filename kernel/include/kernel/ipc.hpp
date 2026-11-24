@@ -11,10 +11,14 @@ struct SharedObject;
 }
 
 namespace kernel::ipc {
+struct PosixQueueNotification;
 extern const vfs::Operations fifo_operations;
 long posix_queue_open(uintptr_t name, unsigned flags, unsigned mode, uintptr_t attributes);
 long posix_queue_unlink(uintptr_t name);
 long posix_queue_attributes(int fd, uintptr_t input, uintptr_t output);
+long posix_queue_notify(int fd, uintptr_t event);
+long posix_queue_close(int fd);
+void retire_posix_queue_notifications(user::Process&);
 long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t priority,
                           uintptr_t timeout, bool send, bool realtime);
 long sysv_memory_get(int key, size_t bytes, unsigned flags);

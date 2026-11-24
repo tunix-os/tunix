@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "package_version": "2026f",
+  "name": "tzdata",
+  "source": {
+    "kind": "archive",
+    "url": "https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz",
+    "sha256": "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
+  },
+  "build_system": "data",
+  "host_tools": ["zic"],
+  "install_files": [
+    {"source": true, "from": "version", "to": "usr/share/zoneinfo/version"},
+    {"source": true, "from": "zone.tab", "to": "usr/share/zoneinfo/zone.tab"},
+    {"source": true, "from": "zone1970.tab", "to": "usr/share/zoneinfo/zone1970.tab"},
+    {"source": true, "from": "zonenow.tab", "to": "usr/share/zoneinfo/zonenow.tab"},
+    {"source": true, "from": "iso3166.tab", "to": "usr/share/zoneinfo/iso3166.tab"},
+    {"source": true, "from": "LICENSE", "to": "usr/share/licenses/tzdata/LICENSE"}
+  ],
+  "install_commands": [
+    ["zic", "-b", "slim", "-d", "{destdir}/usr/share/zoneinfo",
+     "{source}/africa", "{source}/antarctica", "{source}/asia", "{source}/australasia",
+     "{source}/europe", "{source}/northamerica", "{source}/southamerica", "{source}/etcetera",
+     "{source}/backward"]
+  ]
+}

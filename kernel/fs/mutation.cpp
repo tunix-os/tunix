@@ -256,6 +256,26 @@ long truncate(File& file, uint64_t size) {
     return file.operations->truncate ? file.operations->truncate(file, size) : -TU_EROFS;
 }
 
+long allocate(File& file, int64_t offset, int64_t length) {
+    if (offset < 0 || length <= 0)
+        return -TU_EINVAL;
+    if (length > INT64_MAX - offset)
+        return -TU_EFBIG;
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
+        return -TU_EBADF;
+    tunix_stat status{};
+    if (!file.node)
+        stat(file, status);
+    const auto type = (file.node ? file.node->mode : status.st_mode) & TU_S_IFMT;
+    if (type == TU_S_IFIFO)
+        return -TU_ESPIPE;
+    if (!file.node || type != TU_S_IFREG)
+        return -TU_ENODEV;
+    if (mount_restrictions(file.entry) & mount_readonly)
+        return -TU_EROFS;
+    return file.operations->allocate ? file.operations->allocate(file, offset, length) : -TU_ENOTSUP;
+}
+
 long sync(File& file, SyncIntent intent) {
     if (file.operations->sync)
         return file.operations->sync(file, intent);
@@ -280,5 +300,18 @@ long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bo
         return 0;
     auto operation = writing ? file.operations->write_at : file.operations->read_at;
     return operation ? operation(file, transfer, size, offset) : -TU_ENOTSUP;
+}
+
+long append_positioned(File& file, Transfer& transfer, size_t size) {
+    if (size > INT64_MAX || !file.node || (file.node->mode & TU_S_IFMT) != TU_S_IFREG)
+        return -TU_EINVAL;
+    if (mount_restrictions(file.entry) & mount_readonly)
+        return -TU_EROFS;
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
+        return -TU_EBADF;
+    if (!size)
+        return 0;
+    auto operation = file.operations->append_at_end;
+    return operation ? operation(file, transfer, size) : -TU_ENOTSUP;
 }
 }

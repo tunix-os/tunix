@@ -331,7 +331,7 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
     return 0;
 }
 
-long Mutator::prepare_file(const Inode& node) {
+long Mutator::prepare_file(const Inode& node, uint64_t boundary_page) {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::ext2_file_prepare);
 #endif
@@ -360,6 +360,21 @@ long Mutator::prepare_file(const Inode& node) {
         }
         work_->replacement_blocks[slot][block.logical % (4096 / volume_.block_bytes_)] =
             block.block;
+    }
+    if (boundary_page != UINT64_MAX) {
+        // A sub-page block-aligned shrink can release ownership without
+        // staging writes to a surviving sector. Still publish the new layout.
+        unsigned slot = 0;
+        while (slot < work_->replacement_count && work_->replacements[slot].page != boundary_page)
+            ++slot;
+        if (slot == work_->replacement_count) {
+            if (slot == 18)
+                return -TU_E2BIG;
+            work_->replacements[slot].page = boundary_page;
+            for (auto& block : work_->replacement_blocks[slot])
+                block = 0;
+            ++work_->replacement_count;
+        }
     }
     Volume::MappingScratch mapping;
     for (unsigned i = 0; i < work_->replacement_count; ++i) {
@@ -892,19 +907,32 @@ long Mutator::ensure(Inode& node, uint64_t logical, uint32_t& result, bool reser
 
 long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t bytes,
                     uint32_t now, bool reserved, bool synchronous, unsigned reservation_blocks) {
+    if (!source && bytes)
+        return -TU_EINVAL;
+    return edit_file(original, offset, source, bytes, now, reserved, synchronous, reservation_blocks);
+}
+
+long Mutator::reserve(Inode& original, uint64_t offset, size_t bytes, uint32_t now,
+                      unsigned reservation_blocks) {
+    return edit_file(original, offset, nullptr, bytes, now, false, false, reservation_blocks);
+}
+
+long Mutator::edit_file(Inode& original, uint64_t offset, const void* source, size_t bytes,
+                        uint32_t now, bool reserved, bool synchronous, unsigned reservation_blocks) {
     if (auto error = failure())
         return error;
-    if (!mounted_ || active_ || (!source && bytes) || reservation_blocks > 256)
+    if (!mounted_ || active_ || reservation_blocks > 256)
         return -TU_EINVAL;
     if ((original.mode & TU_S_IFMT) != TU_S_IFREG)
         return -TU_EINVAL;
     if (original.flags & ~0xc0u)
         return -TU_ENOTSUP;
-    if (bytes > 16 * volume_.block_bytes_ || offset > INT64_MAX || bytes > INT64_MAX - offset)
+    const auto max_size = volume_.max_file_size();
+    if (bytes > 16 * volume_.block_bytes_ || offset > max_size || bytes > max_size - offset)
         return -TU_EFBIG;
     if (!bytes)
         return 0;
-    if (original.mode & 06000u)
+    if (source && (original.mode & 06000u))
         if (auto error = metadata(original, original.mode & ~06000u, original.uid, original.gid,
                                   original.atime, original.mtime, now))
             return error; // Publish privilege removal before any replacement file data.
@@ -912,7 +940,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
     Inode node = original;
     // An imported file's last allocated block may contain stale bytes after EOF.
     // Exposing a gap must zero those bytes as well as newly allocated blocks.
-    if (offset > node.size && node.size % volume_.block_bytes_) {
+    if ((source ? offset : offset + bytes) > node.size && node.size % volume_.block_bytes_) {
         uint32_t tail;
         if (auto error = volume_.map(node, node.size / volume_.block_bytes_, tail))
             return error;
@@ -951,7 +979,7 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
                                                                        : node.allocation_group;
                 if (auto error = allocate_run(
                         group, run_first, holes, reserved, node.number, reservation_blocks,
-                        offset % volume_.block_bytes_ || bytes % volume_.block_bytes_))
+                        !source || offset % volume_.block_bytes_ || bytes % volume_.block_bytes_))
                     return error;
                 mapped = 0;
                 run_left = holes;
@@ -974,6 +1002,14 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
         const auto amount = bytes - done < volume_.block_bytes_ - within
                                 ? bytes - done
                                 : volume_.block_bytes_ - within;
+        if (!source) {
+            // allocate_run() initialized every byte of a fresh data block. An
+            // already mapped block has nothing to publish for this reservation.
+            if (supplied)
+                work_->pages[staged(physical)].logical = logical;
+            done += amount;
+            continue;
+        }
         if (!within && amount == volume_.block_bytes_) {
             uint8_t* data;
             if (auto error = stage(physical, data, true, false, true))
@@ -987,6 +1023,8 @@ long Mutator::write(Inode& original, uint64_t offset, const void* source, size_t
     }
     if (offset + bytes > node.size)
         node.size = offset + bytes;
+    if (!source && node.size == original.size && node.sectors == original.sectors)
+        return long(bytes);
     node.mode &= ~06000u;
     node.mtime = node.ctime = now;
     if (auto error = store(node))
@@ -1064,7 +1102,8 @@ long Mutator::trim(Inode& node, uint32_t& block, unsigned depth, uint64_t base, 
     return 0;
 }
 
-long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned reclaim_blocks) {
+long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned reclaim_blocks,
+                       bool resident_boundary) {
     if (!reclaim_blocks || reclaim_blocks > 4096)
         return -TU_EINVAL;
     if (auto error = failure())
@@ -1074,7 +1113,7 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned re
     if (original.flags & ~0xc0u)
         return -TU_ENOTSUP;
     const uint64_t n = volume_.block_bytes_ / 4;
-    if (size > (12 + n + n * n + n * n * n) * volume_.block_bytes_ || size > INT64_MAX)
+    if (size > volume_.max_file_size())
         return -TU_EFBIG;
     uint64_t cursor = UINT64_MAX;
     bool again;
@@ -1115,7 +1154,9 @@ long Mutator::truncate(Inode& original, uint64_t size, uint32_t now, unsigned re
         node.mtime = node.ctime = now;
         if (auto error = store(node))
             return error;
-        if (auto error = prepare_file(node))
+        const auto boundary = resident_boundary && size < original.size && size % 4096
+                                  ? size / 4096 : UINT64_MAX;
+        if (auto error = prepare_file(node, boundary))
             return error;
         if (auto error = commit())
             return error;

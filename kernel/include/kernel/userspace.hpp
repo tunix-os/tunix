@@ -12,6 +12,8 @@ struct Files;
 namespace kernel::user {
 /// Borrow the running task's descriptor table for this syscall; kernel workers return null.
 vfs::Files* current_files();
+/// Caller-local allocation ceiling, including when the descriptor table is shared.
+unsigned descriptor_limit(const vfs::Files&);
 bool start();
 void prepare_thread_entry(const thread::Thread& thread);
 void finish_thread_leave();

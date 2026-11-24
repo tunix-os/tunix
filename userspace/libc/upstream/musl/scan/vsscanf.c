@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 #include "scan_impl.h"
+#include "../../../wide_encode.h"
+#include "../../../scan_internal.h"
 
 #define SIZE_hh -2
 #define SIZE_h  -1
@@ -50,13 +52,110 @@ static void *arg_n(va_list ap, unsigned int n)
 	return p;
 }
 
-static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
+static inline unsigned unit(const void* format, size_t at, int wide)
+{
+	return wide ? ((const wchar_t*)format)[at] : ((const unsigned char*)format)[at];
+}
+
+static inline int space(int value, int wide)
+{
+	return value >= 0 && (wide ? iswspace(value) : isspace(value));
+}
+
+struct WideSet {
+	const wchar_t *first, *end;
+	int inverted;
+};
+
+static const wchar_t *wide_set(struct WideSet *set, const wchar_t *text)
+{
+	set->inverted = *text == L'^';
+	text += set->inverted;
+	set->first = text;
+	if (*text == L']') ++text; // A leading right bracket is a member.
+	while (*text && *text != L']') ++text;
+	set->end = text;
+	return *text ? text : NULL;
+}
+
+static int wide_member(const struct WideSet *set, wchar_t value)
+{
+	for (const wchar_t *p=set->first; p<set->end;) {
+		const wchar_t first = *p++;
+		if (set->end-p >= 2 && *p == L'-' && first <= p[1]) {
+			if (value >= first && value <= p[1]) return !set->inverted;
+			p += 2;
+		} else if (value == first) return !set->inverted;
+	}
+	return set->inverted;
+}
+
+static int grow_field(unsigned char **data, size_t *capacity, size_t needed)
+{
+	if (needed <= *capacity) return 1;
+	const size_t next = *capacity > SIZE_MAX / 2 ? needed : 2 * *capacity;
+	const size_t size = next >= needed ? next : needed;
+	void *block = realloc(*data, size);
+	if (!block) return 0;
+	*data = block;
+	*capacity = size;
+	return 1;
+}
+
+// The width counts input scalars. Only the destination byte count can grow by
+// up to four per scalar. Allocation is published on a successful match.
+static int scan_wide_text(ScanInput *f, int conversion, int width, int wide_output,
+                          void *dest, int allocate, const struct WideSet *set, int utf8)
+{
+	const size_t terminator = conversion=='c' ? 0 : wide_output ? sizeof(wchar_t) : 1;
+	unsigned char *data = allocate ? NULL : dest;
+	size_t used = 0, capacity = 0;
+	int value;
+	while ((value = shgetc(f)) >= 0) {
+		if (conversion=='s' && iswspace(value)) break;
+		if (conversion=='[' && !wide_member(set, value)) break;
+		const wchar_t scalar = value;
+		char encoded[4];
+		const int bytes = wide_output ? (int)sizeof(scalar) :
+		    tunix_encode_scalar(encoded, value, utf8);
+		if (bytes < 0) goto failure;
+		if (dest) {
+			if (used > SIZE_MAX-(size_t)bytes-terminator) {
+				errno = EOVERFLOW;
+				goto failure;
+			}
+			if (allocate && !grow_field(&data, &capacity, used+bytes+terminator))
+				goto failure;
+			memcpy(data+used, wide_output ? (const void*)&scalar : encoded, bytes);
+			used += bytes;
+		}
+	}
+	shunget(f);
+	if (f->failed) goto failure;
+	if (!shcnt(f) || (conversion=='c' && shcnt(f)!=(size_t)width)) {
+		if (allocate) free(data);
+		return 0;
+	}
+	if (dest && terminator) memset(data+used, 0, terminator);
+	if (allocate) {
+		if (wide_output) *(wchar_t**)dest = (wchar_t*)data;
+		else *(char**)dest = (char*)data;
+	}
+	return 1;
+
+failure:
+	if (allocate) free(data);
+	return -1;
+}
+
+static inline __attribute__((always_inline)) int
+scan_string(ScanInput *restrict f, const void *restrict fmt, va_list ap, int wide, int utf8)
 {
 	int width;
 	int size;
 	int alloc = 0;
 	int base;
-	const unsigned char *p;
+	size_t p;
 	int c, t;
 	char *s = NULL;
 	wchar_t *wcs = NULL;
@@ -73,27 +172,29 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 
 /* The string cursor is private to this call; it has no stream lock. */
 
-	for (p=(const unsigned char *)fmt; *p; p++) {
+	for (p=0; unit(fmt, p, wide); p++) {
 
 		alloc = 0;
+		unsigned ch = unit(fmt, p, wide);
 
-		if (isspace(*p)) {
-			while (isspace(p[1])) p++;
+		if (space(ch, wide)) {
+			while (space(unit(fmt, p+1, wide), wide)) p++;
 			shlim(f, 0);
-			while (isspace(shgetc(f)));
+			while (space(shgetc(f), wide));
+			if (f->failed) goto input_fail;
 			shunget(f);
 			pos += shcnt(f);
 			continue;
 		}
-		if (*p != '%' || p[1] == '%') {
+		if (ch != '%' || unit(fmt, p+1, wide) == '%') {
 			shlim(f, 0);
-			if (*p == '%') {
+			if (ch == '%') {
 				p++;
-				while (isspace((c=shgetc(f))));
+				while (space((c=shgetc(f)), wide));
 			} else {
 				c = shgetc(f);
 			}
-			if (c!=*p) {
+			if (c!=(int)ch) {
 				shunget(f);
 				if (c<0) goto input_fail;
 				goto match_fail;
@@ -102,20 +203,28 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 			continue;
 		}
 
-		p++;
-		if (*p=='*') {
+		ch = unit(fmt, ++p, wide);
+		if (!ch) goto fmt_fail;
+		if (ch=='*') {
 			dest = 0; p++;
-		} else if (isdigit(*p) && p[1]=='$') {
-			dest = arg_n(ap, *p-'0'); p+=2;
+		} else if (ch-'0'<10 && unit(fmt, p+1, wide)=='$') {
+			if (ch=='0') goto fmt_fail;
+			dest = arg_n(ap, ch-'0'); p+=2;
 		} else {
 			dest = va_arg(ap, void *);
 		}
 
-		for (width=0; isdigit(*p); p++) {
-			width = 10*width + *p - '0';
+		const size_t width_start = p;
+		for (width=0; (ch=unit(fmt, p, wide))-'0'<10; p++) {
+			if (width > (INT_MAX-(int)(ch-'0'))/10) {
+				errno = EOVERFLOW;
+				goto fmt_fail;
+			}
+			width = 10*width + (ch-'0');
 		}
+		if (!width && p!=width_start) goto fmt_fail;
 
-		if (*p=='m') {
+		if (ch=='m') {
 			wcs = 0;
 			s = 0;
 			alloc = !!dest;
@@ -125,44 +234,51 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 		}
 
 		size = SIZE_def;
-		switch (*p++) {
+		switch (unit(fmt, p, wide)) {
 		case 'h':
-			if (*p == 'h') p++, size = SIZE_hh;
+			p++;
+			if (unit(fmt, p, wide) == 'h') p++, size = SIZE_hh;
 			else size = SIZE_h;
 			break;
 		case 'l':
-			if (*p == 'l') p++, size = SIZE_ll;
+			p++;
+			if (unit(fmt, p, wide) == 'l') p++, size = SIZE_ll;
 			else size = SIZE_l;
 			break;
 		case 'j':
+			p++;
 			size = SIZE_ll;
 			break;
 		case 'z':
 		case 't':
+			p++;
 			size = SIZE_l;
 			break;
 		case 'L':
+			p++;
 			size = SIZE_L;
 			break;
+		}
+
+		t = unit(fmt, p, wide);
+		switch (t) {
 		case 'd': case 'i': case 'o': case 'u': case 'x':
 		case 'a': case 'e': case 'f': case 'g':
 		case 'A': case 'E': case 'F': case 'G': case 'X':
 		case 's': case 'c': case '[':
 		case 'S': case 'C':
 		case 'p': case 'n':
-			p--;
 			break;
 		default:
 			goto fmt_fail;
 		}
-
-		t = *p;
 
 		/* C or S */
 		if ((t&0x2f) == 3) {
 			t |= 32;
 			size = SIZE_l;
 		}
+		if (alloc && t!='c' && t!='s' && t!='[') goto fmt_fail;
 
 		switch (t) {
 		case 'c':
@@ -175,7 +291,8 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 			continue;
 		default:
 			shlim(f, 0);
-			while (isspace(shgetc(f)));
+			while (space(shgetc(f), wide));
+			if (f->failed) goto input_fail;
 			shunget(f);
 			pos += shcnt(f);
 		}
@@ -183,6 +300,21 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 		shlim(f, width);
 		if (shgetc(f) < 0) goto input_fail;
 		shunget(f);
+		if (wide && (t=='c' || t=='s' || t=='[')) {
+			struct WideSet set = {0};
+			if (t=='[') {
+				const wchar_t *begin = fmt;
+				const wchar_t *end = wide_set(&set, begin+p+1);
+				if (!end) goto fmt_fail;
+				p = end-begin;
+			}
+			const int result = scan_wide_text(f, t, width, size==SIZE_l, dest, alloc, &set, utf8);
+			if (result < 0) goto input_fail;
+			if (!result) goto match_fail;
+			pos += shcnt(f);
+			if (dest) matches++;
+			continue;
+		}
 
 		switch (t) {
 		case 's':
@@ -200,18 +332,21 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 					scanset[1+' '] = 0;
 				}
 			} else {
-				if (*++p == '^') p++, invert = 1;
+				const unsigned char* pattern = fmt;
+				if (pattern[++p] == '^') p++, invert = 1;
 				else invert = 0;
 				memset(scanset, invert, sizeof scanset);
 				scanset[0] = 0;
-				if (*p == '-') p++, scanset[1+'-'] = 1-invert;
-				else if (*p == ']') p++, scanset[1+']'] = 1-invert;
-				for (; *p != ']'; p++) {
-					if (!*p) goto fmt_fail;
-					if (*p=='-' && p[1] && p[1] != ']')
-						for (c=p++[-1]; c<*p; c++)
+				if (pattern[p] == '-' || pattern[p] == ']')
+					scanset[1+pattern[p++]] = 1-invert;
+				for (; pattern[p] != ']'; p++) {
+					if (!pattern[p]) goto fmt_fail;
+					if (pattern[p]=='-' && pattern[p+1] && pattern[p+1] != ']') {
+						c = pattern[p++-1];
+						for (; c<pattern[p]; c++)
 							scanset[1+c] = 1-invert;
-					scanset[1+*p] = 1-invert;
+					}
+					scanset[1+pattern[p]] = 1-invert;
 				}
 			}
 			wcs = 0;
@@ -287,7 +422,10 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 		case 'i':
 			base = 0;
 		int_common:
+			f->ascii = wide;
 			x = __tunix_intscan(f, base, 0, ULLONG_MAX);
+			f->ascii = 0;
+			if (f->failed) goto input_fail;
 			if (!shcnt(f)) goto match_fail;
 			if (t=='p' && dest) *(void **)dest = (void *)(uintptr_t)x;
 			else store_int(dest, size, x);
@@ -296,7 +434,10 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 		case 'e': case 'E':
 		case 'f': case 'F':
 		case 'g': case 'G':
+			f->ascii = wide;
 			y = __tunix_floatscan(f, size, 0);
+			f->ascii = 0;
+			if (f->failed) goto input_fail;
 			if (!shcnt(f)) goto match_fail;
 			if (dest) switch (size) {
 			case SIZE_def:
@@ -315,6 +456,7 @@ static int scan_string(FILE *restrict f, const char *restrict fmt, va_list ap)
 		pos += shcnt(f);
 		if (dest) matches++;
 	}
+	if (f->failed) goto input_fail;
 	if (0) {
 fmt_fail:
 alloc_fail:
@@ -334,8 +476,8 @@ match_fail:
 /* Tunix string adapter: no allocation or input copies for ordinary fields. */
 int vsscanf(const char *restrict text, const char *restrict format, va_list args)
 {
-    FILE input = {.text = (const unsigned char *)text, .scanning = 1};
-    return scan_string(&input, format, args);
+    ScanInput input = {.text = (const unsigned char *)text, .scanning = 1};
+    return scan_string(&input, format, args, 0, 0);
 }
 
 int sscanf(const char *restrict text, const char *restrict format, ...)
@@ -352,6 +494,65 @@ int sscanf(const char *restrict text, const char *restrict format, ...)
 int __tunix_scan_stream(void *context, int (*get)(void *), void (*put_back)(void *, int),
                         const char *format, va_list args)
 {
-    FILE input = {.scanning = 1, .context = context, .get = get, .put_back = put_back};
-    return scan_string(&input, format, args);
+    ScanInput input = {.scanning = 1, .context = context, .get = get, .put_back = put_back};
+    return scan_string(&input, format, args, 0, 0);
+}
+
+struct WideStream {
+    void *context;
+    int (*get)(void *);
+    int held;
+};
+
+static int get_wstream(void *context)
+{
+    struct WideStream *stream = context;
+    if (stream->held < 0) return stream->get(stream->context);
+    const int value = stream->held;
+    stream->held = -1;
+    return value;
+}
+
+static void unget_wstream(void *context, int value)
+{
+    ((struct WideStream*)context)->held = value;
+}
+
+int __tunix_scan_wstream(void *context, int (*get)(void *), void (*put_back)(void *, int),
+                         const wchar_t *format, int utf8, va_list args)
+{
+    // Peeks between directives stay decoded. Only the final unread scalar
+    // crosses back into FILE pushback, under the caller's stream lock.
+    struct WideStream stream = {context, get, -1};
+    ScanInput input = {.scanning = 1, .context = &stream, .get = get_wstream,
+                       .put_back = unget_wstream};
+    const int result = scan_string(&input, format, args, 1, utf8);
+    if (stream.held >= 0) put_back(context, stream.held);
+    return result;
+}
+
+static int get_wstring(void *context)
+{
+    const wchar_t **text = context;
+    unsigned value = **text;
+    if (!value) return -1;
+    if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        errno = EILSEQ;
+        return -2;
+    }
+    ++*text;
+    return value;
+}
+
+static void unget_wstring(void *context, int value)
+{
+    (void)value;
+    --*(const wchar_t**)context;
+}
+
+int __tunix_scan_wstring(const wchar_t *text, const wchar_t *format, int utf8, va_list args)
+{
+    ScanInput input = {.scanning = 1, .context = &text, .get = get_wstring,
+                       .put_back = unget_wstring};
+    return scan_string(&input, format, args, 1, utf8);
 }

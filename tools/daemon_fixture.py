@@ -13,6 +13,8 @@ import root_image
 def exercise(qmp, serial):
     output = guest_command(qmp, serial, 'sh /tmp/qualify-daemons',
                            '\nrunit restart, Cronie credentials and clock steps passed\r\n')
+    if 'installed timezone data passed' not in output:
+        raise RuntimeError('installed timezone data probe did not pass: ' + output)
     processes = {int(pid): (int(parent), name.rsplit('/', 1)[-1])
                  for pid, parent, name in
                  re.findall(r'^\s*(\d+)\s+(\d+)\s+(\S+)\s*$', output, re.MULTILINE)}
@@ -43,7 +45,8 @@ def main():
         probe = work / 'daemon-probe'
         subprocess.run([args.sdk / 'bin/x86_64-unknown-tunix-cc', '-Wall', '-Wextra', '-Werror',
                         'tests/ports/daemons/probe.c', '-o', probe], check=True)
-        subprocess.run([sys.executable, 'tools/ports.py', 'stage', '--port', 'cronie',
+        subprocess.run([sys.executable, 'tools/ports.py', 'stage',
+                        '--port', 'cronie', '--port', 'tzdata',
                         '--build-dir', work, '--sdk', args.sdk], check=True, close_fds=False)
         # A persisted marker models a disk previously booted with Cronie.
         marker = work / 'stale-marker'

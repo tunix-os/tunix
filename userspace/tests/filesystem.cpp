@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <tunix/sysctl.h>
+#include <tunix/process_info.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -11,6 +12,11 @@
 #include <sys/acl.h>
 #include <sys/prctl.h>
 #include <tunix/capability.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <aio.h>
+#include <unistd.h>
 
 #if TUNIX_EXT2_WRITE_TEST || TUNIX_FAT32_WRITE_TEST
 namespace {
@@ -22,6 +28,16 @@ void mapping_check(bool ok, unsigned line) {
 }
 
 #define MAP_CHECK(x) mapping_check(bool(x), __LINE__)
+
+uint64_t resident_file_test_bytes() {
+    struct tunix_process_query_v2 query{};
+    query.version = TU_PROCESS_INFO_VERSION_2;
+    query.bytes = sizeof(query);
+    query.pid = getpid();
+    MAP_CHECK(!tunix_process_query_v2(&query) && query.count == 1 &&
+              (query.records[0].base.valid & TU_PROCESS_RSS_VALID));
+    return query.records[0].resident_bytes;
+}
 
 uint64_t cache_setting(const char* name, bool write = false, uint64_t value = 0) {
     tunix_sysctl_request request{};
@@ -328,6 +344,315 @@ void check(bool ok, unsigned line) {
 
 #define REQUIRE(x) check(bool(x), __LINE__)
 
+void timezone_file_tests() {
+    // Construct a version 2 file with a 64-bit historical transition and a
+    // recurring footer, independent of the host's zoneinfo database.
+    uint8_t bytes[256]{};
+    memcpy(bytes, "TZif2", 5);
+    constexpr unsigned second = 44;
+    memcpy(bytes + second, "TZif2", 5);
+    bytes[second + 35] = 3;  // Transition count.
+    bytes[second + 39] = 3;  // Local time type count.
+    bytes[second + 43] = 12; // Designation bytes.
+    size_t at = 2 * 44;
+    auto append = [&](uint64_t value, unsigned width) {
+        for (unsigned i = width; i; --i)
+            bytes[at++] = value >> (8 * (i - 1));
+    };
+    constexpr time_t baseline = -2717650800, spring = 1710054000, fall = 1730613600;
+    constexpr time_t changes[]{baseline, spring, fall};
+    for (const auto transition : changes)
+        append(transition, 8);
+    bytes[at++] = 1;
+    bytes[at++] = 2;
+    bytes[at++] = 1;
+    constexpr int offsets[] = {-17762, -18000, -14400};
+    for (unsigned i = 0; i < 3; ++i) {
+        append(uint32_t(offsets[i]), 4);
+        bytes[at++] = i == 2;
+        bytes[at++] = 4 * i;
+    }
+    constexpr char tail[] = "LMT\0EST\0EDT\0\nEST5EDT,M3.2.0,M11.1.0\n";
+    memcpy(bytes + at, tail, sizeof(tail) - 1);
+    at += sizeof(tail) - 1;
+    const char* path = "/mnt/work/tz-file";
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    REQUIRE(fd >= 0 && write(fd, bytes, at) == ssize_t(at) && !close(fd));
+    REQUIRE(!setenv("TZ", ":/mnt/work/tz-file", 1));
+
+    tm value{};
+    const time_t historical = baseline - 3600;
+    REQUIRE(localtime_r(&historical, &value) && value.tm_gmtoff == -17762 &&
+            !strcmp(value.tm_zone, "LMT") && mktime(&value) == historical);
+    REQUIRE(localtime_r(&baseline, &value) && value.tm_gmtoff == -18000 &&
+            !strcmp(value.tm_zone, "EST"));
+    REQUIRE(localtime_r(&spring, &value) && value.tm_isdst && value.tm_hour == 3 &&
+            !strcmp(value.tm_zone, "EDT"));
+    value.tm_hour = 2;
+    value.tm_min = 30;
+    value.tm_isdst = -1;
+    REQUIRE(mktime(&value) == spring + 1800 && value.tm_hour == 3);
+    const time_t repeated = fall - 1800;
+    REQUIRE(localtime_r(&repeated, &value) && value.tm_isdst && mktime(&value) == repeated);
+    value.tm_isdst = 0;
+    REQUIRE(mktime(&value) == repeated + 3600 && value.tm_hour == 1 && !value.tm_isdst);
+    const time_t future = 4118126400; // 2100-07-01, recurring US DST.
+    REQUIRE(localtime_r(&future, &value) && value.tm_isdst && mktime(&value) == future);
+
+    REQUIRE(!unlink(path) && localtime_r(&future, &value)); // Cache is an owned snapshot.
+    const char* bad = "/mnt/work/tz-bad";
+    fd = open(bad, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    bytes[2 * 44 + 3 * 8] = 3; // Invalid transition type.
+    REQUIRE(fd >= 0 && write(fd, bytes, at) == ssize_t(at) && !close(fd));
+    REQUIRE(!setenv("TZ", ":/mnt/work/tz-bad", 1));
+    REQUIRE(!localtime_r(&baseline, &value) && errno == EINVAL && !unlink(bad));
+    REQUIRE(!unsetenv("TZ"));
+    puts("userspace: TZif history, future rules, wall-time conversion and validation passed");
+}
+
+void file_future_locks() {
+    const char* path = "/mnt/work/future-lock";
+    const int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    constexpr size_t page = 4096;
+    REQUIRE(fd >= 0 && write(fd, "Q", 1) == 1 && !ftruncate(fd, page));
+    rlimit original;
+    REQUIRE(!getrlimit(RLIMIT_MEMLOCK, &original));
+    const rlimit small{2 * page, original.rlim_max};
+    REQUIRE(!setrlimit(RLIMIT_MEMLOCK, &small) && !mlockall(MCL_FUTURE));
+    REQUIRE(mmap(nullptr, 2 * page, PROT_READ, MAP_PRIVATE, fd, 0) == MAP_FAILED &&
+            errno == EAGAIN);
+    auto* first = static_cast<char*>(mmap(nullptr, page, PROT_READ, MAP_PRIVATE, fd, 0));
+    auto* second = static_cast<char*>(mmap(nullptr, page, PROT_READ, MAP_SHARED, fd, 0));
+    REQUIRE(first != MAP_FAILED && second != MAP_FAILED && *first == 'Q' && *second == 'Q');
+    REQUIRE(mmap(nullptr, page, PROT_READ, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EAGAIN);
+    REQUIRE(!munmap(first, page) && !munmap(second, page) && !munlockall());
+    REQUIRE(!setrlimit(RLIMIT_MEMLOCK, &original) && !close(fd) && !unlink(path));
+    puts("userspace: ext2 future memory locking and EOF rollback passed");
+}
+
+void file_locked_relayout() {
+    constexpr size_t page = 4096;
+    constexpr size_t pages = 16;
+    const char* path = "/mnt/work/locked-holes";
+    const int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    REQUIRE(fd >= 0 && !ftruncate(fd, pages * page));
+    auto* bytes = static_cast<char*>(mmap(nullptr, pages * page, PROT_READ | PROT_WRITE,
+                                         MAP_SHARED, fd, 0));
+    REQUIRE(bytes != MAP_FAILED && !mlock(bytes, pages * page));
+    (void)resident_file_test_bytes();
+    const auto before = resident_file_test_bytes();
+    for (size_t i = 0; i < pages; ++i) {
+        const auto at = i * page + 17;
+        REQUIRE(pwrite(fd, "A", 1, at) == 1 && !posix_fallocate(fd, at + 2048, 1));
+    }
+    // Sample before touching the aliases again. Refaulting the new bytes
+    // would hide any translation withdrawal during sparse extent allocation.
+    REQUIRE(resident_file_test_bytes() == before);
+    for (size_t i = 0; i < pages; ++i)
+        REQUIRE(bytes[i * page + 17] == 'A' && bytes[i * page + 2065] == 0);
+    const auto boundary = (pages - 1) * page;
+    struct stat full{}, shortened{};
+    REQUIRE(!fstat(fd, &full) && !fstat(fd, &shortened));
+    const auto before_shrink = resident_file_test_bytes();
+    REQUIRE(!ftruncate(fd, boundary + 2048));
+    REQUIRE(resident_file_test_bytes() == before_shrink);
+    REQUIRE(!fstat(fd, &shortened));
+    if (full.st_blksize <= 2048)
+        REQUIRE(shortened.st_blocks < full.st_blocks);
+    REQUIRE(bytes[boundary + 17] == 'A' && bytes[boundary + 2065] == 0);
+    const auto before_growth = resident_file_test_bytes();
+    REQUIRE(!ftruncate(fd, pages * page));
+    REQUIRE(resident_file_test_bytes() == before_growth);
+    REQUIRE(pwrite(fd, "B", 1, boundary + 2065) == 1 && bytes[boundary + 2065] == 'B');
+    REQUIRE(!fsync(fd) && !munlock(bytes, pages * page) && !munmap(bytes, pages * page) &&
+            !close(fd) && !unlink(path));
+    puts("userspace: ext2 locked aliases survive write, allocation and truncate passed");
+}
+
+void file_allocation_tests() {
+    constexpr off_t page = 4096;
+    constexpr off_t marker = 13 * page + 1024;
+    constexpr off_t start = 2 * page + 13;
+    constexpr off_t end = 50 * page - 51;
+    const char* path = "/mnt/work/reserved";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_APPEND, 0600);
+    REQUIRE(fd >= 0);
+    REQUIRE(!ftruncate(fd, marker) && write(fd, "X", 1) == 1);
+    REQUIRE(lseek(fd, 7, SEEK_SET) == 7);
+    auto* data = static_cast<char*>(
+        mmap(nullptr, 14 * page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    REQUIRE(data != MAP_FAILED && data[marker] == 'X' && data[13 * page] == 0);
+    data[marker] = 'Y';
+    struct stat before{}, after{};
+    REQUIRE(!fstat(fd, &before));
+    errno = EDOM;
+    REQUIRE(!posix_fallocate(fd, 13 * page, 1024) && errno == EDOM);
+    REQUIRE(!fstat(fd, &after) && after.st_size == before.st_size && data[marker] == 'Y');
+    REQUIRE(!posix_fallocate(fd, start, end - start));
+    REQUIRE(lseek(fd, 0, SEEK_CUR) == 7);
+    REQUIRE(!fstat(fd, &after) && after.st_size == end);
+    const auto block = after.st_blksize;
+    // Exactly the touched data blocks and one indirect block. The prefix stays sparse.
+    REQUIRE(after.st_blocks == ((end - 1) / block - start / block + 2) * (block / 512));
+    REQUIRE(data[marker] == 'Y' && data[13 * page] == 0 && data[2 * page] == 0);
+    data[start] = 'A';
+    REQUIRE(!posix_fallocate(fd, start, end - start));
+    REQUIRE(data[start] == 'A' && data[marker] == 'Y');
+    REQUIRE(posix_fallocate(fd, -1, 1) == EINVAL && posix_fallocate(fd, 0, 0) == EINVAL);
+    REQUIRE(posix_fallocate(fd, INT64_MAX, 1) == EFBIG);
+    REQUIRE(posix_fallocate(fd, INT64_MAX - 1, 1) == EFBIG);
+    REQUIRE(!msync(data, 14 * page, MS_SYNC) && !munmap(data, 14 * page));
+    REQUIRE(!fsync(fd) && !close(fd));
+    fd = open(path, O_RDONLY);
+    REQUIRE(fd >= 0 && posix_fallocate(fd, 0, 1) == EBADF);
+    REQUIRE(!fstat(fd, &after) && after.st_size == end);
+    char byte = 1;
+    REQUIRE(pread(fd, &byte, 1, 0) == 1 && byte == 0);
+    REQUIRE(pread(fd, &byte, 1, end - 1) == 1 && byte == 0);
+    REQUIRE(!close(fd));
+    int pipefd[2];
+    REQUIRE(!pipe(pipefd) && posix_fallocate(pipefd[1], 0, 1) == ESPIPE);
+    REQUIRE(!close(pipefd[0]) && !close(pipefd[1]));
+    puts("userspace: ext2 POSIX allocation, shared cache and EOF passed");
+}
+
+void asynchronous_file_tests() {
+    const char* path = "/mnt/work/aio";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR | O_APPEND, 0600);
+    REQUIRE(fd >= 0);
+    sigset_t mask{}, saved{};
+    REQUIRE(!sigemptyset(&mask) && !sigaddset(&mask, SIGRTMIN + 2));
+    REQUIRE(!pthread_sigmask(SIG_BLOCK, &mask, &saved));
+    char payload[] = "queued";
+    aiocb first{}, second{}, sync{};
+    first.aio_fildes = fd;
+    first.aio_buf = payload;
+    first.aio_offset = -1; // Appends ignore the control block offset.
+    first.aio_nbytes = 3;
+    first.aio_sigevent.sigev_notify = SIGEV_NONE;
+    second = first;
+    second.aio_buf = payload + 3;
+    second.aio_sigevent.sigev_notify = SIGEV_SIGNAL;
+    second.aio_sigevent.sigev_signo = SIGRTMIN + 2;
+    second.aio_sigevent.sigev_value.sival_int = 413;
+    sync.aio_fildes = fd;
+    sync.aio_sigevent.sigev_notify = SIGEV_NONE;
+
+    REQUIRE(!aio_write(&first) && !aio_write(&second) && !aio_fsync(O_DSYNC, &sync));
+    REQUIRE(!close(fd)); // The worker still owns the original description.
+    fd = open(path, O_RDONLY);
+    REQUIRE(fd >= 0 && aio_cancel(fd, nullptr) == AIO_ALLDONE);
+    const aiocb* list[]{nullptr, &sync};
+    const timespec deadline{5, 0};
+    REQUIRE(!aio_suspend(list, 2, &deadline));
+    REQUIRE(!aio_error(&sync) && aio_return(&sync) == 0);
+    REQUIRE(!aio_error(&first) && aio_return(&first) == 3);
+    REQUIRE(!aio_error(&second) && aio_return(&second) == 3);
+    REQUIRE(aio_return(&second) == -1 && errno == EINVAL);
+    siginfo_t info{};
+    REQUIRE(sigtimedwait(&mask, &info, &deadline) == SIGRTMIN + 2 &&
+            info.si_code == SI_ASYNCIO && info.si_value.sival_int == 413);
+    REQUIRE(!pthread_sigmask(SIG_SETMASK, &saved, nullptr));
+
+    auto* target = static_cast<char*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    REQUIRE(target != MAP_FAILED);
+    first.aio_fildes = fd;
+    first.aio_buf = target;
+    first.aio_offset = 0;
+    first.aio_nbytes = 6;
+    REQUIRE(!aio_read(&first));
+    const auto child = fork();
+    REQUIRE(child >= 0);
+    if (!child) {
+        REQUIRE(aio_error(&first) == -1 && errno == EINVAL);
+        _exit(0);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    list[1] = &first;
+    REQUIRE(!aio_suspend(list, 2, &deadline) && aio_return(&first) == 6);
+    REQUIRE(!memcmp(target, payload, 6) && lseek(fd, 0, SEEK_CUR) == 0);
+    REQUIRE(!mprotect(target, 4096, PROT_READ));
+    REQUIRE(!aio_read(&first) && !aio_suspend(list, 2, &deadline));
+    REQUIRE(aio_error(&first) == EFAULT && aio_return(&first) == -1 && errno == EFAULT);
+    REQUIRE(!munmap(target, 4096));
+
+    // List admission must roll back before publishing any jobs on a duplicate.
+    char digits[96]{};
+    aiocb batch[96]{};
+    aiocb* requests[98]{};
+    aiocb nop{};
+    nop.aio_lio_opcode = LIO_NOP;
+    requests[1] = &nop;
+    for (unsigned i = 0; i < 96; ++i) {
+        batch[i] = first;
+        batch[i].aio_lio_opcode = LIO_READ;
+        batch[i].aio_buf = digits + i;
+        batch[i].aio_offset = i % 6;
+        batch[i].aio_nbytes = 1;
+        requests[i + 2] = &batch[i];
+    }
+    aiocb* duplicates[]{&batch[0], &batch[0]};
+    REQUIRE(lio_listio(LIO_NOWAIT, duplicates, 2, nullptr) == -1 && errno == EBUSY);
+    REQUIRE(aio_error(&batch[0]) == -1 && errno == EINVAL);
+    auto now = [] {
+        timespec stamp{};
+        REQUIRE(!clock_gettime(CLOCK_MONOTONIC, &stamp));
+        return uint64_t(stamp.tv_sec) * 1000000000 + stamp.tv_nsec;
+    };
+    const auto started = now();
+    REQUIRE(!lio_listio(LIO_WAIT, requests, 98, nullptr));
+    for (unsigned i = 0; i < 96; ++i)
+        REQUIRE(!aio_error(&batch[i]) && aio_return(&batch[i]) == 1 &&
+                digits[i] == payload[i % 6]);
+    const auto async_ns = now() - started;
+    const auto serial_start = now();
+    for (unsigned i = 0; i < 96; ++i)
+        REQUIRE(pread(fd, &digits[i], 1, i % 6) == 1 && digits[i] == payload[i % 6]);
+    printf("aio: cached 1-byte reads count=96 list_ns=%llu serial_ns=%llu\n",
+           static_cast<unsigned long long>(async_ns),
+           static_cast<unsigned long long>(now() - serial_start));
+
+    int callback_called = 0;
+    sigevent group{};
+    group.sigev_notify = SIGEV_THREAD;
+    group.sigev_value.sival_ptr = &callback_called;
+    group.sigev_notify_function = [](sigval value) {
+        __atomic_store_n(static_cast<int*>(value.sival_ptr), 1, __ATOMIC_RELEASE);
+    };
+    REQUIRE(!lio_listio(LIO_NOWAIT, requests, 98, &group));
+    const auto canceled = aio_cancel(fd, &batch[95]);
+    REQUIRE(canceled == AIO_CANCELED || canceled == AIO_NOTCANCELED || canceled == AIO_ALLDONE);
+    const timespec tick{0, 1000000};
+    for (unsigned i = 0; i < 5000 && !__atomic_load_n(&callback_called, __ATOMIC_ACQUIRE); ++i)
+        nanosleep(&tick, nullptr);
+    REQUIRE(__atomic_load_n(&callback_called, __ATOMIC_ACQUIRE));
+    for (unsigned i = 0; i < 96; ++i) {
+        if (i == 95 && canceled == AIO_CANCELED)
+            REQUIRE(aio_error(&batch[i]) == ECANCELED &&
+                    aio_return(&batch[i]) == -1 && errno == ECANCELED);
+        else
+            REQUIRE(!aio_error(&batch[i]) && aio_return(&batch[i]) == 1);
+    }
+    const auto replacing = fork();
+    REQUIRE(replacing >= 0);
+    if (!replacing) {
+        char buffer[6];
+        const tunix_aio_request job{0x12345, uintptr_t(buffer), sizeof(buffer), 0, fd,
+                                    TU_AIO_READ, {0, TU_SIGEV_NONE, 0}};
+        REQUIRE(!tunix_syscall6(TU_AIO, TU_AIO_SUBMIT, uintptr_t(&job), 1, 0, 0, 0));
+        execl("/bin/child", "child", "aio-exec", static_cast<char*>(nullptr));
+        _exit(91);
+    }
+    REQUIRE(waitpid(replacing, &status, 0) == replacing && WIFEXITED(status) &&
+            !WEXITSTATUS(status));
+    REQUIRE(!tunix_fd_rights_limit(fd, TU_RIGHT_READ));
+    REQUIRE(aio_read(&first) == -1 && errno == EPERM);
+    REQUIRE(!close(fd) && !unlink(path));
+    puts("userspace: POSIX asynchronous file I/O passed");
+}
+
 struct Appender {
     int fd;
     unsigned id;
@@ -364,7 +689,17 @@ extern "C" void filesystem_tests() {
             REQUIRE(write(fd, block, sizeof(block)) == ssize_t(sizeof(block)));
         }
         REQUIRE(!fsync(fd));
+        REQUIRE(!posix_fadvise(fd, 4096, 16000, POSIX_FADV_WILLNEED));
+        auto* view = static_cast<const unsigned char*>(
+            mmap(nullptr, 8192, PROT_READ, MAP_PRIVATE, fd, 0));
+        REQUIRE(view != MAP_FAILED && !posix_madvise(const_cast<unsigned char*>(view), 8192,
+                                                    POSIX_MADV_WILLNEED));
+        REQUIRE(view[4097] == uint8_t(3 * 4097) &&
+                !munmap(const_cast<unsigned char*>(view), 8192));
+        REQUIRE(!posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL));
         for (unsigned pass = 0; pass < 7; ++pass) {
+            if (pass == 3)
+                REQUIRE(!posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM));
             REQUIRE(pread(fd, block, sizeof(block), pass * sizeof(block)) == ssize_t(sizeof(block)));
             for (unsigned i = 0; i < sizeof(block); ++i) REQUIRE(block[i] == uint8_t(3 * i + pass));
         }
@@ -630,6 +965,11 @@ extern "C" void filesystem_tests() {
     fd = open("/mnt/work/persist", O_CREAT | O_WRONLY, 0644);
     REQUIRE(fd >= 0 && write(fd, "persistent userspace bytes\n", 27) == 27 && !fdatasync(fd) &&
             !close(fd));
+    file_allocation_tests();
+    asynchronous_file_tests();
+    file_future_locks();
+    file_locked_relayout();
+    timezone_file_tests();
     REQUIRE(namespace_race());
     file_mapping_tests();
     file_mapping_pressure_tests();
@@ -741,6 +1081,39 @@ void fat_check(bool ok, unsigned line) {
 }
 
 #define FAT_CHECK(x) fat_check(bool(x), __LINE__)
+
+void fat_locked_relayout() {
+    constexpr size_t page = 4096, total = 16 * page, boundary = total - page;
+    const char* path = "/mnt/work/locked-tail";
+    const int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    FAT_CHECK(fd >= 0 && !ftruncate(fd, boundary + 512));
+    FAT_CHECK(pwrite(fd, "P", 1, boundary + 17) == 1);
+    auto* mapping = static_cast<char*>(mmap(nullptr, total, PROT_READ, MAP_SHARED, fd, 0));
+    FAT_CHECK(mapping != MAP_FAILED && !mlock(mapping, total));
+    (void)resident_file_test_bytes();
+    const auto resident = resident_file_test_bytes();
+
+    // The fixture uses 512-byte clusters. Growth adds sectors to the alias,
+    // shrink releases them, and an extending write claims them again.
+    FAT_CHECK(!ftruncate(fd, boundary + 3500));
+    FAT_CHECK(resident_file_test_bytes() == resident);
+    FAT_CHECK(mapping[boundary + 17] == 'P' && mapping[boundary + 2400] == 0);
+    FAT_CHECK(pwrite(fd, "X", 1, boundary + 2400) == 1);
+    FAT_CHECK(!ftruncate(fd, boundary + 1024));
+    FAT_CHECK(resident_file_test_bytes() == resident);
+    FAT_CHECK(mapping[boundary + 17] == 'P' && mapping[boundary + 2400] == 0);
+    FAT_CHECK(pwrite(fd, "Q", 1, boundary + 2700) == 1);
+    FAT_CHECK(resident_file_test_bytes() == resident);
+    FAT_CHECK(mapping[boundary + 17] == 'P' && mapping[boundary + 2400] == 0 &&
+              mapping[boundary + 2700] == 'Q');
+    const auto before_growth = resident_file_test_bytes();
+    FAT_CHECK(!ftruncate(fd, total + 5 * page));
+    FAT_CHECK(resident_file_test_bytes() == before_growth);
+    FAT_CHECK(!ftruncate(fd, boundary + 2701));
+    FAT_CHECK(resident_file_test_bytes() == before_growth);
+    FAT_CHECK(!fsync(fd) && !munlock(mapping, total) && !munmap(mapping, total) && !close(fd));
+    puts("userspace: FAT32 locked aliases survive truncate and extending writes passed");
+}
 }
 
 extern "C" void fat32_write_tests() {
@@ -774,6 +1147,24 @@ extern "C" void fat32_write_tests() {
     FAT_CHECK(getcwd(cwd, sizeof(cwd)) && !strcmp(cwd, "/mnt/moved/dir"));
     FAT_CHECK(!chdir("/") && !rmdir("/mnt/moved/dir"));
     FAT_CHECK(!rename("/mnt/moved", "/mnt/work"));
+    fd = open("/mnt/work/async.txt", O_CREAT | O_EXCL | O_RDWR | O_APPEND, 0600);
+    FAT_CHECK(fd >= 0);
+    char message[] = "async";
+    aiocb append{}, fence{};
+    append.aio_fildes = fence.aio_fildes = fd;
+    append.aio_buf = message;
+    append.aio_nbytes = sizeof(message);
+    append.aio_offset = -1;
+    append.aio_sigevent.sigev_notify = fence.aio_sigevent.sigev_notify = SIGEV_NONE;
+    const aiocb* list[]{&fence};
+    const timespec deadline{5, 0};
+    FAT_CHECK(!aio_write(&append) && !aio_fsync(O_SYNC, &fence) &&
+              !aio_suspend(list, 1, &deadline));
+    FAT_CHECK(aio_return(&fence) == 0 && aio_return(&append) == sizeof(message));
+    FAT_CHECK(!lseek(fd, 0, SEEK_CUR) && read(fd, bytes, sizeof(message)) == sizeof(message));
+    FAT_CHECK(!memcmp(bytes, message, sizeof(message)) && !close(fd) &&
+              !unlink("/mnt/work/async.txt"));
+    puts("userspace: FAT32 asynchronous append and sync passed");
     FAT_CHECK(link("/mnt/work/persist.txt", "/mnt/alias") == -1 && errno == ENOTSUP);
     FAT_CHECK(symlink("persist.txt", "/mnt/sym") == -1 && errno == ENOTSUP);
     FAT_CHECK(chmod("/mnt/work/persist.txt", 0600) == -1 && errno == ENOTSUP);
@@ -782,6 +1173,7 @@ extern "C" void fat32_write_tests() {
     FAT_CHECK(namespace_race());
     file_mapping_tests();
     file_mapping_pressure_tests();
+    fat_locked_relayout();
     metadata_cache_tests();
     printf("userspace: writable FAT32 names, identity, lifetime and persistence passed\n");
 }

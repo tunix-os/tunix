@@ -19,6 +19,7 @@ struct Process {
     char label[32]{};
     account::Execution execution[x86::max_cpus];
     account::Timeline times[x86::max_cpus];
+    user::CpuTimerWatch cpu_timer_clock;
     unsigned references = 1;
     SpinLock lock;
     thread::Thread* threads = nullptr;
@@ -113,6 +114,7 @@ void execution_begin(Process& p, unsigned cpu, uint64_t now, account::Timeline& 
     thread.change(account::Mode::kernel, now);
     p.execution[cpu].begin(now);
     cpu_execution[cpu].begin(now);
+    user::observe_cpu_timer(p.cpu_timer_clock, true);
 }
 
 void execution_end(Process& p, unsigned cpu, uint64_t now) {
@@ -124,6 +126,31 @@ void execution_end(Process& p, unsigned cpu, uint64_t now) {
     local.times.change(account::Mode::idle, now);
     p.execution[cpu].end(now);
     cpu_execution[cpu].end(now);
+    user::observe_cpu_timer(p.cpu_timer_clock, false);
+}
+
+user::CpuTimerWatch& cpu_timer_watch(Process& process) {
+    return process.cpu_timer_clock;
+}
+
+bool executing_here(const Process& process) {
+    return cpu_accounting[x86::current_cpu().id.value].owner == &process;
+}
+
+bool cpu_timer_sample(const Process& process, uint64_t now, uint64_t& used) {
+    used = 0;
+    const auto count = smp::online_count();
+    for (unsigned cpu = 0; cpu < count; ++cpu) {
+        account::Times shard;
+        if (!process.times[cpu].read(now, shard))
+            return false;
+        if (UINT64_MAX - used < shard.user || UINT64_MAX - used - shard.user < shard.kernel) {
+            used = UINT64_MAX;
+            return true;
+        }
+        used += shard.user + shard.kernel;
+    }
+    return true;
 }
 
 bool cpu_times(unsigned cpu, uint64_t now, account::Times& out) {

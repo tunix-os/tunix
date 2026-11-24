@@ -22,20 +22,22 @@ void* tunix::dispatch::socket_binding(int fd) {
     return cache.binding(socket_index, fd, socket_adapter);
 }
 
-extern "C" long __tunix_service_read(int fd, void* buffer, size_t bytes) {
+extern "C" long __tunix_service_read(int fd, void* buffer, size_t bytes, long syscall) {
     const int saved = errno;
     auto result = tunix::dispatch::loadable(fd, buffer, nullptr, bytes, false);
     if (result.state == tunix::dispatch::State::not_submitted)
         result = cache.invoke(adapters, fd, buffer, nullptr, bytes, false);
     errno = saved;
-    return result.fallback() ? __tunix_native_read(fd, buffer, bytes) : result.value;
+    return result.fallback() ? tunix_syscall6(syscall, fd, uintptr_t(buffer), bytes, 0, 0, 0)
+                             : result.value;
 }
 
-extern "C" long __tunix_service_write(int fd, const void* buffer, size_t bytes) {
+extern "C" long __tunix_service_write(int fd, const void* buffer, size_t bytes, long syscall) {
     const int saved = errno;
     auto result = tunix::dispatch::loadable(fd, nullptr, buffer, bytes, true);
     if (result.state == tunix::dispatch::State::not_submitted)
         result = cache.invoke(adapters, fd, nullptr, buffer, bytes, true);
     errno = saved;
-    return result.fallback() ? __tunix_native_write(fd, buffer, bytes) : result.value;
+    return result.fallback() ? tunix_syscall6(syscall, fd, uintptr_t(buffer), bytes, 0, 0, 0)
+                             : result.value;
 }

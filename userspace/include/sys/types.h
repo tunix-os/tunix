@@ -5,3 +5,4 @@ typedef char* caddr_t;
 typedef int64_t blkcnt_t;
 typedef unsigned useconds_t;
 typedef int64_t suseconds_t;
+typedef uint32_t id_t;

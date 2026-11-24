@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <getopt.h>
 #include "exec_vector.hpp"
+#include "thread_internal.hpp"
 
 extern "C" {
 char* optarg;
@@ -211,6 +212,7 @@ extern "C" int utimes(const char* name, const timeval values[2]) {
 }
 
 extern "C" int vdprintf(int fd, const char* format, va_list args) {
+    tunix::thread::DeferCancellation defer;
     char* text;
     const int length = vasprintf(&text, format, args);
     if (length < 0) return -1;

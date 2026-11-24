@@ -7,6 +7,18 @@
 namespace kernel::ipc {
 namespace {
 constexpr unsigned max_queues = 64, max_messages = 64, max_payload = 4096;
+}
+
+struct PosixQueue;
+struct PosixQueueNotification {
+    PosixQueue* queue;
+    user::Process* owner;
+    vfs::File* description; ///< Compared only while the registering description is live.
+    user::QueuedSignal* signal;
+    bool callback = false;
+    PosixQueueNotification** previous = nullptr;
+    PosixQueueNotification* next = nullptr;
+};
 
 struct Message {
     unsigned length = 0, priority = 0;
@@ -14,12 +26,14 @@ struct Message {
     bool used = false;
 };
 
-struct Queue {
+struct PosixQueue {
     unsigned references = 1;
     uint32_t uid, gid, charge, mode;
     char name[64]{};
     SpinLock lock;
     unsigned capacity, payload, count = 0;
+    unsigned waiting_receivers = 0;
+    PosixQueueNotification* notification = nullptr;
     bool receiving = false;
     int first = -1;
     uint64_t sequence = 0;
@@ -29,7 +43,10 @@ struct Queue {
     Message messages[max_messages];
 };
 
+namespace {
+using Queue = PosixQueue;
 SpinLock registry_lock;
+SpinLock notifications_lock; ///< Process membership, then Queue::lock if both are needed.
 Queue* entries[max_queues];
 unsigned allocated;
 
@@ -82,6 +99,58 @@ void put(Queue& queue) {
     destroy(queue);
 }
 
+void unlink_notification(PosixQueueNotification& notification) {
+    if (!notification.previous)
+        return;
+    *notification.previous = notification.next;
+    if (notification.next)
+        notification.next->previous = notification.previous;
+    notification.previous = nullptr;
+    notification.next = nullptr;
+}
+
+void finish_notification(PosixQueueNotification* notification, bool deliver) {
+    if (!notification)
+        return;
+    if (deliver) {
+        {
+            LockedIrq membership(notifications_lock);
+            unlink_notification(*notification);
+        }
+    }
+    if (notification->callback)
+        user::publish_callback(*notification->owner, notification->signal, deliver);
+    else if (deliver)
+        user::publish_signal(*notification->owner, notification->signal);
+    else
+        user::drop_prepared_signal(notification->signal);
+    user::put(*notification->owner);
+    put(*notification->queue);
+    memory::deallocate(notification);
+}
+
+void cancel_notification(vfs::File& file, user::Process* owner = nullptr,
+                         bool match_description = true) {
+    auto& queue = *static_cast<Queue*>(file.context);
+    PosixQueueNotification* removed = nullptr;
+    {
+        LockedIrq membership(notifications_lock);
+        LockedIrq lock(queue.lock);
+        auto* notification = queue.notification;
+        if (notification && (!match_description || notification->description == &file) &&
+            (!owner || notification->owner == owner)) {
+            removed = notification;
+            queue.notification = nullptr;
+            unlink_notification(*notification);
+        }
+    }
+    finish_notification(removed, false);
+}
+
+void close_last(vfs::File& file) {
+    cancel_notification(file);
+}
+
 void release(vfs::File& file) {
     if (file.context)
         put(*static_cast<Queue*>(file.context));
@@ -108,7 +177,14 @@ PollSource* source(vfs::File& file) {
     return &static_cast<Queue*>(file.context)->events;
 }
 
-const vfs::Operations operations{nullptr, nullptr, nullptr, release, ready, source};
+const vfs::Operations operations{.read = nullptr,
+                                 .write = nullptr,
+                                 .ioctl = nullptr,
+                                 .release = release,
+                                 .ready = ready,
+                                 .source = source,
+                                 .close_last = close_last,
+                                 .mandatory_cloexec = true};
 
 struct Lease {
     vfs::File* file = nullptr;
@@ -388,6 +464,8 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
         uint64_t sequence;
         int selected = -1;
         unsigned length = 0, selected_priority = 0;
+        bool waiting_receiver = false;
+        PosixQueueNotification* fired = nullptr;
         {
             LockedIrq guard(queue.lock);
             if (send && queue.count < queue.capacity) {
@@ -402,6 +480,10 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
                     link = &queue.messages[*link].next;
                 message.next = *link;
                 *link = selected;
+                if (!queue.count && !queue.waiting_receivers) {
+                    fired = queue.notification;
+                    queue.notification = nullptr;
+                }
                 ++queue.count;
                 publish(queue);
             } else if (!send && queue.count && !queue.receiving) {
@@ -413,11 +495,16 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
                 x86::copy_ram(staging, queue.storage + selected * queue.payload, length);
             } else if (__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_NONBLOCK)
                 return -TU_EAGAIN;
+            else if (!send && !queue.count) {
+                ++queue.waiting_receivers;
+                waiting_receiver = true;
+            }
             sequence = __atomic_load_n(&queue.sequence, __ATOMIC_RELAXED);
         }
         if (selected != -1) {
             if (send) {
                 notify(queue);
+                finish_notification(fired, true);
                 return 0;
             }
             const bool success =
@@ -443,6 +530,10 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
             return success ? long(length) : -TU_EFAULT;
         }
         const auto result = wait(queue, sequence, deadline, realtime && timeout);
+        if (waiting_receiver) {
+            LockedIrq guard(queue.lock);
+            --queue.waiting_receivers;
+        }
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         if (result == thread::WaitResult::timed_out)
@@ -451,6 +542,114 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
             return -TU_EIO;
         if (result == thread::WaitResult::invalid)
             return -TU_EINVAL;
+    }
+}
+
+long posix_queue_notify(int fd, uintptr_t address) {
+    Lease lease(fd, TU_RIGHT_POLL);
+    if (lease.error)
+        return lease.error;
+    auto& process = *user::current_task()->process;
+    auto& queue = *static_cast<Queue*>(lease.file->context);
+    if (!address) {
+        cancel_notification(*lease.file, &process, false);
+        return 0;
+    }
+    tunix_sigevent request;
+    if (!user::copy_from(*process.space, &request, address, sizeof(request)))
+        return -TU_EFAULT;
+    const bool callback = request.notify == TU_SIGEV_THREAD;
+    if (callback ? (request.signo || !user::callback_token(request.value)) :
+        request.notify != TU_SIGEV_NONE && (request.notify != TU_SIGEV_SIGNAL ||
+        request.signo < 1 || request.signo > TU_SIGRTMAX))
+        return -TU_EINVAL;
+
+    // Check contention before allocating and again when installing.
+    {
+        LockedIrq lock(queue.lock);
+        if (queue.notification)
+            return -TU_EBUSY;
+    }
+    auto* storage = memory::allocate(sizeof(PosixQueueNotification), alignof(PosixQueueNotification));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* notification =
+        new (storage) PosixQueueNotification{&queue, &process, lease.file, nullptr, callback};
+    if (request.notify != TU_SIGEV_NONE) {
+        const auto credentials = user::credentials(process);
+        const tunix_siginfo_v2 info{{request.signo, -3, 0, 0, {request.value}},
+                                    credentials.user.real, 0};
+        notification->signal = callback ? user::prepare_callback(process, request.value)
+                                        : user::prepare_signal(process, info);
+        if (!notification->signal) {
+            memory::deallocate(notification);
+            return -TU_EAGAIN;
+        }
+    }
+    user::retain(process);
+    __atomic_add_fetch(&queue.references, 1u, __ATOMIC_RELAXED);
+    long result = 0;
+    vfs::File* current = nullptr;
+    {
+        LockedIrq membership(notifications_lock);
+        LockedIrq lock(queue.lock);
+        if (queue.notification)
+            result = -TU_EBUSY;
+        else if (__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE))
+            result = -TU_EBADF;
+        else if (!(result = vfs::get(*process.files, fd, TU_RIGHT_POLL, current)) &&
+                 current != lease.file)
+            result = -TU_EBADF;
+        if (!result) {
+            notification->previous = &process.queue_notifications;
+            notification->next = process.queue_notifications;
+            if (notification->next)
+                notification->next->previous = &notification->next;
+            process.queue_notifications = notification;
+            queue.notification = notification;
+            notification = nullptr;
+        }
+    }
+    if (current)
+        vfs::put(current);
+    if (notification && callback) {
+        // A refused registration remains unpublished. Libc rolls back its
+        // own token on syscall failure, without a retirement notification.
+        notification->callback = false;
+    }
+    finish_notification(notification, false);
+    return result;
+}
+
+long posix_queue_close(int fd) {
+    Lease lease(fd, 0);
+    if (lease.error)
+        return lease.error;
+    auto& process = *user::current_task()->process;
+    const auto result = vfs::close(*process.files, fd);
+    if (!result)
+        cancel_notification(*lease.file, &process);
+    return result;
+}
+
+void retire_posix_queue_notifications(user::Process& process) {
+    for (;;) {
+        PosixQueueNotification* removed = nullptr;
+        {
+            LockedIrq membership(notifications_lock);
+            auto* notification = process.queue_notifications;
+            if (!notification)
+                return;
+            auto& queue = *notification->queue;
+            LockedIrq lock(queue.lock);
+            if (queue.notification == notification) {
+                queue.notification = nullptr;
+                removed = notification;
+            }
+            // A sender may already own the record. It owns the final release.
+            unlink_notification(*notification);
+        }
+        finish_notification(removed, false);
     }
 }
 }

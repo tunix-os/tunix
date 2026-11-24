@@ -6,6 +6,7 @@
 #include <kernel/memory.hpp>
 #include "user_internal.hpp"
 #include <kernel/terminal.hpp>
+#include <kernel/heap.hpp>
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
 #include <tunix/jump.h>
@@ -13,6 +14,16 @@
 #include <new>
 
 namespace kernel::user {
+struct QueuedSignal {
+    tunix_siginfo_v2 info;
+    UserAccount* account;
+    task_resource::Ticket charge;
+    QueuedSignal* next = nullptr;
+    RecycleSignal recycle = nullptr;
+    void* context = nullptr;
+    uint64_t callback_image = 0;
+};
+
 namespace {
 // The only writer of a live task's backing ticket is the running task.
 static bool ensure_shadow_push(Task& task, uintptr_t ssp) {
@@ -36,10 +47,15 @@ constexpr uint64_t bit(int signo) {
 }
 
 constexpr uint64_t unmaskable = bit(TU_SIGKILL) | bit(TU_SIGSTOP);
-constexpr uint64_t supported = (1ull << 31) - 1; // Ordinary signals; realtime queuing is deferred.
+constexpr uint64_t supported = UINT64_MAX;
+
+struct SignalDeliveryFrame {
+    tunix_signal_frame legacy;
+    tunix_siginfo_v2 extended;
+};
 
 bool valid_signal(int signo) {
-    return signo > 0 && signo <= 31;
+    return signo > 0 && signo <= TU_SIGRTMAX;
 }
 
 bool ignored_default(int signo) {
@@ -149,12 +165,13 @@ void publish_job_stop(Process& p) {
             p.parked_tasks == p.live_tasks) {
             p.stop_reported = true;
             p.stop_event = true;
+            ++p.job_event_epoch;
             signo = p.stop_signal;
             notify = true;
         }
     }
     if (notify)
-        send_child_event(p, 5, signo);
+        send_child_event(p, TU_CLD_STOPPED, signo);
 }
 
 void release_signal_frames(Task& task) {
@@ -214,6 +231,263 @@ void wake_interruptible(Process& p) {
     }
 }
 
+namespace {
+void destroy_signal(QueuedSignal& entry) {
+    if (entry.account)
+        release_signal(entry.account);
+    entry.~QueuedSignal();
+    memory::deallocate(&entry);
+}
+
+void finish_signal(QueuedSignal* entry, tunix_siginfo_v2* delivered) {
+    if (!entry)
+        return;
+    entry->next = nullptr;
+    if (!entry->recycle || !entry->recycle(entry->context, entry, delivered))
+        destroy_signal(*entry);
+}
+
+void release_signals(QueuedSignal* first) {
+    while (first) {
+        auto* next = first->next;
+        finish_signal(first, nullptr);
+        first = next;
+    }
+}
+
+void withdraw(SignalQueue& queue, QueuedSignal*& retired) {
+    if (queue.last) {
+        queue.last->next = retired;
+        retired = queue.first;
+        queue = {};
+    }
+}
+
+void append_signal(SignalQueue& queue, QueuedSignal* entry) {
+    if (queue.last)
+        queue.last->next = entry;
+    else
+        queue.first = entry;
+    queue.last = entry;
+}
+
+QueuedSignal* pop_signal(SignalQueue& queue, tunix_siginfo_v2& info) {
+    auto* entry = queue.first;
+    if (!entry)
+        return nullptr;
+    info = entry->info;
+    queue.first = entry->next;
+    entry->next = nullptr;
+    if (!queue.first)
+        queue.last = nullptr;
+    return entry;
+}
+
+/** Caller holds the receiving process's tasks lock. */
+QueuedSignal* take_signal(Task& task, int signo, tunix_siginfo_v2& info) {
+    if (signo < TU_SIGRTMIN) {
+        info = task.info[signo];
+        task.pending &= ~bit(signo);
+        return nullptr;
+    }
+    auto& queue = task.realtime[signo - TU_SIGRTMIN];
+    auto* entry = pop_signal(queue, info);
+    if (!queue.first)
+        task.pending &= ~bit(signo);
+    return entry;
+}
+
+QueuedSignal* take_signal(Process& process, int signo, tunix_siginfo_v2& info) {
+    auto& queue = process.queued[signo];
+    auto* entry = pop_signal(queue, info);
+    if (!entry) {
+        info = process.info[signo];
+        process.coalesced &= ~bit(signo);
+    }
+    if (!queue.first && !(process.coalesced & bit(signo)))
+        process.pending &= ~bit(signo);
+    return entry;
+}
+
+long publish_queued(Process& process, Task* target, QueuedSignal* entry) {
+    const auto signo = entry->info.base.signo;
+    long result = 0;
+    bool wake = false;
+    {
+        LockedIrq publication(process.actions->publication);
+        LockedIrq tasks(process.tasks_lock);
+        if (process.dying ||
+            __atomic_load_n(&process.state, __ATOMIC_ACQUIRE) != State::live ||
+            (target && (target->exiting || target->retiring))) {
+            result = -TU_ESRCH;
+        } else if (process.actions->entries[signo].handler != 1) {
+            const auto index = signo - TU_SIGRTMIN;
+            auto& queue = target ? target->realtime[index] : process.queued[signo];
+            append_signal(queue, entry);
+            (target ? target->pending : process.pending) |= bit(signo);
+            entry = nullptr; // Queue owns the charge.
+            for (auto* task = target ? target : process.tasks; task;
+                 task = target ? nullptr : task->next) {
+                if (task->exiting)
+                    continue;
+                if (task->signal_wait_set & bit(signo)) {
+                    notify_acceptor(*task);
+                    break;
+                }
+                if (task->mask & bit(signo))
+                    continue;
+                __atomic_store_n(&task->thread->interrupt_requested, true, __ATOMIC_RELEASE);
+                if (task->interrupt_wait)
+                    task->interrupt_wait->wake_all();
+                task->thread->sleep_queue.wake_all();
+                thread::notify(*task->thread);
+                wake = true;
+                break;
+            }
+        }
+    }
+    if (wake)
+        process.events.wake_all();
+    release_signals(entry);
+    return result;
+}
+
+long queue_realtime(Process& process, Task* target, const tunix_siginfo_v2& info) {
+    {
+        LockedIrq publication(process.actions->publication);
+        if (process.actions->entries[info.base.signo].handler == 1)
+            return 0;
+    }
+    auto* entry = prepare_signal(process, info);
+    return entry ? publish_queued(process, target, entry) : -TU_EAGAIN;
+}
+}
+
+static QueuedSignal* prepare_record(const tunix_siginfo_v2& info, UserAccount* account) {
+    task_resource::Ticket charge;
+    void* storage = nullptr;
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(QueuedSignal)) == task_resource::Error::none)
+        storage = memory::allocate(sizeof(QueuedSignal), alignof(QueuedSignal));
+    if (!storage) {
+        if (account)
+            release_signal(account);
+        return nullptr;
+    }
+    charge.commit();
+    return new (storage) QueuedSignal{info, account, static_cast<task_resource::Ticket&&>(charge)};
+}
+
+QueuedSignal* prepare_signal(Process& process, const tunix_siginfo_v2& info) {
+    if (!valid_signal(info.base.signo))
+        return nullptr;
+    auto* account = admit_signal(process);
+    return account ? prepare_record(info, account) : nullptr;
+}
+
+QueuedSignal* prepare_callback(Process& process, uint64_t token) {
+    auto* entry = prepare_record({{0, 0, 0, 0, {token}}, 0, 0}, nullptr);
+    if (entry)
+        entry->callback_image = __atomic_load_n(&process.image_epoch, __ATOMIC_ACQUIRE);
+    return entry;
+}
+
+bool try_publish_callback(Process& process, QueuedSignal* entry, bool deliver) {
+    {
+        LockedIrq guard(process.callback_lock);
+        if (__atomic_load_n(&process.dying, __ATOMIC_ACQUIRE) ||
+            entry->callback_image != __atomic_load_n(&process.image_epoch, __ATOMIC_ACQUIRE))
+            return false;
+        if (!deliver)
+            entry->info.base.address |= TU_CALLBACK_WITHDRAWN;
+        append_signal(process.callbacks, entry);
+    }
+    process.callback_ready.wake_one();
+    return true;
+}
+
+void publish_callback(Process& process, QueuedSignal* entry, bool deliver) {
+    if (!try_publish_callback(process, entry, deliver))
+        finish_signal(entry, nullptr);
+}
+
+long callback_event(uint64_t operation) {
+    auto& process = *current_task()->process;
+    if (operation == TU_CALLBACK_WAKE) {
+        {
+            LockedIrq guard(process.callback_lock);
+            process.callback_wake = true;
+        }
+        process.callback_ready.wake_one();
+        return 0;
+    }
+    if (operation != TU_CALLBACK_WAIT)
+        return -TU_EINVAL;
+
+    InterruptWait registration(process.callback_ready);
+    const auto ready = [](void* context) {
+        auto& owner = *static_cast<Process*>(context);
+        LockedIrq guard(owner.callback_lock);
+        return owner.callback_wake || owner.callbacks.first;
+    };
+    for (;;) {
+        tunix_siginfo_v2 info{};
+        QueuedSignal* entry;
+        {
+            LockedIrq guard(process.callback_lock);
+            if (process.callback_wake) {
+                process.callback_wake = false;
+                return 0;
+            }
+            entry = pop_signal(process.callbacks, info);
+        }
+        if (entry) {
+            finish_signal(entry, &info);
+            return long(info.base.address);
+        }
+        if (process.callback_ready.wait(ready, &process, UINT64_MAX, true) !=
+            thread::WaitResult::ready)
+            return -TU_EINTR;
+    }
+}
+
+void retire_callbacks(Process& process) {
+    QueuedSignal* list = nullptr;
+    {
+        LockedIrq guard(process.callback_lock);
+        withdraw(process.callbacks, list);
+        process.callback_wake = false;
+    }
+    release_signals(list);
+}
+
+void drop_prepared_signal(QueuedSignal* entry) {
+    if (entry)
+        destroy_signal(*entry);
+}
+
+void set_signal_recycler(QueuedSignal& entry, RecycleSignal recycle, void* context) {
+    entry.recycle = recycle;
+    entry.context = context;
+}
+
+void retire_signal_queues(Task& task) {
+    QueuedSignal* list = nullptr;
+    for (auto& queue : task.realtime)
+        withdraw(queue, list);
+    release_signals(list);
+}
+
+void retire_signal_queues(Process& process) {
+    QueuedSignal* list = nullptr;
+    {
+        LockedIrq guard(process.tasks_lock);
+        for (auto& queue : process.queued)
+            withdraw(queue, list);
+    }
+    release_signals(list);
+}
+
 // Timers run on the existing deferred consumer: never acquire ActionGuard,
 // allocate, or wake unrelated processes. Publication exclusion serializes the
 // SIG_IGN decision with disposition changes and pending-bit withdrawal.
@@ -226,8 +500,9 @@ void post_alarm(Process& p) {
             __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) ||
             p.actions->entries[TU_SIGALRM].handler == 1)
             return;
-        if (!(p.pending & bit(TU_SIGALRM)))
-            p.info[TU_SIGALRM] = {TU_SIGALRM, 128, 0, 0, 0}; // Kernel-generated ordinary signal.
+        if (!(p.coalesced & bit(TU_SIGALRM)))
+            p.info[TU_SIGALRM] = {{TU_SIGALRM, 128, 0, 0, {0}}, 0, 0};
+        p.coalesced |= bit(TU_SIGALRM);
         p.pending |= bit(TU_SIGALRM);
         for (auto* t = p.tasks; t; t = t->next) {
             if (t->signal_wait_set & bit(TU_SIGALRM)) {
@@ -254,8 +529,9 @@ bool no_zombie(Process& p) {
 
 // Pending ordinary signals coalesce. Dispositions are process resources;
 // masks and synchronous/thread-directed pending signals belong to each task.
-void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target) {
-    if (!valid_signal(signo) || __atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::live)
+static void post_ordinary(Process& p, int signo, const tunix_siginfo_v2& info, Task* target) {
+    if (!valid_signal(signo) || signo >= TU_SIGRTMIN ||
+        __atomic_load_n(&p.state, __ATOMIC_ACQUIRE) != State::live)
         return;
     if (signo == TU_SIGKILL) {
         terminate(p, signo);
@@ -269,15 +545,18 @@ void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target)
             resumed = p.stopped;
             __atomic_store_n(&p.stopped, false, __ATOMIC_RELEASE);
             p.pending &= ~(bit(TU_SIGSTOP) | bit(TU_SIGTSTP) | bit(TU_SIGTTIN) | bit(TU_SIGTTOU));
+            p.coalesced &= ~(bit(TU_SIGSTOP) | bit(TU_SIGTSTP) | bit(TU_SIGTTIN) | bit(TU_SIGTTOU));
             for (auto* t = p.tasks; t; t = t->next)
                 t->pending &=
                     ~(bit(TU_SIGSTOP) | bit(TU_SIGTSTP) | bit(TU_SIGTTIN) | bit(TU_SIGTTOU));
             if (resumed) {
                 p.continue_event = true;
                 p.stop_event = false;
+                ++p.job_event_epoch;
             }
         } else if (stop_default(signo)) {
             p.pending &= ~bit(TU_SIGCONT);
+            p.coalesced &= ~bit(TU_SIGCONT);
             for (auto* t = p.tasks; t; t = t->next)
                 t->pending &= ~bit(TU_SIGCONT);
         }
@@ -291,11 +570,14 @@ void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target)
         const bool ignored = a.handler == 1 || (!a.handler && ignored_default(signo) && eligible);
         if (!ignored) {
             if (target) {
+                if (!(target->pending & bit(signo)))
+                    target->info[signo] = info;
                 target->pending |= bit(signo);
-                target->info[signo] = info;
             } else {
+                if (!(p.coalesced & bit(signo)))
+                    p.info[signo] = info;
+                p.coalesced |= bit(signo);
                 p.pending |= bit(signo);
-                p.info[signo] = info;
             }
             for (auto* t = p.tasks; t; t = t->next) {
                 if (target && target != t)
@@ -313,7 +595,27 @@ void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target)
     }
     wake_interruptible(p);
     if (resumed)
-        send_child_event(p, 6, TU_SIGCONT);
+        send_child_event(p, TU_CLD_CONTINUED, TU_SIGCONT);
+}
+
+void post_signal(Process& p, int signo, const tunix_siginfo& info, Task* target) {
+    const tunix_siginfo_v2 extended{info, signo == TU_SIGCHLD ? uint32_t(info.uid) : 0, 0};
+    if (signo >= TU_SIGRTMIN && signo <= TU_SIGRTMAX)
+        (void)queue_realtime(p, target, extended);
+    else
+        post_ordinary(p, signo, extended, target);
+}
+
+void publish_signal(Process& process, QueuedSignal* entry) {
+    if (!entry)
+        return;
+    const auto signo = entry->info.base.signo;
+    if (signo == TU_SIGKILL || signo == TU_SIGCONT || stop_default(signo) ||
+        ignored_default(signo)) {
+        post_ordinary(process, signo, entry->info, nullptr);
+        finish_signal(entry, nullptr);
+    } else
+        (void)publish_queued(process, nullptr, entry);
 }
 
 long signal_action(int signo, uintptr_t address, uintptr_t previous) {
@@ -322,7 +624,7 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
     auto& p = *current_task()->process;
     tunix_sigaction replacement{};
     constexpr uint64_t flags = TU_SA_NOCLDSTOP | TU_SA_NOCLDWAIT | TU_SA_SIGINFO | TU_SA_RESTART |
-                               TU_SA_NODEFER | TU_SA_RESETHAND | TU_SA_ONSTACK;
+                               TU_SA_NODEFER | TU_SA_RESETHAND | TU_SA_ONSTACK | TU_SA_INFO_V2;
     if (address) {
         if (!copy_from(*p.space, &replacement, address, sizeof(replacement)))
             return -TU_EFAULT;
@@ -332,6 +634,7 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
             return -TU_EINVAL;
         replacement.mask &= ~unmaskable;
     }
+    QueuedSignal* retired = nullptr;
     {
         ActionGuard guard(p.actions->lock);
         const auto old = p.actions->entries[signo];
@@ -343,11 +646,17 @@ long signal_action(int signo, uintptr_t address, uintptr_t previous) {
             if (replacement.handler == 1 || (!replacement.handler && ignored_default(signo))) {
                 LockedIrq guard(p.tasks_lock);
                 p.pending &= ~bit(signo);
-                for (auto* t = p.tasks; t; t = t->next)
+                p.coalesced &= ~bit(signo);
+                withdraw(p.queued[signo], retired);
+                for (auto* t = p.tasks; t; t = t->next) {
                     t->pending &= ~bit(signo);
+                    if (signo >= TU_SIGRTMIN)
+                        withdraw(t->realtime[signo - TU_SIGRTMIN], retired);
+                }
             }
         }
     }
+    release_signals(retired);
     if (address) {
         if (signo == TU_SIGCHLD && no_zombie(p))
             discard_child_statuses(p);
@@ -424,7 +733,9 @@ long signal_altstack(uintptr_t sp, uintptr_t input, uintptr_t output) {
     return 0;
 }
 
-long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout) {
+long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout, size_t info_bytes) {
+    if (info_bytes && info_bytes != sizeof(tunix_siginfo_v2))
+        return -TU_EINVAL;
     auto& task = *current_task();
     auto& process = *task.process;
     uint64_t selected;
@@ -449,17 +760,16 @@ long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout) {
 
     thread::WaitQueue queue;
     InterruptWait registration(queue);
-    tunix_siginfo info{};
+    tunix_siginfo_v2 info{};
+    QueuedSignal* retired = nullptr;
     auto waited = thread::WaitResult::ready;
     for (;;) {
         {
             LockedIrq guard(process.tasks_lock);
-            // Prefer a thread-directed instance over a process-directed one.
-            auto& pending = (task.pending & selected) ? task.pending : process.pending;
-            if (const auto ready = pending & selected) {
+            if (const auto ready = (task.pending | process.pending) & selected) {
                 const int signo = __builtin_ctzll(ready) + 1;
-                info = &pending == &task.pending ? task.info[signo] : process.info[signo];
-                pending &= ~bit(signo);
+                retired = task.pending & bit(signo) ? take_signal(task, signo, info)
+                                                    : take_signal(process, signo, info);
                 task.signal_wait_set = 0;
                 if (process.pending & selected)
                     for (auto* peer = process.tasks; peer; peer = peer->next) {
@@ -484,12 +794,14 @@ long signal_accept(uintptr_t mask, uintptr_t output, uintptr_t timeout) {
                 return __atomic_load_n(&task.signal_wait_notified, __ATOMIC_ACQUIRE);
             }, &task, deadline, true);
     }
+    finish_signal(retired, &info);
     if (waited != thread::WaitResult::ready)
         return waited == thread::WaitResult::timed_out ? -TU_EAGAIN
              : waited == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EINVAL;
-    if (output && !copy_to(*process.space, output, &info, sizeof(info)))
+    const auto bytes = info_bytes ? sizeof(info) : sizeof(info.base);
+    if (output && !copy_to(*process.space, output, &info, bytes))
         return -TU_EFAULT;
-    return info.signo;
+    return info.base.signo;
 }
 
 long signal_wait_mask(uintptr_t address) {
@@ -547,12 +859,21 @@ long signal_suspend(uintptr_t address, bool pause) {
 }
 
 long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
-    if (signo < 0 || signo > 31)
+    if (signo < 0 || signo > TU_SIGRTMAX)
         return -TU_EINVAL;
     auto& caller = *current_task();
     if (capability_mode(*caller.process) && pid != caller.process->pid)
         return -TU_EPERM;
     const auto authority = credentials(*caller.process);
+    const tunix_siginfo_v2 info{{signo, tid ? -6 : 0, caller.process->pid, 0, {0}},
+                                authority.user.real, 0};
+    const auto send = [&](Process& target) -> long {
+        if (signo >= TU_SIGRTMIN)
+            return queue_realtime(target, nullptr, info);
+        if (signo)
+            post_ordinary(target, signo, info, nullptr);
+        return 0;
+    };
     if (tid) {
         auto* target = lookup_task(pid, tid, incarnation);
         if (!target)
@@ -562,6 +883,11 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
             !(signo == TU_SIGCONT && same_session(*caller.process, *p))) {
             put_task(*target);
             return -TU_EPERM;
+        }
+        if (signo >= TU_SIGRTMIN) {
+            const auto result = queue_realtime(*p, target, info);
+            put_task(*target);
+            return result;
         }
         // Pin the target membership while choosing the thread. Posting normally
         // takes tasks_lock itself, so place thread-directed pending state here.
@@ -576,8 +902,9 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
                     a.handler != 1 &&
                     (a.handler || !ignored_default(signo) ||
                      (__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))) {
+                    if (!(t->pending & bit(signo)))
+                        t->info[signo] = info;
                     t->pending |= bit(signo);
-                    t->info[signo] = {signo, -6, caller.process->pid, 0, 0};
                     if (t->signal_wait_set & bit(signo))
                         notify_acceptor(*t);
                     else if (!(__atomic_load_n(&t->mask, __ATOMIC_ACQUIRE) & bit(signo)))
@@ -603,13 +930,13 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
             put(*p);
             return -TU_EPERM;
         }
-        if (signo)
-            post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});
+        const auto result = send(*p);
         put(*p);
-        return 0;
+        return result;
     }
     // Group delivery succeeds when at least one selected target is permitted.
     bool found = false, allowed = false;
+    long failed = 0;
     if (pid == INT32_MIN)
         return -TU_ESRCH;
     ProcessCursor cursor(pid == 0    ? __atomic_load_n(&caller.process->group, __ATOMIC_ACQUIRE)
@@ -627,14 +954,41 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
             found = true;
             if (p == caller.process || authority.may_signal(credentials(*p)) ||
                 (signo == TU_SIGCONT && same_session(*caller.process, *p))) {
-                allowed = true;
-                if (signo)
-                    post_signal(*p, signo, {signo, 0, caller.process->pid, 0, 0});
+                if (auto result = send(*p))
+                    failed = result;
+                else
+                    allowed = true;
             }
         }
         put(*p);
     }
-    return allowed ? 0 : found ? -TU_EPERM : -TU_ESRCH;
+    return allowed ? 0 : failed ? failed : found ? -TU_EPERM : -TU_ESRCH;
+}
+
+long signal_queue(int32_t pid, int signo, uint64_t payload) {
+    if (pid <= 0 || signo < 0 || signo > TU_SIGRTMAX)
+        return -TU_EINVAL;
+    if (!signo)
+        return signal_send(pid, 0);
+    auto& caller = *current_task()->process;
+    if (capability_mode(caller) && pid != caller.pid)
+        return -TU_EPERM;
+    auto* target = lookup(pid);
+    if (!target)
+        return -TU_ESRCH;
+    const auto authority = credentials(caller);
+    if (target != &caller && !authority.may_signal(credentials(*target))) {
+        put(*target);
+        return -TU_EPERM;
+    }
+    const tunix_siginfo_v2 info{{signo, -1, caller.pid, 0, {payload}}, authority.user.real, 0};
+    long result = 0;
+    if (signo >= TU_SIGRTMIN)
+        result = queue_realtime(*target, nullptr, info);
+    else
+        post_ordinary(*target, signo, info, nullptr);
+    put(*target);
+    return result;
 }
 
 long thread_signal(uintptr_t address, int signo) {
@@ -650,6 +1004,60 @@ long thread_signal(uintptr_t address, int signo) {
     if (target.process_generation != process.identity.generation)
         return -TU_ESRCH;
     return signal_send(target.pid, signo, target.tid, target.thread_incarnation);
+}
+
+long thread_cancel(uintptr_t address) {
+    auto& process = *current_task()->process;
+    tunix_clock_target identity;
+    if (!copy_from(*process.space, &identity, address, sizeof(identity)))
+        return -TU_EFAULT;
+    if (identity.pid != process.pid)
+        return -TU_EPERM;
+    if (identity.process_generation != process.identity.generation ||
+        identity.tid <= 0 || !identity.thread_incarnation)
+        return -TU_ESRCH;
+    auto* task = lookup_task(identity.pid, identity.tid, identity.thread_incarnation);
+    if (!task)
+        return -TU_ESRCH;
+    bool live, interrupted = false;
+    {
+        LockedIrq guard(process.tasks_lock);
+        live = !task->exiting && !task->retiring;
+        constexpr auto interruptible = Task::cancel_active | Task::cancel_async;
+        if (live && (__atomic_fetch_or(&task->cancellation, Task::cancel_pending,
+                                       __ATOMIC_ACQ_REL) & interruptible)) {
+            interrupted = true;
+            __atomic_store_n(&task->thread->interrupt_requested, true, __ATOMIC_RELEASE);
+            if (task->interrupt_wait)
+                task->interrupt_wait->wake_all();
+            task->thread->sleep_queue.wake_all();
+            thread::notify(*task->thread);
+        }
+    }
+    if (interrupted)
+        process.events.wake_all();
+    put_task(*task);
+    return live ? 0 : -TU_ESRCH;
+}
+
+long cancel_mode(uintptr_t entry) {
+    auto& task = *current_task();
+    if (entry && !executable(*task.process->space, entry))
+        return -TU_EINVAL;
+    task.cancel_entry = entry;
+    if (entry)
+        __atomic_fetch_or(&task.cancellation, Task::cancel_async, __ATOMIC_RELEASE);
+    else
+        __atomic_fetch_and(&task.cancellation, ~Task::cancel_async, __ATOMIC_RELEASE);
+    return 0;
+}
+
+void signal_cancel_wait(Task& task) {
+    LockedIrq guard(task.process->tasks_lock);
+    if (!task.suspended_mask && !task.wait_mask)
+        return;
+    __atomic_store_n(&task.mask, task.previous_mask, __ATOMIC_RELEASE);
+    task.suspended_mask = task.wait_mask = false;
 }
 
 // The current task exclusively owns its signal frames and shadow reservation.
@@ -742,6 +1150,8 @@ long signal_return(x86::InterruptFrame& frame) {
 void deliver_signals(x86::InterruptFrame& frame) {
     auto& task = *current_task();
     auto& p = *task.process;
+    if (task.robust_head)
+        robust_return(task, frame);
     for (;;) {
         if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) ||
             __atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE))
@@ -772,7 +1182,8 @@ void deliver_signals(x86::InterruptFrame& frame) {
             continue;
         }
         int signo = 0;
-        tunix_siginfo info{};
+        tunix_siginfo_v2 info{};
+        QueuedSignal* retired = nullptr;
         {
             LockedIrq guard(p.tasks_lock);
             // A sibling may have initiated a process stop/exit after our outer
@@ -782,18 +1193,24 @@ void deliver_signals(x86::InterruptFrame& frame) {
             if (p.stopped || p.dying || task.terminate)
                 continue;
             __atomic_store_n(&task.thread->interrupt_requested, false, __ATOMIC_RELEASE);
+            constexpr auto async_request = Task::cancel_pending | Task::cancel_async;
+            if ((__atomic_load_n(&task.cancellation, __ATOMIC_ACQUIRE) & async_request) ==
+                async_request) {
+                // The entry never returns to the interrupted frame. Preserve
+                // its ordinary stack and SSP for the libc cleanup chain.
+                frame.rip = task.cancel_entry;
+                task.cancel_entry = 0;
+                __atomic_fetch_and(&task.cancellation, ~Task::cancel_async, __ATOMIC_RELEASE);
+                return;
+            }
             const auto pending = (task.pending | p.pending) & ~task.mask;
             if (pending) {
                 signo = __builtin_ctzll(pending) + 1;
-                if (task.pending & bit(signo)) {
-                    task.pending &= ~bit(signo);
-                    info = task.info[signo];
-                } else {
-                    p.pending &= ~bit(signo);
-                    info = p.info[signo];
-                }
+                retired = task.pending & bit(signo) ? take_signal(task, signo, info)
+                                                    : take_signal(p, signo, info);
             }
         }
+        finish_signal(retired, &info);
         if (!signo) {
             // Another eligible thread may have consumed a process-directed
             // signal. Sigsuspend still waits until this task catches a signal.
@@ -837,6 +1254,7 @@ void deliver_signals(x86::InterruptFrame& frame) {
         task.terminal_retry = false;
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
             (terminal_retry || task.syscall_number == TU_WAITPID ||
+             task.syscall_number == TU_WAITID ||
              task.syscall_number == TU_FUTEX || task.syscall_number == TU_IRQ_WAIT ||
              task.syscall_number == TU_READ || task.syscall_number == TU_WRITE ||
              task.syscall_number == TU_READV || task.syscall_number == TU_WRITEV ||
@@ -845,7 +1263,8 @@ void deliver_signals(x86::InterruptFrame& frame) {
              task.syscall_number == TU_SENDMSG || task.syscall_number == TU_RECVMSG ||
              task.syscall_number == TU_SERVICE_ACCEPT ||
              task.syscall_number == TU_SERVICE_CONNECT)) {
-            frame.rax = task.syscall_number;
+            frame.rax = task.syscall_number |
+                        (task.syscall_cancel_point ? TU_SYSCALL_CANCEL_POINT : 0);
             frame.rip -= 2; // Retry the two-byte SYSCALL after sigreturn.
         }
         auto* allocated = allocate_signal_frame(task);
@@ -873,20 +1292,25 @@ void deliver_signals(x86::InterruptFrame& frame) {
         const auto top = start_alternate ? task.alternate_stack + task.alternate_stack_size
                                          : frame.rsp;
         const auto base = on_alternate || start_alternate ? task.alternate_stack : bottom;
-        if (top - base < 128 + sizeof(tunix_signal_frame) + 15 + 8) {
+        const bool extended = a.flags & TU_SA_INFO_V2;
+        const auto bytes = extended ? sizeof(SignalDeliveryFrame) : sizeof(tunix_signal_frame);
+        if (top - base < 128 + bytes + 15 + 8) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
-        save.address = ((top - 128 - sizeof(tunix_signal_frame)) & ~uintptr_t(15)) - 8;
-        tunix_signal_frame signal_frame{};
+        save.address = ((top - 128 - bytes) & ~uintptr_t(15)) - 8;
+        SignalDeliveryFrame user_frame{};
+        auto& signal_frame = user_frame.legacy;
         signal_frame.return_address = a.restorer;
-        signal_frame.info = info;
+        signal_frame.info = info.base;
+        if (extended)
+            user_frame.extended = info;
         auto* destination = reinterpret_cast<uint8_t*>(&signal_frame.context);
         const auto* source = reinterpret_cast<const uint8_t*>(&frame);
         for (size_t i = 0; i < offsetof(tunix_context, signal_mask); ++i)
             destination[i] = source[offsetof(x86::InterruptFrame, r15) + i];
         signal_frame.context.signal_mask = save.mask;
-        if (!copy_to(*p.space, save.address, &signal_frame, sizeof(signal_frame))) {
+        if (!copy_to(*p.space, save.address, &user_frame, bytes)) {
             terminate(p, TU_SIGSEGV);
             continue;
         }
@@ -903,7 +1327,8 @@ void deliver_signals(x86::InterruptFrame& frame) {
         frame.rsp = save.address;
         frame.rip = a.handler;
         frame.rdi = signo;
-        frame.rsi = save.address + offsetof(tunix_signal_frame, info);
+        frame.rsi = save.address + (extended ? offsetof(SignalDeliveryFrame, extended)
+                                            : offsetof(tunix_signal_frame, info));
         frame.rdx = save.address + offsetof(tunix_signal_frame, context);
         frame.rflags &= ~((1ull << 8) | (1ull << 10)); // TF/DF are restored by sigreturn.
         return;

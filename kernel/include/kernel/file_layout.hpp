@@ -32,11 +32,20 @@ struct Layout {
             __builtin_memset(out + cursor, 0, 4096 - cursor);
     }
 
+    /// Keep each sector of other mapped to the same logical byte offset.
+    /// Additions can fill holes without withdrawing a resident translation.
+    bool preserves_storage(const Layout& other, unsigned prefix = 4096) const {
+        return compare_storage(other, prefix, false);
+    }
+
     /// Compare sector ownership, independent of how adjacent extents are merged.
-    bool same_storage(const Layout& other) const {
+    bool same_storage(const Layout& other) const { return compare_storage(other, 4096, true); }
+
+private:
+    bool compare_storage(const Layout& other, unsigned prefix, bool exact) const {
         if (!valid() || !other.valid())
             return false;
-        for (unsigned offset = 0; offset < 4096; offset += 512) {
+        for (unsigned offset = 0; offset < prefix; offset += 512) {
             uint64_t left = UINT64_MAX, right = UINT64_MAX;
             for (unsigned i = 0; i < count; ++i)
                 if (offset >= extents[i].offset && offset - extents[i].offset < extents[i].bytes)
@@ -45,12 +54,13 @@ struct Layout {
                 if (offset >= other.extents[i].offset &&
                     offset - other.extents[i].offset < other.extents[i].bytes)
                     right = other.extents[i].disk + offset - other.extents[i].offset;
-            if (left != right)
+            if (left != right && (exact || right != UINT64_MAX))
                 return false;
         }
         return true;
     }
 
+public:
     /// Reject overlapping logical slices, duplicate physical blocks and overflow
     /// before publishing any ownership mask. Holes and fragmented extents are valid.
     bool valid() const {

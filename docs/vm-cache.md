@@ -332,6 +332,16 @@ source context. Low-residency admission may drop speculation; demand reads still
 make progress. Completed bytes populate canonical frames directly, but driver
 DMA staging and gather/scatter copies remain; this is not zero-copy DMA.
 
+On ext2, `posix_fadvise` stores sequential or random advice on the open-file
+description. Sequential reads can start a speculative window immediately,
+and random reads skip speculation while retaining batched demand fills.
+`WILLNEED` submits one best-effort window through the same generation-checked
+worker and requires read authority. `DONTNEED` and `NOREUSE` preserve normal
+cache aging. `posix_madvise` validates its complete mapped range.
+`POSIX_MADV_WILLNEED` passes readable file mappings to the same worker without
+retaining a VM topology lock. The other memory hints preserve the existing fault
+and reclaim policy, including the contents of private dirty pages.
+
 Queued logical reads carry a mapping generation. The worker tries filesystem
 lifecycle/inode admission and the domain gate without waiting, then rechecks
 generation and EOF. Active reads hold that proof until all accepted requests
@@ -527,6 +537,29 @@ bounded range warming with single-page demand fallback. Growth and hole filling
 retire only affected layouts, including a former EOF tail exposed by sparse
 extension. Earlier pages remain resident. Failed preparation can retire a prefix
 but does not discard dirty bytes or allocate storage.
+
+Ext2 `posix_fallocate` uses the regular inode writer and stages only missing
+filesystem blocks. Fresh blocks are zeroed before publication. The former EOF
+tail is preserved through the visible bytes and zeroed where growth exposes it.
+The write workspace sets a transaction size, so large requests use multiple
+edits. A later error can leave earlier reservations and EOF growth committed.
+Success covers the whole requested range and does not move the file offset.
+
+An ext2 edit can publish an updated resident layout without dropping its
+canonical frame. Preparation reserves inactive physical ownership records,
+validates that surviving sectors stay at their old offsets and drains old write
+snapshots. A partial-page shrink can release sectors beyond the new EOF after
+their physical cache shadows drain. Only relayout publication needs the
+exclusive cache-domain gate. Commit copies new contents into the current frame
+and changes the physical ownership records under the publication lease. On
+preparation failure the original boundary bytes, aliases and mappings remain
+authoritative.
+
+FAT32 uses the same replacement operation for the resident page at a changed
+EOF. It stages the new layout from the edited cluster chain and preserves the
+fresh-data fence before publishing that layout alongside the FAT and directory
+changes. The operation also covers extension by write. Cold EOF pages need no
+replacement.
 
 The caller copies input before admission, performs its transactional backend
 edit, and publishes only committed size/bytes. Ext2 stages complete filesystem

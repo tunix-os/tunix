@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include "wait_internal.hpp"
+#include "thread_internal.hpp"
 
 extern "C" int __tunix_environment_path(char*, size_t);
 
@@ -104,6 +105,7 @@ int private_fd(int fd, const posix_spawn_file_actions_t* actions) {
 int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_actions_t* actions,
           const posix_spawnattr_t* attributes, char* const argv[], char* const envp[]) {
     SavedErrno saved;
+    tunix::thread::DeferCancellation defer;
     if (!file || !argv || !envp)
         return EINVAL;
     const posix_spawnattr_t attr = attributes ? *attributes : posix_spawnattr_t{};
@@ -294,7 +296,28 @@ void __tunix_system_postfork(long result) {
         system_lock.unlock();
 }
 
+struct SystemWait {
+    sigset_t previous;
+    pid_t child;
+};
+
+static void finish_system(void* argument) {
+    const auto& wait = *static_cast<const SystemWait*>(argument);
+    if (wait.child > 0) {
+        kill(wait.child, SIGKILL);
+        while (waitpid(wait.child, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+    system_lock.lock();
+    if (!--system_users) {
+        sigaction(SIGINT, &system_int, nullptr);
+        sigaction(SIGQUIT, &system_quit, nullptr);
+    }
+    system_lock.unlock();
+    pthread_sigmask(SIG_SETMASK, &wait.previous, nullptr);
+}
+
 int system(const char* command) {
+    pthread_testcancel();
     if (!command)
         return !access("/bin/sh", X_OK);
     sigset_t block = 0, previous = 0, defaults = 0;
@@ -340,19 +363,16 @@ int system(const char* command) {
     error = posix_spawn(&child, "/bin/sh", nullptr, &attributes, arguments, environ);
     posix_spawnattr_destroy(&attributes);
     int status = -1;
+    SystemWait wait{previous, error ? 0 : child};
+    pthread_cleanup_push(finish_system, &wait);
     if (!error) {
         pid_t result;
         do result = waitpid(child, &status, 0); while (result < 0 && errno == EINTR);
         if (result < 0) { error = errno; status = -1; }
+        wait.child = 0;
     } else if (error == ENOENT || error == ENOEXEC || error == EACCES)
         status = 127 << 8;
-    system_lock.lock();
-    if (!--system_users) {
-        sigaction(SIGINT, &system_int, nullptr);
-        sigaction(SIGQUIT, &system_quit, nullptr);
-    }
-    system_lock.unlock();
-    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    pthread_cleanup_pop(1);
     if (error) errno = error;
     return status;
 }

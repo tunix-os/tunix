@@ -34,6 +34,21 @@ enum tunix_syscall {
     TU_EVENT_SET_WAIT = 567,
     TU_SIGALTSTACK = 568,
     TU_CLOCK_NANOSLEEP = 569,
+    TU_WAITID = 570,
+    TU_THREAD_CANCEL = 571,
+    TU_ROBUST_REGISTER = 572,
+    TU_ROBUST_UNLOCK = 573,
+    TU_FADVISE = 574,
+    TU_POSIX_MADVISE = 575,
+    TU_SIGQUEUE = 576,
+    TU_MQ_NOTIFY = 577,
+    TU_MQ_CLOSE = 578,
+    TU_POSIX_TIMER = 579,
+    TU_FALLOCATE = 580, /* fd, offset, length; reserves writable regular-file storage. */
+    TU_MEMORY_LOCK = 581, /* operation, address/flags, length */
+    TU_CALLBACK_EVENT = 582, /* Process-local SIGEV_THREAD token wait or wake. */
+    TU_CANCEL_MODE = 583, /* Current task's nonreturning async cancellation entry, or zero. */
+    TU_AIO = 584, /* Image-local POSIX asynchronous file requests. */
     TU_COMPATIBILITY = 553,
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
@@ -267,7 +282,9 @@ enum tunix_errno {
     TU_EALREADY = 114,
     TU_ESTALE = 116,
     TU_ENODATA = 61,
-    TU_ECANCELED = 125
+    TU_ECANCELED = 125,
+    TU_EOWNERDEAD = 130,
+    TU_ENOTRECOVERABLE = 131
 };
 
 enum tunix_clone_flag {
@@ -282,7 +299,27 @@ enum tunix_clone_flag {
     TU_CLONE_CHILD_SETTID = 0x1000000
 };
 
-enum { TU_WNOHANG = 1, TU_WUNTRACED = 2, TU_WCONTINUED = 8 };
+/* Libc can opt an interruptible call into deferred thread cancellation. */
+#define TU_SYSCALL_CANCEL_POINT (1u << 30)
+
+#define TU_FADV_NORMAL 0
+#define TU_FADV_RANDOM 1
+#define TU_FADV_SEQUENTIAL 2
+#define TU_FADV_WILLNEED 3
+#define TU_FADV_DONTNEED 4
+#define TU_FADV_NOREUSE 5
+
+enum { TU_MLOCK, TU_MUNLOCK, TU_MLOCKALL, TU_MUNLOCKALL };
+#define TU_MCL_CURRENT 1
+#define TU_MCL_FUTURE 2
+
+enum {
+    TU_WNOHANG = 1, TU_WUNTRACED = 2, TU_WEXITED = 4, TU_WCONTINUED = 8,
+    TU_WNOWAIT = 0x01000000
+};
+enum { TU_P_ALL, TU_P_PID, TU_P_PGID };
+enum { TU_CLD_EXITED = 1, TU_CLD_KILLED, TU_CLD_DUMPED, TU_CLD_TRAPPED,
+       TU_CLD_STOPPED, TU_CLD_CONTINUED };
 
 enum { TU_PROT_READ = 1, TU_PROT_WRITE = 2, TU_PROT_EXEC = 4 };
 
@@ -396,12 +433,15 @@ enum tunix_signal {
     TU_SIGTTIN = 21,
     TU_SIGTTOU = 22,
     TU_SIGURG = 23,
-    TU_SIGWINCH = 28
+    TU_SIGWINCH = 28,
+    TU_SIGRTMIN = 32,
+    TU_SIGRTMAX = 64
 };
 
 #define TU_SA_NOCLDSTOP 1
 #define TU_SA_NOCLDWAIT 2
 #define TU_SA_SIGINFO 4
+#define TU_SA_INFO_V2 8
 #define TU_SA_ONSTACK 0x08000000
 #define TU_SA_RESTART 0x10000000
 #define TU_SA_NODEFER 0x40000000
@@ -414,7 +454,18 @@ struct tunix_sigaction {
 
 struct tunix_siginfo {
     int32_t signo, code, pid, status;
-    uint64_t address;
+    union {
+        uint64_t address; /* Fault signals. */
+        uint64_t uid;     /* SIGCHLD, zero-extended. */
+    };
+};
+
+/* New libc handlers request the extended form explicitly. The old prefix
+ * stays available to existing raw signal-action and signal-wait callers. */
+struct tunix_siginfo_v2 {
+    struct tunix_siginfo base;
+    uint32_t uid;
+    int32_t overrun;
 };
 
 enum { TU_SS_ONSTACK = 1, TU_SS_DISABLE = 2, TU_MINSIGSTKSZ = 2048 };
@@ -443,6 +494,11 @@ struct tunix_signal_frame {
 struct tunix_timespec {
     int64_t tv_sec, tv_nsec;
 };
+
+struct tunix_itimerspec {
+    struct tunix_timespec it_interval, it_value;
+};
+enum { TU_TIMER_CREATE, TU_TIMER_DELETE, TU_TIMER_GET, TU_TIMER_SET, TU_TIMER_OVERRUN };
 
 struct tunix_irq_event {
     uint64_t sequence;
@@ -721,6 +777,14 @@ enum tunix_poll_event {
 struct tunix_mq_attr {
     int64_t mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs;
 };
+
+enum { TU_SIGEV_SIGNAL, TU_SIGEV_NONE, TU_SIGEV_THREAD };
+struct tunix_sigevent {
+    uint64_t value; /* SIGEV_THREAD carries a libc token, never a function address. */
+    int32_t notify, signo;
+};
+enum { TU_CALLBACK_WAIT, TU_CALLBACK_WAKE };
+#define TU_CALLBACK_WITHDRAWN (UINT64_C(1) << 62)
 
 /* Native bounded ACL transport; semantics follow the POSIX.1e draft model. */
 enum { TU_ACL_ACCESS = 0, TU_ACL_DEFAULT = 1, TU_ACL_MAX = 64 };

@@ -54,6 +54,11 @@ struct Space {
     unsigned references = 1;
     SpinLock resident_pin_lock; ///< Short residency reservations, ordered after topology.
     ObjectIndex resident_pins; ///< VA-keyed wait/monitor pins survive private COW replacement.
+    thread::Mutex memory_lock_operation; ///< Serialize residency preparation without holding topology.
+    size_t locked_bytes = 0; ///< Topology-protected charge, including preparation.
+    bool future_memory_lock = false; ///< Topology-protected policy for new ordinary mappings.
+    bool lock_policy_edit = false; ///< Blocks new mappings during a combined CURRENT/FUTURE edit.
+    unsigned lock_publications = 0; ///< New extents being populated before returning to callers.
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     unsigned service_reservations = 0; ///< Includes inert addresses; bounded until VM teardown.
     size_t service_bytes = 0; ///< Reserved service VA bytes, including closed/fork-inert aliases.
@@ -88,6 +93,7 @@ bool create_main_stack(Space&, uintptr_t high, uint64_t limit);
 bool grow_main_stack(Space&, uintptr_t address, uint64_t limit);
 /// Snapshot the current process's soft limit, or zero for a foreign space.
 uint64_t main_stack_limit(const Space&);
+uint64_t memory_lock_limit(const Space&);
 
 /**
  * Trusted device adapter only: caller owns the physical claim/backing and its
@@ -167,9 +173,10 @@ uint64_t image_metric(unsigned);
  * to the compressed pool; negative errno preserves contents; withdrawn aliases may refault resident RAM. */
 long compress_owned_page(owned::Page&, vm::compressed::Scratch&, bool age = false);
 
-enum class FileRevoke { write_protect, evict, truncate };
+enum class FileRevoke { write_protect, reclaim, invalidate, truncate };
 /// Caller owns the file domain; closes map publication and completes shootdowns.
-/// write_protect/evict use logical page ranges. truncate uses first as byte EOF
+/// Reclaim respects residency locks. Invalidate withdraws obsolete layouts.
+/// Non-truncate operations use logical page ranges. Truncate uses first as byte EOF
 /// and ignores count, preserving valid private COW prefixes.
 long revoke_file(file_pages::Source&, uint64_t first, uint64_t count, FileRevoke,
                  bool age_images = false);
@@ -180,8 +187,11 @@ long reclaim_immutable_page(cache::Object&, uint64_t page, bool age = false);
 long map_file(Space&, uintptr_t hint, size_t bytes, unsigned permissions,
               vfs::File&, file_pages::Source&, uint64_t offset, bool shared, unsigned allowed);
 long sync_file_range(Space&, uintptr_t address, size_t bytes);
+long advise_range(Space&, uintptr_t address, size_t bytes, unsigned advice);
+long memory_lock(Space&, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;
 /** Native transport defaults to resident backing. Ordinary POSIX/SysV objects
  * explicitly opt into paging; mapping flags alone do not establish eligibility. */
@@ -241,6 +251,12 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
                        uint64_t& value, bool wide = false);
 void release_futex_key(FutexKey& key);
 bool load_futex_word(const FutexKey& key, uint64_t& value);
+/** Compare and exchange a writable ordinary word under its VM read lease.
+ * A shared key must still name the same object and byte offset. */
+bool exchange_futex_word(Space&, const FutexKey&, uint64_t& expected, uint64_t replacement);
+size_t mapped_bytes(Space&);
+uintptr_t robust_unlock_helper(const Space&);
+bool robust_unlock_committed(const Space&, uintptr_t ip, uint64_t flags);
 
 constexpr size_t shadow_initial_bytes = 64 * 1024;
 constexpr size_t shadow_stack_bytes = 8 * 1024 * 1024;

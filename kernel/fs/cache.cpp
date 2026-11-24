@@ -2049,18 +2049,26 @@ thread::Mutex read_gate;
 thread::WaitQueue read_events;
 unsigned read_pending;
 
-void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
-    if (object.observe_async_read && object.observe_async_read(object.context, start, end, limit))
+enum class ReadPlan { automatic, sequential, requested_pages };
+
+void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner,
+                   ReadPlan request = ReadPlan::automatic) {
+    const bool explicit_range = request == ReadPlan::requested_pages;
+    const bool eager = request == ReadPlan::sequential;
+    if (!explicit_range && object.observe_async_read &&
+        object.observe_async_read(object.context, start, end, eager))
         return;
-    if (start == end || start % page_size || end % page_size)
+    if (start >= end || (!explicit_range && (start % page_size || end % page_size)))
         return; // Small inode/directory probes must not reset a file-data stream.
     const auto window = unsigned(tuning::get(tuning::readahead_pages));
+    const auto maximum = object.max_io_pages < window ? object.max_io_pages : window;
     Readahead::Range plan;
     uint64_t generation;
     {
         LockedIrq guard(index_lock);
-        plan = object.readahead.observe(
-            start, end, limit, object.max_io_pages < window ? object.max_io_pages : window);
+        plan = explicit_range ? Readahead::Range{start, unsigned(end - start < maximum
+                                                                  ? end - start : maximum)}
+                              : object.readahead.observe(start, end, limit, maximum, eager);
         if (!read_worker_started || !plan.pages || failure(object))
             return;
         for (const auto& job : read_jobs)
@@ -2084,7 +2092,8 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
                 continue;
             retain(object);
             job = {&object, plan.first, owner, object.read_generation, plan.pages};
-            object.readahead.issued(plan);
+            if (!explicit_range)
+                object.readahead.issued(plan);
             bump(activity.readahead_queued);
             __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
             return true;
@@ -2162,8 +2171,14 @@ void completed_read(bool published, unsigned failed_pages) {
         __atomic_add_fetch(&activity.fill_errors, uint64_t(failed_pages), __ATOMIC_RELAXED);
 }
 
-void observe_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner) {
-    schedule_read(object, start, end, limit, owner);
+void observe_read(Object& object, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner,
+                  bool eager) {
+    schedule_read(object, start, end, limit, owner,
+                  eager ? ReadPlan::sequential : ReadPlan::automatic);
+}
+
+void request_read_ahead(Object& object, uint64_t first_page, uint64_t end_page) {
+    schedule_read(object, first_page, end_page, 0, 0, ReadPlan::requested_pages);
 }
 
 void cancel_readahead(Object& object) {

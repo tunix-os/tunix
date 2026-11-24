@@ -5,6 +5,10 @@ They do not provide Linux binary compatibility. Compilation and build tools run
 on the development host; target programs run in Tunix. Port tooling requires
 Python 3.12 or later for safe archive extraction and host `zstd` for packages. No container is required.
 
+The demo's `tzdata` package compiles a checksum-pinned IANA release with host
+`zic`. It installs leap-free TZif data and aliases under `/usr/share/zoneinfo`.
+The package contains no host executables. [IANA Time Zone Database](https://www.iana.org/time-zones)
+
 ## Commands
 
 ```

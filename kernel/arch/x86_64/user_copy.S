@@ -29,5 +29,24 @@ user_copy_instruction:
 user_copy_recovery:
     mov %rcx, %rax
     ret
+/* The same protected helper page publishes an uncontended robust unlock.
+ * The kernel can recognize the precise post-CAS instruction if an exception
+ * or signal stops the thread before it clears its pending marker. */
+.global user_robust_unlock
+.global user_robust_cas_done
+.global user_robust_clear
+user_robust_unlock:
+    endbr64
+    mov %rdx, %rax
+    lock cmpxchgq %rcx, (%rdi)
+user_robust_cas_done:
+    jne 1f
+user_robust_clear:
+    movq $0, (%rsi)
+    mov $1, %eax
+    ret
+1:
+    xor %eax, %eax
+    ret
 user_copy_end:
 .section .note.GNU-stack,"",@progbits

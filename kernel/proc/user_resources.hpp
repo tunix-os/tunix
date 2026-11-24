@@ -18,6 +18,9 @@ struct ResourceLimits {
     tunix_rlimit threads{UINT64_MAX, UINT64_MAX};
     tunix_rlimit bytes{UINT64_MAX, UINT64_MAX};
     tunix_rlimit uid_bytes{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit sigpending{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit nofile{TU_OPEN_MAX, TU_OPEN_MAX};
+    tunix_rlimit memlock{8 * 1024 * 1024, 8 * 1024 * 1024}; ///< Locked virtual pages in bytes.
 };
 
 class ResourceCharge {
@@ -48,5 +51,7 @@ task_resource::Error reserve_user_task(Process&, ResourceCharge&, size_t bytes);
 bool reserve_user_process(Process&);
 void release_user_process(UserAccount*);
 long resource_syscall(int operation, uint64_t resource, uintptr_t address);
+UserAccount* admit_signal(Process& receiver);
+void release_signal(UserAccount*);
 void cleanup_usage(uint64_t& queued, uint64_t& waiting);
 }

@@ -128,10 +128,16 @@ int __tunix_environment_path(char* output, size_t capacity) {
     return 0;
 }
 
-bool __tunix_utc_environment() {
+int __tunix_timezone_environment(char* output, size_t capacity) {
     Guard guard;
     const char* zone = find("TZ", 2);
-    return !zone || !*zone || !strcmp(zone, "UTC") || !strcmp(zone, "UTC0");
+    if (!zone)
+        zone = "";
+    const auto bytes = strnlen(zone, capacity);
+    if (bytes == capacity)
+        return ENAMETOOLONG;
+    memcpy(output, zone, bytes + 1);
+    return 0;
 }
 
 int __tunix_locale_encoding(const char*);

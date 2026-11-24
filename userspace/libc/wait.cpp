@@ -1,4 +1,5 @@
 #include "wait_internal.hpp"
+#include "thread_internal.hpp"
 #include <tunix/sync.h>
 
 extern "C" {
@@ -130,24 +131,32 @@ void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
     }
 }
 
-int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared, clockid_t clock) {
+static int park_word(void* word, uint64_t expected, const timespec* timeout, bool shared,
+                     int operation, Cancellation cancellation) {
+    const auto syscall = cancellation == Cancellation::deferred
+                             ? tunix::thread::cancellation_point(TU_FUTEX)
+                             : long(TU_FUTEX);
+    if (syscall < 0)
+        return int(-syscall);
     COUNT(waits);
-    const int operation = !timeout ? TU_FUTEX_WAIT :
-                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT_REALTIME : TU_FUTEX_WAIT_MONOTONIC;
-    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
+    return -int(tunix_syscall6(syscall, uintptr_t(word),
                                operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
                                uintptr_t(timeout), 0, 0));
 }
 
+int park(uint32_t* word, uint32_t expected, const timespec* timeout, bool shared, clockid_t clock,
+         Cancellation cancellation) {
+    const int operation = !timeout ? TU_FUTEX_WAIT :
+                          clock == CLOCK_REALTIME ? TU_FUTEX_WAIT_REALTIME : TU_FUTEX_WAIT_MONOTONIC;
+    return park_word(word, expected, timeout, shared, operation, cancellation);
+}
+
 int park64(uint64_t* word, uint64_t expected, const timespec* timeout, bool shared,
-           clockid_t clock) {
-    COUNT(waits);
+           clockid_t clock, Cancellation cancellation) {
     const int operation = !timeout ? TU_FUTEX_WAIT64 :
                           clock == CLOCK_REALTIME ? TU_FUTEX_WAIT64_REALTIME :
                                                    TU_FUTEX_WAIT64_MONOTONIC;
-    return -int(tunix_syscall6(TU_FUTEX, uintptr_t(word),
-                               operation | (shared ? 0 : TU_FUTEX_PRIVATE), expected,
-                               uintptr_t(timeout), 0, 0));
+    return park_word(word, expected, timeout, shared, operation, cancellation);
 }
 
 void wake(uint32_t* word, unsigned count, bool shared) {

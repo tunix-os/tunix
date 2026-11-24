@@ -382,15 +382,16 @@ long truncate_file(vfs::File& file, uint64_t size) {
         if (node.images)
             return -TU_ETXTBSY;
     }
-    // Preserve cache pages wholly before the changed EOF. The boundary page
-    // must retire too: shrinking zeroes its tail and growth can change its map.
-    const auto first = (size < node.disk.size ? size : node.disk.size) / 4096;
-    if (auto error = node.pages.retire_range(first, UINT64_MAX - first))
+    // The surviving boundary frame receives a transactional replacement of its
+    // bytes and sector ownership. Only pages entirely beyond EOF retire.
+    bool resident_boundary;
+    if (auto error = node.pages.prepare_truncate(size, resident_boundary))
         return error;
     DependencyOwner tracking(s, node.pages);
     Inode changed = node.disk;
     const auto error = s.mutator.truncate(changed, size, timestamp(),
-                                          unsigned(tuning::get(tuning::ext2_reclaim_blocks)));
+                                          unsigned(tuning::get(tuning::ext2_reclaim_blocks)),
+                                          resident_boundary);
     // A large shrink may finish several valid edits before an I/O error.
     publish(node, changed);
     if (auto revoke = user::revoke_file(node.pages, changed.size, 0, user::FileRevoke::truncate))
@@ -437,7 +438,9 @@ struct ConcurrentWrite {
             thread::sleep_until(clock::now() + pause);
         }
         for (;;) {
-            if (!domain.gate.lock_shared(domain_token))
+            if (replacement.layout_change)
+                domain.lock();
+            else if (!domain.gate.lock_shared(domain_token))
                 return -TU_EINTR;
             const auto error = cache::begin_shared_publication(*domain.backing(), publication_pages,
                                                                publication_token, domain.epoch());
@@ -445,7 +448,7 @@ struct ConcurrentWrite {
                 tuning::ext2_publication(true);
                 return 0;
             }
-            domain.gate.unlock_shared(domain_token);
+            unlock_publication_domain();
             if (error != -TU_EAGAIN)
                 return error;
             // No publication/domain lease survives progress. Exclusive domain
@@ -460,10 +463,18 @@ struct ConcurrentWrite {
         }
     }
 
+    void unlock_publication_domain() {
+        auto& domain = state.files;
+        if (replacement.layout_change)
+            domain.unlock();
+        else
+            domain.gate.unlock_shared(domain_token);
+    }
+
     void end_publication() {
         tuning::ext2_publication(false);
         cache::end_shared_publication(*state.files.backing(), publication_pages, publication_token);
-        state.files.gate.unlock_shared(domain_token);
+        unlock_publication_domain();
     }
 
     long initialize_counts() { // Domain and lifecycle read lease held.
@@ -610,7 +621,8 @@ struct WriteScratch {
     }
 };
 
-long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset,
+// A null transfer reserves blocks through the same inode and cache publication path.
+long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint64_t offset,
                     int64_t* final) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::ext2_write, bytes);
     auto& s = state(*file.node);
@@ -623,24 +635,27 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
     }
     if (offset == UINT64_MAX)
         offset = node.disk.size; // Append reservation spans this entire call.
-    if (offset > INT64_MAX || bytes > INT64_MAX - offset)
+    const uint64_t limit = transfer ? INT64_MAX : s.volume().max_file_size();
+    if (offset > limit || bytes > limit - offset)
         return -TU_EFBIG;
     WriteScratch session(s);
     if (!session.operation)
         return -TU_ENOMEM;
     session.operation->source = &node.pages;
-    vfs::ReadBuffer storage(bytes);
-    auto* buffer = storage.data();
+    vfs::ReadBuffer storage(transfer ? bytes : 0);
     size_t done = 0;
     long error = 0;
+    bool edited = false;
     while (done < bytes) {
         auto amount = bytes - done < 16 * s.volume().block_bytes() ? bytes - done
                                                                    : 16 * s.volume().block_bytes();
-        if (amount > storage.size())
-            amount = storage.size();
-        if (!transfer.in(transfer.context, done, buffer, amount)) {
-            error = -TU_EFAULT;
-            break;
+        if (transfer) {
+            if (amount > storage.size())
+                amount = storage.size();
+            if (!transfer->in(transfer->context, done, storage.data(), amount)) {
+                error = -TU_EFAULT;
+                break;
+            }
         }
         {
             unsigned token;
@@ -664,6 +679,17 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
 
             if (!node.access.lock())
                 debug::panic("ext2", "invalid write context");
+            if (!transfer) {
+                s.files.lock();
+                error = s.volume().has_storage(node.disk, offset + done, amount);
+                s.files.unlock();
+                if (error < 0)
+                    break;
+                if (error) {
+                    done += amount;
+                    continue; // No cache or allocation-group state to change.
+                }
+            }
             auto& operation = *session.operation;
             if (!(error = operation.initialize())) {
                 for (unsigned attempt = 0; attempt <= group_limit; ++attempt) {
@@ -683,9 +709,14 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
                     // Explicit per-description sync follows publication below.
                     {
                         storage_profile::Scope mutate(storage_profile::Phase::ext2_mutate, amount);
-                        error = operation.mutator.write(
-                            changed, offset + done, buffer, amount, timestamp(), false, false,
-                            unsigned(tuning::get(tuning::ext2_reservation_blocks)));
+                        const auto window = unsigned(tuning::get(tuning::ext2_reservation_blocks));
+                        const auto now = timestamp();
+                        if (transfer)
+                            error = operation.mutator.write(changed, offset + done, storage.data(),
+                                                            amount, now, false, false, window);
+                        else
+                            error = operation.mutator.reserve(changed, offset + done, amount, now,
+                                                              window);
                     }
                     s.files.lock();
                     publish(node, changed); // Privilege removal may precede a preparation retry.
@@ -703,13 +734,14 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
 
         if (error < 0)
             break;
+        edited = true;
         done += size_t(error);
     }
     // One persistence boundary per synchronous write call, including a short
     // accepted prefix before a later copy/preparation failure. Publication and
     // group leases have ended; only the inode's write reservation remains.
     const auto flags = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE);
-    if (done && (flags & TU_O_SYNC)) {
+    if (edited && (flags & TU_O_SYNC)) {
         const auto intent =
             (flags & TU_O_SYNC) == TU_O_SYNC ? vfs::SyncIntent::full : vfs::SyncIntent::data;
         const auto synced = sync_file(file, intent);
@@ -718,13 +750,19 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
     }
     if (final && done)
         *final = int64_t(offset + done);
+    if (!transfer)
+        return error < 0 ? error : 0; // An accepted prefix cannot promise the remaining space.
     return done ? long(done) : error;
+}
+
+long allocate_file(vfs::File& file, uint64_t offset, uint64_t length) {
+    return write_transfer(file, nullptr, length, offset, nullptr);
 }
 
 long write_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset) {
     if (offset > INT64_MAX)
         return -TU_EINVAL;
-    return write_transfer(file, transfer, bytes, offset, nullptr);
+    return write_transfer(file, &transfer, bytes, offset, nullptr);
 }
 
 long write(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
@@ -733,7 +771,7 @@ long write(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
         return -TU_EINTR;
     const bool append = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_APPEND;
     const auto result =
-        write_transfer(file, transfer, bytes, append ? UINT64_MAX : uint64_t(offset), &offset);
+        write_transfer(file, &transfer, bytes, append ? UINT64_MAX : uint64_t(offset), &offset);
     vfs::position_end(file, offset);
     return result;
 }
@@ -743,6 +781,7 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
     if (offset > INT64_MAX || bytes > uint64_t(INT64_MAX) - offset)
         return -TU_EINVAL;
     size_t done = 0;
+    const auto advice = __atomic_load_n(&file.read_advice, __ATOMIC_RELAXED);
     vfs::ReadBuffer storage(bytes);
     auto* buffer = storage.data();
     while (done < bytes) {
@@ -765,8 +804,9 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
             if (available < amount)
                 amount = size_t(available);
             error = amount ? pages.read_resident(at, buffer, amount, true) : 0;
-            if (!error && amount && pages.domain->gate.try_lock()) {
-                cache::observe_read(pages.cache, at, at + amount, pages.size / 4096 * 4096);
+            if (!error && amount && advice != TU_FADV_RANDOM && pages.domain->gate.try_lock()) {
+                cache::observe_read(pages.cache, at, at + amount, pages.size / 4096 * 4096, 0,
+                                   advice == TU_FADV_SEQUENTIAL);
                 pages.domain->unlock();
             }
             leave_data(&node, false, token);
@@ -779,7 +819,7 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
             amount = bytes - done < storage.size() ? bytes - done : storage.size();
             if (available < amount)
                 amount = size_t(available);
-            error = amount ? pages.read(at, buffer, amount) : 0;
+            error = amount ? pages.read(at, buffer, amount, advice) : 0;
         }
         if (!amount)
             break;
@@ -793,8 +833,16 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
     return long(done);
 }
 
-const vfs::Operations regular{
-    .read = read, .write = nullptr, .ioctl = nullptr, .release = nullptr, .read_at = read_at};
+void prefetch(vfs::File& file, uint64_t offset, uint64_t length) {
+    cached(*file.node).pages.request_prefetch(offset, length);
+}
+
+const vfs::Operations regular{.read = read,
+                              .write = nullptr,
+                              .ioctl = nullptr,
+                              .release = nullptr,
+                              .read_at = read_at,
+                              .prefetch = prefetch};
 const vfs::Operations mutable_regular{.read = read,
                                       .write = write,
                                       .ioctl = nullptr,
@@ -803,7 +851,14 @@ const vfs::Operations mutable_regular{.read = read,
                                       .truncate = truncate_file,
                                       .sync = sync_file,
                                       .read_at = read_at,
-                                      .write_at = write_at};
+                                      .write_at = write_at,
+                                      .prefetch = prefetch,
+                                      .allocate = allocate_file,
+                                      .append_at_end = [](vfs::File& file, vfs::Transfer& transfer,
+                                                          size_t bytes) {
+                                          return write_transfer(file, &transfer, bytes, UINT64_MAX,
+                                                                nullptr);
+                                      }};
 const vfs::Operations directory{};
 
 long open_directory(vfs::File& file, unsigned) {

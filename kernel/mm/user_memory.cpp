@@ -26,6 +26,7 @@
 #include <kernel/futex_wait.hpp>
 
 extern "C" char user_copy_start[], user_copy_instruction[], user_copy_recovery[], user_copy_end[];
+extern "C" char user_robust_unlock[], user_robust_cas_done[], user_robust_clear[];
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
 namespace kernel::user {
@@ -116,41 +117,68 @@ thread::Completion* fault_prepared = nullptr;
 thread::Completion* fault_resume = nullptr;
 #endif
 
+enum class SpaceWait { resize, publication, lock_policy };
+
 class Guard {
 public:
-    explicit Guard(Space& space, bool shared = false, bool resize_owner = false)
-        : lock_(space.topology), shared_(shared) {
+    explicit Guard(Space& space, bool shared = false, bool resize_owner = false,
+                   SpaceWait wait = SpaceWait::resize)
+        : space_(space), shared_(shared), resize_owner_(resize_owner), wait_(wait) {
         for (;;) {
-            if (!(shared_ ? lock_.lock_shared(token_) : lock_.lock()))
+            if (!(shared_ ? space_.topology.lock_shared(token_) : space_.topology.lock()))
                 debug::panic("user-vm", "transaction outside thread context");
-            if (resize_owner || !__atomic_load_n(&space.resize_blocks, __ATOMIC_ACQUIRE))
+            if (!blocked())
                 break;
             if (shared_)
-                lock_.unlock_shared(token_);
+                space_.topology.unlock_shared(token_);
             else
-                lock_.unlock();
+                space_.topology.unlock();
             space.resize_queue.wait(
-                [](void* pointer) {
-                    return !__atomic_load_n(&static_cast<Space*>(pointer)->resize_blocks,
-                                            __ATOMIC_ACQUIRE);
-                },
-                &space);
+                [](void* pointer) { return !static_cast<Guard*>(pointer)->blocked(); }, this);
         }
     }
 
     ~Guard() {
         if (shared_)
-            lock_.unlock_shared(token_);
+            space_.topology.unlock_shared(token_);
         else
-            lock_.unlock();
+            space_.topology.unlock();
     }
 
 private:
-    thread::RwLock& lock_;
+    bool blocked() const {
+        if (!resize_owner_ && __atomic_load_n(&space_.resize_blocks, __ATOMIC_ACQUIRE))
+            return true;
+        if (wait_ == SpaceWait::publication)
+            return __atomic_load_n(&space_.lock_publications, __ATOMIC_ACQUIRE) != 0;
+        return wait_ == SpaceWait::lock_policy &&
+               __atomic_load_n(&space_.lock_policy_edit, __ATOMIC_ACQUIRE);
+    }
+
+    Space& space_;
     bool shared_;
+    bool resize_owner_;
+    SpaceWait wait_;
     unsigned token_ = 0;
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
+};
+
+// New pageable extents reserve quota under topology and populate through the
+// existing fault paths. Fork and destructive mapping edits wait for commit.
+class FutureMapping {
+public:
+    explicit FutureMapping(Space& space) : space_(space) {}
+    bool reserve(Region* const* regions, size_t count);
+    bool reserve(Region& region) {
+        Region* only = &region;
+        return reserve(&only, 1);
+    }
+    long finish(long address);
+
+private:
+    Space& space_;
+    uintptr_t begin_ = 0, end_ = 0;
 };
 
 // A topology lease always precedes a domain. Never hold two domains: adjacent
@@ -599,6 +627,7 @@ public:
                      region->protection_key};
             tail->mapping_object = mapping_object;
             tail->cache_mapping = cache_mapping;
+            tail->memory_lock = region->memory_lock;
             retain_backing(*tail->backing);
             space_.regions.remove(region->begin);
             region->end = boundaries_[i];
@@ -622,6 +651,7 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
         if (node->end == next->begin && node->backing == next->backing &&
             node->permissions == next->permissions &&
             node->protection_key == next->protection_key && node->kind == next->kind &&
+            node->memory_lock == next->memory_lock &&
             node->offset + node->end - node->begin == next->offset) {
             space.regions.remove(node->begin);
             space.regions.remove(next->begin);
@@ -861,20 +891,10 @@ bool permissions_valid(unsigned permissions) {
     return !(permissions & ~7u) && (permissions & (write | execute)) != (write | execute);
 }
 
-bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
-                bool lazy = false) {
-    if (space.regions.first_overlap(address, address + bytes)) {
-        return false;
-    }
-    auto* region = new_region(address, address + bytes, permissions);
-    if (!region) {
-        return false;
-    }
-    if (lazy) {
-        insert_region(space, *region);
-        ++space.generation;
-        return true;
-    }
+bool populate_zero_locked(Space& space, Region& region) {
+    const auto address = region.begin;
+    const auto bytes = region.end - address;
+    const auto permissions = region.permissions;
     size_t done = 0;
     for (; done < bytes; done += 4096) {
         auto* entry = leaf(space, address + done, true);
@@ -883,22 +903,20 @@ bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissi
         const auto physical = new_frame();
         if (!physical)
             break;
-        if (!map_frame(physical, space, address + done, *region)) {
+        if (!map_frame(physical, space, address + done, region)) {
             release_frame(physical);
             break;
         }
         __atomic_store_n(entry,
                          physical | (permissions ? present : inactive) | user |
+                             (uint64_t(region.protection_key) << 59) |
                              ((permissions & write) ? writable : 0) |
                              ((permissions & execute) ? 0 : nx),
                          __ATOMIC_RELEASE);
         ++space.page_count;
     }
-    if (done == bytes) {
-        insert_region(space, *region);
-        ++space.generation;
+    if (done == bytes)
         return true;
-    }
 
     // The unpublished extent is rolled back as one transaction. Even failed
     // mappings can have cached translations if another thread shares this root.
@@ -918,8 +936,23 @@ bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissi
             unmap_frame(frames[i], space, addresses[i]);
         space.page_count -= count;
     }
-    release_region(region);
     return false;
+}
+
+bool map_locked(Space& space, uintptr_t address, size_t bytes, unsigned permissions,
+                bool lazy = false) {
+    if (space.regions.first_overlap(address, address + bytes))
+        return false;
+    auto* region = new_region(address, address + bytes, permissions);
+    if (!region)
+        return false;
+    if (!lazy && !populate_zero_locked(space, *region)) {
+        release_region(region);
+        return false;
+    }
+    insert_region(space, *region);
+    ++space.generation;
+    return true;
 }
 
 bool cow_locked(Space& space, uintptr_t address) {
@@ -1552,7 +1585,8 @@ FaultResult populate_paged(Space& space, uintptr_t address, bool output, bool in
 
 // Concurrent unmap/replacement may switch source types during preparation.
 // Retry dispatch outside all VM locks instead of reporting a spurious SIGSEGV.
-FaultResult populate(Space& space, uintptr_t address, bool output, bool instruction = false) {
+FaultResult populate(Space& space, uintptr_t address, bool output, bool instruction = false,
+                     bool stack_growth = true) {
     for (;;) {
         // An optimistic leaf observation selects the uncommon preparation path.
         // Handlers revalidate under topology; source publication also detects a
@@ -1579,7 +1613,7 @@ FaultResult populate(Space& space, uintptr_t address, bool output, bool instruct
         if (result == FaultResult::retry)
             continue;
         if (!file) {
-            if (!instruction &&
+            if (stack_growth && !instruction &&
                 (result == FaultResult::unmapped || result == FaultResult::protection) &&
                 grow_main_stack(space, address, main_stack_limit(space)))
                 continue;
@@ -1963,7 +1997,7 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         return nullptr;
     bool ok;
     {
-        Guard guard(parent);
+        Guard guard(parent, false, false, SpaceWait::publication);
         // Reverse-map records expose the child to snapshot readers before it
         // can run. Keep its topology closed until its tables are complete.
         Guard child_guard(*child, false, true);
@@ -2370,10 +2404,12 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
     region->backing->page_cache = image.page_cache();
     region->backing->image_allowed = read;
     region->backing->file_bytes = source_bytes;
+    FutureMapping publication(space);
     for (;;) {
         bool retry = false;
+        uintptr_t mapped = 0;
         {
-            Guard guard(space);
+            Guard guard(space, false, false, SpaceWait::lock_policy);
             auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
             if (!valid_range(address, bytes))
                 address = space.hint;
@@ -2387,12 +2423,18 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
             if (prepare_cache_mapping(*region, region->backing->page_cache, space, &retry)) {
                 region->begin = chosen;
                 region->end = chosen + bytes;
+                if (!publication.reserve(*region)) {
+                    release_region(region);
+                    return -TU_EAGAIN;
+                }
                 insert_region(space, *region);
                 space.hint = chosen + bytes < top ? chosen + bytes : bottom;
                 ++space.generation;
-                return long(chosen);
+                mapped = chosen;
             }
         }
+        if (mapped)
+            return publication.finish(long(mapped));
         if (!retry) {
             release_region(region);
             return -TU_ENOMEM;
@@ -2465,10 +2507,12 @@ long map_library(Space& space, const vfs::Image& image) {
         cursor = end;
     }
     const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
+    FutureMapping publication(space);
     for (;;) {
         bool retry = false;
+        uintptr_t mapped = 0;
         {
-            Guard guard(space);
+            Guard guard(space, false, false, SpaceWait::lock_policy);
             auto base = space.regions.find_gap(start, top, layout.bytes);
             if (!base)
                 base = space.regions.find_gap(bottom, start, layout.bytes);
@@ -2484,17 +2528,24 @@ long map_library(Space& space, const vfs::Image& image) {
                 for (unsigned i = 0; i < count; ++i) {
                     regions[i]->begin += base;
                     regions[i]->end += base;
-                    insert_region(space, *regions[i]);
                 }
+                if (!publication.reserve(regions, count)) {
+                    cancel();
+                    return -TU_EAGAIN;
+                }
+                for (unsigned i = 0; i < count; ++i)
+                    insert_region(space, *regions[i]);
                 ++space.generation;
                 __atomic_add_fetch(&image_metrics[0], uint64_t(1), __ATOMIC_RELAXED);
-                return long(base);
+                mapped = base;
+            } else {
+                // Release prepared memberships before retrying outside topology.
+                for (unsigned i = 0; i < count; ++i)
+                    retire_mapping(*regions[i]);
             }
-            // A transient revocation can only precede the first membership;
-            // release any prepared reservations before retrying outside topology.
-            for (unsigned i = 0; i < count; ++i)
-                retire_mapping(*regions[i]);
         }
+        if (mapped)
+            return publication.finish(long(mapped));
         if (!retry) {
             cancel();
             return -TU_ENOMEM;
@@ -3012,9 +3063,11 @@ bool cache_mapping_range(const Region& region, uint64_t first, uint64_t count, F
 
 long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t count,
                         FileRevoke mode, bool age_images) {
-    if (mode == FileRevoke::evict) {
+    const bool reclaim = mode == FileRevoke::reclaim;
+    const bool remove_cached = reclaim || mode == FileRevoke::invalidate;
+    if (remove_cached) {
         const bool enabled = tuning::get(tuning::image_reclaim);
-        const bool age = age_images && tuning::get(tuning::image_reclaim_age);
+        const bool age = reclaim && age_images && tuning::get(tuning::image_reclaim_age);
         // Inspect all aliases before evicting any. One hot image mapping earns
         // the entire canonical page another pass; private COW bytes are skipped.
         const auto error = transaction.each_space([&](Space& space, Region* regions) -> long {
@@ -3033,7 +3086,8 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                     auto* entry = leaf(space, at);
                     if (!cached_frame(*entry & address_mask))
                         continue;
-                    if (temporarily_pinned_frame(*entry & address_mask))
+                    if ((reclaim && r->memory_lock != MemoryLock::unlocked) ||
+                        temporarily_pinned_frame(*entry & address_mask))
                         result = -TU_EBUSY;
                     if (!r->backing->image.size())
                         continue;
@@ -3110,7 +3164,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
             };
             for (auto* r = regions; r; r = r->mapping_next) {
                 const bool image = r->backing->image.size() != 0;
-                if (image && mode != FileRevoke::evict) {
+                if (image && !remove_cached) {
                     if (mode == FileRevoke::truncate)
                         error = -TU_EBUSY;
                     continue;
@@ -3189,7 +3243,8 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                     } else {
                         if (mode != FileRevoke::truncate && !cached_frame(physical))
                             continue;
-                        if (!paged && temporarily_pinned_frame(physical)) {
+                        if ((reclaim && r->memory_lock != MemoryLock::unlocked) ||
+                            (!paged && temporarily_pinned_frame(physical))) {
                             error = -TU_EBUSY;
                             continue;
                         }
@@ -3244,7 +3299,7 @@ long reclaim_immutable_page(cache::Object& object, uint64_t page, bool age) {
     if (object.managed || object.writable)
         return -TU_EINVAL;
     CacheRevocation transaction(object);
-    if (auto error = revoke_cache_pages(transaction, page, 1, FileRevoke::evict, age))
+    if (auto error = revoke_cache_pages(transaction, page, 1, FileRevoke::reclaim, age))
         return error;
     unsigned removed = 0;
     const auto error = cache::invalidate(object, page, 1, 0, false, false, false, &removed);
@@ -3287,7 +3342,9 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                     if (region && (same || resident)) {
                         if (region->kind != RegionKind::ordinary ||
                             (region->backing->shared && !region->backing->shared->pageable) ||
-                            region->backing->file_shared || resident_pinned(space, address))
+                            region->backing->file_shared ||
+                            region->memory_lock != MemoryLock::unlocked ||
+                            resident_pinned(space, address))
                             error = -TU_EBUSY;
                         else if (!withdraw && age && resident && (value & accessed)) {
                             owned::young(page, clock::now());
@@ -3334,8 +3391,10 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
     return error;
 }
 
-long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
-              file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed) {
+static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                             vfs::File& file, file_pages::Source& source, uint64_t offset,
+                             bool shared, unsigned allowed, FutureMapping& publication,
+                             bool& policy_wait) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) ||
         !permissions_valid(permissions) || offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EINVAL;
@@ -3355,6 +3414,10 @@ long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, 
     } unlock{*source.domain};
 
     Guard lock(space);
+    if (space.lock_policy_edit) {
+        policy_wait = true;
+        return -TU_EAGAIN;
+    }
     auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
     if (!valid_range(address, bytes))
         address = space.hint;
@@ -3377,10 +3440,68 @@ long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, 
     r->backing->file_shared = shared;
     r->backing->file_allowed = allowed;
     r->offset = offset;
+    if (!publication.reserve(*r)) {
+        release_region(r);
+        return -TU_EAGAIN;
+    }
     insert_region(space, *r);
     ++space.generation;
     space.hint = chosen + bytes < top ? chosen + bytes : bottom;
     return long(chosen);
+}
+
+long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
+              file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed) {
+    FutureMapping publication(space);
+    for (;;) {
+        bool policy_wait = false;
+        const auto mapped = map_file_attempt(space, hint, bytes, permissions, file, source, offset,
+                                             shared, allowed, publication, policy_wait);
+        if (!policy_wait)
+            return publication.finish(mapped);
+        Guard policy(space, true, false, SpaceWait::lock_policy);
+    }
+}
+
+long advise_range(Space& space, uintptr_t address, size_t bytes, unsigned advice) {
+    if ((address & 4095) || advice > TU_FADV_DONTNEED)
+        return -TU_EINVAL;
+    if (!bytes)
+        return 0;
+    if (!valid_range(address, bytes))
+        return -TU_ENOMEM;
+    const auto end = address + bytes;
+    {
+        Guard lock(space, true);
+        if (!space.regions.covered(address, end))
+            return -TU_ENOMEM;
+    }
+    // POSIX advice is nondestructive. In particular, DONTNEED never discards
+    // a private dirty page or changes its contents on a subsequent fault.
+    if (advice != TU_FADV_WILLNEED)
+        return 0;
+    for (auto at = address; at < end;) {
+        Backing* backing = nullptr;
+        uint64_t offset = 0;
+        const auto start = at;
+        {
+            Guard lock(space, true);
+            auto* region = space.regions.find(at);
+            if (!region)
+                break; // The already-validated range changed concurrently.
+            at = region->end < end ? region->end : end;
+            if (region->backing->file_source && (region->permissions & read)) {
+                offset = region->offset + start - region->begin;
+                backing = region->backing;
+                retain_backing(*backing);
+            }
+        }
+        if (backing) {
+            backing->file_source->request_prefetch(offset, at - start);
+            release_backing(*backing);
+        }
+    }
+    return 0;
 }
 
 long sync_file_range(Space& space, uintptr_t address, size_t bytes) {
@@ -3416,9 +3537,194 @@ long sync_file_range(Space& space, uintptr_t address, size_t bytes) {
     return 0;
 }
 
+namespace {
+bool lockable(const Region& region) {
+    return region.kind == RegionKind::ordinary;
+}
+
+bool leaf_resident(Space& space, uintptr_t address) {
+    const auto* entry = leaf(space, address);
+    return entry && (*entry & (present | inactive));
+}
+
+long populate_lock_range(Space& space, uintptr_t begin, uintptr_t end, bool publication,
+                         bool skip_inaccessible) {
+    for (auto at = begin; at < end;) {
+        {
+            Guard topology(space, true);
+            auto* region = space.regions.find(at);
+            if (!region) {
+                region = space.regions.lower_bound(at);
+                if (!region || region->begin >= end)
+                    break;
+                at = region->begin;
+            }
+            if (region->memory_lock != MemoryLock::preparing ||
+                region->lock_publication != publication ||
+                (skip_inaccessible && !region->permissions)) {
+                at = region->end;
+                continue;
+            }
+            PageGuard page(space, at);
+            if (leaf_resident(space, at)) {
+                at += 4096;
+                continue;
+            }
+        }
+        const auto fault = populate(space, at, false, false, false);
+        if (fault != FaultResult::resolved)
+            return fault == FaultResult::unmapped || fault == FaultResult::protection ||
+                           fault == FaultResult::backing_eof
+                       ? -TU_ENOMEM : -TU_EAGAIN;
+        at += 4096;
+    }
+    return 0;
+}
+
+bool resident_extent(Space& space, const Region& region) {
+    for (auto at = region.begin; at < region.end; at += 4096)
+        if (!leaf_resident(space, at))
+            return false;
+    return true;
+}
+
+long unlock_memory(Space& space, uintptr_t begin, uintptr_t end, bool all) {
+    Guard topology(space, false, false, SpaceWait::publication);
+    if (!all && !space.regions.covered(begin, end))
+        return -TU_ENOMEM;
+    bool changed = false;
+    for (auto* region = space.regions.first_overlap(begin, end); region && region->begin < end;
+         region = space.regions.lower_bound(region->end)) {
+        if (!all && !lockable(*region))
+            return -TU_ENOMEM;
+        changed |= region->memory_lock == MemoryLock::locked;
+    }
+    if (!changed)
+        return 0;
+    RegionSplits splits(space, begin, end);
+    if (!all && !splits.prepare())
+        return -TU_ENOMEM;
+    splits.commit();
+    for (auto* region = space.regions.lower_bound(begin); region && region->begin < end;
+         region = space.regions.lower_bound(region->end)) {
+        if (region->memory_lock == MemoryLock::locked) {
+            region->memory_lock = MemoryLock::unlocked;
+            space.locked_bytes -= region->end - region->begin;
+        }
+    }
+    coalesce(space, begin, end);
+    ++space.generation;
+    return 0;
+}
+
+long lock_memory(Space& space, uintptr_t begin, uintptr_t end, bool all, uint64_t limit) {
+    size_t reserved = 0;
+    {
+        Guard topology(space, false, false, SpaceWait::publication);
+        if (!all && !space.regions.covered(begin, end))
+            return -TU_ENOMEM;
+        for (auto* region = space.regions.first_overlap(begin, end); region && region->begin < end;
+             region = space.regions.lower_bound(region->end)) {
+            if (!all && !lockable(*region))
+                return -TU_ENOMEM;
+            if (lockable(*region) && region->memory_lock == MemoryLock::unlocked) {
+                const auto first = begin > region->begin ? begin : region->begin;
+                const auto last = end < region->end ? end : region->end;
+                reserved += last - first;
+            }
+        }
+        if (!reserved)
+            return 0;
+        if (space.locked_bytes > limit || reserved > limit - space.locked_bytes)
+            return -TU_ENOMEM;
+        RegionSplits splits(space, begin, end);
+        if (!all && !splits.prepare())
+            return -TU_ENOMEM;
+        splits.commit();
+        for (auto* region = space.regions.lower_bound(begin); region && region->begin < end;
+             region = space.regions.lower_bound(region->end))
+            if (lockable(*region) && region->memory_lock == MemoryLock::unlocked)
+                region->memory_lock = MemoryLock::preparing;
+        space.locked_bytes += reserved;
+        ++space.generation;
+    }
+
+    // Fault through the ordinary backing paths with no VM locks held. Pending
+    // marks keep reclaim out, while unmap can still retire a replaced VMA.
+    long result = populate_lock_range(space, begin, end, false, all);
+
+    Guard topology(space, false, false, SpaceWait::publication);
+    size_t remaining = 0;
+    for (auto* region = space.regions.first_overlap(begin, end); region && region->begin < end;
+         region = space.regions.lower_bound(region->end)) {
+        if (region->memory_lock != MemoryLock::preparing)
+            continue;
+        remaining += region->end - region->begin;
+        // An explicit backing edit can still invalidate the old layout. Never
+        // publish success if that raced this population pass.
+        if (!result && (!all || region->permissions) && !resident_extent(space, *region))
+            result = -TU_EAGAIN;
+    }
+    if (!result && remaining != reserved)
+        result = -TU_ENOMEM;
+    for (auto* region = space.regions.first_overlap(begin, end); region && region->begin < end;
+         region = space.regions.lower_bound(region->end))
+        if (region->memory_lock == MemoryLock::preparing)
+            region->memory_lock = result ? MemoryLock::unlocked : MemoryLock::locked;
+    if (result)
+        space.locked_bytes -= remaining;
+    coalesce(space, begin, end);
+    ++space.generation;
+    return result;
+}
+}
+
+long memory_lock(Space& space, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit) {
+    if (operation > TU_MUNLOCKALL)
+        return -TU_EINVAL;
+    const bool all = operation == TU_MLOCKALL || operation == TU_MUNLOCKALL;
+    const bool lock = operation == TU_MLOCK || operation == TU_MLOCKALL;
+    uintptr_t begin = bottom, end = top;
+    if (all) {
+        if (bytes || (lock ? !address || (address & ~(TU_MCL_CURRENT | TU_MCL_FUTURE)) : address))
+            return -TU_EINVAL;
+    } else {
+        if (!bytes)
+            return 0;
+        if (!valid_range(address, bytes))
+            return -TU_ENOMEM;
+        begin = address & ~uintptr_t(4095);
+        end = (address + bytes + 4095) & ~uintptr_t(4095);
+    }
+    if (!space.memory_lock_operation.lock())
+        return -TU_EINTR;
+    if (all) {
+        Guard topology(space);
+        __atomic_store_n(&space.lock_policy_edit, true, __ATOMIC_RELEASE);
+    }
+    if (all) {
+        // Drain extents admitted by the old policy with new admission closed.
+        Guard topology(space, false, false, SpaceWait::publication);
+    }
+    const auto result = lock ? (!all || (address & TU_MCL_CURRENT)
+                                    ? lock_memory(space, begin, end, all, limit) : 0)
+                             : unlock_memory(space, begin, end, all);
+    if (all) {
+        Guard topology(space);
+        if (!result)
+            space.future_memory_lock = lock && (address & TU_MCL_FUTURE);
+        __atomic_store_n(&space.lock_policy_edit, false, __ATOMIC_RELEASE);
+    }
+    if (all)
+        space.resize_queue.wake_all();
+    space.memory_lock_operation.unlock();
+    return result;
+}
+
 static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                                SharedObject& object, size_t offset, unsigned allowed,
-                               const SharedAttachment* attachment, bool beyond_eof) {
+                               const SharedAttachment* attachment, bool beyond_eof,
+                               FutureMapping& publication, bool& resizing) {
     if (!bytes || bytes > top - bottom - 4095 || (offset & 4095) || (permissions & ~(read | write)))
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
@@ -3426,7 +3732,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     allowed &= read | write;
     if (permissions & ~allowed)
         return -TU_EACCES;
-    Guard guard(space);
+    Guard guard(space, false, false, SpaceWait::lock_policy);
     SharedAttachment* slot = nullptr;
     if (attachment) {
         for (auto& entry : space.attachments)
@@ -3453,6 +3759,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     bool retry = false;
     if (!prepare_mapping(*region, &object, &space, &retry)) {
         release_region(region);
+        resizing = retry;
         return retry ? -TU_EAGAIN : -TU_ENOMEM;
     }
     bool permitted;
@@ -3481,6 +3788,10 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
         return mapping_error;
     }
     region->offset = offset;
+    if (!publication.reserve(*region)) {
+        release_region(region);
+        return -TU_EAGAIN;
+    }
     insert_region(space, *region);
     if (attachment) {
         *slot = *attachment;
@@ -3497,10 +3808,12 @@ long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment, bool beyond_eof) {
     for (;;) {
+        FutureMapping publication(space);
+        bool resizing = false;
         const auto result = map_shared_attempt(space, hint, bytes, permissions, object, offset,
-                                               allowed, attachment, beyond_eof);
-        if (result != -TU_EAGAIN)
-            return result;
+                                               allowed, attachment, beyond_eof, publication, resizing);
+        if (!resizing)
+            return publication.finish(result);
         wait_resize(object);
     }
 }
@@ -3533,7 +3846,7 @@ bool create_main_stack(Space& space, uintptr_t high, uint64_t limit) {
 }
 
 bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
-    Guard lock(space);
+    Guard lock(space, false, false, SpaceWait::lock_policy);
     const auto low = space.main_stack_low, high = space.main_stack_top;
     const auto requested = address & ~uintptr_t(4095);
     auto target = requested;
@@ -3551,45 +3864,80 @@ bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
     if (chunk >= bottom + stack_guard_bytes && high - chunk <= limit &&
         space.regions.first_overlap(chunk - stack_guard_bytes, low) == guard)
         target = chunk;
+    const bool lock_growth = space.future_memory_lock;
+    if (lock_growth) {
+        const auto quota = memory_lock_limit(space);
+        if (space.locked_bytes > quota || low - requested > quota - space.locked_bytes)
+            return false;
+        if (low - target > quota - space.locked_bytes)
+            target = requested; // Charge the needed growth before speculating ahead.
+    }
     // Reserve a moving gap before the lowest usable page. Never grow through
     // another mapping, even if a large frame jumped entirely over the old gap.
     if (space.regions.first_overlap(target - stack_guard_bytes, low) != guard)
         return false;
     // Replace only zero-fill origin metadata. Existing resident/COW PTEs stay
     // untouched, and fork siblings retain their own origin and topology.
-    auto* grown = new_region(target, stack->end, stack->permissions);
+    const bool preserve = lock_growth || stack->memory_lock != MemoryLock::unlocked;
+    auto* grown = new_region(target, preserve ? low : stack->end, stack->permissions);
     if (!grown)
         return false;
     grown->protection_key = stack->protection_key;
+    if (lock_growth) {
+        if (!populate_zero_locked(space, *grown)) {
+            release_region(grown);
+            return false;
+        }
+        grown->memory_lock = MemoryLock::locked;
+        space.locked_bytes += low - target;
+    }
     space.regions.remove(guard->begin);
-    space.regions.remove(stack->begin);
+    if (!preserve)
+        space.regions.remove(stack->begin);
     guard->begin = target - stack_guard_bytes;
     guard->end = target;
     insert_region(space, *guard);
     insert_region(space, *grown);
     space.main_stack_low = target;
     ++space.generation;
-    release_region(stack);
+    if (!preserve)
+        release_region(stack);
     return true;
 }
 
-uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
+long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
-        return 0;
+        return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
-    Guard guard(space);
-    auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
-    if (!valid_range(address, bytes))
-        address = space.hint;
-    auto chosen = space.regions.find_gap(address, top, bytes);
-    if (!chosen && address > bottom) {
-        chosen = space.regions.find_gap(bottom, address, bytes);
+    FutureMapping publication(space);
+    uintptr_t chosen;
+    {
+        Guard guard(space, false, false, SpaceWait::lock_policy);
+        auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
+        if (!valid_range(address, bytes))
+            address = space.hint;
+        chosen = space.regions.find_gap(address, top, bytes);
+        if (!chosen && address > bottom)
+            chosen = space.regions.find_gap(bottom, address, bytes);
+        if (!chosen)
+            return -TU_ENOMEM;
+        auto* region = new_region(chosen, chosen + bytes, permissions);
+        if (!region)
+            return -TU_ENOMEM;
+        if (!publication.reserve(*region)) {
+            release_region(region);
+            return -TU_EAGAIN;
+        }
+        insert_region(space, *region);
+        ++space.generation;
+        space.hint = chosen + bytes < top ? chosen + bytes : bottom;
     }
-    if (!chosen || !map_locked(space, chosen, bytes, permissions, true)) {
-        return 0;
-    }
-    space.hint = chosen + bytes < top ? chosen + bytes : bottom;
-    return chosen;
+    return publication.finish(long(chosen));
+}
+
+uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
+    const auto address = map_anonymous_checked(space, hint, bytes, permissions);
+    return address < 0 ? 0 : uintptr_t(address);
 }
 
 static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool shadow) {
@@ -3604,7 +3952,8 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
-        if (region->kind == RegionKind::device || region->kind == RegionKind::service ||
+        if (region->lock_publication || region->kind == RegionKind::device ||
+            region->kind == RegionKind::service ||
             region->kind == RegionKind::user_helper || region->kind == RegionKind::kernel_page ||
             region->kind == RegionKind::stack_guard ||
             (region->kind == RegionKind::shadow_stack) != shadow)
@@ -3664,6 +4013,8 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
         // Ancestor table pages stay allocated until space exit for IRQ-masked
         // futex readers. Region/backing references can retire after leaf flushes.
         space.regions.remove(region->begin);
+        if (region->memory_lock != MemoryLock::unlocked)
+            space.locked_bytes -= region->end - region->begin;
         release_region(region);
     }
     for (auto& attachment : space.attachments)
@@ -3678,6 +4029,60 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     return true;
 }
 
+namespace {
+bool FutureMapping::reserve(Region* const* regions, size_t count) {
+    if (!space_.future_memory_lock)
+        return true;
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (lockable(*regions[i]))
+            bytes += regions[i]->end - regions[i]->begin;
+    if (!bytes)
+        return true;
+    const auto limit = memory_lock_limit(space_);
+    if (space_.locked_bytes > limit || bytes > limit - space_.locked_bytes)
+        return false;
+    begin_ = regions[0]->begin;
+    end_ = regions[count - 1]->end;
+    for (size_t i = 0; i < count; ++i) {
+        regions[i]->lock_publication = true;
+        if (lockable(*regions[i]))
+            regions[i]->memory_lock = MemoryLock::preparing;
+    }
+    space_.locked_bytes += bytes;
+    __atomic_add_fetch(&space_.lock_publications, 1u, __ATOMIC_RELEASE);
+    return true;
+}
+
+long FutureMapping::finish(long address) {
+    if (!begin_)
+        return address;
+    auto result = populate_lock_range(space_, begin_, end_, true, true);
+    {
+        Guard topology(space_);
+        for (auto* region = space_.regions.lower_bound(begin_); region && region->begin < end_;
+             region = space_.regions.lower_bound(region->end)) {
+            if (!region->lock_publication)
+                debug::panic("user-vm", "future-locked mapping lost publication guard");
+            if (!result && region->memory_lock == MemoryLock::preparing && region->permissions &&
+                !resident_extent(space_, *region))
+                result = -TU_EAGAIN;
+        }
+        for (auto* region = space_.regions.lower_bound(begin_); region && region->begin < end_;
+             region = space_.regions.lower_bound(region->end)) {
+            region->lock_publication = false;
+            if (!result && region->memory_lock == MemoryLock::preparing)
+                region->memory_lock = MemoryLock::locked;
+        }
+        if (result && !unmap_locked(space_, begin_, end_ - begin_, false))
+            debug::panic("user-vm", "future-locked mapping lost rollback extent");
+        __atomic_sub_fetch(&space_.lock_publications, 1u, __ATOMIC_RELEASE);
+    }
+    space_.resize_queue.wake_all();
+    return result ? -TU_EAGAIN : address;
+}
+}
+
 static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shadow) {
     if (!page_range(address, bytes))
         return false;
@@ -3688,7 +4093,7 @@ static bool unmap_range(Space& space, uintptr_t address, size_t bytes, bool shad
 long unmap_checked(Space& space, uintptr_t address, size_t bytes) {
     if (!page_range(address, bytes))
         return -TU_EINVAL;
-    Guard guard(space);
+    Guard guard(space, false, false, SpaceWait::publication);
     for (const auto& attachment : space.attachments)
         if (attachment.context && address < attachment.address + attachment.bytes &&
             attachment.address < address + bytes &&
@@ -3805,7 +4210,7 @@ bool write_shadow_stack(Space& space, uintptr_t address, uint64_t value) {
 long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
     if (!page_range(address, bytes) || !permissions_valid(permissions))
         return -TU_EINVAL;
-    Guard guard(space);
+    Guard guard(space, false, false, SpaceWait::publication);
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
         if (region->kind != RegionKind::ordinary)
@@ -3928,6 +4333,17 @@ bool recover_copy_fault(const Space& space, uintptr_t& instruction, uint64_t err
     return true;
 }
 
+uintptr_t robust_unlock_helper(const Space& space) {
+    return space.checked_copy + uintptr_t(user_robust_unlock) - uintptr_t(user_copy_start);
+}
+
+bool robust_unlock_committed(const Space& space, uintptr_t ip, uint64_t flags) {
+    if (!(flags & 0x40) || !space.checked_copy)
+        return false;
+    return ip == space.checked_copy + uintptr_t(user_robust_cas_done) - uintptr_t(user_copy_start) ||
+           ip == space.checked_copy + uintptr_t(user_robust_clear) - uintptr_t(user_copy_start);
+}
+
 FaultResult resolve_fault_result(Space& space, uintptr_t address, uint64_t error) {
     // Reserved bits, PKU and unsupported exception classes retain their existing
     // architecture-specific signal handling rather than being called backing EOF.
@@ -3969,6 +4385,38 @@ bool store_word(Space& space, uintptr_t address, uint32_t value) {
         __atomic_store_n(pointer, value, __ATOMIC_RELEASE);
         return true;
     }
+}
+
+bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
+                          uint64_t replacement) {
+    const auto address = key.address;
+    if (!key.wide || key.space != &space ||
+        __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
+        return false;
+    for (;;) {
+        if (populate(space, address, true) != FaultResult::resolved)
+            return false;
+        Guard guard(space, true);
+        PageGuard page(space, address);
+        const auto* region = space.regions.find(address);
+        if (!region || region->kind != RegionKind::ordinary || !(region->permissions & write) ||
+            (key.object && (region->backing->shared != key.object ||
+                            region->offset + address - region->begin != key.offset)) ||
+            __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
+            return false;
+        if (!populate_locked(space, address, true))
+            continue;
+        const auto* entry = leaf(space, address);
+        auto* word = reinterpret_cast<uint64_t*>(
+            reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + (address & 4095));
+        return __atomic_compare_exchange_n(word, &expected, replacement, false,
+                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
+size_t mapped_bytes(Space& space) {
+    Guard guard(space, true);
+    return space.regions.bytes();
 }
 
 bool load_word(Space& space, uintptr_t address, uint32_t& value) {

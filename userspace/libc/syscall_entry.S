@@ -5,6 +5,17 @@ __signal_restorer:
     syscall
     ud2
 
+.global __tunix_async_cancel_entry
+.hidden __tunix_async_cancel_entry
+.hidden __tunix_async_cancel
+__tunix_async_cancel_entry:
+    /* Preserve the interrupted red zone and use a genuine CET CALL. */
+    sub $128, %rsp
+    and $-16, %rsp
+    cld
+    call __tunix_async_cancel
+    ud2
+
 .global __clone_raw
 __clone_raw:
     /* fn, top, flags, argument, ptid, tls, ctid -> raw clone arguments.

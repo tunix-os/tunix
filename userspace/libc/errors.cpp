@@ -213,12 +213,23 @@ extern "C" char* strerror(int error) {
     case ECANCELED:
         message = "Operation canceled";
         break;
+    case EOWNERDEAD:
+        message = "Mutex owner died";
+        break;
+    case ENOTRECOVERABLE:
+        message = "Mutex state is not recoverable";
+        break;
     default:
         message = "Unknown error";
         break;
     }
     // POSIX's historic signature is mutable; the returned storage is read-only.
     return const_cast<char*>(message);
+}
+
+extern "C" char* strerror_l(int error, locale_t) {
+    // Both installed locale profiles share the English message table.
+    return strerror(error);
 }
 
 extern "C" char* strsignal(int signal) {

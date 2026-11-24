@@ -135,6 +135,6 @@ extern const Adapter stream_adapter;
 
 extern "C" long __tunix_native_read(int, void*, size_t);
 extern "C" long __tunix_native_write(int, const void*, size_t);
-extern "C" long __tunix_service_read(int, void*, size_t);
-extern "C" long __tunix_service_write(int, const void*, size_t);
+extern "C" long __tunix_service_read(int, void*, size_t, long syscall);
+extern "C" long __tunix_service_write(int, const void*, size_t, long syscall);
 extern "C" void __tunix_service_reset(int);

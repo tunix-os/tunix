@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <locale.h>
 #if defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE)
 #include <strings.h>
 #endif
@@ -10,6 +11,7 @@ extern "C" {
 /** Clear bytes even when subsequent ordinary reads are optimized away. */
 void explicit_bzero(void*, size_t);
 char* strerror(int);
+char* strerror_l(int, locale_t);
 char* strsignal(int);
 /** POSIX integer-returning form; never the GNU pointer-returning variant. */
 int strerror_r(int, char*, size_t);
@@ -21,6 +23,8 @@ size_t strlcpy(char*, const char*, size_t);
 size_t strlcat(char*, const char*, size_t);
 int strcoll(const char*, const char*);
 size_t strxfrm(char*, const char*, size_t);
+int strcoll_l(const char*, const char*, locale_t);
+size_t strxfrm_l(char*, const char*, size_t, locale_t);
 int memcmp(const void*, const void*, size_t);
 void* memchr(const void*, int, size_t);
 void* memrchr(const void*, int, size_t);

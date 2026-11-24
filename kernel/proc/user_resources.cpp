@@ -11,6 +11,7 @@ struct UserAccount {
     SpinLock lock;
     unsigned references = 1; // Protected by accounts_lock, never resurrected.
     ResourceCounters usage;
+    uint64_t queued_signals = 0;
     task_resource::Ticket charge;
 };
 
@@ -98,12 +99,18 @@ tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
         return &limits.stack;
     case TU_RLIMIT_NPROC:
         return &limits.nproc;
+    case TU_RLIMIT_NOFILE:
+        return &limits.nofile;
+    case TU_RLIMIT_MEMLOCK:
+        return &limits.memlock;
     case TU_RLIMIT_THREADS:
         return &limits.threads;
     case TU_RLIMIT_TASK_BYTES:
         return &limits.bytes;
     case TU_RLIMIT_UID_TASK_BYTES:
         return &limits.uid_bytes;
+    case TU_RLIMIT_SIGPENDING:
+        return &limits.sigpending;
     default:
         return nullptr;
     }
@@ -251,6 +258,44 @@ ResourceCharge::~ResourceCharge() {
     put_account(account_);
 }
 
+UserAccount* admit_signal(Process& receiver) {
+    uint32_t uid;
+    uint64_t limit;
+    {
+        LockedIrq guard(receiver.authority_lock);
+        uid = receiver.credentials.user.real;
+        limit = receiver.resource_limits.sigpending.current;
+    }
+    auto* account = get_account(uid);
+    if (!account)
+        return nullptr;
+    {
+        LockedIrq guard(account->lock);
+        if (account->queued_signals < limit) {
+            ++account->queued_signals;
+            return account;
+        }
+    }
+    put_account(account);
+    return nullptr;
+}
+
+void release_signal(UserAccount* account) {
+    {
+        LockedIrq guard(account->lock);
+        --account->queued_signals;
+    }
+    put_account(account);
+}
+
+unsigned descriptor_limit(const vfs::Files& files) {
+    auto* task = current_task();
+    if (!task || task->process->files != &files)
+        return vfs::max_descriptors;
+    return unsigned(__atomic_load_n(&task->process->resource_limits.nofile.current,
+                                     __ATOMIC_ACQUIRE));
+}
+
 long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
     auto& p = *current_task()->process;
     if (operation == TU_TASK_USAGE) {
@@ -336,12 +381,25 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
                 return -TU_EINVAL;
             if (value.maximum > limit->maximum && p.credentials.user.effective != 0)
                 return -TU_EPERM;
-            *limit = value;
+            if (resource == TU_RLIMIT_NOFILE || resource == TU_RLIMIT_MEMLOCK) {
+                if (resource == TU_RLIMIT_NOFILE && value.maximum > vfs::max_descriptors)
+                    return -TU_EPERM;
+                limit->maximum = value.maximum;
+                __atomic_store_n(&limit->current, value.current, __ATOMIC_RELEASE);
+            } else
+                *limit = value;
             return 0;
         } else {
             return -TU_ENOSYS;
         }
     }
     return copy_to(*p.space, address, &value, sizeof(value)) ? 0 : -TU_EFAULT;
+}
+
+uint64_t memory_lock_limit(const Space& space) {
+    auto* task = current_task();
+    if (!task || task->process->space != &space)
+        return 0;
+    return __atomic_load_n(&task->process->resource_limits.memlock.current, __ATOMIC_ACQUIRE);
 }
 }

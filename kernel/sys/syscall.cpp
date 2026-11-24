@@ -187,6 +187,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return ipc::posix_queue_unlink(a);
     case TU_MQ_ATTR:
         return ipc::posix_queue_attributes(int(a), b, c);
+    case TU_MQ_NOTIFY:
+        return ipc::posix_queue_notify(int(a), b);
+    case TU_MQ_CLOSE:
+        return ipc::posix_queue_close(int(a));
     case TU_MQ_SEND:
     case TU_MQ_RECEIVE:
         if (frame.r9 > 1)
@@ -367,6 +371,8 @@ long dispatch(x86::InterruptFrame& frame) {
         if (d)
             return -TU_EINVAL; // rusage is not part of this initial wait ABI.
         return wait_child(int32_t(a), b, unsigned(c));
+    case TU_WAITID:
+        return wait_child_info(int(a), uint32_t(b), c, unsigned(d));
     case TU_EXECVE:
         return execute_image(frame, a, b, c);
     case TU_FEXECVE:
@@ -393,7 +399,7 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return signal_pending(a);
     case TU_SIGTIMEDWAIT:
-        return signal_accept(a, b, c);
+        return signal_accept(a, b, c, d);
     case TU_SIGALTSTACK:
         return signal_altstack(frame.rsp, a, b);
     case TU_SIGSUSPEND:
@@ -404,8 +410,26 @@ long dispatch(x86::InterruptFrame& frame) {
         return signal_suspend(0, true);
     case TU_KILL:
         return signal_send(int32_t(a), int(b));
+    case TU_SIGQUEUE:
+        return signal_queue(int32_t(a), int(b), c);
     case TU_THREAD_SIGNAL:
         return thread_signal(a, int(b));
+    case TU_THREAD_CANCEL:
+        return thread_cancel(a);
+    case TU_CANCEL_MODE:
+        return cancel_mode(a);
+    case TU_POSIX_TIMER:
+        return posix_timer(int(a), b, c, d, e);
+    case TU_AIO:
+        if (e || frame.r9)
+            return -TU_EINVAL;
+        return aio_syscall(a, b, c, d);
+    case TU_CALLBACK_EVENT:
+        return callback_event(a);
+    case TU_ROBUST_REGISTER:
+        return robust_register(task, a);
+    case TU_ROBUST_UNLOCK:
+        return robust_unlock(task, a);
     case TU_TGKILL:
         if (int32_t(a) <= 0 || int32_t(b) <= 0)
             return -TU_EINVAL;
@@ -473,6 +497,18 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_YIELD:
         thread::yield();
         return 0;
+    case TU_FADVISE:
+        return vfs::advise(*p.files, int(a), int64_t(b), int64_t(c), unsigned(d));
+    case TU_POSIX_MADVISE:
+        return advise_range(*p.space, a, b, unsigned(c));
+    case TU_MEMORY_LOCK: {
+        uint64_t limit;
+        {
+            LockedIrq authority(p.authority_lock);
+            limit = p.resource_limits.memlock.current;
+        }
+        return memory_lock(*p.space, a, b, c, limit);
+    }
     case TU_ACL_GET:
     case TU_ACL_SET:
     case TU_PREAD:
@@ -480,6 +516,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FSYNC:
     case TU_FDATASYNC:
     case TU_FTRUNCATE:
+    case TU_FALLOCATE:
     case TU_MKFIFOAT:
     case TU_MKDIRAT:
     case TU_UNLINKAT:
@@ -587,10 +624,7 @@ long dispatch(x86::InterruptFrame& frame) {
         if (d != (TU_MAP_PRIVATE | TU_MAP_ANONYMOUS) || int64_t(e) != -1 || frame.r9 ||
             (c & ~7ull) || (c & 6) == 6)
             return -TU_EINVAL;
-        {
-            const auto address = map_anonymous(*p.space, a, b, unsigned(c));
-            return address ? long(address) : -TU_ENOMEM;
-        }
+        return map_anonymous_checked(*p.space, a, b, unsigned(c));
     case TU_MUNMAP:
         if (!b || b > top - bottom - 4095 || (a & 4095) ||
             !valid_range(a, (b + 4095) & ~uint64_t(4095)))
@@ -694,10 +728,26 @@ void syscall(x86::InterruptFrame& frame) {
     auto* task = current_task();
     if (!task)
         debug::panic("syscall", "entry without process");
+    task->syscall_cancel_point = (frame.rax & TU_SYSCALL_CANCEL_POINT) != 0;
+    frame.rax &= ~uint64_t(TU_SYSCALL_CANCEL_POINT);
     task->syscall_number = frame.rax;
     task->terminal_retry = false;
     x86::enable_interrupts();
-    frame.rax = uint64_t(dispatch(frame));
+    if (task->syscall_cancel_point) {
+        const auto before = __atomic_fetch_or(&task->cancellation, Task::cancel_active,
+                                              __ATOMIC_ACQ_REL);
+        auto result = (before & Task::cancel_pending) ? -TU_ECANCELED : dispatch(frame);
+        const auto after = __atomic_fetch_and(&task->cancellation, ~Task::cancel_active,
+                                              __ATOMIC_ACQ_REL);
+        // Committed results, including partial I/O, retain their meaning.
+        if (result == -TU_EINTR && (after & Task::cancel_pending)) {
+            signal_cancel_wait(*task);
+            result = -TU_ECANCELED;
+        }
+        frame.rax = uint64_t(result);
+    } else {
+        frame.rax = uint64_t(dispatch(frame));
+    }
     x86::disable_interrupts();
 }
 }

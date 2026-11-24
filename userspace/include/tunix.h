@@ -4,6 +4,7 @@
 extern "C" {
 #endif
 typedef int32_t pid_t;
+typedef uint32_t uid_t;
 typedef int64_t ssize_t;
 typedef int64_t off_t;
 typedef int64_t time_t;
@@ -11,11 +12,21 @@ typedef int64_t clock_t;
 typedef uint64_t sigset_t;
 typedef int32_t sig_atomic_t;
 
+union sigval {
+    int sival_int;
+    void* sival_ptr;
+};
+
 typedef struct {
     int si_signo, si_code;
     pid_t si_pid;
     int si_status;
-    void* si_addr;
+    union {
+        void* si_addr;
+        union sigval si_value;
+    };
+    uid_t si_uid;
+    int si_overrun;
 } siginfo_t;
 typedef struct tunix_context ucontext_t;
 
@@ -75,7 +86,9 @@ struct sigaction {
 #define SIGURG 23
 #define SIGWINCH 28
 
-#define NSIG 32
+#define SIGRTMIN TU_SIGRTMIN
+#define SIGRTMAX TU_SIGRTMAX
+#define NSIG (TU_SIGRTMAX + 1)
 
 /* POSIX feature probes inspect these constants in preprocessor expressions. */
 #define SIG_BLOCK TU_SIG_BLOCK
@@ -91,7 +104,10 @@ struct sigaction {
 enum {
     WNOHANG = TU_WNOHANG,
     WUNTRACED = TU_WUNTRACED,
+    WSTOPPED = TU_WUNTRACED,
+    WEXITED = TU_WEXITED,
     WCONTINUED = TU_WCONTINUED,
+    WNOWAIT = TU_WNOWAIT,
     PROT_NONE = 0,
     PROT_READ = 1,
     PROT_WRITE = 2,
@@ -135,6 +151,8 @@ enum {
     ETIMEDOUT = TU_ETIMEDOUT,
     EALREADY = TU_EALREADY,
     ECANCELED = TU_ECANCELED,
+    EOWNERDEAD = TU_EOWNERDEAD,
+    ENOTRECOVERABLE = TU_ENOTRECOVERABLE,
     F_GETFD = 1,
     F_SETFD = 2,
     FD_CLOEXEC = 1
@@ -173,7 +191,6 @@ int fcntl(int, int, ...);
 typedef uint32_t mode_t;
 mode_t umask(mode_t);
 int ftruncate(int, off_t);
-typedef uint32_t uid_t;
 typedef uint32_t gid_t;
 uid_t getuid(void);
 uid_t geteuid(void);

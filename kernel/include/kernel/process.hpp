@@ -3,6 +3,7 @@
 #include <kernel/execution_account.hpp>
 #include <stddef.h>
 #include <kernel/task_resources.hpp>
+#include <kernel/posix_timer.hpp>
 
 namespace kernel::thread {
 struct Thread;
@@ -59,6 +60,10 @@ bool execution_times(const Process&, uint64_t now, account::Times&);
 // and holds no locks/preemption exclusion; contended shards use an owning-CPU
 // RPC. Unlike observational reads, publication contention does not omit data.
 bool usage_times(const Process&, account::Usage&);
+user::CpuTimerWatch& cpu_timer_watch(Process&);
+bool executing_here(const Process&);
+/// Nonblocking CPU-clock sample for a deferred deadline check.
+bool cpu_timer_sample(const Process&, uint64_t now, uint64_t& used);
 #if TUNIX_SELF_TESTS
 bool usage_sampling_self_test(const Process&);
 #endif

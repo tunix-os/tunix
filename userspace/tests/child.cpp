@@ -5,6 +5,7 @@
 #include <tunix/clock_page.hpp>
 #include <sys/auxv.h>
 #include <tunix.h>
+#include <tunix/aio.h>
 #include <tunix/process_info.h>
 #include <tunix/usage.h>
 #include <time.h>
@@ -84,6 +85,13 @@ extern "C" int main(int argc, char** argv, char** envp) {
                        (!value.it_value.tv_sec && !value.it_value.tv_usec) ||
                        sigaction(SIGALRM, nullptr, &action) || action.sa_handler != SIG_DFL ||
                        !alarm(0) ? 98 : 0;
+    }
+    if (argc == 2 && equal(argv[1], "aio-exec")) {
+        return tunix_syscall6(TU_AIO, TU_AIO_ERROR, 0x12345, 0, 0, 0, 0) == -TU_EINVAL ? 0 : 99;
+    }
+    if (argc == 2 && equal(argv[1], "callback-exec")) {
+        itimerspec current{};
+        return timer_gettime(1, &current) == -1 && errno == EINVAL ? 0 : 99;
     }
     if (argc == 2 && equal(argv[1], "fast-clock")) {
         timespec t{};

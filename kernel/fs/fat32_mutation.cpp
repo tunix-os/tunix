@@ -225,7 +225,7 @@ long Mutator::info() {
     return 0;
 }
 
-long Mutator::commit(bool durable) {
+long Mutator::commit(bool durable, bool publish_boundary) {
     if (durable && pending_data_) {
         if (auto error = writer_.sync(writer_.context))
             return fail(error);
@@ -277,7 +277,12 @@ long Mutator::commit(bool durable) {
                     left -= amount;
                 }
             }
-        } else
+        } else {
+            // Fresh data has reached media. Install its canonical owner before
+            // publishing the FAT links and directory entry that expose it.
+            if (publish_boundary)
+                if (auto error = writer_.publish_pages(writer_.context))
+                    return fail(error);
             for (unsigned i = 0; i < work_->used; ++i) {
                 const auto& page = work_->pages[i];
                 const auto offset = uint64_t(page.number) * 4096;
@@ -286,6 +291,7 @@ long Mutator::commit(bool durable) {
                 if (auto e = writer_.write(writer_.context, offset, page.data, bytes))
                     return fail(e);
             }
+        }
         publication.finish();
         if (pass == 1 && !fresh && !durable && writer_.defer_data) {
             pending_data_ = true;
@@ -295,6 +301,34 @@ long Mutator::commit(bool durable) {
             return fail(e);
     }
     return 0;
+}
+
+long Mutator::commit_resize(const Entry& old, const Entry& next, bool resident_boundary) {
+    const auto earlier = old.size < next.size ? old.size : next.size;
+    if (!resident_boundary || old.size == next.size || !(earlier % 4096))
+        return commit();
+
+    auto& page = work_->boundary;
+    page.page = earlier / 4096;
+    const auto remaining = next.size - page.page * 4096;
+    page.valid = remaining < 4096 ? unsigned(remaining) : 4096;
+    // Volume's reader uses this edit's staged FAT, including freshly added
+    // clusters and the shortened chain. Read the staged data through it too.
+    if (auto error = volume_.layout(next, page.page, page.layout))
+        return error;
+    __builtin_memset(page.data, 0, sizeof(page.data));
+    for (unsigned i = 0; i < page.layout.count; ++i) {
+        const auto& extent = page.layout.extents[i];
+        const auto valid = page.valid - extent.offset;
+        if (auto error = read(extent.disk, page.data + extent.offset,
+                              extent.bytes < valid ? extent.bytes : valid))
+            return error;
+    }
+
+    const auto error = writer_.prepare_pages(writer_.context, &page, 1);
+    const auto result = error ? error : commit(true, true);
+    writer_.finish_pages(writer_.context);
+    return result;
 }
 
 long Mutator::fat(uint32_t cluster, uint32_t& value) const {
@@ -420,6 +454,10 @@ long Mutator::slot(const Entry& directory, uint32_t index, uint64_t& offset) con
 
 long Mutator::open(partition::Writer writer, MutationWorkspace& work) {
     if (bool(writer.begin_edit) != bool(writer.end_edit))
+        return -TU_EINVAL;
+    if (bool(writer.prepare_pages) != bool(writer.publish_pages) ||
+        bool(writer.prepare_pages) != bool(writer.finish_pages) ||
+        (writer.prepare_pages && !writer.begin_edit))
         return -TU_EINVAL;
     if (work_ || !writer.write || !writer.sync || !writer.poison)
         return -TU_EINVAL;
@@ -552,13 +590,16 @@ long Mutator::drop(Entry& entry) {
     return 0;
 }
 
-long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
+long Mutator::truncate(Entry& original, uint32_t size, uint64_t now, bool resident_boundary) {
     if (failure_)
         return failure_;
     if (!mounted_ || active_ || original.directory())
         return -TU_EINVAL;
     if (original.attributes & 1)
         return -TU_EACCES;
+    if (resident_boundary && !writer_.prepare_pages)
+        return -TU_EINVAL;
+    const auto boundary = (size < original.size ? size : original.size) / 4096;
     if (uint64_t(size) > uint64_t(chain_limit) * volume_.cluster_bytes_)
         return -TU_EFBIG;
     uint32_t count;
@@ -613,7 +654,8 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
             uint64_t(count) * volume_.cluster_bytes_ < size ? count * volume_.cluster_bytes_ : size;
         if (auto e = store(node, now))
             return e;
-        if (auto e = commit())
+        if (auto e = commit_resize(original, node,
+                                   resident_boundary && original.size / 4096 == boundary))
             return e;
         edit.published = true;
         original = node;
@@ -656,7 +698,8 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
     node.attributes |= 0x20;
     if (auto e = store(node, now))
         return e;
-    if (auto e = commit())
+    if (auto e = commit_resize(original, node,
+                               resident_boundary && begin / 4096 == boundary))
         return e;
     edit.published = true;
     original = node;
@@ -671,7 +714,7 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now) {
 }
 
 long Mutator::write(Entry& entry, uint64_t offset, const void* data, size_t bytes, uint64_t now,
-                    bool synchronous) {
+                    bool synchronous, bool resident_boundary) {
     if (failure_)
         return failure_;
     if (!mounted_ || active_ || entry.directory() || (!data && bytes))
@@ -688,7 +731,7 @@ long Mutator::write(Entry& entry, uint64_t offset, const void* data, size_t byte
         previous = {entry.cluster, chain_.count - 1, chain_.last};
     const bool growing = offset + bytes > entry.size;
     if (growing)
-        if (auto e = truncate(entry, uint32_t(offset + bytes), now))
+        if (auto e = truncate(entry, uint32_t(offset + bytes), now, resident_boundary))
             return e;
     if (growing && previous.first == entry.cluster)
         cursor_ = previous; // Extension preserves every old link; resume near the append point.

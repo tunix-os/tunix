@@ -215,6 +215,20 @@ void futex_wake_address(Space& space, uintptr_t address) {
     }
 }
 
+void futex_wake_key(const FutexKey& key, unsigned count) {
+    wake(key, count);
+}
+
+bool futex_has_waiters(const FutexKey& key) {
+    auto& b = bucket(key);
+    LockedIrq guard(b.lock);
+    for (auto* waiter = b.waiters; waiter; waiter = waiter->next)
+        if (!waiter->notified && same_key(*waiter->key, key) &&
+            !__atomic_load_n(&waiter->key->invalidated, __ATOMIC_ACQUIRE))
+            return true;
+    return false;
+}
+
 void futex_wake_invalidated() {
     for (auto& b : buckets) {
         LockedIrq guard(b.lock);

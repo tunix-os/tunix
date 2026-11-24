@@ -24,7 +24,7 @@
 
 #define MASK (KMAX-1)
 
-static long long scanexp(FILE *f, int pok)
+static long long scanexp(ScanInput *f, int pok)
 {
 	int c;
 	int x;
@@ -51,7 +51,7 @@ static long long scanexp(FILE *f, int pok)
 }
 
 
-static long double decfloat(FILE *f, int c, int bits, int emin, int sign, int pok)
+static long double decfloat(ScanInput *f, int c, int bits, int emin, int sign, int pok)
 {
 	uint32_t x[KMAX];
 	static const uint32_t th[] = { LD_B1B_MAX };
@@ -304,7 +304,7 @@ static long double decfloat(FILE *f, int c, int bits, int emin, int sign, int po
 	return y ? y : copysignl(0.0L, sign);
 }
 
-static long double hexfloat(FILE *f, int bits, int emin, int sign, int pok)
+static long double hexfloat(ScanInput *f, int bits, int emin, int sign, int pok)
 {
 	uint32_t x = 0;
 	long double y = 0;
@@ -418,7 +418,7 @@ static long double hexfloat(FILE *f, int bits, int emin, int sign, int pok)
 	return y ? y : copysignl(0.0L, sign);
 }
 
-long double __tunix_floatscan(FILE *f, int prec, int pok)
+long double __tunix_floatscan(ScanInput *f, int prec, int pok)
 {
 	int sign = 1;
 	size_t i;

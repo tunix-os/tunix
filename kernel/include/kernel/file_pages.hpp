@@ -29,7 +29,7 @@ struct WriteBehind;
 enum class WritePolicy {
     byte_edit,             ///< Backend needs existing page contents.
     replace_pages,         ///< Complete-page replacements can skip old fills.
-    replace_in_place       ///< Already allocated append sectors also retain identity.
+    replace_in_place       ///< Layout and bytes publish together without replacing the frame.
 };
 
 /** Per-filesystem coherence boundary. Independent ext2 publications share the
@@ -116,9 +116,11 @@ struct WriteBatch {
     Source* source = nullptr;         ///< Bound inode; retained by the enclosing operation.
     const WritePage* input = nullptr; ///< Borrowed immutable replacements through finish().
     unsigned used = 0; ///< Prepared prefix requiring release, including failed preparation.
+    bool layout_change = false; ///< Relayout publication requires an exclusive Domain gate.
 
     struct Page {
         Resident* resident = nullptr;
+        Resident* replacement = nullptr; ///< Staged alias owner for the same logical page.
         cache::ReplacementPin pin;
         bool created = false;
     } pages[capacity];
@@ -126,7 +128,7 @@ struct WriteBatch {
     ~WriteBatch(); ///< Requires finish under Domain admission before destruction.
     /// Reserve/initialize without exposing bytes; finish() is required even on partial failure.
     long prepare(Source&, const WritePage*, unsigned);
-    /// Publish prepared bytes without allocation; caller retains backend/shared-domain admission.
+    /// Publish without allocation. Hold Domain exclusive if layout_change is set.
     long publish();
     /// Exclusive Domain admission; release reservations and schedule eligible write snapshots.
     void finish();
@@ -155,6 +157,7 @@ struct Source {
     RangeCache::Map range =
         nullptr; ///< Optional contiguous/hole backend; legacy page fallback remains.
     WriteBehind* write_behind = nullptr; ///< Buffered write snapshots; Domain-exclusive.
+    bool relayout_pending = false; ///< Prevent new snapshots of a retiring alias owner.
     /** Exclusive Domain/backend admission. Collect snapshots, adding cleaned
      * versions to *completed when supplied. wait=true drains; false can still
      * sleep on admission/error retirement. Device completion is not a fence. */
@@ -169,7 +172,9 @@ struct Source {
     /// Collect matching pending pages, or all on mutation/retirement. Domain held.
     void collect_reads(uint64_t page = UINT64_MAX, bool discard = false, bool wait = true);
     /// Observe byte interval [start,end); true handles prediction even if no request fits.
-    bool schedule_reads(uint64_t start, uint64_t end);
+    bool schedule_reads(uint64_t start, uint64_t end, bool eager = false);
+    /// Attempt one read-ahead window without retaining VM or caller locks.
+    void request_prefetch(uint64_t offset, uint64_t length);
     RangeCache layout_ranges; ///< Domain-exclusive, inode-incarnation-local proofs.
 
     /// Withdraw cached proofs before storage mutation/reuse; also cancels stale read publication.
@@ -205,12 +210,16 @@ struct Source {
      * partial-block baselines through the canonical cache and publish complete
      * replacement pages, including a zeroed tail after the new EOF. */
     long prepare_write(uint64_t offset, size_t bytes, WritePolicy policy = WritePolicy::byte_edit);
+    /** Invalidate cached layout proofs and retire whole pages beyond a shrunken
+     * EOF. Report a resident partial page at the earlier EOF for replacement
+     * in place when that page's valid bytes or sector ownership change. */
+    long prepare_truncate(uint64_t new_size, bool& resident_boundary);
     /** Ext2 inode read lease held, Domain unlocked. Populate one random/faulted
      * range from its stable layout. EAGAIN selects the canonical batch path. */
     long warm_demand(uint64_t page, unsigned maximum = 1);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
-    long read(uint64_t offset, void*, size_t);
+    long read(uint64_t offset, void*, size_t, unsigned advice = TU_FADV_NORMAL);
     /// Inode lease held. Resident-only probes never fill. fill_misses enables
     /// independent I/O and requires Domain unlocked. An EAGAIN may leave a
     /// private prefix; retry before exposing the buffer to the caller.

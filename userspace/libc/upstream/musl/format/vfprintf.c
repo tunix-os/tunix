@@ -127,10 +127,10 @@ static void out(FILE *f, const char *s, size_t l)
 static void pad(FILE *f, char c, int w, int l, int fl)
 {
 	char pad[256];
-	if (fl & (LEFT_ADJ | ZERO_PAD) || l >= w) return;
+	if (f->error || fl & (LEFT_ADJ | ZERO_PAD) || l >= w) return;
 	l = w - l;
 	memset(pad, c, l>sizeof pad ? sizeof pad : l);
-	for (; l >= sizeof pad; l -= sizeof pad)
+	for (; !f->error && l >= sizeof pad; l -= sizeof pad)
 		out(f, pad, sizeof pad);
 	out(f, pad, l);
 }
@@ -407,21 +407,130 @@ static int fmt_fp(FILE *f, long double y, int w, int p, int fl, int t, int ps)
 	return MAX(w, pl+l);
 }
 
-static int getint(char **s) {
-	int i;
-	for (i=0; isdigit(**s); (*s)++) {
-		if (i > INT_MAX/10U || **s-'0' > INT_MAX-10*i) i = -1;
-		else i = 10*i + (**s-'0');
-	}
-	return i;
+static inline unsigned unit(const void *fmt, size_t pos, int wide)
+{
+	return wide ? ((const wchar_t *)fmt)[pos] : ((const unsigned char *)fmt)[pos];
 }
 
-static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg, int *nl_type)
+static inline int digit(unsigned ch)
 {
-	char *a, *z, *s=(char *)fmt;
+	return ch-'0' < 10;
+}
+
+static inline int getint(const void *fmt, size_t *pos, int wide)
+{
+	int value = 0;
+	for (unsigned ch; digit(ch = unit(fmt, *pos, wide)); ++*pos) {
+		if (value < 0 || value > (INT_MAX - (int)(ch-'0')) / 10)
+			value = -1;
+		else
+			value = 10*value + (int)(ch-'0');
+	}
+	return value;
+}
+
+static void out_wide(FILE *f, struct tunix_wformat_sink *sink, const wchar_t *text, size_t count)
+{
+	if (!f->error && count && sink->write(sink->context, text, count)) f->error = 1;
+}
+
+/* Numeric formatting emits ASCII in both modes. Widen each small chunk in
+ * the sink, so large padding and precision need no proportional allocation. */
+static int widen_ascii(void *context, const char *text, size_t count)
+{
+	struct tunix_wformat_sink *sink = context;
+	wchar_t buffer[64];
+	while (count) {
+		const size_t n = MIN(count, sizeof buffer / sizeof *buffer);
+		for (size_t i=0; i<n; ++i) buffer[i] = (unsigned char)text[i];
+		if (sink->write(sink->context, buffer, n)) return -1;
+		text += n;
+		count -= n;
+	}
+	return 0;
+}
+
+static int wide_text(FILE *f, struct tunix_wformat_sink *sink, int type, const union arg *arg,
+                     int width, int precision, int remaining, unsigned flags)
+{
+	wchar_t scalar;
+	const wchar_t *text;
+	int count;
+	const int limit = precision < 0 ? INT_MAX : precision;
+	const char *multibyte = NULL;
+
+	switch (type) {
+	case 'c': {
+		const char byte = (unsigned char)arg->i;
+		// A single-byte conversion cannot consume continuation bytes.
+		const char input[] = {byte, 0};
+		if (sink->decode(sink->context, &scalar, input) < 0) return -1;
+		text = &scalar;
+		count = 1;
+		break;
+	}
+	case 'C':
+		scalar = arg->i;
+		text = &scalar;
+		count = 1;
+		break;
+	case 'S':
+		text = arg->p ? arg->p : L"(null)";
+		for (count=0; count<limit && text[count]; ++count);
+		if (precision<0 && text[count]) goto overflow;
+		break;
+	default: {
+		multibyte = type=='m' ? strerror(errno) : arg->p;
+		if (!multibyte) multibyte = "(null)";
+		const char *at = multibyte;
+		for (count=0; count<limit && *at; ++count) {
+			const int bytes = sink->decode(sink->context, &scalar, at);
+			if (bytes < 0) return -1;
+			at += bytes;
+		}
+		if (precision<0 && *at) goto overflow;
+		text = NULL;
+		break;
+	}
+	}
+
+	const int length = MAX(width, count);
+	if (length > remaining) goto overflow;
+	flags &= ~ZERO_PAD;
+	pad(f, ' ', width, count, flags);
+	if (text) out_wide(f, sink, text, count);
+	else {
+		wchar_t buffer[64];
+		for (int done=0; done<count && !f->error;) {
+			const int n = MIN(count-done, (int)(sizeof buffer / sizeof *buffer));
+			for (int i=0; i<n; ++i) {
+				const int bytes = sink->decode(sink->context, buffer+i, multibyte);
+				if (bytes < 0) return -1;
+				multibyte += bytes;
+			}
+			out_wide(f, sink, buffer, n);
+			done += n;
+		}
+	}
+	pad(f, ' ', width, count, flags^LEFT_ADJ);
+	return length;
+
+overflow:
+	errno = EOVERFLOW;
+	return -1;
+}
+
+/* Specialize the parser for the two input element types. Numeric rendering
+ * and argument extraction still use the same routines in both variants. */
+static inline __attribute__((always_inline)) int
+printf_core(FILE *f, struct tunix_wformat_sink *sink, const void *fmt, int wide, va_list *ap,
+            union arg *nl_arg, int *nl_type, int positional)
+{
+	char *a, *z;
+	size_t pos = 0;
 	unsigned l10n=0, fl;
 	int w, p, xp;
-	union arg arg;
+	union arg arg = {0};
 	int argpos;
 	unsigned st, ps;
 	int cnt=0, l=0;
@@ -429,7 +538,8 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 	char buf[sizeof(uintmax_t)*3];
 	const char *prefix;
 	int t, pl;
-	wchar_t wc[2], *ws;
+	wchar_t wc[2];
+	const wchar_t *ws;
 	char mb[4];
 
 	for (;;) {
@@ -440,69 +550,79 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 
 		/* Update output count, end loop when fmt is exhausted */
 		cnt += l;
-		if (!*s) break;
+		if (!unit(fmt, pos, wide)) break;
 
 		/* Handle literal text and %% format specifiers */
-		for (a=s; *s && *s!='%'; s++);
-		for (z=s; s[0]=='%' && s[1]=='%'; z++, s+=2);
-		if (z-a > INT_MAX-cnt) goto overflow;
-		l = z-a;
-		if (f) out(f, a, l);
+		const size_t start = pos;
+		unsigned ch;
+		while ((ch = unit(fmt, pos, wide)) && ch != '%') ++pos;
+		size_t literal = pos-start;
+		while (unit(fmt, pos, wide)=='%' && unit(fmt, pos+1, wide)=='%') {
+			++literal;
+			pos += 2;
+		}
+		if (literal > (size_t)(INT_MAX-cnt)) goto overflow;
+		l = literal;
+		if (f && wide) out_wide(f, sink, (const wchar_t *)fmt+start, l);
+		else if (f) out(f, (const char *)fmt+start, l);
 		if (l) continue;
 
-		if (isdigit(s[1]) && s[2]=='$') {
+		++pos;
+		ch = unit(fmt, pos, wide);
+		if (digit(ch) && unit(fmt, pos+1, wide)=='$') {
+			if (ch=='0' || (f && !positional)) goto inval;
 			l10n=1;
-			argpos = s[1]-'0';
-			s+=3;
+			argpos = ch-'0';
+			pos+=2;
 		} else {
 			argpos = -1;
-			s++;
 		}
 
 		/* Read modifier flags */
-		for (fl=0; (unsigned)*s-' '<32 && (FLAGMASK&(1U<<*s-' ')); s++)
-			fl |= 1U<<*s-' ';
+		for (fl=0; (ch = unit(fmt, pos, wide))-' '<32 && (FLAGMASK&(1U<<ch-' ')); pos++)
+			fl |= 1U<<ch-' ';
 
 		/* Read field width */
-		if (*s=='*') {
-			if (isdigit(s[1]) && s[2]=='$') {
+		if (ch=='*') {
+			ch = unit(fmt, ++pos, wide);
+			if (digit(ch) && unit(fmt, pos+1, wide)=='$') {
+				if (ch=='0' || (f && !positional)) goto inval;
 				l10n=1;
-				if (!f) nl_type[s[1]-'0'] = INT, w = 0;
-				else w = nl_arg[s[1]-'0'].i;
-				s+=3;
-			} else if (!l10n) {
+				if (!f) nl_type[ch-'0'] = INT, w = 0;
+				else w = nl_arg[ch-'0'].i;
+				pos+=2;
+			} else if (!l10n && !positional) {
 				w = f ? va_arg(*ap, int) : 0;
-				s++;
 			} else goto inval;
+			if (w==INT_MIN) goto overflow;
 			if (w<0) fl|=LEFT_ADJ, w=-w;
-		} else if ((w=getint(&s))<0) goto overflow;
+		} else if ((w=getint(fmt, &pos, wide))<0) goto overflow;
 
 		/* Read precision */
-		if (*s=='.' && s[1]=='*') {
-			if (isdigit(s[2]) && s[3]=='$') {
-				if (!f) nl_type[s[2]-'0'] = INT, p = 0;
-				else p = nl_arg[s[2]-'0'].i;
-				s+=4;
-			} else if (!l10n) {
-				p = f ? va_arg(*ap, int) : 0;
-				s+=2;
-			} else goto inval;
-			xp = (p>=0);
-		} else if (*s=='.') {
-			s++;
-			p = getint(&s);
-			xp = 1;
-		} else {
-			p = -1;
-			xp = 0;
+		p = -1;
+		if (unit(fmt, pos, wide)=='.') {
+			if (unit(fmt, ++pos, wide)=='*') {
+				ch = unit(fmt, ++pos, wide);
+				if (digit(ch) && unit(fmt, pos+1, wide)=='$') {
+					if (ch=='0' || (f && !positional)) goto inval;
+					l10n=1;
+					if (!f) nl_type[ch-'0'] = INT, p = 0;
+					else p = nl_arg[ch-'0'].i;
+					pos+=2;
+				} else if (!l10n && !positional) {
+					p = f ? va_arg(*ap, int) : 0;
+				} else goto inval;
+			} else if ((p=getint(fmt, &pos, wide))<0) goto overflow;
 		}
+		xp = p>=0;
 
 		/* Format specifier state machine */
 		st=0;
 		do {
-			if (OOB(*s)) goto inval;
+			ch = unit(fmt, pos++, wide);
+			if (OOB(ch)) goto inval;
 			ps=st;
-			st=states[st]S(*s++);
+			st=states[st]S(ch);
 		} while (st-1<STOP);
 		if (!st) goto inval;
 
@@ -513,7 +633,8 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 			if (argpos>=0) {
 				if (!f) nl_type[argpos]=st;
 				else arg=nl_arg[argpos];
-			} else if (f) pop_arg(&arg, st, ap);
+			} else if (l10n || positional) goto inval;
+			else if (f) pop_arg(&arg, st, ap);
 			else return 0;
 		}
 
@@ -525,7 +646,7 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 		z = buf + sizeof(buf);
 		prefix = "-+   0X0x";
 		pl = 0;
-		t = s[-1];
+		t = ch;
 
 		/* Transform ls,lc -> S,C */
 		if (ps && (t&15)==3) t&=~32;
@@ -533,16 +654,22 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 		/* - and 0 flags are mutually exclusive */
 		if (fl & LEFT_ADJ) fl &= ~ZERO_PAD;
 
+		if (wide && (t=='c' || t=='C' || t=='s' || t=='S' || t=='m')) {
+			l = wide_text(f, sink, t, &arg, w, p, INT_MAX-cnt, fl);
+			if (l<0) return -1;
+			continue;
+		}
+
 		switch(t) {
 		case 'n':
 			switch(ps) {
 			case BARE: *(int *)arg.p = cnt; break;
 			case LPRE: *(long *)arg.p = cnt; break;
 			case LLPRE: *(long long *)arg.p = cnt; break;
-			case HPRE: *(unsigned short *)arg.p = cnt; break;
-			case HHPRE: *(unsigned char *)arg.p = cnt; break;
-			case ZTPRE: *(size_t *)arg.p = cnt; break;
-			case JPRE: *(uintmax_t *)arg.p = cnt; break;
+			case HPRE: *(short *)arg.p = cnt; break;
+			case HHPRE: *(signed char *)arg.p = cnt; break;
+			case ZTPRE: *(ptrdiff_t *)arg.p = cnt; break;
+			case JPRE: *(intmax_t *)arg.p = cnt; break;
 			}
 			continue;
 		case 'p':
@@ -597,25 +724,37 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 			wc[1] = 0;
 			arg.p = wc;
 			p = -1;
-		case 'S':
-			ws = arg.p;
-			for (i=l=0; i<p && *ws && (l=wctomb(mb, *ws++))>=0 && l<=p-i; i+=l);
-			if (l<0) return -1;
-			if (i > INT_MAX) goto overflow;
+		case 'S': {
+			const size_t limit = p < 0 ? INT_MAX : (size_t)p;
+			ws = arg.p ? arg.p : L"(null)";
+			const wchar_t *start = ws;
+			/* Precision counts encoded bytes. Never include half a scalar. */
+			for (i=0; i<limit && *ws; i+=l, ws++) {
+				l = tunix_encode_scalar(mb, *ws, f->utf8);
+				if (l<0) return -1;
+				if ((size_t)l > limit-i) break;
+			}
+			if (p<0 && *ws) goto overflow;
 			p = i;
-			pad(f, ' ', w, p, fl);
-			ws = arg.p;
-			for (i=0; i<0U+p && *ws && i+(l=wctomb(mb, *ws++))<=p; i+=l)
-				out(f, mb, l);
-			pad(f, ' ', w, p, fl^LEFT_ADJ);
 			l = w>p ? w : p;
+			if (l > INT_MAX-cnt) goto overflow;
+			fl &= ~ZERO_PAD;
+			pad(f, ' ', w, p, fl);
+			for (const wchar_t *at=start; at<ws; at++) {
+				const int bytes = tunix_encode_scalar(mb, *at, f->utf8);
+				out(f, mb, bytes);
+			}
+			pad(f, ' ', w, p, fl^LEFT_ADJ);
 			continue;
+		}
 		case 'e': case 'f': case 'g': case 'a':
 		case 'E': case 'F': case 'G': case 'A':
 			if (xp && p<0) goto overflow;
 			l = fmt_fp(f, arg.f, w, p, fl, t, ps);
 			if (l<0) goto overflow;
 			continue;
+		default:
+			goto inval;
 		}
 
 		if (p < z-a) p = z-a;
@@ -656,11 +795,27 @@ int __tunix_format(FILE *f, const char *fmt, va_list ap)
 	int nl_type[NL_ARGMAX+1] = {0};
 	union arg nl_arg[NL_ARGMAX+1];
 	va_copy(ap2, ap);
-	if (printf_core(0, fmt, &ap2, nl_arg, nl_type) < 0) {
-		va_end(ap2);
-		return -1;
-	}
-	int ret = printf_core(f, fmt, &ap2, nl_arg, nl_type);
+	const int positional = printf_core(0, 0, fmt, 0, &ap2, nl_arg, nl_type, 0);
+	const int ret = positional < 0 ? -1 :
+		printf_core(f, 0, fmt, 0, &ap2, nl_arg, nl_type, positional);
 	va_end(ap2);
 	return f->error ? -1 : ret;
+}
+
+int __tunix_wformat(struct tunix_wformat_sink *sink, const wchar_t *fmt, va_list ap)
+{
+	va_list copy;
+	int nl_type[NL_ARGMAX+1] = {0};
+	union arg nl_arg[NL_ARGMAX+1];
+	FILE numeric = {sink, widen_ascii, 0, 0};
+	if (sink->write_ascii) {
+		numeric.context = sink->context;
+		numeric.write = sink->write_ascii;
+	}
+	va_copy(copy, ap);
+	const int positional = printf_core(0, 0, fmt, 1, &copy, nl_arg, nl_type, 0);
+	const int ret = positional < 0 ? -1 :
+		printf_core(&numeric, sink, fmt, 1, &copy, nl_arg, nl_type, positional);
+	va_end(copy);
+	return numeric.error ? -1 : ret;
 }

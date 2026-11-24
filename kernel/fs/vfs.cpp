@@ -507,11 +507,13 @@ long reserve(Files& files, unsigned needed) {
 }
 
 long install(Files& files, File* file, bool cloexec) {
+    const auto limit = user::descriptor_limit(files);
     for (;;) {
         unsigned needed;
         {
             LockedIrq guard(files.lock);
-            for (unsigned i = 0; i < files.capacity; ++i) {
+            const auto end = files.capacity < limit ? files.capacity : limit;
+            for (unsigned i = 0; i < end; ++i) {
                 if (files.entries[i].file || files.entries[i].reserved)
                     continue;
                 if (!add_slot(*file)) {
@@ -521,6 +523,8 @@ long install(Files& files, File* file, bool cloexec) {
                                     cloexec || file->operations->mandatory_cloexec};
                 return i;
             }
+            if (files.capacity >= limit)
+                return -TU_EMFILE;
             needed = files.capacity + 1;
         }
         const auto error = reserve(files, needed);
@@ -1114,11 +1118,13 @@ bool attach_console(Files& files, MountNamespace* space) {
 
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer) {
     int slots[2];
+    const auto limit = user::descriptor_limit(files);
     for (;;) {
         unsigned found = 0, needed;
         {
             LockedIrq guard(files.lock);
-            for (unsigned i = 0; i < files.capacity && found < 2; ++i)
+            const auto end = files.capacity < limit ? files.capacity : limit;
+            for (unsigned i = 0; i < end && found < 2; ++i)
                 if (!files.entries[i].file && !files.entries[i].reserved)
                     slots[found++] = int(i);
             if (found == 2) {
@@ -1126,6 +1132,8 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
                     files.entries[slot].reserved = true;
                 break;
             }
+            if (files.capacity >= limit)
+                return -TU_EMFILE;
             needed = files.capacity + 1;
         }
         const auto error = reserve(files, needed);
@@ -1217,15 +1225,17 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
         return -TU_EINVAL;
     int slots[max_transfer_descriptors];
     unsigned found;
+    const auto limit = user::descriptor_limit(files);
     for (;;) {
         unsigned needed;
         {
             LockedIrq guard(files.lock);
             found = 0;
-            for (unsigned i = 0; i < files.capacity && found < count; ++i)
+            const auto end = files.capacity < limit ? files.capacity : limit;
+            for (unsigned i = 0; i < end && found < count; ++i)
                 if (!files.entries[i].file && !files.entries[i].reserved)
                     slots[found++] = int(i);
-            if (found == count || files.capacity == max_descriptors) {
+            if (found == count || files.capacity >= limit) {
                 for (unsigned i = 0; i < found; ++i)
                     files.entries[slots[i]].reserved = true;
                 break;
@@ -1269,12 +1279,14 @@ long reserve_descriptors(Files& files, unsigned count, Reservation& result) {
     if (!count || count > max_transfer_descriptors || result.count) {
         return -TU_EINVAL;
     }
+    const auto limit = user::descriptor_limit(files);
     for (;;) {
         unsigned needed;
         {
             LockedIrq guard(files.lock);
             unsigned found = 0;
-            for (unsigned i = 0; i < files.capacity && found < count; ++i) {
+            const auto end = files.capacity < limit ? files.capacity : limit;
+            for (unsigned i = 0; i < end && found < count; ++i) {
                 if (!files.entries[i].file && !files.entries[i].reserved) {
                     result.slots[found++] = int(i);
                 }
@@ -1286,7 +1298,7 @@ long reserve_descriptors(Files& files, unsigned count, Reservation& result) {
                 result.count = count;
                 return 0;
             }
-            if (files.capacity == max_descriptors) {
+            if (files.capacity >= limit) {
                 return -TU_EMFILE;
             }
             needed = files.capacity + 1;
@@ -1638,7 +1650,7 @@ void close_exec(Files& files) {
         put(retired[i]);
 }
 
-long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
+long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool fcntl_minimum) {
     // POSIX self-dup validates an existing descriptor without replacing it.
     // Gnulib uses this as a validity probe when select checks socket readiness.
     if (fd < 0 || target >= int(max_descriptors))
@@ -1647,6 +1659,9 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
         LockedIrq guard(files.lock);
         return unsigned(fd) < files.capacity && files.entries[fd].file ? fd : -TU_EBADF;
     }
+    const auto limit = user::descriptor_limit(files);
+    if (target >= 0 && unsigned(target) >= limit)
+        return -TU_EBADF;
     service_binding::FilesChange enrollment(files);
     if (target >= 0) {
         {
@@ -1670,13 +1685,14 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec) {
                 if (unsigned(selected) < files.capacity && files.entries[selected].reserved)
                     return -TU_EBUSY;
             } else {
-                if (minimum < 0 || unsigned(minimum) >= max_descriptors)
+                if (minimum < 0 || (fcntl_minimum && unsigned(minimum) >= limit))
                     return -TU_EINVAL;
                 selected = minimum;
-                while (unsigned(selected) < files.capacity &&
+                const auto end = files.capacity < limit ? files.capacity : limit;
+                while (unsigned(selected) < end &&
                        (files.entries[selected].file || files.entries[selected].reserved))
                     ++selected;
-                if (unsigned(selected) == max_descriptors)
+                if (unsigned(selected) >= limit)
                     return -TU_EMFILE;
             }
             if (unsigned(selected) >= files.capacity) {
@@ -1710,7 +1726,7 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
     if (command == TU_F_DUPFD || command == TU_F_DUPFD_CLOEXEC)
         return value > INT32_MAX
                    ? -TU_EINVAL
-                   : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC);
+                   : duplicate(files, fd, int(value), -1, command == TU_F_DUPFD_CLOEXEC, true);
     if (command == TU_F_SETFL) {
         File* file;
         const auto error = get(files, fd, TU_RIGHT_SETFL, file);
@@ -1832,6 +1848,27 @@ void position_end(File& file, int64_t position) {
     __atomic_store_n(&file.position_busy, false, __ATOMIC_RELEASE);
     file.position_lock.unlock();
     file.position_changed.wake_all();
+}
+
+long advise(Files& files, int fd, int64_t offset, int64_t length, unsigned hint) {
+    if (offset < 0 || length < 0 || hint > TU_FADV_NOREUSE)
+        return -TU_EINVAL;
+    File* file;
+    const auto rights = TU_RIGHT_STAT | (hint == TU_FADV_WILLNEED ? TU_RIGHT_READ : 0);
+    if (auto error = get(files, fd, rights, file))
+        return error;
+    const auto type = file->node ? file->node->mode & TU_S_IFMT : unsigned(TU_S_IFIFO);
+    long result = 0;
+    if (type == TU_S_IFIFO || type == TU_S_IFSOCK)
+        result = -TU_ESPIPE;
+    else if (type != TU_S_IFREG)
+        result = -TU_EINVAL;
+    else if (hint <= TU_FADV_SEQUENTIAL)
+        __atomic_store_n(&file->read_advice, hint, __ATOMIC_RELAXED);
+    else if (hint == TU_FADV_WILLNEED && file->operations->prefetch)
+        file->operations->prefetch(*file, offset, length);
+    put(file);
+    return result;
 }
 
 long seek(File& file, int64_t offset, int origin) {

@@ -13,6 +13,25 @@ int toascii(int c) {
     return c & 127;
 }
 
+// C and C.UTF-8 classify individual bytes identically. Wide classification
+// uses the explicit locale after converting a multibyte character.
+#define TUNIX_CTYPE_LOCALE(function) int function##_l(int c, locale_t) { return function(c); }
+TUNIX_CTYPE_LOCALE(isalnum)
+TUNIX_CTYPE_LOCALE(isalpha)
+TUNIX_CTYPE_LOCALE(isblank)
+TUNIX_CTYPE_LOCALE(iscntrl)
+TUNIX_CTYPE_LOCALE(isdigit)
+TUNIX_CTYPE_LOCALE(isgraph)
+TUNIX_CTYPE_LOCALE(islower)
+TUNIX_CTYPE_LOCALE(isprint)
+TUNIX_CTYPE_LOCALE(ispunct)
+TUNIX_CTYPE_LOCALE(isspace)
+TUNIX_CTYPE_LOCALE(isupper)
+TUNIX_CTYPE_LOCALE(isxdigit)
+TUNIX_CTYPE_LOCALE(tolower)
+TUNIX_CTYPE_LOCALE(toupper)
+#undef TUNIX_CTYPE_LOCALE
+
 int isalpha(int c) {
     return (unsigned(c) | 32) - 'a' < 26;
 }

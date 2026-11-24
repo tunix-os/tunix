@@ -1,5 +1,7 @@
 #include <mqueue.h>
 #include <poll.h>
+#include <semaphore.h>
+#include <stdio.h>
 #include <tunix/capability.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -15,6 +17,100 @@ void check(bool ok, const char* reason) {
 void reap(pid_t child) {
     int status;
     check(waitpid(child, &status, 0) == child && !status, "child completion");
+}
+
+void notification_checks(mqd_t queue) {
+    constexpr int signal = SIGRTMIN + 1;
+    sigset_t mask, previous;
+    sigemptyset(&mask);
+    sigaddset(&mask, signal);
+    check(!pthread_sigmask(SIG_BLOCK, &mask, &previous), "block notification signal");
+    sigevent event{};
+    event.sigev_notify = SIGEV_SIGNAL;
+    event.sigev_signo = signal;
+    event.sigev_value.sival_int = 85;
+    char buffer[16];
+    siginfo_t info;
+    const timespec expired{};
+    check(!mq_notify(queue, &event) && mq_notify(queue, &event) == -1 && errno == EBUSY,
+          "only one notification per queue");
+    check(!mq_send(queue, "a", 1, 0) && !mq_send(queue, "b", 1, 0) &&
+              sigwaitinfo(&mask, &info) == signal && info.si_code == SI_MESGQ &&
+              info.si_value.sival_int == 85 &&
+              sigtimedwait(&mask, &info, &expired) == -1 && errno == EAGAIN,
+          "empty-to-nonempty sends one payload");
+    check(mq_receive(queue, buffer, sizeof(buffer), nullptr) == 1 &&
+              mq_receive(queue, buffer, sizeof(buffer), nullptr) == 1,
+          "drain the notified queue");
+    struct Receiver { mqd_t queue; sem_t ready; } receiver{queue, {}};
+    check(!sem_init(&receiver.ready, 0, 0) && !mq_notify(queue, &event),
+          "rearm one-shot notification");
+    pthread_t worker;
+    check(!pthread_create(&worker, nullptr, [](void* argument) -> void* {
+              auto& receiver = *static_cast<Receiver*>(argument);
+              check(!sem_post(&receiver.ready), "receiver ready");
+              char bytes[16];
+              check(mq_receive(receiver.queue, bytes, sizeof(bytes), nullptr) == 1 &&
+                        bytes[0] == 'c', "waiting receiver consumes without notification");
+              return nullptr;
+          }, &receiver) && !sem_wait(&receiver.ready), "create blocked receiver");
+    const timespec settle{0, 5000000};
+    check(!nanosleep(&settle, nullptr) && !mq_send(queue, "c", 1, 0) &&
+              !pthread_join(worker, nullptr) && !sem_destroy(&receiver.ready) &&
+              sigtimedwait(&mask, &info, &expired) == -1 && errno == EAGAIN,
+          "prioritize a blocked receiver and retain registration");
+    check(!mq_send(queue, "d", 1, 0) && sigwaitinfo(&mask, &info) == signal &&
+              mq_receive(queue, buffer, sizeof(buffer), nullptr) == 1,
+          "next unclaimed arrival consumes retained registration");
+
+    const auto child = fork();
+    check(child >= 0, "fork queue notification owner");
+    if (!child) {
+        check(!mq_notify(queue, &event), "child registers on shared description");
+        _exit(0);
+    }
+    reap(child);
+    const auto duplicate = dup(queue);
+    check(duplicate >= 0 && !mq_notify(duplicate, &event) && !mq_close(duplicate) &&
+              !mq_notify(queue, &event) && !mq_notify(queue, nullptr) &&
+              !pthread_sigmask(SIG_SETMASK, &previous, nullptr),
+          "owner exit, close and explicit removal retire notifications");
+    puts("userspace: POSIX queue one-shot notifications and retirement passed");
+}
+
+void thread_notifications(mqd_t queue) {
+    static unsigned callbacks;
+    sigevent event{};
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = [](union sigval value) {
+        check(pthread_self() && value.sival_int == 417, "queue callback identity and value");
+        __atomic_fetch_add(&callbacks, 1, __ATOMIC_RELEASE);
+    };
+    event.sigev_value.sival_int = 417;
+    check(!mq_notify(queue, &event) && mq_notify(queue, &event) == -1 && errno == EBUSY &&
+              !mq_notify(queue, nullptr), "exclusive thread notification and withdrawal");
+    const auto duplicate = dup(queue);
+    check(duplicate >= 0 && !mq_notify(duplicate, &event) && !mq_close(duplicate),
+          "closing description withdraws callback");
+    check(!mq_notify(queue, &event), "register queue callback after withdrawal");
+    const pid_t child = fork();
+    check(child >= 0, "fork callback sender");
+    if (!child) {
+        check(!mq_send(queue, "n", 1, 0) && !mq_send(queue, "m", 1, 0),
+              "send across process to queue callback");
+        _exit(0);
+    }
+    reap(child);
+    const timespec retry{0, 1000000};
+    unsigned attempts = 0;
+    while (!__atomic_load_n(&callbacks, __ATOMIC_ACQUIRE) && attempts++ < 1000)
+        nanosleep(&retry, nullptr);
+    char bytes[16];
+    check(__atomic_load_n(&callbacks, __ATOMIC_ACQUIRE) == 1 &&
+              mq_receive(queue, bytes, sizeof(bytes), nullptr) == 1 &&
+              mq_receive(queue, bytes, sizeof(bytes), nullptr) == 1,
+          "one callback for two arrivals after two withdrawals");
+    puts("userspace: SIGEV_THREAD queue delivery and withdrawal passed");
 }
 }
 
@@ -69,6 +165,8 @@ extern "C" void posix_queue_tests() {
     for (unsigned i = 0; i < 4; ++i)
         check(mq_timedreceive(queue, buffer, 16, nullptr, &expired) == 1,
               "available receive wins expired timeout");
+    notification_checks(queue);
+    thread_notifications(queue);
     pid_t child = fork();
     check(child >= 0, "permission fork");
     if (!child) {

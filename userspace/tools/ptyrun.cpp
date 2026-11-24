@@ -101,7 +101,7 @@ int ptyrun_main(int argc, char** argv) {
     }
     winsize size{25, 80, 0, 0};
     ioctl(0, TIOCGWINSZ, &size);
-    int master;
+    int master = -1;
     const auto child = forkpty(&master, nullptr, &terminal.settings, &size);
     if (child < 0) {
         perror("ptyrun: forkpty");

@@ -5,10 +5,13 @@
 #include <errno.h>
 #include <math.h>
 #include <wctype.h>
+#include <stdbool.h>
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 
 static size_t encoding_width = 1;
 size_t __tunix_mb_cur_max(void) { return encoding_width; }
+static char plain_locale, utf8_locale;
+bool __tunix_locale_utf8(locale_t locale) { return locale == (locale_t)&utf8_locale; }
 
 int main(void) {
     mbstate_t state = {0};
@@ -61,6 +64,8 @@ int main(void) {
     CHECK(iswctype(L'Z',wctype("upper")) && !iswctype(L'Z',wctype("lower")));
     CHECK(!wctype("unknown") && !wctrans("unknown") && !iswctype(L'a',0));
     CHECK(towctrans(L'a',wctrans("toupper")) == L'A' && towctrans(0x100,wctrans("tolower")) == 0x100);
+    CHECK(iswalpha_l(0xe9, (locale_t)&utf8_locale) && !iswalpha_l(0xe9, (locale_t)&plain_locale));
+    CHECK(towupper_l(0xe9, (locale_t)&utf8_locale) == 0xc9 && !iswalpha(0xe9));
     encoding_width = 4;
     CHECK(iswalpha(0xe9) && iswlower(0xe9) && towupper(0xe9) == 0xc9);
     CHECK(iswupper(0x10400) && towlower(0x10400) == 0x10428);

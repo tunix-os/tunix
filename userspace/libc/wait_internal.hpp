@@ -4,12 +4,13 @@
 namespace tunix::sync {
 void initialize_wait(); // Single-threaded startup, before any application constructor.
 enum class WaitKind { event, lock };
+enum class Cancellation { disabled, deferred };
 // Qualified hardware waits for events; WAITPKG lock acquisition prefers PAUSE.
 void brief_wait(uint32_t*, uint32_t, WaitKind = WaitKind::event);
 int park(uint32_t*, uint32_t, const timespec* = nullptr, bool shared = false,
-         clockid_t clock = CLOCK_MONOTONIC);
+         clockid_t clock = CLOCK_MONOTONIC, Cancellation = Cancellation::disabled);
 int park64(uint64_t*, uint64_t, const timespec* = nullptr, bool shared = true,
-           clockid_t clock = CLOCK_MONOTONIC);
+           clockid_t clock = CLOCK_MONOTONIC, Cancellation = Cancellation::disabled);
 void wake(uint32_t*, unsigned = 1, bool shared = false);
 int deadline(clockid_t, const timespec*);
 

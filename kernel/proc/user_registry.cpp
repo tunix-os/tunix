@@ -96,27 +96,28 @@ Group* leave_group(Process& process) {
     return group;
 }
 
-bool matches(const Process& child, const Process& parent, int32_t pid) {
-    if (__atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::building)
+bool matches(const Process& child, ChildSelector selector, unsigned options) {
+    const auto state = __atomic_load_n(&child.state, __ATOMIC_ACQUIRE);
+    if (state == State::building || (state == State::zombie && !(options & TU_WEXITED)))
         return false;
-    return pid == -1 || (pid > 0 && child.pid == pid) ||
-           (pid == 0 && child.group == parent.group) ||
-           (pid < -1 && int64_t(child.group) == -int64_t(pid));
+    return selector.type == TU_P_ALL ||
+           (selector.type == TU_P_PID ? child.pid == selector.id : child.group == selector.id);
 }
 
-Process* selected_child(Process& parent, int32_t pid, unsigned options, bool claim, bool& any,
-                        bool& reap, int& status) {
+Process* selected_child(Process& parent, ChildSelector selector, unsigned options, bool claim,
+                        bool& any, ChildReport& report) {
     LockedIrq guard(relationships);
     any = false;
-    if (pid > 0) {
-        auto* node = parent.children.find(uint32_t(pid));
-        any = node && matches(*static_cast<Process*>(node->object), parent, pid);
-    } else if (pid == -1) {
+    const bool exact = selector.type == TU_P_PID;
+    if (exact) {
+        auto* node = parent.children.find(uint32_t(selector.id));
+        any = node && matches(*static_cast<Process*>(node->object), selector, options);
+    } else if (selector.type == TU_P_ALL && (options & TU_WEXITED)) {
         any = parent.children.count() != 0;
     } else {
         for (auto* node = parent.children.lower_bound(1); node;
              node = parent.children.lower_bound(node->key + 1)) {
-            if (matches(*static_cast<Process*>(node->object), parent, pid)) {
+            if (matches(*static_cast<Process*>(node->object), selector, options)) {
                 any = true;
                 break;
             }
@@ -124,18 +125,21 @@ Process* selected_child(Process& parent, int32_t pid, unsigned options, bool cla
     }
     if (!any)
         return nullptr;
-    auto* node = pid > 0 ? parent.waitable_children.find(uint32_t(pid))
-                         : parent.waitable_children.lower_bound(1);
+    auto* node = exact ? parent.waitable_children.find(uint32_t(selector.id))
+                       : parent.waitable_children.lower_bound(1);
     while (node) {
         auto& child = *static_cast<Process*>(node->object);
-        if (matches(child, parent, pid)) {
+        if (matches(child, selector, options)) {
             LockedIrq task_guard(child.tasks_lock);
-            reap = __atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::zombie;
-            if (!child.wait_claimed && (reap || ((options & TU_WUNTRACED) && child.stop_event) ||
-                                        ((options & TU_WCONTINUED) && child.continue_event))) {
-                status = reap               ? child.status
-                         : child.stop_event ? (child.stop_signal << 8) | 127
-                                            : 0xffff;
+            report.exited = __atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::zombie;
+            const bool stopped = (options & TU_WUNTRACED) && child.stop_event;
+            const bool continued = (options & TU_WCONTINUED) && child.continue_event;
+            const bool ready = report.exited ? options & TU_WEXITED : stopped || continued;
+            if (!child.wait_claimed && ready) {
+                report.status = report.exited ? child.status
+                                : stopped     ? (child.stop_signal << 8) | 127
+                                              : 0xffff;
+                report.job_epoch = child.job_event_epoch;
                 if (claim) {
                     child.wait_claimed = true;
                     retain(child);
@@ -143,7 +147,7 @@ Process* selected_child(Process& parent, int32_t pid, unsigned options, bool cla
                 return &child;
             }
         }
-        if (pid > 0)
+        if (exact)
             break;
         node = parent.waitable_children.lower_bound(node->key + 1);
     }
@@ -370,15 +374,15 @@ void refresh_waitable(Process& process) {
     process.waitable = ready;
 }
 
-Process* claim_child(Process& parent, int32_t pid, unsigned options, bool& any, bool& reap,
-                     int& status) {
-    return selected_child(parent, pid, options, true, any, reap, status);
+Process* claim_child(Process& parent, ChildSelector selector, unsigned options, bool& any,
+                     ChildReport& report) {
+    return selected_child(parent, selector, options, true, any, report);
 }
 
-bool child_ready(Process& parent, int32_t pid, unsigned options) {
-    bool any, reap;
-    int status;
-    return selected_child(parent, pid, options, false, any, reap, status) || !any;
+bool child_ready(Process& parent, ChildSelector selector, unsigned options) {
+    bool any;
+    ChildReport report;
+    return selected_child(parent, selector, options, false, any, report) || !any;
 }
 
 long change_group(Process& caller, Process& process, int32_t number) {

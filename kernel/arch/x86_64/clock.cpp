@@ -1,4 +1,5 @@
 #include <kernel/clock.hpp>
+#include <kernel/posix_timer.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/acpi.hpp>
@@ -316,6 +317,7 @@ void set_realtime(uint64_t epoch) {
         generation = realtime_generation();
     }
     thread::recheck_realtime_waiters(generation, previous_valid, previous, epoch);
+    user::recheck_realtime_timers(generation, previous_valid, previous, epoch);
     step.unlock();
 }
 

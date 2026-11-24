@@ -1,6 +1,7 @@
 #include <semaphore.h>
 #include <stdarg.h>
 #include "wait_internal.hpp"
+#include "thread_internal.hpp"
 
 namespace {
 tunix::sync::Lock registry_lock;
@@ -39,6 +40,7 @@ extern "C" void __tunix_named_postfork(long result) {
 }
 
 extern "C" sem_t* sem_open(const char* name, int flags, ...) {
+    tunix::thread::DeferCancellation defer;
     if (flags & ~(O_CREAT | O_EXCL))
         return failure(EINVAL);
     unsigned mode = 0, value = 0;

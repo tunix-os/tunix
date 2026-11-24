@@ -34,16 +34,19 @@ The metadata cookie currently lacks cryptographic entropy; see docs/userspace.md
 
 ## Formatting adaptation
 
-`format/vfprintf.c` is upstream `src/stdio/vfprintf.c` with a native sink in place
-of musl FILE operations. The format parser and integer/floating arithmetic are
-retained. The final entry point performs the upstream positional-argument pass
-and emits through a callback; Tunix handles stream locking and buffer ownership.
+`format/vfprintf.c` adapts upstream `src/stdio/vfprintf.c` to native sinks.
+Byte and wide formatting specialize one parser, with shared positional-argument
+resolution and numeric arithmetic. Tunix handles stream locks and buffering.
+Wide output to a byte-backed stream writes numeric ASCII directly. Wide buffer
+output widens those fragments in bounded chunks.
 The hex-digit table includes its unused terminating NUL for GCC 15 diagnostics.
 The exponent cursor starts at its empty end position to avoid a GCC LTO
 maybe-uninitialized diagnostic; exponent-producing branches still set it normally.
-Private `format_impl.h` supplies C-locale wide encoding and compiler floating
-classification; unsupported wide characters fail with EILSEQ. The rule suppresses
-the intentional upstream switch-fallthrough warning for these objects.
+The sink carries a snapshot of LC_CTYPE for `%lc` and `%ls`, which use the native
+scalar encoder and stop precision truncation at character boundaries. Invalid
+scalars fail with EILSEQ. `format_impl.h` supplies compiler floating classification.
+The rule suppresses the intentional upstream switch-fallthrough warning for
+these objects.
 
 `format/frexpl.c` and `format/scalbn.c` come from `src/math/`; only the private
 header and symbol names change. The local header fixes the native x86-64 SysV
@@ -82,7 +85,7 @@ TZCNT. No workload speedup over another sort has been measured.
 
 `time/` imports the Gregorian conversion helpers, strftime and strptime from src/time.
 strptime uses the same private C-locale text table and accepts UTC/GMT for %Z;
-other named timezones are refused because Tunix has no zone database yet.
+geographical timezones are refused because Tunix has no zone database yet.
 Original file hashes and adapted-file names are in upstream.json. Private symbol
 names come from the local time_impl.h; the year/month helpers add that include.
 The tm-to-seconds helper widens `tm_mday - 1` before subtraction so INT_MIN can
@@ -125,7 +128,12 @@ public math/stdint headers. It preserves signed zero, infinities and NaNs throug
 IEEE-754 bit decomposition; no rounding-mode change, SIMD dispatch, syscall or
 host libm is needed. This does not introduce a complete libm.
 
-The scan adapter also accepts native FILE callbacks. The existing musl scanf
-parser and numeric conversions remain shared with sscanf; native stdio owns
-locking, buffering, EOF/error and the one-byte scanf lookahead. String-to-number
+
+## Scanning adaptation
+
+`scan/vsscanf.c` adapts musl's scanf parser to native byte and wide cursors.
+Both widths share field parsing and numeric conversion. Wide text fields count
+scalars and encode narrow assignments in the caller's locale. Native stdio owns
+stream locking, buffering and errors. The wide parser keeps one decoded
+lookahead locally and restores it to the stream on return. String-to-number
 conversion retains its independent string-only rollback semantics.

@@ -25,9 +25,23 @@ bool compressed_page_self_test() {
             return false;
         original = owned::reference(*leaf(*parent, base) & address_mask);
         const auto identity = owned::inspect(*original).identity;
+        if (memory_lock(*parent, TU_MLOCK, base + 1, 4096, 8192) ||
+            parent->locked_bytes != 8192 || parent->page_count != 2 ||
+            compress_owned_page(*original, *scratch) != -TU_EBUSY ||
+            memory_lock(*parent, TU_MUNLOCK, base + 4096, 4096, 8192) ||
+            !unmap(*parent, base + 4096, 4096) ||
+            map_anonymous(*parent, base + 4096, 4096, read | write) != base + 4096)
+            return false;
         child = fork_space(*parent);
         bool redispatch = false;
-        if (!child ||
+        if (!child || child->locked_bytes ||
+            child->regions.find(base)->memory_lock != MemoryLock::unlocked ||
+            parent->locked_bytes != 4096 ||
+            memory_lock(*parent, TU_MLOCKALL, TU_MCL_CURRENT, 0, 8192) ||
+            parent->locked_bytes != 8192 || parent->page_count != 2 ||
+            memory_lock(*parent, TU_MUNLOCKALL, 0, 0, 0) || parent->locked_bytes ||
+            !unmap(*parent, base + 4096, 4096) ||
+            map_anonymous(*parent, base + 4096, 4096, read | write) != base + 4096 ||
             populate_nonfile(*parent, base, true, false, redispatch) != FaultResult::retry ||
             compress_owned_page(*original, *scratch, true) != -TU_EAGAIN ||
             compress_owned_page(*original, *scratch))

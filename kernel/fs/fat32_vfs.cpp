@@ -65,6 +65,8 @@ struct State {
     thread::RwLock io;
     thread::Mutex mutations; // Keeps a whole append/write reserved across faultable input copies.
     file_pages::Domain files;
+    file_pages::WriteBatch replacement;
+    file_pages::Source* resizing = nullptr; ///< Borrowed under exclusive mutation admission.
     uint8_t write_buffer[65536]{}; // Serialized by mutations; never a kernel-stack allocation.
     bool writable = false;
     bool free_valid = false;
@@ -240,19 +242,30 @@ long sync_file(vfs::File& file, vfs::SyncIntent intent) {
     return result ? result : observed; // Observation never repairs a poisoned backend.
 }
 
+struct ResizeOwner {
+    State& state;
+
+    ResizeOwner(State& s, file_pages::Source& pages) : state(s) {
+        state.resizing = &pages;
+    }
+
+    ~ResizeOwner() {
+        state.resizing = nullptr;
+    }
+};
+
 long truncate_file(vfs::File& file, uint64_t size) {
     if (size > UINT32_MAX)
         return -TU_EFBIG;
     auto& s = state(*file.node);
     Exclusive guard(s);
     auto& node = cached(*file.node);
-    // Preserve cache pages wholly before the changed EOF. The boundary page
-    // must retire too: shrinking zeroes its tail and growth can change its map.
-    const auto first = (size < node.disk.size ? size : node.disk.size) / 4096;
-    if (auto error = node.pages.retire_range(first, UINT64_MAX - first))
+    bool resident_boundary;
+    if (auto error = node.pages.prepare_truncate(size, resident_boundary))
         return error;
+    ResizeOwner owner(s, node.pages);
     Entry changed = node.disk;
-    const auto error = s.mutator.truncate(changed, size, timestamp());
+    const auto error = s.mutator.truncate(changed, size, timestamp(), resident_boundary);
     // A large shrink may finish several valid edits before an I/O error.
     publish(node, changed);
     if (auto revoke = user::revoke_file(node.pages, changed.size, 0, user::FileRevoke::truncate))
@@ -260,9 +273,23 @@ long truncate_file(vfs::File& file, uint64_t size) {
     return error ? error : s.mutator.sync();
 }
 
-// Shared range preparation preserves unaffected canonical pages for both disk formats.
-long prepare_write(CachedInode& node, uint64_t offset, size_t bytes) {
-    return node.pages.prepare_write(offset, bytes);
+long write_data(State& s, CachedInode& node, uint64_t offset, const void* data, size_t bytes,
+                bool synchronous) {
+    if (offset > UINT32_MAX || bytes > UINT32_MAX - offset)
+        return -TU_EFBIG;
+    bool resident_boundary = false;
+    if (offset + bytes > node.disk.size) {
+        if (auto error = node.pages.prepare_truncate(offset + bytes, resident_boundary))
+            return error;
+    } else if (auto error = node.pages.prepare_write(offset, bytes)) {
+        return error;
+    }
+    ResizeOwner owner(s, node.pages);
+    Entry changed = node.disk;
+    const auto result = s.mutator.write(changed, offset, data, bytes, timestamp(), synchronous,
+                                        resident_boundary);
+    publish(node, changed); // Growth may commit before a later staging refusal.
+    return result;
 }
 
 long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset,
@@ -284,19 +311,13 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
             break;
         }
         Exclusive io(s, false); // Reservation already spans this whole call.
-        Entry changed = node.disk;
-        if ((error = prepare_write(node, offset + done, amount)))
-            break;
         const bool synchronous = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_SYNC;
         for (;;) {
-            error =
-                s.mutator.write(changed, offset + done, buffer, amount, timestamp(), synchronous);
-            publish(node, changed); // Growth may commit before a later staging refusal.
+            error = write_data(s, node, offset + done, buffer, amount, synchronous);
             if (error != -TU_E2BIG || amount <= 4096)
                 break;
             // Staging overflow is pre-publication. Retry a smaller bounded edit.
             amount /= 2;
-            changed = node.disk;
         }
         if (error < 0)
             break;
@@ -368,7 +389,12 @@ const vfs::Operations mutable_regular{.read = read,
                                       .truncate = truncate_file,
                                       .sync = sync_file,
                                       .read_at = read_at,
-                                      .write_at = write_at};
+                                      .write_at = write_at,
+                                      .append_at_end = [](vfs::File& file, vfs::Transfer& transfer,
+                                                          size_t bytes) {
+                                          return write_transfer(file, transfer, bytes, UINT64_MAX,
+                                                                nullptr);
+                                      }};
 void release_directory(vfs::File&);
 const vfs::Operations directory{nullptr, nullptr, nullptr, release_directory};
 const vfs::Operations mutable_directory{.read = nullptr,
@@ -430,12 +456,7 @@ void cache_inode(State& s, CachedInode& object) {
             [](void* p, uint64_t offset, const uint8_t* data, size_t bytes) -> long {
                 auto& n = *static_cast<CachedInode*>(p);
                 auto& s = state(n.node);
-                if (auto error = prepare_write(n, offset, bytes))
-                    return error;
-                auto changed = n.disk;
-                const auto result =
-                    s.mutator.write(changed, offset, data, bytes, timestamp(), false);
-                publish(n, changed);
+                const auto result = write_data(s, n, offset, data, bytes, false);
                 return result < 0 ? result : size_t(result) == bytes ? 0 : -TU_EIO;
             });
         object.node.file_source = &object.pages;
@@ -994,16 +1015,24 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, con
     }
     if (!error)
         error = s->mutator.open(
-            {s->writer.reader(), &s->writer,
+            {s->writer.reader(), s,
              [](void* p, uint64_t offset, const void* data, size_t bytes) {
-                 return static_cast<partition::WritableView*>(p)->write(offset, data, bytes);
+                 return static_cast<State*>(p)->writer.write(offset, data, bytes);
              },
-             [](void* p) { return static_cast<partition::WritableView*>(p)->flush(); },
-             [](void* p, long error) { static_cast<partition::WritableView*>(p)->poison(error); },
+             [](void* p) { return static_cast<State*>(p)->writer.flush(); },
+             [](void* p, long error) { static_cast<State*>(p)->writer.poison(error); },
              [](void* p, unsigned pages) {
-                 return static_cast<partition::WritableView*>(p)->begin_edit(pages);
+                 return static_cast<State*>(p)->writer.begin_edit(pages);
              },
-             [](void* p) { static_cast<partition::WritableView*>(p)->end_edit(); }, !TUNIX_FS_SYNC},
+             [](void* p) { static_cast<State*>(p)->writer.end_edit(); }, !TUNIX_FS_SYNC,
+             nullptr, false,
+             [](void* p, const file_pages::WritePage* pages, unsigned count) -> long {
+                 auto& state = *static_cast<State*>(p);
+                 return state.resizing ? state.replacement.prepare(*state.resizing, pages, count)
+                                       : -TU_EIO;
+             },
+             [](void* p) { return static_cast<State*>(p)->replacement.publish(); },
+             [](void* p) { static_cast<State*>(p)->replacement.finish(); }},
             *s->mutation_workspace);
     if (!error)
         s->writable = true;

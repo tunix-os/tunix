@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include "thread_internal.hpp"
 
 namespace {
 int information(int descriptor, tunix_pty_info& result) {
@@ -72,6 +73,7 @@ char* ptsname(int descriptor) {
 
 int openpty(int* master, int* slave, char* name, const struct termios* settings,
             const struct winsize* size) {
+    tunix::thread::DeferCancellation defer;
     if (!master || !slave || master == slave) {
         errno = EINVAL;
         return -1;
@@ -119,6 +121,7 @@ int login_tty(int descriptor) {
 }
 
 pid_t forkpty(int* master, char* name, const struct termios* settings, const struct winsize* size) {
+    tunix::thread::DeferCancellation defer;
     if (!master) {
         errno = EINVAL;
         return -1;

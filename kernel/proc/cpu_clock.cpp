@@ -95,17 +95,36 @@ long clock_reference(uint64_t operation, uintptr_t address) {
     return id ? id : exhausted ? -TU_EOVERFLOW : -TU_EAGAIN;
 }
 
-long referenced_clock(int32_t id, uint64_t* value) {
-    auto& caller = *current_task()->process;
+static long clock_identity(Process& caller, int32_t id, tunix_clock_target& identity) {
     if (!caller.clock_lock.lock())
         return -TU_EIO;
     const auto* entry = caller.clocks.get(id);
-    tunix_clock_target identity{};
     if (entry)
         identity = entry->target;
     caller.clock_lock.unlock();
-    if (!identity.pid)
-        return -TU_EINVAL;
+    return entry ? 0 : -TU_EINVAL;
+}
+
+long referenced_timer_clock(int32_t id, Task*& task) {
+    auto& caller = *current_task()->process;
+    tunix_clock_target identity{};
+    if (auto error = clock_identity(caller, id, identity))
+        return error;
+    if (identity.pid != caller.pid)
+        return -TU_ENOTSUP;
+    Target target;
+    if (auto error = resolve(identity, target, true))
+        return error == -TU_ESRCH ? -TU_EINVAL : error;
+    task = target.task;
+    target.task = nullptr;
+    return 0;
+}
+
+long referenced_clock(int32_t id, uint64_t* value) {
+    auto& caller = *current_task()->process;
+    tunix_clock_target identity{};
+    if (auto error = clock_identity(caller, id, identity))
+        return error;
     Target target;
     const auto error = resolve(identity, target, true);
     if (error)

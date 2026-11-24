@@ -4,6 +4,7 @@
 #if TUNIX_PERF_TESTS
 namespace {
 constexpr unsigned iterations = 4096, warmups = 2, samples = 9, maximum_threads = 16;
+constexpr unsigned robust_case = 8;
 
 struct alignas(256) Cell {
     pthread_mutex_t mutex;
@@ -26,7 +27,8 @@ pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
 unsigned turn, kind;
 uint64_t protected_value, frequency;
 const char* names[] = {"shared",        "critical-work", "independent-256", "striped-256",
-                       "cond-pingpong", "sem-pingpong",  "rw-mixed",        "paired-256"};
+                       "cond-pingpong", "sem-pingpong",  "rw-mixed",        "paired-256",
+                       "robust-uncontended"};
 const char* modes[] = {"auto", "park", "pause", "mwaitx", "waitpkg"};
 
 void check(bool ok) {
@@ -89,7 +91,7 @@ void work() {
 }
 
 void operation(Worker& w, unsigned i) {
-    if (kind <= 3 || kind == 7) {
+    if (kind <= 3 || kind == 7 || kind == robust_case) {
         unsigned index = kind == 7   ? w.id / 2
                          : kind == 2 ? w.id
                          : kind == 3 ? ((i * 13 + w.id * 7) % 16)
@@ -164,6 +166,13 @@ void sort(uint64_t* values, unsigned size) {
 
 void benchmark(int mode, unsigned workload, unsigned threads) {
     kind = workload;
+    if (kind == robust_case) {
+        pthread_mutexattr_t attributes;
+        check(!pthread_mutexattr_init(&attributes) &&
+              !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
+              !pthread_mutex_init(&cells[0].mutex, &attributes) &&
+              !pthread_mutexattr_destroy(&attributes));
+    }
     pthread_t ids[maximum_threads];
     check(!sem_init(&done, 0, 0));
     check(!sem_init(&handoff[0], 0, 1) && !sem_init(&handoff[1], 0, 0));
@@ -211,8 +220,10 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         }
         for (const auto& cell : cells)
             total += cell.value;
-        if (kind <= 3 || kind == 7)
+        if (kind <= 3 || kind == 7 || kind == robust_case)
             check(total == uint64_t(iterations) * threads);
+        if (kind == robust_case)
+            check(!sum.waits && !sum.wakes);
         if (kind == 6)
             check(protected_value == uint64_t(iterations / 8) * threads);
         if (round < warmups)
@@ -254,6 +265,9 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         check(!sem_destroy(&workers[i].start));
     }
     check(!sem_destroy(&done) && !sem_destroy(&handoff[0]) && !sem_destroy(&handoff[1]));
+    if (kind == robust_case)
+        check(!pthread_mutex_destroy(&cells[0].mutex) &&
+              !pthread_mutex_init(&cells[0].mutex, nullptr));
 }
 
 __thread volatile uint64_t tls_word;
@@ -367,10 +381,12 @@ extern "C" void sync_benchmarks() {
         }
     }
     for (unsigned threads = 1; threads <= maximum_threads; threads *= 2) {
-        for (unsigned workload = 0; workload <= 7; ++workload) {
+        for (unsigned workload = 0; workload <= robust_case; ++workload) {
             if ((workload == 4 || workload == 5) && threads != 2)
                 continue;
-            if (threads == 1 && workload != 0 && workload != 6)
+            if (workload == robust_case && threads != 1)
+                continue;
+            if (threads == 1 && workload != 0 && workload != 6 && workload != robust_case)
                 continue;
             // Compare the same workload adjacently and rotate the first mode
             // across cases so that AUTO does not always run first.

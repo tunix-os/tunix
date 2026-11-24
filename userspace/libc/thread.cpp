@@ -6,6 +6,7 @@
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
 #include <tunix/affinity.h>
+#include <tunix/robust_mutex.h>
 extern "C" void __tunix_once_abandon();
 
 extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
@@ -212,7 +213,8 @@ bool publish(Control* c) {
     c->identity = (++slot.generation << slot_bits) | (index * slots_per_page + offset);
     c->prefix.reserved = index * slots_per_page + offset + 1;
     __atomic_store_n(&slot.control, c, __ATOMIC_RELEASE);
-    ++live;
+    if (!c->internal)
+        ++live;
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     if (live > peak_live)
         peak_live = live;
@@ -475,6 +477,7 @@ extern "C" void __tunix_stdio_startup() __attribute__((weak));
 extern "C" void __tunix_program_startup(char**) __attribute__((weak));
 
 extern "C" void __tunix_auxiliary_startup(const uintptr_t*);
+extern "C" void __tunix_robust_startup(uintptr_t);
 
 extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     auto* aux = stack + stack[0] + 2;
@@ -490,9 +493,12 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
         // Preserve rounding headroom used by allocate_stack()/attribute().
         default_stack_size = chosen > SIZE_MAX / 2 ? SIZE_MAX / 2 : size_t(chosen);
     }
-    for (++aux; *aux; aux += 2)
+    for (++aux; *aux; aux += 2) {
         if (*aux == tunix::tls::auxiliary)
             layout = reinterpret_cast<const tunix::tls::Layout*>(aux[1]);
+        if (*aux == TU_AT_ROBUST_UNLOCK_V1)
+            __tunix_robust_startup(aux[1]);
+    }
     if (!layout || !tunix::tls::valid(*layout))
         _exit(127);
     auto* c = allocate_tls();
@@ -520,6 +526,66 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
 
 extern "C" tunix::thread::Control* __tunix_loader_current() { return current(); }
 
+extern "C" [[gnu::visibility("hidden")]] void __tunix_async_cancel_entry();
+
+static int async_mode(bool armed) {
+    return int(-raw(TU_CANCEL_MODE, armed ? uintptr_t(__tunix_async_cancel_entry) : 0));
+}
+
+static bool async_enabled(const Control& control) {
+    return control.cancel_async && !control.cancel_disabled && !control.cancel_deferred;
+}
+
+static int update_cancel_policy(Control& control, bool disabled, bool asynchronous) {
+    const bool armed = async_enabled(control);
+    const bool was_disabled = control.cancel_disabled;
+    const bool was_asynchronous = control.cancel_async;
+    control.cancel_disabled = disabled;
+    control.cancel_async = asynchronous;
+    const bool arm = async_enabled(control);
+    if (armed != arm) {
+        if (const auto error = async_mode(arm)) {
+            control.cancel_disabled = was_disabled;
+            control.cancel_async = was_asynchronous;
+            return error;
+        }
+    }
+    return 0;
+}
+
+long tunix::thread::cancellation_point(long syscall) {
+    auto* c = current();
+    if (!c || c->cancel_disabled || c->cancel_deferred)
+        return syscall;
+    if (__atomic_load_n(&c->cancel_pending, __ATOMIC_ACQUIRE))
+        return -ECANCELED;
+    return syscall | TU_SYSCALL_CANCEL_POINT;
+}
+
+tunix::thread::DeferCancellation::DeferCancellation() : control(current()) {
+    if (control) {
+        if (async_enabled(*control) && async_mode(false))
+            __builtin_trap();
+        ++control->cancel_deferred;
+    }
+}
+
+tunix::thread::DeferCancellation::~DeferCancellation() {
+    if (control) {
+        --control->cancel_deferred;
+        if (async_enabled(*control) && async_mode(true))
+            __builtin_trap();
+    }
+}
+
+extern "C" long __tunix_cancel_begin(long syscall) {
+    return tunix::thread::cancellation_point(syscall);
+}
+
+extern "C" void __tunix_cancel_complete() {
+    pthread_testcancel();
+}
+
 extern "C" {
 uint32_t __tunix_thread_tid() {
     auto* c = current();
@@ -535,8 +601,8 @@ int pthread_equal(pthread_t a, pthread_t b) {
     return a == b;
 }
 
-int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*start)(void*),
-                   void* argument) {
+static int create_thread(pthread_t* result, const pthread_attr_t* attributes, void* (*start)(void*),
+                         void* argument, bool internal) {
     Attribute a;
     if (!result || !start || !attribute(attributes, a))
         return EINVAL;
@@ -557,8 +623,9 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     if (c && allocate_stack(c, a, top) && prepare_slot() && ensure_worker()) {
         c->start = start;
         c->argument = argument;
-        c->signal_mask = previous;
-        c->reclaimer = a.detached ? Reclaimer::detached : Reclaimer::joinable;
+        c->signal_mask = internal ? blocked : previous;
+        c->internal = internal;
+        c->reclaimer = internal || a.detached ? Reclaimer::detached : Reclaimer::joinable;
         c->life = Life::running;
         registry.lock();
         const bool published = publish(c);
@@ -578,7 +645,8 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
             } else {
                 registry.lock();
                 unpublish(c);
-                --live;
+                if (!internal)
+                    --live;
                 registry.unlock();
             }
         }
@@ -601,14 +669,25 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     return error;
 }
 
+int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*start)(void*),
+                   void* argument) {
+    return create_thread(result, attributes, start, argument, false);
+}
+
 [[noreturn]] void pthread_exit(void* result) {
-    registry.lock();
     auto* c = current();
-    if (c)
-        c->life = Life::exiting;
-    registry.unlock();
     if (!c)
         thread_exit();
+    if (async_enabled(*c) && async_mode(false))
+        __builtin_trap();
+    c->cancel_disabled = true;
+    registry.lock();
+    c->life = Life::exiting;
+    registry.unlock();
+    while (auto* cleanup = c->cleanup) {
+        c->cleanup = cleanup->previous;
+        cleanup->routine(cleanup->argument);
+    }
     __tunix_once_abandon();
     if (__tunix_loader_thread_exit) __tunix_loader_thread_exit(c);
     destructors(c);
@@ -622,7 +701,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
     registry.lock();
     c->result = result;
     c->life = Life::exited;
-    const bool last = --live == 0;
+    const bool last = !c->internal && --live == 0;
     queue_candidate(c);
     registry.unlock();
     notify_reaper();
@@ -649,6 +728,9 @@ static long thread_request(pthread_t id, long operation, uint64_t argument,
         wait(&c->clock_ready, 0);
     const auto target = c->clock_target;
     registry.lock();
+    const bool already_exiting = c->life == Life::exiting || c->life == Life::exited;
+    if (operation == TU_THREAD_CANCEL && !already_exiting)
+        __atomic_store_n(&c->cancel_pending, 1u, __ATOMIC_RELEASE);
     __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
     wake(&c->references);
     queue_candidate(c);
@@ -657,6 +739,14 @@ static long thread_request(pthread_t id, long operation, uint64_t argument,
     if (affinity) {
         affinity->target = target;
         return raw(operation, argument, uintptr_t(affinity));
+    }
+    if (operation == TU_THREAD_CANCEL) {
+        if (already_exiting)
+            return -ESRCH;
+        const auto result = raw(operation, uintptr_t(&target));
+        // A userspace checkpoint can honor the request before the wake
+        // reaches the kernel. The mirrored request already took effect.
+        return result == -ESRCH ? 0 : result;
     }
     if (operation == TU_THREAD_SIGNAL)
         return raw(operation, uintptr_t(&target), argument);
@@ -698,7 +788,83 @@ int pthread_kill(pthread_t id, int signo) {
     return int(-thread_request(id, TU_THREAD_SIGNAL, signo));
 }
 
+int pthread_cancel(pthread_t id) {
+    DeferCancellation guard;
+    return int(-thread_request(id, TU_THREAD_CANCEL, 0));
+}
+
+int pthread_setcancelstate(int state, int* previous) {
+    if (state != PTHREAD_CANCEL_ENABLE && state != PTHREAD_CANCEL_DISABLE)
+        return EINVAL;
+    auto* c = current();
+    if (!c)
+        return ENOTSUP;
+    if (previous)
+        *previous = c->cancel_disabled ? PTHREAD_CANCEL_DISABLE : PTHREAD_CANCEL_ENABLE;
+    return update_cancel_policy(*c, state == PTHREAD_CANCEL_DISABLE, c->cancel_async);
+}
+
+int pthread_setcanceltype(int type, int* previous) {
+    if (type != PTHREAD_CANCEL_DEFERRED && type != PTHREAD_CANCEL_ASYNCHRONOUS)
+        return EINVAL;
+    auto* c = current();
+    if (!c)
+        return ENOTSUP;
+    if (previous)
+        *previous = c->cancel_async ? PTHREAD_CANCEL_ASYNCHRONOUS : PTHREAD_CANCEL_DEFERRED;
+    return update_cancel_policy(*c, c->cancel_disabled, type == PTHREAD_CANCEL_ASYNCHRONOUS);
+}
+
+[[noreturn, gnu::visibility("hidden")]] void __tunix_async_cancel() {
+    auto* c = current();
+    if (!c)
+        thread_exit();
+    // The kernel has already disarmed delivery. Cleanup runs with cancellation
+    // disabled on the same pthread, including its ordinary and shadow stacks.
+    c->cancel_disabled = true;
+    pthread_exit(PTHREAD_CANCELED);
+}
+
+void pthread_testcancel() {
+    if (tunix::thread::cancellation_point(0) < 0)
+        pthread_exit(PTHREAD_CANCELED);
+}
+
+void __tunix_cleanup_push(__tunix_cleanup_frame* frame, void (*routine)(void*), void* argument) {
+    auto* c = current();
+    *frame = {routine, argument, c ? c->cleanup : nullptr};
+    if (c)
+        c->cleanup = frame;
+}
+
+void __tunix_cleanup_pop(__tunix_cleanup_frame* frame, int execute) {
+    if (auto* c = current())
+        c->cleanup = frame->previous;
+    if (execute)
+        frame->routine(frame->argument);
+}
+
+static int wait_join_completion(Control& c) {
+    using namespace tunix::sync;
+    while (const auto tid = __atomic_load_n(&c.kernel_tid, __ATOMIC_ACQUIRE)) {
+        const auto error = park(&c.kernel_tid, tid, nullptr, false, CLOCK_MONOTONIC,
+                                Cancellation::deferred);
+        if (error && error != EAGAIN && error != EINTR)
+            return error;
+    }
+    while (const auto references = __atomic_load_n(&c.references, __ATOMIC_ACQUIRE)) {
+        if (references == 1)
+            break;
+        const auto error = park(&c.references, references, nullptr, false, CLOCK_MONOTONIC,
+                                Cancellation::deferred);
+        if (error && error != EAGAIN && error != EINTR)
+            return error;
+    }
+    return 0;
+}
+
 int pthread_join(pthread_t id, void** result) {
+    pthread_testcancel();
     registry.lock();
     auto* c = lookup(id);
     int error = !c                                    ? ESRCH
@@ -712,11 +878,14 @@ int pthread_join(pthread_t id, void** result) {
     registry.unlock();
     if (error)
         return error;
-    complete(c);
-    while (const auto references = __atomic_load_n(&c->references, __ATOMIC_ACQUIRE)) {
-        if (references == 1)
-            break;
-        wait(&c->references, references);
+    if (const auto waiting_error = wait_join_completion(*c)) {
+        registry.lock();
+        c->reclaimer = Reclaimer::joinable;
+        __atomic_sub_fetch(&c->references, 1u, __ATOMIC_RELEASE);
+        registry.unlock();
+        if (waiting_error == ECANCELED)
+            pthread_exit(PTHREAD_CANCELED);
+        return waiting_error;
     }
     if (result)
         *result = c->result;
@@ -907,6 +1076,7 @@ extern "C" void __tunix_thread_postfork(long result) {
         if (survivor->reclaimer == Reclaimer::join_claimed)
             survivor->reclaimer = Reclaimer::joinable;
         survivor->kernel_tid = gettid();
+        survivor->cancel_pending = 0;
         capture_clock_identity(*survivor);
         // POSIX preserves the calling thread's identity across fork. All other
         // slots retain their generation counters so vanished identities stay stale.
@@ -1033,3 +1203,8 @@ static long context_enter(int descriptor, bool network) {
 
 extern "C" long __tunix_thread_namespace_enter(int fd) { return context_enter(fd, false); }
 extern "C" long __tunix_thread_network_enter(int fd) { return context_enter(fd, true); }
+
+int tunix::thread::create_helper(void* (*start)(void*), void* argument) {
+    pthread_t ignored;
+    return create_thread(&ignored, nullptr, start, argument, true);
+}

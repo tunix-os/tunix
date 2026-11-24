@@ -17,6 +17,7 @@
 #include <kernel/timer.hpp>
 
 namespace kernel::storage { struct Volume; }
+namespace kernel::ipc { struct PosixQueueNotification; }
 
 namespace kernel::user {
 struct Process;
@@ -46,6 +47,12 @@ struct alignas(64) SignalSave {
     const void* image() const { return this + 1; }
 };
 
+struct QueuedSignal;
+struct SignalQueue {
+    QueuedSignal* first = nullptr;
+    QueuedSignal* last = nullptr;
+};
+
 struct Task {
     task_resource::Ticket charge, shadow_charge;
     ResourceCharge admission;
@@ -69,14 +76,22 @@ struct Task {
     bool suspended_mask = false;
     bool wait_mask = false; ///< Temporary ppoll/pselect mask awaiting return/delivery.
     uint64_t previous_mask = 0;
-    tunix_siginfo info[65]{};
+    tunix_siginfo_v2 info[TU_SIGRTMIN]{};
+    SignalQueue realtime[TU_SIGRTMAX - TU_SIGRTMIN + 1]{};
     uintptr_t clear_tid = 0;
+    uintptr_t robust_head = 0;
+    uint64_t robust_owner = 0;
+    bool robust_skip_pending = false; ///< A committed unlock could not clear the head.
     uintptr_t shadow_base = 0;
     bool terminate = false, exiting = false;
     int exit_status = 0;
     uintptr_t alternate_stack = 0;
     size_t alternate_stack_size = 0;
     uint64_t syscall_number = UINT64_MAX;
+    static constexpr unsigned cancel_pending = 1, cancel_active = 2, cancel_async = 4;
+    unsigned cancellation = 0; ///< Atomic request, cancellation point and asynchronous mode.
+    uintptr_t cancel_entry = 0; ///< Owning task only, cleared at committed exec.
+    bool syscall_cancel_point = false; ///< Preserve the marker across SA_RESTART.
     bool job_parked = false; // Counted only while stopped at a return-to-userspace gate.
     bool terminal_retry = false; // Restart terminal control after a default job stop.
     SignalSave* signal_frame = nullptr;
@@ -195,6 +210,7 @@ struct Process {
     bool dying = false, stopped = false, executed = false;
     int status = 0;
     bool stop_event = false, continue_event = false, stop_reported = false;
+    uint64_t job_event_epoch = 0; ///< Distinguishes reports across unlocked copyout.
     int stop_signal = TU_SIGSTOP;
     bool wait_claimed = false;
     // Final self usage is frozen before zombie publication; children usage is
@@ -203,10 +219,26 @@ struct Process {
     thread::Mutex clock_lock;
     account::ClockReferences clocks;
     uint64_t pending = 0;
-    tunix_siginfo info[65]{};
+    uint64_t coalesced = 0; ///< Ordinary instances independent of prepared notifications.
+    tunix_siginfo_v2 info[TU_SIGRTMIN]{};
+    SignalQueue queued[TU_SIGRTMAX + 1]{};
+    SpinLock callback_lock;
+    SignalQueue callbacks; ///< Internal completion queue, independent of application signals.
+    thread::WaitQueue callback_ready;
+    bool callback_wake = false; ///< Latched control wake when the consumer is between waits.
     Actions* actions = nullptr;
     RealTimer real_timer;
     Files* files = nullptr;
+    ipc::PosixQueueNotification* queue_notifications = nullptr;
+    thread::Mutex timer_gate; ///< Process-local timer ID publication.
+    ObjectIndex timers;
+    uint64_t next_timer = 1; ///< Never recycled within this process lifetime.
+    thread::Mutex aio_submit; ///< Serializes admission of a process's request lists.
+    ObjectIndex aio_requests; ///< Control-block identity, retained through aio_return.
+    ObjectIndex aio_active_files; ///< Open-description/request identity, until I/O retires.
+    thread::WaitQueue aio_drain; ///< Only the exec owner or last-task reaper may park here.
+    size_t aio_active = 0; ///< Includes completion publication and backing release.
+    bool aio_drained = true; ///< Wait predicate takes no AIO metadata lock.
     uint64_t network_context = 0; // Exact provider incarnation; image_lock changes, no process pin.
     FsContext* filesystem = nullptr; // One owning reference; shared by all threads.
     SpinLock authority_lock;
@@ -290,8 +322,19 @@ account::Usage collected_usage(Process&);
 Process* lookup_parent(Process&);
 void reparent_children(Process&);
 void refresh_waitable(Process&);
-Process* claim_child(Process&, int32_t pid, unsigned options, bool& any, bool& reap, int& status);
-bool child_ready(Process&, int32_t pid, unsigned options);
+struct ChildSelector {
+    int type;
+    int32_t id;
+};
+
+struct ChildReport {
+    int status = 0;
+    uint64_t job_epoch = 0;
+    bool exited = false;
+};
+
+Process* claim_child(Process&, ChildSelector, unsigned options, bool& any, ChildReport&);
+bool child_ready(Process&, ChildSelector, unsigned options);
 long change_group(Process& caller, Process& target, int32_t group);
 long create_session(Process&);
 bool same_session(Process&, Process&);
@@ -309,6 +352,7 @@ void put(Process& process);
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
                   uintptr_t child_tid, uintptr_t tls);
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
+long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
 void terminate(Process& process, int status);
 long process_query(uintptr_t address);
@@ -319,6 +363,8 @@ long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
 long thread_affinity(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);
+/// Resolve an in-process clock for a timer. A nonnull result owns a task lease.
+long referenced_timer_clock(int32_t id, Task*& task);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
                           tunix_process_info_v3* = nullptr);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
@@ -340,28 +386,59 @@ void auto_reap(Process&);
 long signal_action(int signo, uintptr_t action, uintptr_t previous);
 long signal_mask(int how, uintptr_t mask, uintptr_t previous);
 long signal_pending(uintptr_t mask);
-long signal_accept(uintptr_t mask, uintptr_t info, uintptr_t timeout);
+long signal_accept(uintptr_t mask, uintptr_t info, uintptr_t timeout, size_t info_bytes);
 long signal_altstack(uintptr_t sp, uintptr_t replacement, uintptr_t previous);
 long signal_suspend(uintptr_t mask, bool pause);
 long signal_wait_mask(uintptr_t mask);
 void signal_wait_restore(bool interrupted);
 long signal_send(int32_t pid, int signo, int32_t tid = 0, uint64_t incarnation = 0);
 long thread_signal(uintptr_t target, int signo);
+long thread_cancel(uintptr_t target);
+long cancel_mode(uintptr_t entry);
+void signal_cancel_wait(Task&);
 long jump_restore(x86::InterruptFrame& frame, uintptr_t address, int value);
 long signal_return(x86::InterruptFrame& frame);
 void deliver_signals(x86::InterruptFrame& frame);
 bool copy_signal_frames(Task& child, const Task& parent);
 void release_signal_frames(Task& task);
+void retire_signal_queues(Task&);
+void retire_signal_queues(Process&);
+long signal_queue(int32_t pid, int signo, uint64_t payload);
+/// Allocate delivery storage in process context before publishing a subscription.
+QueuedSignal* prepare_signal(Process&, const tunix_siginfo_v2&);
+using RecycleSignal = bool (*)(void*, QueuedSignal*, tunix_siginfo_v2* delivered);
+void set_signal_recycler(QueuedSignal&, RecycleSignal, void*);
+/// Consume the prepared record on every outcome. The caller pins the receiver.
+void publish_signal(Process&, QueuedSignal*);
+QueuedSignal* prepare_callback(Process&, uint64_t token);
+/// Publish a prepaid record without invoking its recycler on refusal.
+bool try_publish_callback(Process&, QueuedSignal*, bool deliver);
+void publish_callback(Process&, QueuedSignal*, bool deliver = true);
+void retire_callbacks(Process&);
+long callback_event(uint64_t operation);
+inline bool callback_token(uint64_t value) { return value && value < TU_CALLBACK_WITHDRAWN; }
+void drop_prepared_signal(QueuedSignal*);
 void post_signal(Process& process, int signo, const tunix_siginfo& info, Task* target = nullptr);
 void wake_interruptible(Process& process);
 bool no_zombie(Process& process);
 long futex(uintptr_t address, int operation, uint64_t value, uintptr_t timeout);
 void futex_wake_address(Space& space, uintptr_t address);
+void futex_wake_key(const FutexKey&, unsigned count);
+bool futex_has_waiters(const FutexKey&);
+long robust_register(Task&, uintptr_t head);
+long robust_unlock(Task&, uintptr_t entry);
+void robust_return(Task&, const x86::InterruptFrame&);
+void robust_retire(Task&, Space&);
 bool futex_statistics(tunix_futex_stats&);
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);
 long interval_timer(int operation, uint64_t selector, uintptr_t input, uintptr_t output);
 void retire_interval_timer(Process&); ///< Reaper/process context, before releasing resources.
+long posix_timer(int operation, uint64_t selector, uintptr_t argument, uintptr_t input,
+                 uintptr_t output);
+void retire_posix_timers(Process&);
+long aio_syscall(uint64_t operation, uint64_t a, uint64_t b, uint64_t c);
+void retire_aio(Process&);
 void post_alarm(Process&); ///< Allocation-free, nonblocking deferred callback path.
 }

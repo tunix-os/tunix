@@ -74,6 +74,9 @@ public:
     /// page tail. Retain inode/lifecycle admission. Lookahead errors shorten a
     /// validated prefix; demand at the failing block still returns the error.
     long range(const Inode&, uint64_t offset, uint64_t maximum, file_pages::Range&) const;
+    /// Return 1 if the range is within EOF and has no holes, 0 if it needs allocation,
+    /// or a negative error. The caller retains inode and cache read admission.
+    long has_storage(const Inode&, uint64_t offset, size_t bytes) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;
 
@@ -91,6 +94,13 @@ public:
 
     unsigned block_bytes() const {
         return block_bytes_;
+    }
+
+    /// Largest byte length addressable by the direct and indirect block tree.
+    uint64_t max_file_size() const {
+        const uint64_t pointers = block_bytes_ / 4;
+        const uint64_t blocks = 12 + pointers + pointers * pointers + pointers * pointers * pointers;
+        return blocks * block_bytes_;
     }
 
     uint32_t blocks() const { return blocks_; }

@@ -19,6 +19,7 @@ struct MutationWorkspace {
     uint32_t retired[64]{};
     unsigned retired_count = 0;
     unsigned used = 0;
+    file_pages::WritePage boundary; ///< Staged bytes and layout of a surviving EOF page.
 };
 
 // Externally serialized, exclusively owned volume. Prepared changes publish
@@ -37,8 +38,10 @@ public:
     /// At most 64 KiB. Growth publishes zeroed clusters durably before data;
     /// the entry can therefore change even when later data staging fails.
     /// Pure overwrites may defer their fence unless synchronous is requested.
-    long write(Entry&, uint64_t, const void*, size_t, uint64_t now, bool synchronous = false);
-    long truncate(Entry&, uint32_t, uint64_t now);
+    long write(Entry&, uint64_t, const void*, size_t, uint64_t now, bool synchronous = false,
+               bool resident_boundary = false);
+    /// Keep a resident partial page at the earlier EOF in its canonical frame.
+    long truncate(Entry&, uint32_t, uint64_t now, bool resident_boundary = false);
     long create(Entry& parent, const char*, bool directory, uint64_t now, Entry&);
     long unlink(const Entry& parent, Entry&, bool directory, uint64_t now);
     long rename(const Entry& from, Entry& source, Entry& to, const char*, Entry& replaced,
@@ -70,7 +73,8 @@ private:
     long fail(long);
     long read(uint64_t, void*, size_t) const;
     long patch(uint64_t, const void*, size_t);
-    long commit(bool durable = true);
+    long commit(bool durable = true, bool publish_boundary = false);
+    long commit_resize(const Entry& old, const Entry& next, bool resident_boundary);
     long fat(uint32_t, uint32_t&) const;
     long set_fat(uint32_t, uint32_t);
     long allocate(uint32_t&);

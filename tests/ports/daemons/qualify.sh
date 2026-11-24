@@ -38,6 +38,7 @@ sv stop sntp
 # PID 1 started runsvdir. A daemon crash must leave the supervisor and logger
 # alive, with a new daemon instance admitted by the same lock and service directory.
 cron_ready
+daemon-probe zoneinfo
 await_job /root/cron-startup startup
 sv status crond
 kill -9 "$pid"
@@ -49,7 +50,7 @@ groupadd cron-team
 userctl member cron-team cron-test add
 printf '%s\n' 'CRON_TZ=America/New_York' '8 2 * * * true' >/tmp/invalid-cron
 if crontab -T /tmp/invalid-cron >/tmp/cron-syntax 2>&1; then
-    echo 'crontab accepted an unavailable timezone' >&2
+    echo 'crontab accepted a non-UTC scheduling timezone' >&2
     exit 1
 fi
 grep -F 'CRON_TZ must be UTC or UTC0' /tmp/cron-syntax

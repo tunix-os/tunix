@@ -18,6 +18,7 @@ enum class RegionKind : uint8_t {
     kernel_page,
     stack_guard
 };
+enum class MemoryLock : uint8_t { unlocked, preparing, locked };
 
 /**
  * Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
@@ -36,6 +37,8 @@ struct Region {
     Backing* backing = nullptr; ///< Lifetime is managed by the enclosing address space.
     uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
     RegionKind kind = RegionKind::ordinary;
+    MemoryLock memory_lock = MemoryLock::unlocked; ///< VM residency policy, never inherited by fork.
+    bool lock_publication = false; ///< Protect a new extent until future-lock admission finishes.
     Region* left = nullptr;
     Region* right = nullptr;
     unsigned height = 1; ///< AVL balance metadata; updated by RegionIndex.

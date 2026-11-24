@@ -5,6 +5,8 @@
 #include <pthread.h>
 #include <poll.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <locale.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -21,6 +23,185 @@ void check(bool condition, const char* label) {
 void reap(pid_t child) {
     int status;
     check(waitpid(child, &status, 0) == child && !status, "child status");
+}
+
+void wide_streams() {
+    const auto utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    const auto plain = newlocale(LC_CTYPE_MASK, "C", nullptr);
+    check(utf8 && plain, "wide stream locales");
+    const auto previous = uselocale(utf8);
+    char formatted[32];
+    int count = -1;
+    check(snprintf(formatted, sizeof(formatted), "[%5.3ls]%lc%n", L"\u00e9\U0001f642",
+                   wint_t(0x1f642), &count) == 11 && count == 11 &&
+              !strcmp(formatted, "[   \xc3\xa9]\xf0\x9f\x99\x82"),
+          "printf wide arguments count bytes and preserve UTF-8 scalar boundaries");
+    check(snprintf(formatted, sizeof(formatted), "%.1ls", L"\u00e9") == 0 && !formatted[0],
+          "printf precision excludes an incomplete encoded character");
+    wchar_t wide_output[32];
+    count = -1;
+    check(swprintf(wide_output, 32, L"[%5.2s]%lc:%+d%n", "\xc3\xa9\xf0\x9f\x99\x82X",
+                   wint_t(L'\u03bb'), 7, &count) == 11 && count == 11 &&
+              !wcscmp(wide_output, L"[   \u00e9\U0001f642]\u03bb:+7"),
+          "swprintf counts wide elements for precision, width and %n");
+    errno = 0;
+    wide_output[3] = L'!';
+    check(swprintf(wide_output, 3, L"%ls", L"long") == -1 && errno == EOVERFLOW &&
+              wide_output[3] == L'!', "swprintf overflow respects buffer boundaries");
+    errno = 0;
+    check(swprintf(wide_output, 3, L"%1000000000d", 1) == -1 && errno == EOVERFLOW,
+          "wide formatting stops when the sink rejects padding");
+    errno = 0;
+    check(swprintf(wide_output, 32, L"%s", "\xf0\x9f") == -1 && errno == EILSEQ,
+          "wide printf rejects incomplete multibyte input");
+    errno = 0;
+    check(snprintf(formatted, sizeof(formatted), "%lc", wint_t(0xd800)) == -1 && errno == EILSEQ,
+          "printf rejects Unicode surrogates");
+    char backing[64]{};
+    FILE* file = fmemopen(backing, sizeof(backing), "w+");
+    check(file && !fwide(file, 0) && fwide(file, 1) > 0 && fwide(file, -1) > 0,
+          "wide stream orientation cannot flip");
+    uselocale(plain);
+    errno = 0;
+    check(snprintf(formatted, sizeof(formatted), "%ls", L"\u00e9") == -1 && errno == EILSEQ,
+          "printf respects the calling thread's C locale");
+    char printed_bytes[32]{};
+    FILE* printed = fmemopen(printed_bytes, sizeof(printed_bytes), "w+");
+    check(printed != nullptr, "wide printf temporary stream");
+    uselocale(utf8);
+    check(fwide(printed, 1) > 0, "wide printf freezes the stream locale");
+    uselocale(plain);
+    check(fwprintf(printed, L"%ls:%02d\n", L"\u03bb", 3) == 5 && !fflush(printed) &&
+              !fseek(printed, 0, SEEK_SET) && fgetws(wide_output, 32, printed) &&
+              !wcscmp(wide_output, L"\u03bb:03\n") && !fclose(printed),
+          "fwprintf batches output in the stream encoding and returns wide counts");
+    printed = fmemopen(printed_bytes, sizeof(printed_bytes), "w+");
+    check(printed && fwide(printed, -1) < 0 && fwprintf(printed, L"wrong orientation") < 0 &&
+              ferror(printed) && !fclose(printed), "fwprintf preserves byte orientation");
+    check(fputwc(L'\0', file) == 0 && !fputws(L"A\u20ac\U0001f642\n", file) &&
+              !fflush(file) && ftello(file) == 10 && !fseeko(file, 0, SEEK_SET),
+          "wide output uses the original stream encoding after locale changes");
+    check(fgetwc(file) == 0 && getwc(file) == L'A' &&
+              ungetwc(L'\U0001f642', file) == L'\U0001f642' &&
+              fgetwc(file) == L'\U0001f642',
+          "wide stream NUL and full-scalar pushback");
+    wchar_t line[8];
+    check(fgetws(line, 8, file) == line && !wcscmp(line, L"\u20ac\U0001f642\n") &&
+              fgetwc(file) == WEOF && feof(file),
+          "UTF-8 line and EOF");
+    check(freopen("/bin/init", "r", file) == file && !fwide(file, 0) &&
+              fgetc(file) != EOF && fwide(file, 0) < 0 && !fclose(file),
+          "freopen resets orientation");
+
+    file = fmemopen(backing, sizeof(backing), "w+");
+    check(file && fputwc(L'\u20ac', file) == WEOF && errno == EILSEQ &&
+              ferror(file) && !fclose(file), "C-locale encoding rejects non-ASCII");
+
+    uselocale(utf8);
+    int pipefd[2];
+    check(!pipe2(pipefd, O_NONBLOCK), "nonblocking wide stream");
+    file = fdopen(pipefd[0], "r");
+    check(file && write(pipefd[1], "\xe2\x82", 2) == 2 &&
+              fgetwc(file) == WEOF && errno == EAGAIN && ferror(file),
+          "wide read observes partial scalar and would block");
+    clearerr(file);
+    check(write(pipefd[1], "\xac\xef", 2) == 2 && !close(pipefd[1]) &&
+              fgetwc(file) == L'\u20ac' && fgetwc(file) == WEOF &&
+              errno == EILSEQ && ferror(file) && !fclose(file),
+          "wide read resends prefix on retry and rejects a truncated scalar");
+    uselocale(previous);
+    freelocale(utf8);
+    freelocale(plain);
+    puts("userspace: wide stdio orientation, UTF-8 and partial input passed");
+}
+
+void wide_scanning() {
+    const auto utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    const auto plain = newlocale(LC_CTYPE_MASK, "C", nullptr);
+    check(utf8 && plain, "wide scanf locales");
+    const auto previous = uselocale(utf8);
+    wchar_t word[8]{};
+    char multibyte[12]{};
+    unsigned value = 0;
+    int count = -1;
+    check(swscanf(L"\u3000fe\u03bb\u03bc!", L"%x%2l[\u03bb-\u03bd]%n", &value, word, &count) == 2 &&
+              value == 254 && !wcscmp(word, L"\u03bb\u03bc") && count == 5,
+          "swscanf uses wide spaces, ranges and scalar widths");
+    check(swscanf(L"\u00e9\U0001f642X", L"%2s%n", multibyte, &count) == 1 &&
+              !strcmp(multibyte, "\xc3\xa9\xf0\x9f\x99\x82") && count == 2,
+          "swscanf encodes narrow destinations in LC_CTYPE");
+    wchar_t* allocated = nullptr;
+    check(swscanf(L"\u03bb\u03bc Z", L"%mls", &allocated) == 1 &&
+              !wcscmp(allocated, L"\u03bb\u03bc"), "wide scanf allocates matching text");
+    free(allocated);
+
+    char input[] = "1.25\xf0\x9f\x99\x82 Q";
+    FILE* file = fmemopen(input, sizeof(input) - 1, "r");
+    check(file && fwide(file, 1) > 0, "wide scanf freezes stream encoding");
+    uselocale(plain);
+    double fraction = 0;
+    check(fwscanf(file, L"%lf%n", &fraction, &count) == 1 && fraction == 1.25 && count == 4 &&
+              fgetwc(file) == L'\U0001f642', "numeric lookahead restores a complete UTF-8 scalar");
+    check(fwscanf(file, L" %lc", word) == 1 && word[0] == L'Q' && !fclose(file),
+          "wide scanning reads buffered text under one stream orientation");
+    errno = 0;
+    check(swscanf(L"\u00e9", L"%s", multibyte) == EOF && errno == EILSEQ,
+          "wide scanner reports unrepresentable output in C locale");
+    uselocale(utf8);
+    char broken[] = "\xf0\x9f";
+    file = fmemopen(broken, sizeof(broken) - 1, "r");
+    errno = 0;
+    check(file && fwscanf(file, L"%ls", word) == EOF && errno == EILSEQ && ferror(file) &&
+              !fclose(file), "wide scanning reports a malformed byte stream");
+    file = fmemopen(input, sizeof(input) - 1, "r");
+    check(file && fwide(file, -1) < 0 && fwscanf(file, L"%ls", word) == EOF &&
+              ferror(file) && !fclose(file), "wide scanning preserves byte orientation");
+    uselocale(previous);
+    freelocale(utf8);
+    freelocale(plain);
+    puts("userspace: wide scanf locale, scalar lookahead and allocation passed");
+}
+
+void wide_memory_streams() {
+    const auto plain = newlocale(LC_CTYPE_MASK, "C", nullptr);
+    check(plain != nullptr, "wide memory stream locale");
+    const auto previous = uselocale(plain);
+    wchar_t* data = nullptr;
+    size_t size = 0;
+    FILE* file = open_wmemstream(&data, &size);
+    check(file && fwide(file, -1) > 0 && fileno(file) == -1 && errno == EBADF,
+          "wide memory stream starts wide and has no descriptor");
+    check(fputwc(L'\u03bb', file) == L'\u03bb' && fputwc(L'\0', file) == 0 &&
+              !fputws(L"\U0001f642", file) && fwprintf(file, L":%02d%ls", 7, L"\u00e9") == 4 &&
+              !fflush(file) && size == 7 && ftello(file) == 7 && data[0] == L'\u03bb' &&
+              data[1] == 0 && data[2] == L'\U0001f642' && !wcscmp(data + 3, L":07\u00e9"),
+          "wide memory output keeps wchar values independent of LC_CTYPE");
+    fpos_t checkpoint{};
+    check(!fgetpos(file, &checkpoint) && !fseeko(file, 3, SEEK_SET) &&
+              fputwc(L'/', file) == L'/' && !fflush(file) && size == 4 &&
+              !wcscmp(data + 3, L"/07\u00e9") && !fsetpos(file, &checkpoint) && ftello(file) == 7,
+          "wide stream overwrite publishes position and preserves the suffix");
+    constexpr off_t gap = 70000;
+    check(!fseeko(file, gap, SEEK_END) && ftello(file) == 7 + gap && !fputws(L"", file) &&
+              !fflush(file) && size == 7 && data[7] == 0,
+          "wide seek and empty write leave the extent unchanged");
+    check(fputwc(L'Z', file) == L'Z' && !fflush(nullptr) && size == 8 + gap &&
+              data[7] == 0 && data[6 + gap] == 0 && data[7 + gap] == L'Z' && data[size] == 0,
+          "wide stream grows on demand with zero-filled gaps and a terminator");
+    check(fgetwc(file) == WEOF && ferror(file) && errno == EBADF,
+          "wide memory output is write-only");
+    clearerr(file);
+    check(!fseeko(file, INT64_MAX, SEEK_SET) && fputwc(L'X', file) == WEOF &&
+              errno == EOVERFLOW && ftello(file) == INT64_MAX,
+          "wide stream rejects allocation-size overflow before touching the buffer");
+    clearerr(file);
+    check(!fseeko(file, 0, SEEK_END) && ftello(file) == 8 + gap && !fclose(file) &&
+              size == 8 + gap && data[7 + gap] == L'Z' && data[size] == 0,
+          "closed wide stream transfers its allocation to the caller");
+    free(data);
+    uselocale(previous);
+    freelocale(plain);
+    puts("userspace: wide memory stream seek, publication and growth passed");
 }
 
 FILE* shared;
@@ -61,6 +242,9 @@ void* writer(void*) {
 }
 
 extern "C" void libc_stdio_tests() {
+    wide_streams();
+    wide_scanning();
+    wide_memory_streams();
     char* memory = nullptr;
     size_t memory_size = 0;
     FILE* growing = open_memstream(&memory, &memory_size);

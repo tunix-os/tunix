@@ -546,6 +546,23 @@ long Volume::range(const Inode& node, uint64_t offset, uint64_t maximum,
     return 0;
 }
 
+long Volume::has_storage(const Inode& node, uint64_t offset, size_t bytes) const {
+    if (offset > node.size || bytes > node.size - offset)
+        return 0;
+    if (!bytes)
+        return 1;
+    const auto last = (offset + bytes - 1) / block_bytes_;
+    MappingScratch scratch;
+    for (auto logical = offset / block_bytes_; logical <= last; ++logical) {
+        uint32_t physical;
+        if (auto error = map(node, logical, physical, &scratch))
+            return error;
+        if (!physical)
+            return 0;
+    }
+    return 1;
+}
+
 long Volume::layout(const Inode& node, uint64_t page, file_pages::Layout& result) const {
     result = {};
     if (page > UINT64_MAX / 4096 || page * 4096 >= node.size)

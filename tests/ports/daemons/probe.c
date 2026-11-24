@@ -39,6 +39,28 @@ static int check_job_identity(void) {
     return 0;
 }
 
+static int check_zoneinfo(void) {
+    const time_t july = 1719835200; /* 2024-07-01 12:00 UTC. */
+    const time_t january = 1798804800; /* 2027-01-01 12:00 UTC. */
+    struct tm local;
+
+    if (setenv("TZ", "America/New_York", 1) || !localtime_r(&july, &local) ||
+        local.tm_hour != 8 || local.tm_gmtoff != -14400 || !local.tm_isdst ||
+        mktime(&local) != july)
+        return 1;
+
+    if (setenv("TZ", "US/Eastern", 1) || !localtime_r(&january, &local) ||
+        local.tm_hour != 7 || local.tm_gmtoff != -18000 || local.tm_isdst)
+        return 1;
+
+    /* IANA 2026f records Cuba skipping the November 2026 clock change. */
+    if (setenv("TZ", "America/Havana", 1) || !localtime_r(&january, &local) ||
+        local.tm_hour != 8 || local.tm_gmtoff != -14400 || mktime(&local) != january)
+        return 1;
+    puts("installed timezone data passed");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
@@ -46,6 +68,8 @@ int main(int argc, char **argv) {
         return sleep(1) != 0;
     if (strcmp(argv[1], "identity") == 0)
         return check_job_identity();
+    if (strcmp(argv[1], "zoneinfo") == 0)
+        return check_zoneinfo();
 
     char *end;
     errno = 0;

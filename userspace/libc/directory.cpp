@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <dirent.h>
+#include "thread_internal.hpp"
 
 struct tunix_directory {
     int fd;
@@ -27,6 +28,7 @@ extern "C" DIR* fdopendir(int fd) {
 }
 
 extern "C" DIR* opendir(const char* name) {
+    tunix::thread::DeferCancellation defer;
     const auto fd = open(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
         return nullptr;
@@ -66,6 +68,7 @@ extern "C" struct dirent* readdir(DIR* directory) {
 }
 
 extern "C" int closedir(DIR* directory) {
+    tunix::thread::DeferCancellation defer;
     if (!directory) {
         errno = EINVAL;
         return -1;

@@ -22,6 +22,11 @@
 #define _SC_PHYS_PAGES 14
 #define _SC_AVPHYS_PAGES 15
 #define _SC_HOST_NAME_MAX 16
+#define _SC_ASYNCHRONOUS_IO 17
+#define _SC_AIO_MAX 18
+#define _SC_AIO_LISTIO_MAX 19
+#define _SC_AIO_PRIO_DELTA_MAX 20
+#define _POSIX_ASYNCHRONOUS_IO 0
 #define _POSIX_VDISABLE 0
 #define _PC_NAME_MAX 1
 #define _PC_PATH_MAX 2

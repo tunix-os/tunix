@@ -25,6 +25,18 @@ test-userspace test-user-irqs:
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
+	  --require 'userspace: waitid selectors, job events and transactional WNOWAIT passed' \
+	  --require 'userspace: deferred cancellation, cleanup, join, mask and pipe I/O passed' \
+	  --require 'userspace: asynchronous cancellation, CET cleanup and pending enable passed' \
+	  --require 'userspace: POSIX file advice errors, offsets and authority passed' \
+	  --require 'userspace: memory locks, budget, split and fork passed' \
+	  --require 'userspace: future memory locks, admission rollback and stack growth passed' \
+	  --require 'userspace: realtime signal FIFO, quotas, retirement and siginfo passed' \
+	  --require 'userspace: POSIX timer objects, overruns, fork and UTC steps passed' \
+	  --require 'userspace: execution CPU timers, parked clocks and sibling retirement passed' \
+	  --require 'userspace: SIGEV_THREAD timer delivery, attributes, growth and fork passed' \
+	  --require 'userspace: SIGEV_THREAD queue delivery and withdrawal passed' \
+	  --require 'userspace: RLIMIT_NOFILE caller admission and inherited descriptors passed' \
 	  --require 'stacks: demand growth, limits, guard overflow, pthreads, signals, fork/exec passed' \
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
@@ -80,6 +92,9 @@ test-userspace test-user-irqs:
 	  --require 'userspace: libc environment/locale/fork passed' \
 	  --require 'userspace: libc formatting/conversions passed' \
 	  --require 'userspace: libc stdio/fork passed' \
+	  --require 'userspace: wide stdio orientation, UTF-8 and partial input passed' \
+	  --require 'userspace: wide scanf locale, scalar lookahead and allocation passed' \
+	  --require 'userspace: wide memory stream seek, publication and growth passed' \
 	  --require 'userspace: libc allocation/fork passed' \
 	  --require 'userspace: libc string boundaries passed' \
 	  --require 'userspace: static PIE pthread TLS passed' \
@@ -92,6 +107,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: targeted futex/deadline/retirement tests passed' \
 	  --require 'userspace: pthread lifecycle/TLS/reclamation passed' \
 	  --require 'userspace: pthread synchronization passed' \
+	  --require 'userspace: private and shared robust mutex recovery passed' \
 	  --require 'userspace: atfork ordering/ownership/once passed' \
 	  --require 'userspace: PKRU thread/fork/signal preservation passed' \
 	  --require 'userspace: CET return/store/WRSS enforcement passed' \
@@ -108,6 +124,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: SysV semaphore sets passed' \
 	  --require 'userspace: SysV typed messages passed' \
 	  --require 'userspace: POSIX priority queues passed' \
+	  --require 'userspace: POSIX queue one-shot notifications and retirement passed' \
 	  --require 'userspace: live shared resize EOF/aliases/futex/events passed' \
 	  --require 'userspace: POSIX named memory/semaphores passed' \
 	  --require 'userspace: SysV shared attachments passed' \

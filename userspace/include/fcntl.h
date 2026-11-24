@@ -44,3 +44,19 @@ struct flock {
 #define AT_SYMLINK_FOLLOW 0x400
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_EACCESS 0x200
+
+#define POSIX_FADV_NORMAL TU_FADV_NORMAL
+#define POSIX_FADV_RANDOM TU_FADV_RANDOM
+#define POSIX_FADV_SEQUENTIAL TU_FADV_SEQUENTIAL
+#define POSIX_FADV_WILLNEED TU_FADV_WILLNEED
+#define POSIX_FADV_DONTNEED TU_FADV_DONTNEED
+#define POSIX_FADV_NOREUSE TU_FADV_NOREUSE
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int posix_fadvise(int, off_t, off_t, int);
+int posix_fallocate(int, off_t, off_t);
+#ifdef __cplusplus
+}
+#endif

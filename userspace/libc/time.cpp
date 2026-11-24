@@ -3,18 +3,8 @@
 #include <errno.h>
 #include "upstream/musl/time/time_impl.h"
 
-extern "C" bool __tunix_utc_environment();
-
 namespace {
 thread_local tm calendar;
-
-bool utc() {
-    if (__tunix_utc_environment()) {
-        return true;
-    }
-    errno = ENOTSUP;
-    return false;
-}
 }
 
 extern "C" {
@@ -43,12 +33,10 @@ struct tm* gmtime(const time_t* seconds) {
     return gmtime_r(seconds, &calendar);
 }
 
-struct tm* localtime_r(const time_t* seconds, struct tm* result) {
-    return utc() ? gmtime_r(seconds, result) : nullptr;
-}
+struct tm* __tunix_localtime(const time_t*, struct tm*);
 
 struct tm* localtime(const time_t* seconds) {
-    return localtime_r(seconds, &calendar);
+    return __tunix_localtime(seconds, &calendar);
 }
 
 time_t timegm(struct tm* value) {
@@ -63,10 +51,6 @@ time_t timegm(struct tm* value) {
     return seconds;
 }
 
-time_t mktime(struct tm* value) {
-    return utc() ? timegm(value) : -1;
-}
-
 double difftime(time_t end, time_t start) {
     // Subtract before rounding without overflowing signed time_t.
     if (end >= start) {
@@ -75,10 +59,6 @@ double difftime(time_t end, time_t start) {
     return -double(uint64_t(start) - uint64_t(end));
 }
 
-void tzset() {
-    // No cached timezone state: environment reads share its existing fork-safe lock.
-    utc();
-}
 }
 
 extern "C" char* asctime_r(const tm* value, char* output) {
@@ -111,5 +91,5 @@ extern "C" char* ctime_r(const time_t* seconds, char* output) {
 
 extern "C" char* ctime(const time_t* seconds) {
     tm value;
-    return localtime_r(seconds, &value) ? asctime(&value) : nullptr;
+    return __tunix_localtime(seconds, &value) ? asctime(&value) : nullptr;
 }

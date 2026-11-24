@@ -17,9 +17,13 @@
 #include <math.h>
 #include <grp.h>
 #include <sys/utsname.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <signal.h>
 #include <sys/statvfs.h>
 #include <wctype.h>
 #include <ctype.h>
+#include <semaphore.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -31,6 +35,297 @@ void check(bool okay, const char* label) {
         write(2, "\n", 1);
         _exit(104);
     }
+}
+
+void waitid_checks() {
+    int release[2];
+    check(pipe(release) == 0, "waitid child gate");
+    const pid_t child = fork();
+    check(child >= 0, "waitid child");
+    if (child == 0) {
+        close(release[1]);
+        char byte;
+        ssize_t result;
+        do {
+            result = read(release[0], &byte, 1);
+        } while (result < 0 && errno == EINTR);
+        _exit(result == 1 && byte == 'x' ? 37 : 1);
+    }
+    close(release[0]);
+
+    siginfo_t info{};
+    info.si_pid = -1;
+    check(waitid(P_PID, child, &info, WEXITED | WNOHANG) == 0 &&
+              !info.si_pid && !info.si_signo && !info.si_code,
+          "waitid nohang clears report");
+    check(waitid(P_PID, child, &info, WNOWAIT) == -1 && errno == EINVAL,
+          "waitid requires event types");
+    check(waitid(P_PID, 0, &info, WEXITED) == -1 && errno == EINVAL,
+          "waitid rejects zero PID");
+
+    check(kill(child, SIGSTOP) == 0 &&
+              waitid(P_PGID, 0, &info, WSTOPPED | WNOWAIT) == 0 &&
+              info.si_pid == child && info.si_signo == SIGCHLD &&
+              info.si_uid == getuid() && info.si_code == CLD_STOPPED &&
+              info.si_status == SIGSTOP,
+          "waitid observes stop in caller group");
+    check(waitid(P_PID, child, reinterpret_cast<siginfo_t*>(1), WSTOPPED) == -1 &&
+              errno == EFAULT,
+          "failed stop report copyout");
+    int status = 0;
+    check(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status) &&
+              WSTOPSIG(status) == SIGSTOP,
+          "waitpid consumes the same stop");
+    check(waitid(P_PID, child, &info, WSTOPPED | WNOHANG) == 0 && !info.si_pid,
+          "consumed stop is no longer pending");
+
+    check(kill(child, SIGCONT) == 0 &&
+              waitid(P_PGID, getpgrp(), &info, WCONTINUED) == 0 &&
+              info.si_pid == child && info.si_code == CLD_CONTINUED &&
+              info.si_status == SIGCONT,
+          "waitid consumes continue in explicit group");
+    check(write(release[1], "x", 1) == 1 && close(release[1]) == 0,
+          "let waitid child exit");
+    check(waitid(P_ALL, 0, &info, WEXITED | WNOWAIT) == 0 &&
+              info.si_pid == child && info.si_code == CLD_EXITED && info.si_status == 37 &&
+              waitid(P_PID, child, &info, WEXITED | WNOWAIT) == 0 && info.si_pid == child,
+          "repeated non-consuming exit reports");
+    check(waitid(P_PID, child, reinterpret_cast<siginfo_t*>(1), WEXITED) == -1 &&
+              errno == EFAULT,
+          "failed exit report copyout");
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 37 &&
+              waitid(P_PID, child, &info, WEXITED) == -1 && errno == ECHILD,
+          "exit collected exactly once across wait APIs");
+
+    const pid_t victim = fork();
+    check(victim >= 0, "waitid killed child");
+    if (!victim) {
+        for (;;)
+            pause();
+    }
+    check(kill(victim, SIGKILL) == 0 &&
+              waitid(P_PID, victim, &info, WEXITED) == 0 &&
+              info.si_pid == victim && info.si_code == CLD_KILLED && info.si_status == SIGKILL,
+          "waitid decodes signal death");
+    puts("userspace: waitid selectors, job events and transactional WNOWAIT passed");
+}
+
+struct CancellationTest {
+    pthread_mutex_t mutex{};
+    pthread_cond_t condition{};
+    sem_t gate{};
+    pthread_t target{};
+    int fd = -1;
+    int ready = 0;
+    int cleaned = 0;
+};
+
+void unlock_on_cancel(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    test.cleaned = pthread_mutex_unlock(&test.mutex) == 0 ? 1 : -1;
+}
+
+void* cancel_condition(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    check(pthread_mutex_lock(&test.mutex) == 0, "cancel worker locks condition mutex");
+    pthread_cleanup_push(unlock_on_cancel, &test);
+    check(sem_post(&test.gate) == 0, "cancel worker publishes condition wait");
+    pthread_cond_wait(&test.condition, &test.mutex);
+    pthread_cleanup_pop(1);
+    return nullptr;
+}
+
+void* cancel_join(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    check(sem_post(&test.gate) == 0, "cancel worker publishes join");
+    pthread_join(test.target, nullptr);
+    return nullptr;
+}
+
+void current_mask(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    sigset_t actual;
+    test.cleaned = pthread_sigmask(SIG_SETMASK, nullptr, &actual) == 0 &&
+                           !sigismember(&actual, SIGUSR1)
+                       ? 1 : -1;
+}
+
+void* cancel_poll(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    sigset_t temporary;
+    sigemptyset(&temporary);
+    sigaddset(&temporary, SIGUSR1);
+    pthread_cleanup_push(current_mask, &test);
+    check(sem_post(&test.gate) == 0, "cancel worker publishes poll");
+    ppoll(nullptr, 0, nullptr, &temporary);
+    pthread_cleanup_pop(1);
+    return nullptr;
+}
+
+void* cancel_read(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    check(sem_post(&test.gate) == 0, "cancel worker publishes read");
+    char byte;
+    read(test.fd, &byte, 1);
+    return nullptr;
+}
+
+void* cancel_disabled(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    int previous;
+    check(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous) == 0 &&
+              previous == PTHREAD_CANCEL_ENABLE, "cancel starts enabled");
+    __atomic_store_n(&test.ready, 1, __ATOMIC_RELEASE);
+    check(sem_wait(&test.gate) == 0, "cancel disabled semaphore acquires token");
+    pthread_testcancel();
+    __atomic_store_n(&test.ready, 2, __ATOMIC_RELEASE);
+    check(pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &previous) == 0 &&
+              previous == PTHREAD_CANCEL_DISABLE, "reenable deferred cancellation");
+    pthread_testcancel();
+    return nullptr;
+}
+
+void cancellation_checks() {
+    CancellationTest test;
+    pthread_mutexattr_t attributes;
+    check(!pthread_mutexattr_init(&attributes) &&
+              !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_ERRORCHECK) &&
+              !pthread_mutex_init(&test.mutex, &attributes) &&
+              !pthread_mutexattr_destroy(&attributes) &&
+              !pthread_cond_init(&test.condition, nullptr) && !sem_init(&test.gate, 0, 0),
+          "cancel fixtures");
+    const timespec settle{0, 5000000};
+    auto cancel_worker = [&](void* (*body)(void*)) {
+        pthread_t worker;
+        void* result;
+        check(!pthread_create(&worker, nullptr, body, &test) && !sem_wait(&test.gate) &&
+                  !nanosleep(&settle, nullptr) && !pthread_cancel(worker) &&
+                  !pthread_join(worker, &result) && result == PTHREAD_CANCELED,
+              "cancel parked worker and collect PTHREAD_CANCELED");
+    };
+    cancel_worker(cancel_condition);
+    check(test.cleaned == 1 && !pthread_mutex_trylock(&test.mutex) &&
+              !pthread_mutex_unlock(&test.mutex), "condition cleanup owns reacquired mutex");
+    test.cleaned = 0;
+    cancel_worker(cancel_poll);
+    check(test.cleaned == 1, "ppoll cancellation restores original mask");
+    int stream[2];
+    check(pipe(stream) == 0, "cancel pipe");
+    test.fd = stream[0];
+    cancel_worker(cancel_read);
+    char byte;
+    check(write(stream[1], "x", 1) == 1 && read(stream[0], &byte, 1) == 1 &&
+              byte == 'x' && !close(stream[0]) && !close(stream[1]),
+          "cancelled read releases the pipe without consuming later input");
+
+    sem_t release;
+    check(!sem_init(&release, 0, 0) &&
+              !pthread_create(
+                  &test.target, nullptr,
+                  [](void* argument) -> void* {
+                      check(!sem_wait(static_cast<sem_t*>(argument)), "join fixture released");
+                      return nullptr;
+                  },
+                  &release),
+          "create join target");
+    cancel_worker(cancel_join);
+    check(!sem_post(&release) && !pthread_join(test.target, nullptr) && !sem_destroy(&release),
+          "cancelled join relinquishes claim");
+
+    pthread_t worker;
+    check(!pthread_create(&worker, nullptr, cancel_disabled, &test), "create disabled worker");
+    while (!__atomic_load_n(&test.ready, __ATOMIC_ACQUIRE))
+        sched_yield();
+    void* result;
+    check(!pthread_cancel(worker) && !sem_post(&test.gate) &&
+              !pthread_join(worker, &result) && result == PTHREAD_CANCELED && test.ready == 2,
+          "disabled cancellation stays pending until next checkpoint");
+    check(!sem_destroy(&test.gate) && !pthread_cond_destroy(&test.condition) &&
+              !pthread_mutex_destroy(&test.mutex), "cancel fixtures released");
+    puts("userspace: deferred cancellation, cleanup, join, mask and pipe I/O passed");
+}
+
+struct AsyncCancellation {
+    pthread_key_t key;
+    unsigned ready = 0, release = 0, cleaned = 0, destroyed = 0;
+    enum { running, disabled, deferred_again } mode;
+};
+
+void* cancel_async_worker(void* argument) {
+    auto& test = *static_cast<AsyncCancellation*>(argument);
+    int previous = -1;
+    check(!pthread_setspecific(test.key, &test), "set cancellation key");
+    pthread_cleanup_push([](void* pointer) {
+        ++static_cast<AsyncCancellation*>(pointer)->cleaned;
+    }, &test);
+    if (test.mode == AsyncCancellation::disabled)
+        check(!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, nullptr), "disable async delivery");
+    check(!pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, &previous) &&
+              previous == PTHREAD_CANCEL_DEFERRED, "enable asynchronous type");
+    if (test.mode == AsyncCancellation::deferred_again)
+        check(!pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, &previous) &&
+                  previous == PTHREAD_CANCEL_ASYNCHRONOUS, "remove asynchronous entry");
+    __atomic_store_n(&test.ready, 1u, __ATOMIC_RELEASE);
+    // No syscall, signal or voluntary cancellation point in the running case.
+    while (!__atomic_load_n(&test.release, __ATOMIC_ACQUIRE))
+        asm volatile("pause");
+    __atomic_store_n(&test.ready, 2u, __ATOMIC_RELEASE);
+    if (test.mode == AsyncCancellation::disabled) {
+        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, nullptr);
+        check(false, "pending asynchronous request cancels at enable");
+    }
+    pthread_testcancel();
+    pthread_cleanup_pop(0);
+    return nullptr;
+}
+
+void asynchronous_cancellation_checks() {
+    AsyncCancellation test{};
+    check(!pthread_key_create(&test.key, [](void* pointer) {
+        ++static_cast<AsyncCancellation*>(pointer)->destroyed;
+    }), "create asynchronous cancellation key");
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        test.ready = test.release = 0;
+        test.mode = static_cast<decltype(test.mode)>(attempt);
+        pthread_t worker;
+        check(!pthread_create(&worker, nullptr, cancel_async_worker, &test), "create async worker");
+        while (!__atomic_load_n(&test.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
+        check(!pthread_cancel(worker), "queue asynchronous cancellation");
+        if (test.mode != AsyncCancellation::running)
+            __atomic_store_n(&test.release, 1u, __ATOMIC_RELEASE);
+        void* result;
+        check(!pthread_join(worker, &result) && result == PTHREAD_CANCELED &&
+                  test.cleaned == attempt + 1 && test.destroyed == attempt + 1,
+              "async delivery runs cleanup and key destructor once");
+        check(test.ready == (attempt ? 2u : 1u), "cancellation follows selected mode");
+    }
+    check(!pthread_key_delete(test.key), "delete asynchronous cancellation key");
+
+    pthread_t self_canceling;
+    check(!pthread_create(&self_canceling, nullptr, [](void*) -> void* {
+        const auto self = pthread_self();
+        check(!pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, nullptr), "enable self-cancel");
+        pthread_cancel(self);
+        return nullptr;
+    }, nullptr), "create self-canceling thread");
+    void* result;
+    check(!pthread_join(self_canceling, &result) && result == PTHREAD_CANCELED,
+          "pthread_cancel releases internal locks before self-delivery");
+
+    const auto self = pthread_self();
+    check(!pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, nullptr), "arm across fork");
+    const auto child = fork();
+    if (!child) {
+        pthread_cancel(self);
+        _exit(98);
+    }
+    check(!pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, nullptr) && child > 0,
+          "restore parent cancellation type");
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "fork child rearms the inherited cancellation type");
+    puts("userspace: asynchronous cancellation, CET cleanup and pending enable passed");
 }
 
 struct EventWaitTest {
@@ -187,6 +482,150 @@ void path_checks() {
     write(1, marker, sizeof(marker) - 1);
 }
 
+void file_advice_checks() {
+    const int file = open("/bin/init", O_RDONLY);
+    check(file >= 0, "file advice descriptor");
+    errno = 73;
+    check(!posix_fadvise(file, 0, 0, POSIX_FADV_RANDOM) &&
+              !posix_fadvise(file, 0, 0, POSIX_FADV_SEQUENTIAL) &&
+              !posix_fadvise(file, 0, 0, POSIX_FADV_WILLNEED) &&
+              lseek(file, 0, SEEK_CUR) == 0 && errno == 73,
+          "file advice preserves file position and errno");
+    check(posix_fadvise(file, -1, 0, POSIX_FADV_NORMAL) == EINVAL &&
+              posix_fadvise(file, 0, -1, POSIX_FADV_NORMAL) == EINVAL &&
+              posix_fadvise(file, 0, 0, -1) == EINVAL &&
+              posix_fadvise(-1, 0, 0, POSIX_FADV_NORMAL) == EBADF && errno == 73,
+          "invalid file advice returns errors directly");
+    check(!tunix_fd_rights_limit(file, TU_RIGHT_STAT) &&
+              posix_fadvise(file, 0, 0, POSIX_FADV_WILLNEED) == EPERM && !close(file),
+          "prefetch respects read authority");
+    int descriptors[2];
+    check(!pipe(descriptors) &&
+              posix_fadvise(descriptors[0], 0, 0, POSIX_FADV_SEQUENTIAL) == ESPIPE &&
+              !close(descriptors[0]) && !close(descriptors[1]), "pipe rejects file advice");
+    auto* mapping = static_cast<unsigned char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(mapping != MAP_FAILED && !munmap(mapping + 4096, 4096), "memory advice fixture");
+    mapping[0] = 42;
+    errno = 73;
+    check(!posix_madvise(mapping, 4096, POSIX_MADV_WILLNEED) &&
+              !posix_madvise(mapping, 1, POSIX_MADV_DONTNEED) && mapping[0] == 42 &&
+              posix_madvise(mapping + 1, 1, POSIX_MADV_NORMAL) == EINVAL &&
+              posix_madvise(mapping, 4097, POSIX_MADV_NORMAL) == ENOMEM && errno == 73 &&
+              !munmap(mapping, 4096),
+          "memory advice range validation and nondestructive DONTNEED");
+    puts("userspace: POSIX file advice errors, offsets and authority passed");
+}
+
+volatile sig_atomic_t queued_handler_value;
+
+void queued_handler(int signo, siginfo_t* info, void*) {
+    queued_handler_value =
+        signo == SIGRTMAX && info->si_signo == signo && info->si_code == SI_QUEUE
+            ? info->si_value.sival_int : -1;
+}
+
+void queued_signal_checks() {
+    sigset_t selected, previous, pending;
+    sigemptyset(&selected);
+    check(!sigaddset(&selected, SIGRTMIN) && !sigaddset(&selected, SIGRTMAX) &&
+              !pthread_sigmask(SIG_BLOCK, &selected, &previous), "block two realtime signals");
+    rlimit original;
+    check(!getrlimit(RLIMIT_SIGPENDING, &original), "read queued-signal limit");
+    auto limit = original;
+    limit.rlim_cur = 3;
+    check(!setrlimit(RLIMIT_SIGPENDING, &limit), "restrict queued-signal credits");
+    const auto pid = getpid();
+    check(!sigqueue(pid, SIGRTMAX, {.sival_int = 31}) &&
+              !sigqueue(pid, SIGRTMIN, {.sival_int = 11}) &&
+              !sigqueue(pid, SIGRTMIN, {.sival_int = 12}) &&
+              sigqueue(pid, SIGRTMAX, {.sival_int = 32}) == -1 && errno == EAGAIN &&
+              !sigpending(&pending) && sigismember(&pending, SIGRTMIN) == 1 &&
+              sigismember(&pending, SIGRTMAX) == 1,
+          "enqueue realtime payloads until real-UID credit fills");
+    siginfo_t info{};
+    check(sigwaitinfo(&selected, &info) == SIGRTMIN && info.si_code == SI_QUEUE &&
+              info.si_pid == pid && info.si_uid == getuid() && info.si_value.sival_int == 11,
+          "lowest realtime number and first queued payload");
+    struct Legacy {
+        tunix_siginfo info;
+        uint64_t untouched;
+    } legacy{{}, 0x2318fa3e6a9e8121};
+    check(tunix_syscall6(TU_SIGTIMEDWAIT, uintptr_t(&selected), uintptr_t(&legacy.info),
+                        0, 0, 0, 0) == SIGRTMIN &&
+              uint32_t(legacy.info.address) == 12 && legacy.untouched == 0x2318fa3e6a9e8121,
+          "same-number FIFO and exact legacy siginfo copyout");
+    check(sigwaitinfo(&selected, &info) == SIGRTMAX && info.si_value.sival_int == 31,
+          "delivery of last pending signal");
+    check(!sigpending(&pending) && !(pending & selected), "realtime pending bits clear on drain");
+
+    struct sigaction ignore{}, old{};
+    ignore.sa_handler = SIG_IGN;
+    check(!sigqueue(pid, SIGRTMAX, {.sival_int = 33}) && !sigaction(SIGRTMAX, &ignore, &old) &&
+              !sigpending(&pending) && !sigismember(&pending, SIGRTMAX),
+          "ignoring a signal retires its queue");
+    check(!sigaction(SIGRTMAX, &old, nullptr), "restore realtime disposition");
+    const auto child = fork();
+    check(child >= 0, "fork queued-signal owner");
+    if (!child) {
+        for (int i = 1; i <= 3; ++i)
+            check(!sigqueue(getpid(), SIGRTMAX, {.sival_int = i}), "queue in child");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "child exits with a full realtime queue");
+    struct sigaction handling{};
+    handling.sa_flags = SA_SIGINFO;
+    handling.sa_sigaction = queued_handler;
+    check(!sigaction(SIGRTMAX, &handling, &old) &&
+              !sigqueue(pid, SIGRTMAX, {.sival_int = 47}) &&
+              !pthread_sigmask(SIG_SETMASK, &previous, nullptr) && queued_handler_value == 47 &&
+              !sigaction(SIGRTMAX, &old, nullptr) && !setrlimit(RLIMIT_SIGPENDING, &original),
+          "exit releases credits and SA_SIGINFO receives its payload");
+    puts("userspace: realtime signal FIFO, quotas, retirement and siginfo passed");
+}
+
+void descriptor_limit_checks() {
+    rlimit original;
+    check(!getrlimit(RLIMIT_NOFILE, &original), "read descriptor ceiling");
+    const auto source = open("/dev/null", O_RDONLY);
+    check(source >= 0, "descriptor limit source");
+    const auto higher = fcntl(source, F_DUPFD, 80);
+    const auto vacant = dup(source);
+    check(higher >= 80 && vacant >= 0 && vacant < higher && !close(vacant),
+          "reserve a hole below an existing descriptor");
+    auto limit = original;
+    limit.rlim_cur = uint64_t(vacant + 1);
+    check(!setrlimit(RLIMIT_NOFILE, &limit) && sysconf(_SC_OPEN_MAX) == vacant + 1,
+          "publish caller descriptor budget");
+    int pair[]{-1, -1};
+    check(pipe(pair) == -1 && errno == EMFILE && pair[0] == -1 && pair[1] == -1 &&
+              dup(source) == vacant, "pair admission leaves its only free slot untouched");
+    check(dup(source) == -1 && errno == EMFILE &&
+              fcntl(source, F_DUPFD, vacant + 1) == -1 && errno == EINVAL &&
+              dup2(source, higher) == -1 && errno == EBADF &&
+              dup2(higher, higher) == higher && fcntl(higher, F_GETFD) >= 0,
+          "limit affects admission and preserves already-open high descriptors");
+    const auto child = fork();
+    check(child >= 0, "fork descriptor limit");
+    if (!child) {
+        rlimit inherited;
+        check(!getrlimit(RLIMIT_NOFILE, &inherited) && inherited.rlim_cur == limit.rlim_cur,
+              "descriptor budget inherited");
+        inherited.rlim_cur = 0;
+        check(!setrlimit(RLIMIT_NOFILE, &inherited) && dup(higher) == -1 && errno == EMFILE,
+              "zero allocation budget");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status) &&
+              sysconf(_SC_OPEN_MAX) == vacant + 1 && !setrlimit(RLIMIT_NOFILE, &original) &&
+              !close(vacant) && !close(higher) && !close(source),
+          "restore caller's independent descriptor budget");
+    puts("userspace: RLIMIT_NOFILE caller admission and inherited descriptors passed");
+}
+
 void handler(int) {}
 
 pid_t sleeper;
@@ -209,7 +648,153 @@ void* account_worker(void* other) {
 }
 }
 
+namespace {
+void future_stack_touch() __attribute__((noinline));
+void future_stack_touch() {
+    volatile char stack[512 * 1024];
+    for (size_t at = 0; at < sizeof(stack); at += 4096)
+        stack[at] = char(at >> 12);
+}
+
+struct FutureLockRace {
+    pthread_barrier_t start;
+    void* worker_address = MAP_FAILED;
+    int worker_error = 0;
+};
+
+void* future_lock_racer(void* context) {
+    auto& race = *static_cast<FutureLockRace*>(context);
+    pthread_barrier_wait(&race.start);
+    race.worker_address = mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                               MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    race.worker_error = errno;
+    return nullptr;
+}
+
+void future_memory_locks(const rlimit& original) {
+    const rlimit small{8192, original.rlim_max};
+    check(!setrlimit(RLIMIT_MEMLOCK, &small), "limit future memory locks");
+    static constexpr char name[] = "/memory-lock-test";
+    const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(fd >= 0 && !shm_unlink(name) && !ftruncate(fd, 4096), "future-locked shared object");
+    check(!mlockall(MCL_FUTURE), "arm future locks without pinning current image");
+    auto* anonymous = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    auto* shared = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    check(anonymous != MAP_FAILED && shared != MAP_FAILED &&
+              mmap(nullptr, 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0) == MAP_FAILED &&
+              errno == EAGAIN, "new anonymous and shared mappings consume the future budget");
+    check(mlockall(MCL_CURRENT | MCL_FUTURE) == -1 && errno == ENOMEM &&
+              mmap(nullptr, 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0) == MAP_FAILED &&
+              errno == EAGAIN, "failed combined policy preserves future admission");
+    check(!munmap(shared, 4096), "unmap a future-locked shared range");
+    check(mmap(nullptr, 8192, PROT_READ, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EAGAIN,
+          "future shared quota fails before publication");
+    check(!munmap(anonymous, 4096), "unmap future anonymous memory");
+    check(mmap(nullptr, 8192, PROT_READ, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EAGAIN,
+          "future shared population rolls back a mapping beyond EOF");
+    shared = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    check(shared != MAP_FAILED && !munmap(shared, 4096) && !close(fd),
+          "rolled-back future mapping returns its charge");
+    auto* inactive = static_cast<const char*>(
+        mmap(nullptr, 8192, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+    check(inactive != MAP_FAILED &&
+              mmap(nullptr, 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0) == MAP_FAILED &&
+              errno == EAGAIN && !mprotect(const_cast<char*>(inactive), 8192, PROT_READ) &&
+              inactive[4096] == 0 && !munmap(const_cast<char*>(inactive), 8192),
+          "future PROT_NONE reservations charge on admission and populate on access");
+    const int image = open("/bin/init", O_RDONLY | TU_O_IMAGE_SOURCE);
+    check(image >= 0, "future-locked executable source");
+    auto* source = static_cast<char*>(mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE, image, 0));
+    check(source != MAP_FAILED && source[0] == '\x7f' && !munmap(source, 4096) && !close(image),
+          "future memory policy admits an immutable image view");
+    const pid_t child = fork();
+    check(child >= 0, "fork future memory policy");
+    if (!child) {
+        auto* inherited = mmap(nullptr, 3 * 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        _exit(inherited == MAP_FAILED ? 1 : 0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && status == 0, "fork clears future policy");
+    check(!munlockall(), "clear future policy");
+    auto* plain = mmap(nullptr, 3 * 4096, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    check(plain != MAP_FAILED && !munmap(plain, 3 * 4096), "new mappings after munlockall");
+
+    FutureLockRace race{};
+    pthread_t worker;
+    check(!pthread_barrier_init(&race.start, nullptr, 2) &&
+              !pthread_create(&worker, nullptr, future_lock_racer, &race), "future lock race setup");
+    check(!mlockall(MCL_FUTURE), "arm shared-VM policy for concurrent admission");
+    pthread_barrier_wait(&race.start);
+    auto* ours = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+    const int our_error = errno;
+    check(!pthread_join(worker, nullptr), "join future lock racer");
+    check((ours == MAP_FAILED) != (race.worker_address == MAP_FAILED) &&
+              (ours == MAP_FAILED ? our_error : race.worker_error) == EAGAIN,
+          "concurrent future maps cannot double-spend the VM budget");
+    check(!munmap(ours == MAP_FAILED ? race.worker_address : ours, 8192) && !munlockall() &&
+              !pthread_barrier_destroy(&race.start), "future lock race cleanup");
+
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        const pid_t stack = fork();
+        check(stack >= 0, "fork future stack growth test");
+        if (!stack) {
+            const rlimit limit{attempt ? 1024 * 1024ull : 8192ull, original.rlim_max};
+            if (setrlimit(RLIMIT_MEMLOCK, &limit) || mlockall(MCL_FUTURE))
+                _exit(2);
+            future_stack_touch();
+            const auto* extra = mmap(nullptr, 1024 * 1024, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE,
+                                     -1, 0);
+            _exit(extra == MAP_FAILED && errno == EAGAIN ? 0 : 3);
+        }
+        check(waitpid(stack, &status, 0) == stack &&
+                  (attempt ? status == 0 : WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV),
+              "stack expansion honors the future residency budget");
+    }
+    check(!setrlimit(RLIMIT_MEMLOCK, &original), "restore future lock budget");
+    puts("userspace: future memory locks, admission rollback and stack growth passed");
+}
+}
+
 extern "C" void libc_posix_tests() {
+    rlimit original{};
+    check(!getrlimit(RLIMIT_MEMLOCK, &original) && original.rlim_max >= 8192,
+          "memory lock resource limit");
+    const rlimit reduced{8192, original.rlim_max};
+    check(!setrlimit(RLIMIT_MEMLOCK, &reduced), "lower memory lock budget");
+    auto* incomplete = static_cast<char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(incomplete != MAP_FAILED && !mprotect(incomplete + 4096, 4096, PROT_NONE) &&
+              mlock(incomplete, 8192) == -1 && errno == ENOMEM,
+          "failed population rolls back the entire lock request");
+    auto* locked = static_cast<char*>(mmap(nullptr, 16384, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(locked != MAP_FAILED && !mlock(locked + 1, 4096) && !mlock(locked, 8192),
+          "memory locking rounds and overlapping calls share charges");
+    check(!munmap(incomplete, 8192), "retire mappings after a refused lock");
+    check(mlock(locked + 8192, 1) == -1 && errno == ENOMEM,
+          "memory lock budget applies to newly locked pages");
+    const pid_t child = fork();
+    check(child >= 0, "fork locked memory");
+    if (!child)
+        _exit(mlock(locked + 8192, 8192) ? 1 : 0);
+    int child_status = 0;
+    check(waitpid(child, &child_status, 0) == child && child_status == 0,
+          "fork inherits the limit and has an independent lock census");
+    check(!munlock(locked + 1, 1) && !mlock(locked + 8192, 1) &&
+              !munmap(locked + 4096, 4096) && !mlock(locked + 12288, 1),
+          "partial unlock and unmap return the residency charge");
+    check(mlock(locked, 8192) == -1 && errno == ENOMEM && !munlockall() &&
+              !mlock(locked + 8192, 8192), "holes and complete unlock");
+    check(!munmap(locked, 4096) && !munmap(locked + 8192, 8192) &&
+              !setrlimit(RLIMIT_MEMLOCK, &original), "memory lock quota cleanup");
+    puts("userspace: memory locks, budget, split and fork passed");
+    future_memory_locks(original);
+    waitid_checks();
+    cancellation_checks();
+    asynchronous_cancellation_checks();
+    file_advice_checks();
+    queued_signal_checks();
+    descriptor_limit_checks();
     event_set_checks();
     utsname identity;
     check(!uname(&identity) && !strcmp(identity.sysname, "Tunix") &&

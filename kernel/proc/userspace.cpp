@@ -13,6 +13,7 @@
 #include <tunix/loader_handoff.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
+#include <tunix/robust_mutex.h>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/nvme.hpp>
@@ -1232,6 +1233,7 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
         seeded ? 25u : 1u, seeded ? seed_address : 0, // AT_RANDOM or AT_IGNORE
         23, secure,                    // AT_SECURE is a kernel decision.
         TU_AT_CHECKED_COPY_V1, space.checked_copy,
+        TU_AT_ROBUST_UNLOCK_V1, robust_unlock_helper(space),
         tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
         TU_AT_CPU_FEATURES_V1, x86::xstate::userspace_features(),
         TU_AT_STATIC_IFUNC_V1, space.static_ifunc,
@@ -1302,8 +1304,11 @@ void reap_task(Task& task) {
         if (task.next)
             task.next->previous = task.previous;
     }
+    retire_cpu_timer_watch(thread::cpu_timer_watch(*task.thread));
     if (!thread::reap(*task.thread))
         debug::panic("user", "retired task not reclaimable");
+    robust_retire(task, *p.space);
+    retire_signal_queues(task);
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "retired task shadow stack not reclaimable");
     const auto clear_tid = task.clear_tid;
@@ -1319,12 +1324,17 @@ void reap_task(Task& task) {
     }
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
+    retire_aio(p);
+    retire_posix_timers(p);
+    retire_signal_queues(p);
     retire_interval_timer(p);
     p.charge.retire();
     revoke_service(p);
     service_binding::retire_process(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
+    ipc::retire_posix_queue_notifications(p);
+    retire_callbacks(p);
     auto* files = p.files;
     vfs::record_exit(*files, {p.incarnation, p.pid});
     p.files = nullptr;
@@ -1363,7 +1373,7 @@ void finalize_process(Process& p) {
     if (parent)
         put(*parent);
     __atomic_store_n(&p.state, State::zombie, __ATOMIC_RELEASE);
-    send_child_event(p, (p.status & 127) ? 2 : 1,
+    send_child_event(p, (p.status & 127) ? TU_CLD_KILLED : TU_CLD_EXITED,
                      (p.status & 127) ? p.status & 127 : (p.status >> 8) & 255);
     // A disposition update can race the pre-publication check and its own scan.
     auto_reap(p);
@@ -1756,11 +1766,14 @@ void send_child_event(Process& child, int code, int status) {
     bool notify = true;
     {
         ActionGuard guard(parent->actions->lock);
-        if (code == 5 || code == 6)
+        if (code == TU_CLD_STOPPED || code == TU_CLD_CONTINUED)
             notify = !(parent->actions->entries[TU_SIGCHLD].flags & TU_SA_NOCLDSTOP);
     }
-    if (notify)
-        post_signal(*parent, TU_SIGCHLD, {TU_SIGCHLD, code, child.pid, status, 0});
+    if (notify) {
+        tunix_siginfo info{TU_SIGCHLD, code, child.pid, status, {0}};
+        info.uid = credentials(child).user.real;
+        post_signal(*parent, TU_SIGCHLD, info);
+    }
     parent->events.wake_all();
     put(*parent);
 }
@@ -1778,32 +1791,51 @@ void discard_child_statuses(Process& parent) {
     parent.events.wake_all();
 }
 
-long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
-    if (options & ~(TU_WNOHANG | TU_WUNTRACED | TU_WCONTINUED))
-        return -TU_EINVAL;
-    auto& parent = *current_task()->process;
+static long report_child(Process& parent, ChildSelector selector, unsigned options,
+                         uintptr_t result_address, bool structured) {
     for (;;) {
-        Process* selected = nullptr;
-        int status = 0;
-        bool any = false, reap = false;
-        selected = claim_child(parent, pid, options, any, reap, status);
+        ChildReport report;
+        bool any;
+        auto* selected = claim_child(parent, selector, options, any, report);
         if (selected) {
             const auto child_pid = selected->pid;
-            const bool copied =
-                !status_address || copy_to(*parent.space, status_address, &status, 4);
+            bool copied;
+            if (structured) {
+                tunix_siginfo_v2 output{{TU_SIGCHLD, 0, child_pid, 0, {0}}, 0, 0};
+                auto& info = output.base;
+                output.uid = credentials(*selected).user.real;
+                if (report.exited) {
+                    const auto signal = report.status & 127;
+                    info.code = signal ? TU_CLD_KILLED : TU_CLD_EXITED;
+                    info.status = signal ? signal : (report.status >> 8) & 255;
+                } else if ((report.status & 255) == 127) {
+                    info.code = TU_CLD_STOPPED;
+                    info.status = report.status >> 8;
+                } else {
+                    info.code = TU_CLD_CONTINUED;
+                    info.status = TU_SIGCONT;
+                }
+                copied = copy_to(*parent.space, result_address, &output, sizeof(output));
+            } else {
+                copied = !result_address ||
+                         copy_to(*parent.space, result_address, &report.status, sizeof(int));
+            }
+            const bool consume = copied && !(options & TU_WNOWAIT);
+            const bool reap = consume && report.exited;
             {
                 LockedIrq guard(selected->tasks_lock);
-                if (!copied || !reap)
+                if (!reap)
                     selected->wait_claimed = false;
-                if (copied && !reap) {
-                    if ((status & 255) == 127)
+                // A new job event may arrive while the caller's page faults.
+                if (consume && !report.exited && selected->job_event_epoch == report.job_epoch) {
+                    if ((report.status & 255) == 127)
                         selected->stop_event = false;
                     else
                         selected->continue_event = false;
                 }
             }
             bool collected = true;
-            if (copied && reap)
+            if (reap)
                 collected = remove_process(*selected, &parent);
             else
                 refresh_waitable(*selected);
@@ -1811,28 +1843,67 @@ long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
             parent.events.wake_all();
             // An automatic collector may have removed the pinned zombie while
             // copyout slept. Report no child instead of a second successful reap.
-            return !copied ? -TU_EFAULT : collected ? child_pid : -TU_ECHILD;
+            if (!copied)
+                return -TU_EFAULT;
+            if (!collected)
+                return -TU_ECHILD;
+            return structured ? 0 : child_pid;
         }
         if (!any)
             return -TU_ECHILD;
-        if (options & TU_WNOHANG)
+        if (options & TU_WNOHANG) {
+            const tunix_siginfo_v2 empty{};
+            if (structured && !copy_to(*parent.space, result_address, &empty, sizeof(empty)))
+                return -TU_EFAULT;
             return 0;
+        }
 
         struct Query {
             Process* parent;
-            int32_t pid;
+            ChildSelector selector;
             unsigned options;
-        } query{&parent, pid, options};
+        } query{&parent, selector, options};
 
         const auto result = parent.events.wait(
             [](void* pointer) {
                 const auto& query = *static_cast<Query*>(pointer);
-                return child_ready(*query.parent, query.pid, query.options);
+                return child_ready(*query.parent, query.selector, query.options);
             },
             &query, UINT64_MAX, true);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
     }
+}
+
+long wait_child(int32_t pid, uintptr_t status_address, unsigned options) {
+    if (options & ~(TU_WNOHANG | TU_WUNTRACED | TU_WCONTINUED))
+        return -TU_EINVAL;
+    if (pid == INT32_MIN)
+        return -TU_ECHILD;
+    auto& parent = *current_task()->process;
+    const ChildSelector selector =
+        pid > 0   ? ChildSelector{TU_P_PID, pid}
+        : pid < -1 ? ChildSelector{TU_P_PGID, -pid}
+        : pid == 0 ? ChildSelector{TU_P_PGID, __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE)}
+                   : ChildSelector{TU_P_ALL, 0};
+    return report_child(parent, selector, options | TU_WEXITED, status_address, false);
+}
+
+long wait_child_info(int type, uint32_t id, uintptr_t result_address, unsigned options) {
+    constexpr unsigned events = TU_WEXITED | TU_WUNTRACED | TU_WCONTINUED;
+    if (!(options & events) || (options & ~(events | TU_WNOWAIT | TU_WNOHANG)) ||
+        (type != TU_P_ALL && type != TU_P_PID && type != TU_P_PGID) ||
+        (type == TU_P_PID && !id))
+        return -TU_EINVAL;
+    if (!result_address)
+        return -TU_EFAULT;
+    if (type != TU_P_ALL && id > INT32_MAX)
+        return -TU_ECHILD;
+    auto& parent = *current_task()->process;
+    if (type == TU_P_PGID && !id)
+        id = __atomic_load_n(&parent.group, __ATOMIC_ACQUIRE);
+    return report_child(parent, {type, type == TU_P_ALL ? 0 : int32_t(id)}, options,
+                        result_address, true);
 }
 
 long process_group(int operation, int32_t pid, int32_t group) {
@@ -1973,13 +2044,17 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         release_space(*space);
         return -TU_EAGAIN;
     }
+    retire_aio(p);
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
     service_binding::retire_process(p);
+    ipc::retire_posix_queue_notifications(p);
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");
     }
+    retire_posix_timers(p);
     __atomic_add_fetch(&p.image_epoch, uint64_t(1), __ATOMIC_RELEASE);
+    retire_callbacks(p);
     const char* command = name;
     for (const char* at = name; *at; ++at)
         if (*at == '/')
@@ -1997,6 +2072,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         release_files(old_files);
     }
     auto* old = p.space;
+    robust_retire(task, *old);
     if (task.clear_tid) {
         if (store_word(*old, task.clear_tid, 0))
             futex_wake_address(*old, task.clear_tid);
@@ -2031,6 +2107,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         debug::panic("exec", "shadow backing accounting");
     release_owned_space(*old);
     task.clear_tid = 0;
+    task.cancel_entry = 0;
+    __atomic_store_n(&task.cancellation, 0u, __ATOMIC_RELEASE);
     release_signal_frames(task);
     task.alternate_stack = 0;
     task.alternate_stack_size = 0;

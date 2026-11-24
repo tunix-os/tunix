@@ -1,6 +1,8 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <locale.h>
 
 typedef __WINT_TYPE__ wint_t;
 
@@ -29,6 +31,29 @@ size_t mbsrtowcs(wchar_t*, const char**, size_t, mbstate_t*);
 size_t wcsrtombs(char*, const wchar_t**, size_t, mbstate_t*);
 wint_t btowc(int);
 int wctob(wint_t);
+int fwide(FILE*, int);
+wint_t fgetwc(FILE*);
+wint_t getwc(FILE*);
+wint_t getwchar(void);
+wint_t fputwc(wchar_t, FILE*);
+wint_t putwc(wchar_t, FILE*);
+wint_t putwchar(wchar_t);
+wchar_t* fgetws(wchar_t*, int, FILE*);
+int fputws(const wchar_t*, FILE*);
+wint_t ungetwc(wint_t, FILE*);
+int fwprintf(FILE*, const wchar_t*, ...);
+int vfwprintf(FILE*, const wchar_t*, va_list);
+int wprintf(const wchar_t*, ...);
+int vwprintf(const wchar_t*, va_list);
+int swprintf(wchar_t*, size_t, const wchar_t*, ...);
+int vswprintf(wchar_t*, size_t, const wchar_t*, va_list);
+int fwscanf(FILE*, const wchar_t*, ...);
+int vfwscanf(FILE*, const wchar_t*, va_list);
+int wscanf(const wchar_t*, ...);
+int vwscanf(const wchar_t*, va_list);
+int swscanf(const wchar_t*, const wchar_t*, ...);
+int vswscanf(const wchar_t*, const wchar_t*, va_list);
+FILE* open_wmemstream(wchar_t**, size_t*);
 size_t wcslen(const wchar_t*);
 size_t wcsnlen(const wchar_t*, size_t);
 wchar_t* wcscpy(wchar_t*, const wchar_t*);
@@ -42,6 +67,8 @@ wchar_t* wcsrchr(const wchar_t*, wchar_t);
 wchar_t* wcsstr(const wchar_t*, const wchar_t*);
 int wcscoll(const wchar_t*, const wchar_t*);
 size_t wcsxfrm(wchar_t*, const wchar_t*, size_t);
+int wcscoll_l(const wchar_t*, const wchar_t*, locale_t);
+size_t wcsxfrm_l(wchar_t*, const wchar_t*, size_t, locale_t);
 wchar_t* wmemcpy(wchar_t*, const wchar_t*, size_t);
 wchar_t* wmemmove(wchar_t*, const wchar_t*, size_t);
 wchar_t* wmemset(wchar_t*, wchar_t, size_t);

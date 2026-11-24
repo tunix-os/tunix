@@ -247,6 +247,22 @@ enabled extended state and TLS, including AVX-512 when available. Exec restores
 the initial FP environment. The FXSAVE diagnostic build also disables compiler
 AVX in userspace and tests the available SSE state instead.
 
+## POSIX asynchronous file I/O
+
+For regular files, libc submits a snapshot of each request to kernel VFS workers.
+The kernel pins the open description after checking its rights. Closing or
+reusing the descriptor cannot redirect an accepted operation. Keep the control
+block and buffer valid until completion. Collect each result once with
+`aio_return`. Fork starts with an empty request index. Exec and final exit
+cancel queued requests and drain executing transfers before releasing the image.
+
+Positioned requests can run concurrently. Appends and sync requests form
+ordered fences on the same open description, including aliases from dup or fork.
+`aio_suspend` parks on the specified requests. List submission reserves all
+result identities before publishing any member. Request and waiter storage
+grow against the kernel metadata budget. Worker concurrency follows online CPU
+count. Tunix accepts a request priority delta of zero.
+
 ## Process and thread interfaces
 
 | Interface | Contract |
@@ -257,6 +273,10 @@ AVX in userspace and tests the available SSE state instead.
 | `_exit`, `_Exit`, `exit` | Process-wide termination; `exit` invokes registered atexit callbacks first |
 | Raw thread exit | Ends only the calling thread; final thread exit ends the process |
 | `wait`, `waitpid` | Child/group selectors, WNOHANG, WUNTRACED, WCONTINUED, status decoding, one reaper |
+| `waitid` | P_PID/P_PGID/P_ALL, selected event classes, SIGCHLD details and non-consuming WNOWAIT |
+| `posix_fadvise` | Validated open-file hints, ext2 access patterns and best-effort prefetch |
+| `posix_fallocate` | Reserve blocks on writable ext2 without changing data or the file offset. Extends EOF as needed and returns the error number directly. Other writable filesystems can report `ENOTSUP`. |
+| `aio_read`, `aio_write`, `aio_fsync`, `aio_error`, `aio_return`, `aio_suspend`, `aio_cancel`, `lio_listio` | [Asynchronous regular-file I/O](#posix-asynchronous-file-io) |
 | `execve` | Prepare replacement before commit, retire siblings, reset caught handlers/FP state, close CLOEXEC descriptors |
 | `getpgrp`, `getpgid`, `setpgid` | Session-scoped process-group membership and wait/kill selection |
 | `setsid`, `getsid` | Session creation/query, leader restrictions and retained SID identity |
@@ -281,8 +301,7 @@ and mapped until zero is observed with acquire ordering. TID pointers must be
 four-byte aligned. An invalid/unmapped completion word cannot provide notification.
 Exec clears the old image's completion word separately during replacement; this
 is not a joinable pthread exit and must not be interpreted as one. Threads
-are not individually waitpid children. Pthread lifecycle is implemented; cancellation,
-vfork and namespaces remain deferred. Sessions and terminal job control use a
+are not individually waitpid children. Sessions and terminal job control use a
 signed userspace line-processing service with [direct terminal transport](terminal-direct.md)
 and mediated fallback; see [job control](job-control.md) for authority and qualification.
 
@@ -342,18 +361,25 @@ to leave an interruptible syscall. The multi-owner network fixture repeatedly
 stops/resumes the complete provider before testing unknown direct-I/O outcomes.
 
 Libc supplies sigaction, sigprocmask, pthread_sigmask, sigpending, sigsuspend,
-pause, signal, raise, kill, tgkill and signal-set helpers. SA_SIGINFO, SA_RESTART,
+pause, signal, raise, kill, tgkill, sigqueue and signal-set helpers. SA_SIGINFO, SA_RESTART,
 SA_NODEFER, SA_RESETHAND, SA_NOCLDSTOP and SA_NOCLDWAIT are supported. Restart
 currently covers waitpid, futex, irq_wait and terminal read; nanosleep returns EINTR/remainder.
 Sigsuspend restores the original mask after its handler. Signal entry preserves
 the SysV red zone and uses a validated restorer trampoline.
 
-`sigwait`, `sigwaitinfo` and `sigtimedwait` consume coalesced ordinary signals
-blocked by the calling thread. The kernel claims an instance under the process
-task lock, preferring thread-directed pending instances. The waiter parks on a
+`sigwait`, `sigwaitinfo` and `sigtimedwait` consume blocked signals. Ordinary
+signals coalesce, keeping the first instance's information. Realtime signals
+32 through 64 are selected by lowest signal number, then FIFO within the
+process- or thread-directed queue. `RLIMIT_SIGPENDING` controls the receiver's
+real-UID credits, and queued storage also consumes the system's metadata budget.
+The kernel claims an instance under the process task lock. A thread-directed
+instance takes precedence over a process-directed instance of the same number.
+The waiter parks on a
 private queue and timed waits use a relative monotonic timeout. A timeout
 returns EAGAIN. A failed optional siginfo copyout returns EFAULT after consuming
 the selected signal. `sigwait` reports errors directly and preserves errno.
+Native libc requests the extended signal record for sender UID and event
+payloads. Existing raw signal-wait and signal-action layouts remain supported.
 
 Signal handlers may modify the exposed GPR context. Interrupted SIMD state is
 saved in a protected kernel image and restored on sigreturn, avoiding untrusted
@@ -365,7 +391,7 @@ releases them. Resource exhaustion during delivery terminates with SIGSEGV.
 Use `sigaltstack` and `SA_ONSTACK` to put ordinary handler frames on a separate
 userspace stack. CET continues to use the task's shadow stack. Private fork
 inherits the alternate stack, while new threads and exec start with it disabled.
-Realtime queues, editable SIMD ucontext and core files remain deferred.
+Editable SIMD ucontext and core files remain deferred.
 Session membership also permits SIGCONT across differing UIDs within the same
 session; ordinary signal credential and capability-mode checks remain enforced.
 Controlling-terminal ownership and foreground control are implemented; see
@@ -374,7 +400,7 @@ Automatic orphaned-group HUP/CONT transitions and background read/write/control
 checks are implemented. The signed userspace discipline recognizes ISIG characters;
 the kernel targets only the current foreground group. Stop notifications wait for
 all live threads to reach the userspace-return gate. Direct shared terminal
-transport remains under development.
+transport follows the [service dispatch contracts](service-dispatch.md).
 
 Design references: [POSIX fork](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fork.html),
 [termination](https://pubs.opengroup.org/onlinepubs/9799919799/functions/_exit.html),
@@ -437,7 +463,34 @@ requires an acquire load of the kernel's zero completion word. Join retries
 interruption and never reports EINTR. Self-join returns EDEADLK, an existing
 join/detach claim returns EINVAL, and an absent/stale identity returns ESRCH.
 These diagnostics do not make concurrent destruction or stale handles portable
-POSIX usage. General join-cycle detection and cancellation are not implemented.
+POSIX usage. General join-cycle detection remains unsupported.
+
+`pthread_cancel` targets a live thread in the same process by its exact kernel
+identity. Deferred checkpoints and state changes use the current libc TCB.
+Interruptible syscall wrappers mark their entry so a request can wake an already
+parked thread. The marker survives `SA_RESTART`; successful results and short
+I/O retain their normal meaning. Condition waits remove their waiter and
+reacquire the mutex before running cleanup. Cancelled joins relinquish their
+claim, and temporary signal masks are restored before cleanup. The cleanup
+stack runs in last-in-first-out order before thread-specific destructors.
+
+Deferred points include explicit tests, join, condition and semaphore waits,
+signal waits, sleeps, child waits, polling, message queues and native descriptor
+I/O. Libc defers cancellation through stdio bookkeeping, spawn transactions and
+admitted adapter callbacks. Direct I/O can check before dispatch and make a
+cancellable syscall after an explicit no-effect fallback. A committed shared
+request completes under its original protocol. Cleanup frames implement the C
+pthread cleanup contract. C++ automatic objects require ordinary scope exit.
+
+`PTHREAD_CANCEL_ASYNCHRONOUS` arms the current task's cancellation entry.
+A sibling request kicks a running target or wakes an interruptible park.
+The return-to-userspace gate redirects execution once to libc, whose trampoline
+preserves the interrupted red zone and uses a normal CET call. Cancellation
+then runs the ordinary cleanup and thread-specific destructors. The default
+deferred path makes no mode-registration syscall. Libc suspends asynchronous
+delivery through its guarded transactions, and committed exec clears the entry.
+Application code should use asynchronous mode only around async-cancel-safe
+operations, including `pthread_cancel` and the two cancellation setters.
 
 One internal thread, started on the first successful worker initialization,
 reclaims detached threads without requiring subsequent pthread calls. It waits
@@ -464,9 +517,22 @@ TLS and key values, removes vanished runtime mappings, re-registers completion,
 and resets helper/lock bookkeeping. Exec replaces this state with the new image.
 Libc also coordinates atexit/atfork state and repairs unfinished once
 initializers owned by vanished threads. Pthread lifecycle calls and this fork
-wrapper are not async-signal-safe. No public scheduling-policy or affinity attributes,
-cancellation, robust/process-shared synchronization, or full POSIX conformance
-are claimed.
+wrapper are not async-signal-safe. Scheduling-policy attributes and mutex priority
+inheritance/ceiling protocols remain unsupported.
+
+Robust mutexes support private storage and process-shared SHM. A thread registers
+its owner identity and held-list head on first use. Warm uncontended lock and
+unlock run in userspace. The protected unlock helper lets the kernel recognize
+a committed unlock interrupted before the thread clears its pending marker.
+Contended release uses a checked syscall that retains the futex key across
+handoff. Contenders reuse the qualified short-wait and futex policy.
+
+Task retirement and committed exec abandon recorded locks before releasing the
+old address space or publishing completion. The next locker receives
+`EOWNERDEAD` with the mutex held. It can repair the protected data and call
+`pthread_mutex_consistent`. Unlocking before repair makes subsequent acquisitions
+return `ENOTRECOVERABLE`. Fork through libc starts a fresh registration in the
+child. Raw fork bypasses this libc state repair, as with other pthread state.
 
 Creation blocks supported signals until the child has a complete TCB, then
 restores the creator's mask. Genuine CALL/RET startup preserves CET, with kernel
@@ -532,18 +598,9 @@ is not a hardware performance benchmark or a general allocator telemetry API.
 Current wait policy and validation are in [synchronization](synchronization.md);
 selected bring-up evidence is in [historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
-The kernel already provides clone, per-thread TLS/state, thread-only exit,
-clear-child-TID notification, and futex WAIT/WAKE. The following library work
-remains deferred; the VM/isolation/loader foundations are now available:
-
-- Shared-backing futex keys and process-shared primitives are implemented.
-  Robust-owner recovery, priority inheritance, requeue, cancellation, and full
-  pthread/POSIX conformance remain separate extensions.
-- Extend the existing environment/stdio/malloc fork audit when adding new libc
-  state; the runtime loader participates in that transaction.
-  arbitrary application lock state and asynchronous fork are not supported.
-
-These extensions are outside the implemented private/shared synchronization subset.
+Remaining synchronization work includes priority inheritance and ceiling
+protocols and futex requeue. New libc state with
+locks must participate in the fork transaction and child repair.
 
 ## VM and loader follow-up work
 
@@ -700,7 +757,8 @@ wait policy is immutable apart from explicit diagnostic overrides. Directory
 streams have caller-owned buffers and no global libc registry; users serialize
 access to a shared directory stream. Buffered stdio has a registry and per-stream
 locks; fork quiesces streams before the allocator and resets inherited wait
-state in the child. The general
+state in the child. The TZif cache protects snapshot publication and conversion
+with a short lock. Loading runs outside that lock. The general
 allocator uses adapted musl mallocng with native mmap and a PAUSE/futex lock;
 fork acquires that lock and resets its inherited wait state in the child before
 application callbacks. Atomic free publication and allocation-slot initialization
@@ -714,7 +772,7 @@ vanished threads. Portable code still follows POSIX's post-multithreaded-fork
 async-signal-safe restrictions. Tunix tests its stronger internal recovery with
 child thread creation, key/atexit use and once recovery, without promising that
 all application library calls are safe. Fork/pthread locking in a signal handler,
-callback longjmp/unwinding/cancellation, alternate signal stacks, dynamic unloading
+callback longjmp/unwinding/cancellation and dynamic unloading
 of registered callbacks remain unsupported. New libc lock domains must join
 the documented fork ordering and recovery audit.
 CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
@@ -722,7 +780,8 @@ CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
 
 ## Task resource limits and usage
 
-`getrlimit`/`setrlimit` implement `RLIMIT_NPROC` and native
+`getrlimit`/`setrlimit` implement `RLIMIT_NPROC`, `RLIMIT_NOFILE`,
+`RLIMIT_SIGPENDING` and native
 `RLIMIT_TUNIX_THREADS`, `RLIMIT_TUNIX_TASK_BYTES`, `RLIMIT_TUNIX_UID_TASK_BYTES`.
 NPROC counts tasks charged to their **creation UID**, across processes, including
 reservations and retirement; changing credentials affects future creations and
@@ -731,6 +790,11 @@ credential-accounting compatibility. Root also obeys admission limits. Root may
 raise hard limits; other callers may only lower them. Soft/hard limits inherit
 through fork and survive exec. Lowering a limit never kills existing tasks.
 Threads includes internal pthread helpers; applications should leave headroom.
+
+`RLIMIT_NOFILE` constrains newly allocated descriptor numbers and supplies
+`sysconf(_SC_OPEN_MAX)`. Existing descriptors remain usable above a lowered
+limit. Each process applies its own limit even when sharing the descriptor
+table. The current table still caps descriptor numbers at 1023.
 
 Task byte charges cover requested kernel Task/Thread objects, 96-KiB kernel
 ordinary/shadow stacks, xstate pages, three managed-allocation metadata frames,
@@ -783,10 +847,8 @@ character and line I/O, getline/getdelim, eight-byte LIFO ungetc pushback, EOF/e
 setvbuf/setbuf, fflush, and 64-bit file positions/seeking. It also provides
 freopen, recursive public stream ownership, unlocked byte I/O and opaque buffer
 observations; see [portable libc interfaces](libc-portability.md) for contracts
-and explicit-input prompt rules. Scanning, wide streams, temporary files,
-fmemopen/open_memstream and cancellation cleanup remain pending. The header declares only the
-implemented subset. Native stream ownership and I/O are separate from the
-upstream formatting algorithms.
+and explicit-input prompt rules. Native stream ownership and I/O are separate
+from the upstream formatting algorithms.
 
 Each stream has its own PAUSE/futex lock and a default 4096-byte buffer;
 stderr is unbuffered. Startup probes descriptors before application constructors;
@@ -894,8 +956,41 @@ strcoll/strxfrm use byte collation. C.UTF-8 changes the wide-character conversio
 classification and width rules described in [portable libc](libc-portability.md).
 `newlocale` and `duplocale` return immutable category combinations. `uselocale`
 selects one for the calling thread. Newly created threads start with the global
-selection. `nl_langinfo_l` and `getlocalename_l` query an explicit locale without
-switching.
+selection. The explicit-locale interfaces for character classification, case
+conversion, collation, error strings, calendar formatting and locale queries
+use the supplied locale without switching. Both installed locales share byte
+collation, English messages and calendar names.
+
+Wide stream I/O supports `fwide`, wide character and line reads/writes, and
+`ungetwc`. The first byte or wide operation establishes orientation. The
+stream captures its C or C.UTF-8 encoding when it becomes wide, and
+`freopen` resets orientation. On a nonblocking stream, a partial UTF-8
+character stays available for retry after an I/O error.
+
+The `fwprintf`, `wprintf`, and `swprintf` families and their `va_list` variants
+share the native numeric formatter and positional arguments. In wide formats,
+width, precision for strings, return values and `%n` count wide characters.
+`%s` decodes using the calling thread's LC_CTYPE. Output to a wide stream uses
+the stream's frozen encoding. `swprintf` reserves room for a terminator and
+returns a negative value if the result cannot fit.
+
+`fwscanf`, `wscanf`, `swscanf` and their `va_list` variants share the native scanf
+parser and numeric conversions. Field widths, Unicode scansets and `%n` operate
+on wide input characters. Narrow destinations encode with the calling thread's
+LC_CTYPE. The `m` modifier publishes the allocated destination after a match.
+A wide input stream retains its own encoding and pushback preserves one complete
+lookahead character.
+
+`open_wmemstream` creates a write-only, seekable wide stream with no descriptor.
+Writes store `wchar_t` elements directly and seek positions count those elements.
+Seeking past the end defers allocation until the next nonempty write, which
+zero-fills the gap. `fflush` and `fclose` publish the buffer and the smaller of
+its length and the current position. The buffer has a trailing wide NUL at its
+full length. `fclose` transfers ownership to the caller.
+
+The byte-oriented printf family honors the calling thread's LC_CTYPE for
+`%lc` and `%ls`. Width, precision and return counts use encoded bytes, and
+precision stops before a partial UTF-8 character.
 The guest marker `userspace: libc environment/locale/fork passed`
 covers ownership, aliases, external vectors, locale precedence and mutation
 concurrent with fork.
@@ -1007,12 +1102,27 @@ an error; conversion overflow sets EOVERFLOW. Non-reentrant conversion functions
 share one result per thread. difftime avoids signed subtraction overflow and
 preserves small differences between large timestamps.
 
-Local time currently supports only UTC: absent/empty TZ, UTC and UTC0. Other TZ
-values cause localtime/localtime_r and mktime to fail with ENOTSUP; tzset records
-that error through errno. UTC conversion is independent of TZ. Environment
-selection uses libc's existing lock/fork recovery; there is no separate timezone
-cache or new fork lock. Timezone files, offset/DST rule parsing and public
-legacy timezone globals remain deferred.
+Local time supports UTC defaults, numeric offsets and recurring POSIX DST rules
+in `TZ`. For example, `EST5EDT,M3.2.0,M11.1.0` selects the current US rule.
+DST specifications with omitted dates use the same recurring rule. `mktime`
+honors `tm_isdst` for repeated wall times and normalizes gaps forwards when
+`tm_isdst` is negative. `tm_gmtoff` reports seconds east of UTC. The environment
+snapshot uses the existing fork-safe lock. Converted rules and year transitions
+are cached per thread. UTC conversion is independent of TZ.
+
+Geographical names such as `America/New_York` use TZif files installed under
+`/usr/share/zoneinfo`. Demo installs the `tzdata` package. Prefix a path with `:`
+to request a file explicitly.
+Privileged exec images restrict file selection to the system database. Libc
+validates a private file snapshot, uses binary search for historic transitions
+and interprets the recurring footer for future dates. Repeated lookups of the
+cached file use userspace synchronization and require no filesystem access.
+Copy `tm_zone` if retaining it across local conversions on the same thread.
+Leap-corrected files return `ENOTSUP`. Recovery images use UTC by default.
+`tzset`, `localtime`, `ctime` and `mktime` refresh `tzname`, `timezone` and
+`daylight`. These globals describe recurring rules. Use `tm_gmtoff` and `tm_zone`
+for a specific geographical timestamp.
+[TZif format](https://www.rfc-editor.org/rfc/rfc9636.html)
 
 strftime uses the C locale, including calendar names, composite formats, ISO
 week numbers and numeric UTC offsets. It formats supplied timestamps and does
@@ -1024,8 +1134,9 @@ its existing meaning.
 `make test-libc-time` compares production calendar arithmetic and the formatting
 algorithm with host libc over 30,031 cases, including negative and distant dates,
 normalization, leap/century boundaries and output buffer limits. Native guest
-coverage checks the wrappers, TLS isolation, error rollback, timezone rejection
-and formatting through Tunix libc.
+coverage checks the wrappers, TLS isolation, error rollback and formatting.
+The ext2 userspace test also checks TZif history, recurring post-2038 rules,
+repeated and skipped wall times, malformed files and snapshot lifetime.
 
 
 Native getcwd supports the allocating extension: a null buffer with nonzero size
@@ -1124,8 +1235,7 @@ The timer uses elapsed monotonic time and currently has no suspend/resume policy
 
 Old-value copyout precedes replacement; EFAULT leaves the old timer unchanged.
 A NULL new-value pointer fails with EFAULT; it is not an alternate query or cancel
-operation. ITIMER_VIRTUAL/ITIMER_PROF return ENOTSUP; POSIX timer objects and CPU
-timers are not implemented. `alarm` is POSIX; the interval-timer functions are the
+operation. ITIMER_VIRTUAL/ITIMER_PROF return ENOTSUP. `alarm` is POSIX; the interval-timer functions are the
 BSD/Linux interface, removed from POSIX.1-2024.
 
 The kernel embeds the timer in Process and uses the existing CPU-local deadline
@@ -1151,6 +1261,46 @@ asynchronous timer delivery.
 failed copyout, registered sleep/pipe/poll/futex/terminal/IRQ interruption, thread sharing,
 fork/exec semantics and cancellation/exit races. Timer changes also require the
 normal service hardware/AUTO/masked, reference-clock, UEFI and LTO profiles.
+
+POSIX timer objects support monotonic, realtime, process CPU and thread CPU
+clocks, with one-shot and periodic deadlines and `SIGEV_SIGNAL`, `SIGEV_THREAD`
+or `SIGEV_NONE`. Relative wall intervals and absolute monotonic deadlines use
+the CPU-local timer queues. Absolute UTC
+deadlines share an ordered wall-clock index with an event-woken worker. Clock
+steps expire deadlines crossed by either anchor and preserve newly armed timers
+that belong to the replacement anchor.
+
+Each notifying timer reserves a notification record at creation. While it is
+pending, further expirations update its overrun count. Delivery reports that
+count in `si_overrun` and `timer_getoverrun` before recycling the record.
+Timer IDs are process-local and survive only within the creating image.
+Fork starts with an empty timer table, and committed exec and exit retire it.
+
+CPU timers accept the two built-in CPU clocks and process-bound clock IDs for
+the same process or a sibling thread. Foreign-process clocks return `ENOTSUP`.
+They count user and kernel execution, excluding IRQ and sleeping time. The
+first arm on a watched clock captures processor membership, and timers for the
+same clock share an ordered index and one projected deadline. A deferred worker
+confirms expiry against execution-accounting samples. It parks a sampled idle
+clock and reuses the remaining CPU budget on resume. The scheduler uses a flag
+check for an unwatched owner. Thread retirement freezes the final sample and
+stops future accrual. Retained timer IDs report a disarmed timer and rearm
+returns `ESRCH`.
+
+Timers, message queues and asynchronous file I/O share a private
+`SIGEV_THREAD` delivery queue. The
+kernel enqueues an image-bound token using storage reserved at registration.
+It wakes one libc receiver without using an application signal number or
+allocating at expiry. Queue reads return tokens directly. Timer deletion and
+queue withdrawal release libc registrations through the same queue.
+
+Libc starts a receiver on demand and retires it when registrations empty. The
+receiver does not extend process lifetime. Each notification runs in a detached
+pthread with attributes and a signal mask copied at registration. Running
+callbacks may finish after withdrawal or deletion. Applications own their
+callback code, argument and any caller-supplied stack through completion.
+Fork drops the inherited registry. Exec drops the old image's pending tokens.
+Distinct `CLONE_VM` processes require separate libc runtimes for callbacks.
 
 References: [alarm(2)](https://man7.org/linux/man-pages/man2/alarm.2.html) and
 [setitimer(2)](https://man7.org/linux/man-pages/man2/setitimer.2.html).

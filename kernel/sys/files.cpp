@@ -1,6 +1,7 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
 #include <kernel/user_iovecs.hpp>
+#include <kernel/user_buffer.hpp>
 #include <kernel/record_locks.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_mutation.hpp>
@@ -11,23 +12,6 @@
 
 namespace kernel::user {
 namespace {
-struct Buffer {
-    Space& space;
-    uintptr_t address;
-
-    static bool out(void* pointer, size_t offset, const void* source, size_t bytes) {
-        auto& buffer = *static_cast<Buffer*>(pointer);
-        return offset <= UINTPTR_MAX - buffer.address &&
-               copy_to(buffer.space, buffer.address + offset, source, bytes);
-    }
-
-    static bool in(void* pointer, size_t offset, void* destination, size_t bytes) {
-        auto& buffer = *static_cast<Buffer*>(pointer);
-        return offset <= UINTPTR_MAX - buffer.address &&
-               copy_from(buffer.space, destination, buffer.address + offset, bytes);
-    }
-};
-
 // A single backend operation sees the logical concatenation. In particular,
 // vectors must not split an atomic pipe write or a sequenced-packet message.
 struct VectorBuffer {
@@ -487,6 +471,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         required = TU_RIGHT_WRITE | TU_RIGHT_SEEK;
         break;
     case TU_FTRUNCATE:
+    case TU_FALLOCATE:
         required = TU_RIGHT_WRITE;
         break;
     case TU_FSYNC:
@@ -542,6 +527,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (int64_t(b) < 0)
             return -TU_EINVAL;
         return pin.file->node ? vfs::truncate(*pin.file, b) : ipc::shared_resize(*pin.file, b);
+    case TU_FALLOCATE:
+        return vfs::allocate(*pin.file, int64_t(b), int64_t(c));
     case TU_FSYNC:
     case TU_FDATASYNC:
         return vfs::sync(*pin.file, operation == TU_FDATASYNC ? vfs::SyncIntent::data

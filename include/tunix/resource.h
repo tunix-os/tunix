@@ -8,6 +8,9 @@
 enum tunix_resource {
     TU_RLIMIT_STACK = 3, // Main-stack growth limit, bytes; not a resident-RAM reservation.
     TU_RLIMIT_NPROC = 6,
+    TU_RLIMIT_NOFILE = 7,
+    TU_RLIMIT_MEMLOCK = 8,
+    TU_RLIMIT_SIGPENDING = 11,
     TU_RLIMIT_THREADS = 64,
     TU_RLIMIT_TASK_BYTES = 65,
     TU_RLIMIT_UID_TASK_BYTES = 66

@@ -77,7 +77,7 @@ struct Object {
     long (*drain_async_write)(void*, unsigned& completed) = nullptr;
     bool (*collect_async_io)(void*) = nullptr; ///< Nonblocking admission; false retries later.
     /// Optional caller-admitted persistent pipeline; true handles this observation.
-    bool (*observe_async_read)(void*, uint64_t start, uint64_t end, uint64_t limit) = nullptr;
+    bool (*observe_async_read)(void*, uint64_t start, uint64_t end, bool eager) = nullptr;
     Readahead readahead{};                           ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t, bool age) = nullptr; ///< Called outside cache locks.
     bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
@@ -365,7 +365,10 @@ void drain_readahead(Object&);
 /// changes/readers; active work must revalidate its generation after admission.
 void cancel_readahead(Object&);
 /// Observe one logical or physical stream; the object owns its predictor.
-void observe_read(Object&, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner = 0);
+void observe_read(Object&, uint64_t start, uint64_t end, uint64_t limit, uint64_t owner = 0,
+                  bool eager = false);
+/// Submit one admitted page window without moving the automatic stream predictor.
+void request_read_ahead(Object&, uint64_t first_page, uint64_t end_page);
 // Exclusive writable epoch: invalidate clean aliases, reject dirty/pinned/failed
 // state, and retain the backend owner until clean final release. No implicit flush.
 long claim(Object&, uint64_t& owner);

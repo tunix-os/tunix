@@ -134,6 +134,9 @@ void canonical_pages(const Disk& initial) {
     sink.reject = true;
     assert(writer.write(file, 17, input.data(), input.size(), 1) == -TU_ENOMEM);
     assert(!sink.pages && !sink.disk.poisoned && sink.disk.bytes == before && !file.size);
+    assert(writer.reserve(file, 17, input.size(), 1, 64) == -TU_ENOMEM);
+    assert(!sink.pages && !sink.disk.poisoned && sink.disk.bytes == before && !file.size &&
+           !file.sectors);
     sink.reject = false;
     assert(writer.write(file, 17, input.data(), input.size(), 1) == long(input.size()));
     assert(!writer.volume().read(file, 17, output.data(), output.size()) && output == input);
@@ -143,7 +146,11 @@ void canonical_pages(const Disk& initial) {
     assert(!writer.volume().read(file, 0, bytes, sizeof(bytes)));
     for (unsigned i = 0; i < sizeof(bytes); ++i)
         assert(bytes[i] == (i == 17 || i == 18 ? 0x73 : 0));
-    assert(sink.committed >= 2 && sink.finished == sink.committed + 1 && !sink.pages);
+    assert(writer.reserve(file, 4096, 4096, 4, 64) == 4096);
+    auto writes = sink.disk.writes;
+    assert(writer.reserve(file, 4096, 4096, 5, 64) == 4096);
+    assert(sink.disk.writes == writes && file.size == 3 * 4096);
+    assert(sink.committed >= 3 && sink.finished == sink.committed + 2 && !sink.pages);
     assert(!writer.close());
 }
 
@@ -556,6 +563,7 @@ int main(int argc, char** argv) {
             const auto writes = full.writes;
             const auto result = m.write(node, node.size, data.data(), amount, 2);
             if (result == -TU_ENOSPC) {
+                assert(m.reserve(node, node.size, amount, 2, 64) == -TU_ENOSPC);
                 assert(full.writes == writes && !full.poisoned && node.size == old.size &&
                        node.sectors == old.sectors &&
                        !std::memcmp(node.blocks, old.blocks, sizeof(node.blocks)));

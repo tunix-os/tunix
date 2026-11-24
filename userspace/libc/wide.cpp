@@ -5,6 +5,10 @@
 #include <limits.h>
 #include <wctype.h>
 #include <ctype.h>
+#include "wide_internal.hpp"
+#include "wide_encode.h"
+
+extern "C" bool __tunix_locale_utf8(locale_t);
 
 namespace {
 enum Property : unsigned {
@@ -15,8 +19,8 @@ struct PropertyRange { unsigned first, last, flags; };
 struct CaseMapping { unsigned from, to; };
 #include "unicode_ctype_data.inc"
 
-unsigned unicode_properties(unsigned scalar) {
-    if (scalar > 0x10ffff || MB_CUR_MAX == 1)
+unsigned unicode_properties(unsigned scalar, bool utf8) {
+    if (scalar > 0x10ffff || !utf8)
         return 0;
     size_t first = 0, end = sizeof(properties) / sizeof(*properties);
     while (first < end) {
@@ -32,8 +36,8 @@ unsigned unicode_properties(unsigned scalar) {
     return 0;
 }
 
-template <size_t Count> wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count]) {
-    if (c > 0x10ffff || MB_CUR_MAX == 1)
+template <size_t Count> wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count], bool utf8) {
+    if (c > 0x10ffff || !utf8)
         return c;
     size_t first = 0, end = Count;
     while (first < end) {
@@ -53,7 +57,9 @@ size_t invalid(mbstate_t& state) {
     errno = EILSEQ;
     return size_t(-1);
 }
+}
 
+namespace tunix::wide {
 size_t decode(wchar_t* out, const char* text, size_t bytes, mbstate_t& state, bool utf8) {
     if (!bytes)
         return size_t(-2);
@@ -98,23 +104,12 @@ size_t decode(wchar_t* out, const char* text, size_t bytes, mbstate_t& state, bo
 }
 
 size_t encode(char* out, unsigned value, bool utf8) {
-    if (value < 0x80) {
-        *out = char(value);
-        return 1;
-    }
-    if (!utf8 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
-        errno = EILSEQ;
-        return size_t(-1);
-    }
-    const unsigned count = value < 0x800 ? 2 : value < 0x10000 ? 3 : 4;
-    for (unsigned i = count - 1; i; --i) {
-        out[i] = char(0x80 | (value & 63));
-        value >>= 6;
-    }
-    out[0] = char((0xff << (8 - count)) | value);
-    return count;
+    return size_t(tunix_encode_scalar(out, value, utf8));
 }
 }
+
+using tunix::wide::decode;
+using tunix::wide::encode;
 
 extern "C" {
 int mbsinit(const mbstate_t* state) {
@@ -350,10 +345,18 @@ size_t wcsxfrm(wchar_t* out, const wchar_t* text, size_t n) {
     return len;
 }
 
+int wcscoll_l(const wchar_t* left, const wchar_t* right, locale_t) {
+    return wcscoll(left, right);
+}
+
+size_t wcsxfrm_l(wchar_t* output, const wchar_t* input, size_t capacity, locale_t) {
+    return wcsxfrm(output, input, capacity);
+}
+
 int wcwidth(wchar_t c) {
     if (unsigned(c) < 128)
         return !c ? 0 : unsigned(c) - 32 < 95 ? 1 : -1;
-    const auto flags = unicode_properties(unsigned(c));
+    const auto flags = unicode_properties(unsigned(c), MB_CUR_MAX == 4);
     if (!(flags & printable))
         return -1;
     if (flags & zero_width)
@@ -376,9 +379,14 @@ int wcswidth(const wchar_t* text, size_t n) {
     return width;
 }
 
-#define WIDE_CLASS(name, flags)                          \
-    int isw##name(wint_t c) {                            \
-        return c < 128 ? is##name(int(c)) : bool(unicode_properties(c) & (flags)); \
+#define WIDE_CLASS(name, flags)                                                     \
+    int isw##name(wint_t c) {                                                       \
+        return c < 128 ? is##name(int(c))                                           \
+                       : bool(unicode_properties(c, MB_CUR_MAX == 4) & (flags));   \
+    }                                                                              \
+    int isw##name##_l(wint_t c, locale_t locale) {                                   \
+        return c < 128 ? is##name(int(c))                                           \
+                       : bool(unicode_properties(c, __tunix_locale_utf8(locale)) & (flags)); \
     }
 WIDE_CLASS(alnum, alphabetic)
 WIDE_CLASS(alpha, alphabetic)
@@ -393,13 +401,31 @@ WIDE_CLASS(xdigit, 0)
 #undef WIDE_CLASS
 
 int iswgraph(wint_t c) {
-    const auto flags = unicode_properties(c);
-    return c < 128 ? isgraph(int(c)) : (flags & printable) && !(flags & space);
+    if (c < 128)
+        return isgraph(int(c));
+    const auto flags = unicode_properties(c, MB_CUR_MAX == 4);
+    return (flags & printable) && !(flags & space);
 }
 
 int iswpunct(wint_t c) {
-    const auto flags = unicode_properties(c);
-    return c < 128 ? ispunct(int(c)) : (flags & printable) && !(flags & (space | alphabetic));
+    if (c < 128)
+        return ispunct(int(c));
+    const auto flags = unicode_properties(c, MB_CUR_MAX == 4);
+    return (flags & printable) && !(flags & (space | alphabetic));
+}
+
+int iswgraph_l(wint_t c, locale_t locale) {
+    if (c < 128)
+        return isgraph(int(c));
+    const auto flags = unicode_properties(c, __tunix_locale_utf8(locale));
+    return (flags & printable) && !(flags & space);
+}
+
+int iswpunct_l(wint_t c, locale_t locale) {
+    if (c < 128)
+        return ispunct(int(c));
+    const auto flags = unicode_properties(c, __tunix_locale_utf8(locale));
+    return (flags & printable) && !(flags & (space | alphabetic));
 }
 
 wctype_t wctype(const char* name) {
@@ -419,8 +445,35 @@ int iswctype(wint_t c, wctype_t property) {
                ? classes[property - 1](c) : 0;
 }
 
-wint_t towlower(wint_t c) { return c < 128 ? wint_t(tolower(int(c))) : unicode_case(c, lower_cases); }
-wint_t towupper(wint_t c) { return c < 128 ? wint_t(toupper(int(c))) : unicode_case(c, upper_cases); }
+wctype_t wctype_l(const char* name, locale_t) {
+    return wctype(name);
+}
+
+int iswctype_l(wint_t c, wctype_t property, locale_t locale) {
+    constexpr int (*classes[])(wint_t, locale_t) = {
+        iswalnum_l, iswalpha_l, iswblank_l, iswcntrl_l, iswdigit_l, iswgraph_l,
+        iswlower_l, iswprint_l, iswpunct_l, iswspace_l, iswupper_l, iswxdigit_l};
+    return property && property <= sizeof(classes) / sizeof(*classes)
+               ? classes[property - 1](c, locale) : 0;
+}
+
+wint_t towlower(wint_t c) {
+    return c < 128 ? wint_t(tolower(int(c))) : unicode_case(c, lower_cases, MB_CUR_MAX == 4);
+}
+
+wint_t towupper(wint_t c) {
+    return c < 128 ? wint_t(toupper(int(c))) : unicode_case(c, upper_cases, MB_CUR_MAX == 4);
+}
+
+wint_t towlower_l(wint_t c, locale_t locale) {
+    return c < 128 ? wint_t(tolower(int(c)))
+                   : unicode_case(c, lower_cases, __tunix_locale_utf8(locale));
+}
+
+wint_t towupper_l(wint_t c, locale_t locale) {
+    return c < 128 ? wint_t(toupper(int(c)))
+                   : unicode_case(c, upper_cases, __tunix_locale_utf8(locale));
+}
 
 wctrans_t wctrans(const char* name) {
     return !strcmp(name, "tolower") ? 1 : !strcmp(name, "toupper") ? 2 : 0;
@@ -428,5 +481,13 @@ wctrans_t wctrans(const char* name) {
 
 wint_t towctrans(wint_t c, wctrans_t transform) {
     return transform == 1 ? towlower(c) : transform == 2 ? towupper(c) : c;
+}
+
+wctrans_t wctrans_l(const char* name, locale_t) {
+    return wctrans(name);
+}
+
+wint_t towctrans_l(wint_t c, wctrans_t transform, locale_t locale) {
+    return transform == 1 ? towlower_l(c, locale) : transform == 2 ? towupper_l(c, locale) : c;
 }
 }

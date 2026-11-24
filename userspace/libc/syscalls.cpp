@@ -13,6 +13,7 @@
 #include <tunix/service_io.h>
 #include "service_dispatch.hpp"
 #include "socket_direct.hpp"
+#include "thread_internal.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/mount.h>
@@ -24,11 +25,12 @@
 #include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <tunix/fs_info.h>
 
 static_assert(sizeof(struct statvfs) == sizeof(tunix_fs_info));
 static_assert(sizeof(struct itimerval) == sizeof(tunix_itimerval));
-static_assert(sizeof(siginfo_t) == sizeof(tunix_siginfo));
+static_assert(sizeof(siginfo_t) == sizeof(tunix_siginfo_v2));
 static_assert(sizeof(stack_t) == sizeof(tunix_sigstack));
 static_assert(offsetof(struct statvfs, f_fstypename) == offsetof(tunix_fs_info, type));
 static_assert(sizeof(utsname) == sizeof(tunix_utsname));
@@ -60,6 +62,8 @@ extern "C" void __tunix_loader_postfork(long) __attribute__((weak));
 extern "C" void __tunix_loader_exit() __attribute__((weak));
 extern "C" void __tunix_environment_prefork() __attribute__((weak));
 extern "C" void __tunix_environment_postfork(long) __attribute__((weak));
+extern "C" void __tunix_timezone_prefork() __attribute__((weak));
+extern "C" void __tunix_timezone_postfork(long) __attribute__((weak));
 extern "C" void __tunix_random_prefork() __attribute__((weak));
 extern "C" void __tunix_random_postfork(long) __attribute__((weak));
 extern "C" void __tunix_system_prefork() __attribute__((weak));
@@ -70,6 +74,10 @@ extern "C" void __tunix_stdio_exit() __attribute__((weak));
 extern "C" void __tunix_malloc_prefork() __attribute__((weak));
 extern "C" void __tunix_malloc_postfork(long) __attribute__((weak));
 extern "C" void __tunix_thread_prefork() __attribute__((weak));
+extern "C" void __tunix_callback_prefork() __attribute__((weak));
+extern "C" void __tunix_callback_postfork(long) __attribute__((weak));
+extern "C" int __tunix_callback_register(const sigevent&, bool, uint64_t&);
+extern "C" void __tunix_callback_forget(uint64_t);
 extern "C" void __tunix_thread_postfork(long) __attribute__((weak));
 extern "C" void __tunix_named_prefork() __attribute__((weak));
 extern "C" void __tunix_named_postfork(long) __attribute__((weak));
@@ -108,6 +116,30 @@ long translate(long result) {
 long call(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0, uintptr_t d = 0,
           uintptr_t e = 0, uintptr_t f = 0) {
     return translate(tunix_syscall6(operation, a, b, c, d, e, f));
+}
+
+// The bootstrap loader links these wrappers without the pthread runtime.
+extern "C" long __tunix_cancel_begin(long) __attribute__((weak));
+extern "C" void __tunix_cancel_complete() __attribute__((weak));
+
+long cancel_number(long operation) {
+    return __tunix_cancel_begin ? __tunix_cancel_begin(operation) : operation;
+}
+
+long cancel_result(long result) {
+    if (result == -TU_ECANCELED && __tunix_cancel_complete)
+        __tunix_cancel_complete();
+    return result;
+}
+
+long invoke_cancel_number(long number, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0,
+                          uintptr_t d = 0, uintptr_t e = 0, uintptr_t f = 0) {
+    return cancel_result(number < 0 ? number : tunix_syscall6(number, a, b, c, d, e, f));
+}
+
+long call_cancel(long operation, uintptr_t a = 0, uintptr_t b = 0, uintptr_t c = 0,
+                 uintptr_t d = 0, uintptr_t e = 0, uintptr_t f = 0) {
+    return translate(invoke_cancel_number(cancel_number(operation), a, b, c, d, e, f));
 }
 
 uintptr_t pointer(const void* p) {
@@ -212,6 +244,7 @@ int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
 }
 
 static pid_t fork_impl(bool close_pipe_streams) {
+    tunix::thread::DeferCancellation cancel_guard;
     // Snapshot registrations before callbacks; callbacks may register handlers
     // for subsequent forks. No libc lock spans application code.
     ForkHandler handlers[fork_capacity];
@@ -234,11 +267,13 @@ static pid_t fork_impl(bool close_pipe_streams) {
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
     if (!masked && !loader_error) {
-        // Lock order: loader -> adapter registry -> runtime transactions/registry -> once -> named cache ->
-        // system -> environment -> PRNG -> stdio registry/streams -> allocator -> atexit -> atfork.
+        // Lock order: loader -> adapter registry -> runtime transactions/registry -> callbacks -> once -> named cache ->
+        // system -> environment -> timezone -> PRNG -> stdio registry/streams -> allocator -> atexit -> atfork.
         // Signals cannot run application callbacks while these are held.
         if (__tunix_thread_prefork)
             __tunix_thread_prefork();
+        if (__tunix_callback_prefork)
+            __tunix_callback_prefork();
         if (__tunix_sync_prefork)
             __tunix_sync_prefork();
         if (__tunix_named_prefork)
@@ -247,6 +282,8 @@ static pid_t fork_impl(bool close_pipe_streams) {
             __tunix_system_prefork();
         if (__tunix_environment_prefork)
             __tunix_environment_prefork();
+        if (__tunix_timezone_prefork)
+            __tunix_timezone_prefork();
         if (__tunix_random_prefork)
             __tunix_random_prefork();
         if (__tunix_stdio_prefork)
@@ -264,6 +301,8 @@ static pid_t fork_impl(bool close_pipe_streams) {
             __tunix_stdio_postfork(result, close_pipe_streams);
         if (__tunix_random_postfork)
             __tunix_random_postfork(result);
+        if (__tunix_timezone_postfork)
+            __tunix_timezone_postfork(result);
         if (__tunix_environment_postfork)
             __tunix_environment_postfork(result);
         if (__tunix_system_postfork)
@@ -273,6 +312,8 @@ static pid_t fork_impl(bool close_pipe_streams) {
         // Once frames in vanished stacks must be repaired before reclamation.
         if (__tunix_sync_postfork)
             __tunix_sync_postfork(result);
+        if (__tunix_callback_postfork)
+            __tunix_callback_postfork(result);
         if (__tunix_thread_postfork)
             __tunix_thread_postfork(result);
         if (__tunix_loader_postfork)
@@ -400,7 +441,11 @@ pid_t wait(int* s) {
 }
 
 pid_t waitpid(pid_t pid, int* s, int options) {
-    return call(TU_WAITPID, pid, pointer(s), options);
+    return call_cancel(TU_WAITPID, pid, pointer(s), options);
+}
+
+int waitid(idtype_t type, id_t id, siginfo_t* info, int options) {
+    return call_cancel(TU_WAITID, type, id, pointer(info), options);
 }
 
 [[noreturn]] void _exit(int s) {
@@ -451,11 +496,13 @@ long __tunix_native_read(int fd, void* p, size_t n) {
 }
 
 ssize_t write(int fd, const void* p, size_t n) {
-    return translate(__tunix_service_write(fd, p, n));
+    const auto number = cancel_number(TU_WRITE);
+    return translate(cancel_result(number < 0 ? number : __tunix_service_write(fd, p, n, number)));
 }
 
 ssize_t read(int fd, void* p, size_t n) {
-    return translate(__tunix_service_read(fd, p, n));
+    const auto number = cancel_number(TU_READ);
+    return translate(cancel_result(number < 0 ? number : __tunix_service_read(fd, p, n, number)));
 }
 
 int pipe(int descriptors[2]) {
@@ -524,7 +571,25 @@ mqd_t mq_open(const char* name, int flags, ...) {
 }
 
 int mq_close(mqd_t fd) {
-    return close(fd);
+    return call_cancel(TU_MQ_CLOSE, fd);
+}
+
+int mq_notify(mqd_t fd, const struct sigevent* event) {
+    tunix_sigevent native{};
+    if (event) {
+        native.notify = event->sigev_notify;
+        if (native.notify == SIGEV_THREAD) {
+            if (const auto error = __tunix_callback_register(*event, true, native.value))
+                return translate(-error);
+        } else {
+            native.signo = event->sigev_signo;
+            memcpy(&native.value, &event->sigev_value, sizeof(native.value));
+        }
+    }
+    const auto result = call(TU_MQ_NOTIFY, fd, event ? pointer(&native) : 0);
+    if (result && native.notify == SIGEV_THREAD)
+        __tunix_callback_forget(native.value);
+    return result;
 }
 
 int mq_unlink(const char* name) {
@@ -548,11 +613,11 @@ int mq_setattr(mqd_t fd, const mq_attr* attributes, mq_attr* previous) {
 }
 
 int mq_send(mqd_t fd, const char* data, size_t bytes, unsigned priority) {
-    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority);
+    return call_cancel(TU_MQ_SEND, fd, pointer(data), bytes, priority);
 }
 
 ssize_t mq_receive(mqd_t fd, char* data, size_t bytes, unsigned* priority) {
-    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority));
+    return call_cancel(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority));
 }
 
 int mq_clocksend(mqd_t fd, const char* data, size_t bytes, unsigned priority, clockid_t clock,
@@ -561,7 +626,7 @@ int mq_clocksend(mqd_t fd, const char* data, size_t bytes, unsigned priority, cl
         errno = EINVAL;
         return -1;
     }
-    return call(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout),
+    return call_cancel(TU_MQ_SEND, fd, pointer(data), bytes, priority, pointer(timeout),
                 clock == CLOCK_REALTIME);
 }
 
@@ -571,7 +636,7 @@ ssize_t mq_clockreceive(mqd_t fd, char* data, size_t bytes, unsigned* priority, 
         errno = EINVAL;
         return -1;
     }
-    return call(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout),
+    return call_cancel(TU_MQ_RECEIVE, fd, pointer(data), bytes, pointer(priority), pointer(timeout),
                 clock == CLOCK_REALTIME);
 }
 
@@ -662,6 +727,9 @@ ssize_t getrandom(void* output, size_t count, unsigned flags) {
 }
 
 ssize_t readv(int fd, const struct iovec* vectors, int count) {
+    const auto number = cancel_number(TU_READV);
+    if (number < 0)
+        return translate(cancel_result(number));
     if (count >= 0) {
         msghdr message{};
         message.msg_iov = const_cast<iovec*>(vectors);
@@ -670,10 +738,13 @@ ssize_t readv(int fd, const struct iovec* vectors, int count) {
         if (!direct.fallback())
             return translate(direct.value);
     }
-    return call(TU_READV, fd, pointer(vectors), count);
+    return translate(invoke_cancel_number(number, fd, pointer(vectors), count));
 }
 
 ssize_t writev(int fd, const struct iovec* vectors, int count) {
+    const auto number = cancel_number(TU_WRITEV);
+    if (number < 0)
+        return translate(cancel_result(number));
     if (count >= 0) {
         msghdr message{};
         message.msg_iov = const_cast<iovec*>(vectors);
@@ -682,34 +753,34 @@ ssize_t writev(int fd, const struct iovec* vectors, int count) {
         if (!direct.fallback())
             return translate(direct.value);
     }
-    return call(TU_WRITEV, fd, pointer(vectors), count);
+    return translate(invoke_cancel_number(number, fd, pointer(vectors), count));
 }
 
 ssize_t preadv(int fd, const struct iovec* vectors, int count, off_t offset) {
-    return call(TU_PREADV, fd, pointer(vectors), count, offset);
+    return call_cancel(TU_PREADV, fd, pointer(vectors), count, offset);
 }
 
 ssize_t pwritev(int fd, const struct iovec* vectors, int count, off_t offset) {
-    return call(TU_PWRITEV, fd, pointer(vectors), count, offset);
+    return call_cancel(TU_PWRITEV, fd, pointer(vectors), count, offset);
 }
 
 int ppoll(struct pollfd* descriptors, nfds_t count, const struct timespec* time,
           const sigset_t* mask) {
-    return call(TU_PPOLL, pointer(descriptors), count, pointer(time), pointer(mask));
+    return call_cancel(TU_PPOLL, pointer(descriptors), count, pointer(time), pointer(mask));
 }
 
 int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
             const struct timespec* time, const sigset_t* mask) {
-    return call(TU_PSELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
+    return call_cancel(TU_PSELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
                 pointer(time), pointer(mask));
 }
 
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
-    return call(TU_POLL, pointer(descriptors), count, timeout);
+    return call_cancel(TU_POLL, pointer(descriptors), count, timeout);
 }
 
 int select(int count, fd_set* reads, fd_set* writes, fd_set* exceptions, struct timeval* time) {
-    return call(TU_SELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
+    return call_cancel(TU_SELECT, count, pointer(reads), pointer(writes), pointer(exceptions),
                 pointer(time));
 }
 
@@ -808,7 +879,7 @@ int bind(int fd, const struct sockaddr* address, socklen_t size) {
 }
 
 int connect(int fd, const struct sockaddr* address, socklen_t size) {
-    return call(TU_CONNECT, fd, pointer(address), size);
+    return call_cancel(TU_CONNECT, fd, pointer(address), size);
 }
 
 int listen(int fd, int backlog) {
@@ -816,7 +887,7 @@ int listen(int fd, int backlog) {
 }
 
 int accept4(int fd, struct sockaddr* address, socklen_t* size, int flags) {
-    const auto result = call(TU_ACCEPT4, fd, pointer(address), pointer(size), unsigned(flags));
+    const auto result = call_cancel(TU_ACCEPT4, fd, pointer(address), pointer(size), unsigned(flags));
     if (result >= 0)
         __tunix_service_reset(int(result));
     return result;
@@ -840,6 +911,9 @@ int setsockopt(int fd, int level, int option, const void* value, socklen_t size)
 
 ssize_t sendto(int fd, const void* bytes, size_t count, int flags, const struct sockaddr* address,
                socklen_t size) {
+    const auto number = cancel_number(TU_SENDTO);
+    if (number < 0)
+        return translate(cancel_result(number));
     iovec vector{const_cast<void*>(bytes), count};
     msghdr message{};
     message.msg_iov = &vector;
@@ -849,11 +923,15 @@ ssize_t sendto(int fd, const void* bytes, size_t count, int flags, const struct 
     const auto direct = tunix::dispatch::socket_message(fd, &message, unsigned(flags), true);
     if (!direct.fallback())
         return translate(direct.value);
-    return call(TU_SENDTO, fd, pointer(bytes), count, flags, pointer(address), size);
+    return translate(invoke_cancel_number(number, fd, pointer(bytes), count, flags,
+                                          pointer(address), size));
 }
 
 ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* address,
                  socklen_t* size) {
+    const auto number = cancel_number(TU_RECVFROM);
+    if (number < 0)
+        return translate(cancel_result(number));
     if (!address || size) {
         iovec vector{bytes, count};
         msghdr message{};
@@ -865,7 +943,8 @@ ssize_t recvfrom(int fd, void* bytes, size_t count, int flags, struct sockaddr* 
         if (!direct.fallback())
             return translate(direct.value);
     }
-    return call(TU_RECVFROM, fd, pointer(bytes), count, flags, pointer(address), pointer(size));
+    return translate(invoke_cancel_number(number, fd, pointer(bytes), count, flags,
+                                          pointer(address), pointer(size)));
 }
 
 int socketpair(int domain, int type, int protocol, int descriptors[2]) {
@@ -881,18 +960,24 @@ ssize_t recv(int fd, void* data, size_t bytes, int flags) {
 }
 
 ssize_t sendmsg(int fd, const struct msghdr* message, int flags) {
+    const auto number = cancel_number(TU_SENDMSG);
+    if (number < 0)
+        return translate(cancel_result(number));
     const auto direct =
         tunix::dispatch::socket_message(fd, const_cast<msghdr*>(message), unsigned(flags), true);
     if (!direct.fallback())
         return translate(direct.value);
-    return call(TU_SENDMSG, fd, pointer(message), unsigned(flags));
+    return translate(invoke_cancel_number(number, fd, pointer(message), unsigned(flags)));
 }
 
 ssize_t recvmsg(int fd, struct msghdr* message, int flags) {
+    const auto number = cancel_number(TU_RECVMSG);
+    if (number < 0)
+        return translate(cancel_result(number));
     const auto direct = tunix::dispatch::socket_message(fd, message, unsigned(flags), false);
     if (!direct.fallback())
         return translate(direct.value);
-    return call(TU_RECVMSG, fd, pointer(message), unsigned(flags));
+    return translate(invoke_cancel_number(number, fd, pointer(message), unsigned(flags)));
 }
 
 int shutdown(int fd, int how) {
@@ -904,7 +989,7 @@ int getsockopt(int fd, int level, int option, void* value, socklen_t* length) {
 }
 
 int close(int fd) {
-    return call(TU_CLOSE, fd);
+    return call_cancel(TU_CLOSE, fd);
 }
 
 int dup(int fd) {
@@ -935,7 +1020,8 @@ int fcntl(int fd, int op, ...) {
         va_start(ap, op);
         auto* lock = va_arg(ap, struct flock*);
         va_end(ap);
-        return call(TU_FCNTL, fd, op, pointer(lock));
+        return op == F_SETLKW ? call_cancel(TU_FCNTL, fd, op, pointer(lock))
+                             : call(TU_FCNTL, fd, op, pointer(lock));
     }
     unsigned arg = 0;
     if (op == F_SETFD || op == F_SETFL || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
@@ -955,7 +1041,7 @@ int open(const char* name, int flags, ...) {
         mode = va_arg(args, unsigned);
         va_end(args);
     }
-    const auto result = call(TU_OPEN, pointer(name), unsigned(flags), mode);
+    const auto result = call_cancel(TU_OPEN, pointer(name), unsigned(flags), mode);
     if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
@@ -968,25 +1054,33 @@ int openat(int fd, const char* name, int flags, ...) {
         mode = va_arg(args, unsigned);
         va_end(args);
     }
-    const auto result = call(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
+    const auto result = call_cancel(TU_OPENAT, fd, pointer(name), unsigned(flags), mode);
     if (result >= 0) __tunix_service_reset(int(result));
     return result;
 }
 
 ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
-    return call(TU_PREAD, fd, pointer(buffer), size, offset);
+    return call_cancel(TU_PREAD, fd, pointer(buffer), size, offset);
 }
 
 ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
-    return call(TU_PWRITE, fd, pointer(buffer), size, offset);
+    return call_cancel(TU_PWRITE, fd, pointer(buffer), size, offset);
 }
 
 int fsync(int fd) {
-    return call(TU_FSYNC, fd);
+    return call_cancel(TU_FSYNC, fd);
 }
 
 int fdatasync(int fd) {
-    return call(TU_FDATASYNC, fd);
+    return call_cancel(TU_FDATASYNC, fd);
+}
+
+int posix_fadvise(int fd, off_t offset, off_t length, int advice) {
+    return -int(tunix_syscall6(TU_FADVISE, fd, offset, length, advice, 0, 0));
+}
+
+int posix_fallocate(int fd, off_t offset, off_t length) {
+    return -int(tunix_syscall6(TU_FALLOCATE, fd, offset, length, 0, 0, 0));
 }
 
 int mkfifoat(int fd, const char* name, mode_t mode) {
@@ -1241,7 +1335,7 @@ int isatty(int fd) {
 }
 
 int nanosleep(const timespec* p, timespec* r) {
-    return call(TU_NANOSLEEP, pointer(p), pointer(r));
+    return call_cancel(TU_NANOSLEEP, pointer(p), pointer(r));
 }
 
 int sched_yield() {
@@ -1280,6 +1374,13 @@ int kill(pid_t pid, int sig) {
     return call(TU_KILL, pid, sig);
 }
 
+int sigqueue(pid_t pid, int sig, const union sigval value) {
+    uintptr_t payload;
+    static_assert(sizeof(payload) == sizeof(value));
+    memcpy(&payload, &value, sizeof(payload));
+    return call(TU_SIGQUEUE, pid, sig, payload);
+}
+
 int tgkill(pid_t pid, pid_t tid, int sig) {
     return call(TU_TGKILL, pid, tid, sig);
 }
@@ -1290,7 +1391,9 @@ int sigaction(int sig, const struct sigaction* a, struct sigaction* previous) {
         const auto handler = (a->sa_flags & SA_SIGINFO)
                                  ? reinterpret_cast<uintptr_t>(a->sa_sigaction)
                                  : reinterpret_cast<uintptr_t>(a->sa_handler);
-        raw = {handler, unsigned(a->sa_flags), reinterpret_cast<uintptr_t>(__signal_restorer),
+        const unsigned flags = unsigned(a->sa_flags) |
+                               (a->sa_flags & SA_SIGINFO ? TU_SA_INFO_V2 : 0);
+        raw = {handler, flags, reinterpret_cast<uintptr_t>(__signal_restorer),
                a->sa_mask};
     }
     const auto result =
@@ -1302,7 +1405,7 @@ int sigaction(int sig, const struct sigaction* a, struct sigaction* previous) {
         else
             previous->sa_handler = reinterpret_cast<void (*)(int)>(old.handler);
         previous->sa_mask = old.mask;
-        previous->sa_flags = int(old.flags);
+        previous->sa_flags = int(old.flags & ~uint64_t(TU_SA_INFO_V2));
     }
     return result;
 }
@@ -1322,7 +1425,8 @@ int sigpending(sigset_t* mask) {
 }
 
 int sigtimedwait(const sigset_t* mask, siginfo_t* info, const timespec* timeout) {
-    return call(TU_SIGTIMEDWAIT, pointer(mask), pointer(info), pointer(timeout));
+    return call_cancel(TU_SIGTIMEDWAIT, pointer(mask), pointer(info), pointer(timeout),
+                       sizeof(siginfo_t));
 }
 
 int sigwaitinfo(const sigset_t* mask, siginfo_t* info) {
@@ -1336,7 +1440,7 @@ int sigaltstack(const stack_t* replacement, stack_t* previous) {
 int sigwait(const sigset_t* mask, int* signo) {
     long result;
     do {
-        result = tunix_syscall6(TU_SIGTIMEDWAIT, pointer(mask), 0, 0, 0, 0, 0);
+        result = invoke_cancel_number(cancel_number(TU_SIGTIMEDWAIT), pointer(mask));
     } while (result == -TU_EINTR);
     if (result < 0)
         return int(-result);
@@ -1345,11 +1449,11 @@ int sigwait(const sigset_t* mask, int* signo) {
 }
 
 int sigsuspend(const sigset_t* mask) {
-    return call(TU_SIGSUSPEND, pointer(mask), 8);
+    return call_cancel(TU_SIGSUSPEND, pointer(mask), 8);
 }
 
 int pause() {
-    return call(TU_PAUSE);
+    return call_cancel(TU_PAUSE);
 }
 
 int raise(int signo) {
@@ -1370,12 +1474,12 @@ int sigemptyset(sigset_t* s) {
 }
 
 int sigfillset(sigset_t* s) {
-    *s = (1ull << 31) - 1;
+    *s = UINT64_MAX;
     return 0;
 }
 
 int sigaddset(sigset_t* s, int sig) {
-    if (sig < 1 || sig > 31) {
+    if (sig < 1 || sig > SIGRTMAX) {
         errno = EINVAL;
         return -1;
     }
@@ -1384,7 +1488,7 @@ int sigaddset(sigset_t* s, int sig) {
 }
 
 int sigdelset(sigset_t* s, int sig) {
-    if (sig < 1 || sig > 31) {
+    if (sig < 1 || sig > SIGRTMAX) {
         errno = EINVAL;
         return -1;
     }
@@ -1393,7 +1497,7 @@ int sigdelset(sigset_t* s, int sig) {
 }
 
 int sigismember(const sigset_t* s, int sig) {
-    if (sig < 1 || sig > 31) {
+    if (sig < 1 || sig > SIGRTMAX) {
         errno = EINVAL;
         return -1;
     }
@@ -1415,6 +1519,26 @@ int munmap(void* a, size_t n) {
 
 int mprotect(void* a, size_t n, int prot) {
     return call(TU_MPROTECT, pointer(a), n, prot);
+}
+
+int posix_madvise(void* address, size_t length, int advice) {
+    return -int(tunix_syscall6(TU_POSIX_MADVISE, pointer(address), length, advice, 0, 0, 0));
+}
+
+int mlock(const void* address, size_t bytes) {
+    return call(TU_MEMORY_LOCK, TU_MLOCK, pointer(address), bytes);
+}
+
+int munlock(const void* address, size_t bytes) {
+    return call(TU_MEMORY_LOCK, TU_MUNLOCK, pointer(address), bytes);
+}
+
+int mlockall(int flags) {
+    return call(TU_MEMORY_LOCK, TU_MLOCKALL, unsigned(flags));
+}
+
+int munlockall() {
+    return call(TU_MEMORY_LOCK, TU_MUNLOCKALL);
 }
 
 int clone(int (*fn)(void*), void* stack, int flags, void* arg, pid_t* ptid, void* tls,
@@ -1445,7 +1569,7 @@ extern "C" int tunix_event_set_control(int set, unsigned operation, int fd,
 
 extern "C" int tunix_event_set_wait(int set, tunix_ready_event* events, int maxevents, int timeout,
                                     const uint64_t* mask) {
-    return call(TU_EVENT_SET_WAIT, set, pointer(events), maxevents, timeout, pointer(mask));
+    return call_cancel(TU_EVENT_SET_WAIT, set, pointer(events), maxevents, timeout, pointer(mask));
 }
 
 int futex(uint32_t* a, int op, uint32_t value, const timespec* timeout) {
@@ -1490,12 +1614,48 @@ int clock_settime(clockid_t clock, const timespec* value) {
 }
 
 int clock_nanosleep(clockid_t clock, int flags, const timespec* value, timespec* remainder) {
-    return -int(tunix_syscall6(TU_CLOCK_NANOSLEEP, clock, flags, pointer(value),
-                              pointer(remainder), 0, 0));
+    return -int(invoke_cancel_number(cancel_number(TU_CLOCK_NANOSLEEP), clock, flags,
+                                     pointer(value), pointer(remainder)));
 }
 
 int clock_getres(clockid_t clock, timespec* value) {
     return call(TU_CLOCK_GETRES, clock, pointer(value));
+}
+
+int timer_create(clockid_t clock, struct sigevent* event, timer_t* result) {
+    tunix_sigevent native{};
+    if (event) {
+        native.notify = event->sigev_notify;
+        if (native.notify == SIGEV_THREAD) {
+            if (const auto error = __tunix_callback_register(*event, false, native.value))
+                return translate(-error);
+        } else {
+            native.signo = event->sigev_signo;
+            memcpy(&native.value, &event->sigev_value, sizeof(native.value));
+        }
+    }
+    const auto status = call(TU_POSIX_TIMER, TU_TIMER_CREATE, clock, 0,
+                             event ? pointer(&native) : 0, pointer(result));
+    if (status && native.notify == SIGEV_THREAD)
+        __tunix_callback_forget(native.value);
+    return status;
+}
+
+int timer_delete(timer_t timer) {
+    return call(TU_POSIX_TIMER, TU_TIMER_DELETE, timer);
+}
+
+int timer_gettime(timer_t timer, struct itimerspec* value) {
+    return call(TU_POSIX_TIMER, TU_TIMER_GET, timer, 0, 0, pointer(value));
+}
+
+int timer_settime(timer_t timer, int flags, const struct itimerspec* next,
+                  struct itimerspec* previous) {
+    return call(TU_POSIX_TIMER, TU_TIMER_SET, timer, flags, pointer(next), pointer(previous));
+}
+
+int timer_getoverrun(timer_t timer) {
+    return call(TU_POSIX_TIMER, TU_TIMER_OVERRUN, timer);
 }
 
 extern "C" int __tunix_fast_clock(clockid_t, timespec*) __attribute__((weak));

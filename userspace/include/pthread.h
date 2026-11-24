@@ -2,7 +2,7 @@
 #include <tunix.h>
 #include <sched.h>
 
-/* Native ABI version 1. Lifecycle, attributes and keys are implemented.
+/* Native lifecycle, attributes and key interfaces.
  * Synchronization supports private and shared objects; atfork handlers are ordered.
  * These are not Linux/glibc binary layouts.
  * Successful pthread operations return 0, failures return an errno value directly.
@@ -52,6 +52,29 @@ typedef struct { unsigned __shared; } pthread_barrierattr_t;
 #define PTHREAD_STACK_MIN 16384
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
 #define PTHREAD_KEYS_MAX 128
+#define PTHREAD_CANCELED ((void*)-1)
+
+enum {
+    PTHREAD_CANCEL_ENABLE = 0,
+    PTHREAD_CANCEL_DISABLE = 1,
+    PTHREAD_CANCEL_DEFERRED = 0,
+    PTHREAD_CANCEL_ASYNCHRONOUS = 1
+};
+
+struct __tunix_cleanup_frame {
+    void (*routine)(void*);
+    void* argument;
+    struct __tunix_cleanup_frame* previous;
+};
+
+/* A push/pop pair shares one lexical block, as required by POSIX. */
+#define pthread_cleanup_push(routine, argument)                                     \
+    do {                                                                            \
+        struct __tunix_cleanup_frame __tunix_cleanup;                                \
+        __tunix_cleanup_push(&__tunix_cleanup, (routine), (argument));
+#define pthread_cleanup_pop(execute)                                                \
+        __tunix_cleanup_pop(&__tunix_cleanup, (execute));                             \
+    } while (0)
 
 enum {
     PTHREAD_CREATE_JOINABLE = 0,
@@ -73,6 +96,12 @@ enum {
 extern "C" {
 #endif
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+int pthread_cancel(pthread_t);
+int pthread_setcancelstate(int, int*);
+int pthread_setcanceltype(int, int*);
+void pthread_testcancel(void);
+void __tunix_cleanup_push(struct __tunix_cleanup_frame*, void (*)(void*), void*);
+void __tunix_cleanup_pop(struct __tunix_cleanup_frame*, int);
 pthread_t pthread_self(void);
 int pthread_getcpuclockid(pthread_t, clockid_t*);
 /** Choose eligible CPUs for a live thread in this process. No CPU reservation.
@@ -150,6 +179,7 @@ int pthread_mutex_destroy(pthread_mutex_t*);
 int pthread_mutex_lock(pthread_mutex_t*);
 int pthread_mutex_trylock(pthread_mutex_t*);
 int pthread_mutex_unlock(pthread_mutex_t*);
+int pthread_mutex_consistent(pthread_mutex_t*);
 int pthread_cond_init(pthread_cond_t*, const pthread_condattr_t*);
 int pthread_cond_destroy(pthread_cond_t*);
 int pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);

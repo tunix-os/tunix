@@ -784,6 +784,13 @@ def run(args):
                                 for line in report.splitlines()), report
                             result = subprocess.run(['mtype','-i',str(raw),'::/work/persist.txt'],capture_output=True,check=True)
                             assert result.stdout == b'persistent FAT32 bytes\n', repr(result.stdout)
+                            boundary = 15 * 4096
+                            expected = bytearray(boundary + 2701)
+                            expected[boundary + 17] = ord('P')
+                            expected[boundary + 2700] = ord('Q')
+                            result = subprocess.run(['mtype', '-i', str(raw), '::/work/locked-tail'],
+                                                    capture_output=True, check=True)
+                            assert result.stdout == expected, 'FAT32 resized file contents differ'
                             if args.busybox_default:
                                 result = subprocess.run(['mtype', '-i', str(raw), '::/busybox/moved'], capture_output=True, check=True)
                                 assert result.stdout == b'alpha\ngamma\n', repr(result.stdout)
@@ -850,6 +857,14 @@ def run(args):
                                 userland_fixture.verify(raw)
                             result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
                             assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
+                            if args.profile == 'ext2-write':
+                                reserved = subprocess.run(
+                                    ['debugfs', '-R', 'cat /work/reserved', str(raw)],
+                                    capture_output=True, check=True).stdout
+                                expected = bytearray(50 * 4096 - 51)
+                                expected[2 * 4096 + 13] = ord('A')
+                                expected[13 * 4096 + 1024] = ord('Y')
+                                assert reserved == expected, 'reserved file contents or size differ'
                             if args.shell:
                                 result = subprocess.run(['debugfs','-R','cat /home/tester/shellroot' if login else 'cat /var/shellroot',str(raw)],capture_output=True,check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)

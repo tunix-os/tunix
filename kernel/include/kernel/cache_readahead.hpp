@@ -15,20 +15,21 @@ struct Readahead {
         unsigned pages = 0; ///< Zero means no speculation is useful.
     };
 
-    Range observe(uint64_t start, uint64_t end, uint64_t limit, unsigned maximum_pages) {
+    Range observe(uint64_t start, uint64_t end, uint64_t limit, unsigned maximum_pages,
+                  bool eager = false) {
         if (start >= end || start % page_bytes || end % page_bytes || end > limit || !maximum_pages)
             return {};
         const unsigned cap = maximum_pages < maximum ? maximum_pages : maximum;
         const bool sequential = seen && start == previous_end;
         previous_end = end;
         seen = true;
-        window = sequential ? window * 2 : 1;
+        window = eager ? cap : sequential ? window * 2 : 1;
         if (window > cap)
             window = cap;
-        if (!sequential) {
+        if (!sequential)
             horizon = end;
+        if (!sequential && !eager)
             return {};
-        }
         // Extend only once consumption reaches the latter half of the window.
         // This avoids sixteen nearly identical jobs for sixteen demand reads.
         if (horizon > end && (horizon - end) / page_bytes > window / 2)

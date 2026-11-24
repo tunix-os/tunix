@@ -26,13 +26,14 @@ typedef struct {
     int (*get)(void*);
     void (*put_back)(void*, int);
     int last;
+    int ascii, failed;
 
-} FILE;
+} ScanInput;
 
 /* String conversion preserves musl's NUL pseudo-stream convention. scanf uses
  * EOF/field-width stops instead, which must not consume or unget an extra byte.
  * Neither mode dereferences beyond NUL, including malformed input. */
-static inline int shgetc(FILE* input) {
+static inline int shgetc(ScanInput* input) {
     if (input->get) {
         if (input->blocked || (input->limit && input->position - input->origin >= input->limit)) {
             input->blocked = 1;
@@ -41,11 +42,14 @@ static inline int shgetc(FILE* input) {
         int c = input->get(input->context);
         if (c < 0) {
             input->blocked = 1;
+            if (c < -1)
+                input->failed = 1;
             return -1;
         }
         input->last = c;
         ++input->position;
-        return c;
+        // Numeric grammar is ASCII. Keep the original scalar for pushback.
+        return input->ascii && c > 127 ? 128 : c;
     }
     if (input->scanning) {
         if (input->blocked || (input->limit && input->position - input->origin >= input->limit) ||
@@ -62,7 +66,7 @@ static inline int shgetc(FILE* input) {
     return c;
 }
 
-static inline void shunget(FILE* input) {
+static inline void shunget(ScanInput* input) {
     if (input->scanning && input->blocked)
         return;
     if (input->position) {
@@ -73,15 +77,15 @@ static inline void shunget(FILE* input) {
     input->nul = 0;
 }
 
-static inline void shlim(FILE* input, int limit) {
+static inline void shlim(ScanInput* input, int limit) {
     input->limit = limit;
     input->blocked = 0;
     input->origin = input->position;
 }
 
-static inline size_t shcnt(FILE* input) {
+static inline size_t shcnt(ScanInput* input) {
     return input->position - input->origin;
 }
 
-long double __tunix_floatscan(FILE*, int, int);
-unsigned long long __tunix_intscan(FILE*, unsigned, int, unsigned long long);
+long double __tunix_floatscan(ScanInput*, int, int);
+unsigned long long __tunix_intscan(ScanInput*, unsigned, int, unsigned long long);

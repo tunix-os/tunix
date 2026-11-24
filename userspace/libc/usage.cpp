@@ -69,8 +69,17 @@ extern "C" long sysconf(int name) {
         return 4096;
     case _SC_HOST_NAME_MAX:
         return 64;
-    case _SC_OPEN_MAX:
-        return TU_OPEN_MAX;
+    case _SC_ASYNCHRONOUS_IO:
+        return 200809L;
+    case _SC_AIO_PRIO_DELTA_MAX:
+        return 0;
+    case _SC_AIO_MAX:
+    case _SC_AIO_LISTIO_MAX:
+        return -1; // Admission depends on the shared kernel metadata budget.
+    case _SC_OPEN_MAX: {
+        rlimit limit;
+        return getrlimit(RLIMIT_NOFILE, &limit) ? -1 : long(limit.rlim_cur);
+    }
     case _SC_NGROUPS_MAX:
         return 16;
     case _SC_IOV_MAX:

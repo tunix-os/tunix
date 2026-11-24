@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <string.h>
 #include "../services/control_packet.hpp"
+#include "thread_internal.hpp"
 
 namespace {
 uint64_t now() {
@@ -39,6 +40,8 @@ int wait(int fd, short events, uint64_t deadline) {
 extern "C" int tunix_storage_service_call(int scope, const tunix_storage_service_request* input,
                                           tunix_storage_service_reply* output, int descriptor,
                                           int* result_fd) {
+    // An interrupted reply wait cannot undo a submitted storage operation.
+    tunix::thread::DeferCancellation defer;
     if (!input || !output || !result_fd) {
         errno = EINVAL;
         return -1;

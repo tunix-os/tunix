@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 long double __tunix_strtox(const char* text, char** end, int precision) {
-    FILE input = {.text = (const unsigned char*)text};
+    ScanInput input = {.text = (const unsigned char*)text};
     long double result = __tunix_floatscan(&input, precision, 1);
     if (end)
         *end = (char*)text + (input.position - input.origin);

@@ -1253,8 +1253,10 @@ bool run_one() {
     const auto group_start = clock::now();
 #endif
     process::execution_begin(*t->process, x86::current_cpu().id.value, clock::now(), t->cpu_time);
+    user::observe_cpu_timer(t->cpu_timer_clock, true);
     x86_switch_context(&s.idle, &t->machine);
     process::execution_end(*t->process, x86::current_cpu().id.value, clock::now());
+    user::observe_cpu_timer(t->cpu_timer_clock, false);
 #if TUNIX_SCHED_GROUP_LLC
     const auto group_now = clock::now();
     process::observe_execution(*t->process, x86::current_cpu().id.value, group_now,
@@ -1643,6 +1645,18 @@ bool profile_sample(uint64_t& wall, uint64_t& cpu, void**& context) {
         return false;
     cpu = sample.user + sample.kernel;
     context = &t->storage_profile_context;
+    return true;
+}
+
+user::CpuTimerWatch& cpu_timer_watch(Thread& target) {
+    return target.cpu_timer_clock;
+}
+
+bool cpu_timer_sample(const Thread& target, uint64_t now, uint64_t& used) {
+    account::Times value;
+    if (!target.cpu_time.read(now, value))
+        return false;
+    used = UINT64_MAX - value.user < value.kernel ? UINT64_MAX : value.user + value.kernel;
     return true;
 }
 

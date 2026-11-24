@@ -1315,6 +1315,13 @@ Repair sibling once initializers before reclaiming vanished stacks; preserve the
 caller's active initializer frames. Application locks are not automatically repaired.
 Read the lifecycle audit in docs/userspace.md before adding libc-owned shared state.
 
+Deferred cancellation continues to use marked cancellation points. Async mode
+adds a current-task entry consumed at the return-to-userspace gate. Preserve
+the ordinary stack red zone and CET shadow-stack state on entry. Suspend
+delivery through libc fork and cancellation transactions, restore the caller's
+mode after fork, and clear the entry on committed exec. `test-userspace` checks
+CPU-bound delivery, mode transitions, cleanup, self-cancel and fork.
+
 `make test-thread-runtime` runs the functional matrix sequentially (1/4/16 CPUs,
 forced xstate, CET and production). `USER_TEST_CPU_PM=1` opts userspace tests and
 benchmarks into native waits. Stage-6 per-thread execution telemetry and runtime
@@ -2830,6 +2837,20 @@ do not restore global futex/IRQ/terminal scans. Preserve failed-old-copy rollbac
 phase-preserving periodic reload and pending-signal coalescing. Run
 test-interval-timer, test-userspace, keyboard, required/AUTO/masked service,
 reference-clock, UEFI and LTO tests after changing this path.
+
+POSIX timer objects have separate monotonic and absolute UTC admission.
+`SIGEV_THREAD` for timers and message queues uses prepaid process-local records.
+Stamp the exec incarnation at preparation, order publication before withdrawal,
+and drain old records across exec and exit. Libc owns callback code and pthread
+attributes. Preserve fork reset and the receiver's exclusion from application
+thread lifetime accounting.
+
+CPU timers share one watch per target clock. Run-boundary updates follow the
+accounting publication with IF clear. An initial owning-CPU snapshot closes
+the registration/dispatch race. Keep clock-watch membership before object
+state locking and never issue a sampling RPC under either spinlock. Thread
+retirement detaches the watch before freeing scheduler backing. Retained timer
+objects must not pin a retiring Task or delay exec quiescence.
 
 
 Wave 3 uses checksum-pinned zlib/libbz2/liblzma and GNU archive/text packages.
