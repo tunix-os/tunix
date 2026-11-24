@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/terminal_cell.h>
 #include <kernel/color.hpp>
 #include <stdint.h>
 #include <tunix/terminal_cursor.h>
@@ -10,7 +11,7 @@ bool initialize(const memory::BootInfo& boot);
 unsigned width();
 unsigned height();
 void write(const char* text, console::Color color = console::Color::light_gray);
-bool update_cells(unsigned first, const uint16_t* cells, unsigned count, unsigned cursor,
+bool update_cells(unsigned first, const tunix_terminal_cell* cells, unsigned count, unsigned cursor,
                   unsigned shape = TU_CURSOR_UNDERLINE);
 void write_terminal(const char* text);
 // Diagnostic builds reserve a fatal band outside the ordinary renderer. The

@@ -1474,7 +1474,7 @@ busybox-default-images: check-qemu
 test-busybox-default test-busybox-default-uefi: busybox-default-images
 	$(PYTHON) tools/keyboard_test.py --disk "$(BUILD_DIR)/busybox-default/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --busybox \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
-	  --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 180 --require-busybox-tests
+	  --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 180 --require-busybox-tests --utf8-display
 
 .PHONY: busybox-root-images test-busybox-root test-busybox-root-uefi
 busybox-root-images: check-qemu
@@ -1742,7 +1742,7 @@ test-process-info test-process-info-uefi: check-qemu
 test: test-terminal-screen
 test-terminal-screen: $(BUILD_DIR)/tests/terminal_screen_test
 	"$<"
-$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/services/terminal/screen.hpp userspace/services/terminal/cursor.hpp include/tunix/terminal_cursor.h
+$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/services/terminal/screen.hpp userspace/services/terminal/cursor.hpp include/tunix/terminal_cursor.h include/tunix/terminal_cell.h userspace/libc/unicode_properties.hpp userspace/libc/unicode_ctype_data.inc
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 test-top test-top-uefi: busybox-default-images
@@ -2790,7 +2790,7 @@ test-compression-tsan:
 test: test-libc-wide
 test-libc-wide: $(BUILD_DIR)/tests/libc_wide_test
 	$<
-$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/libc/unicode_ctype_data.inc userspace/include/wchar.h userspace/include/wctype.h userspace/include/math.h
+$(BUILD_DIR)/tests/libc_wide_test: tests/libc_wide_test.c userspace/libc/wide.cpp userspace/libc/unicode_properties.hpp userspace/libc/unicode_ctype_data.inc userspace/include/wchar.h userspace/include/wctype.h userspace/include/math.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
 	  -isystem "$(shell $(HOST_CC) -print-file-name=include)" -Iuserspace/include -Iinclude \

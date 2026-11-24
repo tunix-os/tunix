@@ -2059,8 +2059,9 @@ extern "C" int main(int argc, char** argv, char**) {
             char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
             char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
-            char* environment[9] = {path, home, term, prompt, zone};
-            unsigned environment_count = 5;
+            char lang[] = "LANG=C.UTF-8";
+            char* environment[10] = {path, home, term, prompt, zone, lang};
+            unsigned environment_count = 6;
             if (nic_running) environment[environment_count++] = ethernet;
             if (compatibility_running) environment[environment_count++] = compatibility_scope;
 #if TUNIX_ROOT_DISK
@@ -2093,8 +2094,9 @@ extern "C" int main(int argc, char** argv, char**) {
             char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
             char ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
-            char* environment[9] = {path, home, term, prompt, zone};
-            unsigned environment_count = 5;
+            char lang[] = "LANG=C.UTF-8";
+            char* environment[10] = {path, home, term, prompt, zone, lang};
+            unsigned environment_count = 6;
             if (nic_running) environment[environment_count++] = ethernet;
             if (compatibility_running) environment[environment_count++] = compatibility_scope;
             char* arguments[] = {name, profile, rc, interactive, nullptr};

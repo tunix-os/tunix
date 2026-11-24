@@ -20,8 +20,8 @@ def has_shell_prompt(text):
 
 
 class Keyboard:
-    def __init__(self, qmp):
-        self.qmp = qmp
+    def __init__(self, qmp, *, command=None):
+        self.command = command or (lambda name, args: qmp_commands(qmp, [(name, args)]))
 
     punctuation = {
         ' ': 'spc', '\n': 'ret', '\t': 'tab', '-': 'minus', '=': 'equal',
@@ -36,7 +36,7 @@ class Keyboard:
                         'backslash', 'grave_accent']))
 
     def key(self, code):
-        qmp_commands(self.qmp, [('human-monitor-command', {'command-line': 'sendkey ' + code + ' 10'})])
+        self.command('human-monitor-command', {'command-line': 'sendkey ' + code + ' 10'})
         time.sleep(.025)
 
     def type_text(self, value):
@@ -49,8 +49,9 @@ class Keyboard:
             self.key(code)
 
 
-def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attributes=None):
+def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attributes=None, command=None):
     """Check physical text/colors (default cyan); retain JSON, delete captures."""
+    command = command or (lambda name, args: qmp_commands(qmp, [(name, args)]))
     attributes = [3] * len(expected) if attributes is None else attributes
     assert len(attributes) == len(expected)
     capture = serial.resolve().with_suffix('.screen.ppm' if uefi else '.vga.bin')
@@ -58,16 +59,17 @@ def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attrib
     while time.monotonic() < deadline:
         try:
             if uefi:
-                qmp_commands(qmp, [('screendump', {'filename': str(capture)})])
+                command('screendump', {'filename': str(capture)})
                 magic, dimensions, maximum, pixels = capture.read_bytes().split(b'\n', 3)
                 width, height = map(int, dimensions.split())
                 assert magic == b'P6' and maximum == b'255' and width >= 640 and height >= 400
                 font = Path(__file__).resolve().parents[1] / 'kernel/drivers/font8x8.hpp'
-                glyphs = []
+                glyphs = {}
                 for line in font.read_text().splitlines():
                     values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])
-                    if len(values) == 8:
-                        glyphs.append([int(value, 16) for value in values])
+                    scalar = re.search(r'U\+([0-9A-Fa-f]+)', line)
+                    if len(values) == 8 and scalar:
+                        glyphs[int(scalar[1], 16)] = [int(value, 16) for value in values]
                 for col, character in enumerate(expected, column):
                     for y in range(8):
                         for x in range(8):
@@ -82,10 +84,9 @@ def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attrib
                                 if color == 6: rgb = (170, 85, 0)
                                 assert (red, green, blue) == rgb
             else:
-                qmp_commands(qmp, [('human-monitor-command', {
-                    'command-line': f'pmemsave 0xb8000 4000 "{capture}"'})])
+                command('human-monitor-command', {'command-line': f'pmemsave 0xb8000 4000 "{capture}"'})
                 data = capture.read_bytes()[(row * 80 + column) * 2:][:len(expected) * 2]
-                assert data[::2] == expected.encode() and list(data[1::2]) == attributes
+                assert data[::2] == expected.encode("cp437") and list(data[1::2]) == attributes
             serial.with_suffix('.display.json').write_text(json.dumps(
                 dict(transport='GOP' if uefi else 'VGA', row=row, column=column,
                      text=expected, attributes=attributes, verified=True), indent=2) + '\n')

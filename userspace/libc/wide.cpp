@@ -7,34 +7,12 @@
 #include <ctype.h>
 #include "wide_internal.hpp"
 #include "wide_encode.h"
+#include "unicode_properties.hpp"
 
 extern "C" bool __tunix_locale_utf8(locale_t);
 
 namespace {
-enum Property : unsigned {
-    alphabetic = 1, uppercase = 2, lowercase = 4, space = 8, blank = 16,
-    control = 32, printable = 64, zero_width = 128, double_width = 256
-};
-struct PropertyRange { unsigned first, last, flags; };
-struct CaseMapping { unsigned from, to; };
-#include "unicode_ctype_data.inc"
-
-unsigned unicode_properties(unsigned scalar, bool utf8) {
-    if (scalar > 0x10ffff || !utf8)
-        return 0;
-    size_t first = 0, end = sizeof(properties) / sizeof(*properties);
-    while (first < end) {
-        const auto middle = first + (end - first) / 2;
-        const auto& range = properties[middle];
-        if (scalar < range.first)
-            end = middle;
-        else if (scalar > range.last)
-            first = middle + 1;
-        else
-            return range.flags;
-    }
-    return 0;
-}
+using namespace tunix::unicode;
 
 template <size_t Count> wint_t unicode_case(wint_t c, const CaseMapping (&table)[Count], bool utf8) {
     if (c > 0x10ffff || !utf8)
@@ -354,14 +332,8 @@ size_t wcsxfrm_l(wchar_t* output, const wchar_t* input, size_t capacity, locale_
 }
 
 int wcwidth(wchar_t c) {
-    if (unsigned(c) < 128)
-        return !c ? 0 : unsigned(c) - 32 < 95 ? 1 : -1;
-    const auto flags = unicode_properties(unsigned(c), MB_CUR_MAX == 4);
-    if (!(flags & printable))
-        return -1;
-    if (flags & zero_width)
-        return 0;
-    return flags & double_width ? 2 : 1;
+    const auto scalar = unsigned(c);
+    return tunix::unicode::column_width(scalar, scalar >= 128 && MB_CUR_MAX == 4);
 }
 
 int wcswidth(const wchar_t* text, size_t n) {

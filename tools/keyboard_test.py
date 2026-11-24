@@ -19,6 +19,7 @@ LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qe
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--utf8-display', action='store_true', help='verify Unicode console glyphs')
     parser.add_argument('--less', action='store_true', help='exercise native pager lifecycle')
     parser.add_argument('--top', action='store_true', help='exercise interactive top lifecycle')
     parser.add_argument('--usb', action='store_true', help='use xHCI keyboard with PS/2 disabled')
@@ -191,6 +192,17 @@ def main():
                     keys(['p', 'w', 'd', 'ret'])
                     wait('\n/\r\n')
                     display_contains('native-' + shell_name)
+                    if args.utf8_display:
+                        from terminal_fixture import Keyboard, verify_display
+                        keyboard = Keyboard(qmp, command=command)
+                        keyboard.type_text('echo "$LANG"\n')
+                        wait('\nC.UTF-8\r\n')
+                        keyboard.type_text(r"printf '\033[2J\033[3;4H\033[36m\303\251"
+                                           r"\342\224\234\342\224\200\342\224\200\033[0m\n'"
+                                           + '\n')
+                        wait("é├──")
+                        verify_display(qmp, serial, 'é├──', uefi=args.uefi, command=command)
+                        print('UTF-8 console glyphs verified', flush=True)
                     if args.bash:
                         # A child interactive shell times out without exiting
                         # PID 1. The parent must regain its ordinary prompt.

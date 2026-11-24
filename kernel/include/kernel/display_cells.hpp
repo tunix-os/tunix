@@ -21,9 +21,9 @@ inline void store_pixel(volatile uint8_t* target, unsigned bytes, uint32_t color
  * repeated dirty-row submissions must not cause redundant framebuffer I/O.
  * Paint receives TU_CURSOR_NONE for base cells, otherwise the selected shape.
  * Cursor indices >= cell_count mean hidden. The caller validates first/count/shape. */
-template <class Paint>
-void update_cells(uint16_t* cells, unsigned cell_count, unsigned& previous_cursor, unsigned& previous_shape,
-                  unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
+template <class Cell, class Paint>
+void update_cells(Cell* cells, unsigned cell_count, unsigned& previous_cursor, unsigned& previous_shape,
+                  unsigned first, const Cell* source, unsigned count, unsigned cursor,
                   unsigned shape, Paint paint) {
     const bool moved = previous_cursor != cursor || previous_shape != shape;
     if (moved && previous_cursor < cell_count && previous_cursor != cursor)

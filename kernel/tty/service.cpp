@@ -464,14 +464,15 @@ long control(uint64_t operation, uintptr_t buffer) {
                     signal_foreground(int(message.argument), tunix_terminal_vt_index(message.terminal));
             } else if (operation == TU_TERMINAL_CELLS) {
                 const unsigned total = display::width() * display::height();
-                if (message.size % 2 || message.argument > total ||
-                    message.size / 2 > total - message.argument || message.token > total ||
+                const unsigned count = message.size / sizeof(tunix_terminal_cell);
+                if (message.size % sizeof(tunix_terminal_cell) || message.argument > total ||
+                    count > total - message.argument || message.token > total ||
                     message.readable > TU_CURSOR_BAR)
                     return -TU_EINVAL;
-                uint16_t cells[TU_TERMINAL_TRANSFER / 2];
+                tunix_terminal_cell cells[TU_TERMINAL_TRANSFER / sizeof(tunix_terminal_cell)];
                 __builtin_memcpy(cells, message.data, message.size);
                 console::Record record;
-                return display::update_cells(message.argument, cells, message.size / 2,
+                return display::update_cells(message.argument, cells, count,
                                              message.token, message.readable)
                            ? 0
                            : -TU_EAGAIN;

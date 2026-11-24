@@ -2179,6 +2179,11 @@ and distinguish DMA containment from independent reset/reuse qualification.
 Read docs/terminal-screen.md before changing terminal rendering. ANSI state lives
 in the signed terminal service; the kernel accepts bounded copied cell updates.
 Run test-terminal-screen and sequential test-top/test-top-uefi for screen changes.
+Physical VTs decode UTF-8 by default. Keep width decisions aligned with libc,
+retain split sequences per VT, and keep PTYs byte-oriented. Run
+test-busybox-default and test-busybox-default-uefi sequentially for VGA CP437
+and GOP glyph coverage. See docs/terminal-screen.md for the supported font and
+fallback behavior.
 
 ## Hardware observation work
 

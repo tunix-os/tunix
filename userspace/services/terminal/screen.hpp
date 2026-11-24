@@ -2,15 +2,17 @@
 #include <stdint.h>
 #include <tunix/terminal_cursor.h>
 #include <stddef.h>
+#include <tunix/terminal_cell.h>
+#include "../../libc/unicode_properties.hpp"
 
 namespace terminal_service {
 /** Owner-confined virtual console, described by the `tunix` terminfo entry.
- * ASCII cells, VGA-compatible attributes and the boot display viewport. Parser
+ * Unicode cells, VGA-compatible attributes and the boot display viewport. Parser
  * state survives arbitrary write boundaries; all coordinates stay bounded.
  * See docs/terminal-screen.md for the application-facing capability contract. */
 struct Screen {
     unsigned width{}, height{};
-    uint16_t *cells{}, *saved{};
+    tunix_terminal_cell *cells{}, *saved{};
     unsigned row = 0, column = 0, saved_row = 0, saved_column = 0;
     unsigned cursor_row = 0, cursor_column = 0, top = 0, bottom = height - 1;
     unsigned saved_top = 0, saved_bottom = height - 1;
@@ -26,6 +28,9 @@ struct Screen {
     bool private_mode = false, visible = true, alternate = false, wrap = false;
     bool reverse = false;
     bool* dirty{};
+    uint32_t utf8_scalar{};
+    uint8_t utf8_remaining{};
+    uint8_t utf8_min = 0x80, utf8_max = 0xbf;
 
     constexpr uint8_t cell_attribute() const {
         // Store logical colors separately so repeated SGR 7 is idempotent and
@@ -34,7 +39,7 @@ struct Screen {
     }
 
     // Storage belongs to the VT and survives terminal reset and alternate-screen switches.
-    void initialize(unsigned w, unsigned h, uint16_t* grid, bool* damage) {
+    void initialize(unsigned w, unsigned h, tunix_terminal_cell* grid, bool* damage) {
         *this = Screen{};
         width = w;
         height = h;
@@ -47,7 +52,7 @@ struct Screen {
 
     constexpr void clear(unsigned begin, unsigned end) {
         for (unsigned i = begin; i < end; ++i) {
-            cells[i] = uint16_t(cell_attribute()) << 8 | ' ';
+            cells[i] = tunix_make_terminal_cell(' ', cell_attribute());
             dirty[i / width] = true;
         }
     }
@@ -280,11 +285,70 @@ struct Screen {
         }
     }
 
+    void put(uint32_t scalar) {
+        if (wrap) {
+            column = 0;
+            newline();
+        }
+        cells[row * width + column] = tunix_make_terminal_cell(scalar, cell_attribute());
+        dirty[row] = true;
+        wrap = column == width - 1;
+        if (!wrap)
+            ++column;
+    }
+
+    void put_unicode(uint32_t scalar) {
+        const auto columns = tunix::unicode::column_width(scalar, true);
+        if (columns == 0)
+            return;
+        if (columns == 2 && width >= 2) {
+            // Keep both placeholder cells together, including at the right margin.
+            if (wrap || column == width - 1) {
+                column = 0;
+                newline();
+                wrap = false;
+            }
+            put(0xfffd);
+            put(' ');
+        } else {
+            put(columns == 1 ? scalar : 0xfffd);
+        }
+    }
+
+    // Return false when a byte following an incomplete sequence must be
+    // processed again as a lead, ASCII text, or a terminal control.
+    bool utf8_continue(uint8_t byte) {
+        if (byte < utf8_min || byte > utf8_max) {
+            utf8_remaining = 0;
+            put(0xfffd);
+            return false;
+        }
+        utf8_min = 0x80;
+        utf8_max = 0xbf;
+        utf8_scalar = (utf8_scalar << 6) | (byte & 0x3f);
+        if (--utf8_remaining == 0)
+            put_unicode(utf8_scalar);
+        return true;
+    }
+
+    void utf8_start(uint8_t byte) {
+        if (byte < 0xc2 || byte > 0xf4) {
+            put(0xfffd);
+            return;
+        }
+        utf8_remaining = byte < 0xe0 ? 1 : byte < 0xf0 ? 2 : 3;
+        utf8_scalar = byte & (0x7f >> (utf8_remaining + 1));
+        utf8_min = byte == 0xe0 ? 0xa0 : byte == 0xf0 ? 0x90 : 0x80;
+        utf8_max = byte == 0xed ? 0x9f : byte == 0xf4 ? 0x8f : 0xbf;
+    }
+
     void feed(const uint8_t* bytes, size_t size) {
         if (size)
             ++activity;
         for (size_t i = 0; i < size; ++i) {
             const auto c = bytes[i];
+            if (utf8_remaining && utf8_continue(c))
+                continue;
             if (c == 27) {
                 state = 1;
                 length = 0;
@@ -369,18 +433,10 @@ struct Screen {
                 column = (column + 8) & ~7u;
                 if (column >= width)
                     column = width - 1;
+            } else if (c >= 128) {
+                utf8_start(c);
             } else if (c >= 32 && c != 127) {
-                if (wrap) {
-                    column = 0;
-                    newline();
-                    wrap = false;
-                }
-                cells[row * width + column] = uint16_t(cell_attribute()) << 8 | (c < 128 ? c : '?');
-                dirty[row] = true;
-                if (column == width - 1)
-                    wrap = true;
-                else
-                    ++column;
+                put(c);
             }
         }
     }

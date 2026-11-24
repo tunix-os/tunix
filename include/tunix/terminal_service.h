@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix/abi.h>
+#include <tunix/terminal_cell.h>
 
 /* Private signed-service transport. A request identity correlates one kernel
  * slot; it grants no authority outside the registered service incarnation. */
@@ -16,8 +17,8 @@ enum {
     TU_TERMINAL_WAKE = 9, // Signed service only; notification conveys no data authority.
     TU_TERMINAL_NEXT_NOWAIT = 10,
     TU_TERMINAL_NEXT_TIMED = 11,
-    // Signed terminal owner only: argument=first cell, size=even byte count,
-    // data=uint16 ASCII/attribute cells; token=cursor cell or viewport cell count (hidden).
+    // Signed terminal owner only: argument=first cell, size=cell byte count,
+    // data=tunix_terminal_cell array; token=cursor cell or viewport cell count (hidden).
     // readable=TU_CURSOR_* shape from terminal_cursor.h; timing stays in the service.
     TU_TERMINAL_CELLS = 12,
     TU_TERMINAL_PTY_NEXT = 13, // argument selects a logical owner lane (1..2).

@@ -1,13 +1,32 @@
 # Userspace terminal screen
 
-The signed terminal service owns the boot-sized ASCII screen,
+The signed terminal service owns the boot-sized Unicode cell grid,
 ANSI parser, colors, cursor and one alternate screen. Normal application writes
 still use terminal descriptors and existing direct/mediated transports. Line
 processing precedes screen parsing. Output packets may split escape sequences;
 parser state survives packets. Parameters (eight), numeric values and escape
 length (64 bytes) are bounded. Unsupported commands are ignored. This is not a
-complete VT100/xterm emulator: Unicode, resize, scrollback,
-OSC commands and terminal query responses are not implemented.
+complete VT100/xterm emulator. Resize, scrollback, OSC commands and terminal
+query responses remain outside the supported command set.
+
+Physical virtual terminals decode UTF-8 by default. Each VT keeps its own
+decoder state across output packets. Malformed input displays a replacement
+glyph and leaves subsequent ASCII controls available to the parser. Login and
+bootstrap shells advertise `LANG=C.UTF-8`. PTYs carry the original bytes for
+their readers.
+
+The GOP font covers ASCII, Latin-1 Supplement, box drawing and block elements
+using [public-domain font8x8 glyphs](https://github.com/dhepper/font8x8). VGA
+translates supported scalars to CP437. Both display a question mark for missing
+glyphs. The parser uses libc's Unicode width data. Zero-width marks consume no
+cells and are omitted visually. A double-width character occupies a question
+mark and a blank, wrapping the pair together before placement when necessary.
+Each cell carries its scalar and color attributes through the existing batched
+display channel. Kernel diagnostic text still uses its byte-oriented path.
+
+`test-terminal-screen` covers fragmented and malformed UTF-8 and wrapping.
+`test-busybox-default-uefi` compares framebuffer pixels for accented text and
+box drawing, and `test-busybox-default` checks the corresponding VGA slots.
 
 Supported controls include CR/LF/BS/tab, CSI H/f, A/B/C/D/E/F/G/d, erase J/K (0/1/2),
 insert/delete/erase characters (@/P/X), insert/delete lines (L/M), scrolling
@@ -49,13 +68,14 @@ in normal mode, blinking underscore in insert/replace mode, and restores the
 shell default on leaving the terminal. Per-user Vim settings may override it.
 
 TU_TERMINAL_CELLS is a private command for the currently bound, authenticated
-terminal service. It copies at most 128 uint16 cells from the existing message;
-argument selects the first cell, size is an even byte count and token selects a
-cursor cell or the viewport cell count for hidden. The readable field carries a validated
+terminal service. It copies up to 64 packed 32-bit cells from the existing
+message. The argument selects the first cell, the size counts whole-cell bytes,
+and the token gives the cursor cell or the viewport cell count for a hidden
+cursor. The readable field carries a validated
 `TU_CURSOR_UNDERLINE/BLOCK/BAR` shape, independently of readiness messages.
 The kernel validates all bounds and renders the
 copied cells through the existing VGA/GOP backend, with no framebuffer mapping,
-DMA authority or user pointer retained. The service sends dirty rows in chunks of up to 128 cells
+DMA authority or user pointer retained. The service sends dirty rows in chunks of up to 64 cells
 and cursor changes. Submission is bounded and retries transient display contention
 at most eight times for a row; failure ends the service rather than acknowledging
 an uncertain display operation indefinitely. There is no atomic whole-frame swap.

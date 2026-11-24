@@ -113,7 +113,8 @@ bool terminal_owner(const tunix_user_reply& reply) {
     if (clearenv() || setenv("HOME", account.home, 1) || setenv("USER", account.name, 1) ||
         setenv("LOGNAME", account.name, 1) || setenv("SHELL", account.shell, 1) ||
         setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", 1) ||
-        setenv("TERM", "tunix", 1) || setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
+        setenv("TERM", "tunix", 1) || setenv("LANG", "C.UTF-8", 1) ||
+        setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
         (nic && setenv("TUNIX_ETHERNET_FD", "3", 1)) ||
         (compatibility && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
         (users && setenv("TUNIX_USER_FD", "5", 1)) ||

@@ -60,9 +60,9 @@ struct Console {
             for (unsigned x = 0; x < screen.width;) {
                 message.argument = row * screen.width + x;
                 const unsigned remaining = screen.width - x;
-                constexpr unsigned chunk = sizeof(message.data) / sizeof(uint16_t);
+                constexpr unsigned chunk = sizeof(message.data) / sizeof(tunix_terminal_cell);
                 const unsigned count = remaining < chunk ? remaining : chunk;
-                message.size = count * 2;
+                message.size = count * sizeof(tunix_terminal_cell);
                 message.token = cursor;
                 message.readable = screen.cursor_shape;
                 memcpy(message.data, screen.cells + message.argument, message.size);
@@ -396,7 +396,7 @@ int run(int argc, char** argv) {
     const auto columns = geometry.argument, rows = geometry.size;
     const size_t cells = size_t(columns) * rows;
     for (auto& vt : consoles) {
-        auto* grid = static_cast<uint16_t*>(calloc(cells, 2 * sizeof(uint16_t)));
+        auto* grid = static_cast<tunix_terminal_cell*>(calloc(cells, 2 * sizeof(tunix_terminal_cell)));
         auto* damage = static_cast<bool*>(calloc(rows, sizeof(bool)));
         if (!grid || !damage)
             return 1;
@@ -405,7 +405,7 @@ int run(int argc, char** argv) {
 #if TUNIX_SELF_TESTS
     tunix_terminal_message invalid{};
     invalid.argument = geometry.argument * geometry.size;
-    invalid.size = 2;
+    invalid.size = sizeof(tunix_terminal_cell);
     if (tunix_terminal_service(TU_TERMINAL_CELLS, &invalid) != -1 || errno != EINVAL)
         return 9;
     invalid = {};

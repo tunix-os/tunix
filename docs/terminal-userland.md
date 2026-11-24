@@ -26,7 +26,7 @@ color support; it does not advertise truecolor or extra terminal capabilities.
 
 ## Terminal contract
 
-`TERM=tunix` describes terminal-srv's ASCII screen, sized through TIOCGWINSZ. The package uses
+`TERM=tunix` describes terminal-srv's UTF-8 console, sized through TIOCGWINSZ. The package uses
 the host `tic` to compile the explicit `ports/ncurses/tunix.ti` entry;
 target generators never execute on the build host. The upstream xterm,
 xterm-color and xterm-256color entries are also installed for applications inside

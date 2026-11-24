@@ -483,7 +483,7 @@ physical/logical accounting. V1/v2/v3 layouts and validity rules are unchanged.
 
 The demo includes htop 3.5.3 with the wide ncurses ABI. The guest fixture checks
 UTF-8 process names and ncurses input, combining marks and wide columns through
-a PTY. The local console renderer uses ASCII cells. Htop reads process rows
+a PTY. The local console supports a subset of [single-column Unicode glyphs](terminal-screen.md). Htop reads process rows
 in v3 batches. Per-process CPU percentages compare scheduled time across two
 samples of the same incarnation. Each logical CPU meter uses deltas of the v2
 user, kernel, IRQ and idle counters. RSS is resident mapped RAM. The memory

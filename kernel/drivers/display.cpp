@@ -1,4 +1,5 @@
 #include <kernel/display.hpp>
+#include <tunix/terminal_service.h>
 #include <kernel/display_cells.hpp>
 #include <kernel/vga.hpp>
 #include <kernel/irq_state.hpp>
@@ -11,9 +12,9 @@ namespace {
 // A separate five-line fatal band remains writable even over an interrupted
 // ordinary renderer. It is reserved only in the diagnostic profile.
 unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
-uint16_t diagnostic_cells[80 * 20 * 2];
-uint16_t* cells;
-uint16_t* painted;
+tunix_terminal_cell diagnostic_cells[80 * 20 * 2];
+tunix_terminal_cell* cells;
+tunix_terminal_cell* painted;
 unsigned row, column;
 unsigned previous_cursor = 2000, previous_shape = TU_CURSOR_UNDERLINE;
 bool ready, graphics, writing;
@@ -27,17 +28,56 @@ void pixel(unsigned x, unsigned y, uint32_t color) {
     detail::store_pixel(target, fb.bpp / 8, color);
 }
 
-void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, unsigned shape,
+const uint8_t* glyph(uint32_t scalar) {
+    if (scalar < 128)
+        return font8x8_basic[scalar];
+    if (scalar >= 0xa0 && scalar <= 0xff)
+        return font8x8_ext_latin[scalar - 0xa0];
+    if (scalar >= 0x2500 && scalar <= 0x257f)
+        return font8x8_box[scalar - 0x2500];
+    if (scalar >= 0x2580 && scalar <= 0x259f)
+        return font8x8_block[scalar - 0x2580];
+    return font8x8_basic['?'];
+}
+
+// The BIOS VGA font uses CP437 slots. Translate before updating its shadow cells.
+uint8_t vga_character(uint32_t scalar) {
+    if (scalar < 128)
+        return uint8_t(scalar);
+    static constexpr uint16_t extended[] = {
+        0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
+        0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+        0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+        0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192,
+        0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba,
+        0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+        0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+        0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+        0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+        0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+        0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+        0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+        0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4,
+        0x03a6, 0x0398, 0x03a9, 0x03b4, 0x221e, 0x03c6, 0x03b5, 0x2229,
+        0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
+        0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0,
+    };
+    for (unsigned i = 0; i < sizeof(extended) / sizeof(*extended); ++i)
+        if (extended[i] == scalar)
+            return uint8_t(0x80 + i);
+    return '?';
+}
+
+void paint_glyph(unsigned cell, uint32_t character, uint32_t foreground, unsigned shape,
                  uint32_t background = 0) {
-    if (character >= 128)
-        character = '?';
+    const auto* bitmap = glyph(character);
     if (shape == TU_CURSOR_BLOCK) {
         const auto swap = foreground;
         foreground = background;
         background = swap;
     }
     for (unsigned y = 0; y < 16; ++y) {
-        const auto bits = font8x8_basic[character][y / 2];
+        const auto bits = bitmap[y / 2];
         for (unsigned x = 0; x < 8; ++x) {
             const auto color = (bits & (1u << x)) || ((shape == TU_CURSOR_UNDERLINE && y >= 14) ||
                                                       (shape == TU_CURSOR_BAR && x < 2))
@@ -49,11 +89,12 @@ void paint_glyph(unsigned cell, uint8_t character, uint32_t foreground, unsigned
 }
 
 void paint(unsigned cell, unsigned shape) {
-    unsigned foreground = (cells[cell] >> 8) & 15, background = (cells[cell] >> 12) & 15;
+    const auto attribute = tunix_terminal_cell_attribute(cells[cell]);
+    unsigned foreground = attribute & 15, background = attribute >> 4;
     // A cursor remains visible even over a cell with identical text/background.
     if (shape != TU_CURSOR_NONE && foreground == background)
         foreground ^= 7;
-    paint_glyph(cell, uint8_t(cells[cell]), palette[foreground], shape, palette[background]);
+    paint_glyph(cell, tunix_terminal_cell_scalar(cells[cell]), palette[foreground], shape, palette[background]);
     painted[cell] = cells[cell];
 }
 
@@ -66,7 +107,7 @@ void newline(bool carriage_return = true) {
         cells[i] = cells[i + columns];
     row = rows - 1;
     for (unsigned i = row * columns; i < rows * columns; ++i)
-        cells[i] = 0x0720;
+        cells[i] = tunix_make_terminal_cell(' ', 7);
 }
 
 void render(const char* text, console::Color color, bool kernel_newlines) {
@@ -92,7 +133,7 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
             return;
         }
     }
-    const auto attribute = uint16_t(uint8_t(console::normalize_color(color))) << 8;
+    const auto attribute = uint8_t(console::normalize_color(color));
     for (; *text; ++text) {
         if (*text == '\n') {
             newline(kernel_newlines);
@@ -108,12 +149,12 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
         } else if (*text == '\t') {
             const auto spaces = 8 - column % 8;
             for (unsigned i = 0; i < spaces; ++i) {
-                cells[row * columns + column] = attribute | ' ';
+                cells[row * columns + column] = tunix_make_terminal_cell(' ', attribute);
                 if (++column == columns)
                     newline();
             }
         } else if (uint8_t(*text) >= 32 && *text != 127) {
-            cells[row * columns + column] = attribute | uint8_t(*text);
+            cells[row * columns + column] = tunix_make_terminal_cell(uint8_t(*text) < 128 ? uint8_t(*text) : '?', attribute);
             if (++column == columns)
                 newline();
         }
@@ -148,12 +189,12 @@ bool initialize(const memory::BootInfo& boot) {
         rows = fb.height / 16;
         if (columns > UINT16_MAX || rows > UINT16_MAX)
             return false; // winsize must be able to represent the handed-off viewport.
-        const size_t bytes = size_t(columns) * rows * 2 * sizeof(uint16_t);
+        const size_t bytes = size_t(columns) * rows * 2 * sizeof(tunix_terminal_cell);
         const auto pages = (bytes + memory::page_size - 1) / memory::page_size;
         const auto physical = memory::pages.allocate(pages);
         if (!physical)
             return false;
-        cells = static_cast<uint16_t*>(memory::physical_pointer({physical}));
+        cells = static_cast<tunix_terminal_cell*>(memory::physical_pointer({physical}));
     }
     painted = cells + columns * rows;
     previous_cursor = columns * rows;
@@ -173,7 +214,7 @@ bool initialize(const memory::BootInfo& boot) {
     for (uint64_t i = 0; i < fb.bytes; ++i)
         pixels[i] = 0;
     for (unsigned i = 0; i < columns * rows; ++i)
-        cells[i] = painted[i] = 0x0720;
+        cells[i] = painted[i] = tunix_make_terminal_cell(' ', 7);
     ready = true;
     return true;
 }
@@ -182,13 +223,20 @@ void write(const char* text, console::Color color) {
     render(text, color, true);
 }
 
-bool update_cells(unsigned first, const uint16_t* source, unsigned count, unsigned cursor,
+bool update_cells(unsigned first, const tunix_terminal_cell* source, unsigned count, unsigned cursor,
                   unsigned shape) {
     if (!ready || first > columns * rows || count > columns * rows - first || cursor > columns * rows ||
         shape > TU_CURSOR_BAR)
         return false;
-    if (!graphics)
-        return vga::update_cells(first, source, count, cursor, shape);
+    if (!graphics) {
+        uint16_t vga_cells[TU_TERMINAL_TRANSFER / sizeof(tunix_terminal_cell)];
+        if (count > sizeof(vga_cells) / sizeof(*vga_cells))
+            return false;
+        for (unsigned i = 0; i < count; ++i)
+            vga_cells[i] = uint16_t(tunix_terminal_cell_attribute(source[i])) << 8 |
+                           vga_character(tunix_terminal_cell_scalar(source[i]));
+        return vga::update_cells(first, vga_cells, count, cursor, shape);
+    }
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return false;
@@ -234,7 +282,7 @@ void freeze_with_message(const char* text) {
             else if (*text == '\r')
                 cell -= cell % columns;
             else
-                paint_glyph(cell++, uint8_t(*text), foreground, TU_CURSOR_NONE);
+                paint_glyph(cell++, uint8_t(*text) < 128 ? uint8_t(*text) : '?', foreground, TU_CURSOR_NONE);
         }
     }
 }
