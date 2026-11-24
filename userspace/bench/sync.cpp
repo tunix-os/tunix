@@ -5,11 +5,16 @@
 namespace {
 constexpr unsigned iterations = 4096, warmups = 2, samples = 9, maximum_threads = 16;
 constexpr unsigned robust_case = 8;
+constexpr unsigned ceiling_case = 9, inherit_single = 10, inherit_independent = 11,
+                   inherit_shared = 12, inherit_disjoint_pages = 13;
 
 struct alignas(256) Cell {
     pthread_mutex_t mutex;
     uint64_t value;
 } cells[maximum_threads];
+struct alignas(4096) PageCell {
+    Cell cell;
+} page_cells[2];
 
 struct alignas(64) Worker {
     sem_t start;
@@ -28,7 +33,8 @@ unsigned turn, kind;
 uint64_t protected_value, frequency;
 const char* names[] = {"shared",        "critical-work", "independent-256", "striped-256",
                        "cond-pingpong", "sem-pingpong",  "rw-mixed",        "paired-256",
-                       "robust-uncontended"};
+                       "robust-uncontended", "ceiling-uncontended", "inherit-uncontended",
+                       "inherit-independent", "inherit-shared", "inherit-disjoint-pages"};
 const char* modes[] = {"auto", "park", "pause", "mwaitx", "waitpkg"};
 
 void check(bool ok) {
@@ -90,13 +96,18 @@ void work() {
         asm volatile("imul $33,%0,%0" : "+r"(x));
 }
 
+Cell& mutex_cell(unsigned index) {
+    return kind == inherit_disjoint_pages ? page_cells[index].cell : cells[index];
+}
+
 void operation(Worker& w, unsigned i) {
-    if (kind <= 3 || kind == 7 || kind == robust_case) {
+    if (kind <= 3 || kind == 7 || kind >= robust_case) {
         unsigned index = kind == 7   ? w.id / 2
-                         : kind == 2 ? w.id
+                         : (kind == 2 || kind == inherit_independent ||
+                            kind == inherit_disjoint_pages) ? w.id
                          : kind == 3 ? ((i * 13 + w.id * 7) % 16)
                                      : 0;
-        auto& cell = cells[index];
+        auto& cell = mutex_cell(index);
         check(!pthread_mutex_lock(&cell.mutex));
         ++cell.value;
         if (kind == 1 || kind == 7)
@@ -166,12 +177,20 @@ void sort(uint64_t* values, unsigned size) {
 
 void benchmark(int mode, unsigned workload, unsigned threads) {
     kind = workload;
-    if (kind == robust_case) {
+    const unsigned configured = kind < robust_case ? 0 :
+                                (kind == inherit_independent || kind == inherit_disjoint_pages)
+                                    ? threads : 1;
+    if (configured) {
         pthread_mutexattr_t attributes;
-        check(!pthread_mutexattr_init(&attributes) &&
-              !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
-              !pthread_mutex_init(&cells[0].mutex, &attributes) &&
-              !pthread_mutexattr_destroy(&attributes));
+        check(!pthread_mutexattr_init(&attributes));
+        if (kind == robust_case)
+            check(!pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST));
+        else
+            check(!pthread_mutexattr_setprotocol(&attributes, kind == ceiling_case
+                                        ? PTHREAD_PRIO_PROTECT : PTHREAD_PRIO_INHERIT));
+        for (unsigned i = 0; i < configured; ++i)
+            check(!pthread_mutex_init(&mutex_cell(i).mutex, &attributes));
+        check(!pthread_mutexattr_destroy(&attributes));
     }
     pthread_t ids[maximum_threads];
     check(!sem_init(&done, 0, 0));
@@ -185,6 +204,8 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
     for (unsigned round = 0; round < warmups + samples; ++round) {
         for (auto& cell : cells)
             cell.value = 0;
+        for (auto& page : page_cells)
+            page.cell.value = 0;
         protected_value = turn = 0;
         tunix_futex_stats before{}, after{};
         check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_FUTEX_STATS, uintptr_t(&before), 0, 0, 0, 0));
@@ -220,7 +241,9 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         }
         for (const auto& cell : cells)
             total += cell.value;
-        if (kind <= 3 || kind == 7 || kind == robust_case)
+        for (const auto& page : page_cells)
+            total += page.cell.value;
+        if (kind <= 3 || kind == 7 || kind >= robust_case)
             check(total == uint64_t(iterations) * threads);
         if (kind == robust_case)
             check(!sum.waits && !sum.wakes);
@@ -265,9 +288,9 @@ void benchmark(int mode, unsigned workload, unsigned threads) {
         check(!sem_destroy(&workers[i].start));
     }
     check(!sem_destroy(&done) && !sem_destroy(&handoff[0]) && !sem_destroy(&handoff[1]));
-    if (kind == robust_case)
-        check(!pthread_mutex_destroy(&cells[0].mutex) &&
-              !pthread_mutex_init(&cells[0].mutex, nullptr));
+    for (unsigned i = 0; i < configured; ++i)
+        check(!pthread_mutex_destroy(&mutex_cell(i).mutex) &&
+              !pthread_mutex_init(&mutex_cell(i).mutex, nullptr));
 }
 
 __thread volatile uint64_t tls_word;
@@ -397,6 +420,16 @@ extern "C" void sync_benchmarks() {
                 check(!tunix_sync_set_wait(mode));
                 benchmark(mode, workload, threads);
             }
+        }
+    }
+    if (sched_get_priority_max(SCHED_FIFO) > 0) {
+        check(!tunix_sync_set_wait(TUNIX_SYNC_AUTO));
+        benchmark(TUNIX_SYNC_AUTO, ceiling_case, 1);
+        benchmark(TUNIX_SYNC_AUTO, inherit_single, 1);
+        if (info.cpus >= 2) {
+            benchmark(TUNIX_SYNC_AUTO, inherit_independent, 2);
+            benchmark(TUNIX_SYNC_AUTO, inherit_shared, 2);
+            benchmark(TUNIX_SYNC_AUTO, inherit_disjoint_pages, 2);
         }
     }
     lifecycle_benchmarks();

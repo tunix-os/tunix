@@ -1,7 +1,14 @@
 #pragma once
 
-// Native descriptor ceiling; storage grows in bounded segments on demand.
+// Startup descriptor limit. RLIMIT_NOFILE governs live admission.
 #define TU_OPEN_MAX 1024
+// Stable size of the native C fd_set ABI.
+#define TU_FDSET_MAX 1024
+
+#define TU_LOCK_SH 1
+#define TU_LOCK_EX 2
+#define TU_LOCK_NB 4
+#define TU_LOCK_UN 8
 #include <stdint.h>
 #include <stddef.h>
 
@@ -49,6 +56,8 @@ enum tunix_syscall {
     TU_CALLBACK_EVENT = 582, /* Process-local SIGEV_THREAD token wait or wake. */
     TU_CANCEL_MODE = 583, /* Current task's nonreturning async cancellation entry, or zero. */
     TU_AIO = 584, /* Image-local POSIX asynchronous file requests. */
+    TU_PRIORITY_MUTEX = 586, /* Priority-protect mutex ownership and ceiling changes. */
+    TU_THREAD_SCHEDULE = 585, /* Generation-checked process-scoped scheduling. */
     TU_COMPATIBILITY = 553,
     TU_EVENT_WAIT = 554,
     TU_THREAD_AFFINITY = 555,
@@ -120,6 +129,8 @@ enum tunix_syscall {
     TU_PREAD = 17,
     TU_PWRITE = 18,
     TU_FSYNC = 74,
+    TU_FLOCK = 73,
+    TU_CLOSE_RANGE = 436,
     TU_FDATASYNC = 75,
     TU_MKFIFOAT = 561,
     TU_MKDIRAT = 258,
@@ -296,7 +307,8 @@ enum tunix_clone_flag {
     TU_CLONE_SETTLS = 0x80000,
     TU_CLONE_PARENT_SETTID = 0x100000,
     TU_CLONE_CHILD_CLEARTID = 0x200000,
-    TU_CLONE_CHILD_SETTID = 0x1000000
+    TU_CLONE_CHILD_SETTID = 0x1000000,
+    TU_CLONE_SCHED = 0x2000000 /* Same-process clone with explicit scheduling. */
 };
 
 /* Libc can opt an interruptible call into deferred thread cancellation. */
@@ -433,6 +445,8 @@ enum tunix_signal {
     TU_SIGTTIN = 21,
     TU_SIGTTOU = 22,
     TU_SIGURG = 23,
+    TU_SIGXCPU = 24,
+    TU_SIGXFSZ = 25,
     TU_SIGWINCH = 28,
     TU_SIGRTMIN = 32,
     TU_SIGRTMAX = 64
@@ -446,6 +460,8 @@ enum tunix_signal {
 #define TU_SA_RESTART 0x10000000
 #define TU_SA_NODEFER 0x40000000
 #define TU_SA_RESETHAND 0x80000000u
+
+#define TU_SI_KERNEL 128
 
 struct tunix_sigaction {
     uint64_t handler; /* 0 = default, 1 = ignore; otherwise user code. */

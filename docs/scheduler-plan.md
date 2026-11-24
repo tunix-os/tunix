@@ -29,6 +29,68 @@ Current CPU capacity is 32. Dynamic H1/FIFO task admission is independent of CPU
 masks; H2 retains its 128-member limit. See [task scalability](task-scalability-plan.md)
 for budgets, arithmetic bounds, retained charges and measured limits.
 
+The CPU-local scheduler also supports a fixed-priority class for
+`SCHED_FIFO` and `SCHED_RR`. Each CPU uses intrusive FIFO lists in 99 priority bands.
+Higher-priority wakeups preempt a running task, with FIFO position and
+unexpired RR service preserved across the handoff. A 5-ms RR quantum arms
+the local timer when equal-priority work is ready. The current implementation
+keeps realtime queues CPU-local and uses normal affinity handoff if a task's
+CPU becomes ineligible. A policy change to a ready task updates its queue
+membership under the thread and run queue locks. Explicit changes to a running
+task apply after switching to its CPU's idle stack. The old class finishes
+accounting first, and class changes retain the fair request and outstanding lag.
+
+Each CPU gives the realtime class 95 ms of every 100 ms window when ordinary
+work competes for the CPU. This uses Linux's default 95% share with a shorter
+window for desktop responsiveness. Realtime tasks can use spare cycles, which
+still count against the current window. A local deadline makes ordinary work
+eligible when the budget is spent and restores realtime precedence when the
+window renews. A lone realtime task can run ticklessly. Accounting uses elapsed
+dispatch time, so interrupt delivery and nonpreemptible regions affect the
+handoff latency. An explicit realtime grant requires machine-administration
+authority. The pthread API targets the caller's own process and uses complete
+thread identities.
+
+The scheduler's priority source API composes the base priority with the highest
+live source on a thread. Each synchronization object owns its intrusive source
+and a lifetime lease on the target. A source can move a ready thread between
+classes or request a handoff on its running CPU. A local runner with no competing
+ready tasks can change its effective priority on the same stack under the run
+queue lock. Withdrawing a source restores the
+highest remaining contribution or the base policy. Base policy queries and
+inheritance use the configured values. Priority-protect pthread mutexes attach
+a source when taking ownership and withdraw it on release or owner retirement.
+
+Priority-inherit mutexes index active owners and waiters by futex identity.
+The graph lock serializes ownership publication, ordered handoff, and donation
+along acyclic wait chains. A chain walk visits only affected owners. Each
+mutex keeps waiters by effective priority and arrival order. Timeout,
+interruption and unlock remove the corresponding contribution. The graph
+lock is shared by priority-inherit mutexes. Ordinary and priority-protect
+mutexes use their existing independent paths.
+
+The Ryzen 9950X synchronization benchmark used two KVM vCPUs pinned to cores
+1 and 2, full LTO, AUTO waits with qualified MWAITX, two warmups and nine
+samples. The table shows median elapsed time per lock/unlock pair before and
+after in-place priority changes. Two-thread rows show aggregate throughput.
+
+| Mutex workload | Threads | Baseline ns/pair | In-place ns/pair |
+| --- | ---: | ---: | ---: |
+| Ordinary uncontended | 1 | 11 | 11 |
+| Ceiling uncontended | 1 | 6,694 | 2,531 |
+| Inheritance uncontended | 1 | 2,316 | 2,255 |
+| Inheritance, separate locks on one page | 2 | 1,456 | 1,358 |
+| Inheritance, separate pages | 2 | 1,373 | 1,384 |
+| Inheritance, one shared lock | 2 | 5,806 | 5,777 |
+
+Reproduce with `make -j32 benchmark-userspace USER_TEST_CPU_PM=1
+SYNC_BENCH_VCPU_CPUS=1,2 SYNC_BENCH_HELPER_CPUS=0,8,16,24
+SYNC_BENCH_REQUIRE_BACKEND=mwaitx` on the 9950X. The ceiling workload went
+from two dispatches per pair to fewer than one per thousand pairs. The timings
+include the remaining syscall and checked VM ownership work. The inheritance
+cases still include the shared graph interlock and, for the shared-lock case,
+wait placement and wakeup.
+
 ## Topology and placement
 
 Discover topology using admitted CPUs' CPUID core/cache data, with dense CPU

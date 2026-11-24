@@ -5,7 +5,7 @@
 #include <kernel/user_regions.hpp>
 #include <kernel/vfs_image.hpp>
 
-namespace kernel::vfs { struct File; }
+namespace kernel::vfs { struct File; struct FileSizeLimit; }
 namespace kernel::file_pages { struct Source; }
 namespace kernel::user::owned { struct Page; }
 namespace kernel::vm::compressed { struct Scratch; }
@@ -206,7 +206,7 @@ bool initialize_shared(SharedObject& unpublished, const void* data, size_t bytes
  * keys and complete shootdowns before retiring frames. Returns native -errno.
  * @see [Resize and admission contract](shared-memory.md)
  */
-long resize_shared(SharedObject& object, size_t bytes);
+long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit = nullptr);
 unsigned shared_seals(const SharedObject& object);
 long seal_shared(SharedObject& object, unsigned seals);
 /** Publish a shared reservation with its original descriptor rights ceiling.
@@ -251,9 +251,19 @@ bool acquire_futex_key(Space& space, uintptr_t address, bool private_key, FutexK
                        uint64_t& value, bool wide = false);
 void release_futex_key(FutexKey& key);
 bool load_futex_word(const FutexKey& key, uint64_t& value);
+/** Optional nonblocking callbacks around a word transition. The interlock
+ * follows VM locks and precedes any scheduler locks acquired by a callback. */
+struct FutexTransition {
+    void* context;
+    void (*committed)(void*);
+    SpinLock* interlock = nullptr;
+    bool (*allowed)(void*) = nullptr;
+};
 /** Compare and exchange a writable ordinary word under its VM read lease.
- * A shared key must still name the same object and byte offset. */
-bool exchange_futex_word(Space&, const FutexKey&, uint64_t& expected, uint64_t replacement);
+ * A shared key must still name the same object and byte offset. A committed
+ * callback runs before preemption, under the optional interlock. */
+bool exchange_futex_word(Space&, const FutexKey&, uint64_t& expected, uint64_t replacement,
+                         const FutexTransition* transition = nullptr);
 size_t mapped_bytes(Space&);
 uintptr_t robust_unlock_helper(const Space&);
 bool robust_unlock_committed(const Space&, uintptr_t ip, uint64_t flags);

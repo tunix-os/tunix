@@ -1,6 +1,8 @@
 #include <sys/resource.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
+#include <unistd.h>
 #if TUNIX_SELF_TESTS
 extern "C" size_t __tunix_thread_storage(int);
 
@@ -118,6 +120,117 @@ void* exit_initial(void* p) {
           "join initial thread");
     return nullptr;
 }
+void realtime_scheduling_tests() {
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        return; // Experimental scheduler profiles implement the ordinary class only.
+    check(sched_get_priority_min(SCHED_OTHER) == 0 && sched_get_priority_min(SCHED_RR) == 1 &&
+          sched_get_priority_max(SCHED_RR) == 99, "runtime policy ranges");
+    const auto self = pthread_self();
+    int policy = -1;
+    sched_param priority{6};
+    check(!pthread_setschedparam(self, SCHED_RR, &priority) && !pthread_setschedprio(self, 7) &&
+          !pthread_getschedparam(self, &policy, &priority) && policy == SCHED_RR &&
+          priority.sched_priority == 7, "change and inspect realtime self");
+    timespec quantum{};
+    check(sysconf(_SC_PRIORITY_SCHEDULING) == 200809L &&
+          sysconf(_SC_THREAD_PRIORITY_SCHEDULING) == 200809L &&
+          sched_getscheduler(0) == SCHED_RR && !sched_getparam(0, &priority) &&
+          priority.sched_priority == 7 && !sched_rr_get_interval(0, &quantum) &&
+          quantum.tv_sec == 0 && quantum.tv_nsec == 5000000, "process scheduling queries");
+
+    struct Expected { int policy, priority; };
+    auto inspect = [](void* pointer) -> void* {
+        const auto& expected = *static_cast<const Expected*>(pointer);
+        int policy = -1;
+        sched_param priority{};
+        check(!pthread_getschedparam(pthread_self(), &policy, &priority) &&
+              policy == expected.policy && priority.sched_priority == expected.priority,
+              "schedule was applied before child entry");
+        return nullptr;
+    };
+
+    pthread_t child_thread;
+    Expected inherited{SCHED_RR, 7}, ordinary{SCHED_OTHER, 0}, fifo{SCHED_FIFO, 8};
+    check(!pthread_create(&child_thread, nullptr, inspect, &inherited) &&
+          !pthread_join(child_thread, nullptr), "pthread inherited realtime policy");
+    pthread_attr_t attr;
+    check(!pthread_attr_init(&attr) && !pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) &&
+          !pthread_create(&child_thread, &attr, inspect, &ordinary) &&
+          !pthread_join(child_thread, nullptr), "explicit ordinary child of realtime parent");
+    priority.sched_priority = 8;
+    check(!pthread_attr_setschedpolicy(&attr, SCHED_FIFO) && !pthread_attr_setschedparam(&attr, &priority) &&
+          !pthread_create(&child_thread, &attr, inspect, &fifo) &&
+          !pthread_join(child_thread, nullptr), "explicit realtime child");
+
+    const pid_t parent = getpid();
+    const auto forked = fork();
+    check(forked >= 0, "fork realtime parent");
+    if (!forked) {
+        inspect(&inherited);
+        check(!setuid(1234), "drop realtime authority in fork child");
+        check(sched_getscheduler(parent) == -1 && errno == EPERM &&
+              sched_setparam(parent, &priority) == -1 && errno == EPERM,
+              "foreign process scheduling authority");
+        check(pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority) == EPERM,
+              "unprivileged realtime admission");
+        check(pthread_create(&child_thread, &attr, inspect, &fifo) == EPERM,
+              "denied explicit creation has no child");
+        priority.sched_priority = 0;
+        check(!pthread_setschedparam(pthread_self(), SCHED_OTHER, &priority),
+              "unprivileged realtime demotion");
+        inspect(&ordinary);
+        _exit(0);
+    }
+    int status;
+    check(waitpid(forked, &status, 0) == forked && !status, "realtime fork and admission");
+    check(sched_getscheduler(forked) == -1 && errno == ESRCH, "reaped process scheduling identity");
+
+    int gate_pipe[2];
+    check(!pipe(gate_pipe), "process scheduling rendezvous");
+    const auto controlled = fork();
+    check(controlled >= 0, "fork remote scheduling target");
+    if (!controlled) {
+        close(gate_pipe[1]);
+        char token;
+        check(read(gate_pipe[0], &token, 1) == 1, "remote grant complete");
+        inspect(&fifo);
+        _exit(0);
+    }
+    close(gate_pipe[0]);
+    priority.sched_priority = 6;
+    check(!sched_setscheduler(controlled, SCHED_FIFO, &priority) &&
+          sched_getscheduler(controlled) == SCHED_FIFO, "cross-process leader scheduling");
+    priority.sched_priority = 8;
+    check(!sched_setparam(controlled, &priority) && !sched_getparam(controlled, &priority) &&
+          priority.sched_priority == 8 && write(gate_pipe[1], "x", 1) == 1,
+          "cross-process priority update");
+    close(gate_pipe[1]);
+    check(waitpid(controlled, &status, 0) == controlled && !status, "remotely scheduled child");
+
+    posix_spawnattr_t spawn;
+    pid_t spawned;
+    char image[] = "child", command[] = "schedule-test", fifo_policy[] = "1",
+         rr_policy[] = "2", priority_value[] = "8";
+    char* arguments[]{image, command, fifo_policy, priority_value, nullptr};
+    char* const environment[]{nullptr};
+    check(!posix_spawnattr_init(&spawn) && !posix_spawnattr_setschedpolicy(&spawn, SCHED_FIFO) &&
+          !posix_spawnattr_setschedparam(&spawn, &priority) &&
+          !posix_spawnattr_setflags(&spawn, POSIX_SPAWN_SETSCHEDULER) &&
+          !posix_spawn(&spawned, "/bin/child", nullptr, &spawn, arguments, environment) &&
+          waitpid(spawned, &status, 0) == spawned && !status, "spawn explicit FIFO through exec");
+    arguments[2] = rr_policy;
+    check(!posix_spawnattr_setflags(&spawn, POSIX_SPAWN_SETSCHEDPARAM) &&
+          !posix_spawn(&spawned, "/bin/child", nullptr, &spawn, arguments, environment) &&
+          waitpid(spawned, &status, 0) == spawned && !status &&
+          !posix_spawnattr_destroy(&spawn), "spawn priority with inherited RR policy");
+
+    priority.sched_priority = 0;
+    check(!pthread_setschedparam(self, SCHED_OTHER, &priority) && !pthread_attr_destroy(&attr),
+          "restore ordinary scheduler");
+    puts("userspace: realtime scheduling authority and creation attributes passed");
+    puts("userspace: process scheduler queries and cross-process authority passed");
+}
+
 }
 
 extern "C" void pthread_tests() {
@@ -194,19 +307,42 @@ extern "C" void pthread_tests() {
 
         pthread_attr_t a;
         check(!pthread_attr_init(&a), "attributes init");
+        int setting = -1;
+        sched_param param{1};
+        check(!pthread_attr_getinheritsched(&a, &setting) && setting == PTHREAD_INHERIT_SCHED &&
+              !pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED) &&
+              !pthread_attr_getinheritsched(&a, &setting) && setting == PTHREAD_EXPLICIT_SCHED,
+              "scheduling inheritance");
+        check(!pthread_attr_setschedpolicy(&a, SCHED_RR) &&
+              !pthread_attr_getschedpolicy(&a, &setting) && setting == SCHED_RR &&
+              !pthread_attr_setschedpolicy(&a, SCHED_OTHER) &&
+              pthread_attr_setschedparam(&a, &param) == EINVAL &&
+              !pthread_attr_getschedparam(&a, &param) && !param.sched_priority &&
+              !pthread_attr_setschedparam(&a, &param), "ordinary scheduling priority");
+        check(pthread_attr_setscope(&a, PTHREAD_SCOPE_PROCESS) == ENOTSUP &&
+              !pthread_attr_getscope(&a, &setting) && setting == PTHREAD_SCOPE_SYSTEM,
+              "system scheduling scope");
         check(pthread_attr_setstacksize(&a, 1) == EINVAL, "small stack rejection");
         check(pthread_attr_setguardsize(&a, SIZE_MAX) == EINVAL, "guard overflow rejection");
         void* stack =
             mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         check(stack != MAP_FAILED && !pthread_attr_setstack(&a, stack, 65536), "caller stack");
         pthread_t t;
-        gate = 1;
+        gate = 0;
         check(!pthread_create(&t, &a, blocked, stack), "caller stack create");
+        check(!pthread_getschedparam(t, &setting, &param) && setting == SCHED_OTHER &&
+              !param.sched_priority && !pthread_setschedparam(t, setting, &param) &&
+              pthread_setschedprio(t, 1) == EINVAL, "live sibling scheduling");
+        open_gate();
         void* result;
         check(!pthread_join(t, &result) && result == stack, "caller stack join");
+        setting = -1;
+        check(pthread_getschedparam(t, &setting, &param) == ESRCH && setting == -1 &&
+              pthread_setschedprio(t, 0) == ESRCH, "retired scheduling identity");
         *static_cast<volatile uint8_t*>(stack) = 42;
         check(!munmap(stack, 65536), "caller retains stack ownership");
         check(!pthread_attr_destroy(&a), "attributes destroy");
+        realtime_scheduling_tests();
 
         const size_t settled_storage = __tunix_thread_storage(-1);
         for (unsigned round = 0; round < 32; ++round) {

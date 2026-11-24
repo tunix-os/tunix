@@ -1,5 +1,7 @@
 #include <tunix/usage.h>
+#include <tunix/abi.h>
 #include <tunix/cpu_clock.h>
+#include <tunix/scheduling.h>
 #include <cassert>
 #include <cerrno>
 #include <cstdint>
@@ -27,6 +29,7 @@ extern "C" long tested_sysconf(int);
 static tunix_usage sample;
 static timespec cpu;
 static bool fail;
+static bool realtime = true;
 static long online_cpus = 2;
 extern "C" long __tunix_online_cpus() {
     return online_cpus;
@@ -42,6 +45,10 @@ extern "C" int tested_clock_getcpuclockid(int, int*);
 
 extern "C" long tunix_syscall6(long op, uintptr_t command, uintptr_t address, uintptr_t c,
                                uintptr_t d, uintptr_t e, uintptr_t f) {
+    if (op == TU_THREAD_SCHEDULE) {
+        assert(command == TU_SCHED_MAX && address == TU_SCHED_FIFO && !c && !d && !e && !f);
+        return realtime ? TU_SCHED_RT_MAX : -TU_ENOTSUP;
+    }
     assert(op == 549 && command == TU_CLOCK_LOOKUP && !c && !d && !e && !f);
     const auto& target = *reinterpret_cast<const tunix_clock_target*>(address);
     assert(!target.tid && !target.process_generation && !target.thread_incarnation);
@@ -87,6 +94,10 @@ int main() {
     fail = true;
     assert(tested_sysconf(14) == -1 && errno == EIO);
     fail = false;
+    errno = EDOM;
+    assert(tested_sysconf(21) == 200809 && tested_sysconf(22) == 200809 && errno == EDOM);
+    realtime = false;
+    assert(tested_sysconf(21) == -1 && tested_sysconf(22) == -1 && errno == EDOM);
     assert(tested_sysconf(-1) == -1 && errno == EINVAL);
     Usage usage;
     Ticks ticks;

@@ -16,6 +16,8 @@ struct CpuTimerClock {
     process::Process* process = nullptr;
     ObjectIndex timers;
     ObjectNode probe;
+    Process* limit_owner = nullptr; ///< Owns one clock reference until limit retirement.
+    uint64_t soft_limit = UINT64_MAX, hard_limit = UINT64_MAX;
     uint64_t running = 0;
     uint64_t sampled_at = 0, sampled_budget = 0;
     uint64_t frozen = 0;
@@ -74,6 +76,20 @@ thread::Mutex cpu_start;
 uint64_t cpu_revision;
 bool cpu_running;
 
+constexpr uint64_t second_ns = 1000000000;
+
+uint64_t limit_ns(uint64_t seconds) {
+    return seconds > UINT64_MAX / second_ns ? UINT64_MAX : seconds * second_ns;
+}
+
+uint64_t limit_deadline(const CpuTimerClock& source) {
+    return source.soft_limit < source.hard_limit ? source.soft_limit : source.hard_limit;
+}
+
+bool observing(const CpuTimerClock& source) {
+    return source.timers.count() || limit_deadline(source) != UINT64_MAX;
+}
+
 void remove_probe(CpuTimerClock& source) {
     if (source.queued) {
         if (!cpu_probes.remove(source.probe))
@@ -106,7 +122,7 @@ void cpu_updated() {
 }
 
 void park_empty(CpuTimerClock& source) {
-    if (!source.timers.count() && !source.preparing) {
+    if (!observing(source) && !source.preparing) {
         if (source.watch)
             __atomic_store_n(&source.watch->armed, false, __ATOMIC_RELEASE);
         source.running = 0;
@@ -159,7 +175,7 @@ void put_cpu_clock(CpuTimerClock* source) {
         LockedIrq lock(cpu_lock);
         if (--source->references)
             return;
-        if (source->timers.count() || source->queued || source->preparing)
+        if (source->timers.count() || source->limit_owner || source->queued || source->preparing)
             debug::panic("posix-timer", "reclaim of armed CPU clock");
         if (source->watch)
             __atomic_store_n(&source->watch->source, nullptr, __ATOMIC_RELEASE);
@@ -202,8 +218,12 @@ struct Notification {
     Process* process = nullptr;
     QueuedSignal* payload = nullptr;
     bool callback = false;
+    int limit_signal = 0;
     void publish() {
-        if (callback)
+        if (limit_signal) {
+            post_signal(*process, limit_signal, {limit_signal, TU_SI_KERNEL, 0, 0, 0});
+            put(*process);
+        } else if (callback)
             publish_callback(*process, payload);
         else if (payload)
             publish_signal(*process, payload);
@@ -275,8 +295,23 @@ bool process_cpu_probe(uint64_t& next, Notification& notification) {
         return true;
     }
 
-    // Bound work under membership exclusion to one expiration each turn.
-    if (auto* first = source.timers.lower_bound(0); first && uint64_t(first->key >> 64) <= used) {
+    // Hard-limit enforcement takes precedence over a simultaneous warning or
+    // timer. Pin the process across signal posting outside CPU membership.
+    const auto limit = limit_deadline(source);
+    if (limit != UINT64_MAX && limit <= used) {
+        notification.process = source.limit_owner;
+        retain(*notification.process);
+        if (source.hard_limit <= used && source.hard_limit != UINT64_MAX) {
+            notification.limit_signal = TU_SIGKILL;
+            source.soft_limit = source.hard_limit = UINT64_MAX;
+        } else {
+            notification.limit_signal = TU_SIGXCPU;
+            // Keep the configured soft limit stable and skip missed warnings.
+            source.soft_limit = used >= UINT64_MAX - second_ns ? UINT64_MAX : used + second_ns;
+        }
+    } else if (auto* first = source.timers.lower_bound(0);
+               first && uint64_t(first->key >> 64) <= used) {
+        // Bound work under membership exclusion to one expiration each turn.
         auto& value = *static_cast<PosixTimer*>(first->object);
         LockedIrq state(value.state);
         unlink_cpu(source, value);
@@ -286,8 +321,10 @@ bool process_cpu_probe(uint64_t& next, Notification& notification) {
         else
             value.active = false;
     }
-    if (const auto* first = source.timers.lower_bound(0)) {
-        const auto deadline = uint64_t(first->key >> 64);
+    auto deadline = limit_deadline(source);
+    if (const auto* first = source.timers.lower_bound(0); first && (first->key >> 64) < deadline)
+        deadline = uint64_t(first->key >> 64);
+    if (deadline != UINT64_MAX) {
         source.slope = unsigned(__builtin_popcountll(source.running));
         source.sampled_at = now;
         source.sampled_budget = deadline > used ? deadline - used : 0;
@@ -302,6 +339,18 @@ bool process_cpu_probe(uint64_t& next, Notification& notification) {
         park_empty(source);
     }
     return true;
+}
+
+// CPU membership and the process limit gate exclude expiry and reconfiguration.
+CpuTimerClock* detach_cpu_limit(Process& process) {
+    auto* source = process.cpu_limit_clock;
+    if (source) {
+        source->limit_owner = nullptr;
+        source->soft_limit = source->hard_limit = UINT64_MAX;
+        park_empty(*source);
+        process.cpu_limit_clock = nullptr;
+    }
+    return source;
 }
 
 void cpu_worker(void*) {
@@ -753,6 +802,96 @@ bool PosixTimer::recycle(void* pointer, QueuedSignal* entry, tunix_siginfo_v2* d
 }
 }
 
+long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
+    if (limit.current > limit.maximum)
+        return -TU_EINVAL;
+    Gate control(process.cpu_limit_gate);
+    tunix_rlimit previous;
+    {
+        LockedIrq authority(process.authority_lock);
+        previous = process.resource_limits.cpu;
+        if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective)
+            return -TU_EPERM;
+    }
+    if (!inherited && limit.current == previous.current && limit.maximum == previous.maximum)
+        return 0;
+
+    const auto soft = limit_ns(limit.current), hard = limit_ns(limit.maximum);
+    if (soft == UINT64_MAX) {
+        CpuTimerClock* retired;
+        {
+            LockedIrq membership(cpu_lock);
+            LockedIrq authority(process.authority_lock);
+            if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective)
+                return -TU_EPERM;
+            process.resource_limits.cpu = limit;
+            retired = detach_cpu_limit(process);
+        }
+        put_cpu_clock(retired);
+        return 0;
+    }
+
+    auto* source = process.cpu_limit_clock;
+    const bool first = !source;
+    if (first) {
+        if (!start_cpu_worker())
+            return -TU_ENOMEM;
+        source = obtain_cpu_clock(nullptr, process.kernel_owner);
+        if (!source)
+            return -TU_ENOMEM;
+    }
+    bool wake = false, refused = false;
+    {
+        Gate start(source->start);
+        // An unpublished fork child has no execution to snapshot. Its first
+        // dispatch will project the inherited limit from zero CPU time.
+        if (first && !inherited && !prepare_cpu_clock(*source))
+            debug::panic("cpu-limit", "current process lost its CPU clock");
+        LockedIrq membership(cpu_lock);
+        LockedIrq authority(process.authority_lock);
+        source->preparing = false;
+        // Preparation may sleep. Check authority again at publication.
+        if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective) {
+            refused = true;
+            park_empty(*source);
+        } else {
+            process.resource_limits.cpu = limit;
+            if (first || limit.current != previous.current)
+                source->soft_limit = soft;
+            source->hard_limit = hard;
+            source->limit_owner = &process;
+            process.cpu_limit_clock = source;
+            if (inherited) {
+                source->sampled_budget = soft;
+                __atomic_store_n(&source->watch->armed, true, __ATOMIC_RELEASE);
+            } else {
+                source->sampled_budget = 0;
+                wake = check_by(*source, clock::now());
+            }
+        }
+    }
+    if (refused) {
+        if (first)
+            put_cpu_clock(source);
+        return -TU_EPERM;
+    }
+    if (wake)
+        cpu_updated();
+    return 0;
+}
+
+void retire_cpu_limit(Process& process) {
+    if (!process.cpu_limit_clock)
+        return; // No task can be setting a limit during final retirement.
+    Gate gate(process.cpu_limit_gate);
+    CpuTimerClock* source;
+    {
+        LockedIrq membership(cpu_lock);
+        source = detach_cpu_limit(process);
+    }
+    put_cpu_clock(source);
+}
+
 void cpu_timer_execution(CpuTimerWatch& watch, bool running) {
     bool wake = false;
     {
@@ -762,7 +901,7 @@ void cpu_timer_execution(CpuTimerWatch& watch, bool running) {
         auto& source = *watch.source;
         const auto previous = source.running;
         record_running(source, running);
-        if (!source.timers.count() || previous == source.running)
+        if (!observing(source) || previous == source.running)
             return;
         if (running) {
             const auto active = unsigned(__builtin_popcountll(source.running));

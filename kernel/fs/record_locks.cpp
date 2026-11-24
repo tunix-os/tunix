@@ -313,9 +313,10 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
             // Slot replacement and lock admission share this order. No wait
             // or backend call runs under either spinlock.
             LockedIrq descriptors(files.lock);
-            if (fd < 0 || unsigned(fd) >= files.capacity || files.entries[fd].file != &file)
+            const auto* entry = files.lookup(fd);
+            if (!entry || entry->file != &file)
                 return -TU_EBADF;
-            if ((files.entries[fd].rights & rights) != rights)
+            if ((entry->rights & rights) != rights)
                 return -TU_EPERM;
             LockedIrq locked(gate);
             const auto* other =
@@ -463,8 +464,8 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
             // Ordinary exec calls close_exec after publishing its new table.
             bool released = false;
             if (closed_exec)
-                for (unsigned i = 0; i < old.capacity; ++i) {
-                    const auto& entry = old.entries[i];
+                for (auto i = old.find(0, true); i < max_descriptors; i = old.find(i + 1, true)) {
+                    const auto& entry = *old.lookup(i);
                     if (entry.close_on_exec && entry.file && entry.file->node == record.node) {
                         released = true;
                         break;
@@ -474,8 +475,9 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
                 // An independently shared table may have changed after the
                 // snapshot. Only migrate locks with backing in the new table.
                 released = true;
-                for (unsigned i = 0; i < replacement.capacity; ++i) {
-                    const auto* file = replacement.entries[i].file;
+                for (auto i = replacement.find(0, true); i < max_descriptors;
+                     i = replacement.find(i + 1, true)) {
+                    const auto* file = replacement.lookup(i)->file;
                     if (file && file->node == record.node) {
                         released = false;
                         break;

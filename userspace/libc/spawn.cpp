@@ -1,3 +1,4 @@
+#include "scheduling_internal.hpp"
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,8 @@ tunix::sync::Lock system_lock;
 unsigned system_users;
 struct sigaction system_int, system_quit;
 constexpr short supported =
-    POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+    POSIX_SPAWN_RESETIDS | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK |
+    POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER;
 
 struct SavedErrno {
     int value = errno;
@@ -25,7 +27,7 @@ struct SavedErrno {
 };
 
 bool valid_fd(int fd) {
-    return fd >= 0 && fd < TU_OPEN_MAX;
+    return fd >= 0;
 }
 
 constexpr unsigned inline_actions = 32;
@@ -89,13 +91,18 @@ bool mentioned(const posix_spawn_file_actions_t* actions, int fd) {
 }
 
 int private_fd(int fd, const posix_spawn_file_actions_t* actions) {
-    for (int minimum = 3; minimum < TU_OPEN_MAX;) {
+    const auto limit = sysconf(_SC_OPEN_MAX);
+    if (limit < 0)
+        return -1;
+    for (int minimum = 3; minimum < limit;) {
         const int next = fcntl(fd, F_DUPFD_CLOEXEC, minimum);
         if (next < 0)
             return -1;
         if (!mentioned(actions, next))
             return next;
         close(next);
+        if (next == INT_MAX)
+            break;
         minimum = next + 1;
     }
     errno = EMFILE;
@@ -111,6 +118,9 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
     const posix_spawnattr_t attr = attributes ? *attributes : posix_spawnattr_t{};
     if (attr.flags & ~supported)
         return ENOTSUP;
+    if ((attr.flags & POSIX_SPAWN_SETSCHEDULER) &&
+        !tunix::scheduling::valid_parameters(attr.sched_policy, attr.sched_priority))
+        return EINVAL;
     if (!*file)
         return ENOENT;
     if (strnlen(file, PATH_MAX) == PATH_MAX)
@@ -145,7 +155,16 @@ int spawn(bool search, pid_t* output, const char* file, const posix_spawn_file_a
     if (child == 0) {
         close(pipefd[0]);
         int error = 0;
-        if ((attr.flags & POSIX_SPAWN_RESETIDS) && (setegid(getgid()) || seteuid(getuid())))
+        if (attr.flags & (POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM)) {
+            const bool set_policy = attr.flags & POSIX_SPAWN_SETSCHEDULER;
+            tunix_thread_schedule request{{}, {set_policy ? attr.sched_policy : 0, attr.sched_priority}};
+            const auto operation = TU_SCHED_PROCESS |
+                                   (set_policy ? TU_SCHED_SET : TU_SCHED_SET_PRIORITY);
+            const auto result = tunix_syscall6(TU_THREAD_SCHEDULE, operation,
+                                               uintptr_t(&request), 0, 0, 0, 0);
+            error = int(-result);
+        }
+        if (!error && (attr.flags & POSIX_SPAWN_RESETIDS) && (setegid(getgid()) || seteuid(getuid())))
             error = errno;
         if (!error && (attr.flags & POSIX_SPAWN_SETPGROUP) && setpgid(0, attr.pgroup))
             error = errno;
@@ -411,6 +430,35 @@ int posix_spawnattr_getflags(const posix_spawnattr_t* a, short* f) {
     if (!a || !f)
         return EINVAL;
     *f = a->flags;
+    return 0;
+}
+
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t* a, int policy) {
+    if (!a || !tunix::scheduling::valid_policy(policy))
+        return EINVAL;
+    a->sched_policy = uint8_t(policy);
+    return 0;
+}
+
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t* a, int* policy) {
+    if (!a || !policy)
+        return EINVAL;
+    *policy = a->sched_policy;
+    return 0;
+}
+
+int posix_spawnattr_setschedparam(posix_spawnattr_t* a, const sched_param* param) {
+    // SETSCHEDPARAM alone changes priority within the parent's policy.
+    if (!a || !param || param->sched_priority < 0 || param->sched_priority > TU_SCHED_RT_MAX)
+        return EINVAL;
+    a->sched_priority = uint8_t(param->sched_priority);
+    return 0;
+}
+
+int posix_spawnattr_getschedparam(const posix_spawnattr_t* a, sched_param* param) {
+    if (!a || !param)
+        return EINVAL;
+    param->sched_priority = a->sched_priority;
     return 0;
 }
 

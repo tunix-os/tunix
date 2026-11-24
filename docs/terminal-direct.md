@@ -69,7 +69,7 @@ Confirmed service detach makes its reservations reusable; uncertain detach
 retains inert server reservations. Prepared retirement pages on both sides make
 withdrawal allocation-free.
 
-The libc cache is per thread, indexed by the current 1024-descriptor limit. Failed
+The libc cache is per thread, indexed by the low 1,024 descriptor numbers. Failed
 enrollment is cached to avoid probing every nonterminal I/O. Normal open/dup,
 fork and terminal-control wrappers clear negative probes. Raw descriptor changes
 or another thread's updates can leave a negative cache on the mediated path;

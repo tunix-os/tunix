@@ -256,9 +256,10 @@ uint64_t after(uint64_t duration) {
 }
 
 static long poll_until(uintptr_t address, uint64_t count, uint64_t deadline, uintptr_t mask) {
-    if (count > vfs::max_descriptors)
+    auto& process = *user::current_task()->process;
+    if (count > user::descriptor_limit(*process.files))
         return -TU_EINVAL;
-    auto& space = *user::current_task()->process->space;
+    auto& space = *process.space;
     PollBuffer storage{unsigned(count)};
     auto* descriptors = storage.data;
     if (!descriptors)
@@ -306,7 +307,7 @@ long event_wait(uintptr_t address) {
     if (!user::copy_from(space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if ((request.version != 1 && request.version != 2) || request.bytes != sizeof(request) || request.flags ||
-        request.reserved || request.event_ready || request.count > vfs::max_descriptors)
+        request.reserved || request.event_ready || request.count > TUNIX_EVENT_MAX_FDS)
         return -TU_EINVAL;
 
     struct Lease {
@@ -368,7 +369,7 @@ long event_wait(uintptr_t address) {
 
 long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, uintptr_t time,
             bool precise, uintptr_t mask) {
-    if (count < 0 || unsigned(count) > vfs::max_descriptors)
+    if (count < 0 || unsigned(count) > TU_FDSET_MAX)
         return -TU_EINVAL;
     auto& space = *user::current_task()->process->space;
     uint64_t deadline = UINT64_MAX;
@@ -386,7 +387,7 @@ long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, 
                              : uint64_t(timeout.tv_sec) * 1000000000 + fraction);
     }
     // Only words covering nfds are accessed; bits at or above nfds are ignored.
-    constexpr unsigned words = (vfs::max_descriptors + 63) / 64;
+    constexpr unsigned words = (TU_FDSET_MAX + 63) / 64;
     uint64_t input[3][words]{}, output[3][words]{};
     const uintptr_t addresses[3]{reads, writes, exceptions};
     const size_t bytes = ((unsigned(count) + 63) / 64) * sizeof(uint64_t);

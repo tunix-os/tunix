@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "package_version": "6.6",
+  "name": "ncursesw",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz",
+    "sha256": "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "gcc",
+    "install"
+  ],
+  "dependencies": [
+    "ncurses"
+  ],
+  "configure_args": [
+    "--with-shared",
+    "--with-normal",
+    "--without-debug",
+    "--without-ada",
+    "--without-cxx",
+    "--without-cxx-binding",
+    "--without-tests",
+    "--without-progs",
+    "--with-termlib",
+    "--disable-stripping",
+    "--enable-widec",
+    "--disable-ext-colors",
+    "--disable-db-install",
+    "--without-versioned-syms",
+    "--enable-pc-files",
+    "--with-pkg-config-libdir=/usr/lib/pkgconfig",
+    "--disable-overwrite",
+    "--without-manpages"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/ncursesw/COPYING"
+    ]
+  ]
+}

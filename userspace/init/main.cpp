@@ -124,8 +124,8 @@ pid_t start_daemon_supervisor() {
     if (!child) {
         // This is an ordinary disk executable. It inherits the network context
         // but no signed-role credentials or service management descriptors.
-        for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
-            close(fd);
+        if (close_range(3, UINT32_MAX, 0))
+            _exit(1);
         const int input = open("/dev/null", O_RDONLY);
         if (input < 0 || setsid() < 0 || chdir("/") < 0 || dup2(input, STDIN_FILENO) < 0) {
             perror("init: runsvdir setup");
@@ -2010,8 +2010,8 @@ extern "C" int main(int argc, char** argv, char**) {
             const auto logger = fork();
             if (!logger) {
                 // Do not keep unrelated provider/supervision handles alive.
-                for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
-                    close(fd);
+                if (close_range(3, UINT32_MAX, 0))
+                    _exit(1);
                 char name[] = "dmesg", option[] = "--record";
                 char* arguments[]{name, option, log_path, nullptr};
                 execve("/recovery/bin/dmesg", arguments, nullptr);

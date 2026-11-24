@@ -141,10 +141,18 @@ extern "C" int main(int argc, char** argv, char** env) {
               ready = atoi(argv[4]);
     // The launcher passes exactly these handles; discard every unrelated inherited
     // descriptor before claiming physical authority (including the manager handle).
-    for (int fd = 3; fd < TU_OPEN_MAX; ++fd) {
-        if (fd != ticket && fd != scope && fd != stop && fd != ready) {
-            close(fd);
-        }
+    unsigned first = 3;
+    const int retained[]{ticket, scope, stop, ready};
+    for (;;) {
+        unsigned next = UINT32_MAX;
+        for (int fd : retained)
+            if (fd >= 3 && unsigned(fd) >= first && unsigned(fd) < next)
+                next = unsigned(fd);
+        if (first < next)
+            check(!close_range(first, next - 1, 0), "close inherited descriptors");
+        if (next == UINT32_MAX)
+            break;
+        first = next + 1;
     }
     edu::Device device;
     device.claim(ticket);

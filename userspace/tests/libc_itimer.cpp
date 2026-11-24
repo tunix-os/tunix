@@ -1,6 +1,7 @@
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <signal.h>
 #include <time.h>
 #include <poll.h>
@@ -68,6 +69,101 @@ void child_status(pid_t child, int signal = 0) {
     check(waitpid(child, &status, 0) == child &&
           (signal ? WIFSIGNALED(status) && WTERMSIG(status) == signal :
                     WIFEXITED(status) && !WEXITSTATUS(status)), "child result");
+}
+
+int limit_report;
+
+void cpu_limit_warning(int signo, siginfo_t* info, void*) {
+    const char outcome = signo == SIGXCPU && info->si_code == SI_KERNEL ? 'w' : '?';
+    if (write(limit_report, &outcome, 1) != 1)
+        _exit(104);
+}
+
+void* burn_cpu(void*) {
+    for (;;)
+        asm volatile("pause");
+}
+
+void cpu_limits() {
+    rlimit unlimited;
+    check(!getrlimit(RLIMIT_CPU, &unlimited) && unlimited.rlim_cur == RLIM_INFINITY &&
+          unlimited.rlim_max == RLIM_INFINITY, "initial CPU limits");
+
+    int reports[2];
+    check(!pipe(reports), "CPU limit report pipe");
+    auto child = fork();
+    check(child >= 0, "fork CPU limit fixture");
+    if (!child) {
+        close(reports[0]);
+        limit_report = reports[1];
+        const rlimit bad{4, 3}, finite{1, 3};
+        check(setrlimit(RLIMIT_CPU, &bad) == -1 && errno == EINVAL &&
+              setrlimit(RLIMIT_CPU, nullptr) == -1 && errno == EFAULT &&
+              !setrlimit(RLIMIT_CPU, &finite), "checked CPU limit mutation");
+        const auto inherited = fork();
+        check(inherited >= 0, "fork with active CPU limit");
+        if (!inherited) {
+            rlimit value;
+            check(!getrlimit(RLIMIT_CPU, &value) && value.rlim_cur == 1 && value.rlim_max == 3 &&
+                  !setrlimit(RLIMIT_CPU, &unlimited), "fork CPU limit inheritance and disarm");
+            _exit(0);
+        }
+        child_status(inherited);
+
+        check(!setuid(1234) && setrlimit(RLIMIT_CPU, &unlimited) == -1 && errno == EPERM,
+              "unprivileged cannot raise CPU hard limit");
+        struct sigaction action{};
+        action.sa_sigaction = cpu_limit_warning;
+        action.sa_flags = SA_SIGINFO;
+        check(!sigaction(SIGXCPU, &action, nullptr), "catch CPU warning");
+        const timespec sleep{1, 100000000};
+        check(!nanosleep(&sleep, nullptr), "parked process does not spend CPU budget");
+        check(write(limit_report, "p", 1) == 1, "report CPU limit after sleep");
+        alarm(8);
+        pthread_t worker;
+        check(!pthread_create(&worker, nullptr, burn_cpu, nullptr), "second CPU consumer");
+        burn_cpu(nullptr);
+    }
+    close(reports[1]);
+    char outcome;
+    check(read(reports[0], &outcome, 1) == 1 && outcome == 'p', "no warning during idle time");
+    unsigned warnings = 0;
+    while (read(reports[0], &outcome, 1) == 1) {
+        check(outcome == 'w', "SIGXCPU reports a kernel-generated warning");
+        ++warnings;
+    }
+    close(reports[0]);
+    child_status(child, SIGKILL);
+    check(warnings > 0, "warning before hard CPU limit killed the group");
+
+    child = fork();
+    check(child >= 0, "fork CPU limit exec fixture");
+    if (!child) {
+        const rlimit finite{1, RLIM_INFINITY};
+        check(!setrlimit(RLIMIT_CPU, &finite), "set CPU limit before exec");
+        const auto inherited = fork();
+        check(inherited >= 0, "fork finite CPU budget");
+        if (!inherited) {
+            while (clock() < CLOCKS_PER_SEC / 8)
+                asm volatile("pause");
+            execl("/bin/child", "child", "cpu-limit", static_cast<char*>(nullptr));
+            _exit(104);
+        }
+        child_status(inherited, SIGXCPU);
+        _exit(0);
+    }
+    child_status(child);
+
+    child = fork();
+    check(child >= 0, "fork already exhausted CPU budget");
+    if (!child) {
+        alarm(8);
+        const rlimit zero{0, 0};
+        check(!setrlimit(RLIMIT_CPU, &zero), "set zero CPU budget");
+        burn_cpu(nullptr);
+    }
+    child_status(child, SIGKILL);
+    puts("userspace: CPU limits, inheritance, idle accounting and signals passed");
 }
 
 void* thread_timer(void*) {
@@ -388,6 +484,7 @@ extern "C" void libc_itimer_tests() {
     object_timers();
     thread_notifications();
     cpu_timers();
+    cpu_limits();
     struct sigaction action{}, saved;
     action.sa_handler = handler;
     check(!sigaction(SIGALRM, &action, &saved), "install handler");

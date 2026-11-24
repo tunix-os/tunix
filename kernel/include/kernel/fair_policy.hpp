@@ -74,8 +74,10 @@ public:
     // defer subsequent fairness preemption; it never discounts charged service.
     bool begin(uint64_t now, FairTask*& task, uint64_t protection_ns = 0);
     bool stop(uint64_t now, FairStop disposition);
+    /// End fair accounting for a class change on the same active stack.
+    bool detach_current(FairTask& task, uint64_t now, int64_t& lag);
     bool retire(FairTask& task, uint64_t now);                // Off-CPU tasks only.
-    bool extract(FairTask& task, uint64_t now, int64_t& lag); // Ready migration only.
+    bool extract(FairTask& task, uint64_t now, int64_t& lag); // Off-CPU migration/class changes.
     bool reweight(FairTask& task, uint64_t now, uint32_t weight);
     bool request_length(FairTask& task, uint64_t now, uint64_t request_ns);
     bool observe(uint64_t now, FairDecision& decision);

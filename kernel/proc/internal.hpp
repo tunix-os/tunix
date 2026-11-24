@@ -7,6 +7,7 @@
 #include <kernel/xstate.hpp>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/fair_policy.hpp>
+#include <kernel/realtime_policy.hpp>
 #include <kernel/scheduler_peers.hpp>
 #include <kernel/shared_policy.hpp>
 
@@ -40,6 +41,19 @@ struct Thread {
 
         explicit FairTask(Thread* value) : thread(value) {}
     } fair;
+
+    struct RealtimeTask : sched::RealtimeEntity {
+        Thread* thread;
+
+        explicit RealtimeTask(Thread* value) : thread(value) {}
+    } realtime{this};
+    bool realtime_yield = false; ///< Published by the on-stack owner before an explicit yield.
+    Scheduling scheduling;
+    ObjectIndex priority_sources; ///< Thread lock, highest-priority contribution first.
+    unsigned priority_floor = 0; ///< Cached maximum for dispatch policy changes.
+    bool schedule_pending = false;
+    sched::RealtimeChange schedule_order = sched::RealtimeChange::policy_and_priority; ///< Thread lock.
+
 
     Thread* fair_previous = nullptr;
     unsigned fair_cpu = 0;

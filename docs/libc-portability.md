@@ -136,10 +136,34 @@ values. EOPNOTSUPP aliases ENOTSUP, and EDOM describes numeric-domain failures.
 reports immediately free allocator frames and excludes allocator-local caches.
 These are snapshots, not allocations or a Linux-style reclaimable-memory forecast.
 
+## Program execution and file locking
+
 `execl`, `execlp` and `execle` collect sentinel-terminated arguments into a bounded
 64-entry stack vector, then reuse execv/execvp/execve. execle reads the environment
 vector after the NULL sentinel. Existing combined argv/envp count/byte limits
 still apply; no new PATH search or credential-transition policy is introduced.
+
+`execvpe` shares `execvp`'s search through the caller's `PATH`. It supplies
+the explicit environment to the new image, including to `/bin/sh` when the
+existing executable-text fallback runs. Names with a slash bypass PATH lookup.
+The default search path is `/bin`. [GNU `execvpe` reference](https://raw.githubusercontent.com/bminor/glibc/master/posix/execvpe.c)
+
+`lockf` reuses process-owned `fcntl` range locks. Lengths are relative to the
+current file offset, with negative lengths extending backward and zero extending
+through EOF and future growth. `F_LOCK` uses the existing interruptible,
+cancellable blocking operation. `F_TEST` reports a competing lock as `EACCES`.
+The ext2 and FAT32 guests check conflict detection, ownership and offset
+preservation. [POSIX `lockf` reference](https://man7.org/linux/man-pages/man3/lockf.3p.html)
+
+`flock` supplies shared and exclusive advisory locks on regular files and
+directories. Each open file description owns its lock across `dup`, fork,
+exec and descriptor transfer. Explicit unlock or final descriptor/transfer
+release drops it. A contended mode conversion drops the current lock and
+then waits or returns `EWOULDBLOCK`. Byte-range locks have separate ownership.
+Both acquisition and unlock require the descriptor's `LOCK` right. Waits
+are interruptible and use demand-funded inode-local state. Open participants
+reuse that state across repeated operations. Final close and waiter retirement
+reclaim it. [Linux `flock` contract](https://www.man7.org/linux/man-pages/man2/flock.2.html)
 
 ## Filesystem observations
 

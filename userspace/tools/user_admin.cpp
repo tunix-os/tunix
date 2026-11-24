@@ -121,7 +121,7 @@ int user_admin_main(int argc, char** argv) {
     const char* value = getenv("TUNIX_USER_FD");
     char* end = nullptr;
     const long scope = value ? strtol(value, &end, 10) : -1;
-    if (!value || !*value || !end || *end || scope < 3 || scope >= TU_OPEN_MAX) {
+    if (!value || !*value || !end || *end || scope < 3 || scope > INT32_MAX) {
         fprintf(stderr, "%s: no inherited account-service connection scope\n", name);
         return 1;
     }

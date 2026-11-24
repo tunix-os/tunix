@@ -28,10 +28,11 @@ are rejected; this does not add a timezone database or locale framework.
 Sized CPU-mask operations describe userspace bit arrays, not a Linux ABI or new
 placement authority. Actual affinity still enforces Tunix's existing ceilings.
 
-The util-linux patch uses explicit-object synchronization, without an unrelated
-global sync. Advisory `flock` is not implemented: a requested file lock fails,
-and libuuid retains upstream's explicitly unsafe time-UUID fallback/status when
-it cannot serialize clock state. Random UUIDs use the existing random provider.
+The util-linux patch synchronizes the selected object. Its block-device locking
+path uses native storage edit sessions for exclusion. Libuuid retains its time-UUID
+fallback and status for unsynchronized clock state. Native applications can use
+[`flock`](libc-portability.md#program-execution-and-file-locking) on regular files and
+directories. Random UUIDs use the existing random provider.
 The build does not enable libmount, Linux hardware queries or unrelated tools.
 
 ## Validation

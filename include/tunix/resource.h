@@ -6,6 +6,8 @@
 // NPROC counts creation-UID tasks, including reserved/retiring tasks. The other
 // resources numbered 64+ are Tunix extensions, not POSIX resource numbers or RSS limits.
 enum tunix_resource {
+    TU_RLIMIT_CPU = 0, ///< Aggregate user and kernel CPU time, in seconds.
+    TU_RLIMIT_FSIZE = 1, ///< Maximum write boundary and file growth, in bytes.
     TU_RLIMIT_STACK = 3, // Main-stack growth limit, bytes; not a resident-RAM reservation.
     TU_RLIMIT_NPROC = 6,
     TU_RLIMIT_NOFILE = 7,

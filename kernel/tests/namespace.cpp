@@ -243,9 +243,9 @@ void namespace_mutation_test() {
         security::Credentials opener;
         opener.user.effective = 123;
         deferred.fail = true;
-        for (unsigned attempt = 0; attempt < max_descriptors + 1; ++attempt)
+        for (unsigned attempt = 0; attempt < TU_OPEN_MAX + 1; ++attempt)
             require(open(*files, a, "deferred", TU_O_RDONLY, &opener) == -TU_EINTR);
-        require(deferred.prepared == max_descriptors + 1 &&
+        require(deferred.prepared == TU_OPEN_MAX + 1 &&
                 deferred.released == deferred.prepared);
         deferred.fail = false;
         const auto prepared_fd = open(*files, a, "deferred", TU_O_RDONLY, &opener);

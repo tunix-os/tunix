@@ -1,0 +1,57 @@
+--- a/RichString.c
++++ b/RichString.c
+@@ -99,6 +99,16 @@
+    return written;
+ }
+ 
++/* wadd_wchnstr copies cells, so a zero-column mark needs the base's cchar_t. */
++static void RichString_addMark(CharType* base, wchar_t mark) {
++   for (size_t i = 1; i < ARRAYSIZE(base->chars); i++) {
++      if (!base->chars[i]) {
++         base->chars[i] = mark;
++         return;
++      }
++   }
++}
++
+ static inline int RichString_writeFromWide(RichString* this, int attrs, const char* data_c, int from, size_t len) {
+    if (len < 1)
+       return 0;
+@@ -113,11 +123,20 @@
+ 
+    size_t newLen = from + len;
+    RichString_setLen(this, newLen);
+-   for (size_t i = from, j = 0; i < newLen; i++, j++) {
+-      this->chptr[i] = (CharType) { .attr = attrs & 0xffffff, .chars = { (iswprint(data[j]) ? data[j] : L'\xFFFD') } };
+-   }
+-
+-   return (int)len;
++   size_t pos = from;
++   for (size_t j = 0; j < len; j++) {
++      wchar_t c = iswprint(data[j]) ? data[j] : L'\xFFFD';
++      if (wcwidth(c) == 0) {
++         if (pos > (size_t)from)
++            RichString_addMark(&this->chptr[pos - 1], c);
++         continue;
++      }
++      this->chptr[pos++] = (CharType) { .attr = attrs & 0xffffff, .chars = { c } };
++   }
++
++   if (pos != newLen)
++      RichString_setLen(this, pos);
++   return (int)(pos - from);
+ }
+ 
+ int RichString_appendnWideColumns(RichString* this, int attrs, const char* data_c, size_t len, int* columns) {
+@@ -137,6 +156,11 @@
+    for (size_t j = 0; j < len; j++) {
+       wchar_t c = iswprint(data[j]) ? data[j] : L'\xFFFD';
+       int cwidth = wcwidth(c);
++      if (cwidth == 0) {
++         if (pos > from)
++            RichString_addMark(&this->chptr[pos - 1], c);
++         continue;
++      }
+       if (cwidth > *columns)
+          break;
+ 

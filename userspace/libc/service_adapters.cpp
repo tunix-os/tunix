@@ -158,7 +158,7 @@ extern "C" int tunix_service_adapter_unregister(uint64_t identity) {
 namespace tunix::dispatch {
 Result loadable(int fd, void* output, const void* input, size_t bytes, bool writing) {
     if (!__atomic_load_n(&active_slots, __ATOMIC_ACQUIRE) || inside() ||
-        fd < 0 || fd >= TU_OPEN_MAX || !bytes || bytes > INT64_MAX)
+        fd < 0 || !bytes || bytes > INT64_MAX)
         return {};
     // A callback may use libc itself. Keep the frame and its code pin live
     // until it reports whether the operation was submitted.

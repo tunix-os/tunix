@@ -430,11 +430,9 @@ bool run(bool copied, bool shared) {
 }
 
 extern "C" int main(int argc, char** argv, char**) {
-    // This native demo needs only standard output/error from its caller. The
-    // shared ABI bound covers all inherited slots until enumeration is available.
-    for (int descriptor = 3; descriptor < TU_OPEN_MAX; ++descriptor) {
-        close(descriptor);
-    }
+    // This demo needs only the standard descriptors from its caller.
+    if (close_range(3, UINT32_MAX, 0))
+        return 1;
     bool copied = true, shared = true;
     if (argc == 2 && !strcmp(argv[1], "copied")) {
         shared = false;

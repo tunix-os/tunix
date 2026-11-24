@@ -295,6 +295,12 @@ extern "C" char* strsignal(int signal) {
     case SIGURG:
         message = "Urgent data";
         break;
+    case SIGXCPU:
+        message = "CPU time limit exceeded";
+        break;
+    case SIGXFSZ:
+        message = "File size limit exceeded";
+        break;
     case SIGWINCH:
         message = "Window size changed";
         break;

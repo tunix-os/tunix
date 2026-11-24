@@ -8,6 +8,8 @@
 #pragma once
 #include <stdint.h>
 
+#define TUNIX_EVENT_MAX_FDS 1024u
+
 /// Native v1 combined wait. event_address names an aligned readable shared u64;
 /// descriptors names count tunix_pollfd records. Deadline is absolute monotonic
 /// nanoseconds (UINT64_MAX = infinite, zero = inspect without waiting).

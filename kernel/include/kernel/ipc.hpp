@@ -83,7 +83,7 @@ long service_query(int descriptor, uintptr_t output);
 long service_provider(int descriptor, uint32_t role, user::Process*& result);
 vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
                        bool resizable, unsigned mode = 0600);
-long shared_resize(vfs::File&, size_t bytes);
+long shared_resize(vfs::File&, size_t bytes, vfs::FileSizeLimit&);
 long named_memory_open(uintptr_t name, unsigned flags, unsigned mode, bool semaphore,
                        unsigned value);
 long named_memory_unlink(uintptr_t name, bool semaphore);

@@ -1,7 +1,9 @@
+#include <tunix/scheduling.h>
 #include <net/if.h>
 #include <signal.h>
 #include <string.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
@@ -992,6 +994,13 @@ int close(int fd) {
     return call_cancel(TU_CLOSE, fd);
 }
 
+int close_range(unsigned first, unsigned last, int flags) {
+    const auto result = call(TU_CLOSE_RANGE, first, last, unsigned(flags));
+    if (!result)
+        __tunix_service_reset(-1);
+    return int(result);
+}
+
 int dup(int fd) {
     const auto result = call(TU_DUP, fd);
     if (result >= 0) __tunix_service_reset(int(result));
@@ -1012,9 +1021,15 @@ int tunix_fd_rights_limit(int fd, uint64_t rights) {
     return call(TU_FD_RIGHTS_LIMIT, fd, rights);
 }
 
+int flock(int fd, int operation) {
+    if (operation == TU_LOCK_SH || operation == TU_LOCK_EX)
+        return call_cancel(TU_FLOCK, fd, operation);
+    return call(TU_FLOCK, fd, operation);
+}
+
 int fcntl(int fd, int op, ...) {
-    static_assert(sizeof(flock) == sizeof(tunix_flock));
-    static_assert(__builtin_offsetof(flock, l_start) == __builtin_offsetof(tunix_flock, start));
+    static_assert(sizeof(struct flock) == sizeof(tunix_flock));
+    static_assert(__builtin_offsetof(struct flock, l_start) == __builtin_offsetof(tunix_flock, start));
     if (op == F_GETLK || op == F_SETLK || op == F_SETLKW) {
         va_list ap;
         va_start(ap, op);
@@ -1336,6 +1351,69 @@ int isatty(int fd) {
 
 int nanosleep(const timespec* p, timespec* r) {
     return call_cancel(TU_NANOSLEEP, pointer(p), pointer(r));
+}
+
+extern "C" int sched_get_priority_min(int policy) {
+    return int(call(TU_THREAD_SCHEDULE, TU_SCHED_MIN, uintptr_t(policy)));
+}
+
+extern "C" int sched_get_priority_max(int policy) {
+    return int(call(TU_THREAD_SCHEDULE, TU_SCHED_MAX, uintptr_t(policy)));
+}
+
+namespace {
+long schedule_process(pid_t pid, unsigned operation, tunix_thread_schedule& request) {
+    request.target.pid = pid;
+    return call(TU_THREAD_SCHEDULE, TU_SCHED_PROCESS | operation, pointer(&request));
+}
+}
+
+extern "C" int sched_getscheduler(pid_t pid) {
+    tunix_thread_schedule request{};
+    return schedule_process(pid, TU_SCHED_GET, request) ? -1 : request.parameters.policy;
+}
+
+extern "C" int sched_getparam(pid_t pid, sched_param* parameters) {
+    if (!parameters) {
+        errno = EINVAL;
+        return -1;
+    }
+    tunix_thread_schedule request{};
+    if (schedule_process(pid, TU_SCHED_GET, request))
+        return -1;
+    parameters->sched_priority = request.parameters.priority;
+    return 0;
+}
+
+extern "C" int sched_setscheduler(pid_t pid, int policy, const sched_param* parameters) {
+    if (!parameters) {
+        errno = EINVAL;
+        return -1;
+    }
+    tunix_thread_schedule request{{}, {policy, parameters->sched_priority}};
+    return int(schedule_process(pid, TU_SCHED_SET, request));
+}
+
+extern "C" int sched_setparam(pid_t pid, const sched_param* parameters) {
+    if (!parameters) {
+        errno = EINVAL;
+        return -1;
+    }
+    tunix_thread_schedule request{{}, {0, parameters->sched_priority}};
+    return int(schedule_process(pid, TU_SCHED_SET_PRIORITY, request));
+}
+
+extern "C" int sched_rr_get_interval(pid_t pid, timespec* interval) {
+    if (!interval) {
+        errno = EFAULT;
+        return -1;
+    }
+    tunix_thread_schedule request{};
+    const auto nanoseconds = schedule_process(pid, TU_SCHED_INTERVAL, request);
+    if (nanoseconds < 0)
+        return -1;
+    *interval = {nanoseconds / 1000000000, nanoseconds % 1000000000};
+    return 0;
 }
 
 int sched_yield() {

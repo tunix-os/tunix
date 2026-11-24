@@ -372,7 +372,7 @@ long sync_file(vfs::File& file, vfs::SyncIntent intent) {
     return result ? result : observed; // Observation never repairs a poisoned backend.
 }
 
-long truncate_file(vfs::File& file, uint64_t size) {
+long truncate_file(vfs::File& file, uint64_t size, vfs::FileSizeLimit& limit) {
     auto& s = state(*file.node);
     auto& node = cached(*file.node);
     Lock writer(node.writes);
@@ -382,6 +382,8 @@ long truncate_file(vfs::File& file, uint64_t size) {
         if (node.images)
             return -TU_ETXTBSY;
     }
+    if (!limit.allow_growth(node.disk.size, size))
+        return -TU_EFBIG;
     // The surviving boundary frame receives a transactional replacement of its
     // bytes and sector ownership. Only pages entirely beyond EOF retire.
     bool resident_boundary;
@@ -623,7 +625,7 @@ struct WriteScratch {
 
 // A null transfer reserves blocks through the same inode and cache publication path.
 long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint64_t offset,
-                    int64_t* final) {
+                    int64_t* final, vfs::FileSizeLimit* allocation_limit = nullptr) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::ext2_write, bytes);
     auto& s = state(*file.node);
     auto& node = cached(*file.node);
@@ -635,8 +637,12 @@ long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint
     }
     if (offset == UINT64_MAX)
         offset = node.disk.size; // Append reservation spans this entire call.
+    if (transfer && !transfer->file_size.limit_write(offset, bytes))
+        return -TU_EFBIG;
     const uint64_t limit = transfer ? INT64_MAX : s.volume().max_file_size();
     if (offset > limit || bytes > limit - offset)
+        return -TU_EFBIG;
+    if (allocation_limit && !allocation_limit->allow_growth(node.disk.size, offset + bytes))
         return -TU_EFBIG;
     WriteScratch session(s);
     if (!session.operation)
@@ -755,8 +761,8 @@ long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint
     return done ? long(done) : error;
 }
 
-long allocate_file(vfs::File& file, uint64_t offset, uint64_t length) {
-    return write_transfer(file, nullptr, length, offset, nullptr);
+long allocate_file(vfs::File& file, uint64_t offset, uint64_t length, vfs::FileSizeLimit& limit) {
+    return write_transfer(file, nullptr, length, offset, nullptr, &limit);
 }
 
 long write_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t offset) {

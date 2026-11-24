@@ -314,7 +314,10 @@ Shared conditions use a metadata lock, waiter count and 64-bit change sequence
 instead of pointers to another process's waiter stack. They permit spurious
 wakeups and require the application to obey POSIX dynamic mutex binding. Shared
 condition waits require a shared mutex, release it only after enrollment and
-reacquire it before returning, including on timeout. Kernel TIDs distinguish
+reacquire it before returning, including on timeout. Both condition modes
+resolve a pending deferred cancellation before removing the waiter. A canceled
+waiter passes on a concurrent notification before reacquiring the mutex and
+running cleanup. The completion check uses the libc TCB. Kernel TIDs distinguish
 owners across fork; the TCB supplies the identity without a syscall on acquisition.
 Mappings and object lifetime remain the application's responsibility. Exiting while
 holding a nonrobust shared lock does not recover it automatically. Quiescence is

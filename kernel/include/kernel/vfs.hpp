@@ -8,6 +8,7 @@
 #include <kernel/credentials.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
+#include <kernel/fd_table.hpp>
 
 namespace kernel::ipc { struct EventDomain; }
 
@@ -90,14 +91,35 @@ struct Filesystem {
     bool entry_identity = false; ///< Ordinary dirents report canonical backing inode and type.
 };
 
-/**
- * Backends see kernel staging buffers and a checked transfer adapter, never a
- * raw user address. Future RPC backends can replace operations behind a file.
- */
+/// Submission-time file size ceiling, checked under the backend write reservation.
+struct FileSizeLimit {
+    uint64_t ceiling = UINT64_MAX;
+    bool exceeded = false; ///< The caller posts SIGXFSZ after backend locks are released.
+
+    bool allow_growth(uint64_t previous, uint64_t next) {
+        exceeded = next > ceiling && next > previous;
+        return !exceeded;
+    }
+
+    bool limit_write(uint64_t offset, size_t& bytes) {
+        if (!bytes || ceiling == UINT64_MAX)
+            return true;
+        if (offset >= ceiling) {
+            exceeded = true;
+            return false;
+        }
+        if (bytes > ceiling - offset)
+            bytes = size_t(ceiling - offset);
+        return true;
+    }
+};
+
+/// Checked transfer adapter between backend staging buffers and caller storage.
 struct Transfer {
     void* context;
     bool (*out)(void*, size_t, const void*, size_t);
     bool (*in)(void*, size_t, void*, size_t);
+    FileSizeLimit file_size{};
 };
 
 struct Operations {
@@ -117,7 +139,7 @@ struct Operations {
     void (*close_last)(File&) = nullptr;
     bool mandatory_cloexec = false;
     long (*open)(File&, unsigned) = nullptr;
-    long (*truncate)(File&, uint64_t) = nullptr;
+    long (*truncate)(File&, uint64_t, FileSizeLimit&) = nullptr;
     /// Data intent may persist extra packed metadata; it must include size/allocation.
     long (*sync)(File&, SyncIntent) = nullptr;
     long (*read_at)(File&, Transfer&, size_t, uint64_t) = nullptr;
@@ -137,7 +159,7 @@ struct Operations {
     /// Best-effort byte-range prefetch; caller holds a read-authorized file pin.
     void (*prefetch)(File&, uint64_t offset, uint64_t length) = nullptr;
     /// Reserve storage and extend EOF if needed, preserving existing bytes and position.
-    long (*allocate)(File&, uint64_t offset, uint64_t length) = nullptr;
+    long (*allocate)(File&, uint64_t offset, uint64_t length, FileSizeLimit&) = nullptr;
     /// Append atomically at EOF without modifying the open description's cursor.
     long (*append_at_end)(File&, Transfer&, size_t) = nullptr;
 };
@@ -146,6 +168,10 @@ struct File {
     unsigned references = 1;
     uint64_t slots = 0; ///< Descriptor and admitted-transfer owners; bit 63 closes admission.
     bool close_notified = false;
+    bool flock_participating = false; ///< Atomic sticky last-slot notification request.
+    bool flock_attached = false; ///< Retains inode lock state until the final slot closes.
+    uint8_t flock_mode = 0; ///< Protected by the inode's flock shard.
+    unsigned flock_waiters = 0; ///< Conflict callers that may still be parked on this description.
 
     bool closing() const {
         return __atomic_load_n(&slots, __ATOMIC_ACQUIRE) >> 63;
@@ -169,15 +195,9 @@ struct File {
     void* context = nullptr;
 };
 
-constexpr unsigned initial_descriptors = 32;
-constexpr unsigned max_descriptors = TU_OPEN_MAX;
-
-struct Descriptor {
-    File* file = nullptr;
-    uint64_t rights = 0;
-    bool close_on_exec = false;
-    bool reserved = false; ///< Unpublished multi-FD creation; excluded from fork.
-};
+using DescriptorTree = DescriptorBranch<DescriptorBranch<DescriptorBranch<DescriptorLeaf>>>;
+constexpr unsigned initial_descriptors = DescriptorLeaf::span;
+constexpr unsigned max_descriptors = DescriptorTree::span;
 
 struct Files {
     thread::Mutex enrollment_gate;
@@ -187,17 +207,39 @@ struct Files {
     unsigned references = 1;
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     SpinLock lock;               ///< Lookup/publication only; never held across backend calls.
-    Descriptor initial[initial_descriptors]{};
-    // Slot addresses stay stable through growth. The table lock protects both
-    // the directory and slot contents; no slot reference escapes that lock.
-    struct Segments {
-        Descriptor* pages[max_descriptors / initial_descriptors]{};
+    // Ordinary processes never need to allocate a branch for stdio and small FD sets.
+    DescriptorLeaf initial;
+    DescriptorTree overflow;
 
-        Descriptor& operator[](unsigned index) {
-            return pages[index / initial_descriptors][index % initial_descriptors];
+    /// Nullable storage lookup. A reserved slot has no published File.
+    Descriptor* slot(unsigned index) {
+        if (index < initial_descriptors)
+            return initial.slot(index);
+        return index < max_descriptors ? overflow.slot(index) : nullptr;
+    }
+
+    Descriptor* lookup(unsigned index) {
+        auto* entry = slot(index);
+        return entry && entry->file ? entry : nullptr;
+    }
+
+    void set(unsigned index, Descriptor entry) {
+        if (index < initial_descriptors)
+            initial.set(index, entry);
+        else
+            overflow.set(index, entry);
+    }
+
+    /// Returns max_descriptors when there is no match.
+    unsigned find(unsigned first, bool occupied) const {
+        if (first < initial_descriptors) {
+            const unsigned match = initial.find(first, occupied);
+            if (match < initial_descriptors)
+                return match;
+            first = initial_descriptors;
         }
-    } entries{{initial}};
-    unsigned capacity = initial_descriptors; ///< Grows under lock, never shrinks.
+        return first < max_descriptors ? overflow.find(first, occupied) : max_descriptors;
+    }
 };
 
 /**
@@ -231,6 +273,7 @@ Files* copy_files(Files& source);
 void retain(Files& files);
 void release(Files* files);
 bool attach_console(Files& files, MountNamespace* space = nullptr);
+/// Requires an unpublished table or a single-task exec after unsharing CLONE_FILES.
 void close_exec(Files& files);
 /**
  * Check authority and pin in the same table transaction. A successful pin
@@ -282,6 +325,8 @@ long open(Files& files, const Path& base, const char* path, unsigned flags,
           unsigned mode = 0666, unsigned mask = 0022, bool secure = false,
           MountNamespace* space = nullptr);
 long close(Files& files, int descriptor);
+/// Ignore vacant slots and close each live descriptor in the inclusive range.
+void close_range(Files&, unsigned first, unsigned last);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec,
                bool fcntl_minimum = false);
 long fcntl(Files& files, int fd, int command, uint64_t value);

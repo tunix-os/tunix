@@ -391,7 +391,9 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->capabilities = 1ull << TU_DEVICE_PIT;
         }
     }
-    if (!reserve_user_process(*p)) {
+    if (!reserve_user_process(*p) ||
+        (p->resource_limits.cpu.current != TU_RLIM_INFINITY &&
+         set_cpu_limit(*p, p->resource_limits.cpu, true))) {
         put(*p);
         return nullptr;
     }
@@ -1305,6 +1307,7 @@ void reap_task(Task& task) {
             task.next->previous = task.previous;
     }
     retire_cpu_timer_watch(thread::cpu_timer_watch(*task.thread));
+    retire_priority_mutexes(task);
     if (!thread::reap(*task.thread))
         debug::panic("user", "retired task not reclaimable");
     robust_retire(task, *p.space);
@@ -1326,6 +1329,7 @@ void reap_task(Task& task) {
         debug::panic("init", "PID 1 exited");
     retire_aio(p);
     retire_posix_timers(p);
+    retire_cpu_limit(p);
     retire_signal_queues(p);
     retire_interval_timer(p);
     p.charge.retire();
@@ -1541,6 +1545,8 @@ void put(Process& process) {
             debug::panic("user", "invalid process release");
         if (old != 1)
             return;
+        if (p->cpu_limit_clock)
+            retire_cpu_limit(*p); // Failed admission before the first task starts.
         if (p->space)
             release_owned_space(*p->space);
         release_actions(p->actions);
@@ -1584,16 +1590,18 @@ long enter_fs_context(FsContext& replacement) {
 }
 
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls) {
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling) {
     auto& caller = *current_task();
     auto& parent = *caller.process;
     if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE))
         return -TU_EAGAIN;
     constexpr uint64_t allowed = 255 | TU_CLONE_VM | TU_CLONE_FILES | TU_CLONE_SIGHAND |
                                  TU_CLONE_THREAD | TU_CLONE_SETTLS | TU_CLONE_PARENT_SETTID |
-                                 TU_CLONE_CHILD_CLEARTID | TU_CLONE_CHILD_SETTID | TU_CLONE_NEWNS;
+                                 TU_CLONE_CHILD_CLEARTID | TU_CLONE_CHILD_SETTID | TU_CLONE_NEWNS |
+                                 TU_CLONE_SCHED;
     const bool same_process = flags & TU_CLONE_THREAD;
     if ((flags & ~allowed) || ((flags & TU_CLONE_NEWNS) && same_process) ||
+        ((flags & TU_CLONE_SCHED) && !same_process) ||
         (same_process &&
          ((flags & (TU_CLONE_VM | TU_CLONE_SIGHAND)) != (TU_CLONE_VM | TU_CLONE_SIGHAND) ||
           (flags & 255))) ||
@@ -1601,6 +1609,18 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         ((flags & TU_CLONE_VM) && (!valid_range(stack - 1, 1) || (stack & 15))) ||
         ((flags & TU_CLONE_SETTLS) && !valid_range(tls, 1)))
         return -TU_EINVAL;
+    thread::Scheduling schedule;
+    if (flags & TU_CLONE_SCHED) {
+        tunix_sched_param parameters{};
+        if (!copy_from(*parent.space, &parameters, scheduling, sizeof(parameters)))
+            return -TU_EFAULT;
+        if (const auto error = decode_schedule(parameters, schedule))
+            return error;
+        if (schedule.priority && !may_administer_machine(parent))
+            return -TU_EPERM;
+    } else if (const auto error = thread::get_scheduling(*caller.thread, schedule))
+        return error;
+
     if (((flags & TU_CLONE_PARENT_SETTID) && (parent_tid & 3)) ||
         ((flags & (TU_CLONE_CHILD_SETTID | TU_CLONE_CHILD_CLEARTID)) && (child_tid & 3)))
         return -TU_EINVAL;
@@ -1680,6 +1700,15 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             remove_process(*child);
         parent.image_lock.unlock();
         return creation_error == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
+    }
+    if (schedule.priority) {
+        if (const auto error = thread::set_scheduling(*task->thread, schedule)) {
+            discard_task(*task);
+            if (!same_process)
+                remove_process(*child);
+            parent.image_lock.unlock();
+            return error;
+        }
     }
     if (flags & TU_CLONE_SETTLS)
         task->thread->machine.fs_base = tls;
@@ -2072,6 +2101,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         release_files(old_files);
     }
     auto* old = p.space;
+    retire_priority_mutexes(task);
     robust_retire(task, *old);
     if (task.clear_tid) {
         if (store_word(*old, task.clear_tid, 0))

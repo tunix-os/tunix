@@ -1,7 +1,9 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <tunix/robust_mutex.h>
+#include <tunix/priority_mutex.h>
 #include "wait_internal.hpp"
+#include "thread_internal.hpp"
 extern "C" uint32_t __tunix_thread_tid();
 
 namespace {
@@ -32,7 +34,10 @@ __thread RobustThread robust_thread;
 using TryRobustUnlock = int (*)(uint64_t*, uintptr_t*, uint64_t, uint64_t);
 TryRobustUnlock try_robust_unlock;
 constexpr unsigned robust_attribute = 1u << 8;
-constexpr unsigned shared_kind = 1u << 8;
+constexpr unsigned shared_kind = TU_PMUTEX_SHARED;
+constexpr unsigned protocol_shift = 9, protocol_mask = 3u << protocol_shift;
+constexpr unsigned ceiling_shift = 11, ceiling_mask = 127u << ceiling_shift;
+
 
 struct CondWaiter {
     CondWaiter *previous = nullptr, *next = nullptr;
@@ -209,14 +214,82 @@ int robust_release(RobustMutex& mutex) {
     return int(-result);
 }
 
+bool protect_mutex(const RobustMutex& mutex) {
+    return mutex.kind & TU_PMUTEX_PROTECT;
+}
+
+bool priority_mutex(const RobustMutex& mutex) {
+    return mutex.kind & (TU_PMUTEX_PROTECT | TU_PMUTEX_INHERIT);
+}
+
+unsigned protect_ceiling(uint64_t word) {
+    return unsigned((word & TU_PMUTEX_CEILING) >> TU_PMUTEX_CEILING_SHIFT);
+}
+
+long priority_call(RobustMutex& mutex, unsigned operation, uint64_t value = 0) {
+    return tunix_syscall6(TU_PRIORITY_MUTEX, operation, uintptr_t(&mutex.node.state),
+                          mutex.kind, value, 0, 0);
+}
+
+int priority_acquire(RobustMutex& mutex, unsigned operation, const timespec* timeout,
+                    clockid_t clock) {
+    auto& word = mutex.node.state;
+    for (;;) {
+        auto observed = __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+        auto result = priority_call(mutex, operation, observed);
+        if (result == -EBUSY && operation == TU_PMUTEX_LOCK && (mutex.kind & TU_PMUTEX_INHERIT)) {
+            const auto flags = mutex.kind | (clock == CLOCK_REALTIME ? TU_PMUTEX_REALTIME : 0);
+            result = tunix_syscall6(TU_PRIORITY_MUTEX, TU_PMUTEX_WAIT_INHERIT, uintptr_t(&word),
+                                    flags, 0, uintptr_t(timeout), 0);
+        }
+        if (result > 0 || result == -EOWNERDEAD) {
+            mutex.depth = result > 0 ? unsigned(result) : 1;
+            return result == -EOWNERDEAD ? EOWNERDEAD : 0;
+        }
+        if (result == -EAGAIN || result == -EINTR)
+            continue; // Retry the same absolute deadline after a race or signal.
+        if (result != -EBUSY || operation == TU_PMUTEX_TRYLOCK)
+            return result == -EOVERFLOW ? EAGAIN : int(-result);
+        if (!(observed & TU_PMUTEX_OWNER))
+            continue;
+        if (!(observed & TU_ROBUST_WAITERS)) {
+            brief_wait(low_word(&word), uint32_t(observed), WaitKind::lock);
+            if (!__atomic_compare_exchange_n(&word, &observed, observed | TU_ROBUST_WAITERS, false,
+                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                continue;
+            observed |= TU_ROBUST_WAITERS;
+        }
+        const int error = park64(&word, observed, timeout, mutex.kind & shared_kind, clock);
+        if (error && error != EINTR && error != EAGAIN)
+            return error;
+    }
+}
+
+int priority_release(RobustMutex& mutex) {
+    const auto result = priority_call(mutex, TU_PMUTEX_UNLOCK);
+    if (result > 0)
+        mutex.depth = unsigned(result);
+    return result < 0 ? int(-result) : 0;
+}
+
+unsigned attr_ceiling(const Attribute& attr) {
+    const auto value = (unsigned(attr.option) & ceiling_mask) >> ceiling_shift;
+    return value ? value : unsigned(TU_SCHED_RT_MIN);
+}
+
 int mutex_acquire(pthread_mutex_t* public_mutex, bool try_only, const timespec* timeout,
                   clockid_t clock = CLOCK_MONOTONIC) {
     if (!public_mutex)
         return EINVAL;
     auto& m = object<Mutex>(public_mutex);
     const auto kind = mutex_kind(m);
-    if (is_robust(kind))
-        return robust_acquire(object<RobustMutex>(public_mutex), try_only, timeout, clock);
+    if (is_robust(kind)) {
+        auto& robust = object<RobustMutex>(public_mutex);
+        if (priority_mutex(robust))
+            return priority_acquire(robust, try_only ? TU_PMUTEX_TRYLOCK : TU_PMUTEX_LOCK,
+                                   timeout, clock);
+        return robust_acquire(robust, try_only, timeout, clock);
+    }
     if (kind > PTHREAD_MUTEX_RECURSIVE)
         return EINVAL;
     const auto self = kind ? identity(m.shared) : 0;
@@ -265,6 +338,17 @@ void remove(Condition& c, CondWaiter& w) {
         c.binding = nullptr;
 }
 
+void notify_private_locked(Condition& condition, bool broadcast) {
+    for (auto* waiter = condition.head; waiter; waiter = waiter->next) {
+        if (load(&waiter->notified))
+            continue;
+        __atomic_store_n(&waiter->notified, 1, __ATOMIC_RELEASE);
+        wake(&waiter->notified);
+        if (!broadcast)
+            break;
+    }
+}
+
 int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* timeout,
                           clockid_t clock) {
     const auto& basic = object<Mutex>(mutex);
@@ -294,14 +378,16 @@ int shared_condition_wait(Condition& c, pthread_mutex_t* mutex, const timespec* 
             break;
     }
     c.lock.lock(true);
-    if (__atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) != sequence)
-        error = 0;
+    const bool notified = __atomic_load_n(&c.sequence, __ATOMIC_ACQUIRE) != sequence;
+    const bool canceled = error == ECANCELED || tunix::thread::cancellation_point(0) < 0;
     --c.waiters;
+    if (canceled && notified && c.waiters)
+        wake(low_word(&c.sequence), 1, true);
     c.lock.unlock(true);
     const auto acquired = mutex_acquire(mutex, false, nullptr);
-    if (error == ECANCELED)
+    if (canceled)
         pthread_exit(PTHREAD_CANCELED);
-    return acquired ? acquired : error;
+    return acquired ? acquired : notified ? 0 : error;
 }
 
 int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const timespec* timeout,
@@ -314,7 +400,7 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
     const auto kind = mutex_kind(m);
     const bool robust = is_robust(kind);
     const auto& recovery = object<RobustMutex>(mutex);
-    if ((robust ? recovery.kind & ~shared_kind : kind) == PTHREAD_MUTEX_RECURSIVE &&
+    if ((robust ? recovery.kind & TU_PMUTEX_TYPE : kind) == PTHREAD_MUTEX_RECURSIVE &&
         (robust ? recovery.depth : m.depth) != 1)
         return EINVAL;
     if (c.shared)
@@ -347,15 +433,19 @@ int condition_wait(pthread_cond_t* public_cond, pthread_mutex_t* mutex, const ti
             break;
     }
     c.lock.lock();
-    // Notification and timeout arbitrate while the stack node remains pinned.
-    // The signaler completes its wake syscall before releasing this lock.
-    error = load(&waiter.notified) ? 0 : error;
+    // A signal can win the futex wake while cancellation is already pending.
+    // Resolve both before removing the stack registration. If cancellation
+    // wins, pass the notification to another waiter under the same lock.
+    const bool notified = load(&waiter.notified);
+    const bool canceled = error == ECANCELED || tunix::thread::cancellation_point(0) < 0;
     remove(c, waiter);
+    if (canceled && notified)
+        notify_private_locked(c, false);
     c.lock.unlock();
     const int acquired = mutex_acquire(mutex, false, nullptr);
-    if (error == ECANCELED)
+    if (canceled)
         pthread_exit(PTHREAD_CANCELED);
-    return acquired ? acquired : error;
+    return acquired ? acquired : notified ? 0 : error;
 }
 
 struct OnceFrame {
@@ -587,8 +677,19 @@ int pthread_mutex_init(pthread_mutex_t* m, const pthread_mutexattr_t* a) {
     *m = {};
     if (a) {
         const auto& attributes = object<const Attribute>(a);
-        const auto kind = attributes.option & ~robust_attribute;
-        if (attributes.option & robust_attribute) {
+        const auto kind = attributes.option & TU_PMUTEX_TYPE;
+        const auto protocol = (unsigned(attributes.option) & protocol_mask) >> protocol_shift;
+        if (protocol == PTHREAD_PRIO_PROTECT || protocol == PTHREAD_PRIO_INHERIT) {
+            if (tunix_syscall6(TU_THREAD_SCHEDULE, TU_SCHED_MAX, SCHED_FIFO, 0, 0, 0, 0) < 0)
+                return ENOTSUP;
+            auto& mutex = object<RobustMutex>(m);
+            const bool protect = protocol == PTHREAD_PRIO_PROTECT;
+            const auto ceiling = protect ? attr_ceiling(attributes) : 0;
+            mutex.node.state = TU_ROBUST_TAG | (uint64_t(ceiling) << TU_PMUTEX_CEILING_SHIFT);
+            mutex.kind = kind | (attributes.shared ? shared_kind : 0) |
+                         (protect ? TU_PMUTEX_PROTECT : TU_PMUTEX_INHERIT) |
+                         (attributes.option & robust_attribute ? TU_PMUTEX_ROBUST : 0);
+        } else if (attributes.option & robust_attribute) {
             auto& mutex = object<RobustMutex>(m);
             mutex.node.state = TU_ROBUST_TAG;
             mutex.kind = kind | (attributes.shared ? shared_kind : 0);
@@ -607,8 +708,10 @@ int pthread_mutex_destroy(pthread_mutex_t* m) {
     auto& normal = object<Mutex>(m);
     const auto kind = mutex_kind(normal);
     if (is_robust(kind)) {
-        auto& state = object<RobustMutex>(m).node.state;
-        if (__atomic_load_n(&state, __ATOMIC_RELAXED) & TU_ROBUST_OWNER)
+        auto& mutex = object<RobustMutex>(m);
+        auto& state = mutex.node.state;
+        const auto owner_mask = priority_mutex(mutex) ? TU_PMUTEX_OWNER : TU_ROBUST_OWNER;
+        if (__atomic_load_n(&state, __ATOMIC_RELAXED) & owner_mask)
             return EBUSY;
         __atomic_store_n(&state, uint64_t(destroyed) << 32, __ATOMIC_RELAXED);
         return 0;
@@ -634,8 +737,10 @@ int pthread_mutex_unlock(pthread_mutex_t* public_mutex) {
         return EINVAL;
     auto& m = object<Mutex>(public_mutex);
     const auto kind = mutex_kind(m);
-    if (is_robust(kind))
-        return robust_release(object<RobustMutex>(public_mutex));
+    if (is_robust(kind)) {
+        auto& robust = object<RobustMutex>(public_mutex);
+        return priority_mutex(robust) ? priority_release(robust) : robust_release(robust);
+    }
     if (kind > PTHREAD_MUTEX_RECURSIVE)
         return EINVAL;
     if (kind) {
@@ -651,10 +756,47 @@ int pthread_mutex_unlock(pthread_mutex_t* public_mutex) {
     return 0;
 }
 
-int pthread_mutex_consistent(pthread_mutex_t* mutex) {
-    if (!mutex || !is_robust(mutex_kind(object<Mutex>(mutex))) || !robust_thread.owner)
+int pthread_mutex_getprioceiling(const pthread_mutex_t* mutex, int* priority) {
+    if (!mutex || !priority || !is_robust(mutex_kind(object<const Mutex>(mutex))))
         return EINVAL;
-    auto& state = object<RobustMutex>(mutex).node.state;
+    const auto& protected_mutex = object<const RobustMutex>(mutex);
+    if (!protect_mutex(protected_mutex))
+        return EINVAL;
+    *priority = int(protect_ceiling(__atomic_load_n(&protected_mutex.node.state, __ATOMIC_ACQUIRE)));
+    return 0;
+}
+
+int pthread_mutex_setprioceiling(pthread_mutex_t* mutex, int priority, int* previous) {
+    if (!mutex || !previous || priority < TU_SCHED_RT_MIN || priority > TU_SCHED_RT_MAX ||
+        !is_robust(mutex_kind(object<Mutex>(mutex))))
+        return EINVAL;
+    auto& protected_mutex = object<RobustMutex>(mutex);
+    if (!protect_mutex(protected_mutex))
+        return EINVAL;
+    if (const auto error = priority_acquire(protected_mutex, TU_PMUTEX_LOCK_FOR_UPDATE, nullptr,
+                                           CLOCK_MONOTONIC))
+        return error;
+    const auto old = priority_call(protected_mutex, TU_PMUTEX_SET_CEILING, unsigned(priority));
+    if (old < 0) {
+        priority_release(protected_mutex);
+        return int(-old);
+    }
+    const auto depth = unsigned(uint64_t(old) >> TU_PMUTEX_RESULT_SHIFT);
+    if (depth)
+        protected_mutex.depth = depth;
+    *previous = int(unsigned(old) & ((1u << TU_PMUTEX_RESULT_SHIFT) - 1));
+    return 0;
+}
+
+int pthread_mutex_consistent(pthread_mutex_t* mutex) {
+    if (!mutex || !is_robust(mutex_kind(object<Mutex>(mutex))))
+        return EINVAL;
+    auto& robust = object<RobustMutex>(mutex);
+    if (priority_mutex(robust))
+        return int(-priority_call(robust, TU_PMUTEX_CONSISTENT));
+    if (!robust_thread.owner)
+        return EINVAL;
+    auto& state = robust.node.state;
     const auto value = __atomic_load_n(&state, __ATOMIC_RELAXED);
     if (!(value & TU_ROBUST_DIED) || (value & TU_ROBUST_OWNER) != robust_thread.owner)
         return EINVAL;
@@ -728,14 +870,7 @@ static int notify(pthread_cond_t* public_cond, bool broadcast) {
             wake(low_word(&c.sequence), broadcast ? all : 1, true);
         }
     } else if (!error) {
-        for (auto* w = c.head; w; w = w->next) {
-            if (load(&w->notified))
-                continue;
-            __atomic_store_n(&w->notified, 1, __ATOMIC_RELEASE);
-            wake(&w->notified);
-            if (!broadcast)
-                break;
-        }
+        notify_private_locked(c, broadcast);
     }
     c.lock.unlock(c.shared);
     return error;
@@ -871,14 +1006,14 @@ int pthread_mutexattr_settype(pthread_mutexattr_t* a, int value) {
     if (!a || object<Attribute>(a).magic != mutex_attr || value < 0 || value > 2)
         return EINVAL;
     auto& type = object<Attribute>(a).option;
-    type = (type & robust_attribute) | value;
+    type = (type & ~TU_PMUTEX_TYPE) | value;
     return 0;
 }
 
 int pthread_mutexattr_gettype(const pthread_mutexattr_t* a, int* out) {
     if (!a || !out || object<const Attribute>(a).magic != mutex_attr)
         return EINVAL;
-    *out = object<const Attribute>(a).option & ~robust_attribute;
+    *out = object<const Attribute>(a).option & TU_PMUTEX_TYPE;
     return 0;
 }
 
@@ -903,15 +1038,36 @@ int pthread_mutexattr_getrobust(const pthread_mutexattr_t* a, int* out) {
 int pthread_mutexattr_setprotocol(pthread_mutexattr_t* a, int value) {
     if (!a || object<Attribute>(a).magic != mutex_attr)
         return EINVAL;
-    return value == PTHREAD_PRIO_NONE                                       ? 0
-           : value == PTHREAD_PRIO_INHERIT || value == PTHREAD_PRIO_PROTECT ? ENOTSUP
-                                                                            : EINVAL;
+    if (value != PTHREAD_PRIO_NONE && value != PTHREAD_PRIO_PROTECT && value != PTHREAD_PRIO_INHERIT)
+        return EINVAL;
+    if (value != PTHREAD_PRIO_NONE &&
+        tunix_syscall6(TU_THREAD_SCHEDULE, TU_SCHED_MAX, SCHED_FIFO, 0, 0, 0, 0) < 0)
+        return ENOTSUP;
+    auto& option = object<Attribute>(a).option;
+    option = (option & ~protocol_mask) | (unsigned(value) << protocol_shift);
+    return 0;
 }
 
 int pthread_mutexattr_getprotocol(const pthread_mutexattr_t* a, int* out) {
     if (!a || !out || object<const Attribute>(a).magic != mutex_attr)
         return EINVAL;
-    *out = PTHREAD_PRIO_NONE;
+    *out = int((unsigned(object<const Attribute>(a).option) & protocol_mask) >> protocol_shift);
+    return 0;
+}
+
+int pthread_mutexattr_setprioceiling(pthread_mutexattr_t* a, int priority) {
+    if (!a || object<Attribute>(a).magic != mutex_attr ||
+        priority < TU_SCHED_RT_MIN || priority > TU_SCHED_RT_MAX)
+        return EINVAL;
+    auto& option = object<Attribute>(a).option;
+    option = (option & ~ceiling_mask) | (unsigned(priority) << ceiling_shift);
+    return 0;
+}
+
+int pthread_mutexattr_getprioceiling(const pthread_mutexattr_t* a, int* priority) {
+    if (!a || !priority || object<const Attribute>(a).magic != mutex_attr)
+        return EINVAL;
+    *priority = int(attr_ceiling(object<const Attribute>(a)));
     return 0;
 }
 

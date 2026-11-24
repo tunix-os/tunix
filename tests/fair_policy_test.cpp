@@ -115,6 +115,27 @@ void remote_arrival_and_sole_runner() {
     assert(failed_arrival.stop(200, FairStop::retired));
 }
 
+void running_class_change() {
+    FairPolicy policy;
+    FairTask runner, peer;
+    assert(runner.initialize(1, 1024, 1000) && peer.initialize(2, 1024, 1000));
+    assert(policy.admit(runner, 0) && policy.admit(peer, 0));
+    FairTask* current;
+    assert(policy.begin(0, current) && current == &runner);
+    int64_t lag = 0;
+    assert(!policy.detach_current(peer, 200, lag) && policy.current() == &runner);
+    assert(policy.detach_current(runner, 200, lag) && lag < 0);
+    assert(!policy.current() && !runner.owner() && runner.account().remaining() == 800);
+    assert(policy.accounted() == 1 && policy.ready() == 1);
+
+    assert(policy.admit(runner, 500, lag));
+    int64_t restored = 0;
+    assert(policy.lag(runner, restored) && restored == lag);
+    assert(runner.account().remaining() == 800 && policy.accounted() == 2);
+    assert(policy.begin(500, current) && current == &peer);
+    assert(policy.stop(500, FairStop::retired) && policy.retire(runner, 500));
+}
+
 void migration_and_failure() {
     FairPolicy source, destination;
     FairTask a, b, peer;
@@ -133,6 +154,27 @@ void migration_and_failure() {
     assert(a.account().remaining() == budget && a.account().remainder() == carry);
     assert(!source.wake(a, 100) && !source.retire(a, 100));
     assert(destination.retire(a, 100) && destination.retire(peer, 100) && source.retire(b, 100));
+}
+
+void extract_sleepers() {
+    FairPolicy policy;
+    FairTask a, b;
+    assert(a.initialize(1, 1024, 1000) && b.initialize(2, 1024, 1000));
+    assert(policy.admit(a, 0) && policy.admit(b, 0));
+    FairTask* running;
+    assert(policy.begin(0, running) && running == &a);
+    assert(policy.stop(250, FairStop::blocked) && a.state() == FairState::delayed);
+    int64_t debt, saved;
+    assert(policy.lag(a, debt) && debt < 0);
+    assert(policy.extract(a, 250, saved) && saved == debt && !a.owner());
+    assert(policy.admit(a, 250, saved));
+    assert(policy.begin(250, running) && running == &b);
+    assert(policy.stop(500, FairStop::ready));
+    assert(policy.begin(500, running) && running == &a);
+    assert(policy.stop(750, FairStop::blocked) && a.state() == FairState::delayed);
+    assert(policy.begin(750, running) && running == &b);
+    assert(policy.extract(a, 1500, saved) && saved == 0 && !a.owner());
+    assert(policy.stop(1500, FairStop::retired));
 }
 
 void weighted_service() {
@@ -435,7 +477,9 @@ int main(int argc, char** argv) {
         return oracle();
     lifecycle();
     remote_arrival_and_sole_runner();
+    running_class_change();
     migration_and_failure();
+    extract_sleepers();
     weighted_service();
     protected_dispatch();
     protected_arrival_storm();

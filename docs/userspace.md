@@ -268,6 +268,8 @@ count. Tunix accepts a request priority delta of zero.
 | Interface | Contract |
 | --- | --- |
 | `getpid`, `getppid`, `gettid` | Process identity, current parent, and unique thread identity |
+| `pthread_getschedparam`, `pthread_setschedparam`, `pthread_setschedprio` | Read or change a same-process thread's base policy and priority |
+| `sched_getscheduler`, `sched_setscheduler`, `sched_getparam`, `sched_setparam`, `sched_rr_get_interval` | Query or change scheduling by process ID. PID zero selects the calling thread |
 | `fork` | Separate COW space; parent receives PID, child receives zero; only calling thread survives |
 | `clone` | Supported resource-sharing subset; new stack and optional TLS/TID stores |
 | `_exit`, `_Exit`, `exit` | Process-wide termination; `exit` invokes registered atexit callbacks first |
@@ -289,11 +291,49 @@ count. Tunix accepts a request priority delta of zero.
 | `nanosleep`, `sched_yield` | Interruptible sleep with remaining time; explicit scheduling yield |
 | `read`, `write`, `close`, `dup`, `dup2`, `fcntl` | Bootstrap console descriptors; F_GETFD/F_SETFD/CLOEXEC |
 
+The CPU-local scheduler implements `SCHED_OTHER` at priority zero and
+`SCHED_FIFO`/`SCHED_RR` at priorities 1 through 99. Explicit realtime grants
+require machine-administration authority, including explicit pthread creation
+and spawn attributes. Fork and default pthread creation inherit the caller's
+base scheduling parameters. Explicit pthread parameters apply before the child
+runs, and successful exec retains the calling thread's parameters. The libc
+reaper starts with ordinary scheduling. See [scheduler policy](scheduler-plan.md)
+for bandwidth and migration behavior.
+
+A positive PID identifies the process leader. Cross-process queries require
+matching credentials or machine-administration authority, and cross-process
+changes require machine-administration authority. Capability mode limits
+process queries to the caller's own process. Quantum queries report the RR
+interval, the ordinary base request, or zero for FIFO. Use
+`sysconf(_SC_PRIORITY_SCHEDULING)` and `sysconf(_SC_THREAD_PRIORITY_SCHEDULING)`
+to discover fixed-priority scheduling on the running profile.
+
+On the CPU-local scheduler, `PTHREAD_PRIO_PROTECT` implements priority ceilings
+for private and shared mutexes, including recursive and robust mutexes. Making
+a new ceiling grant requires machine-administration authority. The caller's
+base priority must fit the ceiling. The ceiling setter takes a maintenance lock,
+which permits updating a ceiling below the caller's base priority. Acquisition
+and release use a checked state transition and a task-owned kernel record.
+The final unlock withdraws the temporary priority contribution. Owner exit or
+exec also withdraws it and marks robust mutexes recoverable. Each held record
+charges metadata and backing residency against the task-resource budget.
+
+`PTHREAD_PRIO_INHERIT` uses the same checked ownership records for private
+and shared mutexes. A blocked waiter donates its effective priority through
+the owner and any further priority-inherit waits. Live reprioritization
+updates the chain, and admission rejects cycles with `EDEADLK`. Handoff
+selects the highest-priority waiter, with FIFO ordering for ties. Locking an
+inheritance mutex is available to ordinary callers. Donated priority comes
+from the waiting thread's scheduler state, and robust owner exit uses the
+same recovery contract as priority protection.
+
 Clone accepts CLONE_VM, CLONE_FILES, CLONE_SIGHAND, CLONE_THREAD, CLONE_SETTLS,
 PARENT_SETTID, CHILD_SETTID, and CHILD_CLEARTID. Thread creation requires VM and
 SIGHAND sharing and exit signal 0. Separate-process clone requires SIGCHLD and
 does not accept SIGHAND sharing. Other flags/combinations are rejected. Active
 signal frames propagate through fork, but not onto a new shared-VM thread stack.
+Native same-process clone also accepts `TU_CLONE_SCHED` with a
+`tunix_sched_param` pointer in the sixth syscall argument.
 On thread exit, clear-child-TID publishes zero with an aligned atomic release store only after
 the task has retired, kernel thread storage is reaped, and its shadow mapping is
 released; it then wakes futex joiners. The completion word must remain writable
@@ -517,12 +557,12 @@ TLS and key values, removes vanished runtime mappings, re-registers completion,
 and resets helper/lock bookkeeping. Exec replaces this state with the new image.
 Libc also coordinates atexit/atfork state and repairs unfinished once
 initializers owned by vanished threads. Pthread lifecycle calls and this fork
-wrapper are not async-signal-safe. Scheduling-policy attributes and mutex priority
-inheritance/ceiling protocols remain unsupported.
+wrapper are not async-signal-safe. See [process and thread interfaces](#process-and-thread-interfaces)
+for scheduling attributes and the mutex priority protocols.
 
-Robust mutexes support private storage and process-shared SHM. A thread registers
-its owner identity and held-list head on first use. Warm uncontended lock and
-unlock run in userspace. The protected unlock helper lets the kernel recognize
+Ordinary robust mutexes support private storage and process-shared SHM. A thread
+registers its owner identity and held-list head on first use. Warm uncontended
+lock and unlock run in userspace. The protected unlock helper lets the kernel recognize
 a committed unlock interrupted before the thread clears its pending marker.
 Contended release uses a checked syscall that retains the futex key across
 handoff. Contenders reuse the qualified short-wait and futex policy.
@@ -598,9 +638,8 @@ is not a hardware performance benchmark or a general allocator telemetry API.
 Current wait policy and validation are in [synchronization](synchronization.md);
 selected bring-up evidence is in [historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
 
-Remaining synchronization work includes priority inheritance and ceiling
-protocols and futex requeue. New libc state with
-locks must participate in the fork transaction and child repair.
+Futex requeue remains future work. New libc state with locks must participate
+in the fork transaction and child repair.
 
 ## VM and loader follow-up work
 
@@ -780,7 +819,7 @@ CET, PKRU, signal-entry rights and the full enabled xstate mask are unchanged.
 
 ## Task resource limits and usage
 
-`getrlimit`/`setrlimit` implement `RLIMIT_NPROC`, `RLIMIT_NOFILE`,
+`getrlimit`/`setrlimit` implement `RLIMIT_NPROC`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`,
 `RLIMIT_SIGPENDING` and native
 `RLIMIT_TUNIX_THREADS`, `RLIMIT_TUNIX_TASK_BYTES`, `RLIMIT_TUNIX_UID_TASK_BYTES`.
 NPROC counts tasks charged to their **creation UID**, across processes, including
@@ -788,13 +827,24 @@ reservations and retirement; changing credentials affects future creations and
 does not transfer existing charges. This is an explicit native policy, not Linux
 credential-accounting compatibility. Root also obeys admission limits. Root may
 raise hard limits; other callers may only lower them. Soft/hard limits inherit
-through fork and survive exec. Lowering a limit never kills existing tasks.
+through fork and survive exec. Lowering a task admission limit preserves existing tasks.
 Threads includes internal pthread helpers; applications should leave headroom.
 
 `RLIMIT_NOFILE` constrains newly allocated descriptor numbers and supplies
 `sysconf(_SC_OPEN_MAX)`. Existing descriptors remain usable above a lowered
 limit. Each process applies its own limit even when sharing the descriptor
 table. The current table still caps descriptor numbers at 1023.
+
+`RLIMIT_FSIZE` sets a byte ceiling for regular-file writes and file growth.
+Regular writes, vectored writes and AIO accept the prefix below the ceiling.
+A nonempty write starting at or above the ceiling returns `EFBIG` and raises
+`SIGXFSZ`. Append checks its actual EOF while holding the filesystem's existing
+write reservation. `ftruncate` and `posix_fallocate` reject growth past the
+ceiling before changing file size or allocation. Shrinking remains possible
+above a lowered limit. `ftruncate` on a shared-memory descriptor applies the
+same growth check. Synchronous calls signal the invoking thread. AIO snapshots
+the submitter's limit, reports the result through its completion record and
+signals the submitting process. [Linux write behavior](https://raw.githubusercontent.com/torvalds/linux/master/fs/read_write.c)
 
 Task byte charges cover requested kernel Task/Thread objects, 96-KiB kernel
 ordinary/shadow stacks, xstate pages, three managed-allocation metadata frames,
@@ -1286,6 +1336,30 @@ clock and reuses the remaining CPU budget on resume. The scheduler uses a flag
 check for an unwatched owner. Thread retirement freezes the final sample and
 stops future accrual. Retained timer IDs report a disarmed timer and rearm
 returns `ESRCH`.
+
+### Process CPU limits
+
+`getrlimit(RLIMIT_CPU)` and `setrlimit(RLIMIT_CPU)` report and set limits in
+whole CPU seconds. Limits default to `RLIM_INFINITY`. The budget counts user
+and kernel execution across the process's threads. Fork inherits the configured
+limits with zero accrued CPU time. Exec preserves the limits and accrued time.
+Raising the hard limit requires effective UID zero, as for the other limits.
+
+At the soft limit Tunix sends process-directed `SIGXCPU` with `SI_KERNEL`.
+The configured limit stays stable. Continued execution can generate one
+more warning per additional CPU second, with coalescing for pending signals.
+At the hard limit Tunix sends `SIGKILL`, including when the two limits coincide.
+Zero is an immediate threshold. A limit already claimed by the timer worker
+may be delivered during a concurrent replacement. Delivery latency depends on
+accounting and scheduling. See the [Linux enforcement reference](https://raw.githubusercontent.com/torvalds/linux/master/kernel/time/posix-cpu-timers.c).
+
+A finite limit shares the process CPU clock's existing worker and next-deadline
+projection with POSIX timers. Unwatched processes retain the scheduler's
+existing flag check. The first finite limit can allocate an accounted clock
+watch and may return `ENOMEM`; a failed set leaves the previous limits in place.
+`test-userspace` checks idle time, concurrent CPU consumption, fork/exec,
+privilege changes, default and caught warnings, and process-wide hard-limit
+termination.
 
 Timers, message queues and asynchronous file I/O share a private
 `SIGEV_THREAD` delivery queue. The

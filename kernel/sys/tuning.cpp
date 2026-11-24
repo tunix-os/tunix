@@ -7,6 +7,7 @@
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
+#include <kernel/vfs.hpp>
 #include <tunix/abi.h>
 
 namespace kernel::tuning {
@@ -112,6 +113,8 @@ Setting settings[] = {
     {"vm.cache_dirty", "pages", 0, UINT32_MAX, 0, 0, false},
     {"vm.cache_reads", "requests", 0, UINT64_MAX, 0, 0, false},
     {"vm.cache_writes", "requests", 0, UINT64_MAX, 0, 0, false},
+    {"fs.nr_open", "descriptors", 64, vfs::max_descriptors, vfs::max_descriptors,
+     vfs::max_descriptors},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;

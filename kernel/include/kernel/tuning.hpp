@@ -98,6 +98,7 @@ enum Key : unsigned {
     cache_dirty,
     cache_reads,
     cache_writes,
+    descriptor_ceiling,
 
     count
 };

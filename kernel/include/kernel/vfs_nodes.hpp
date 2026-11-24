@@ -14,6 +14,7 @@ namespace kernel::vfs {
 struct Directory;
 struct Filesystem;
 struct Operations;
+struct WholeFileLocks;
 class MountTopology;
 
 /**
@@ -140,6 +141,7 @@ struct Node {
     void* fifo_state = nullptr;  ///< Active named pipe; protected by the inode metadata mutex.
     uint16_t record_channel = 0; ///< One-based wait channel while an advisory lock is contended.
     uint16_t record_head = 0; ///< One-based advisory range index, protected by the record-lock gate.
+    WholeFileLocks* whole_file_locks = nullptr; ///< Inode-local flock ownership and wait state.
     local_socket::Socket* local_socket = nullptr; ///< Weak live binding, guarded by the socket inode shard.
 };
 

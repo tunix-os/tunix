@@ -26,7 +26,19 @@
 #define _SC_AIO_MAX 18
 #define _SC_AIO_LISTIO_MAX 19
 #define _SC_AIO_PRIO_DELTA_MAX 20
+#define _SC_PRIORITY_SCHEDULING 21
+#define _SC_THREAD_PRIORITY_SCHEDULING 22
+#define _SC_THREAD_PRIO_PROTECT 23
+#define _SC_THREAD_ROBUST_PRIO_PROTECT 24
+#define _SC_THREAD_PRIO_INHERIT 25
+#define _SC_THREAD_ROBUST_PRIO_INHERIT 26
 #define _POSIX_ASYNCHRONOUS_IO 0
+#define _POSIX_PRIORITY_SCHEDULING 0
+#define _POSIX_THREAD_PRIORITY_SCHEDULING 0
+#define _POSIX_THREAD_PRIO_PROTECT 0
+#define _POSIX_THREAD_ROBUST_PRIO_PROTECT 0
+#define _POSIX_THREAD_PRIO_INHERIT 0
+#define _POSIX_THREAD_ROBUST_PRIO_INHERIT 0
 #define _POSIX_VDISABLE 0
 #define _PC_NAME_MAX 1
 #define _PC_PATH_MAX 2
@@ -45,6 +57,11 @@
 #define W_OK 2
 #define R_OK 4
 
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -57,6 +74,10 @@ long fpathconf(int, int);
 extern char** environ;
 int execv(const char*, char* const[]);
 int execvp(const char*, char* const[]);
+/// Search the caller's PATH and install the supplied environment in the new image.
+int execvpe(const char*, char* const[], char* const[]);
+/// Control process-owned record locks relative to the current file offset.
+int lockf(int, int, off_t);
 /** Sentinel-terminated exec lists; native argument/byte limits still apply.
  * execle takes an environment vector immediately after the NULL sentinel. */
 int execl(const char*, const char*, ...);

@@ -1,4 +1,5 @@
 #include <kernel/record_locks.hpp>
+#include <kernel/whole_file_lock.hpp>
 #include <kernel/event_set.hpp>
 #include <kernel/random.hpp>
 #include <kernel/pty.hpp>
@@ -83,15 +84,15 @@ constexpr unsigned busybox_names_count = 0;
 #endif
 constexpr unsigned fd_directory = base_nodes + busybox_names_count + 7;
 
-// Slot names are immutable across processes. The caller's table supplies the
-// live identity on every lookup and again at descriptor publication.
+// The caller's table supplies the live identity on lookup and publication.
+// Keep common aliases cheap and allocate other names only while a path owns them.
 struct SlotName {
     Node node;
     Dentry entry;
     char name[12];
 };
 
-constinit SlotName fd_names[max_descriptors]{};
+constinit SlotName fd_names[initial_descriptors]{};
 constinit Node nodes[fd_directory + 4]{};
 constinit Dentry dentries[fd_directory + 4]{};
 Mount root_mount{}, dev_mount{};
@@ -141,7 +142,9 @@ void drop_slot(File* file) {
         if (!state || (state >> 63)) {
             debug::panic("vfs", "invalid descriptor slot ownership");
         }
-        const auto next = state == 1 && file->operations->close_last ? 1ull << 63 : state - 1;
+        const bool final_notification = state == 1 && (file->operations->close_last ||
+            __atomic_load_n(&file->flock_participating, __ATOMIC_ACQUIRE));
+        const auto next = final_notification ? 1ull << 63 : state - 1;
         if (__atomic_compare_exchange_n(&file->slots, &state, next, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
             return;
@@ -317,6 +320,50 @@ constexpr Operations make_tty_ops(bool alias) {
 constexpr Operations tty_device_ops = make_tty_ops(false);
 constexpr Operations tty_alias_ops = make_tty_ops(true);
 
+void format_fd_name(unsigned slot, char* name) {
+    unsigned digits = 1;
+    for (unsigned n = slot; n >= 10; n /= 10)
+        ++digits;
+    name[digits] = '\0';
+    do {
+        name[--digits] = char('0' + slot % 10);
+        slot /= 10;
+    } while (digits);
+}
+
+constexpr uint64_t fd_inode(unsigned slot) {
+    return 12000 + uint64_t(slot);
+}
+
+void initialize_fd_name(SlotName& alias, unsigned slot) {
+    format_fd_name(slot, alias.name);
+    alias.node = {&dev_mount, fd_inode(slot), TU_S_IFCHR | 0666, slot, nullptr, 0, &directory_ops};
+    alias.entry = {alias.name, &dentries[fd_directory], &alias.node};
+}
+
+long fd_alias_path(unsigned slot, Path& result) {
+    if (slot < initial_descriptors) {
+        result = Path(&fd_names[slot].entry);
+        return 0;
+    }
+    auto* alias = make<SlotName>();
+    if (!alias)
+        return -TU_ENOMEM;
+    initialize_fd_name(*alias, slot);
+    // The dentry's initial node reference owns the allocation. Path retirement
+    // drops the node after reading its ancestry, so the dentry hook is a no-op.
+    alias->entry.destroy = [](Dentry*) {};
+    alias->node.destroy = [](Node* node) {
+        auto* storage = reinterpret_cast<SlotName*>(node); // First member.
+        storage->~SlotName();
+        memory::deallocate(storage);
+    };
+    retain(dev_mount);
+    retain(*alias->entry.parent);
+    result = Path::adopt(&alias->entry);
+    return 0;
+}
+
 Dentry* follow_mount(Dentry* entry) {
     return entry->mounted ? entry->mounted->root : entry;
 }
@@ -335,22 +382,22 @@ long immutable_lookup(Dentry& directory, const char* name, Path& result) {
         while (*name) {
             if (*name < '0' || *name > '9')
                 return -TU_ENOENT;
-            slot = slot * 10 + unsigned(*name++ - '0');
-            if (slot >= max_descriptors)
+            const auto digit = unsigned(*name++ - '0');
+            if (slot > (unsigned(max_descriptors) - 1 - digit) / 10)
                 return -TU_ENOENT;
+            slot = slot * 10 + digit;
         }
         auto* files = user::current_files();
         if (!files)
             return -TU_ENOENT;
         {
             LockedIrq guard(files->lock);
-            if (slot >= files->capacity || !files->entries[slot].file)
+            if (!files->lookup(slot))
                 return -TU_ENOENT;
         }
         // Only the name is returned. Replacing the caller's old Path may release
         // a backing mount, so do it after dropping the descriptor-table lock.
-        result = Path(&fd_names[slot].entry);
-        return 0;
+        return fd_alias_path(slot, result);
     }
     for (auto& entry : dentries)
         if (entry.name && &entry != &directory && entry.parent == &directory &&
@@ -388,18 +435,18 @@ long immutable_entry(File& file, int64_t index, tunix_dirent& output) {
         if (!files)
             return 0;
         LockedIrq guard(files->lock);
-        for (auto slot = index - 2; slot < files->capacity; ++slot) {
-            if (!files->entries[slot].file)
-                continue;
-            output = {};
-            output.d_ino = fd_names[slot].node.inode;
-            output.d_off = slot + 3;
-            output.d_reclen = sizeof(output);
-            output.d_type = TU_S_IFCHR >> 12;
-            __builtin_memcpy(output.d_name, fd_names[slot].name, sizeof(fd_names[slot].name));
-            return 1;
-        }
-        return 0;
+        if (uint64_t(index - 2) >= max_descriptors)
+            return 0;
+        const auto slot = files->find(unsigned(index - 2), true);
+        if (slot == max_descriptors)
+            return 0;
+        output = {};
+        output.d_ino = fd_inode(slot);
+        output.d_off = slot + 3;
+        output.d_reclen = sizeof(output);
+        output.d_type = TU_S_IFCHR >> 12;
+        format_fd_name(slot, output.d_name);
+        return 1;
     }
     Path child;
     const char* name;
@@ -466,71 +513,88 @@ const Device devices[] = {
     {"urandom", 1, 9, &random::operations, base_nodes + busybox_names_count + 1},
     {"ptmx", 5, 2, &terminal::pty::master_operations, base_nodes + busybox_names_count + 2}};
 
-// Allocate only missing segments, outside the table lock. Racing growers may
-// publish first; their slots are never moved or overwritten. A failed preparation
-// publishes nothing and leaves all references and reserved descriptors unchanged.
-long reserve(Files& files, unsigned needed) {
-    if (needed > max_descriptors)
-        return -TU_EMFILE;
-    unsigned first;
-    const unsigned last = (needed + initial_descriptors - 1) / initial_descriptors;
+// Prepare only the missing path to a slot. Published branches never move.
+template<class Child>
+long prepare_slot(Files& files, DescriptorBranch<Child>& parent, unsigned index) {
+    auto& published = parent.children[index / Child::span];
+    Child* child;
     {
         LockedIrq guard(files.lock);
-        if (files.capacity >= needed)
-            return 0;
-        first = files.capacity / initial_descriptors;
+        child = published;
     }
-    Descriptor* prepared[max_descriptors / initial_descriptors]{};
-    bool failed = false;
-    for (unsigned i = first; i < last; ++i) {
-        prepared[i] = static_cast<Descriptor*>(memory::allocate(
-            sizeof(Descriptor) * initial_descriptors, alignof(Descriptor)));
-        if (!prepared[i]) {
-            failed = true;
-            break;
+    if (!child) {
+        auto* candidate = make<Child>();
+        {
+            LockedIrq guard(files.lock);
+            if (!published && candidate) {
+                published = candidate;
+                candidate = nullptr;
+            }
+            child = published;
         }
-        for (unsigned j = 0; j < initial_descriptors; ++j)
-            new (prepared[i] + j) Descriptor{};
+        memory::deallocate(candidate);
+        if (!child)
+            return -TU_ENOMEM;
     }
-    if (!failed) {
-        LockedIrq guard(files.lock);
-        for (unsigned i = files.capacity / initial_descriptors; i < last; ++i) {
-            files.entries.pages[i] = prepared[i];
-            prepared[i] = nullptr;
+    if constexpr (Child::span != DescriptorLeaf::span)
+        return prepare_slot(files, *child, index % Child::span);
+    return 0;
+}
+
+template<class Child>
+void release_branches(DescriptorBranch<Child>& parent) {
+    for (auto* child : parent.children) {
+        if (!child)
+            continue;
+        if constexpr (Child::span != DescriptorLeaf::span)
+            release_branches(*child);
+        memory::deallocate(child);
+    }
+}
+
+// Reserve the lowest requested free slots as one transaction. Copyout and
+// memory allocation stay outside the table lock. Incoming SCM_RIGHTS can use
+// the available prefix when the caller has reached its resource limit.
+long reserve_slots(Files& files, unsigned count, Reservation& result, bool partial) {
+    const auto limit = user::descriptor_limit(files);
+    for (;;) {
+        unsigned missing;
+        {
+            LockedIrq guard(files.lock);
+            unsigned found = 0, first = 0;
+            while (found < count) {
+                first = files.find(first, false);
+                if (first >= limit || !files.slot(first))
+                    break;
+                result.slots[found++] = int(first++);
+            }
+            if (found == count || first >= limit) {
+                if (!partial && found != count)
+                    return -TU_EMFILE;
+                for (unsigned i = 0; i < found; ++i)
+                    files.set(result.slots[i], {.reserved = true});
+                result.count = found;
+                return 0;
+            }
+            missing = first;
         }
-        if (files.capacity < last * initial_descriptors)
-            files.capacity = last * initial_descriptors;
+        if (const auto error = prepare_slot(files, files.overflow, missing))
+            return error;
     }
-    for (auto* page : prepared)
-        memory::deallocate(page);
-    return failed ? -TU_ENOMEM : 0;
 }
 
 long install(Files& files, File* file, bool cloexec) {
-    const auto limit = user::descriptor_limit(files);
-    for (;;) {
-        unsigned needed;
-        {
-            LockedIrq guard(files.lock);
-            const auto end = files.capacity < limit ? files.capacity : limit;
-            for (unsigned i = 0; i < end; ++i) {
-                if (files.entries[i].file || files.entries[i].reserved)
-                    continue;
-                if (!add_slot(*file)) {
-                    return -TU_EBADF;
-                }
-                files.entries[i] = {file, TU_RIGHT_ALL,
-                                    cloexec || file->operations->mandatory_cloexec};
-                return i;
-            }
-            if (files.capacity >= limit)
-                return -TU_EMFILE;
-            needed = files.capacity + 1;
-        }
-        const auto error = reserve(files, needed);
-        if (error)
-            return error;
+    Reservation reservation{};
+    if (const auto error = reserve_slots(files, 1, reservation, false))
+        return error;
+    LockedIrq guard(files.lock);
+    const auto fd = reservation.slots[0];
+    if (!add_slot(*file)) {
+        files.set(fd, {});
+        return -TU_EBADF;
     }
+    files.set(fd, {file, TU_RIGHT_ALL, cloexec || file->operations->mandatory_cloexec});
+    return fd;
 }
 }
 
@@ -563,16 +627,8 @@ bool initialize() {
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
     }
     directory_node(fd_directory, "fd", 2, dev_mount, 11000);
-    for (unsigned i = 0; i < max_descriptors; ++i) {
-        auto& slot = fd_names[i];
-        unsigned digits = 1;
-        for (unsigned n = i; n >= 10; n /= 10)
-            ++digits;
-        for (unsigned n = i; digits; n /= 10)
-            slot.name[--digits] = char('0' + n % 10);
-        slot.node = {&dev_mount, 12000 + i, TU_S_IFCHR | 0666, i, nullptr, 0, &directory_ops};
-        slot.entry = {slot.name, &dentries[fd_directory], &slot.node};
-    }
+    for (unsigned i = 0; i < initial_descriptors; ++i)
+        initialize_fd_name(fd_names[i], i);
     constexpr const char* aliases[]{"stdin", "stdout", "stderr"};
     constexpr const char* targets[]{"fd/0", "fd/1", "fd/2"};
     for (unsigned i = 0; i < 3; ++i) {
@@ -1038,28 +1094,45 @@ Files* copy_files(Files& source) {
     auto* result = create_files();
     if (!result)
         return nullptr;
+    unsigned cursor = initial_descriptors;
     for (;;) {
-        unsigned needed;
+        unsigned missing = max_descriptors;
         {
             LockedIrq guard(source.lock);
-            needed = source.capacity;
-            if (result->capacity >= needed) {
-                for (unsigned i = 0; i < needed; ++i) {
-                    result->entries[i] =
-                        source.entries[i].reserved ? Descriptor{} : source.entries[i];
-                    if (result->entries[i].file) {
-                        copy_slot(*result->entries[i].file);
-                        retain_file(*result->entries[i].file);
+            for (auto i = source.find(cursor, true); i < max_descriptors;
+                 i = source.find(i + initial_descriptors - i % initial_descriptors, true)) {
+                if (!result->slot(i)) {
+                    missing = i;
+                    break;
+                }
+            }
+            if (missing == max_descriptors) {
+                // A new leaf can have appeared below the preparation cursor.
+                // Verify backing and take all owning references in one snapshot.
+                for (auto i = source.find(initial_descriptors, true); i < max_descriptors;
+                     i = source.find(i + initial_descriptors - i % initial_descriptors, true)) {
+                    if (!result->slot(i)) {
+                        missing = i;
+                        break;
                     }
                 }
-                return result;
+                if (missing == max_descriptors) {
+                    for (auto i = source.find(0, true); i < max_descriptors;
+                         i = source.find(i + 1, true)) {
+                        const auto entry = *source.lookup(i);
+                        copy_slot(*entry.file);
+                        retain_file(*entry.file);
+                        result->set(i, entry);
+                    }
+                    return result;
+                }
             }
         }
-        // Source growth can race preparation; retry the snapshot under its lock.
-        if (reserve(*result, needed)) {
+        if (prepare_slot(*result, result->overflow, missing)) {
             release(result);
             return nullptr;
         }
+        cursor = missing + initial_descriptors - missing % initial_descriptors;
     }
 }
 
@@ -1072,7 +1145,10 @@ void put(File* file) {
         return;
     }
     if (file->closing() && !__atomic_exchange_n(&file->close_notified, true, __ATOMIC_ACQ_REL)) {
-        file->operations->close_last(*file);
+        if (__atomic_load_n(&file->flock_participating, __ATOMIC_ACQUIRE))
+            whole_file_lock_close(*file);
+        if (file->operations->close_last)
+            file->operations->close_last(*file);
     }
     if (__atomic_sub_fetch(&file->references, 1u, __ATOMIC_ACQ_REL)) {
         return;
@@ -1087,12 +1163,12 @@ void release(Files* files) {
     if (!files || __atomic_sub_fetch(&files->references, 1u, __ATOMIC_ACQ_REL))
         return;
     ipc::event_table_release(*files);
-    for (unsigned i = 0; i < files->capacity; ++i) {
-        drop_slot(files->entries[i].file);
-        put(files->entries[i].file);
+    for (auto fd = files->find(0, true); fd < max_descriptors; fd = files->find(fd + 1, true)) {
+        auto* file = files->lookup(fd)->file;
+        drop_slot(file);
+        put(file);
     }
-    for (unsigned i = 1; i < files->capacity / initial_descriptors; ++i)
-        memory::deallocate(files->entries.pages[i]);
+    release_branches(files->overflow);
     memory::deallocate(files);
 }
 
@@ -1117,52 +1193,15 @@ bool attach_console(Files& files, MountNamespace* space) {
 }
 
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer) {
-    int slots[2];
-    const auto limit = user::descriptor_limit(files);
-    for (;;) {
-        unsigned found = 0, needed;
-        {
-            LockedIrq guard(files.lock);
-            const auto end = files.capacity < limit ? files.capacity : limit;
-            for (unsigned i = 0; i < end && found < 2; ++i)
-                if (!files.entries[i].file && !files.entries[i].reserved)
-                    slots[found++] = int(i);
-            if (found == 2) {
-                for (auto slot : slots)
-                    files.entries[slot].reserved = true;
-                break;
-            }
-            if (files.capacity >= limit)
-                return -TU_EMFILE;
-            needed = files.capacity + 1;
-        }
-        const auto error = reserve(files, needed);
-        if (error)
-            return error;
-    }
-    bool copied = transfer.out(transfer.context, 0, slots, sizeof(slots));
-    {
-        LockedIrq guard(files.lock);
-        if (copied) {
-            const bool first_added = add_slot(first);
-            copied = first_added && add_slot(second);
-            if (first_added && !copied) {
-                drop_slot(&first);
-            }
-        }
-        if (copied) {
-            retain_file(first);
-            retain_file(second);
-            files.entries[slots[0]] = {&first, TU_RIGHT_ALL,
-                                       cloexec || first.operations->mandatory_cloexec};
-            files.entries[slots[1]] = {&second, TU_RIGHT_ALL,
-                                       cloexec || second.operations->mandatory_cloexec};
-        } else {
-            for (auto slot : slots)
-                files.entries[slot] = {};
-        }
-    }
-    return copied ? 0 : -TU_EFAULT;
+    Reservation reservation{};
+    if (const auto error = reserve_slots(files, 2, reservation, false))
+        return error;
+    const Descriptor entries[]{{&first, TU_RIGHT_ALL, cloexec}, {&second, TU_RIGHT_ALL, cloexec}};
+    if (transfer.out(transfer.context, 0, reservation.slots, 2 * sizeof(int)) &&
+        commit_descriptors(files, reservation, entries))
+        return 0;
+    cancel_descriptors(files, reservation);
+    return -TU_EFAULT;
 }
 
 long install_reference(Files& files, File& file, bool cloexec) {
@@ -1180,9 +1219,10 @@ const Image* file_image(const File& file) {
 long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) {
     result = {};
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+    const auto* opened = files.lookup(fd);
+    if (!opened)
         return -TU_EBADF;
-    const auto& entry = files.entries[fd];
+    const auto& entry = *opened;
     if (rights & ~entry.rights)
         return -TU_EPERM;
     result = entry;
@@ -1193,9 +1233,10 @@ long pin_description(Files& files, int fd, uint64_t rights, Descriptor& result) 
 long get_transfer(Files& files, int fd, Descriptor& result) {
     result = {};
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+    const auto* opened = files.lookup(fd);
+    if (!opened)
         return -TU_EBADF;
-    const auto& entry = files.entries[fd];
+    const auto& entry = *opened;
     if (!(entry.rights & TU_RIGHT_TRANSFER))
         return -TU_EPERM;
     // Immutable namespace files and audited leaf objects cannot form FD cycles.
@@ -1223,29 +1264,11 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
                       bool (*copyout)(void*, const int*, unsigned), void* context) {
     if (count > max_transfer_descriptors)
         return -TU_EINVAL;
-    int slots[max_transfer_descriptors];
-    unsigned found;
-    const auto limit = user::descriptor_limit(files);
-    for (;;) {
-        unsigned needed;
-        {
-            LockedIrq guard(files.lock);
-            found = 0;
-            const auto end = files.capacity < limit ? files.capacity : limit;
-            for (unsigned i = 0; i < end && found < count; ++i)
-                if (!files.entries[i].file && !files.entries[i].reserved)
-                    slots[found++] = int(i);
-            if (found == count || files.capacity >= limit) {
-                for (unsigned i = 0; i < found; ++i)
-                    files.entries[slots[i]].reserved = true;
-                break;
-            }
-            needed = files.capacity + 1;
-        }
-        const auto error = reserve(files, needed);
-        if (error)
-            return error;
-    }
+    Reservation reservation{};
+    if (const auto error = reserve_slots(files, count, reservation, true))
+        return error;
+    const auto found = reservation.count;
+    const auto* slots = reservation.slots;
     bool copied = copyout(context, slots, found);
     {
         LockedIrq guard(files.lock);
@@ -1264,11 +1287,10 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
         for (unsigned i = 0; i < found; ++i) {
             if (copied) {
                 retain_file(*descriptions[i].file);
-                files.entries[slots[i]] = {descriptions[i].file, descriptions[i].rights,
-                                           cloexec ||
-                                               descriptions[i].file->operations->mandatory_cloexec};
+                files.set(slots[i], {descriptions[i].file, descriptions[i].rights,
+                                     cloexec || descriptions[i].file->operations->mandatory_cloexec});
             } else {
-                files.entries[slots[i]] = {};
+                files.set(slots[i], {});
             }
         }
     }
@@ -1279,35 +1301,7 @@ long reserve_descriptors(Files& files, unsigned count, Reservation& result) {
     if (!count || count > max_transfer_descriptors || result.count) {
         return -TU_EINVAL;
     }
-    const auto limit = user::descriptor_limit(files);
-    for (;;) {
-        unsigned needed;
-        {
-            LockedIrq guard(files.lock);
-            unsigned found = 0;
-            const auto end = files.capacity < limit ? files.capacity : limit;
-            for (unsigned i = 0; i < end && found < count; ++i) {
-                if (!files.entries[i].file && !files.entries[i].reserved) {
-                    result.slots[found++] = int(i);
-                }
-            }
-            if (found == count) {
-                for (unsigned i = 0; i < count; ++i) {
-                    files.entries[result.slots[i]].reserved = true;
-                }
-                result.count = count;
-                return 0;
-            }
-            if (files.capacity >= limit) {
-                return -TU_EMFILE;
-            }
-            needed = files.capacity + 1;
-        }
-        const auto error = reserve(files, needed);
-        if (error) {
-            return error;
-        }
-    }
+    return reserve_slots(files, count, result, false);
 }
 
 bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor* entries,
@@ -1327,14 +1321,15 @@ bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor
         return false;
     }
     for (unsigned i = 0; i < reservation.count; ++i) {
-        auto& target = files.entries[reservation.slots[i]];
+        auto& target = *files.slot(reservation.slots[i]);
         if (!target.reserved || target.file) {
             debug::panic("vfs", "lost descriptor reservation");
         }
-        target = entries[i];
-        target.reserved = false;
-        target.close_on_exec |= target.file->operations->mandatory_cloexec;
-        retain_file(*target.file);
+        auto entry = entries[i];
+        entry.reserved = false;
+        entry.close_on_exec |= entry.file->operations->mandatory_cloexec;
+        retain_file(*entry.file);
+        files.set(reservation.slots[i], entry);
     }
     reservation.count = 0;
     return true;
@@ -1343,11 +1338,11 @@ bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor
 void cancel_descriptors(Files& files, Reservation& reservation) {
     LockedIrq guard(files.lock);
     for (unsigned i = 0; i < reservation.count; ++i) {
-        auto& target = files.entries[reservation.slots[i]];
+        auto& target = *files.slot(reservation.slots[i]);
         if (!target.reserved || target.file) {
             debug::panic("vfs", "lost descriptor reservation");
         }
-        target = {};
+        files.set(reservation.slots[i], {});
     }
     reservation.count = 0;
 }
@@ -1371,9 +1366,10 @@ void stat(File& file, tunix_stat& output) {
 long get(Files& files, int fd, uint64_t required, File*& result) {
     result = nullptr;
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+    const auto* opened = files.lookup(fd);
+    if (!opened)
         return -TU_EBADF;
-    const auto& entry = files.entries[fd];
+    const auto& entry = *opened;
     if (required & ~entry.rights)
         return -TU_EPERM;
     retain_file(*entry.file);
@@ -1388,9 +1384,10 @@ bool terminal_file(const File& file) {
 
 long rights_get(Files& files, int fd, uint64_t& result) {
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+    const auto* entry = files.lookup(fd);
+    if (!entry)
         return -TU_EBADF;
-    result = files.entries[fd].rights;
+    result = entry->rights;
     return 0;
 }
 
@@ -1400,9 +1397,10 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
     service_binding::FilesChange enrollment(files);
     {
         LockedIrq guard(files.lock);
-        if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        const auto* entry = files.lookup(fd);
+        if (!entry)
             return -TU_EBADF;
-        const auto previous = files.entries[fd].rights;
+        const auto previous = entry->rights;
         if (rights & ~previous)
             return -TU_EPERM;
         if (rights == previous)
@@ -1412,7 +1410,7 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
     if (!(rights & TU_RIGHT_POLL))
         ipc::event_set_retire(files, fd);
     LockedIrq guard(files.lock);
-    files.entries[fd].rights = rights;
+    files.lookup(fd)->rights = rights;
     return 0;
 }
 
@@ -1420,9 +1418,10 @@ long rights_limit(Files& files, int fd, uint64_t rights) {
 // reduction must linearize on one side of this operation.
 static long publish_alias(Files& files, int alias, unsigned flags, Reservation& reservation) {
     LockedIrq guard(files.lock);
-    if (unsigned(alias) >= files.capacity || !files.entries[alias].file)
+    const auto* source = files.lookup(alias);
+    if (!source)
         return -TU_EBADF;
-    auto copy = files.entries[alias];
+    auto copy = *source;
     const auto mode = flags & TU_O_ACCMODE;
     const auto source_mode = __atomic_load_n(&copy.file->flags, __ATOMIC_RELAXED) & TU_O_ACCMODE;
     if (mode != TU_O_WRONLY && (source_mode == TU_O_WRONLY || !(copy.rights & TU_RIGHT_READ)))
@@ -1437,7 +1436,7 @@ static long publish_alias(Files& files, int alias, unsigned flags, Reservation& 
     copy_slot(*copy.file);
     retain_file(*copy.file);
     const int dest = reservation.slots[0];
-    files.entries[dest] = copy;
+    files.set(dest, copy);
     reservation.count = 0;
     return dest;
 }
@@ -1544,9 +1543,11 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if (file->operations->open)
             if (auto error = file->operations->open(*file, flags))
                 return error;
-        if ((flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG)
-            if (auto error = truncate(*file, 0))
+        if ((flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG) {
+            FileSizeLimit limit;
+            if (auto error = truncate(*file, 0, limit))
                 return error;
+        }
         if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) {
             auto* owned = make<Image>();
             if (!owned)
@@ -1612,12 +1613,13 @@ long close(Files& files, int fd) {
     bool notify;
     {
         LockedIrq guard(files.lock);
-        if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+        const auto* entry = files.lookup(fd);
+        if (!entry)
             return -TU_EBADF;
-        old = files.entries[fd].file;
+        old = entry->file;
         notify = record_close(files, old);
         drop_slot(old);
-        files.entries[fd] = {};
+        files.set(fd, {});
     }
     enrollment.release();
     if (notify)
@@ -1626,28 +1628,57 @@ long close(Files& files, int fd) {
     return 0;
 }
 
-void close_exec(Files& files) {
-    service_binding::FilesChange enrollment(files);
-    enrollment.retire_all();
-    ipc::event_set_retire(files, -1);
-    File* retired[max_descriptors]{};
-    unsigned count = 0;
-    bool notify = false;
-    {
-        LockedIrq guard(files.lock);
-        for (unsigned i = 0; i < files.capacity; ++i)
-            if (files.entries[i].close_on_exec) {
-                retired[count++] = files.entries[i].file;
-                notify |= record_close(files, files.entries[i].file);
-                drop_slot(files.entries[i].file);
-                files.entries[i] = {};
-            }
+void close_range(Files& files, unsigned first, unsigned last) {
+    while (first <= last) {
+        unsigned fd;
+        {
+            LockedIrq guard(files.lock);
+            fd = files.find(first, true);
+        }
+        if (fd == max_descriptors || fd > last)
+            break;
+        close(files, int(fd));
+        first = fd + 1;
     }
-    enrollment.release();
-    if (notify)
-        record_notify();
-    for (unsigned i = 0; i < count; ++i)
-        put(retired[i]);
+}
+
+void close_exec(Files& files) {
+    // Exec either prepares an unpublished table or has retired its siblings
+    // and unshared CLONE_FILES. No caller can publish into a processed batch.
+    if (__atomic_load_n(&files.process_owners, __ATOMIC_ACQUIRE) != 1)
+        debug::panic("vfs", "close-on-exec with shared descriptor table");
+    {
+        service_binding::FilesChange enrollment(files);
+        enrollment.retire_all();
+        ipc::event_set_retire(files, -1);
+    }
+    unsigned next = 0;
+    while (next < max_descriptors) {
+        File* retired[initial_descriptors];
+        unsigned count = 0;
+        bool notify = false;
+        {
+            LockedIrq guard(files.lock);
+            for (unsigned scanned = 0; scanned < initial_descriptors; ++scanned) {
+                next = files.find(next, true);
+                if (next == max_descriptors)
+                    break;
+                const auto fd = next++;
+                const auto& entry = *files.lookup(fd);
+                if (!entry.close_on_exec)
+                    continue;
+                auto* file = entry.file;
+                retired[count++] = file;
+                notify |= record_close(files, file);
+                drop_slot(file);
+                files.set(fd, {});
+            }
+        }
+        if (notify)
+            record_notify();
+        for (unsigned i = 0; i < count; ++i)
+            put(retired[i]);
+    }
 }
 
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool fcntl_minimum) {
@@ -1657,7 +1688,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool
         return -TU_EBADF;
     if (target == fd) {
         LockedIrq guard(files.lock);
-        return unsigned(fd) < files.capacity && files.entries[fd].file ? fd : -TU_EBADF;
+        return files.lookup(fd) ? fd : -TU_EBADF;
     }
     const auto limit = user::descriptor_limit(files);
     if (target >= 0 && unsigned(target) >= limit)
@@ -1666,7 +1697,7 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool
     if (target >= 0) {
         {
             LockedIrq guard(files.lock);
-            if (unsigned(fd) >= files.capacity || !files.entries[fd].file)
+            if (!files.lookup(fd))
                 return -TU_EBADF;
         }
         enrollment.retire(target);
@@ -1675,48 +1706,43 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool
     for (;;) {
         File* retired = nullptr;
         bool notify = false;
-        unsigned needed = 0;
         int selected = target;
+        bool missing;
         {
             LockedIrq guard(files.lock);
-            if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+            const auto* source = files.lookup(fd);
+            if (!source)
                 return -TU_EBADF;
-            if (selected >= 0) {
-                if (unsigned(selected) < files.capacity && files.entries[selected].reserved)
-                    return -TU_EBUSY;
-            } else {
+            if (selected < 0) {
                 if (minimum < 0 || (fcntl_minimum && unsigned(minimum) >= limit))
                     return -TU_EINVAL;
-                selected = minimum;
-                const auto end = files.capacity < limit ? files.capacity : limit;
-                while (unsigned(selected) < end &&
-                       (files.entries[selected].file || files.entries[selected].reserved))
-                    ++selected;
+                selected = int(files.find(unsigned(minimum), false));
                 if (unsigned(selected) >= limit)
                     return -TU_EMFILE;
             }
-            if (unsigned(selected) >= files.capacity) {
-                needed = unsigned(selected) + 1;
-            } else {
-                copy_slot(*files.entries[fd].file);
-                retain_file(*files.entries[fd].file);
-                retired = files.entries[selected].file;
+            const auto* destination = files.slot(selected);
+            missing = !destination;
+            if (destination) {
+                if (destination->reserved)
+                    return -TU_EBUSY;
+                auto entry = *source;
+                entry.close_on_exec = cloexec || entry.file->operations->mandatory_cloexec;
+                copy_slot(*entry.file);
+                retain_file(*entry.file);
+                retired = destination->file;
                 notify = record_close(files, retired);
                 drop_slot(retired);
-                files.entries[selected] = files.entries[fd];
-                files.entries[selected].close_on_exec =
-                    cloexec || files.entries[selected].file->operations->mandatory_cloexec;
+                files.set(selected, entry);
             }
         }
-        if (!needed) {
+        if (!missing) {
             enrollment.release();
             if (notify)
                 record_notify();
             put(retired);
             return selected;
         }
-        const auto error = reserve(files, needed);
-        if (error)
+        if (const auto error = prepare_slot(files, files.overflow, unsigned(selected)))
             return error;
         // Revalidate the source and select the lowest free slot after growth.
     }
@@ -1755,9 +1781,10 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         return result;
     }
     LockedIrq guard(files.lock);
-    if (fd < 0 || unsigned(fd) >= files.capacity || !files.entries[fd].file)
+    auto* opened = files.lookup(fd);
+    if (!opened)
         return -TU_EBADF;
-    auto& entry = files.entries[fd];
+    auto& entry = *opened;
     auto& file = *entry.file;
     switch (command) {
     case TU_F_GETFD:
@@ -1919,13 +1946,16 @@ long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space
                     result = -TU_EIO;
                 else {
                     Path visible;
+                    // FD aliases are character devices with no mount covers.
+                    // Their enumerated identity needs no second path lookup.
                     if (equal(entry.d_name, "."))
                         visible = file.entry;
                     else if (equal(entry.d_name, ".."))
                         visible = parent_published(file.entry);
-                    else if (!file.node->mount->filesystem->entry_identity ||
-                             (file.entry.view()->publication &&
-                              file.entry.view()->publication->may_cover_child(file.entry, entry.d_ino))) {
+                    else if (file.entry.get() != &dentries[fd_directory] &&
+                             (!file.node->mount->filesystem->entry_identity ||
+                              (file.entry.view()->publication &&
+                               file.entry.view()->publication->may_cover_child(file.entry, entry.d_ino)))) {
                         const auto error = file.node->mount->filesystem->lookup(
                             *file.entry, entry.d_name, visible);
                         if (error && error != -TU_ENOENT)

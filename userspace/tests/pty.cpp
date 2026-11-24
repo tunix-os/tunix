@@ -263,6 +263,10 @@ void shared_roundtrips() {
 }
 
 void jobs() {
+    struct Hangup {
+        ssize_t input, output;
+        int read_error, write_error;
+    } hangup{};
     int reports[2];
     check(!pipe(reports), "hangup reports");
     int master;
@@ -337,14 +341,18 @@ void jobs() {
         sigaddset(&wait, SIGHUP);
         sigaddset(&wait, SIGCONT);
         check(!sigprocmask(SIG_BLOCK, &wait, nullptr), "block hangup signals");
-        check(write(1, "hup-ready\n", 10) == 10, "hangup marker");
+        // The master may revoke a PTY write after its bytes reach the peer.
+        // Synchronize the close on the report pipe to test completed hangup.
+        check(write(reports[1], "r", 1) == 1, "hangup ready report");
         alarm(3);
         while ((seen_signals & 6) != 6)
             sigsuspend(&empty);
         alarm(0);
-        check(read(0, &byte, 1) == 0 && write(1, "x", 1) == -1 && errno == EIO,
-              "hangup signals and EOF");
-        check(write(reports[1], "h", 1) == 1, "hangup report");
+        hangup.input = read(0, &byte, 1);
+        hangup.read_error = hangup.input < 0 ? errno : 0;
+        hangup.output = write(1, "x", 1);
+        hangup.write_error = hangup.output < 0 ? errno : 0;
+        check(write(reports[1], &hangup, sizeof(hangup)) == sizeof(hangup), "hangup report");
         _exit(0);
     }
     close(reports[1]);
@@ -361,19 +369,27 @@ void jobs() {
     marker(master, "size-ready\r\n");
     winsize size{41, 120, 0, 0};
     check(!ioctl(master, TIOCSWINSZ, &size), "resize peer");
-    marker(master, "hup-ready\r\n");
-    close(master);
-    char byte;
+    char ready;
     ssize_t report;
     do {
-        report = read(reports[0], &byte, 1);
+        report = read(reports[0], &ready, 1);
     } while (report < 0 && errno == EINTR);
-    if (report != 1) {
+    check(report == 1 && ready == 'r', "hangup ready report");
+    close(master);
+    do {
+        report = read(reports[0], &hangup, sizeof(hangup));
+    } while (report < 0 && errno == EINTR);
+    if (report != sizeof(hangup)) {
         int status = 0;
         waitpid(child, &status, 0);
         dprintf(2, "pty: hangup child status=%x report=%ld\n", unsigned(status), long(report));
     }
-    check(report == 1 && byte == 'h', "clean peer hangup");
+    check(report == sizeof(hangup), "read hangup report");
+    const bool clean = hangup.input == 0 && hangup.output == -1 && hangup.write_error == EIO;
+    if (!clean)
+        dprintf(2, "pty: hangup read=%ld errno=%d write=%ld errno=%d\n",
+                long(hangup.input), hangup.read_error, long(hangup.output), hangup.write_error);
+    check(clean, "clean peer hangup");
     close(reports[0]);
     reap(child);
 }

@@ -54,6 +54,11 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 2 && equal(argv[1], "execvpe-environment")) {
+        const auto* value = getenv("EXECVPE_TEST");
+        const auto* path = getenv("PATH");
+        return value && equal(value, "child") && path && equal(path, "/no-such-directory") ? 0 : 98;
+    }
     if (argc == 2 && !strcmp(argv[1], "login-identity")) {
         tunix_login_identity identity{};
         identity.version = TUNIX_LOGIN_VERSION;
@@ -86,6 +91,15 @@ extern "C" int main(int argc, char** argv, char** envp) {
                        sigaction(SIGALRM, nullptr, &action) || action.sa_handler != SIG_DFL ||
                        !alarm(0) ? 98 : 0;
     }
+    if (argc == 2 && equal(argv[1], "cpu-limit")) {
+        rlimit limit{};
+        if (getrlimit(RLIMIT_CPU, &limit) || limit.rlim_cur != 1 || limit.rlim_max != RLIM_INFINITY ||
+            clock() < CLOCKS_PER_SEC / 8)
+            return 98;
+        alarm(8);
+        for (;;)
+            asm volatile("pause");
+    }
     if (argc == 2 && equal(argv[1], "aio-exec")) {
         return tunix_syscall6(TU_AIO, TU_AIO_ERROR, 0x12345, 0, 0, 0, 0) == -TU_EINVAL ? 0 : 99;
     }
@@ -103,6 +117,13 @@ extern "C" int main(int argc, char** argv, char** envp) {
                               0, 0, 0, 0) ||
                        request.mask != strtoull(argv[2], nullptr, 10) ||
                        request.allowed != strtoull(argv[3], nullptr, 10) ? 110 : 0;
+    }
+    if (argc == 4 && equal(argv[1], "schedule-test")) {
+        int policy = -1;
+        sched_param parameter{};
+        return pthread_getschedparam(pthread_self(), &policy, &parameter) ||
+                       policy != atoi(argv[2]) || parameter.sched_priority != atoi(argv[3])
+                   ? 112 : 0;
     }
     if (argc == 2 && equal(argv[1], "spawn-test")) {
         sigset_t mask;
@@ -234,9 +255,18 @@ extern "C" int main(int argc, char** argv, char** envp) {
         char byte;
         if (tunix_fd_rights_get(200, &rights) || rights != (TU_RIGHT_READ | TU_RIGHT_STAT) ||
             read(200, &byte, 1) != 1 || lseek(200, 0, SEEK_SET) != -1 || errno != EPERM ||
-            fcntl(201, F_GETFD) != -1 || errno != EBADF)
+            fcntl(201, F_GETFD) != -1 || errno != EBADF ||
+            fcntl(TU_OPEN_MAX - 1, F_GETFD) != -1 || errno != EBADF)
             return 91;
         return 43;
+    }
+    if (argc == 2 && equal(argv[1], "sparse-descriptors")) {
+        char byte = 1;
+        return fcntl(1024, F_GETFD) == -1 && errno == EBADF &&
+                       fcntl(5119, F_GETFD) == -1 && errno == EBADF &&
+                       fcntl((1 << 20) - 1, F_GETFD) == 0 &&
+                       read(8192, &byte, 1) == 1 && !byte
+                   ? 0 : 92;
     }
 #endif
     if (argc != 2 || !equal(argv[1], "test") || !envp[0] || !equal(envp[0], "TUNIX_TEST=1") ||

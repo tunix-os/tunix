@@ -37,6 +37,12 @@ regions, alternate screen and cursor visibility. Unsupported graphical character
 sets, mouse reporting and resize are not advertised. See
 [screen ownership](terminal-screen.md) for the service/display boundary.
 
+The `ncursesw` port supplies wide headers under `/usr/include/ncursesw` and
+distinct wide library SONAMEs. It shares the existing `ncurses` terminfo data.
+The build uses the ordinary color-pair ABI. Htop selects C.UTF-8 from the
+terminal session's locale for Unicode text. The PTY transports UTF-8 bytes
+between applications and terminal clients. [Ncurses build options](https://invisible-island.net/ncurses/INSTALL.html)
+
 Keyboard interpretation stays in input-srv for both PS/2-only and USB builds.
 Line processing, echo, termios state
 and screen parsing stay in terminal-srv. Ordinary clients use the existing

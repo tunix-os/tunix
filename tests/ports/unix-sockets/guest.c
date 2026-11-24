@@ -397,7 +397,66 @@ static void stream_or_packet(int kind) {
     CHECK(close(accepted) == 0 && close(sender) == 0);
 }
 
-int main(void) {
+static uint64_t monotonic_ns(void) {
+    struct timespec time;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &time) == 0);
+    return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
+static uint64_t connected_copies(const int peers[2], size_t bytes) {
+    unsigned char source[4096], received[4096];
+    memset(source, 0x5a, bytes);
+    // Both endpoints run on the same task. This isolates the established
+    // copy/dispatch path from peer scheduling and endpoint setup time.
+    for (unsigned i = 0; i < 64; ++i) {
+        CHECK(write(peers[0], source, bytes) == (ssize_t)bytes);
+        CHECK(read(peers[1], received, bytes) == (ssize_t)bytes);
+    }
+    CHECK(!memcmp(source, received, bytes));
+    const uint64_t start = monotonic_ns();
+    for (unsigned i = 0; i < 4096; ++i) {
+        CHECK(write(peers[0], source, bytes) == (ssize_t)bytes);
+        CHECK(read(peers[1], received, bytes) == (ssize_t)bytes);
+    }
+    return monotonic_ns() - start;
+}
+
+static int compare_samples(const void *left, const void *right) {
+    const uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+    return (a > b) - (a < b);
+}
+
+static void compare_connected_streams(void) {
+    int peers[2][2];
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    peers[1][0] = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(listener >= 0 && peers[1][0] >= 0);
+    CHECK(bind(listener, address(&service), sizeof(service)) == 0 && listen(listener, 1) == 0);
+    CHECK(connect(peers[1][0], address(&service), sizeof(service)) == 0);
+    peers[1][1] = accept(listener, NULL, NULL);
+    CHECK(peers[1][1] >= 0 && close(listener) == 0 && unlink(service.sun_path) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, peers[0]) == 0);
+
+    const size_t sizes[] = {64, 4096};
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+        uint64_t samples[2][7];
+        for (unsigned sample = 0; sample < 7; ++sample) {
+            const unsigned first = sample % 2;
+            samples[first][sample] = connected_copies(peers[first], sizes[i]);
+            samples[!first][sample] = connected_copies(peers[!first], sizes[i]);
+        }
+        for (unsigned path = 0; path < 2; ++path)
+            qsort(samples[path], 7, sizeof(samples[path][0]), compare_samples);
+        printf("unix sockets: bytes=%zu socketpair_ns=%llu pathname_ns=%llu transfers=4096\n",
+               sizes[i], (unsigned long long)samples[0][3], (unsigned long long)samples[1][3]);
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        CHECK(close(peers[i][0]) == 0 && close(peers[i][1]) == 0);
+}
+
+int main(int argc, char **argv) {
+    const int measure = argc == 2 && !strcmp(argv[1], "--measure");
+    CHECK(argc == 1 || measure);
     CHECK(mkdir("/tmp/unix-socket-test", 0777) == 0);
     CHECK(chmod("/tmp/unix-socket-test", 0777) == 0);
     const mode_t previous = umask(0077);
@@ -460,6 +519,8 @@ int main(void) {
     CHECK(unlink(service.sun_path) == 0 && unlink(client.sun_path) == 0);
     stream_or_packet(SOCK_STREAM);
     stream_or_packet(SOCK_SEQPACKET);
+    if (measure)
+        compare_connected_streams();
     CHECK(unlink("/tmp/unix-socket-test/data") == 0 && rmdir("/tmp/unix-socket-test") == 0);
     puts("unix sockets: pathname transports passed");
     return 0;

@@ -3,6 +3,8 @@
 #include <tunix/ipc.h>
 #include <semaphore.h>
 #include <pthread.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <tunix/checked_copy.h>
 #include <tunix/event.h>
 #if TUNIX_SELF_TESTS || TUNIX_SHARED_RESIZE_TEST
@@ -348,6 +350,22 @@ extern "C" void named_memory_tests() {
           "exclusive creation");
     check(!ftruncate(fd, 5000) && !fstat(fd, &status) && status.st_size == 5000,
           "resize before mapping");
+    rlimit original;
+    check(!getrlimit(RLIMIT_FSIZE, &original), "read file size ceiling");
+    const rlimit limited{4096, original.rlim_max};
+    sigset_t blocked, previous;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGXFSZ);
+    check(!pthread_sigmask(SIG_BLOCK, &blocked, &previous) &&
+              !setrlimit(RLIMIT_FSIZE, &limited), "limit shared-file growth");
+    check(ftruncate(fd, 5001) == -1 && errno == EFBIG &&
+              !fstat(fd, &status) && status.st_size == 5000, "failed growth preserves extent");
+    const timespec instant{};
+    check(sigtimedwait(&blocked, nullptr, &instant) == SIGXFSZ && !ftruncate(fd, 4999),
+          "size-limit signal and shrink above ceiling");
+    check(!setrlimit(RLIMIT_FSIZE, &original) &&
+              !pthread_sigmask(SIG_SETMASK, &previous, nullptr) && !ftruncate(fd, 5000),
+          "restore shared-file extent and ceiling");
     auto* bytes =
         static_cast<unsigned char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
     check(bytes != MAP_FAILED && bytes[0] == 0 && bytes[4999] == 0, "initial zero storage");

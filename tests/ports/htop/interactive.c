@@ -1,4 +1,5 @@
 /* Run on a disposable Tunix demo as root. Each monitor executes as UID 1000. */
+#define _XOPEN_SOURCE_EXTENDED 1
 #include <errno.h>
 #include <poll.h>
 #include <pty.h>
@@ -11,7 +12,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <locale.h>
+#include <ncursesw/curses.h>
 #include <tunix/process_info.h>
+
+static const char process_name[] = "htop-\xe7\x95\x8c-e\xcc\x81";
 
 static void check(int ok, const char *what) {
     if (!ok) {
@@ -33,7 +38,50 @@ static long long child_us(void) {
            r.ru_utime.tv_usec + r.ru_stime.tv_usec;
 }
 
-static void monitor(int htop, int interact) {
+static void wide_terminal(void) {
+    int master, status;
+    struct winsize size = {.ws_row = 24, .ws_col = 80};
+    pid_t child = forkpty(&master, NULL, NULL, &size);
+    check(child >= 0, "wide forkpty");
+    if (!child) {
+        check(setlocale(LC_CTYPE, "C.UTF-8") != NULL, "UTF-8 locale");
+        SCREEN *screen = newterm("tunix", stdout, stdin);
+        check(screen && cbreak() != ERR && noecho() != ERR, "wide curses startup");
+        check(waddwstr(stdscr, L"e\u0301\u754cX") != ERR && getcurx(stdscr) == 4 &&
+              wrefresh(stdscr) != ERR, "combining and wide character columns");
+        wint_t key;
+        wtimeout(stdscr, 2000);
+        check(wget_wch(stdscr, &key) == OK && key == L'\u754c', "UTF-8 PTY input");
+        check(wget_wch(stdscr, &key) == OK && key == L'\u0301', "combining PTY input");
+        check(wget_wch(stdscr, &key) == ERR, "reject malformed PTY input");
+        endwin();
+        delscreen(screen);
+        _exit(0);
+    }
+
+    char output[4096] = {0};
+    size_t used = 0;
+    const long long deadline = milliseconds() + 3000;
+    while (!strstr(output, "e\xcc\x81\xe7\x95\x8cX")) {
+        struct pollfd pfd = {master, POLLIN, 0};
+        check(milliseconds() < deadline && used + 1 < sizeof(output), "receive wide curses output");
+        if (poll(&pfd, 1, 100) > 0 && pfd.revents & POLLIN) {
+            const ssize_t count = read(master, output + used, sizeof(output) - used - 1);
+            check(count > 0, "read wide curses output");
+            used += count;
+            output[used] = 0;
+        }
+    }
+    check(write(master, "\xe7", 1) == 1 && write(master, "\x95\x8c\xcc\x81\xff", 5) == 5,
+          "write split UTF-8, combining mark and invalid byte");
+    check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+          "wide curses PTY roundtrip");
+    close(master);
+    puts("wide curses UTF-8 PTY qualification passed");
+}
+
+static void monitor(int htop, pid_t sample) {
+    const int interact = sample > 0;
     int master, status = 0;
     struct winsize size = {.ws_row = 25, .ws_col = 100};
     long long before = child_us();
@@ -44,18 +92,22 @@ static void monitor(int htop, int interact) {
             _exit(90);
         setenv("HOME", "/tmp", 1);
         setenv("TERM", "tunix", 1);
-        if (interact)
-            execl("/usr/bin/htop", "htop", "-d", "2", NULL);
-        else if (htop)
+        setenv("LC_ALL", "C.UTF-8", 1);
+        if (interact) {
+            char pid_arg[32];
+            snprintf(pid_arg, sizeof(pid_arg), "%ld", (long)sample);
+            execl("/usr/bin/htop", "htop", "-d", "2", "-p", pid_arg, NULL);
+        } else if (htop)
             execl("/usr/bin/htop", "htop", "-d", "10", "-n", "5", NULL);
         else
             execl("/bin/top", "top", "-d", "1", "-n", "5", NULL);
         _exit(91);
     }
 
-    char text[65536] = {0};
+    char text[65536] = {0}, first_screen[4096] = {0};
     size_t used = 0;
-    int step = 0;
+    size_t first_used = 0;
+    int step = 0, saw_header = 0, saw_wide = 0, saw_combining = 0;
     long long start = milliseconds(), next = start;
     while (1) {
         struct pollfd fd = {master, POLLIN, 0};
@@ -68,6 +120,11 @@ static void monitor(int htop, int interact) {
             }
             ssize_t n = read(master, text + used, sizeof(text) - used - 1);
             if (n > 0) {
+                size_t copy = sizeof(first_screen) - 1 - first_used;
+                if (copy > (size_t)n)
+                    copy = (size_t)n;
+                memcpy(first_screen + first_used, text + used, copy);
+                first_used += copy;
                 used += (size_t)n;
                 text[used] = 0;
             }
@@ -77,7 +134,10 @@ static void monitor(int htop, int interact) {
         if (done == pid) break;
         long long now = milliseconds();
         if (interact && now >= next) {
-            if (!step && strstr(text, "PID") && strstr(text, "htop")) {
+            saw_header |= strstr(text, "PID") != NULL;
+            saw_wide |= strstr(text, "\xe7\x95\x8c") != NULL;
+            saw_combining |= strstr(text, "e\xcc\x81") != NULL;
+            if (!step && saw_header && saw_wide && saw_combining) {
                 size.ws_row = 32;
                 size.ws_col = 120;
                 check(!ioctl(master, TIOCSWINSZ, &size), "resize");
@@ -98,7 +158,8 @@ static void monitor(int htop, int interact) {
         if (now - start > 20000) {
             kill(pid, SIGKILL);
             waitpid(pid, NULL, 0);
-            fprintf(stderr, "monitor timed out at step %d: %.1800s\n", step, text + (used > 1800 ? used - 1800 : 0));
+            fprintf(stderr, "monitor timed out at step %d (header=%d wide=%d combining=%d)\n"
+                    "initial screen: %s\n", step, saw_header, saw_wide, saw_combining, first_screen);
             exit(1);
         }
     }
@@ -133,10 +194,32 @@ static void cache_meter(void) {
     check(close(fd) == 0 && unlink(name) == 0, "remove cache fixture");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--idle")) {
+        const int ready_fd = atoi(argv[2]);
+        check(write(ready_fd, "r", 1) == 1 && close(ready_fd) == 0, "signal sample exec");
+        for (;;) pause();
+    }
     check(!setgroups(0, NULL) && !setgid(1000) && !setuid(1000), "drop credentials");
     cache_meter();
-    monitor(1, 1);
+    wide_terminal();
+    int ready[2];
+    check(pipe(ready) == 0, "sample readiness pipe");
+    const pid_t sample = fork();
+    check(sample >= 0, "fork Unicode observation fixture");
+    if (!sample) {
+        char fd_arg[32];
+        close(ready[0]);
+        snprintf(fd_arg, sizeof(fd_arg), "%d", ready[1]);
+        execl("/usr/bin/htop-test", process_name, "--idle", fd_arg, NULL);
+        _exit(91);
+    }
+    char ack;
+    check(close(ready[1]) == 0 && read(ready[0], &ack, 1) == 1 &&
+          ack == 'r' && close(ready[0]) == 0, "wait for sample exec");
+    monitor(1, sample);
+    check(kill(sample, SIGTERM) == 0 && waitpid(sample, NULL, 0) == sample,
+          "retire Unicode observation fixture");
     monitor(0, 0);
     monitor(1, 0);
     puts("htop native PTY qualification passed");

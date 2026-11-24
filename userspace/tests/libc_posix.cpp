@@ -135,6 +135,84 @@ void* cancel_condition(void* argument) {
     return nullptr;
 }
 
+unsigned condition_handler_entered, condition_handler_release;
+
+void hold_condition_waiter(int) {
+    __atomic_store_n(&condition_handler_entered, 1u, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&condition_handler_release, __ATOMIC_ACQUIRE))
+        asm volatile("pause");
+}
+
+void* condition_peer(void* argument) {
+    auto& test = *static_cast<CancellationTest*>(argument);
+    check(!pthread_mutex_lock(&test.mutex) && !sem_post(&test.gate), "peer registers condition wait");
+    timespec deadline;
+    check(!clock_gettime(CLOCK_MONOTONIC, &deadline), "condition peer clock");
+    deadline.tv_sec += 4;
+    const auto result = pthread_cond_clockwait(&test.condition, &test.mutex, CLOCK_MONOTONIC,
+                                               &deadline);
+    check(!pthread_mutex_unlock(&test.mutex), "peer releases reacquired mutex");
+    return reinterpret_cast<void*>(uintptr_t(result));
+}
+
+void cancellation_preserves_condition_signal(bool shared) {
+    CancellationTest local;
+    auto* test = &local;
+    if (shared) {
+        const int fd = shm_open("/cancel-condition", O_CREAT | O_EXCL | O_RDWR, 0600);
+        check(fd >= 0 && !shm_unlink("/cancel-condition") && !ftruncate(fd, 4096),
+              "shared condition backing");
+        test = static_cast<CancellationTest*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                                                   MAP_SHARED, fd, 0));
+        check(test != MAP_FAILED && !close(fd), "shared condition mapping");
+        *test = {};
+    }
+    pthread_mutexattr_t mutex;
+    pthread_condattr_t condition;
+    const int scope = shared ? PTHREAD_PROCESS_SHARED : PTHREAD_PROCESS_PRIVATE;
+    check(!pthread_mutexattr_init(&mutex) && !pthread_condattr_init(&condition) &&
+              !pthread_mutexattr_settype(&mutex, PTHREAD_MUTEX_ERRORCHECK) &&
+              !pthread_mutexattr_setpshared(&mutex, scope) && !pthread_condattr_setpshared(&condition, scope) &&
+              !pthread_mutex_init(&test->mutex, &mutex) && !pthread_cond_init(&test->condition, &condition) &&
+              !pthread_mutexattr_destroy(&mutex) && !pthread_condattr_destroy(&condition) &&
+              !sem_init(&test->gate, 0, 0), "condition cancellation rendezvous fixture");
+    struct sigaction action{}, saved;
+    action.sa_handler = hold_condition_waiter;
+    check(!sigaction(SIGUSR2, &action, &saved), "install condition rendezvous handler");
+    __atomic_store_n(&condition_handler_entered, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&condition_handler_release, 0u, __ATOMIC_RELAXED);
+    pthread_t victim, peer;
+    check(!pthread_create(&victim, nullptr, cancel_condition, test) && !sem_wait(&test->gate) &&
+              !pthread_mutex_lock(&test->mutex) && !pthread_mutex_unlock(&test->mutex) &&
+              !pthread_create(&peer, nullptr, condition_peer, test) && !sem_wait(&test->gate) &&
+              !pthread_mutex_lock(&test->mutex) && !pthread_kill(victim, SIGUSR2),
+          "register both waiters and intercept the first");
+    timespec now, end;
+    check(!clock_gettime(CLOCK_MONOTONIC, &end), "condition race deadline");
+    end.tv_sec += 2;
+    while (!__atomic_load_n(&condition_handler_entered, __ATOMIC_ACQUIRE)) {
+        check(!clock_gettime(CLOCK_MONOTONIC, &now) &&
+                  (now.tv_sec < end.tv_sec || (now.tv_sec == end.tv_sec && now.tv_nsec < end.tv_nsec)),
+              "first waiter reached signal handler");
+        sched_yield();
+    }
+    // The first waiter still owns its registration while the handler runs.
+    check(!pthread_cancel(victim) && !pthread_cond_signal(&test->condition),
+          "cancel and signal before the first waiter resolves its wake");
+    __atomic_store_n(&condition_handler_release, 1u, __ATOMIC_RELEASE);
+    check(!pthread_mutex_unlock(&test->mutex), "release condition rendezvous mutex");
+    void* canceled;
+    void* notified;
+    check(!pthread_join(victim, &canceled) && !pthread_join(peer, &notified) &&
+              canceled == PTHREAD_CANCELED && !notified && test->cleaned == 1,
+          "canceled condition waiter leaves the signal for its peer");
+    check(!sigaction(SIGUSR2, &saved, nullptr) && !sem_destroy(&test->gate) &&
+              !pthread_cond_destroy(&test->condition) && !pthread_mutex_destroy(&test->mutex),
+          "retire condition rendezvous fixture");
+    if (shared)
+        check(!munmap(test, 4096), "release shared condition mapping");
+}
+
 void* cancel_join(void* argument) {
     auto& test = *static_cast<CancellationTest*>(argument);
     check(sem_post(&test.gate) == 0, "cancel worker publishes join");
@@ -206,6 +284,8 @@ void cancellation_checks() {
     cancel_worker(cancel_condition);
     check(test.cleaned == 1 && !pthread_mutex_trylock(&test.mutex) &&
               !pthread_mutex_unlock(&test.mutex), "condition cleanup owns reacquired mutex");
+    cancellation_preserves_condition_signal(false);
+    cancellation_preserves_condition_signal(true);
     test.cleaned = 0;
     cancel_worker(cancel_poll);
     check(test.cleaned == 1, "ppoll cancellation restores original mask");

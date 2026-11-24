@@ -244,7 +244,7 @@ long attributes_at(const Path& base, const char* name, const Attributes& value,
     return attributes_node(*node->node, value, credentials);
 }
 
-long truncate(File& file, uint64_t size) {
+long truncate(File& file, uint64_t size, FileSizeLimit& limit) {
     if (size > INT64_MAX)
         return -TU_EINVAL;
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_RDONLY)
@@ -253,10 +253,10 @@ long truncate(File& file, uint64_t size) {
         return -TU_EINVAL;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
-    return file.operations->truncate ? file.operations->truncate(file, size) : -TU_EROFS;
+    return file.operations->truncate ? file.operations->truncate(file, size, limit) : -TU_EROFS;
 }
 
-long allocate(File& file, int64_t offset, int64_t length) {
+long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit) {
     if (offset < 0 || length <= 0)
         return -TU_EINVAL;
     if (length > INT64_MAX - offset)
@@ -273,7 +273,7 @@ long allocate(File& file, int64_t offset, int64_t length) {
         return -TU_ENODEV;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
-    return file.operations->allocate ? file.operations->allocate(file, offset, length) : -TU_ENOTSUP;
+    return file.operations->allocate ? file.operations->allocate(file, offset, length, limit) : -TU_ENOTSUP;
 }
 
 long sync(File& file, SyncIntent intent) {

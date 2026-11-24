@@ -234,9 +234,9 @@ Resolution is the selected clocksource period rounded up to an integer
 nanosecond, not a read-overhead or accuracy guarantee. Kernel/IRQ attribution,
 clocksource calibration, cross-CPU sampling and host descheduling retain the
 limits described above. CPU clocks exclude IRQ time. Userspace-service execution
-is charged to that service, not added to its clients. CPU timers, clock setting
-and CPU-time resource limits remain unsupported. Do not infer full POSIX CPU-time option support from these
-functions; no complete-option feature macro is advertised.
+is charged to that service, not added to its clients. Process CPU limits and
+CPU timers share this accounting. See [process CPU limits](userspace.md#process-cpu-limits)
+for enforcement and [fast clocks](fast-clock.md) for clock-setting support.
 
 The v3 interface and POSIX-style `ps` metadata, selection and formatting are
 described below. V1/v2 observation layouts remain supported. POSIX specifies
@@ -481,8 +481,10 @@ physical/logical accounting. V1/v2/v3 layouts and validity rules are unchanged.
 
 ### htop
 
-The demo includes htop 3.5.3 with the narrow ncurses ABI. Its process table uses
-v3 batches. Per-process CPU percentages compare scheduled time across two
+The demo includes htop 3.5.3 with the wide ncurses ABI. The guest fixture checks
+UTF-8 process names and ncurses input, combining marks and wide columns through
+a PTY. The local console renderer uses ASCII cells. Htop reads process rows
+in v3 batches. Per-process CPU percentages compare scheduled time across two
 samples of the same incarnation. Each logical CPU meter uses deltas of the v2
 user, kernel, IRQ and idle counters. RSS is resident mapped RAM. The memory
 meter reports used as managed RAM minus estimated available RAM. File and block

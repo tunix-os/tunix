@@ -16,8 +16,8 @@ long rename_at(const Path&, const char*, const Path&, const char*, const securit
 long attributes_at(const Path&, const char*, const Attributes&, const security::Credentials&,
                    bool confined, bool follow, MountNamespace* space = nullptr);
 long attributes_node(Node&, const Attributes&, const security::Credentials&);
-long truncate(File&, uint64_t);
-long allocate(File&, int64_t offset, int64_t length);
+long truncate(File&, uint64_t, FileSizeLimit&);
+long allocate(File&, int64_t offset, int64_t length, FileSizeLimit&);
 long sync(File&, SyncIntent = SyncIntent::full);
 long positioned(File&, Transfer&, size_t, uint64_t, bool write);
 long append_positioned(File&, Transfer&, size_t);

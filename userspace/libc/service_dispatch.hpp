@@ -38,13 +38,13 @@ struct Adapter {
 };
 
 /**
- * Per-thread cache, bounded by the current kernel descriptor limit. Each adapter
- * has its own row, avoiding a torn {adapter, pointer} pair during signal reentry.
+ * Per-thread cache for common low descriptors. Higher descriptors use mediated
+ * I/O. Each adapter has its own row to prevent torn pairs during signal reentry.
  * Only atomic scalar operations touch cache metadata; no allocation or locks.
  */
 template <size_t Count> class Dispatcher {
     static_assert(Count && Count <= 8);
-    static constexpr unsigned descriptors = TU_OPEN_MAX;
+    static constexpr unsigned descriptors = 1024;
 
     struct Cache {
         void* controls[descriptors]{};

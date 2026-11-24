@@ -2,11 +2,14 @@
 #include <tunix/sysctl.h>
 #include <tunix/process_info.h>
 #include <stdio.h>
+#include <errno.h>
 #include <string.h>
 #include <stdlib.h>
 #include <glob.h>
 #include <dirent.h>
 #include <sys/uio.h>
+#include <sys/file.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <pthread.h>
 #include <sys/acl.h>
@@ -15,6 +18,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <signal.h>
 #include <aio.h>
 #include <unistd.h>
 
@@ -28,6 +32,177 @@ void mapping_check(bool ok, unsigned line) {
 }
 
 #define MAP_CHECK(x) mapping_check(bool(x), __LINE__)
+
+void lockf_test() {
+    const char* path = "/mnt/work/lockf";
+    const auto owner = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    int ready[2];
+    MAP_CHECK(owner >= 0 && !pipe(ready) && lseek(owner, 16, SEEK_SET) == 16);
+    MAP_CHECK(!lockf(owner, F_LOCK, -8) && !lockf(owner, F_TEST, -8));
+    MAP_CHECK(lockf(owner, -1, 1) == -1 && errno == EINVAL);
+    const auto child = fork();
+    MAP_CHECK(child >= 0);
+    if (!child) {
+        close(ready[0]);
+        const auto peer = open(path, O_RDWR);
+        MAP_CHECK(peer >= 0 && lseek(peer, 16, SEEK_SET) == 16);
+        // Locking from offset 16 onward leaves the parent's range disjoint.
+        MAP_CHECK(!lockf(peer, F_TLOCK, 0) && !lockf(peer, F_ULOCK, 0));
+        MAP_CHECK(lockf(peer, F_TEST, -8) == -1 && errno == EACCES);
+        MAP_CHECK(lockf(peer, F_TLOCK, -8) == -1 && errno == EAGAIN);
+        MAP_CHECK(write(ready[1], "r", 1) == 1);
+        MAP_CHECK(!lockf(peer, F_LOCK, -8) && lseek(peer, 0, SEEK_CUR) == 16);
+        MAP_CHECK(!lockf(peer, F_ULOCK, -8) && !close(peer));
+        _exit(0);
+    }
+    close(ready[1]);
+    char byte;
+    MAP_CHECK(read(ready[0], &byte, 1) == 1 && byte == 'r' && !lockf(owner, F_ULOCK, -8));
+    int status;
+    MAP_CHECK(waitpid(child, &status, 0) == child && !status);
+    MAP_CHECK(!close(ready[0]) && !close(owner) && !unlink(path));
+    puts("userspace: lockf ranges and process ownership passed");
+}
+
+void flock_test() {
+    const char* path = "/mnt/work/flock";
+    const auto owner = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    const auto peer = open(path, O_RDONLY);
+    const auto alias = dup(owner);
+    MAP_CHECK(owner >= 0 && peer >= 0 && alias >= 0 && !flock(alias, LOCK_EX));
+    MAP_CHECK(flock(peer, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    MAP_CHECK(!lockf(owner, F_TLOCK, 0) && !lockf(owner, F_ULOCK, 0));
+
+    const auto child = fork();
+    MAP_CHECK(child >= 0);
+    if (!child) {
+        MAP_CHECK(!flock(alias, LOCK_UN) && !flock(peer, LOCK_EX | LOCK_NB));
+        _exit(0);
+    }
+    int status;
+    MAP_CHECK(waitpid(child, &status, 0) == child && !status);
+    // The child shared the peer description too, so its lock survived exit.
+    MAP_CHECK(flock(owner, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    MAP_CHECK(!flock(peer, LOCK_SH) && !flock(owner, LOCK_SH));
+    MAP_CHECK(flock(owner, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    MAP_CHECK(!flock(peer, LOCK_EX | LOCK_NB) && !flock(peer, LOCK_UN));
+    MAP_CHECK(!flock(owner, LOCK_EX | LOCK_NB));
+
+    int sockets[2];
+    MAP_CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
+    char byte = 'f';
+    iovec vector{&byte, 1};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    auto* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(header), &owner, sizeof(owner));
+    MAP_CHECK(sendmsg(sockets[0], &message, 0) == 1 && !close(owner) && !close(alias));
+    MAP_CHECK(flock(peer, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    MAP_CHECK(recvmsg(sockets[1], &message, 0) == 1);
+    header = CMSG_FIRSTHDR(&message);
+    MAP_CHECK(header && header->cmsg_type == SCM_RIGHTS && header->cmsg_len == CMSG_LEN(sizeof(int)));
+    int retained;
+    memcpy(&retained, CMSG_DATA(header), sizeof(retained));
+    MAP_CHECK(!close(retained) && !flock(peer, LOCK_EX | LOCK_NB));
+    MAP_CHECK(!close(sockets[0]) && !close(sockets[1]));
+
+    const auto confined = dup(peer);
+    uint64_t rights;
+    MAP_CHECK(confined >= 0 && !tunix_fd_rights_get(confined, &rights) &&
+              !tunix_fd_rights_limit(confined, rights & ~TU_RIGHT_LOCK));
+    MAP_CHECK(flock(confined, LOCK_UN) == -1 && errno == EPERM);
+    MAP_CHECK(!close(confined));
+
+    int entered[2];
+    const auto waiter = open(path, O_RDONLY);
+    MAP_CHECK(waiter >= 0 && !pipe(entered));
+    struct Attempt { int fd, entered; } attempt{waiter, entered[1]};
+    const auto acquire = +[](void* context) -> void* {
+        const auto& attempt = *static_cast<Attempt*>(context);
+        MAP_CHECK(write(attempt.entered, "w", 1) == 1);
+        return reinterpret_cast<void*>(uintptr_t(flock(attempt.fd, LOCK_EX) ? errno : 0));
+    };
+    alarm(5);
+    const timespec settle{0, 20000000};
+    pthread_t worker;
+    void* result;
+    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) && read(entered[0], &byte, 1) == 1);
+    MAP_CHECK(!nanosleep(&settle, nullptr) && !pthread_cancel(worker) &&
+              !pthread_join(worker, &result) && result == PTHREAD_CANCELED);
+    MAP_CHECK(!pthread_create(&worker, nullptr, acquire, &attempt) && read(entered[0], &byte, 1) == 1);
+    MAP_CHECK(!nanosleep(&settle, nullptr) && !close(waiter) &&
+              !pthread_join(worker, &result) && uintptr_t(result) == EBADF);
+    alarm(0);
+    MAP_CHECK(!close(entered[0]) && !close(entered[1]) && !close(peer) && !unlink(path));
+
+    const auto dir = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+    const auto other_dir = open("/mnt/work", O_RDONLY | O_DIRECTORY);
+    MAP_CHECK(dir >= 0 && other_dir >= 0 && !flock(dir, LOCK_EX | LOCK_NB));
+    MAP_CHECK(flock(other_dir, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    MAP_CHECK(!close(dir) && !flock(other_dir, LOCK_EX | LOCK_NB) && !close(other_dir));
+    puts("userspace: flock descriptions, conversions and transferred ownership passed");
+}
+
+void file_size_limit_test(bool allocate) {
+    const char* path = "/mnt/work/fsize";
+    const auto fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    const auto append = open(path, O_WRONLY | O_APPEND);
+    MAP_CHECK(fd >= 0 && append >= 0);
+    rlimit original;
+    MAP_CHECK(!getrlimit(RLIMIT_FSIZE, &original));
+    const rlimit limited{8, original.rlim_max};
+    sigset_t signals, previous;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGXFSZ);
+    MAP_CHECK(!pthread_sigmask(SIG_BLOCK, &signals, &previous));
+    MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &limited));
+    const timespec instant{};
+    auto expect_signal = [&] {
+        siginfo_t info{};
+        MAP_CHECK(sigtimedwait(&signals, &info, &instant) == SIGXFSZ && info.si_code == SI_KERNEL);
+    };
+
+    MAP_CHECK(write(fd, "12345", 5) == 5);
+    iovec vectors[]{{const_cast<char*>("ab"), 2}, {const_cast<char*>("cd"), 2}};
+    MAP_CHECK(writev(append, vectors, 2) == 3);
+    MAP_CHECK(sigtimedwait(&signals, nullptr, &instant) == -1 && errno == EAGAIN);
+    MAP_CHECK(write(append, "", 0) == 0 && lseek(append, 0, SEEK_CUR) == 8);
+    MAP_CHECK(pwrite(fd, "x", 1, 8) == -1 && errno == EFBIG);
+    expect_signal();
+    MAP_CHECK(ftruncate(fd, 9) == -1 && errno == EFBIG);
+    expect_signal();
+    if (allocate) {
+        MAP_CHECK(posix_fallocate(fd, 7, 2) == EFBIG);
+        expect_signal();
+    }
+    char byte = 'z';
+    aiocb request{};
+    request.aio_fildes = append;
+    request.aio_buf = &byte;
+    request.aio_nbytes = 1;
+    request.aio_sigevent.sigev_notify = SIGEV_NONE;
+    const aiocb* requests[]{&request};
+    const timespec timeout{2, 0};
+    MAP_CHECK(!aio_write(&request) && !aio_suspend(requests, 1, &timeout));
+    MAP_CHECK(aio_error(&request) == EFBIG && aio_return(&request) == -1 && errno == EFBIG);
+    expect_signal();
+
+    char result[8];
+    MAP_CHECK(pread(fd, result, sizeof(result), 0) == sizeof(result) && !memcmp(result, "12345abc", 8));
+    MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &original) && !ftruncate(fd, 24));
+    MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &limited) && !ftruncate(fd, 16));
+    MAP_CHECK(!setrlimit(RLIMIT_FSIZE, &original));
+    MAP_CHECK(!pthread_sigmask(SIG_SETMASK, &previous, nullptr));
+    MAP_CHECK(!close(append) && !close(fd) && !unlink(path));
+    puts("userspace: file size limits, short append and asynchronous rejection passed");
+}
 
 uint64_t resident_file_test_bytes() {
     struct tunix_process_query_v2 query{};
@@ -430,7 +605,9 @@ void file_future_locks() {
     puts("userspace: ext2 future memory locking and EOF rollback passed");
 }
 
-void file_locked_relayout() {
+// Keep the test body on a prefaulted text page so aggregate RSS can detect
+// removal of a locked alias independently of demand-paged test instructions.
+[[gnu::noinline, gnu::aligned(4096)]] void file_locked_relayout() {
     constexpr size_t page = 4096;
     constexpr size_t pages = 16;
     const char* path = "/mnt/work/locked-holes";
@@ -711,6 +888,9 @@ extern "C" void filesystem_tests() {
     REQUIRE(time(nullptr) >= now.tv_sec);
     const mode_t previous = umask(0027);
     REQUIRE(!mkdir("/mnt/work", 0777));
+    lockf_test();
+    flock_test();
+    file_size_limit_test(true);
     REQUIRE(mkdir("/mnt/work/./", 0777) == -1 && errno == EEXIST);
     REQUIRE(mkdir("/mnt/work/..", 0777) == -1 && errno == EEXIST);
     REQUIRE(mkdir("/", 0777) == -1 && errno == EEXIST);
@@ -1082,7 +1262,7 @@ void fat_check(bool ok, unsigned line) {
 
 #define FAT_CHECK(x) fat_check(bool(x), __LINE__)
 
-void fat_locked_relayout() {
+[[gnu::noinline, gnu::aligned(4096)]] void fat_locked_relayout() {
     constexpr size_t page = 4096, total = 16 * page, boundary = total - page;
     const char* path = "/mnt/work/locked-tail";
     const int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -1118,6 +1298,9 @@ void fat_locked_relayout() {
 
 extern "C" void fat32_write_tests() {
     FAT_CHECK(!mkdir("/mnt/work", 0755));
+    lockf_test();
+    flock_test();
+    file_size_limit_test(false);
     int fd = open("/mnt/work/Unicode ☃ file.txt", O_CREAT | O_EXCL | O_RDWR, 0600);
     FAT_CHECK(fd >= 0);
     constexpr char data[] = "persistent FAT32 bytes\n";

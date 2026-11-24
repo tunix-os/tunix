@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/cpu.hpp>
 #include <kernel/process.hpp>
+#include <kernel/object_index.hpp>
 #include <tunix/abi.h>
 
 namespace kernel::thread {
@@ -20,6 +21,36 @@ Thread* create(process::Process& owner, Function function, void* context,
 Thread* create_suspended(process::Process& owner, Function function, void* context,
                          task_resource::Error* error = nullptr);
 bool start(Thread& thread); // Publish fully prepared execution state once.
+enum class Policy : uint8_t { other, fifo, round_robin };
+enum class SchedulingChange { policy_and_priority, process_priority, thread_priority };
+struct Scheduling {
+    Policy policy = Policy::other;
+    unsigned priority = 0;
+};
+inline constexpr uint64_t realtime_quantum_ns = 5000000;
+/// Authorize the change before calling. A running target applies it at its next handoff.
+long set_scheduling(Thread&, Scheduling,
+                    SchedulingChange = SchedulingChange::policy_and_priority);
+long get_scheduling(Thread&, Scheduling&);
+/**
+ * Intrusive priority source owned by a synchronization object. The protocol
+ * retains the target through withdrawal and serializes changes to the source.
+ * Passing zero withdraws it. Operating on a different target first requires
+ * withdrawing it from the old owner.
+ */
+class PrioritySource {
+public:
+    PrioritySource() = default;
+    PrioritySource(const PrioritySource&) = delete;
+    PrioritySource& operator=(const PrioritySource&) = delete;
+
+private:
+    friend long update_priority(Thread&, PrioritySource&, unsigned);
+    ObjectNode node_;
+    Thread* target_ = nullptr;
+};
+long update_priority(Thread&, PrioritySource&, unsigned);
+unsigned effective_priority(Thread&);
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
 bool initial_weight(Thread& thread, uint32_t weight); // Unpublished diagnostic tasks only.
 #endif
@@ -105,6 +136,9 @@ void initialize_domains(); // BSP after immutable topology publication, before p
 bool run_one();
 [[noreturn]] void idle();
 bool self_test();
+#if TUNIX_SELF_TESTS && TUNIX_SCHED_EEVDF
+bool realtime_affinity_self_test();
+#endif
 uint64_t slice_deadline(); // Timer-core hooks; owner CPU, IF clear.
 void on_timer(uint64_t now);
 uint64_t preemptions();

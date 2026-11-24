@@ -6,6 +6,7 @@
 #include <string.h>
 #include <tunix/usage.h>
 #include <tunix/cpu_clock.h>
+#include <tunix/scheduling.h>
 
 extern "C" long __tunix_online_cpus();
 extern "C" long __tunix_memory_pages(int);
@@ -71,6 +72,14 @@ extern "C" long sysconf(int name) {
         return 64;
     case _SC_ASYNCHRONOUS_IO:
         return 200809L;
+    case _SC_PRIORITY_SCHEDULING:
+    case _SC_THREAD_PRIORITY_SCHEDULING:
+    case _SC_THREAD_PRIO_PROTECT:
+    case _SC_THREAD_ROBUST_PRIO_PROTECT:
+    case _SC_THREAD_PRIO_INHERIT:
+    case _SC_THREAD_ROBUST_PRIO_INHERIT:
+        return tunix_syscall6(TU_THREAD_SCHEDULE, TU_SCHED_MAX, TU_SCHED_FIFO, 0, 0, 0, 0) > 0
+                   ? 200809L : -1;
     case _SC_AIO_PRIO_DELTA_MAX:
         return 0;
     case _SC_AIO_MAX:

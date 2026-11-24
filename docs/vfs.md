@@ -98,7 +98,9 @@ not implement general remote filesystem/device adapters; the terminal uses its
 own authenticated userspace broker. Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
 The embedded root and devfs publish no mutable directory entries. The synthetic
-`/dev/fd` directory enumerates the caller's open descriptors. Ext2 supports
+`/dev/fd` directory enumerates the caller's open descriptors. High-numbered
+aliases allocate a name only while a lookup retains it. Enumeration generates
+the same synthetic inode and name directly without allocating an alias. Ext2 supports
 persistent FIFO names and transient pipe buffers. Their access and lifetime
 rules are described in [IPC](ipc.md).
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
@@ -170,11 +172,33 @@ terminal input, rather than receiving duplicate keystrokes.
 Checked transfer adapters keep raw user pointers out of backends. A failed
 terminal copy leaves its staged input available; failed directory copying does
 not advance that entry's cookie. Character devices reject lseek with ESPIPE.
-Creation/truncation on immutable mounts fails with EROFS. Pathnames (including exec) are limited to 4095
-bytes, components to 255 bytes, and tables to `TU_OPEN_MAX=1024` descriptors
-(32 inline slots, additional 32-slot segments allocated on demand).
+Creation/truncation on immutable mounts fails with EROFS. Pathnames (including
+exec) are limited to 4095 bytes and components to 255 bytes.
 Tunix's fixed-width stat, dirent and termios layouts are not Linux binary ABI.
 Filesystem ABI v2 expands the fixed directory record; rebuild native applications.
+
+## Descriptor tables
+
+The first 32 entries live inline. Sparse overflow leaves allocate only the
+needed descriptor ranges, with bitmaps for finding the lowest free slot and
+iterating live entries. Table memory grows with touched ranges and is recycled
+when the last table owner releases it. Fork snapshots live entries and excludes
+unpublished reservations. Exec retires close-on-exec entries in bounded batches.
+
+Initial soft and hard `RLIMIT_NOFILE` values are both 1,024. An administrator can
+raise the hard limit up to `fs.nr_open`, which defaults to 1,048,576. Lowering a
+process limit preserves already-open descriptors. Changes to `fs.nr_open`
+govern subsequent hard-limit requests. The `fd_set` ABI still covers 1,024
+numbers. Use `poll` or persistent readiness to monitor higher numbers.
+
+`close_range(first, last, 0)` closes live descriptors in an inclusive range
+and skips vacant ranges. An upper bound of `UINT32_MAX` closes through the end
+of the table. Concurrent reuse is possible between individual closes in a
+shared table. Init and login use the call in their single-task launch children.
+
+`test-userspace` exercises 4,096 dense aliases alongside a sparse descriptor at
+1,048,575. It checks lowest-slot reuse, high-numbered polling and readiness
+retirement, fork snapshots, spawn file actions, close-on-exec and range close.
 
 ## Descriptor authority
 

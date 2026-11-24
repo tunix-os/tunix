@@ -18,6 +18,14 @@ __tunix_async_cancel_entry:
 
 .global __clone_raw
 __clone_raw:
+    xor %eax, %eax
+    jmp .Lclone_entry
+
+.global __tunix_clone_scheduled
+.hidden __tunix_clone_scheduled
+__tunix_clone_scheduled:
+    mov 16(%rsp), %rax
+.Lclone_entry:
     /* fn, top, flags, argument, ptid, tls, ctid -> raw clone arguments.
      * The child resumes on its supplied stack, without a C++ call frame. */
     test %rdi, %rdi
@@ -31,6 +39,7 @@ __clone_raw:
     mov %r8, %rdx
     mov 8(%rsp), %r10
     mov %r9, %r8
+    mov %rax, %r9
     mov $56, %eax
     syscall
     test %rax, %rax

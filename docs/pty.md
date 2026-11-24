@@ -99,8 +99,8 @@ alive. Master writes can still queue input during that interval. Master close
 makes slave reads EOF and writes EIO. Provider loss hangs up every old pair;
 a restarted `terminal-srv` cannot retarget retained descriptors or mappings.
 
-Limits are 256 retained pairs system-wide, 64 per creator UID, 2048 live terminal
-bindings and 1024 descriptors per process. Pair quotas include retained, unlinked
+Limits are 256 retained pairs system-wide, 64 per creator UID and 2048 live
+terminal bindings. Descriptor admission separately uses RLIMIT_NOFILE. Pair quotas include retained, unlinked
 objects, including uncertain live-provider retirement quarantines. Binding storage
 grows in stable chunks of 32. Protected service mappings
 share an address-space budget of 8192 regions and 64 MiB, including closed and

@@ -84,6 +84,8 @@ struct sigaction {
 #define SIGTTIN 21
 #define SIGTTOU 22
 #define SIGURG 23
+#define SIGXCPU TU_SIGXCPU
+#define SIGXFSZ TU_SIGXFSZ
 #define SIGWINCH 28
 
 #define SIGRTMIN TU_SIGRTMIN
@@ -183,6 +185,8 @@ int execve(const char*, char* const[], char* const[]);
 ssize_t write(int, const void*, size_t);
 ssize_t read(int, void*, size_t);
 int close(int);
+/// Close an inclusive descriptor range, skipping unused slots. Flags must be zero.
+int close_range(unsigned first, unsigned last, int flags);
 int pipe(int[2]);
 int pipe2(int[2], int);
 int dup(int);

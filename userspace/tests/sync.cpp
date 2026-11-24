@@ -1,8 +1,10 @@
 #include <pthread.h>
+#include <stdio.h>
 #include <semaphore.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 #include <tunix/sync.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -287,8 +289,15 @@ void attributes() {
               !pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_PRIVATE) &&
               !pthread_rwlockattr_setpshared(&ra, PTHREAD_PROCESS_PRIVATE),
           "private attribute reset");
-    check(pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
-          "unsupported mutex priority inheritance");
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        check(pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) == ENOTSUP,
+              "unsupported mutex priority inheritance");
+    else {
+        int protocol;
+        check(!pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT) &&
+              !pthread_mutexattr_getprotocol(&ma, &protocol) && protocol == PTHREAD_PRIO_INHERIT &&
+              !pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_NONE), "mutex protocol round trip");
+    }
     clockid_t clock = -1;
     check(!pthread_condattr_getclock(&ca, &clock) && clock == CLOCK_REALTIME,
           "POSIX realtime default");
@@ -632,6 +641,244 @@ void barriers() {
     check(!pthread_barrier_destroy(&shared->barrier) && !munmap(shared, sizeof(*shared)),
           "shared barrier cleanup");
 }
+void priority_ceilings() {
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        return;
+    check(sysconf(_SC_THREAD_PRIO_PROTECT) == 200809L &&
+          sysconf(_SC_THREAD_ROBUST_PRIO_PROTECT) == 200809L, "ceiling feature queries");
+    pthread_mutexattr_t attributes;
+    pthread_mutex_t lock;
+    int value = -1;
+    check(!pthread_mutexattr_init(&attributes) &&
+          !pthread_mutexattr_getprotocol(&attributes, &value) && value == PTHREAD_PRIO_NONE &&
+          !pthread_mutexattr_setprotocol(&attributes, PTHREAD_PRIO_PROTECT) &&
+          !pthread_mutexattr_setprioceiling(&attributes, 20) &&
+          !pthread_mutexattr_getprioceiling(&attributes, &value) && value == 20 &&
+          !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_RECURSIVE) &&
+          !pthread_mutex_init(&lock, &attributes), "ceiling attribute round trip");
+
+    const auto self = pthread_self();
+    cpu_set_t previous{}, single{};
+    check(!pthread_getaffinity_np(self, sizeof(previous), &previous) && previous.__bits,
+          "ceiling test affinity");
+    single.__bits = previous.__bits & -previous.__bits;
+    check(!pthread_setaffinity_np(self, sizeof(single), &single), "single-CPU ceiling test");
+    check(!pthread_mutex_lock(&lock) && !pthread_mutex_trylock(&lock) &&
+          !pthread_mutex_unlock(&lock), "recursive ceiling ownership");
+    check(!pthread_mutex_setprioceiling(&lock, 21, &value) && value == 20 &&
+          !pthread_mutex_getprioceiling(&lock, &value) && value == 21 &&
+          pthread_mutex_destroy(&lock) == EBUSY, "recursive ceiling update retains ownership");
+    sched_param priority{};
+    check(sched_getscheduler(0) == SCHED_OTHER && !sched_getparam(0, &priority) &&
+          priority.sched_priority == 0, "ceiling preserves configured scheduling");
+    pthread_attr_t competitor;
+    priority.sched_priority = 12;
+    check(!pthread_attr_init(&competitor) &&
+          !pthread_attr_setinheritsched(&competitor, PTHREAD_EXPLICIT_SCHED) &&
+          !pthread_attr_setschedpolicy(&competitor, SCHED_FIFO) &&
+          !pthread_attr_setschedparam(&competitor, &priority), "medium competitor attributes");
+    bool ran = false;
+    pthread_t competing;
+    check(!pthread_create(&competing, &competitor, [](void* pointer) -> void* {
+        __atomic_store_n(static_cast<bool*>(pointer), true, __ATOMIC_RELEASE);
+        return nullptr;
+    }, &ran), "medium competitor launch");
+    sched_yield();
+    check(!__atomic_load_n(&ran, __ATOMIC_ACQUIRE), "ceiling defeats priority inversion");
+    check(!pthread_mutex_unlock(&lock) && !pthread_join(competing, nullptr) && ran &&
+          !pthread_attr_destroy(&competitor), "ceiling withdrawal");
+    check(!pthread_setaffinity_np(self, sizeof(previous), &previous), "restore test affinity");
+
+    check(!pthread_mutex_setprioceiling(&lock, 6, &value) && value == 21 &&
+          !pthread_mutex_getprioceiling(&lock, &value) && value == 6, "replace ceiling");
+    priority.sched_priority = 12;
+    check(!pthread_setschedparam(self, SCHED_FIFO, &priority) &&
+          pthread_mutex_trylock(&lock) == EINVAL &&
+          !pthread_mutex_setprioceiling(&lock, 14, &value) && value == 6 &&
+          !pthread_mutex_lock(&lock) && !pthread_mutex_unlock(&lock),
+          "base priority admission and ceiling update exemption");
+    priority.sched_priority = 0;
+    check(!pthread_setschedparam(self, SCHED_OTHER, &priority) &&
+          !pthread_mutex_destroy(&lock), "restore ordinary base policy");
+
+    const int backing = shm_open("/pthread-ceiling-test", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(backing >= 0 && !shm_unlink("/pthread-ceiling-test") && !ftruncate(backing, 4096),
+          "create shared ceiling backing");
+    auto* shared = static_cast<pthread_mutex_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, backing, 0));
+    check(shared != MAP_FAILED && !close(backing) &&
+          !pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_ERRORCHECK) &&
+          !pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED) &&
+          !pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST) &&
+          !pthread_mutex_init(shared, &attributes) && !pthread_mutexattr_destroy(&attributes),
+          "shared robust ceiling initialization");
+    check(!pthread_mutex_lock(shared) && pthread_mutex_lock(shared) == EDEADLK,
+          "error-checking ceiling ownership");
+    auto pid = fork();
+    check(pid >= 0, "shared ceiling waiter fork");
+    if (!pid) {
+        timespec deadline{};
+        check(!clock_gettime(CLOCK_MONOTONIC, &deadline), "shared ceiling time");
+        deadline.tv_nsec += 3000000;
+        if (deadline.tv_nsec >= 1000000000) {
+            ++deadline.tv_sec;
+            deadline.tv_nsec -= 1000000000;
+        }
+        check(pthread_mutex_trylock(shared) == EBUSY &&
+              pthread_mutex_clocklock(shared, CLOCK_MONOTONIC, &deadline) == ETIMEDOUT,
+              "shared ceiling wait timeout");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(pid, &status, 0) == pid && !status && !pthread_mutex_unlock(shared),
+          "shared ceiling waiter retirement");
+
+    pthread_condattr_t condattr;
+    pthread_cond_t condition;
+    const timespec past{};
+    check(!pthread_condattr_init(&condattr) &&
+          !pthread_condattr_setpshared(&condattr, PTHREAD_PROCESS_SHARED) &&
+          !pthread_cond_init(&condition, &condattr) &&
+          !pthread_condattr_destroy(&condattr) && !pthread_mutex_lock(shared) &&
+          pthread_cond_clockwait(&condition, shared, CLOCK_MONOTONIC, &past) == ETIMEDOUT &&
+          !pthread_mutex_unlock(shared) && !pthread_cond_destroy(&condition),
+          "condition wait reacquires the ceiling");
+
+    pid = fork();
+    check(pid >= 0, "shared ceiling owner fork");
+    if (!pid) {
+        check(!pthread_mutex_lock(shared), "shared ceiling child owner");
+        _exit(0);
+    }
+    check(waitpid(pid, &status, 0) == pid && !status &&
+          pthread_mutex_lock(shared) == EOWNERDEAD && !pthread_mutex_consistent(shared) &&
+          !pthread_mutex_unlock(shared), "shared ceiling owner death and recovery");
+    pid = fork();
+    check(pid >= 0, "ceiling authority fork");
+    if (!pid) {
+        check(!setuid(1234) && pthread_mutex_trylock(shared) == EPERM,
+              "unauthorized ceiling grant");
+        _exit(0);
+    }
+    check(waitpid(pid, &status, 0) == pid && !status &&
+          !pthread_mutex_destroy(shared) && !munmap(shared, 4096), "shared ceiling retirement");
+    puts("userspace: pthread mutex ceilings and robust owner recovery passed");
+}
+
+void priority_inheritance() {
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        return;
+    check(sysconf(_SC_THREAD_PRIO_INHERIT) == 200809L &&
+          sysconf(_SC_THREAD_ROBUST_PRIO_INHERIT) == 200809L, "inheritance feature queries");
+
+    struct Chain {
+        pthread_mutex_t low, middle;
+        sem_t middle_ready, high_ready;
+        bool competitor_ran = false;
+    } chain{};
+    pthread_mutexattr_t attribute;
+    check(!pthread_mutexattr_init(&attribute) &&
+          !pthread_mutexattr_setprotocol(&attribute, PTHREAD_PRIO_INHERIT) &&
+          !pthread_mutex_init(&chain.low, &attribute) && !pthread_mutex_init(&chain.middle, &attribute) &&
+          !sem_init(&chain.middle_ready, 0, 0) && !sem_init(&chain.high_ready, 0, 0),
+          "inheritance chain attributes");
+    const auto self = pthread_self();
+    cpu_set_t original{}, single{};
+    check(!pthread_getaffinity_np(self, sizeof(original), &original) && original.__bits,
+          "inheritance test affinity");
+    single.__bits = original.__bits & -original.__bits;
+    check(!pthread_setaffinity_np(self, sizeof(single), &single) && !pthread_mutex_lock(&chain.low),
+          "single-CPU chain owner");
+
+    pthread_attr_t fifo;
+    check(!pthread_attr_init(&fifo) && !pthread_attr_setinheritsched(&fifo, PTHREAD_EXPLICIT_SCHED) &&
+          !pthread_attr_setschedpolicy(&fifo, SCHED_FIFO), "inheritance worker policy");
+    auto start = [&](pthread_t& worker, int prio, void* (*entry)(void*)) {
+        const sched_param parameters{prio};
+        check(!pthread_attr_setschedparam(&fifo, &parameters) &&
+              !pthread_create(&worker, &fifo, entry, &chain), "launch inheritance worker");
+    };
+    pthread_t middle, high, competitor;
+    start(middle, 2, [](void* argument) -> void* {
+        auto& f = *static_cast<Chain*>(argument);
+        check(!pthread_mutex_lock(&f.middle) && !sem_post(&f.middle_ready),
+              "transitive owner holds second mutex");
+        check(!pthread_mutex_lock(&f.low) && !pthread_mutex_unlock(&f.low) &&
+              !pthread_mutex_unlock(&f.middle), "transitive handoff");
+        return nullptr;
+    });
+    check(!sem_wait(&chain.middle_ready), "middle started");
+    check(pthread_mutex_lock(&chain.middle) == EDEADLK, "reject a cyclic inheritance edge");
+    start(high, 30, [](void* argument) -> void* {
+        auto& f = *static_cast<Chain*>(argument);
+        check(!sem_post(&f.high_ready) && !pthread_mutex_lock(&f.middle) &&
+              !pthread_mutex_unlock(&f.middle), "donor acquires after handoff");
+        return nullptr;
+    });
+    check(!sem_wait(&chain.high_ready), "donor started");
+    start(competitor, 10, [](void* argument) -> void* {
+        auto& f = *static_cast<Chain*>(argument);
+        __atomic_store_n(&f.competitor_ran, true, __ATOMIC_RELEASE);
+        return nullptr;
+    });
+    sched_yield();
+    check(!__atomic_load_n(&chain.competitor_ran, __ATOMIC_ACQUIRE),
+          "nested priority donation defeats medium competitor");
+    check(!pthread_setschedprio(high, 5), "lower an already blocked donor");
+    sched_yield();
+    check(__atomic_load_n(&chain.competitor_ran, __ATOMIC_ACQUIRE),
+          "live donor reprioritization updates both owners");
+    check(!pthread_mutex_unlock(&chain.low) && !pthread_join(high, nullptr) &&
+          !pthread_join(middle, nullptr) && !pthread_join(competitor, nullptr) &&
+          !pthread_attr_destroy(&fifo) && !pthread_mutex_destroy(&chain.low) &&
+          !pthread_mutex_destroy(&chain.middle) && !sem_destroy(&chain.middle_ready) &&
+          !sem_destroy(&chain.high_ready) && !pthread_setaffinity_np(self, sizeof(original), &original),
+          "retire transitive inheritance state");
+
+    const int fd = shm_open("/pthread-inheritance-test", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(fd >= 0 && !shm_unlink("/pthread-inheritance-test") && !ftruncate(fd, 4096),
+          "inheritance backing");
+    auto* shared = static_cast<pthread_mutex_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    auto* alias = static_cast<pthread_mutex_t*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    check(shared != MAP_FAILED && alias != MAP_FAILED && !close(fd) &&
+          !pthread_mutexattr_setpshared(&attribute, PTHREAD_PROCESS_SHARED) &&
+          !pthread_mutexattr_setrobust(&attribute, PTHREAD_MUTEX_ROBUST) &&
+          !pthread_mutex_init(shared, &attribute) && !pthread_mutexattr_destroy(&attribute),
+          "shared robust inheritance initialization");
+    check(!pthread_mutex_lock(alias), "hold through second shared alias");
+    auto pid = fork();
+    check(pid >= 0, "fork inheritance waiter");
+    if (!pid) {
+        timespec deadline{};
+        check(!clock_gettime(CLOCK_REALTIME, &deadline), "inheritance absolute clock");
+        deadline.tv_nsec += 4000000;
+        if (deadline.tv_nsec >= 1000000000) {
+            ++deadline.tv_sec;
+            deadline.tv_nsec -= 1000000000;
+        }
+        check(pthread_mutex_trylock(shared) == EBUSY &&
+              pthread_mutex_timedlock(shared, &deadline) == ETIMEDOUT,
+              "shared alias waiter timeout");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(pid, &status, 0) == pid && !status && !pthread_mutex_unlock(shared),
+          "timed donation withdrawal and alias release");
+    pid = fork();
+    check(pid >= 0, "fork inheritance owner");
+    if (!pid) {
+        check(!setuid(1234) && !pthread_mutex_lock(shared), "unprivileged inheritance acquisition");
+        _exit(0);
+    }
+    check(waitpid(pid, &status, 0) == pid && !status &&
+          pthread_mutex_lock(alias) == EOWNERDEAD && !pthread_mutex_consistent(alias) &&
+          !pthread_mutex_unlock(shared) && !pthread_mutex_destroy(alias) &&
+          !munmap(shared, 4096) && !munmap(alias, 4096), "robust inheritance recovery");
+    puts("userspace: transitive pthread priority inheritance and withdrawal passed");
+}
+
 }
 
 extern "C" void sync_tests() {
@@ -640,6 +887,8 @@ extern "C" void sync_tests() {
     if (!child) {
         attributes();
         robust_mutexes();
+        priority_ceilings();
+        priority_inheritance();
         realtime_deadlines();
         barriers();
         condition_races();

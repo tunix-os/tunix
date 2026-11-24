@@ -241,8 +241,9 @@ extern "C" int dprintf(int fd, const char* format, ...) {
 }
 
 namespace {
-int exec_or_script(const char* file, char* const argv[], bool* script_attempted = nullptr) {
-    execve(file, argv, environ);
+int exec_or_script(const char* file, char* const argv[], char* const envp[],
+                   bool* script_attempted = nullptr) {
+    execve(file, argv, envp);
     if (errno != ENOEXEC) return -1;
     // Once a script is found, an interpreter failure must not resume PATH search.
     if (script_attempted) *script_attempted = true;
@@ -257,15 +258,19 @@ int exec_or_script(const char* file, char* const argv[], bool* script_attempted 
     script[1] = const_cast<char*>(file);
     for (size_t i = 1; i < count; ++i) script[i + 1] = argv[i];
     script[(count ? count : 1) + 1] = nullptr;
-    return execve("/bin/sh", script, environ);
+    return execve("/bin/sh", script, envp);
 }
 }
 extern "C" int execv(const char* file, char* const argv[]) {
     return execve(file, argv, environ);
 }
 extern "C" int execvp(const char* file, char* const argv[]) {
+    return execvpe(file, argv, environ);
+}
+
+extern "C" int execvpe(const char* file, char* const argv[], char* const envp[]) {
     if (!*file) { errno = ENOENT; return -1; }
-    if (strchr(file, '/')) return exec_or_script(file, argv);
+    if (strchr(file, '/')) return exec_or_script(file, argv, envp);
     const char* path = getenv("PATH");
     if (!path) path = "/bin";
     const size_t length = strlen(file);
@@ -280,7 +285,7 @@ extern "C" int execvp(const char* file, char* const argv[]) {
         if (prefix) candidate[used++] = '/';
         memcpy(candidate + used, file, length + 1);
         bool script_attempted = false;
-        exec_or_script(candidate, argv, &script_attempted);
+        exec_or_script(candidate, argv, envp, &script_attempted);
         if (script_attempted) return -1;
         if (errno == EACCES) denied = true;
         else if (errno != ENOENT && errno != ENOTDIR) return -1;
@@ -289,6 +294,32 @@ extern "C" int execvp(const char* file, char* const argv[]) {
     }
     errno = denied ? int(EACCES) : int(ENOENT);
     return -1;
+}
+
+extern "C" int lockf(int fd, int command, off_t length) {
+    struct flock range{};
+    range.l_type = F_WRLCK;
+    range.l_whence = SEEK_CUR;
+    range.l_len = length;
+    switch (command) {
+    case F_ULOCK:
+        range.l_type = F_UNLCK;
+        return fcntl(fd, F_SETLK, &range);
+    case F_LOCK:
+        return fcntl(fd, F_SETLKW, &range);
+    case F_TLOCK:
+        return fcntl(fd, F_SETLK, &range);
+    case F_TEST:
+        if (fcntl(fd, F_GETLK, &range) == -1)
+            return -1;
+        if (range.l_type == F_UNLCK)
+            return 0;
+        errno = EACCES;
+        return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
 }
 
 extern "C" [[noreturn]] void __assert_fail(const char* expression, const char* file,

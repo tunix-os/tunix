@@ -6,10 +6,12 @@
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
 #include <tunix/affinity.h>
+#include "scheduling_internal.hpp"
 #include <tunix/robust_mutex.h>
 extern "C" void __tunix_once_abandon();
 
-extern "C" long __clone_raw(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*);
+extern "C" long __tunix_clone_scheduled(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*,
+                                        const tunix_sched_param*);
 
 extern "C" void __tunix_loader_startup() __attribute__((weak));
 extern "C" void __tunix_loader_thread_exit(tunix::thread::Control*) __attribute__((weak));
@@ -28,6 +30,8 @@ struct Attribute {
     size_t size, guard;
     void* stack;
     int detached;
+    alignas(8) int inheritance = PTHREAD_INHERIT_SCHED; // Past the original attribute layout.
+    tunix_sched_param scheduling{};
 };
 
 static_assert(sizeof(Attribute) <= sizeof(pthread_attr_t));
@@ -384,14 +388,15 @@ int reaper(void*) {
     }
 }
 
-long launch(Control* c, void* top, int (*fn)(void*)) {
+long launch(Control* c, void* top, int (*fn)(void*), const tunix_sched_param* scheduling) {
     constexpr int flags = TU_CLONE_VM | TU_CLONE_FILES | TU_CLONE_SIGHAND | TU_CLONE_THREAD |
                           TU_CLONE_SETTLS | TU_CLONE_PARENT_SETTID | TU_CLONE_CHILD_CLEARTID;
     if (fail_allocation())
         return -TU_EAGAIN;
     c->kernel_tid = UINT32_MAX;
-    return __clone_raw(fn, top, flags, c, reinterpret_cast<pid_t*>(&c->kernel_tid), c,
-                       reinterpret_cast<pid_t*>(&c->kernel_tid));
+    return __tunix_clone_scheduled(fn, top, flags | (scheduling ? TU_CLONE_SCHED : 0), c,
+                                   reinterpret_cast<pid_t*>(&c->kernel_tid), c,
+                                   reinterpret_cast<pid_t*>(&c->kernel_tid), scheduling);
 }
 
 bool allocate_stack(Control* c, const Attribute& a, void*& top) {
@@ -423,7 +428,8 @@ bool attribute(const pthread_attr_t* source, Attribute& a) {
     a = defaults();
     if (source)
         memcpy(&a, source, sizeof(a));
-    return a.magic == attr_magic && a.size >= PTHREAD_STACK_MIN && a.size <= SIZE_MAX / 2 &&
+    return (a.inheritance == PTHREAD_INHERIT_SCHED || a.inheritance == PTHREAD_EXPLICIT_SCHED) &&
+           a.magic == attr_magic && a.size >= PTHREAD_STACK_MIN && a.size <= SIZE_MAX / 2 &&
            a.guard <= SIZE_MAX / 2 - 2 * page &&
            (!a.stack ||
             (uintptr_t(a.stack) % 16 == 0 && a.size <= UINTPTR_MAX - uintptr_t(a.stack))) &&
@@ -441,7 +447,8 @@ bool ensure_worker() {
         destroy(c);
         return false;
     }
-    if (launch(c, top, reaper) < 0) {
+    constexpr tunix_sched_param ordinary{};
+    if (launch(c, top, reaper, &ordinary) < 0) {
         destroy(c);
         return false;
     }
@@ -608,6 +615,10 @@ static int create_thread(pthread_t* result, const pthread_attr_t* attributes, vo
         return EINVAL;
     if (!pthread_self())
         return ENOSYS;
+    const auto* scheduling = a.inheritance == PTHREAD_EXPLICIT_SCHED ? &a.scheduling : nullptr;
+    if (scheduling && !tunix::scheduling::valid_parameters(scheduling->policy,
+                                                           scheduling->priority))
+        return EINVAL;
     // Signals cannot run application handlers on a partially published child.
     sigset_t blocked, previous = 0;
     sigfillset(&blocked);
@@ -631,7 +642,7 @@ static int create_thread(pthread_t* result, const pthread_attr_t* attributes, vo
         const bool published = publish(c);
         registry.unlock();
         if (published) {
-            const long tid = launch(c, top, child);
+            const long tid = launch(c, top, child, scheduling);
             if (tid >= 0) {
                 *result = c->identity;
                 registry.lock();
@@ -643,6 +654,8 @@ static int create_thread(pthread_t* result, const pthread_attr_t* attributes, vo
                 c = nullptr;
                 error = 0;
             } else {
+                if (tid == -EPERM || tid == -ENOTSUP || tid == -EINVAL)
+                    error = int(-tid);
                 registry.lock();
                 unpublish(c);
                 if (!internal)
@@ -715,7 +728,7 @@ int pthread_create(pthread_t* result, const pthread_attr_t* attributes, void* (*
 // Pin only while obtaining the identity. The syscall can run a user signal
 // handler before returning. A handler that exits must not strand a libc pin.
 static long thread_request(pthread_t id, long operation, uint64_t argument,
-                           tunix_thread_affinity* affinity = nullptr) {
+                           tunix_clock_target* requested_target = nullptr) {
     registry.lock();
     auto* c = lookup(id);
     if (!c || c->life == Life::exiting || c->life == Life::exited) {
@@ -736,9 +749,9 @@ static long thread_request(pthread_t id, long operation, uint64_t argument,
     queue_candidate(c);
     registry.unlock();
     notify_reaper();
-    if (affinity) {
-        affinity->target = target;
-        return raw(operation, argument, uintptr_t(affinity));
+    if (requested_target) {
+        *requested_target = target;
+        return raw(operation, argument, uintptr_t(requested_target));
     }
     if (operation == TU_THREAD_CANCEL) {
         if (already_exiting)
@@ -758,18 +771,47 @@ int pthread_setaffinity_np(pthread_t id, size_t bytes, const cpu_set_t* set) {
         return EINVAL;
     tunix_thread_affinity request{};
     request.mask = set->__bits;
-    return int(-thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_SET, &request));
+    return int(-thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_SET, &request.target));
 }
 
 int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
     if (bytes != sizeof(cpu_set_t) || !set)
         return EINVAL;
     tunix_thread_affinity request{};
-    const auto result = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET, &request);
+    const auto result = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET, &request.target);
     if (result)
         return int(-result);
     set->__bits = request.mask;
     return 0;
+}
+
+static long schedule_request(pthread_t id, long operation, tunix_thread_schedule& request) {
+    if (id && id == pthread_self())
+        return raw(TU_THREAD_SCHEDULE, operation, uintptr_t(&request));
+    return thread_request(id, TU_THREAD_SCHEDULE, operation, &request.target);
+}
+
+int pthread_getschedparam(pthread_t id, int* policy, sched_param* param) {
+    if (!policy || !param)
+        return EINVAL;
+    tunix_thread_schedule request{};
+    if (const auto error = schedule_request(id, TU_SCHED_GET, request))
+        return int(-error);
+    *policy = request.parameters.policy;
+    param->sched_priority = request.parameters.priority;
+    return 0;
+}
+
+int pthread_setschedprio(pthread_t id, int priority) {
+    tunix_thread_schedule request{{}, {0, priority}};
+    return int(-schedule_request(id, TU_SCHED_SET_PRIORITY, request));
+}
+
+int pthread_setschedparam(pthread_t id, int policy, const sched_param* param) {
+    if (!param)
+        return EINVAL;
+    tunix_thread_schedule request{{}, {policy, param->sched_priority}};
+    return int(-schedule_request(id, TU_SCHED_SET, request));
 }
 
 int pthread_getcpuclockid(pthread_t id, clockid_t* result) {
@@ -950,6 +992,8 @@ int pthread_attr_destroy(pthread_attr_t* a) {
         memcpy(a, &v, sizeof(v));                                                                  \
         return 0;                                                                                  \
     }
+ATTRIBUTE_GET(inheritsched, int, inheritance)
+ATTRIBUTE_SET(inheritsched, int, inheritance)
 ATTRIBUTE_GET(detachstate, int, detached)
 ATTRIBUTE_SET(detachstate, int, detached)
 ATTRIBUTE_GET(stacksize, size_t, size)
@@ -958,6 +1002,56 @@ ATTRIBUTE_GET(guardsize, size_t, guard)
 ATTRIBUTE_SET(guardsize, size_t, guard)
 #undef ATTRIBUTE_GET
 #undef ATTRIBUTE_SET
+
+int pthread_attr_getschedpolicy(const pthread_attr_t* a, int* policy) {
+    Attribute v;
+    if (!a || !policy || !attribute(a, v))
+        return EINVAL;
+    *policy = v.scheduling.policy;
+    return 0;
+}
+
+int pthread_attr_setschedpolicy(pthread_attr_t* a, int policy) {
+    Attribute v;
+    if (!a || !attribute(a, v) || !tunix::scheduling::valid_policy(policy))
+        return EINVAL;
+    v.scheduling.policy = policy;
+    memcpy(a, &v, sizeof(v));
+    return 0;
+}
+
+int pthread_attr_getschedparam(const pthread_attr_t* a, sched_param* param) {
+    Attribute v;
+    if (!a || !param || !attribute(a, v))
+        return EINVAL;
+    param->sched_priority = v.scheduling.priority;
+    return 0;
+}
+
+int pthread_attr_setschedparam(pthread_attr_t* a, const sched_param* param) {
+    Attribute v;
+    if (!a || !param || !attribute(a, v) ||
+        !tunix::scheduling::valid_parameters(v.scheduling.policy, param->sched_priority))
+        return EINVAL;
+    v.scheduling.priority = param->sched_priority;
+    memcpy(a, &v, sizeof(v));
+    return 0;
+}
+
+int pthread_attr_getscope(const pthread_attr_t* a, int* scope) {
+    Attribute v;
+    if (!a || !scope || !attribute(a, v))
+        return EINVAL;
+    *scope = PTHREAD_SCOPE_SYSTEM;
+    return 0;
+}
+
+int pthread_attr_setscope(pthread_attr_t* a, int scope) {
+    Attribute v;
+    if (!a || !attribute(a, v))
+        return EINVAL;
+    return scope == PTHREAD_SCOPE_PROCESS ? ENOTSUP : scope == PTHREAD_SCOPE_SYSTEM ? 0 : EINVAL;
+}
 
 int pthread_attr_setstack(pthread_attr_t* a, void* stack, size_t size) {
     Attribute v;

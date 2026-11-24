@@ -294,6 +294,19 @@ one-way latency nor host CPU residency measurements. The same suite includes fan
 descriptor transfer and ring
 workloads; whole-service measurements are separate.
 
+`test-unix-sockets UNIX_SOCKET_BENCHMARK=1 USER_LTO=1 KERNEL_LTO=1` also
+compares established pathname streams and stream socket pairs. Supply
+`SERVICE_BENCH_VCPU_CPUS` and `SERVICE_BENCH_HELPER_CPUS` for the host topology.
+The guest measures the median of seven warmed samples at each size. Each
+sample transfers 4,096 messages through paired write/read calls on one task.
+This isolates the established copy path from connection setup and peer
+scheduling. The runner checks the common TSC and retains the affinity report.
+
+On the Ryzen 9950X, with vCPUs on same-LLC CPUs 1 and 2, the full-LTO BIOS
+guest measured 1.93 µs per 64-byte socketpair transfer and 1.99 µs through
+an established pathname stream. At 4 KiB the same copy loop sustained
+1,824 MiB/s through socketpair and 1,770 MiB/s through the pathname stream.
+
 Checked user-memory copies and ring spans use a GPR-only RAM-copy helper. It uses
 REP MOVSB for FSRM, or for ERMS at 256 bytes and above; otherwise REP MOVSQ plus a
 byte tail. Both forms are baseline-safe, so migration after the tuning snapshot

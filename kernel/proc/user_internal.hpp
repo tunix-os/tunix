@@ -1,4 +1,5 @@
 #pragma once
+#include <tunix/scheduling.h>
 #include <tunix/login.h>
 #include "internal.hpp"
 #include <kernel/user_memory.hpp>
@@ -22,6 +23,7 @@ namespace kernel::ipc { struct PosixQueueNotification; }
 namespace kernel::user {
 struct Process;
 struct Task;
+namespace inheritance { struct Waiter; }
 struct Group;
 struct Session;
 
@@ -81,6 +83,8 @@ struct Task {
     uintptr_t clear_tid = 0;
     uintptr_t robust_head = 0;
     uint64_t robust_owner = 0;
+    ObjectIndex priority_locks; ///< Owning task, then off-stack retirement.
+    inheritance::Waiter* priority_waiter = nullptr; ///< Published for scheduler changes.
     bool robust_skip_pending = false; ///< A committed unlock could not clear the head.
     uintptr_t shadow_base = 0;
     bool terminate = false, exiting = false;
@@ -176,6 +180,8 @@ struct Process {
     UserAccount* resource_owner = nullptr;
     ResourceLimits resource_limits;
     ResourceCounters resource_usage;
+    thread::Mutex cpu_limit_gate;
+    CpuTimerClock* cpu_limit_clock = nullptr; ///< Owning reference under cpu_limit_gate.
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
     int32_t pid = 0, parent = 0, group = 0, session = 0;
     UserIdentity identity;
@@ -350,7 +356,7 @@ void put_task(Task&);
 void retain(Process& process); // Caller already owns a pin; never revive a raw pointer.
 void put(Process& process);
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls);
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0);
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
 long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);
@@ -361,6 +367,8 @@ long system_query(uintptr_t address);
 long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
+long thread_schedule(uint64_t operation, uintptr_t argument);
+long decode_schedule(const tunix_sched_param&, thread::Scheduling&);
 long thread_affinity(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);
 /// Resolve an in-process clock for a timer. A nonnull result owns a task lease.
@@ -429,6 +437,9 @@ long robust_register(Task&, uintptr_t head);
 long robust_unlock(Task&, uintptr_t entry);
 void robust_return(Task&, const x86::InterruptFrame&);
 void robust_retire(Task&, Space&);
+long priority_mutex(Task&, uint64_t operation, uintptr_t address, uint64_t flags, uint64_t value,
+                    uintptr_t timeout);
+void retire_priority_mutexes(Task&);
 bool futex_statistics(tunix_futex_stats&);
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);

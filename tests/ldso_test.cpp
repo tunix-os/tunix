@@ -42,8 +42,8 @@ int main() {
     runtime_tls_resolver = nullptr;
     rejected([&] { __tunix_tls_get_addr(runtime_index); });
     tls_layout = nullptr;
-    assert(__tunix_service_read(17, nullptr, 9) == -TU_EINTR);
-    assert(__tunix_service_write(18, nullptr, 7) == 3);
+    assert(__tunix_service_read(17, nullptr, 9, TU_READ) == -TU_EINTR);
+    assert(__tunix_service_write(18, nullptr, 7, TU_WRITE) == 3);
     __tunix_service_reset(-1);
     uint8_t file[128]{};
     const auto put = [&](unsigned offset, uint64_t value, unsigned bytes) {

@@ -2,6 +2,12 @@
 #include <tunix.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tunix/scheduling.h>
+
+#define SCHED_OTHER TU_SCHED_OTHER
+#define SCHED_FIFO TU_SCHED_FIFO
+#define SCHED_RR TU_SCHED_RR
+struct sched_param { int sched_priority; };
 
 #define CLONE_NEWNS TU_CLONE_NEWNS
 #define CLONE_FS 0x200
@@ -57,6 +63,13 @@ static inline int CPU_COUNT_S(size_t bytes, const cpu_set_t* set) {
 #ifdef __cplusplus
 extern "C" {
 #endif
+int sched_get_priority_min(int);
+int sched_get_priority_max(int);
+int sched_getscheduler(pid_t);
+int sched_setscheduler(pid_t, int, const struct sched_param*);
+int sched_getparam(pid_t, struct sched_param*);
+int sched_setparam(pid_t, const struct sched_param*);
+int sched_rr_get_interval(pid_t, struct timespec*);
 int unshare(int flags);
 int setns(int descriptor, int type);
 #ifdef __cplusplus

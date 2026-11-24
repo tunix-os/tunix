@@ -1272,10 +1272,19 @@ TCB registration. The initial ordinary stack remains loader-owned. Raw clone
 retains its smaller prefix contract and is outside pthread lifetime accounting.
 `make test-pthreads` aliases the full userspace suite. Keytest's self-test startup
 also checks static PIE thread TLS. Keep allocation-failure/accounting hooks under
-SELF_TESTS. Libc implements process-private mutex/condition/once/RW/semaphore
-APIs and explicit monotonic waits. Realtime timed waits return ENOTSUP; do not
-substitute boot time. Ordered atfork and atexit/once recovery follow the libc fork audit.
+SELF_TESTS. Libc implements private and process-shared synchronization with
+monotonic and realtime waits. Realtime absolute waits retain clock-step
+semantics. Ordered atfork and atexit/once recovery follow the libc fork audit.
 Read docs/synchronization.md before extending these contracts.
+
+The CPU-local EEVDF profile supports POSIX FIFO/RR base scheduling and the
+pthread priority-inherit and priority-protect mutex protocols. Read
+docs/scheduler-plan.md and docs/userspace.md for the policies. Keep configured
+priority separate from temporary contributions. Preserve checked mutex
+ownership, transitive donation, and fair lag during a class change.
+Run test-scheduler-model, full-LTO test-userspace and the required/AUTO/masked
+service profiles after changing these paths. Benchmark with verified vCPU
+affinity and qualified hardware waits.
 
 Hardware-wait enumeration is distinct from CPL3 execution qualification. Libc
 probes before constructors, uses at most four independently bounded attempts,
@@ -1297,7 +1306,7 @@ turn unavailable guest coverage into a pass. See `docs/amd-validation.md`.
 `make test-sync` aliases userspace regressions; `make benchmark-userspace` retains
 samples/metadata under BUILD_DIR; `make test-user-waits` tests production helpers
 in a native host harness. Keep benchmark counters under PERF_TESTS and libc
-selection/counters under SELF_TESTS or PERF_TESTS. Scheduler policy is unchanged.
+selection/counters under SELF_TESTS or PERF_TESTS.
 
 For thread-runtime history, read
 [docs/historical_notes.md](docs/historical_notes.md). It consolidates selected
@@ -1334,7 +1343,8 @@ runner includes AUTO, lifecycle/TLS and xstate metadata; keep raw samples under 
 
 Read `docs/ipc.md` for the accepted six-stage plan and current scope, and
 `docs/vfs.md#descriptor-authority` before changing descriptor operations. Tables
-start with 32 inline entries and grow in 32-slot segments to TU_OPEN_MAX=1024; flags and rights are per entry.
+start with 32 inline entries and allocate sparse 32-slot leaves under RLIMIT_NOFILE.
+The fd_set ABI and libc fast-path cache have separate fixed sizes. Flags and rights are per entry.
 Allocation and final release stay outside the table spinlock. Check required
 rights and acquire the file pin in one transaction; never retain slot pointers
 across unlocking. Dup/fork preserve rights, CLONE_FILES shares the table, and
@@ -1527,6 +1537,14 @@ and rescan instead of waiting forever. Preserve the Stage 3 userspace marker,
 concurrent scalar/vector pipe tests and positioned ext2 tests. Exact RSS tests
 prefault their executable text so link-layout changes cannot masquerade as COW
 resident growth; retain the strict equality checks.
+Regular writes and AIO carry `RLIMIT_FSIZE` with the checked transfer. Apply it
+under the existing inode write reservation after selecting append EOF. Report
+`SIGXFSZ` outside backend locks. Run the ext2 and FAT32 write fixtures and the
+userspace shared-memory resize tests after changing these paths.
+`flock` ownership follows the open file description through dup and descriptor
+transfer. Retire it at final slot/transfer close even when a syscall still pins
+the description. The inode shard owns whole-file lock state and follows the
+descriptor lock when checking `TU_RIGHT_LOCK`. See docs/libc-portability.md.
 
 ## Native ports and SDK
 
@@ -2397,7 +2415,7 @@ Network bindings use one process/provider group with per-owner lanes and append-
 membership controls. Never reuse a closed member control or reset an unknown lane
 credit. Grouped direct wire uses interface ID 4; retired ID 3 returns ENOTSUP
 before publication so older libc can fall back. Never reuse a wire ID for an
-incompatible layout. Kernel FD storage is segmented to TU_OPEN_MAX=1024; broker record backing
+incompatible layout. Kernel FD storage is sparse under RLIMIT_NOFILE; broker record backing
 also grows in bounded segments. Run test-segmented-slots, test-network-direct,
 test-userspace and test-nic-mq[-uefi] after these lifetime/capacity changes.
 NIC_QUEUE_PAIRS selects reviewed modern virtio capacity (1/2/4/8/16); the test's
@@ -2851,6 +2869,11 @@ the registration/dispatch race. Keep clock-watch membership before object
 state locking and never issue a sampling RPC under either spinlock. Thread
 retirement detaches the watch before freeing scheduler backing. Retained timer
 objects must not pin a retiring Task or delay exec quiescence.
+`RLIMIT_CPU` shares the process CPU watch and worker. Retain the process across
+claimed signal delivery, publish finite limit changes under clock membership,
+and keep unrestricted processes on the existing unwatched scheduler path.
+Fork inherits configured seconds against a fresh clock. Exec keeps the limit
+and consumed time. Read docs/userspace.md#process-cpu-limits for enforcement.
 
 
 Wave 3 uses checksum-pinned zlib/libbz2/liblzma and GNU archive/text packages.

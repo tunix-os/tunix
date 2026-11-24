@@ -500,7 +500,9 @@ def run(args):
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
-        if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop:
+        if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
+                args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
+                args.htop or args.unix_socket_benchmark):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -520,7 +522,9 @@ def run(args):
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
-                if args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop:
+                if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
+                        args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
+                        args.htop or args.unix_socket_benchmark):
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -682,8 +686,22 @@ def run(args):
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.unix_socket_probe:
                                     from httpget_fixture import guest_command
-                                    guest_command(qmp, serial, '/tmp/unix-socket-probe',
-                                                  '\nunix sockets: pathname transports passed\r\n')
+                                    command = '/tmp/unix-socket-probe'
+                                    if args.unix_socket_benchmark:
+                                        from qemu_affinity import verify_affinity
+                                        if 'clock: common source=validated-TSC' not in text:
+                                            raise RuntimeError('Unix socket timing requires a qualified common TSC')
+                                        pin_helpers(process, affinity)
+                                        affinity['measurement_start'] = verify_affinity(process, affinity)
+                                        command += ' --measure'
+                                    observed = guest_command(qmp, serial, command,
+                                                             '\nunix sockets: pathname transports passed\r\n')
+                                    if args.unix_socket_benchmark:
+                                        affinity['measurement_end'] = verify_affinity(process, affinity)
+                                        (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
+                                        for sample in observed.splitlines():
+                                            if sample.startswith('unix sockets: bytes='):
+                                                print(sample)
                                     print('PASS: pathname Unix sockets in the ext2 guest')
                                 if args.daemons:
                                     import daemon_fixture
@@ -1023,6 +1041,7 @@ if __name__ == '__main__':
     parser.add_argument('--sntp', action='store_true')
     parser.add_argument('--daemons', action='store_true')
     parser.add_argument('--unix-socket-probe', type=Path)
+    parser.add_argument('--unix-socket-benchmark', action='store_true')
     parser.add_argument('--httpget', action='store_true')
     parser.add_argument('--httpget-ipv6', action='store_true', help='IPv6 SLAAC and HTTP through the NAT backend')
     parser.add_argument('--dhcp', action='store_true', help='Acquire, renew and release the QEMU NAT lease')
@@ -1095,6 +1114,8 @@ if __name__ == '__main__':
     if args.unix_socket_probe and not (args.profile == 'root' and args.shell and
                                        args.shell_kind == 'busybox' and not args.root_source):
         parser.error('--unix-socket-probe requires a generated BusyBox root')
+    if args.unix_socket_benchmark and not args.unix_socket_probe:
+        parser.error('--unix-socket-benchmark requires --unix-socket-probe')
     if args.httpget_ipv6 and not args.httpget:
         parser.error('--httpget-ipv6 requires --httpget')
     if args.httpget:

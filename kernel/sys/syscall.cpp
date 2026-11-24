@@ -113,6 +113,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
         return hardware_query(a);
+    case TU_THREAD_SCHEDULE:
+        if (c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return thread_schedule(a, b);
     case TU_THREAD_AFFINITY:
         if (c || d || e || frame.r9)
             return -TU_EINVAL;
@@ -362,7 +366,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FORK:
         return create_child(frame, TU_SIGCHLD, 0, 0, 0, 0);
     case TU_CLONE:
-        return create_child(frame, a, b, c, d, e);
+        return create_child(frame, a, b, c, d, e, frame.r9);
     case TU_EXIT_THREAD:
         exit_task((a & 255) << 8, false);
     case TU_EXIT_GROUP:
@@ -428,6 +432,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return callback_event(a);
     case TU_ROBUST_REGISTER:
         return robust_register(task, a);
+    case TU_PRIORITY_MUTEX:
+        if (frame.r9)
+            return -TU_EINVAL;
+        return priority_mutex(task, a, b, c, d, e);
     case TU_ROBUST_UNLOCK:
         return robust_unlock(task, a);
     case TU_TGKILL:
@@ -551,11 +559,13 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_PREADV:
     case TU_PWRITEV:
     case TU_CLOSE:
+    case TU_CLOSE_RANGE:
     case TU_DUP:
     case TU_DUP2:
     case TU_FD_RIGHTS_GET:
     case TU_FD_RIGHTS_LIMIT:
     case TU_FCNTL:
+    case TU_FLOCK:
         return file_syscall(int(frame.rax), a, b, c, d, e);
     case TU_MSYNC:
         // ASYNC may complete synchronously; INVALIDATE has no separately cached

@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <sched.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -10,9 +11,10 @@ extern "C" {
 #define POSIX_SPAWN_SETSCHEDPARAM 16
 #define POSIX_SPAWN_SETSCHEDULER 32
 
-/** Process creation attributes. Unsupported scheduling flags return ENOTSUP. */
+/** Process creation attributes. Scheduling is applied before file actions and exec. */
 typedef struct {
     short flags;
+    uint8_t sched_policy, sched_priority; /* Use the original alignment padding. */
     pid_t pgroup;
     sigset_t mask, defaults;
 } posix_spawnattr_t;
@@ -44,6 +46,10 @@ int posix_spawnattr_init(posix_spawnattr_t*);
 int posix_spawnattr_destroy(posix_spawnattr_t*);
 int posix_spawnattr_setflags(posix_spawnattr_t*, short);
 int posix_spawnattr_getflags(const posix_spawnattr_t*, short*);
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t*, int);
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t*, int*);
+int posix_spawnattr_setschedparam(posix_spawnattr_t*, const struct sched_param*);
+int posix_spawnattr_getschedparam(const posix_spawnattr_t*, struct sched_param*);
 int posix_spawnattr_setpgroup(posix_spawnattr_t*, pid_t);
 int posix_spawnattr_getpgroup(const posix_spawnattr_t*, pid_t*);
 int posix_spawnattr_setsigmask(posix_spawnattr_t*, const sigset_t*);

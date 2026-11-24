@@ -83,9 +83,17 @@ int policy(bool& autologin) {
     for (int fd = 0; fd < 3; ++fd)
         if (dup2(terminal, fd) != fd)
             _exit(1);
-    for (int fd = 3; fd < TU_OPEN_MAX; ++fd)
-        if (fd != saved[0] && fd != saved[1] && fd != saved[2] && fd != saved[3] && fd != saved[4])
-            close(fd);
+    // F_DUPFD allocated saved handles in ascending order.
+    unsigned first = 3;
+    for (int fd : saved) {
+        if (fd < 0)
+            continue;
+        if (first < unsigned(fd) && close_range(first, unsigned(fd - 1), 0))
+            _exit(1);
+        first = unsigned(fd) + 1;
+    }
+    if (close_range(first, UINT32_MAX, 0))
+        _exit(1);
     for (unsigned i = 0; i < 5; ++i)
         if (saved[i] >= 0 &&
             (dup2(saved[i], int(i + 3)) != int(i + 3) || fcntl(int(i + 3), F_SETFD, 0)))

@@ -4,6 +4,7 @@
 #include <new>
 #include <kernel/scheduler_stats.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/tuning.hpp>
 
 namespace kernel::user {
 struct UserAccount {
@@ -95,6 +96,10 @@ void add(ResourceCounters& counters, size_t bytes) {
 
 tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
     switch (resource) {
+    case TU_RLIMIT_CPU:
+        return &limits.cpu;
+    case TU_RLIMIT_FSIZE:
+        return &limits.fsize;
     case TU_RLIMIT_STACK:
         return &limits.stack;
     case TU_RLIMIT_NPROC:
@@ -291,9 +296,13 @@ void release_signal(UserAccount* account) {
 unsigned descriptor_limit(const vfs::Files& files) {
     auto* task = current_task();
     if (!task || task->process->files != &files)
-        return vfs::max_descriptors;
+        return TU_OPEN_MAX;
     return unsigned(__atomic_load_n(&task->process->resource_limits.nofile.current,
                                      __ATOMIC_ACQUIRE));
+}
+
+uint64_t file_size_limit(const Process& process) {
+    return __atomic_load_n(&process.resource_limits.fsize.current, __ATOMIC_ACQUIRE);
 }
 
 long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
@@ -369,6 +378,8 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
     tunix_rlimit value;
     if (operation == TU_SETRLIMIT && !copy_from(*p.space, &value, address, sizeof(value)))
         return -TU_EFAULT;
+    if (operation == TU_SETRLIMIT && resource == TU_RLIMIT_CPU)
+        return set_cpu_limit(p, value);
     {
         LockedIrq guard(p.authority_lock);
         auto* limit = select(p.resource_limits, resource);
@@ -381,8 +392,9 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
                 return -TU_EINVAL;
             if (value.maximum > limit->maximum && p.credentials.user.effective != 0)
                 return -TU_EPERM;
-            if (resource == TU_RLIMIT_NOFILE || resource == TU_RLIMIT_MEMLOCK) {
-                if (resource == TU_RLIMIT_NOFILE && value.maximum > vfs::max_descriptors)
+            if (resource == TU_RLIMIT_NOFILE || resource == TU_RLIMIT_MEMLOCK ||
+                resource == TU_RLIMIT_FSIZE) {
+                if (resource == TU_RLIMIT_NOFILE && value.maximum > tuning::get(tuning::descriptor_ceiling))
                     return -TU_EPERM;
                 limit->maximum = value.maximum;
                 __atomic_store_n(&limit->current, value.current, __ATOMIC_RELEASE);

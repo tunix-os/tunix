@@ -549,6 +549,10 @@ void orchestrate(void*) {
 }
 
 bool multitasking_self_test() {
+#if TUNIX_SCHED_EEVDF
+    if (!realtime_affinity_self_test())
+        return false;
+#endif
     auto* test = create(orchestrate, nullptr, {0});
     if (!test)
         return false;

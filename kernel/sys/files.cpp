@@ -3,6 +3,7 @@
 #include <kernel/user_iovecs.hpp>
 #include <kernel/user_buffer.hpp>
 #include <kernel/record_locks.hpp>
+#include <kernel/whole_file_lock.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_mutation.hpp>
 #include <kernel/ipc.hpp>
@@ -103,7 +104,13 @@ long base_directory(Process& process, int fd, const char* name, vfs::Path& base,
 }
 
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-    auto& process = *current_task()->process;
+    auto* task = current_task();
+    auto& process = *task->process;
+    const auto finish = [&](long result, const vfs::FileSizeLimit& limit) {
+        if (limit.exceeded)
+            post_signal(process, TU_SIGXFSZ, {TU_SIGXFSZ, TU_SI_KERNEL, 0, 0, 0}, task);
+        return result;
+    };
     auto& files = *process.files;
     if (operation == TU_READV || operation == TU_WRITEV || operation == TU_PREADV ||
         operation == TU_PWRITEV) {
@@ -130,10 +137,13 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (auto error = vfs::get(files, int(a), rights, pin.file))
             return error;
         vfs::Transfer transfer{&buffer, VectorBuffer::out, VectorBuffer::in};
-        if (positioned)
-            return vfs::positioned(*pin.file, transfer, total, d, writing);
-        return writing ? vfs::write(*pin.file, transfer, total)
-                       : vfs::read(*pin.file, transfer, total);
+        if (!writing)
+            return positioned ? vfs::positioned(*pin.file, transfer, total, d, false)
+                              : vfs::read(*pin.file, transfer, total);
+        transfer.file_size.ceiling = file_size_limit(process);
+        const auto result = positioned ? vfs::positioned(*pin.file, transfer, total, d, true)
+                                       : vfs::write(*pin.file, transfer, total);
+        return finish(result, transfer.file_size);
     }
 
     auto* mounts = process.filesystem->mounts;
@@ -429,6 +439,12 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
     if (operation == TU_CLOSE)
         return vfs::close(files, int(a));
+    if (operation == TU_CLOSE_RANGE) {
+        if (a > UINT32_MAX || b > UINT32_MAX || a > b || c)
+            return -TU_EINVAL;
+        vfs::close_range(files, unsigned(a), unsigned(b));
+        return 0;
+    }
     if (operation == TU_DUP)
         return vfs::duplicate(files, int(a), 0, -1, false);
     if (operation == TU_DUP2) {
@@ -452,6 +468,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (b == TU_F_GETLK && !copy_to(*process.space, c, &range, sizeof(range)))
             return -TU_EFAULT;
         return 0;
+    }
+    if (operation == TU_FLOCK) {
+        if (b > UINT32_MAX)
+            return -TU_EINVAL;
+        Pin pin{};
+        if (auto error = vfs::get(files, int(a), TU_RIGHT_LOCK, pin.file))
+            return error;
+        return vfs::whole_file_lock(files, int(a), *pin.file, unsigned(b));
     }
     if (operation == TU_FD_RIGHTS_LIMIT)
         return vfs::rights_limit(files, int(a), b);
@@ -521,14 +545,21 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
     switch (operation) {
     case TU_PREAD:
+        return vfs::positioned(*pin.file, transfer, c, d, false);
     case TU_PWRITE:
-        return vfs::positioned(*pin.file, transfer, c, d, operation == TU_PWRITE);
+        transfer.file_size.ceiling = file_size_limit(process);
+        return finish(vfs::positioned(*pin.file, transfer, c, d, true), transfer.file_size);
     case TU_FTRUNCATE:
         if (int64_t(b) < 0)
             return -TU_EINVAL;
-        return pin.file->node ? vfs::truncate(*pin.file, b) : ipc::shared_resize(*pin.file, b);
+        transfer.file_size.ceiling = file_size_limit(process);
+        return finish(pin.file->node ? vfs::truncate(*pin.file, b, transfer.file_size)
+                                     : ipc::shared_resize(*pin.file, b, transfer.file_size),
+                      transfer.file_size);
     case TU_FALLOCATE:
-        return vfs::allocate(*pin.file, int64_t(b), int64_t(c));
+        transfer.file_size.ceiling = file_size_limit(process);
+        return finish(vfs::allocate(*pin.file, int64_t(b), int64_t(c), transfer.file_size),
+                      transfer.file_size);
     case TU_FSYNC:
     case TU_FDATASYNC:
         return vfs::sync(*pin.file, operation == TU_FDATASYNC ? vfs::SyncIntent::data
@@ -555,7 +586,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     case TU_READ:
         return vfs::read(*pin.file, transfer, c);
     case TU_WRITE:
-        return vfs::write(*pin.file, transfer, c);
+        transfer.file_size.ceiling = file_size_limit(process);
+        return finish(vfs::write(*pin.file, transfer, c), transfer.file_size);
     case TU_IOCTL:
         return vfs::ioctl(*pin.file, b, transfer, c);
     case TU_LSEEK:

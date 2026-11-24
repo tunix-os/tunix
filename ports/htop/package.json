@@ -14,11 +14,12 @@
     "install"
   ],
   "dependencies": [
-    "ncurses",
+    "ncursesw",
     "libm"
   ],
   "configure_args": [
-    "--disable-unicode",
+    "--enable-unicode",
+    "--with-curses=ncursesw",
     "LIBS=-lm"
   ],
   "install_commands": [

@@ -5,6 +5,7 @@
 namespace kernel::user {
 struct Process;
 struct UserAccount;
+struct CpuTimerClock;
 
 struct ResourceCounters {
     uint64_t tasks = 0, bytes = 0, processes = 0;
@@ -13,6 +14,8 @@ struct ResourceCounters {
 
 struct ResourceLimits {
     static constexpr uint64_t default_stack = 8 * 1024 * 1024;
+    tunix_rlimit cpu{UINT64_MAX, UINT64_MAX}; ///< Process execution seconds.
+    tunix_rlimit fsize{UINT64_MAX, UINT64_MAX};
     tunix_rlimit stack{default_stack, UINT64_MAX}; ///< Main VMA growth; inherited across fork/exec.
     tunix_rlimit nproc{UINT64_MAX, UINT64_MAX};
     tunix_rlimit threads{UINT64_MAX, UINT64_MAX};
@@ -51,6 +54,9 @@ task_resource::Error reserve_user_task(Process&, ResourceCharge&, size_t bytes);
 bool reserve_user_process(Process&);
 void release_user_process(UserAccount*);
 long resource_syscall(int operation, uint64_t resource, uintptr_t address);
+long set_cpu_limit(Process&, tunix_rlimit, bool inherited = false);
+void retire_cpu_limit(Process&);
+uint64_t file_size_limit(const Process&);
 UserAccount* admit_signal(Process& receiver);
 void release_signal(UserAccount*);
 void cleanup_usage(uint64_t& queued, uint64_t& waiting);

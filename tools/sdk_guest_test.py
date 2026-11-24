@@ -61,8 +61,12 @@ def main():
     fixtures = [('tests/bash-port.sh', 'tmp/bash-port.sh')] if args.bash_tools else []
     if args.htop:
         probe = build / 'htop-test'
+        terminal_root = build / 'ports-root/usr'
         subprocess.run([build / 'sdk/bin/x86_64-unknown-tunix-cc', '-Wall', '-Wextra', '-Werror',
-                        'tests/ports/htop/interactive.c', '-o', probe], check=True)
+                        '-isystem', terminal_root / 'include', '-L', terminal_root / 'lib',
+                        '-Wl,-rpath-link,' + str(terminal_root / 'lib'),
+                        'tests/ports/htop/interactive.c', '-lncursesw', '-ltinfow', '-o', probe],
+                       check=True)
         fixtures.append((probe, 'usr/bin/htop-test'))
     if args.toolchain_probes:
         fixtures += [(args.toolchain_probes / name, 'usr/bin/' + name) for name in ('gnu-ed', 'sdk-ed')]

@@ -10,6 +10,7 @@
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/preempt.hpp>
 #include <kernel/shared_limits.hpp>
 #include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
@@ -2797,13 +2798,15 @@ void invalidate_shared_extent(Space& space, SharedObject& object, size_t first, 
 }
 }
 
-long resize_shared(SharedObject& object, size_t bytes) {
+long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit) {
     if (bytes > 4096 * 4096)
         return -TU_EFBIG;
     ObjectTransaction transaction(object);
     if (shared_seals(object) & TU_SHM_SEAL_WRITE)
         return -TU_EPERM;
     const size_t previous = shared_size(object);
+    if (limit && !limit->allow_growth(previous, bytes))
+        return -TU_EFBIG;
     if (previous == bytes)
         return 0;
     if (object.extent_generation == UINT64_MAX)
@@ -4388,7 +4391,7 @@ bool store_word(Space& space, uintptr_t address, uint32_t value) {
 }
 
 bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
-                          uint64_t replacement) {
+                         uint64_t replacement, const FutexTransition* transition) {
     const auto address = key.address;
     if (!key.wide || key.space != &space ||
         __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
@@ -4396,21 +4399,43 @@ bool exchange_futex_word(Space& space, const FutexKey& key, uint64_t& expected,
     for (;;) {
         if (populate(space, address, true) != FaultResult::resolved)
             return false;
-        Guard guard(space, true);
-        PageGuard page(space, address);
-        const auto* region = space.regions.find(address);
-        if (!region || region->kind != RegionKind::ordinary || !(region->permissions & write) ||
-            (key.object && (region->backing->shared != key.object ||
-                            region->offset + address - region->begin != key.offset)) ||
-            __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
-            return false;
-        if (!populate_locked(space, address, true))
-            continue;
-        const auto* entry = leaf(space, address);
-        auto* word = reinterpret_cast<uint64_t*>(
-            reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + (address & 4095));
-        return __atomic_compare_exchange_n(word, &expected, replacement, false,
-                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        bool exchanged;
+        {
+            Guard guard(space, true);
+            PageGuard page(space, address);
+            const auto* region = space.regions.find(address);
+            if (!region || region->kind != RegionKind::ordinary || !(region->permissions & write) ||
+                (key.object && (region->backing->shared != key.object ||
+                                region->offset + address - region->begin != key.offset)) ||
+                __atomic_load_n(&key.invalidated, __ATOMIC_ACQUIRE))
+                return false;
+            if (!populate_locked(space, address, true))
+                continue;
+            const auto* entry = leaf(space, address);
+            auto* word = reinterpret_cast<uint64_t*>(
+                reinterpret_cast<uint8_t*>(table(*entry & address_mask)) + (address & 4095));
+            // Publish scheduler ownership before preemption or user return.
+            // The callback cannot fault, allocate, or reenter the VM.
+            if (transition)
+                preempt::disable();
+            auto exchange = [&] {
+                if (transition && transition->allowed && !transition->allowed(transition->context))
+                    return false;
+                const bool success = __atomic_compare_exchange_n(
+                    word, &expected, replacement, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+                if (transition && transition->committed && success)
+                    transition->committed(transition->context);
+                return success;
+            };
+            if (transition && transition->interlock) {
+                LockedIrq serialize(*transition->interlock);
+                exchanged = exchange();
+            } else
+                exchanged = exchange();
+        }
+        if (transition)
+            preempt::enable();
+        return exchanged;
     }
 }
 

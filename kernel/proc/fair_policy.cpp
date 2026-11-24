@@ -184,6 +184,17 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
     return true;
 }
 
+bool FairPolicy::detach_current(FairTask& t, uint64_t now, int64_t& lag) {
+    if (current_ != &t || !advance(now) || !account_.lag(t.account_, lag))
+        return false;
+    current_ = nullptr;
+    protection_left_ = 0;
+    invariant(account_.remove(t.account_));
+    unlink(t);
+    prune();
+    return true;
+}
+
 bool FairPolicy::retire(FairTask& t, uint64_t now) {
     if (t.owner_ != this || t.state_ == FairState::running || !advance(now))
         return false;
@@ -196,13 +207,15 @@ bool FairPolicy::retire(FairTask& t, uint64_t now) {
 }
 
 bool FairPolicy::extract(FairTask& t, uint64_t now, int64_t& lag) {
-    if (t.owner_ != this || t.state_ != FairState::ready || !advance(now))
+    if (t.owner_ != this || t.state_ == FairState::running || !advance(now))
         return false;
-    int64_t value;
-    if (!account_.lag(t.account_, value))
+    normalize(t); // Time advancement may have settled a delayed sleeper's debt.
+    int64_t value = 0;
+    if (t.account_.resident() && !account_.lag(t.account_, value))
         return false;
     unindex(t);
-    invariant(account_.remove(t.account_));
+    if (t.account_.resident())
+        invariant(account_.remove(t.account_));
     unlink(t);
     prune();
     lag = value;

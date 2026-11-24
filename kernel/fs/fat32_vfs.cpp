@@ -254,12 +254,14 @@ struct ResizeOwner {
     }
 };
 
-long truncate_file(vfs::File& file, uint64_t size) {
+long truncate_file(vfs::File& file, uint64_t size, vfs::FileSizeLimit& limit) {
     if (size > UINT32_MAX)
         return -TU_EFBIG;
     auto& s = state(*file.node);
     Exclusive guard(s);
     auto& node = cached(*file.node);
+    if (!limit.allow_growth(node.disk.size, size))
+        return -TU_EFBIG;
     bool resident_boundary;
     if (auto error = node.pages.prepare_truncate(size, resident_boundary))
         return error;
@@ -299,7 +301,8 @@ long write_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint
     auto& node = cached(*file.node);
     if (offset == UINT64_MAX)
         offset = node.disk.size; // Append reservation spans this entire call.
-    if (offset > INT64_MAX || bytes > INT64_MAX - offset)
+    if (!transfer.file_size.limit_write(offset, bytes) ||
+        offset > INT64_MAX || bytes > INT64_MAX - offset)
         return -TU_EFBIG;
     auto* buffer = s.write_buffer;
     size_t done = 0;

@@ -25,6 +25,32 @@ void* fill(void* buffer) {
     return nullptr;
 }
 
+void exec_environment_tests() {
+    char image[] = "child", mode[] = "execvpe-environment";
+    char* args[]{image, mode, nullptr};
+    char path[] = "PATH=/no-such-directory", value[] = "EXECVPE_TEST=child";
+    char* environment[]{path, value, nullptr};
+    for (unsigned kind = 0; kind != 3; ++kind) {
+        const auto child = fork();
+        check(child >= 0, "fork execvpe fixture");
+        if (!child) {
+            check(!setenv("EXECVPE_TEST", "parent", 1), "caller environment");
+            if (kind == 0)
+                check(!setenv("PATH", "/no-such-directory:/bin/child:/bin", 1), "search PATH");
+            else if (kind == 1)
+                check(!setenv("PATH", "/no-such-directory", 1), "absolute path bypasses PATH");
+            else
+                check(!chdir("/bin") && !setenv("PATH", ":/no-such-directory", 1), "empty PATH entry");
+            check(execvpe("", args, environment) == -1 && errno == ENOENT, "empty exec name");
+            execvpe(kind == 1 ? "/bin/child" : image, args, environment);
+            _exit(109);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && !status, "execvpe installed supplied environment");
+    }
+    puts("userspace: execvpe PATH and explicit environment passed");
+}
+
 __attribute__((target("avx512f"))) void wide_state_test(unsigned char* output) {
     alignas(64) uint64_t original[8]{1, 2, 3, 4, 5, 6, 7, 8}, observed[8]{};
     const uint64_t mask = 0x5aa55aa55aa55aa5ull;
@@ -55,6 +81,7 @@ __attribute__((target("avx2"))) void state_test(unsigned char* output) {
 }
 
 extern "C" void libc_random_spawn_tests() {
+    exec_environment_tests();
     unsigned char a[4096], b[4096];
     check(getentropy(a, 256) == 0, "getentropy");
     check(getentropy(a, 257) == -1 && errno == EINVAL, "entropy bound");
@@ -123,7 +150,8 @@ extern "C" void libc_random_spawn_tests() {
               !posix_spawnattr_setsigdefault(&attr, &defaults) &&
               !posix_spawnattr_setpgroup(&attr, 0) &&
               !posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
-                                                   POSIX_SPAWN_SETPGROUP),
+                                                   POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSCHEDULER |
+                                                   POSIX_SPAWN_SETSCHEDPARAM),
           "spawn attributes");
     char program[] = "child", mode[] = "spawn-test", environment[] = "TUNIX_SPAWN=ok";
     char* args[]{program, mode, nullptr};
@@ -140,8 +168,13 @@ extern "C" void libc_random_spawn_tests() {
     check(!posix_spawn_file_actions_adddup2(&actions, 255, 12), "bad source action");
     check(posix_spawn(&child, "/bin/child", &actions, nullptr, args, env) == EBADF,
           "action failure delivery");
-    check(posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER) == ENOTSUP,
-          "unsupported scheduling");
+    int policy = -1;
+    sched_param priority{1};
+    check(!posix_spawnattr_setschedpolicy(&attr, SCHED_FIFO) &&
+              !posix_spawnattr_getschedpolicy(&attr, &policy) && policy == SCHED_FIFO &&
+              !posix_spawnattr_setschedparam(&attr, &priority) &&
+              !posix_spawnattr_getschedparam(&attr, &priority) && priority.sched_priority == 1,
+          "spawn scheduling attributes");
     check(!posix_spawn_file_actions_destroy(&actions) && !posix_spawn_file_actions_init(&actions),
           "spawn action reset");
     const int directory = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

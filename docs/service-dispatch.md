@@ -12,7 +12,8 @@ and [terminal transport](terminal-direct.md) for foreground/read-lease policy.
 ## Selection and acceptance
 
 `userspace/libc/service_dispatch.hpp` keeps a bounded per-thread cache, with one
-row per compiled adapter and `TU_OPEN_MAX` descriptor slots. A kernel-written control page
+row per compiled adapter and 1,024 low-numbered cache slots. Higher descriptors
+use mediated I/O for built-in adapters. A kernel-written control page
 is the sole source of mapping addresses and live binding identity. Peer responses
 carry bounded bytes and tokens, never trusted application pointers. A numeric
 interface ID chooses a protocol; it grants no authority.

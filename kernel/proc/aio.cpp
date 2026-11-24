@@ -61,6 +61,7 @@ struct Request {
     WaitLink* waiters = nullptr;
     RequestState state = RequestState::preparing;
     bool fence = false, append = false;
+    uint64_t write_ceiling = UINT64_MAX; ///< The submitting process's limit, in bytes.
     long result = 0;
 };
 
@@ -306,9 +307,13 @@ long execute(Request& request) {
                                                            : vfs::SyncIntent::data);
     Buffer buffer{*request.space, spec.buffer};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
-    if (request.append)
-        return vfs::append_positioned(file, transfer, spec.length);
-    return vfs::positioned(file, transfer, spec.length, spec.offset, spec.operation == TU_AIO_WRITE);
+    transfer.file_size.ceiling = request.write_ceiling;
+    const auto result = request.append
+        ? vfs::append_positioned(file, transfer, spec.length)
+        : vfs::positioned(file, transfer, spec.length, spec.offset, spec.operation == TU_AIO_WRITE);
+    if (transfer.file_size.exceeded)
+        post_signal(request.owner, TU_SIGXFSZ, {TU_SIGXFSZ, TU_SI_KERNEL, 0, 0, 0});
+    return result;
 }
 
 bool start_worker(bool required);
@@ -435,6 +440,8 @@ long prepare_request(Process& process, const tunix_aio_request& spec, Request*& 
         return -TU_EAGAIN;
     request->fence = append || !io;
     request->append = append;
+    if (writing)
+        request->write_ceiling = file_size_limit(process);
     return prepare_notice(process, spec.completion, request->notice);
 }
 

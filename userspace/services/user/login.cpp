@@ -46,7 +46,7 @@ int scope() {
         return -1;
     char* end = nullptr;
     const long fd = strtol(value, &end, 10);
-    return end && !*end && fd >= 3 && fd < TU_OPEN_MAX ? int(fd) : -1;
+    return end && !*end && fd >= 3 && fd <= INT32_MAX ? int(fd) : -1;
 }
 
 bool exchange(Client& client, tunix_user_request& request, tunix_user_reply& reply) {
@@ -121,8 +121,8 @@ bool terminal_owner(const tunix_user_reply& reply) {
         perror("login environment");
         _exit(1);
     }
-    for (int fd = storage ? 7 : 6; fd < TU_OPEN_MAX; ++fd)
-        close(fd);
+    if (close_range(storage ? 7 : 6, UINT32_MAX, 0))
+        _exit(1);
     // Check every credential step, including saved IDs; no shell may run after
     // a partially successful drop. Existing kernel W^X/CET/exec policy applies.
     if (tunix_device_rights_limit(0) || setgroups(account.group_count, account.groups) ||

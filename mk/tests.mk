@@ -24,9 +24,18 @@ test-userspace test-user-irqs:
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/userspace-test/images/tunix.img" \
 	  --accel "$(USER_TEST_ACCEL)" --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" --timeout 90 $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --expect 'keytest: ready>' \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'scheduler: realtime dispatch and FIFO/RR ordering passed') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'scheduler: priority sources compose and preserve base policy') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'scheduler: realtime bandwidth exhaustion and replenishment passed') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: realtime scheduling authority and creation attributes passed') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: process scheduler queries and cross-process authority passed') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: pthread mutex ceilings and robust owner recovery passed') \
+	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: transitive pthread priority inheritance and withdrawal passed') \
+	  $(if $(and $(filter eevdf,$(SCHED_POLICY)),$(filter-out 1,$(USER_TEST_CPUS))),--require 'scheduler: realtime affinity queue handoff passed') \
 	  --require 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: waitid selectors, job events and transactional WNOWAIT passed' \
 	  --require 'userspace: deferred cancellation, cleanup, join, mask and pipe I/O passed' \
+	  --require 'userspace: execvpe PATH and explicit environment passed' \
 	  --require 'userspace: asynchronous cancellation, CET cleanup and pending enable passed' \
 	  --require 'userspace: POSIX file advice errors, offsets and authority passed' \
 	  --require 'userspace: memory locks, budget, split and fork passed' \
@@ -34,6 +43,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: realtime signal FIFO, quotas, retirement and siginfo passed' \
 	  --require 'userspace: POSIX timer objects, overruns, fork and UTC steps passed' \
 	  --require 'userspace: execution CPU timers, parked clocks and sibling retirement passed' \
+	  --require 'userspace: CPU limits, inheritance, idle accounting and signals passed' \
 	  --require 'userspace: SIGEV_THREAD timer delivery, attributes, growth and fork passed' \
 	  --require 'userspace: SIGEV_THREAD queue delivery and withdrawal passed' \
 	  --require 'userspace: RLIMIT_NOFILE caller admission and inherited descriptors passed' \
@@ -153,6 +163,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: channels/pipes/poll passed' \
 	  --require 'userspace: credentials/capability mode passed' \
 	  --require 'userspace: descriptor authority/growth passed' \
+	  --require 'userspace: sparse descriptors passed' \
 	  --require 'userspace: VFS/devfs/descriptors passed'
 test-keyboard:
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/keyboard-test" BASH=0 SELF_TESTS=1
@@ -482,7 +493,8 @@ test: test-scheduler-model test-scheduler-flow
 test-scheduler-flow:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/scheduler_flow_test.py
 
-test-scheduler-model: $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair_account_test $(BUILD_DIR)/tests/fair_policy_test
+test-scheduler-model: $(BUILD_DIR)/tests/realtime_policy_test $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair_account_test $(BUILD_DIR)/tests/fair_policy_test
+	$(BUILD_DIR)/tests/realtime_policy_test
 	$(BUILD_DIR)/tests/fair_queue_test
 	$(BUILD_DIR)/tests/fair_account_test
 	$(BUILD_DIR)/tests/fair_policy_test
@@ -490,6 +502,12 @@ test-scheduler-model: $(BUILD_DIR)/tests/fair_queue_test $(BUILD_DIR)/tests/fair
 	  --queue-oracle "$(BUILD_DIR)/tests/fair_queue_test" \
 	  --account-oracle "$(BUILD_DIR)/tests/fair_account_test" \
 	  --policy-oracle "$(BUILD_DIR)/tests/fair_policy_test" --report "$(BUILD_DIR)/scheduler-model/results.json"
+
+$(BUILD_DIR)/tests/realtime_policy_test: tests/realtime_policy_test.cpp kernel/proc/realtime_policy.cpp kernel/include/kernel/realtime_policy.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all \
+	  tests/realtime_policy_test.cpp kernel/proc/realtime_policy.cpp -o "$@"
 
 $(BUILD_DIR)/tests/fair_queue_test: tests/fair_queue_test.cpp kernel/proc/fair_queue.cpp kernel/include/kernel/fair_queue.hpp kernel/include/kernel/fair_ledger.hpp
 	@mkdir -p "$(@D)"
@@ -1735,7 +1753,7 @@ test-top test-top-uefi: busybox-default-images
 test: test-libc-usage
 test-libc-usage: $(BUILD_DIR)/tests/libc_usage_test
 	"$<"
-$(BUILD_DIR)/tests/libc_usage.o: userspace/libc/usage.cpp include/tunix/usage.h include/tunix/cpu_clock.h include/tunix/abi.h include/tunix/resource.h \
+$(BUILD_DIR)/tests/libc_usage.o: userspace/libc/usage.cpp include/tunix/usage.h include/tunix/cpu_clock.h include/tunix/abi.h include/tunix/resource.h include/tunix/scheduling.h \
   userspace/include/sys/resource.h userspace/include/sys/time.h userspace/include/sys/times.h \
   userspace/include/time.h userspace/include/unistd.h userspace/include/tunix.h
 	@mkdir -p "$(@D)"
@@ -2976,6 +2994,7 @@ test-unix-sockets test-unix-sockets-uefi: busybox-root-images sdk
 	  --profile root --shell --shell-kind busybox --one-disk \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --unix-socket-probe "$(BUILD_DIR)/busybox-root/unix-socket-probe" \
+	  $(if $(filter 1,$(UNIX_SOCKET_BENCHMARK)),--unix-socket-benchmark --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" \
 	  --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/busybox-root/unix-socket-results"
