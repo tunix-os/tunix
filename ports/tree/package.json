@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "tree",
+  "package_version": "2.3.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.com/OldManProgrammer/unix-tree/-/archive/2.3.2/unix-tree-2.3.2.tar.bz2",
+    "sha256": "7e6bd141e89b6d951da8ce1757d16b832fb52ef69a7259a23669981f22a49cbb"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
+  ],
+  "dependencies": [],
+  "build_system": "make",
+  "make_args": [
+    "tree"
+  ],
+  "install_files": [
+    {
+      "from": "tree",
+      "to": "usr/bin/tree",
+      "mode": "755"
+    },
+    {
+      "from": "doc/tree.1",
+      "source": true,
+      "to": "usr/share/man/man1/tree.1"
+    },
+    {
+      "from": "LICENSE",
+      "source": true,
+      "to": "usr/share/licenses/tree/LICENSE"
+    }
+  ]
+}

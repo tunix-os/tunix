@@ -1,0 +1,91 @@
+--- a/file.c
++++ b/file.c
+@@ -204,7 +204,7 @@
+   return dir;
+ }
+ 
+-struct _info **file_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err)
++struct _info **file_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err)
+ {
+   UNUSED(lev);UNUSED(dev);UNUSED(err);
+   FILE *fp = (strcmp(d,".")? fopen(d,"r") : stdin);
+@@ -272,7 +272,7 @@
+   return fprune(root, "", false, true);
+ }
+ 
+-struct _info **tabedfile_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err)
++struct _info **tabedfile_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err)
+ {
+   UNUSED(lev);UNUSED(dev);UNUSED(err);
+   FILE *fp = (strcmp(d,".")? fopen(d,"r") : stdin);
+--- a/list.c
++++ b/list.c
+@@ -18,7 +18,7 @@
+ #include "tree.h"
+ 
+ extern struct Flags flag;
+-extern struct _info **(*getfulltree)(char *d, u_long lev, dev_t dev, off_t *size, char **err);
++extern struct _info **(*getfulltree)(char *d, unsigned long lev, dev_t dev, off_t *size, char **err);
+ extern int (*topsort)(struct _info **, struct _info **);
+ extern FILE *outfile;
+ extern int *dirs, errors;
+--- a/tree.c
++++ b/tree.c
+@@ -37,7 +37,7 @@
+ char *timefmt = NULL;
+ const char *charset = NULL;
+ 
+-struct _info **(*getfulltree)(char *d, u_long lev, dev_t dev, off_t *size, char **err) = unix_getfulltree;
++struct _info **(*getfulltree)(char *d, unsigned long lev, dev_t dev, off_t *size, char **err) = unix_getfulltree;
+ int (*basesort)(struct _info **, struct _info **) = alnumsort;
+ int (*topsort)(struct _info **, struct _info **) = NULL;
+ 
+@@ -1037,7 +1037,7 @@
+  * This can and will use a large amount of memory for large directory trees
+  * and also take some time.
+  */
+-struct _info **unix_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err)
++struct _info **unix_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err)
+ {
+   char *path;
+   size_t pathsize = 0;
+@@ -1050,7 +1050,7 @@
+   char *last_name;
+ 
+   *err = NULL;
+-  if (Level >= 0 && lev > (u_long)Level) return NULL;
++  if (Level >= 0 && lev > (unsigned long)Level) return NULL;
+   if (flag.xdev && lev == 0) {
+     stat(d,&sb);
+     dev = sb.st_dev;
+@@ -1088,7 +1088,7 @@
+     return NULL;
+   }
+ 
+-  if (lev >= (u_long)maxdirs-1) {
++  if (lev >= (unsigned long)maxdirs-1) {
+     dirs = xrealloc(dirs,sizeof(int) * (maxdirs += 1024));
+   }
+ 
+--- a/tree.h
++++ b/tree.h
+@@ -196,8 +196,8 @@
+ void initlinedraw(bool help);
+ 
+ /* file.c */
+-struct _info **file_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err);
+-struct _info **tabedfile_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err);
++struct _info **file_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err);
++struct _info **tabedfile_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err);
+ 
+ /* filter.c */
+ void gittrim(char *s);
+@@ -264,7 +264,7 @@
+ void push_files(const char *dir, struct ignorefile **ig, struct infofile **inf, bool top);
+ int patignore(const char *name, bool isdir, bool checkpaths);
+ int patinclude(const char *name, bool isdir, bool checkpaths);
+-struct _info **unix_getfulltree(char *d, u_long lev, dev_t dev, off_t *size, char **err);
++struct _info **unix_getfulltree(char *d, unsigned long lev, dev_t dev, off_t *size, char **err);
+ struct _info **read_dir(char *dir, ssize_t *n, int infotop);
+ 
+ int filesfirst(struct _info **, struct _info **);
