@@ -7,6 +7,10 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+/* Profile replay has its own guest tests. This storage fixture has no profiles. */
+void cap_prepare_updates(sqlite3 *db) { (void)db; }
+void cap_finish_updates(sqlite3 *db) { (void)db; }
+
 static unsigned fences, interrupt_at;
 static int after;
 int __real_fsync(int fd);

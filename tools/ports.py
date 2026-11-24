@@ -676,6 +676,23 @@ class Ports:
                             build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
                             dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
                             features=enabled, files=files)
+            if 'capability_profiles' in recipe:
+                declarations = recipe['capability_profiles']
+                if not isinstance(declarations, list):
+                    raise ValueError('capability_profiles must be an array of declarations')
+                for declaration in declarations:
+                    required = {'name', 'entry', 'launcher_uid', 'uid', 'gid', 'family', 'port'}
+                    optional = {'grants', 'modules', 'arguments'}
+                    if (not isinstance(declaration, dict) or not required <= declaration.keys()
+                            or declaration.keys() - required - optional):
+                        raise ValueError('invalid capability profile declaration')
+                    for field in optional & declaration.keys():
+                        if not isinstance(declaration[field], list) or not all(isinstance(v, str) for v in declaration[field]):
+                            raise ValueError('profile ' + field + ' must be an array of strings')
+                    entry = declaration['entry']
+                    if not isinstance(entry, str) or not entry.startswith('/') or files.get(entry[1:], {}).get('kind') != 'file':
+                        raise ValueError('profile entry must name an installed regular file')
+                manifest['capability_profiles'] = declarations
             for field in ('runtime_requirements', 'provides', 'conflicts', 'replaces', 'config_files'):
                 if field not in recipe:
                     continue

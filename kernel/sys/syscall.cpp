@@ -20,6 +20,8 @@
 #include <tunix/jump.h>
 #include <tunix/power.h>
 #include <tunix/fs_info.h>
+#include <tunix/cap_profile.h>
+#include <tunix/mount_namespace.h>
 
 namespace kernel::user {
 namespace {
@@ -102,7 +104,9 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9) return -TU_EINVAL;
         return mount_control(a);
     case TU_NAMESPACE:
-        if (e || frame.r9 || c > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX)
+        if (e || frame.r9 || c > UINT32_MAX ||
+            (int64_t(b) < -1 && !(a == TU_NS_COMPAT && int64_t(b) == TU_CAP_PROFILE_SCOPE)) ||
+            int64_t(b) > INT32_MAX)
             return -TU_EINVAL;
         return namespace_control(a, int(b), unsigned(c), d);
     case TU_LOG_OPEN:
@@ -377,6 +381,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return wait_child(int32_t(a), b, unsigned(c));
     case TU_WAITID:
         return wait_child_info(int(a), uint32_t(b), c, unsigned(d));
+    case TU_CAP_PROFILE:
+        if (a > UINT32_MAX || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return capability_profile_control(frame, unsigned(a), b);
     case TU_EXECVE:
         return execute_image(frame, a, b, c);
     case TU_FEXECVE:

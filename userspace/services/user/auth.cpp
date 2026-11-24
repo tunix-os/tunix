@@ -62,14 +62,15 @@ Decision Authenticator::authenticate(const Database& db, const Context& context,
                                      int64_t day, RecentAuthentication* recent) {
     Decision decision{};
     decision.revision = db.revision;
-    const bool login = purpose == Purpose::login;
-    if (!context.connection || !context.terminal || !context.generation ||
-        (login && (context.uid != 0 || !context.privileged_login_worker)) ||
+    const bool remote = purpose == Purpose::remote_login;
+    const bool login = purpose == Purpose::login || remote;
+    if (!context.connection || (!remote && (!context.terminal || !context.generation)) ||
+        (purpose == Purpose::login && (context.uid != 0 || !context.privileged_login_worker)) ||
         (!login && !context.login)) {
         decision.error = EPERM;
         return decision;
     }
-    if (purpose != Purpose::login && purpose != Purpose::switch_user &&
+    if (!login && purpose != Purpose::switch_user &&
         purpose != Purpose::elevate && purpose != Purpose::change_password) {
         decision.error = EINVAL;
         return decision;

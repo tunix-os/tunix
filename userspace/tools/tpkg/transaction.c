@@ -258,8 +258,11 @@ void transaction_recover(struct transaction *tx)
     sqlite3_stmt *pending = statement(db, "SELECT 1 FROM pending");
     int active = row(pending);
     finish(pending);
-    if (!active)
+    if (!active) {
+        cap_finish_updates(db);
         return;
+    }
+    cap_prepare_updates(db);
     sqlite3_stmt *work = statement(db, "SELECT path,kind,slot,mode FROM actions ORDER BY path");
     struct directory_batch batch = {0};
     while (row(work)) {
@@ -303,8 +306,14 @@ void transaction_recover(struct transaction *tx)
               "INSERT INTO packages(name,manifest,manual) SELECT name,manifest,manual"
               " FROM incoming WHERE true ON CONFLICT(name) DO UPDATE SET"
               " manifest=excluded.manifest,manual=excluded.manual;"
+              // A local replacement (even at the same version) loses the previous
+              // publisher. Recovery commits provenance together with file ownership.
+              "DELETE FROM package_origin WHERE name IN (SELECT name FROM outgoing UNION SELECT name FROM incoming);"
+              "INSERT INTO package_origin SELECT * FROM incoming_origin;"
+              "DELETE FROM incoming_origin;"
               "DELETE FROM actions;DELETE FROM planned;DELETE FROM incoming;"
               "DELETE FROM outgoing;DELETE FROM pending;COMMIT;");
+    cap_finish_updates(db);
     transaction_clear(tx);
 }
 

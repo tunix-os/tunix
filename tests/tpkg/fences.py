@@ -40,6 +40,16 @@ def fixture(directory, schema, depth):
     with sqlite3.connect(directory / 'db') as db:
         assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
         db.executescript(schema)
+        # Replace a signed package, install a local replacement, and remove
+        # another package in the same intent. Only the signed incoming archive
+        # may retain publisher authority after replay.
+        for name in ('test', 'local', 'removed'):
+            db.execute('INSERT INTO packages VALUES (?, ?, 0, 0)', (name, '{}'))
+            db.execute('INSERT INTO outgoing VALUES (?, 0)', (name,))
+            db.execute('INSERT INTO package_origin VALUES (?, ?, ?)', (name, bytes(32), '0' * 64))
+        for name in ('test', 'local'):
+            db.execute('INSERT INTO incoming VALUES (?, ?, 0)', (name, '{}'))
+        db.execute('INSERT INTO incoming_origin VALUES (?, ?, ?)', ('test', bytes(range(32)), '1' * 64))
         db.execute('INSERT INTO pending VALUES (1)')
         db.executemany("INSERT INTO actions VALUES (?,'test',?,'','',?,?,0)", rows)
     return paths
@@ -56,6 +66,7 @@ def exercise(binary, schema, depth, cut=0, after=0):
             assert replay(cut, after).returncode == 77
             with sqlite3.connect(directory / 'db') as db:
                 assert db.execute('SELECT count(*) FROM pending').fetchone() == (1,)
+                assert db.execute('SELECT count(*) FROM package_origin WHERE publisher=?', (bytes(32),)).fetchone() == (3,)
         start = time.monotonic_ns()
         result = replay()
         elapsed_ms = (time.monotonic_ns() - start) / 1e6
@@ -66,6 +77,8 @@ def exercise(binary, schema, depth, cut=0, after=0):
         with sqlite3.connect(directory / 'db') as db:
             assert db.execute('SELECT count(*) FROM owned').fetchone() == (len(paths),)
             assert db.execute('SELECT count(*) FROM pending').fetchone() == (0,)
+            assert db.execute('SELECT * FROM package_origin').fetchall() == [('test', bytes(range(32)), '1' * 64)]
+            assert db.execute('SELECT count(*) FROM incoming_origin').fetchone() == (0,)
         return int(result.stdout), elapsed_ms
 
 

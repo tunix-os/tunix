@@ -1875,7 +1875,7 @@ test-compatibility-service test-compatibility-service-uefi: check-qemu
 
 .PHONY: test-compatibility-root test-compatibility-root-uefi
 test-compatibility-root test-compatibility-root-uefi: check-qemu
-	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/compatibility-root" COMPAT_TEST=1 COMPAT_FS=1 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0
+	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/compatibility-root" COMPAT_TEST=1 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --shell-kind busybox --one-disk --compatibility \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/compatibility-root/userspace" --disk "$(BUILD_DIR)/compatibility-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/compatibility-root/results"

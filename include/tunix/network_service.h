@@ -24,6 +24,7 @@ struct tunix_network_launch {
 #define TUNIX_SO_SERVICE_PEER 0x54550001
 #define TUNIX_SERVICE_PEER_DELEGATED 1u
 #define TUNIX_SERVICE_PEER_SUPERVISOR 2u
+#define TUNIX_SERVICE_PEER_REMOTE_AUTH 4u
 
 /** Immutable accepted-endpoint snapshot; never a transferable authority token. */
 struct tunix_service_peer {

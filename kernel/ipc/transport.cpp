@@ -1,6 +1,7 @@
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
 #include "../proc/user_internal.hpp"
@@ -167,6 +168,7 @@ struct Endpoint {
     tunix_ucred peer{};
     tunix_service_peer service_peer{};
     tunix_login_peer login_peer{};
+    uint64_t profile_process = 0, profile_image = 0;
 };
 
 struct Transport {
@@ -281,9 +283,23 @@ void release(vfs::File& file) {
     release_endpoint(*static_cast<Endpoint*>(file.context));
 }
 
+bool profile_owner(const Endpoint& endpoint) {
+    if (!endpoint.profile_process)
+        return true;
+    auto* task = user::current_task();
+    if (!task || !task->process)
+        return false;
+    auto& p = *task->process;
+    auto* grant = p.space->cap_generation;
+    return p.incarnation == endpoint.profile_process && p.image_epoch == endpoint.profile_image &&
+           grant && grant->admits(user::credentials(p).user.effective);
+}
+
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                Delivery delivery = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
+    if (!profile_owner(endpoint))
+        return -TU_EPERM;
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.input; // Open access mode rejects the write endpoint.
     for (;;) {
@@ -421,6 +437,8 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
 long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                 Attachments* attached = nullptr, StreamControl** control = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
+    if (!profile_owner(endpoint))
+        return -TU_EPERM;
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.output;
     if (!byte_stream(transport) && bytes > maximum_message)
@@ -770,6 +788,12 @@ const vfs::Operations fifo_operations{.read = read,
                                       .source = source,
                                       .open_unlocked = open_fifo};
 
+void bind_profile_transport(vfs::File& file, uint64_t process, uint64_t image) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    endpoint.profile_process = process;
+    endpoint.profile_image = image;
+}
+
 void bind_service_transport(vfs::File& file) {
     if (file.operations != &operations || file.slots) {
         debug::panic("ipc", "service transport already published");
@@ -960,6 +984,10 @@ long socket_shutdown(int descriptor, int how) {
         return error;
     const bool valid = transport_file(*file) &&
                        socket(*static_cast<Endpoint*>(file->context)->transport);
+    if (valid && !profile_owner(*static_cast<Endpoint*>(file->context))) {
+        vfs::put(file);
+        return -TU_EPERM;
+    }
     if (valid)
         shutdown_socket(*file, how, true);
     vfs::put(file);

@@ -1,4 +1,5 @@
 #include <kernel/compatibility.hpp>
+#include <kernel/cap_profile.hpp>
 #include <kernel/servicefs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -161,11 +162,33 @@ servicefs::Instance* create(user::Process& provider, unsigned kind) {
 }
 }
 
+uint64_t incarnation() {
+    Guard guard;
+    return owner_incarnation;
+}
+
 long populate(int scope, user::FsContext& context, uint64_t& transaction) {
     transaction = 0;
     ProviderPin provider;
-    if (auto error = ipc::service_provider(scope, TU_ROLE_COMPATIBILITY, provider.process))
-        return error;
+    if (scope == TU_CAP_PROFILE_SCOPE) {
+        auto& caller = *user::current_task()->process;
+        const auto* grant = caller.space->cap_generation;
+        Guard guard;
+        if (!grant || !(grant->spec.service_flags & TU_CAP_COMPAT_VIEW) ||
+            !grant->admits(user::credentials(caller).user.effective) ||
+            !owner_incarnation || caller.space->cap_compatibility != owner_incarnation)
+            return -TU_EPERM;
+        provider.process = user::lookup(owner_pid);
+        if (!provider.process || !owns(*provider.process))
+            return -TU_ECONNREFUSED;
+    } else {
+        // A provider directory may survive a credential change or FD transfer.
+        // Only root may use that route; other callers need a live image-bound grant.
+        if (user::credentials(*user::current_task()->process).user.effective)
+            return -TU_EPERM;
+        if (auto error = ipc::service_provider(scope, TU_ROLE_COMPATIBILITY, provider.process))
+            return error;
+    }
     vfs::Path targets[2];
     const char* names[]{"/proc", "/sys"};
     for (unsigned i = 0; i < 2; ++i)

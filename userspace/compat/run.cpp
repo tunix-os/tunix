@@ -1,7 +1,9 @@
 #include <tunix.h>
+#include <tunix/cap_profile.h>
 #include <unistd.h>
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -10,12 +12,17 @@ int main(int argc, char** argv) {
         dprintf(2, "usage: compat-run command [arguments...]\n");
         return 2;
     }
-    const char* value = getenv("TUNIX_COMPAT_FD");
-    char* end = nullptr;
-    const long scope = value ? strtol(value, &end, 10) : -1;
-    if (!value || !*value || !end || *end || scope < 0 || scope > 255) {
-        dprintf(2, "compat-run: no delegated compatibility service (enable COMPAT_FS=1)\n");
-        return 1;
+    int scope = TU_CAP_PROFILE_SCOPE;
+    if (!geteuid()) {
+        if (const char* value = getenv("TUNIX_COMPAT_FD")) {
+            char* end = nullptr;
+            const long fd = strtol(value, &end, 10);
+            if (!*value || *end || fd < 0 || fd > INT_MAX) {
+                dprintf(2, "compat-run: invalid TUNIX_COMPAT_FD\n");
+                return 1;
+            }
+            scope = int(fd);
+        }
     }
     const int view = tunix_namespace_compat(int(scope));
     if (view < 0 || tunix_namespace_enter(view)) {

@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import hashlib
 import json
 import shutil
 import ssl
@@ -56,7 +57,11 @@ def prepare(work, overlay):
         for relative, link in links:
             (tree / relative).symlink_to(link)
         archive = fixtures / f'{tree.name}.tpkg'
-        tpkg.pack(archive, dict(version=tpkg.FORMAT, format='tpkg', name=name,
+        profiles = {}
+        if name == 'profile-fixture':
+            profiles['capability_profiles'] = [dict(name='package-bind', entry='/usr/bin/package-bind',
+                launcher_uid=0, uid=1001, gid=1001, family=4, port=22)]
+        tpkg.pack(archive, dict(**profiles, version=tpkg.FORMAT, format='tpkg', name=name,
                                  package_version=str(version), package_epoch=0, package_revision=0,
                                  runtime_dependencies=list(requires), target=target,
                                  files=ports.inventory(tree)), tree)
@@ -64,7 +69,8 @@ def prepare(work, overlay):
 
     assembly = json.loads((overlay / '.tpkg-assembly.json').read_bytes())
     manager = next(manifest for manifest in assembly['packages'] if manifest['name'] == 'tpkg')
-    package('tpkg', 1, {'usr/bin/tpkg': (overlay / 'usr/bin/tpkg').read_bytes()},
+    package('tpkg', 1, {f'usr/bin/{name}': (overlay / 'usr/bin' / name).read_bytes()
+                        for name in ('tpkg', 'capctl', 'profile-run')},
             manager['runtime_dependencies'])
     native = (overlay / 'usr/bin/tpkg-interrupt').read_bytes()
     app1 = package('app', 1, {'usr/share/tpkg-app/value': 'version1', 'etc/tpkg-test.conf': 'vendor1',
@@ -83,6 +89,17 @@ def prepare(work, overlay):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
     subprocess.run(['openssl', 'pkey', '-in', key, '-pubout', '-out', public], check=True)
     tpkg_repo.publish(fixtures / 'repo', key, [app1, app2, dependency])
+    probe = (overlay / 'usr/bin/cap-bind').read_bytes()
+    for version in (1, 2):
+        artifact = package('profile-fixture', version, {'usr/bin/package-bind': probe + bytes([version])})
+        tpkg_repo.publish(fixtures / f'profiles-{version}', key, [artifact])
+    release = probe + b'local release'
+    (fixtures / 'release').write_bytes(release)
+    message = work / 'release-message'
+    message.write_text('tunix-cap-release-v1\nlocal-release\n3\n/home/local-bind\n' +
+                       hashlib.sha256(release).hexdigest() + '\n')
+    subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey',key,'-in',message,
+                    '-out',fixtures / 'release.sig'], check=True)
     bad = fixtures / 'bad'
     bad.mkdir()
     shutil.copyfile(fixtures / 'repo/catalog.json', bad / 'catalog.json')
@@ -97,6 +114,18 @@ def prepare(work, overlay):
 
     (fixtures / 'install-test.sh').write_text("""set -eu
 cd /usr/share/tpkg-test
+capctl status | grep 'local-bind approved=2 live=2'
+capctl verify local-bind
+for i in 1 2 3 4 5 6 7 8; do
+    capctl sync &
+    job=$!
+    profile-run local-bind | grep 'profiled non-root TCP/22 passed'
+    wait "$job"
+done
+capctl edit local-bind /usr/bin/tpkg
+capctl stage local-bind 0 1001 1001 6 22 /usr/share/tpkg-test/repo.pem && exit 32
+capctl show local-bind | grep 'active=2 candidate=0'
+capctl disable local-bind | grep 'active=0 candidate=0'
 [ "$(tpkg owner /bin/sh)" = tunix-base ]
 [ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
 tpkg unhold tunix-base && exit 9
@@ -127,7 +156,7 @@ tpkg upgrade --dry-run repo repo.pem
 old=$!
 for wait in 1 2 3 4 5; do
     grep -q 'old image running' /home/tpkg-lease && break
-    sleep 1
+    tpkg-interrupt --wait-second
 done
 grep -q 'old image running' /home/tpkg-lease
 tpkg upgrade repo repo.pem
@@ -155,6 +184,98 @@ tpkg remove app
 tpkg autoremove
 [ ! -e /usr/share/tpkg-example/value ]
 tpkg purge app
+cp /usr/bin/cap-bind /home/local-bind
+chmod 755 /home/local-bind
+capctl create local-release /home/local-bind
+capctl stage local-release 0 1001 1001 4 22 tcp6/22
+capctl approve local-release 3
+capctl trust-member local-release /home/local-bind repo.pem
+cp release /home/local-bind
+profile-run local-release && exit 33
+capctl import-release local-release /home/local-bind bad/catalog.sig && exit 34
+capctl import-release local-release /home/local-bind release.sig
+profile-run local-release | grep 'profiled non-root TCP/22 passed'
+capctl import-release local-release /home/local-bind release.sig && exit 35
+capctl disable local-release
+tpkg install profiles-1 repo.pem profile-fixture
+capctl stage-package package-bind profile-fixture
+capctl approve package-bind 5
+profile-run package-bind | grep 'profiled non-root TCP/22 passed'
+tpkg upgrade profiles-2 repo.pem
+capctl status | grep 'package-bind approved=6 live=6'
+profile-run package-bind | grep 'profiled non-root TCP/22 passed'
+/usr/bin/tpkg-interrupt --replace profile-fixture-2.tpkg
+tpkg repair
+capctl status | grep 'package-bind approved=0 live=0'
+profile-run package-bind && exit 36
+tpkg remove profile-fixture
+capctl edit local-bind /usr/bin/cap-bind
+capctl stage local-bind 0 1001 1001 none 0 compat-view remote-auth -- --remote-probe
+capctl approve local-bind 7
+profile-run local-bind | grep 'remote authentication scope passed'
+capctl disable local-bind
+capctl stage local-bind 0 1001 1001 4 22 -- --revoke-probe
+capctl approve local-bind 8
+mkdir -p /home/cap-sv
+echo '#!/bin/sh' > /home/cap-sv/run
+echo 'exec /usr/bin/profile-run local-bind >> /home/cap-holder' >> /home/cap-sv/run
+chmod 755 /home/cap-sv/run
+/usr/libexec/tpkg-test/runsv /home/cap-sv &
+holder=$!
+for i in 1 2 3 4 5; do
+    grep -q 'capability holder ready' /home/cap-holder && break
+    tpkg-interrupt --wait-second
+done
+grep -q 'capability holder ready' /home/cap-holder
+capctl disable local-bind
+echo release > /home/cap-release
+for i in 1 2 3 4 5; do
+    grep -q 'live grant revoked' /home/cap-holder && break
+    tpkg-interrupt --wait-second
+done
+/usr/libexec/tpkg-test/sv exit /home/cap-sv
+wait "$holder"
+grep 'live grant revoked' /home/cap-holder
+capctl stage local-bind 0 1001 1001 4 22 -- --contended
+capctl approve local-bind 9
+jobs=''
+for i in 1 2 3 4 5 6 7 8; do
+    profile-run local-bind &
+    jobs="$jobs $!"
+done
+capctl sync
+for job in $jobs; do wait "$job"; done
+capctl disable local-bind
+echo 'concurrent capability launch and bind stress passed'
+capctl stage local-bind 0 1001 1001 none 0 /usr/lib/libcap-fixture.so -- --late-module
+capctl approve local-bind 10
+profile-run local-bind > /home/cap-module-log &
+late=$!
+for i in 1 2 3 4 5; do
+    grep -q 'late module client ready' /home/cap-module-log && break
+    tpkg-interrupt --wait-second
+done
+grep -q 'late module client ready' /home/cap-module-log
+cp /usr/lib/libcap-fixture.so /usr/lib/libcap-new.so
+echo replaced >> /usr/lib/libcap-new.so
+mv /usr/lib/libcap-fixture.so /usr/lib/libcap-old.so
+mv /usr/lib/libcap-new.so /usr/lib/libcap-fixture.so
+echo changed > /home/cap-module-replaced
+for i in 1 2 3 4 5; do
+    grep -q 'replacement module denied' /home/cap-module-log && break
+    tpkg-interrupt --wait-second
+done
+grep -q 'replacement module denied' /home/cap-module-log
+mv /usr/lib/libcap-old.so /usr/lib/libcap-fixture.so
+echo restored > /home/cap-module-restored
+wait "$late"
+grep 'approved late module loaded' /home/cap-module-log
+capctl disable local-bind
+capctl create compat-reader /bin/compat-run
+capctl stage compat-reader 0 1001 1001 none 0 compat-view -- /bin/sysctl -n kernel.ostype
+capctl approve compat-reader 11
+[ "$(profile-run compat-reader)" = Tunix ]
+capctl disable compat-reader
 /usr/bin/tpkg-interrupt
 tpkg autoremove --dry-run
 tpkg owner /usr/share/tpkg-interrupted/191 && exit 8
@@ -165,6 +286,17 @@ tpkg repair
 [ "$(cat /usr/share/tpkg-interrupted/191)" = replayed ]
 tpkg remove interrupted
 echo 'tpkg: local and signed repository transactions passed'
+""")
+
+    (fixtures / 'cap-setup.sh').write_text("""set -eu
+cap-bind | grep "ordinary non-root bind denied"
+capctl create local-bind /usr/bin/cap-bind
+capctl stage local-bind 0 1001 1001 4 22 | grep 'candidate=1'
+capctl stage local-bind 0 1001 1001 4 22 | grep 'candidate=2'
+capctl approve local-bind 1 && exit 31
+capctl approve local-bind 2 | grep 'active=2 candidate=0'
+profile-run local-bind | grep 'profiled non-root TCP/22 passed'
+echo 'capability profiles ready for reboot'
 """)
 
     # Match the reviewed port install umask for the host-created fixture.
@@ -211,6 +343,8 @@ def exercise(qmp, serial):
                   f'tpkg: WAL database ready at {WAL_DB}')
     guest_command(qmp, serial, 'tpkg init-db',
                   f'tpkg: WAL database ready at {WAL_DB}')
+    guest_command(qmp, serial, '/bin/sh /usr/share/tpkg-test/cap-setup.sh',
+                  'capability profiles ready for reboot')
     text = guest_command(qmp, serial, '/usr/bin/tpkg-smoke', 'tpkg native prerequisites passed')
     if 'tpkg: WAL readers, checkpoint and process recovery passed' not in text:
         raise RuntimeError('tpkg WAL fixture did not finish')

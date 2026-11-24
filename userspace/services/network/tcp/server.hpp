@@ -71,7 +71,7 @@ class Server {
         case Op::create:
             return r.argument[0] == Family::tcp_kind && !r.argument[1] && !r.payload_bytes;
         case Op::bind:
-            return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(Wire);
+            return !r.argument[0] && r.argument[1] < 1024 && r.payload_bytes == sizeof(Wire);
         case Op::connect:
             return !r.argument[1] &&
                    ((!r.argument[0] && r.payload_bytes == sizeof(Wire)) ||
@@ -410,21 +410,22 @@ public:
                         ? EINPROGRESS
                     : s->tcp().state() == State::closed ? ENOTCONN
                                                         : 0;
-            } else if (r.payload_bytes != sizeof(Wire) || r.argument[0] || r.argument[1])
+            } else if (r.payload_bytes != sizeof(Wire) || r.argument[0] ||
+                       (r.operation != Op::bind && r.argument[1]))
                 error = EINVAL;
             else {
                 Wire a;
                 memcpy(&a, m.data, sizeof(a));
                 const auto ip = Family::decode(a);
                 const uint16_t port = read16(a.port);
-                if (!Family::valid(a))
+                if (!Family::valid(a) || (r.operation == Op::bind && r.argument[1] && r.argument[1] != port))
                     error = EINVAL;
                 else if (s->binding.listener)
                     error = EINVAL;
                 else if (s->connection)
                     error = s->tcp().connected() ? int(EISCONN) : int(EALREADY);
                 else if (r.operation == Op::bind)
-                    error = bind(*s, ip, port, m.uid == 0);
+                    error = bind(*s, ip, port, m.uid == 0 || (port && r.argument[1] == port));
                 else if (!ip || !port)
                     error = EINVAL;
                 else {

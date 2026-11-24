@@ -409,6 +409,11 @@ Image authentication establishes launch identity, not continuous code integrity:
 active-role dlopen refusal is libc policy; native VM still allows anonymous
 executable mappings under W^X. Privileged operations must always enforce kernel
 role/grant ceilings independently of which code a service executes.
+For administrator-approved disk executables, read docs/capability-profiles.md.
+Keep profile grants separate from signed roles. Changes to profile launch, executable
+mappings, remote authentication or package reconciliation require the native
+test-tpkg-tools and test-tpkg-tools-uefi suites, test-tpkg-fences and test-user-auth.
+
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
 stream=7, network=8, users=9 and storage=10. The network bootstrap receives process/image-bound NIC
 scopes through START_NETWORK, never device grants. Read docs/nic.md and docs/nic-notifications.md before changing
@@ -2235,8 +2240,8 @@ attachment identity, including original directory-FD traversal after switching.
 Local namespace/backing leases replace global locking across backend I/O. Remote
 open preparation runs after those leases drop; never add service RPC under them.
 
-COMPAT_FS=1 starts signed role 6 and delegates only a fixed /proc-/sys factory to
-the shell via TUNIX_COMPAT_FD=4. compat-run clones/isolates/enters before exec;
+Normal init starts signed role 6 and delegates its fixed /proc-/sys factory to
+root consoles via TUNIX_COMPAT_FD=4. Non-root callers require a compat-view grant. compat-run clones/isolates/enters before exec;
 normal boots have no compatibility mounts. The provider receives public request
 keys, no caller credential authority. Provider exit retires every cloned attachment;
 completed snapshots retain backing, provider pins and budget charges. Restart is

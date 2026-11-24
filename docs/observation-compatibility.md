@@ -71,7 +71,6 @@ retirement, including retained directory descriptors.
 Views contain public CPU inventory/accounting and static kernel identity only. Private process data
 must wait for a request-scoped kernel authorization design; the service does not
 receive blanket authority to impersonate callers or read foreign argv/credentials.
-Normal boot does not implicitly enable the optional compatibility provider.
 
 The trusted backend is implemented in `kernel/fs/servicefs.cpp`, with its internal
 API in `kernel/include/kernel/servicefs.hpp`. The signed provider uses the bounded broker in `kernel/fs/compatibility.cpp`. Its immutable manifests admit 32 nodes, with
@@ -114,9 +113,9 @@ Signed transport and delegated publication are described below.
 
 ## Signed provider and opt-in views
 
-Build/run with `make demo COMPAT_FS=1` (or `make run COMPAT_FS=1`). Init starts
+On normal boots (including `make demo` and `make run`), init starts
 role 6, `compat-srv`, with fixed uid/gid 5, no device grants and no authority
-to mount arbitrary backends. The interactive shell inherits only its controlled
+to mount arbitrary backends. The root console shell inherits its controlled
 connection directory in FD 4, named by `TUNIX_COMPAT_FD`. Neither the shell nor
 init changes namespace automatically. For example:
 
@@ -130,8 +129,12 @@ compat-run sh
 service mounts through `tunix_namespace_compat(scope)`, enters the returned view,
 and execs the requested program. Exec preserves that view. Other processes keep
 their original topology; ordinary filesystem backing remains shared. Threads must
-quiesce before entry, as for all native namespace switches. The launcher inherits
-the delegated directory so nested opt-in is possible. Numeric namespace IDs and
+quiesce before entry, as for all native namespace switches. Root can reuse the delegated directory for nested views.
+A non-root process needs an approved `compat-view` grant to create a view,
+even if it receives a copy of root's directory FD. For example, enroll
+`/bin/compat-run` with fixed arguments for the desired command and start it
+with `profile-run`. Its child program retains the selected view across exec.
+See [capability profiles](capability-profiles.md) for enrollment. Numeric namespace IDs and
 environment strings alone convey no authority. Capability mode refuses the factory.
 
 The factory is a fixed provider/subtree delegation, not a generic mount manager.

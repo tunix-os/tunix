@@ -581,7 +581,7 @@ def run(args):
                         prompt_ready = False
                     if args.compatibility and not exercised_compatibility and has_shell_prompt(text):
                         if 'init: signed compatibility service ready; views require compat-run' not in text:
-                            raise RuntimeError('optional provider was not started/delegated by init')
+                            raise RuntimeError('compatibility provider did not report readiness')
                         exercise_compatibility_shell(qmp, serial)
                         exercised_compatibility = True
                     if (marker in text and prompt_ready and nic_ready and cache_ready and

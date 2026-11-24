@@ -1,4 +1,5 @@
 #include <tunix/network_receive.hpp>
+#include <kernel/cap_profile.hpp>
 #include <kernel/user_iovecs.hpp>
 #include <kernel/network_socket.hpp>
 #include <kernel/ipc.hpp>
@@ -1462,6 +1463,17 @@ long address(int descriptor, unsigned operation, uintptr_t address, uintptr_t le
         auto error = decode_address(e.type, address, length, value, operation == 3);
         if (error)
             return error;
+        if (operation == unsigned(wire::Operation::bind) && stream(e.type)) {
+            const auto& process = *user::current_task()->process;
+            const auto* grant = process.space->cap_generation;
+            const unsigned port = unsigned(value.port[0]) * 256 + value.port[1];
+            if (grant && grant->admits(m.uid) && process.space->cap_network == e.provider &&
+                port && port < 1024 &&
+                (grant->spec.tcp_bind[value.ipv6 ? 1 : 0][port / 64] & (UINT64_C(1) << (port % 64))))
+                // Only the copied broker constructs BIND requests. Reuse the
+                // operation-specific argument without changing the v1 envelope.
+                m.request.argument[1] = port;
+        }
         store_address(m.data, value);
         m.request.payload_bytes = address_bytes(e.type);
     }

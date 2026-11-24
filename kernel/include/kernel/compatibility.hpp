@@ -7,6 +7,7 @@ struct FsContext;
 }
 
 namespace kernel::compatibility {
+uint64_t incarnation();
 long populate(int scope, user::FsContext&, uint64_t& transaction);
 void cancel(uint64_t transaction);
 void retire(user::Process&);

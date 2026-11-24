@@ -34,6 +34,10 @@ int main() {
                              1, 21000)
                .error == EACCES);
     assert(auth.authenticate(*db, login, Purpose::login, "root", "", 1, 21000).error == EACCES);
+    Context remote{1001, 19, 0, 0, 0, false};
+    assert(!auth.authenticate(*db, remote, Purpose::remote_login, "alice", "test-alice", 1, 21000).error);
+    assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error == EACCES);
+    assert(auth.authenticate(*db, remote, Purpose::login, "alice", "test-alice", 1, 21000).error == EPERM);
     Context caller{db->accounts[alice].uid, 12, 1, 1, 44, false};
     assert(auth.authenticate(*db, caller, Purpose::login, "alice", "test-alice", 1, 21000).error ==
            EPERM);

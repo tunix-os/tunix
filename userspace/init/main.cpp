@@ -105,6 +105,26 @@ void print(const char* text) {
 }
 
 #if TUNIX_ROOT_DISK
+void restore_capability_profiles() {
+    if (access("/var/lib/tpkg/installed.db", F_OK) || access("/usr/bin/capctl", X_OK))
+        return;
+    const auto child = fork();
+    if (!child) {
+        if (close_range(3, UINT32_MAX, 0) || chdir("/"))
+            _exit(1);
+        execl("/usr/bin/capctl", "capctl", "sync", static_cast<char*>(nullptr));
+        _exit(1);
+    }
+    int status = 0;
+    pid_t waited = -1;
+    if (child > 0)
+        do {
+            waited = waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+    if (waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
+        print("init: capability profile reconciliation failed; check capctl status\n");
+}
+
 pid_t start_daemon_supervisor() {
     char program[] = "/usr/bin/runsvdir";
     char service_directory[] = "/etc/service";
@@ -1984,14 +2004,11 @@ extern "C" int main(int argc, char** argv, char**) {
     compatibility_service_tests();
 #endif
     service::Supervisor compatibility(TU_ROLE_COMPATIBILITY);
-    bool compatibility_running = false;
-#if TUNIX_COMPAT_FS
-    compatibility_running = filesystems_ready && !compatibility.start(5000);
+    bool compatibility_running = !compatibility.start(5000);
     if (compatibility_running)
         print("init: signed compatibility service ready; views require compat-run\n");
-    else if (filesystems_ready)
+    else
         printf("init: compatibility startup failed errno=%d\n", errno);
-#endif
 #if TUNIX_LOG_DISK && TUNIX_ROOT_DISK
     // Exclusive numbered files retain previous boots, including the last log
     // after a forced reset. At most sixteen 4-MiB collectors' files are kept;
@@ -2025,6 +2042,10 @@ extern "C" int main(int argc, char** argv, char**) {
         } else
             print("init: kernel log slots full; archive logs before next boot\n");
     }
+#endif
+#if TUNIX_ROOT_DISK
+    if (filesystems_ready && disk_root_active)
+        restore_capability_profiles();
 #endif
     login::Manager logins;
     bool managed_login = false;

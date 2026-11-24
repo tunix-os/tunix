@@ -1,3 +1,4 @@
+#include <kernel/cap_profile.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/owned_pages.hpp>
 #include <kernel/compression.hpp>
@@ -2093,6 +2094,7 @@ void release_space(Space& space) {
     for (auto& attachment : space.attachments)
         if (attachment.context)
             attachment.release(attachment.context);
+    cap_profile::release(space.cap_generation);
     space.~Space();
     memory::deallocate(&space);
 }
@@ -2359,6 +2361,8 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
         return false;
     auto& backing = *region->backing;
     backing.image = image;
+    if (space.cap_generation)
+        backing.image_allowed = permissions;
     backing.page_cache = image.page_cache();
     backing.image_offset = file_offset;
     backing.data = image.data() ? image.data() + file_offset : nullptr;
@@ -2445,6 +2449,9 @@ long map_image_view(Space& space, uintptr_t hint, size_t bytes, unsigned permiss
 }
 
 long map_library(Space& space, const vfs::Image& image) {
+    if (space.cap_generation)
+        if (auto error = space.cap_generation->check(image))
+            return error;
     using tunix::loader::Elf;
     using tunix::loader::Phdr;
     Elf header;
@@ -2479,6 +2486,8 @@ long map_library(Space& space, const vfs::Image& image) {
         regions[count++] = r;
         if (segment) {
             r->backing->image = image;
+            if (space.cap_generation)
+                r->backing->image_allowed = r->permissions;
             r->backing->page_cache = page_cache;
             r->backing->image_offset = segment->offset;
             r->backing->page_offset = segment->address - begin;
@@ -3455,6 +3464,8 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
 
 long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
               file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed) {
+    if (space.cap_generation && (permissions & execute))
+        return -TU_EACCES;
     FutureMapping publication(space);
     for (;;) {
         bool policy_wait = false;
@@ -3810,6 +3821,8 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment, bool beyond_eof) {
+    if (space.cap_generation && (permissions & execute))
+        return -TU_EACCES;
     for (;;) {
         FutureMapping publication(space);
         bool resizing = false;
@@ -3909,6 +3922,8 @@ bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
 }
 
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
+    if (space.cap_generation && (permissions & execute))
+        return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return -TU_EINVAL;
     bytes = (bytes + 4095) & ~size_t(4095);
@@ -4218,6 +4233,8 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
          region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
         if (region->kind != RegionKind::ordinary)
             return -TU_EPERM;
+        else if (space.cap_generation && (permissions & execute) && !region->backing->image.size())
+            return -TU_EACCES;
         else if (region->backing->image.size() && (permissions & ~region->backing->image_allowed))
             return -TU_EACCES;
         else if (region->backing->file_source && (permissions & ~region->backing->file_allowed))

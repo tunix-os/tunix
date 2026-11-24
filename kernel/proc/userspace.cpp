@@ -1,3 +1,4 @@
+#include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
 #include <kernel/pager.hpp>
@@ -130,6 +131,7 @@ void revoke_service(Process& p) {
         LockedIrq guard(service_lock);
         service_ledger.revoke(p.service);
     }
+    ipc::retire_account_scope(p);
     compatibility::retire(p);
     stream_service::retire(p);
     network_socket::retire(p);
@@ -805,7 +807,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             service_image::Role required_role = service_image::Role::none,
             long* load_error = nullptr, bool secure = false,
             vfs::MountNamespace* filesystem = nullptr,
-            uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false) {
+            uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false,
+            cap_profile::Generation* generation = nullptr) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -818,6 +821,10 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         if (load_error)
             *load_error = -TU_ENOMEM;
         return nullptr;
+    }
+    if (generation) {
+        __atomic_add_fetch(&generation->references, 1u, __ATOMIC_RELAXED);
+        space->cap_generation = generation;
     }
     Loaded main, interpreter;
     Image interpreter_image;
@@ -847,6 +854,13 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             if (load_error)
                 *load_error = error;
             goto fail;
+        }
+        if (generation) {
+            if (auto check = generation->check(interpreter_image)) {
+                if (load_error)
+                    *load_error = check;
+                goto fail;
+            }
         }
         if (!load_object(*space, interpreter_image, interpreter, true) ||
             !relocate_static(*space, interpreter))
@@ -1630,6 +1644,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         parent.image_lock.unlock();
         return -TU_EPERM;
     }
+    if (!same_process && parent.space->cap_generation && (flags & (TU_CLONE_VM | TU_CLONE_FILES))) {
+        parent.image_lock.unlock();
+        return -TU_EPERM;
+    }
     if (!same_process && !device::may_fork(parent)) {
         parent.image_lock.unlock();
         return -TU_EBUSY;
@@ -1960,8 +1978,42 @@ long process_group(int operation, int32_t pid, int32_t group) {
     return result;
 }
 
+long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, uintptr_t data) {
+    auto& process = *current_task()->process;
+    if (operation == TU_CAP_RUN) {
+        char name[sizeof(tunix_cap_generation::name)];
+        if (auto error = string(*process.space, data, name, sizeof(name)))
+            return error;
+        auto* generation = cap_profile::lookup(name);
+        if (!generation)
+            return -TU_ENOENT;
+        const auto result = execute_image(frame, 0, 0, 0, false, generation);
+        cap_profile::release(generation);
+        return result;
+    }
+    ImageGuard guard(process);
+    if (!guard || credentials(process).user.effective || capability_mode(process) ||
+        process.no_new_privileges || service_role(process) != service_image::Role::none ||
+        !cap_profile::boot_view(process))
+        return -TU_EPERM;
+    if (operation == TU_CAP_PUBLISH)
+        return cap_profile::publish(process, data);
+    if (operation == TU_CAP_DISABLE || operation == TU_CAP_STATUS) {
+        char name[sizeof(tunix_cap_generation::name)];
+        if (auto error = string(*process.space, data, name, sizeof(name)))
+            return error;
+        if (operation == TU_CAP_DISABLE)
+            return cap_profile::disable(name);
+        auto* generation = cap_profile::lookup(name);
+        const long id = generation ? long(generation->spec.generation) : 0;
+        cap_profile::release(generation);
+        return id;
+    }
+    return -TU_EINVAL;
+}
+
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
-                   bool from_fd) {
+                   bool from_fd, cap_profile::Generation* generation) {
     auto& task = *current_task();
     auto& p = *task.process;
     ImageGuard image_guard(p);
@@ -1974,6 +2026,12 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (service_role(p) == service_image::Role::users || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
         return -TU_EPERM;
     const auto authority = credentials(p);
+    if (generation && (authority.user.effective != generation->spec.launcher_uid ||
+                       authority.user.real != authority.user.effective ||
+                       p.no_new_privileges || confined || !cap_profile::boot_view(p) ||
+                       service_role(p) != service_image::Role::none ||
+                       __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)))
+        return -TU_EPERM;
     char name[TU_PATH_MAX] = "fd-exec";
     Image image;
     if (from_fd) {
@@ -1985,17 +2043,33 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         if (error)
             return error;
     } else {
-        if (auto error = string(*p.space, path, name, sizeof(name)))
+        if (generation)
+            __builtin_memcpy(name, generation->spec.entry, sizeof(name));
+        else if (auto error = string(*p.space, path, name, sizeof(name)))
             return error;
         if (auto error =
                 vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts))
             return error;
     }
     Arguments args;
-    if (auto error = arguments(*p.space, argv, envp, args))
+    if (generation) {
+        if (image.metadata().nosuid)
+            return -TU_EPERM;
+        if (auto error = generation->check(image, true))
+            return error;
+        if (auto error = args.append_kernel(name))
+            return error;
+        const char* word = generation->arguments();
+        const auto* end = word + generation->spec.argument_bytes;
+        while (word < end) {
+            if (auto error = args.append_kernel(word))
+                return error;
+            word += string_bytes(word);
+        }
+    } else if (auto error = arguments(*p.space, argv, envp, args))
         return error;
 
-    if (!from_fd)
+    if (!from_fd && !generation)
         if (auto error = resolve_scripts(p, authority, name, image, args))
             return error;
     security::ExecIdentity identity;
@@ -2003,12 +2077,19 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             security::exec_identity(authority, image.metadata(), p.no_new_privileges || confined,
                                     identity))
         return error;
+    if (generation) {
+        identity.credentials = {};
+        const auto uid = generation->spec.run_uid, gid = generation->spec.run_gid;
+        identity.credentials.user = {uid, uid, uid};
+        identity.credentials.group = {gid, gid, gid};
+        identity.secure = true;
+    }
     const auto limit = main_stack_limit(*p.space);
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts, limit, confined);
+                       &load_error, identity.secure, p.filesystem->mounts, limit, confined, generation);
     if (!space)
         return load_error;
     if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {
@@ -2027,6 +2108,14 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             return -TU_ENOMEM;
         }
         replacement_files = files;
+    }
+    if (generation) {
+        space->cap_network = p.network_context;
+        if (generation->spec.service_flags & TU_CAP_REMOTE_AUTH)
+            space->cap_accounts = ipc::account_incarnation();
+        if (generation->spec.service_flags & TU_CAP_COMPAT_VIEW)
+            space->cap_compatibility = compatibility::incarnation();
+        vfs::close_range(*replacement_files, 3, UINT32_MAX);
     }
     if (identity.secure) {
         // Prepare a private table and fill closed standard slots before any
@@ -2072,6 +2161,17 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             release_files(replacement_files);
         release_space(*space);
         return -TU_EAGAIN;
+    }
+    // Disk faults and sibling retirement can sleep. Recheck at launch commit
+    // so a withdrawn generation cannot admit a newly prepared identity.
+    if (generation && __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)) {
+        release_files(replacement_files);
+        release_space(*space);
+        return -TU_EPERM;
+    }
+    if (generation) {
+        set_directory(p, p.filesystem->root);
+        exchange_creation_mask(p, 0022);
     }
     retire_aio(p);
     device::exec_detach(p);

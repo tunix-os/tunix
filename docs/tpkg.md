@@ -305,3 +305,5 @@ package lock and the separate static recovery checker lock, and copies their con
 accept `DEMO_PREBUILTS` to select another directory. Kernel and embedded
 root builds retain their usual prerequisites. Keep the matching SDK runtime
 when transferring a snapshot. Refresh older snapshots once to include `boot-checkers.lock`. Refresh publishes the lock after its objects.
+
+Administrator-approved [capability profiles](capability-profiles.md) use the installed inventory and repository signer identity during upgrades.

@@ -1,4 +1,5 @@
 #include <tunix.h>
+#include <tunix/cap_profile.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/compatibility.h>
 #include <tunix/service.h>
@@ -59,6 +60,17 @@ extern "C" void compatibility_service_tests() {
         int ordinary = open("/dev/null", O_RDONLY);
         check(tunix_namespace_compat(ordinary) == -1, "ordinary FD grants no publication");
         close(ordinary);
+        const auto unprivileged = fork();
+        check(unprivileged >= 0, "unprivileged factory fork");
+        if (!unprivileged) {
+            check(!setuid(1001), "drop factory test credentials");
+            check(tunix_namespace_compat(scope) == -1 && errno == EPERM,
+                  "inherited directory cannot authorize non-root publication");
+            check(tunix_namespace_compat(TU_CAP_PROFILE_SCOPE) == -1 && errno == EPERM,
+                  "ordinary image has no compatibility grant");
+            _exit(0);
+        }
+        collect(unprivileged);
         const int view = tunix_namespace_compat(scope);
         check(view >= 0 && !tunix_namespace_enter(view), "scoped compatibility view");
         close(view);

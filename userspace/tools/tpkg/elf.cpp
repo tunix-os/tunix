@@ -18,7 +18,8 @@ bool segment_contains(const Program& program, uint64_t address, uint64_t length)
 }
 }
 
-extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
+extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
+                                  void (*dependency)(void*, const char*), void* context)
 {
     struct stat status{};
     if (fstat(fd, &status) || status.st_size < 0)
@@ -26,7 +27,7 @@ extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
     uint64_t bytes = status.st_size;
     uint8_t header[64];
     if (bytes < 4)
-        return true;
+        return !dependency;
     auto read = [&](uint64_t offset, void* dest, size_t size) {
         return offset <= bytes && size <= bytes - offset &&
                pread(fd, dest, size, offset) == static_cast<ssize_t>(size);
@@ -34,12 +35,12 @@ extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
     if (!read(0, header, 4))
         return false;
     if (memcmp(header, "\177ELF", 4))
-        return true;
+        return !dependency;
     if (!read(0, header, sizeof(header)) || header[4] != 2 || header[5] != 1 ||
         header[6] != 1 || little(header + 18, 2) != 62)
         return false;
     const unsigned type = little(header + 16, 2);
-    if (type == 1) {
+    if (type == 1 && !dependency) {
         const size_t length = strlen(path);
         const uint64_t sections = little(header + 40, 8);
         const unsigned count = little(header + 60, 2);
@@ -76,6 +77,8 @@ extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
             if (p.size != sizeof(name) || !read(p.offset, name, sizeof(name)) ||
                 memcmp(name, interp, sizeof(name)))
                 return false;
+            if (dependency)
+                dependency(context, interp);
         }
     }
 
@@ -123,8 +126,15 @@ extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
             if (!read(load.offset + (strings - load.address) + needed[j], name, size) ||
                 !memchr(name, 0, size) || !*name || strchr(name, '/') || !strcmp(name, "libc.so.6"))
                 return false;
+            if (dependency)
+                dependency(context, name);
         }
         return true;
     }
     return false;
+}
+
+extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
+{
+    return tpkg_inspect_image(fd, path, mode, nullptr, nullptr);
 }

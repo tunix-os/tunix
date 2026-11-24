@@ -273,6 +273,16 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     reply.version = TUNIX_USER_VERSION;
     reply.size = sizeof(reply);
     reply.sequence = request.sequence;
+    // This rendezvous authorizes only remote password verification. Console
+    // autologin, setup, session registration and account mutation have separate
+    // authority even when the daemon happens to run as uid zero.
+    const bool remote = client.service_peer.flags == TUNIX_SERVICE_PEER_REMOTE_AUTH;
+    if (remote && (client.service_peer.provider != runtime.incarnation ||
+        client.service_peer.incarnation != client.peer.process ||
+        request.operation != TU_USER_AUTHENTICATE || request.purpose != TU_USER_LOGIN)) {
+        reply.error = EPERM;
+        return;
+    }
     runtime.lock();
     reply.revision = runtime.current->data.revision;
     const bool degraded = runtime.degraded;
@@ -435,8 +445,12 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.error = EINVAL;
             return;
         }
+        if (remote && !request.password[0]) {
+            reply.error = EACCES;
+            return;
+        }
         const auto decision =
-            auth.authenticate(published, client.context, Purpose(request.purpose), request.name,
+            auth.authenticate(published, client.context, remote ? Purpose::remote_login : Purpose(request.purpose), request.name,
                               request.password, now(), utc_day(), &client.recent);
         describe(reply, decision);
         if (!decision.error) {
@@ -454,7 +468,7 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.revision = runtime.current->data.revision;
             client.recent = {};
         }
-        if (!decision.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
+        if (!remote && !decision.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
             runtime.current->data.revision == published.revision) {
             client.pending = decision;
             client.pending_until = now() + 30000000000ull;
@@ -462,7 +476,7 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             client.pending = {};
             client.pending_until = 0;
         }
-        if (!runtime.degraded && runtime.current->data.revision == published.revision &&
+        if (!remote && !runtime.degraded && runtime.current->data.revision == published.revision &&
             decision.password_change_required && request.purpose == TU_USER_LOGIN) {
             client.change_uid = decision.subject;
             client.change_revision = published.revision;

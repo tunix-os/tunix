@@ -48,6 +48,11 @@ public:
     /** Fallible source read; never call with VM topology or backend locks held. */
     long read(uint64_t offset, void* output, size_t bytes) const;
 
+    /** SHA-256 over this exact immutable image. Concurrent checks of a shared
+     * source lease reuse its digest. Call in sleepable context outside VM locks.
+     * On failure the caller's digest remains unchanged. */
+    long sha256(uint8_t (&digest)[32]) const;
+
     /** Pin a clean canonical page outside VM locks; ENOTSUP means copy the
      * source instead. output must be empty; offset selects a complete 4-KiB page. The Image
      * must outlive the pin; no writable alias may ever reach this frame. */

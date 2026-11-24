@@ -1,4 +1,5 @@
 #pragma once
+namespace kernel::cap_profile { struct Generation; }
 #include <kernel/virtual_memory.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/wait.hpp>
@@ -36,6 +37,11 @@ struct SharedAttachment {
 
 /** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
+    // Pinned by this exec image. Ordinary fork starts a new, unprofiled space.
+    cap_profile::Generation* cap_generation = nullptr;
+    uint64_t cap_accounts = 0; ///< Exact account provider admitted for remote authentication.
+    uint64_t cap_compatibility = 0; ///< Exact compatibility provider at profiled exec.
+    uint64_t cap_network = 0;
     thread::RwLock topology;
     unsigned resize_blocks = 0; ///< Temporary admission barriers; each resizer owns a count.
     thread::WaitQueue resize_queue;

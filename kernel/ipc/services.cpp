@@ -1,4 +1,5 @@
 #include <kernel/ipc.hpp>
+#include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -90,6 +91,11 @@ struct Scope {
 
 // Private rendezvous inherited by clients. It owns one scope file, never a
 // process or descriptor table. Nontransferability prevents IPC reference cycles.
+// Only the signed users role can publish this rendezvous. Hold one File pin
+// while its listener is registered. Clients capture an incarnation at exec.
+SpinLock account_lock;
+vfs::File* account_scope = nullptr;
+
 struct Directory {
     SpinLock lock;
     vfs::File* current = nullptr;
@@ -671,9 +677,36 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
             return true;
         },
         &publish);
+    if (installed >= 0 && publish.result >= 0 && scope.role == service_image::Role::users) {
+        vfs::File* previous;
+        {
+            LockedIrq guard(account_lock);
+            previous = account_scope;
+            __atomic_add_fetch(&scope_file->references, 1u, __ATOMIC_RELAXED);
+            account_scope = scope_file;
+        }
+        vfs::put(previous);
+    }
     vfs::put(file);
     vfs::put(scope_file);
     return installed == -TU_EFAULT || installed >= 0 ? publish.result : installed;
+}
+
+uint64_t account_incarnation() {
+    LockedIrq guard(account_lock);
+    return account_scope ? static_cast<Scope*>(account_scope->context)->incarnation : 0;
+}
+
+void retire_account_scope(user::Process& p) {
+    vfs::File* retired = nullptr;
+    {
+        LockedIrq guard(account_lock);
+        if (account_scope && static_cast<Scope*>(account_scope->context)->incarnation == p.incarnation) {
+            retired = account_scope;
+            account_scope = nullptr;
+        }
+    }
+    vfs::put(retired);
 }
 
 long service_connect(int descriptor, uintptr_t address, unsigned flags) {
@@ -685,7 +718,20 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         return error;
     vfs::File* scope_file;
     tunix_service_peer delegated{};
-    error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
+    if (descriptor == TU_CAP_PROFILE_SCOPE) {
+        auto& caller = *user::current_task()->process;
+        auto* grant = caller.space->cap_generation;
+        if (!grant || !(grant->spec.service_flags & TU_CAP_REMOTE_AUTH) ||
+            !grant->admits(user::credentials(caller).user.effective))
+            return -TU_EPERM;
+        LockedIrq guard(account_lock);
+        if (!account_scope || static_cast<Scope*>(account_scope->context)->incarnation != caller.space->cap_accounts)
+            return -TU_ECONNREFUSED;
+        scope_file = account_scope;
+        __atomic_add_fetch(&scope_file->references, 1u, __ATOMIC_RELAXED);
+        delegated = {0, TUNIX_SERVICE_PEER_REMOTE_AUTH, caller.incarnation, caller.image_epoch, 0};
+    } else
+        error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
     if (error)
         return error;
     // A delegated connection cannot wait on provider backlog while holding the
@@ -754,6 +800,8 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             set_service_peer(*endpoints[1], delegated);
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);
+            if (delegated.flags == TUNIX_SERVICE_PEER_REMOTE_AUTH)
+                bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
         }
         if (listener->scope->publisher) {
             bind_service_transport(*endpoints[1]);

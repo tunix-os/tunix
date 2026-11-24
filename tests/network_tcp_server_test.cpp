@@ -75,6 +75,19 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     commit.request.argument[1] = create.reply.token;
     server->request(commit, 0);
     assert(!commit.reply.error);
+    // A copied broker grant is valid only for the matching address port.
+    // Neither a malformed stamp nor absent authority may consume the socket.
+    socket::Address low{};
+    write16(low.port, 22);
+    for (auto grant : {0u, 23u, 1024u}) {
+        auto denied = request(Op::bind, id);
+        denied.uid = 1001;
+        denied.request.argument[1] = grant;
+        denied.request.payload_bytes = sizeof(low);
+        memcpy(denied.data, &low, sizeof(low));
+        server->request(denied, 0);
+        assert(denied.reply.error == (grant ? EINVAL : EACCES));
+    }
     auto bind = request(Op::bind, id);
     socket::Address a{};
     if (abandon == 5)

@@ -107,7 +107,11 @@ bool terminal_owner(const tunix_user_reply& reply) {
     // (LD_*, IFS, PATH overrides, BASH_ENV, etc.) into the new account's shell.
     // Selected connection directories are explicit descriptor capabilities.
     const bool nic = getenv("TUNIX_ETHERNET_FD") != nullptr;
-    const bool compatibility = getenv("TUNIX_COMPAT_FD") != nullptr;
+    const bool has_compat_scope = getenv("TUNIX_COMPAT_FD") != nullptr;
+    // Init delegates this factory to root consoles. Drop the descriptor itself
+    // before starting a regular session, even when its shell ignores the environment.
+    if (has_compat_scope && account.uid && close(4))
+        _exit(1);
     const bool users = getenv("TUNIX_USER_FD") != nullptr;
     const bool storage = getenv("TUNIX_STORAGE_FD") != nullptr;
     if (clearenv() || setenv("HOME", account.home, 1) || setenv("USER", account.name, 1) ||
@@ -116,7 +120,7 @@ bool terminal_owner(const tunix_user_reply& reply) {
         setenv("TERM", "tunix", 1) || setenv("LANG", "C.UTF-8", 1) ||
         setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
         (nic && setenv("TUNIX_ETHERNET_FD", "3", 1)) ||
-        (compatibility && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
+        (has_compat_scope && !account.uid && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
         (users && setenv("TUNIX_USER_FD", "5", 1)) ||
         (storage && setenv("TUNIX_STORAGE_FD", "6", 1))) {
         perror("login environment");

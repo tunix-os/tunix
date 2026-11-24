@@ -376,7 +376,8 @@ long referenced_timer_clock(int32_t id, Task*& task);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
                           tunix_process_info_v3* = nullptr);
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
-                   bool from_fd = false);
+                   bool from_fd = false, cap_profile::Generation* = nullptr);
+long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
                            const device::DeviceLimits&,

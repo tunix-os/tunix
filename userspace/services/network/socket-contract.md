@@ -37,7 +37,7 @@ Unlisted arguments are zero. Address payloads always use the 8-byte canonical fo
 | Operation | Arguments/payload | Commit and result |
 | --- | --- | --- |
 | CREATE | arg0: 1=TCP stream, 2=UDP datagram; no payload | Reserve service socket, return OFFERED result=new endpoint ID/token. Publish kernel FD then ACK; cancellation before publication destroys the reservation. |
-| BIND | Address | Atomically claim local tuple under scoped bind policy; COMPLETED only after publication. |
+| BIND | Address. On copied TCP binds only, arg1 can carry the exact low port attested by the kernel for this request. | Atomically claim local tuple under scoped bind policy; COMPLETED only after publication. |
 | CONNECT | Address with zero arguments starts TCP/changes UDP peer. TCP-only arg0=1 with no payload queries an existing attempt. | TCP initiation returns EINPROGRESS and cannot use no-effect fallback. The kernel implements blocking/nonblocking policy through readiness; status queries never replay a SYN. Final SO_ERROR remains a separate offered read. |
 | LISTEN | arg0=backlog | Change socket state and effective bounded backlog atomically; no descriptor allocation. |
 | ACCEPT | arg0=fresh kernel child cookie; no payload | OFFERED result=child endpoint ID/token and peer Address. Reserve pending child while broker prepares FD. ACK consumes reservation; prepublication cancellation restores pending child or retires an unusable child with explicit error. |

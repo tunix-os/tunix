@@ -56,6 +56,7 @@ enum tunix_syscall {
     TU_CALLBACK_EVENT = 582, /* Process-local SIGEV_THREAD token wait or wake. */
     TU_CANCEL_MODE = 583, /* Current task's nonreturning async cancellation entry, or zero. */
     TU_AIO = 584, /* Image-local POSIX asynchronous file requests. */
+    TU_CAP_PROFILE = 587,
     TU_PRIORITY_MUTEX = 586, /* Priority-protect mutex ownership and ceiling changes. */
     TU_THREAD_SCHEDULE = 585, /* Generation-checked process-scoped scheduling. */
     TU_COMPATIBILITY = 553,

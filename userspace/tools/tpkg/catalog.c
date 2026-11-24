@@ -63,7 +63,7 @@ static FILE *fetch(const char *source, const char *member, uint64_t limit)
     return temp;
 }
 
-char *catalog_read(const char *source, const char *key)
+char *catalog_read(const char *source, const char *key, unsigned char publisher[32])
 {
     FILE *catalog = fetch(source, "catalog.json", TPKG_MAX_JSON);
     FILE *signature = fetch(source, "catalog.sig", 64);
@@ -89,6 +89,9 @@ char *catalog_read(const char *source, const char *key)
         EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, pub) != 1 ||
         EVP_DigestVerify(ctx, sig, sizeof(sig), (unsigned char *)data, size) != 1)
         fail("repository catalog signature verification failed");
+    size_t key_bytes = 32;
+    if (EVP_PKEY_get_raw_public_key(pub, publisher, &key_bytes) != 1 || key_bytes != 32)
+        fail("cannot identify authenticated repository signer");
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(pub);
     return data;

@@ -1,4 +1,5 @@
 #include <kernel/vfs_image.hpp>
+#include <kernel/fortuna.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/user_memory.hpp>
@@ -13,6 +14,9 @@
 namespace kernel::vfs {
 struct ImageStorage {
     unsigned references = 1;
+    thread::Mutex digest_lock;
+    bool hashed = false;
+    uint8_t digest[32]{};
     Path source;
     task_resource::Ticket charge;
     uint8_t* data = nullptr;
@@ -249,6 +253,51 @@ long Image::read(uint64_t offset, void* output, size_t bytes) const {
         return -TU_EIO;
     const auto& node = *storage_->source->node;
     return node.mount->filesystem->image_read(node, offset, output, bytes);
+}
+
+long Image::sha256(uint8_t (&digest)[32]) const {
+    if (!bytes_)
+        return -TU_ENOEXEC;
+    if (storage_ && !storage_->digest_lock.lock())
+        return -TU_EINTR;
+    if (storage_ && storage_->hashed) {
+        __builtin_memcpy(digest, storage_->digest, sizeof(digest));
+        storage_->digest_lock.unlock();
+        return 0;
+    }
+
+    crypto::Sha256 hash;
+    hash.init();
+    long error = 0;
+    if (data_) {
+        hash.update(data_, bytes_);
+    } else {
+        // Keep scratch space off the kernel task stack. Only a cold lease
+        // needs it, and a failed source read must never publish a digest.
+        auto* scratch = memory::allocate(memory::page_size);
+        if (!scratch)
+            error = -TU_ENOMEM;
+        for (size_t offset = 0; !error && offset < bytes_;) {
+            size_t chunk = bytes_ - offset;
+            if (chunk > memory::page_size)
+                chunk = memory::page_size;
+            error = read(offset, scratch, chunk);
+            if (!error)
+                hash.update(scratch, chunk);
+            offset += chunk;
+        }
+        memory::deallocate(scratch);
+    }
+    if (!error) {
+        hash.finish(digest);
+        if (storage_) {
+            __builtin_memcpy(storage_->digest, digest, sizeof(digest));
+            storage_->hashed = true;
+        }
+    }
+    if (storage_)
+        storage_->digest_lock.unlock();
+    return error;
 }
 
 // Boot-long embedded spans have a bounded cache identity independent of any

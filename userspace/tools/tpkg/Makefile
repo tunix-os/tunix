@@ -1,9 +1,9 @@
 PREFIX ?= /usr
 
 .PHONY: all install
-all: tpkg
+all: tpkg capctl profile-run
 
-SOURCES = main.c database.c transaction.c package.c support.c planner.c catalog.c register.c
+SOURCES = main.c database.c transaction.c profiles.c package.c support.c planner.c catalog.c register.c
 
 elf.o: elf.cpp
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -fno-exceptions -fno-rtti -c -o $@ $<
@@ -18,6 +18,14 @@ tpkg: schema.h elf.o $(SOURCES) database.h transaction.h planner.h catalog.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -Wall -Wextra -Werror $(LDFLAGS) \
 	  -o $@ $(SOURCES) elf.o -lsqlite3 -larchive -lzstd -lcrypto -lsolv -lz -lcurl -pthread
 
+capctl: elf.o schema.h capctl.c profiles.c database.c support.c transaction.c database.h transaction.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -Wall -Wextra -Werror -ffunction-sections $(LDFLAGS) -Wl,--gc-sections -o $@ capctl.c profiles.c database.c support.c transaction.c elf.o -lsqlite3 -lcrypto -pthread
+
+profile-run: profile-run.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -Wall -Wextra -Werror $(LDFLAGS) -o $@ $<
+
 install: all
 	install -Dm755 tpkg $(DESTDIR)$(PREFIX)/bin/tpkg
+	install -Dm755 capctl $(DESTDIR)$(PREFIX)/bin/capctl
+	install -Dm755 profile-run $(DESTDIR)$(PREFIX)/bin/profile-run
 	install -dm755 $(DESTDIR)/var/lib/tpkg

@@ -16,6 +16,10 @@ static void require(int condition, const char *context)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--wait-second")) {
+        sleep(1);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--probe")) {
         puts("native packaged ELF");
         return 0;
@@ -41,7 +45,10 @@ int main(int argc, char **argv)
         close(output[0]);
         require(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO, "redirect tpkg status");
         close(output[1]);
-        execl("/usr/bin/tpkg", "tpkg", "add", "interrupted-1.tpkg", (char *)NULL);
+        if (argc == 3 && !strcmp(argv[1], "--replace"))
+            execl("/usr/bin/tpkg", "tpkg", "add", "--replace", argv[2], (char *)NULL);
+        else
+            execl("/usr/bin/tpkg", "tpkg", "add", "interrupted-1.tpkg", (char *)NULL);
         _exit(127);
     }
     close(output[1]);

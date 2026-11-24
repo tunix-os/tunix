@@ -18,6 +18,7 @@ detailed contracts.
 - @subpage md_docs_2network-direct "Direct socket I/O"
 - @subpage md_userspace_2services_2network_2socket-contract "Socket broker v1 contract"
 - @subpage md_docs_2ipc "IPC architecture and contracts"
+- @subpage capability_profiles "Administrator-approved capability profiles"
 - @subpage md_docs_2service-identity "Service identity and initial kernel authority"
 - @subpage core_integration_audit "Core services and libc integration audit"
 - @subpage md_docs_2service-authority-audit "Service dispatch authority audit"

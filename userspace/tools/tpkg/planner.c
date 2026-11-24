@@ -220,7 +220,8 @@ void install_repository(struct transaction *tx, const char *source, const char *
         generation = database_generation(tx->db);
         transaction_lock(tx, 0);
     }
-    char *catalog = catalog_read(source, key);
+    unsigned char publisher[32];
+    char *catalog = catalog_read(source, key, publisher);
     sqlite3_stmt *format = statement(tx->db, "SELECT json_valid(?1) AND"
         " json_extract(?1,'$.version')=1 AND json_type(?1,'$.packages')='array'");
     bind_text(format, 1, catalog);
@@ -272,6 +273,14 @@ void install_repository(struct transaction *tx, const char *source, const char *
             struct candidate *entry = u.entries + id;
             if (entry->download) {
                 transaction_add(tx, fileno(entry->download), entry->manual, 1, entry->manifest);
+                sqlite3_stmt *origin = statement(tx->db,
+                    "INSERT INTO incoming_origin VALUES(?,?,?)");
+                bind_text(origin, 1, pool_id2str(u.pool, pool_id2solvable(u.pool, id)->name));
+                if (sqlite3_bind_blob(origin, 2, publisher, sizeof(publisher), SQLITE_TRANSIENT) != SQLITE_OK)
+                    fail("cannot record repository signer");
+                bind_text(origin, 3, entry->digest);
+                row(origin);
+                finish(origin);
                 fclose(entry->download);
             } else if (entry->installed && entry->manual && solver_get_decisionlevel(solver, id) > 0) {
                 sqlite3_stmt *mark = statement(tx->db, "UPDATE packages SET manual=1 WHERE name=?");

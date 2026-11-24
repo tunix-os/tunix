@@ -546,7 +546,9 @@ roots include these commands and `/bin/poweroff -> /bin/shutdown` automatically.
 
 ## Optional compatibility views
 
-`COMPAT_FS=1` starts a signed public-observation provider without global mounts.
+Init starts the signed `compat-srv` on normal boots. Root consoles receive a
+connection directory. Other users need an approved `compat-view` capability
+profile to create a view.
 Use `compat-run sysctl -n kernel.ostype`, `compat-run cat /proc/cpuinfo`, or
 `compat-run sh` to select an isolated process mount namespace. Native threads
 share their process view; entry requires one actual task. Fork shares topology,
