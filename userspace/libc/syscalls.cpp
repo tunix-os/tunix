@@ -18,6 +18,7 @@
 #include "thread_internal.hpp"
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
+#include <tunix/cap_profile.h>
 #include <tunix/mount.h>
 #include <tunix/storage.h>
 #include <tunix/storage_service.h>
@@ -245,7 +246,7 @@ int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
     return result;
 }
 
-static pid_t fork_impl(bool close_pipe_streams) {
+static pid_t fork_impl(bool close_pipe_streams, unsigned handoff = 0) {
     tunix::thread::DeferCancellation cancel_guard;
     // Snapshot registrations before callbacks; callbacks may register handlers
     // for subsequent forks. No libc lock spans application code.
@@ -294,7 +295,8 @@ static pid_t fork_impl(bool close_pipe_streams) {
             __tunix_malloc_prefork();
         lock_exit();
         lock_fork();
-        result = tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
+        result = handoff ? tunix_syscall6(TU_CAP_PROFILE, handoff, 0, 0, 0, 0, 0)
+                         : tunix_syscall6(TU_FORK, 0, 0, 0, 0, 0, 0);
         unlock_fork();
         __atomic_store_n(&exit_lock, false, __ATOMIC_RELEASE);
         if (__tunix_malloc_postfork)
@@ -334,6 +336,14 @@ static pid_t fork_impl(bool close_pipe_streams) {
         return -1;
     }
     return result;
+}
+
+int tunix_remote_fork(unsigned operation) {
+    if (operation != TU_CAP_FORK_MONITOR && operation != TU_CAP_FORK_SESSION) {
+        errno = EINVAL;
+        return -1;
+    }
+    return fork_impl(false, operation);
 }
 
 pid_t fork() {

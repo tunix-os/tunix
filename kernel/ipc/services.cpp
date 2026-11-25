@@ -729,7 +729,9 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             return -TU_ECONNREFUSED;
         scope_file = account_scope;
         __atomic_add_fetch(&scope_file->references, 1u, __ATOMIC_RELAXED);
-        delegated = {0, TUNIX_SERVICE_PEER_REMOTE_AUTH, caller.incarnation, caller.image_epoch, 0};
+        const unsigned peer_flags = TUNIX_SERVICE_PEER_REMOTE_AUTH |
+            ((grant->spec.service_flags & TU_CAP_SESSION_MONITOR) ? TUNIX_SERVICE_PEER_SESSION_MONITOR : 0u);
+        delegated = {0, peer_flags, caller.incarnation, caller.image_epoch, 0};
     } else
         error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
     if (error)
@@ -800,7 +802,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             set_service_peer(*endpoints[1], delegated);
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);
-            if (delegated.flags == TUNIX_SERVICE_PEER_REMOTE_AUTH)
+            if (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH)
                 bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
         }
         if (listener->scope->publisher) {

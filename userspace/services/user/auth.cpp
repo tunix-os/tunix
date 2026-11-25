@@ -29,6 +29,38 @@ int account_time(const Account& account, int64_t day) {
     }
     return 0;
 }
+
+void describe_account(const Database& db, unsigned destination, Decision& decision) {
+    uint32_t groups[credential_groups];
+    const int count = db.credentials(unsigned(destination), groups);
+    if (count < 0) {
+        decision.error = -count;
+        return;
+    }
+    const auto& account = db.accounts[destination];
+    decision.uid = account.uid;
+    decision.gid = account.gid;
+    decision.group_count = unsigned(count);
+    memcpy(decision.groups, groups, size_t(count) * sizeof(uint32_t));
+    strcpy(decision.name, account.name);
+    strcpy(decision.home, account.home);
+    strcpy(decision.shell, account.shell);
+}
+
+
+}
+
+Decision Authenticator::ssh_account(const Database& db, const char* target, int64_t day) {
+    Decision decision{};
+    decision.revision = db.revision;
+    const int slot = db.user(target);
+    if (slot < 0 || !db.accounts[slot].uid || !Password::admitted(db.accounts[slot].hash) ||
+        account_time(db.accounts[slot], day)) {
+        decision.error = EACCES;
+        return decision;
+    }
+    describe_account(db, unsigned(slot), decision);
+    return decision;
 }
 
 int Authenticator::initialize(unsigned cost) {
@@ -132,21 +164,8 @@ Decision Authenticator::authenticate(const Database& db, const Context& context,
         decision.error = EACCES;
         return decision;
     }
-    uint32_t groups[credential_groups];
-    const int count = db.credentials(unsigned(destination), groups);
-    if (count < 0) {
-        decision.error = -count;
-        return decision;
-    }
-    const auto& account = db.accounts[destination];
-    decision.uid = account.uid;
-    decision.gid = account.gid;
-    decision.group_count = unsigned(count);
-    memcpy(decision.groups, groups, size_t(count) * sizeof(uint32_t));
-    strcpy(decision.name, account.name);
-    strcpy(decision.home, account.home);
-    strcpy(decision.shell, account.shell);
-    if (recent && purpose == Purpose::elevate && now <= UINT64_MAX - cache_ns)
+    describe_account(db, unsigned(destination), decision);
+    if (!decision.error && recent && purpose == Purpose::elevate && now <= UINT64_MAX - cache_ns)
         *recent = {context, db.revision, now + cache_ns, decision.subject};
     return decision;
 }

@@ -4,6 +4,7 @@
 
 namespace kernel::user {
 struct Process;
+struct Space;
 }
 
 namespace kernel::cap_profile {
@@ -31,6 +32,19 @@ struct Generation {
     long check(const vfs::Image&, bool entry = false) const;
 };
 
+/** Owned by one address space and serialized by its process image gate.
+ * A pending listener fork can enter exactly the pinned monitor generation.
+ * A consumed account decision keeps identity.process set to reject replay. */
+struct RemoteSession {
+    Generation *listener, *monitor;
+    bool entered = false;
+    uint64_t expires = 0;
+    tunix_remote_identity identity{};
+};
+void release_remote(RemoteSession*);
+long prepare_remote_fork(user::Process&, user::Process&, unsigned);
+long consume_remote_session(user::Space&);
+long admit_remote(user::Process&, uintptr_t);
 void release(Generation*);
 Generation* lookup(const char* name);
 long publish(user::Process&, uintptr_t user_spec);

@@ -356,7 +356,7 @@ void put_task(Task&);
 void retain(Process& process); // Caller already owns a pin; never revive a raw pointer.
 void put(Process& process);
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0);
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling = 0, unsigned handoff = 0);
 long wait_child(int32_t pid, uintptr_t status, unsigned options);
 long wait_child_info(int type, uint32_t id, uintptr_t info, unsigned options);
 [[noreturn]] void exit_task(int status, bool group);

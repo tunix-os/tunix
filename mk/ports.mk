@@ -295,3 +295,8 @@ test-cmake benchmark-compile: sdk
 	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock" $(GNU_DEV_PORTS) cmake libarchive zstd gzip
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/cmake" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/cmake/ports-root" --cmake-source $(if $(filter benchmark-compile,$@),--compile-matrix)
+
+.PHONY: test-openssh test-openssh-uefi
+test-openssh test-openssh-uefi: sdk
+	+$(PYTHON) tools/ports.py stage --exact --port openssh --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/openssh_fixture.py --build-dir "$(BUILD_DIR)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)

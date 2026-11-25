@@ -25,6 +25,7 @@ struct tunix_network_launch {
 #define TUNIX_SERVICE_PEER_DELEGATED 1u
 #define TUNIX_SERVICE_PEER_SUPERVISOR 2u
 #define TUNIX_SERVICE_PEER_REMOTE_AUTH 4u
+#define TUNIX_SERVICE_PEER_SESSION_MONITOR 8u /* Approved monitor with a listener handoff. */
 
 /** Immutable accepted-endpoint snapshot; never a transferable authority token. */
 struct tunix_service_peer {

@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "name": "openssh",
+  "package_version": "10.6p2",
+  "source": {
+    "kind": "archive",
+    "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p2.tar.gz",
+    "sha256": "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch",
+    "install"
+  ],
+  "dependencies": [
+    "openssl",
+    "zlib",
+    "libxcrypt",
+    "runit",
+    "tpkg"
+  ],
+  "configure_args": [
+    "--sysconfdir=/etc/ssh",
+    "--libexecdir=/usr/libexec/openssh",
+    "--with-privsep-path=/var/empty",
+    "--without-pam",
+    "--disable-utmpx",
+    "--with-maildir=/var/mail"
+  ],
+  "cflags": [
+    "-std=gnu17",
+    "-O2"
+  ],
+  "make_args": [
+    "ssh",
+    "ssh-keygen",
+    "scp",
+    "sftp",
+    "ssh-keyscan",
+    "ssh-agent",
+    "ssh-add",
+    "sftp-server",
+    "sshd",
+    "sshd-session",
+    "sshd-auth"
+  ],
+  "install_files": [
+    {
+      "from": "ssh",
+      "to": "usr/bin/ssh",
+      "mode": "755"
+    },
+    {
+      "from": "ssh-keygen",
+      "to": "usr/bin/ssh-keygen",
+      "mode": "755"
+    },
+    {
+      "from": "scp",
+      "to": "usr/bin/scp",
+      "mode": "755"
+    },
+    {
+      "from": "sftp",
+      "to": "usr/bin/sftp",
+      "mode": "755"
+    },
+    {
+      "from": "ssh-keyscan",
+      "to": "usr/bin/ssh-keyscan",
+      "mode": "755"
+    },
+    {
+      "from": "ssh-agent",
+      "to": "usr/bin/ssh-agent",
+      "mode": "755"
+    },
+    {
+      "from": "ssh-add",
+      "to": "usr/bin/ssh-add",
+      "mode": "755"
+    },
+    {
+      "from": "sftp-server",
+      "to": "usr/libexec/openssh/sftp-server",
+      "mode": "755"
+    },
+    {
+      "from": "ssh.1",
+      "source": true,
+      "to": "usr/share/man/man1/ssh.1"
+    },
+    {
+      "from": "ssh-keygen.1",
+      "source": true,
+      "to": "usr/share/man/man1/ssh-keygen.1"
+    },
+    {
+      "from": "scp.1",
+      "source": true,
+      "to": "usr/share/man/man1/scp.1"
+    },
+    {
+      "from": "sftp.1",
+      "source": true,
+      "to": "usr/share/man/man1/sftp.1"
+    },
+    {
+      "from": "ssh-keyscan.1",
+      "source": true,
+      "to": "usr/share/man/man1/ssh-keyscan.1"
+    },
+    {
+      "from": "ssh-agent.1",
+      "source": true,
+      "to": "usr/share/man/man1/ssh-agent.1"
+    },
+    {
+      "from": "ssh-add.1",
+      "source": true,
+      "to": "usr/share/man/man1/ssh-add.1"
+    },
+    {
+      "from": "LICENCE",
+      "source": true,
+      "to": "usr/share/licenses/openssh/LICENCE"
+    },
+    {
+      "from": "ssh_config",
+      "source": true,
+      "to": "etc/ssh/ssh_config"
+    },
+    {
+      "from": "ssh_config.5",
+      "source": true,
+      "to": "usr/share/man/man5/ssh_config.5"
+    },
+    {
+      "from": "sftp-server.8",
+      "source": true,
+      "to": "usr/share/man/man8/sftp-server.8"
+    },
+    {
+      "from": "sshd",
+      "to": "usr/sbin/sshd",
+      "mode": "755"
+    },
+    {
+      "from": "sshd-session",
+      "to": "usr/libexec/openssh/sshd-session",
+      "mode": "755"
+    },
+    {
+      "from": "sshd-auth",
+      "to": "usr/libexec/openssh/sshd-auth",
+      "mode": "755"
+    },
+    {
+      "from": "sshd.8",
+      "to": "usr/share/man/man8/sshd.8",
+      "source": true
+    },
+    {
+      "from": "sshd_config.5",
+      "to": "usr/share/man/man5/sshd_config.5",
+      "source": true
+    }
+  ],
+  "capability_profiles": [
+    {
+      "name": "sshd",
+      "entry": "/usr/sbin/sshd",
+      "launcher_uid": 0,
+      "uid": 9,
+      "gid": 9,
+      "family": 4,
+      "port": 22,
+      "grants": [
+        "tcp6/22",
+        "session-listener"
+      ],
+      "arguments": [
+        "-D",
+        "-e"
+      ]
+    },
+    {
+      "name": "sshd-session",
+      "entry": "/usr/libexec/openssh/sshd-session",
+      "launcher_uid": 9,
+      "uid": 9,
+      "gid": 9,
+      "family": 0,
+      "port": 0,
+      "grants": [
+        "session-monitor",
+        "remote-auth"
+      ],
+      "arguments": [
+        "-D",
+        "-e",
+        "-R"
+      ]
+    },
+    {
+      "name": "sshd-auth",
+      "entry": "/usr/libexec/openssh/sshd-auth",
+      "launcher_uid": 9,
+      "uid": 10,
+      "gid": 10,
+      "family": 0,
+      "port": 0,
+      "grants": [],
+      "arguments": [
+        "-D",
+        "-e",
+        "-R"
+      ]
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/sshd_config",
+      "{destdir}/etc/ssh/sshd_config"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/run",
+      "{destdir}/etc/sv/sshd/run"
+    ],
+    [
+      "install",
+      "-Dm755",
+      "{recipe}/service/log/run",
+      "{destdir}/etc/sv/sshd/log/run"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/service/down",
+      "{destdir}/etc/sv/sshd/down"
+    ],
+    [
+      "install",
+      "-dm755",
+      "{destdir}/etc/service"
+    ],
+    [
+      "install",
+      "-dm700",
+      "{destdir}/var/log/sshd"
+    ],
+    [
+      "ln",
+      "-s",
+      "../sv/sshd",
+      "{destdir}/etc/service/sshd"
+    ]
+  ],
+  "config_files": [
+    "etc/ssh/sshd_config",
+    "etc/ssh/ssh_config"
+  ]
+}

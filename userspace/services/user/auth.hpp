@@ -44,6 +44,8 @@ struct Decision {
  */
 class Authenticator {
 public:
+    /** Check that an account is eligible for remote public-key authentication. */
+    static Decision ssh_account(const Database&, const char* target, int64_t utc_day);
     /** Initialize a dummy yescrypt record for uniform unknown/locked handling. */
     int initialize(unsigned cost = 5);
     Decision authenticate(const Database&, const Context&, Purpose, const char* target,
@@ -62,4 +64,7 @@ private:
     Password password_;
     char dummy_[Password::maximum_hash]{};
 };
+/** Check the current account-owned OpenSSH key file outside publication locks. */
+bool authorized_ssh_key_at(int trusted_root, const Account&, const char* digest);
+bool authorized_ssh_key(const Account&, const char* digest);
 }

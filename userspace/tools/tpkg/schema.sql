@@ -21,3 +21,4 @@ CREATE TABLE IF NOT EXISTS cap_declaration(generation INTEGER PRIMARY KEY,packag
 CREATE TABLE IF NOT EXISTS cap_argument(generation INTEGER NOT NULL,position INTEGER NOT NULL,value TEXT NOT NULL,PRIMARY KEY(generation,position));
 CREATE TABLE IF NOT EXISTS cap_service(generation INTEGER NOT NULL,operation TEXT NOT NULL CHECK(operation IN ('compat-view','remote-auth')),PRIMARY KEY(generation,operation));
 CREATE TABLE IF NOT EXISTS cap_review(profile TEXT PRIMARY KEY,prior INTEGER NOT NULL,reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cap_session_grant(generation INTEGER NOT NULL,operation TEXT NOT NULL CHECK(operation IN ('session-listener','session-monitor')),PRIMARY KEY(generation,operation));

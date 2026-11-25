@@ -1,5 +1,5 @@
 #pragma once
-namespace kernel::cap_profile { struct Generation; }
+namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 #include <kernel/virtual_memory.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/wait.hpp>
@@ -38,6 +38,7 @@ struct SharedAttachment {
 /** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
     // Pinned by this exec image. Ordinary fork starts a new, unprofiled space.
+    cap_profile::RemoteSession* remote_session = nullptr; // Owned by this image; ordinary fork starts empty.
     cap_profile::Generation* cap_generation = nullptr;
     uint64_t cap_accounts = 0; ///< Exact account provider admitted for remote authentication.
     uint64_t cap_compatibility = 0; ///< Exact compatibility provider at profiled exec.

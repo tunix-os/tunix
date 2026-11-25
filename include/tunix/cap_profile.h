@@ -16,9 +16,30 @@ struct tunix_cap_generation {
     char entry[4096];
 };
 
-enum tunix_cap_operation { TU_CAP_PUBLISH, TU_CAP_DISABLE, TU_CAP_RUN, TU_CAP_STATUS };
+enum tunix_cap_operation { TU_CAP_PUBLISH, TU_CAP_DISABLE, TU_CAP_RUN, TU_CAP_STATUS,
+    TU_CAP_FORK_MONITOR, TU_CAP_FORK_SESSION, TU_CAP_ADMIT_SESSION };
 
 #define TU_CAP_COMPAT_VIEW 1u
 #define TU_CAP_PROFILE_SCOPE (-3) /* TU_NS_COMPAT: use the process-bound compatibility grant. */
 
 #define TU_CAP_REMOTE_AUTH 2u /* Scoped password checks at the signed account service. */
+
+#define TU_CAP_SESSION_LISTENER 4u
+#define TU_CAP_SESSION_MONITOR 8u
+
+/** Issued only by the signed account provider after authenticating its exact peer. */
+struct tunix_remote_identity {
+    uint64_t process, image;
+    int32_t pid;
+    uint32_t uid, gid, group_count, groups[16];
+    char name[33];
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/** Fork with the normal libc fork hooks and an explicit one-use handoff. */
+int tunix_remote_fork(unsigned operation);
+#ifdef __cplusplus
+}
+#endif

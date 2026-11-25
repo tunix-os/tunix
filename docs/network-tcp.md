@@ -65,6 +65,11 @@ the endpoint to the application without migrating its protocol state. Common
 service endpoint IDs encode that ownership independently of kernel FD cookies
 and NIC selection. UDP uses the same endpoint allocator.
 
+TCP has its own transmit lane for each pair of owners. A fragmentable IPv4
+datagram may retain its lane head throughout the fragment-ID recovery interval.
+The separate TCP lane lets SYNs, data and ACKs make progress while that datagram
+waits. Both classes use the same round-robin work budget and NIC queue credits.
+
 Each deployed connection retains a 32-KiB embedded send ring and borrows receive
 chunks from an owner-local pool. Runtime policy limits receive credit to 65535
 bytes; chunk alignment slack and presence bitmaps are charged separately.

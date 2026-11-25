@@ -34,6 +34,10 @@ int main() {
                              1, 21000)
                .error == EACCES);
     assert(auth.authenticate(*db, login, Purpose::login, "root", "", 1, 21000).error == EACCES);
+    assert(Authenticator::ssh_account(*db, "root", 21000).error == EACCES);
+    assert(Authenticator::ssh_account(*db, "unknown", 21000).error == EACCES);
+    auto ssh = Authenticator::ssh_account(*db, "alice", 21000);
+    assert(!ssh.error && ssh.uid == decision.uid && ssh.group_count == decision.group_count);
     Context remote{1001, 19, 0, 0, 0, false};
     assert(!auth.authenticate(*db, remote, Purpose::remote_login, "alice", "test-alice", 1, 21000).error);
     assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error == EACCES);
@@ -80,6 +84,7 @@ int main() {
     assert(
         !auth.authenticate(*db, caller, Purpose::change_password, "alice", "test-alice", 1, 21000)
              .error);
+    assert(Authenticator::ssh_account(*db, "alice", 21000).error == EACCES);
     account.aging[4] = 5;
     assert(auth.authenticate(*db, caller, Purpose::change_password, "alice", "test-alice", 1, 21000)
                .error == EACCES);

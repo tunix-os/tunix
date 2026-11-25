@@ -2094,6 +2094,7 @@ void release_space(Space& space) {
     for (auto& attachment : space.attachments)
         if (attachment.context)
             attachment.release(attachment.context);
+    cap_profile::release_remote(space.remote_session);
     cap_profile::release(space.cap_generation);
     space.~Space();
     memory::deallocate(&space);

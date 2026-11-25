@@ -413,6 +413,8 @@ For administrator-approved disk executables, read docs/capability-profiles.md.
 Keep profile grants separate from signed roles. Changes to profile launch, executable
 mappings, remote authentication or package reconciliation require the native
 test-tpkg-tools and test-tpkg-tools-uefi suites, test-tpkg-fences and test-user-auth.
+Read docs/openssh.md for the runit-managed daemon, profile enrollment and login
+handoff. Run test-openssh and test-openssh-uefi after changes to that handoff.
 
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
 stream=7, network=8, users=9 and storage=10. The network bootstrap receives process/image-bound NIC

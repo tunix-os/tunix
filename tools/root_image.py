@@ -107,7 +107,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         '    fi\n'
         'esac\n')
     (tree / 'etc/hosts').write_text('127.0.0.1 localhost\n::1 localhost\n')
-    (tree / 'etc/services').write_text('http 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
+    (tree / 'etc/services').write_text('ssh 22/tcp\nhttp 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
     for path in ('etc/network/resolver.conf', 'etc/profile', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
     root_source = f'tunix:{uuid.UUID(str(root_uuid))}'
@@ -154,6 +154,9 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
                 ('stream', 6, '/nonexistent', '/usr/sbin/nologin'),
                 ('network', 7, '/nonexistent', '/usr/sbin/nologin'),
                 ('storage', 8, '/nonexistent', '/usr/sbin/nologin')]
+    if (tree / 'usr/sbin/sshd').is_file():
+        accounts.extend([(name, uid, '/nonexistent', '/usr/sbin/nologin')
+                         for name, uid in [('sshd', 9), ('sshd-auth', 10)]])
     (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
     (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
     # Public libxcrypt yescrypt test vector for the empty password. Use the

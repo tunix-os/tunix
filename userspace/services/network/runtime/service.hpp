@@ -103,6 +103,13 @@ class Runtime {
         bool ipv6{};
     };
 
+    // A fragmentable UDP datagram can wait for an IPv4 ID for two minutes
+    // after startup. Its retained packet must never head-of-line block a TCP
+    // handshake, data or acknowledgments on the same owner pair.
+    struct PendingOutput {
+        Output datagram, stream;
+    };
+
     struct FrameInput {
         unsigned interface{};
         bool passive{}, datagram{};
@@ -412,7 +419,8 @@ class Runtime {
         }
 
         bool queue_output(Output& packet, unsigned owner) {
-            if (!runtime.output_[index][owner].push(packet))
+            auto& lanes = packet.protocol == 6 ? runtime.stream_output_ : runtime.output_;
+            if (!lanes[index][owner].push(packet))
                 return false;
             hint(owner);
             return true;
@@ -1178,7 +1186,7 @@ class Runtime {
 
         // Administrative work never runs under packet-path locks. Each owner
         // acknowledges a phase only after all ordinary callbacks have returned.
-        void configuration_boundary(Output* pending) {
+        void configuration_boundary(PendingOutput* pending) {
             for (;;) {
                 const auto stamp = __atomic_load_n(&runtime.configuration_phase_, __ATOMIC_ACQUIRE);
                 const auto phase = stamp & 3;
@@ -1195,10 +1203,13 @@ class Runtime {
                                     link.ipv6->discard_output();
                             }
                         for (unsigned from = 0; from < runtime.worker_count_; ++from) {
-                            pending[from].packet.reset();
+                            pending[from].datagram.packet.reset();
+                            pending[from].stream.packet.reset();
                             incoming_tcp[from].packet.reset();
                             Output out;
                             while (runtime.output_[from][index].pop(out))
+                                out.packet.reset();
+                            while (runtime.stream_output_[from][index].pop(out))
                                 out.packet.reset();
                             Delivery<Pool> input;
                             while (runtime.input_[from][index].pop(input))
@@ -1285,7 +1296,7 @@ class Runtime {
         }
 
         /// One owner-confined callback; no queue pop loses a retained packet.
-        bool cross_step(unsigned kind, unsigned from, Output* pending, uint64_t batch_now) {
+        bool cross_step(unsigned kind, unsigned from, PendingOutput* pending, uint64_t batch_now) {
             switch (kind) {
             case 0: {
                 const bool first6 = input6_turn[from];
@@ -1399,10 +1410,12 @@ class Runtime {
 
                 return true;
             }
-            case 4: {
-                auto& out = pending[from];
+            case 4:
+            case 5: {
+                auto& lanes = kind == 5 ? runtime.stream_output_ : runtime.output_;
+                auto& out = kind == 5 ? pending[from].stream : pending[from].datagram;
                 bool work = false;
-                if (!out.packet && runtime.output_[from][index].pop(out)) {
+                if (!out.packet && lanes[from][index].pop(out)) {
                     hint(from);
                     work = true;
                 }
@@ -1593,7 +1606,7 @@ class Runtime {
                 link.internet->reassembled_errors(&link, reassembled_error);
             }
             __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
-            Output pending[16];
+            PendingOutput pending[16];
             uint64_t waits = 0, timed = 0;
             unsigned control_turn = 0;
 #if TUNIX_NETWORK_BENCHMARK
@@ -1709,10 +1722,10 @@ class Runtime {
                     uint64_t(runtime.work_settings_.load(runtime::WorkSettings::cross_us)) * 1000;
                 batching_hints = true;
                 const auto cross = cross_schedule.run(
-                    runtime.worker_count_ * 5,
+                    runtime.worker_count_ * 6,
                     runtime.work_settings_.load(runtime::WorkSettings::cross_items),
                     runtime.work_settings_.load(runtime::WorkSettings::timer_items),
-                    [&](unsigned lane) { return cross_step(lane % 5, lane / 5, pending, batch_now); },
+                    [&](unsigned lane) { return cross_step(lane % 6, lane / 6, pending, batch_now); },
                     [&] {
                         flush_hints();
                         const auto now = batch_now = nic::Client::now();
@@ -1895,13 +1908,15 @@ class Runtime {
                             deadline = link.ipv6->deadline();
                     if (resolver.next_deadline() < deadline)
                         deadline = resolver.next_deadline();
-                    for (const auto& out : pending)
+                    for (const auto& slot : pending) {
+                        const auto& out = slot.datagram;
                         if (out.packet && !out.ipv6 && out.protocol != 6 && !out.atomic) {
                             const auto retry =
                                 ids.retry_deadline(1, out.source, nic::Client::now());
                             if (retry < deadline)
                                 deadline = retry;
                         }
+                    }
                     if (direct.next_deadline() < deadline)
                         deadline = direct.next_deadline();
                     for (const auto& link : links)
@@ -2020,7 +2035,7 @@ class Runtime {
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
-    runtime::OwnerMatrix<Output, 32> output_;
+    runtime::OwnerMatrix<Output, 32> output_, stream_output_;
     runtime::OwnerMatrix<FrameInput, 32> frames_;
     runtime::OwnerMatrix<Error, 32> errors_;
     tcp::ReceiveBudget receive_budget_{64ull * 1024 * 1024};
@@ -2910,7 +2925,8 @@ public:
             pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) ||
             !CPU_COUNT(&allowed_) || !input_.initialize(worker_count_) ||
             !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
-            !output_.initialize(worker_count_) || !errors_.initialize(worker_count_) ||
+            !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||
+            !errors_.initialize(worker_count_) ||
             !frames_.initialize(worker_count_) || dispatcher_event_.initialize(true) ||
             refiller_event_.initialize(true))
             _exit(1);
@@ -3060,6 +3076,7 @@ public:
         report("udp", input_);
         report("tcp", tcp_input_);
         report("output", output_);
+        report("stream_output", stream_output_);
         report("errors", errors_);
         report("frames", frames_);
 #endif
@@ -3081,6 +3098,8 @@ public:
                 }
                 Output out;
                 while (output_[from][to].pop(out)) {
+                }
+                while (stream_output_[from][to].pop(out)) {
                 }
                 FrameInput frame;
                 while (frames_[from][to].pop(frame)) {

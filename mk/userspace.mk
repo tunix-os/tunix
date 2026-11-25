@@ -589,7 +589,10 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/login.o
 endif
 -include $(BUILD_DIR)/userspace/tests/login.d
 
-USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o config.o home.o database.o store.o password.o auth.o sessions.o)
+USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o config.o home.o database.o store.o password.o auth.o sessions.o ssh_keys.o sha256.o)
+$(BUILD_DIR)/userspace/services/user/sha256.o: kernel/crypto/sha256.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
+	@mkdir -p "$(@D)"
+	$(CXX) -Iuserspace/include -Iinclude $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/user-srv.elf: $(USER_ACCOUNT_OBJECTS) $(USER_COMMON) $(USER_CRYPT_ARCHIVE)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^) $(USER_CRYPT_ARCHIVE)
 -include $(USER_ACCOUNT_OBJECTS:.o=.d) $(BUILD_DIR)/userspace/services/user/client.d

@@ -146,6 +146,13 @@ static void stage(struct transaction *tx, const char *name, int argc, char **arg
             fixed = 1;
             continue;
         }
+        if (!strcmp(argv[i], "session-listener") || !strcmp(argv[i], "session-monitor")) {
+            sqlite3_stmt *grant = statement(db, "INSERT INTO cap_session_grant VALUES(?,?)");
+            sqlite3_bind_int64(grant, 1, id);
+            bind_text(grant, 2, argv[i]);
+            change(db, grant);
+            continue;
+        }
         if (!strcmp(argv[i], "compat-view") || !strcmp(argv[i], "remote-auth")) {
             sqlite3_stmt *service = statement(db, "INSERT INTO cap_service VALUES(?,?)");
             sqlite3_bind_int64(service, 1, id);
@@ -273,7 +280,7 @@ static void stage_package(struct transaction *tx, const char *name, const char *
             const char *value = column(items, 1);
             if (!field)
                 path_check(value);
-            if (field == 1 && strcmp(value, "remote-auth") && strcmp(value, "compat-view") &&
+            if (field == 1 && strcmp(value, "session-listener") && strcmp(value, "session-monitor") && strcmp(value, "remote-auth") && strcmp(value, "compat-view") &&
                 strncmp(value, "tcp4/", 5) && strncmp(value, "tcp6/", 5))
                 fail("unknown service grant");
             args[used++] = strdup(value);
@@ -325,6 +332,7 @@ static void show(sqlite3 *db, const char *name)
             sqlite3_stmt *policy = statement(
                 db,
                 "SELECT 'service',operation FROM cap_service WHERE generation=?1"
+                " UNION ALL SELECT 'service',operation FROM cap_session_grant WHERE generation=?1"
                 " UNION ALL SELECT 'argument',value FROM (SELECT value FROM cap_argument WHERE generation=?1 ORDER BY position)"
                 " UNION ALL SELECT 'local-key',path||' '||hex(publisher) FROM cap_local_key WHERE generation=?1");
             sqlite3_bind_int64(policy, 1, gen);

@@ -1604,7 +1604,7 @@ long enter_fs_context(FsContext& replacement) {
 }
 
 long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, uintptr_t parent_tid,
-                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling) {
+                  uintptr_t child_tid, uintptr_t tls, uintptr_t scheduling, unsigned handoff) {
     auto& caller = *current_task();
     auto& parent = *caller.process;
     if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE))
@@ -1644,7 +1644,10 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         parent.image_lock.unlock();
         return -TU_EPERM;
     }
-    if (!same_process && parent.space->cap_generation && (flags & (TU_CLONE_VM | TU_CLONE_FILES))) {
+    // Reject unprofiled session requests before copying a potentially large VM.
+    if ((handoff && !parent.space->cap_generation) ||
+        (!same_process && (parent.space->cap_generation || parent.space->remote_session) &&
+         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
         parent.image_lock.unlock();
         return -TU_EPERM;
     }
@@ -1708,6 +1711,13 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         child->descriptor.root = child->space->root;
         process::set_address_space(*child->kernel_owner, child->descriptor);
     }
+    if (handoff) {
+        if (auto error = cap_profile::prepare_remote_fork(parent, *child, handoff)) {
+            remove_process(*child);
+            parent.image_lock.unlock();
+            return error;
+        }
+    }
     auto initial = frame;
     initial.rax = 0;
     if (stack)
@@ -1747,6 +1757,16 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             remove_process(*child);
         parent.image_lock.unlock();
         return -TU_EFAULT;
+    }
+    // Only a published authenticated child consumes the one-use decision. The
+    // image gate excludes competing forks throughout preparation and admission.
+    if (handoff == TU_CAP_FORK_SESSION) {
+        if (auto error = cap_profile::consume_remote_session(*parent.space)) {
+            discard_task(*task);
+            remove_process(*child);
+            parent.image_lock.unlock();
+            return error;
+        }
     }
     __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
     if (!same_process)
@@ -1980,6 +2000,10 @@ long process_group(int operation, int32_t pid, int32_t group) {
 
 long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, uintptr_t data) {
     auto& process = *current_task()->process;
+    if (operation == TU_CAP_FORK_MONITOR || operation == TU_CAP_FORK_SESSION)
+        return data ? -TU_EINVAL : create_child(frame, TU_SIGCHLD, 0, 0, 0, 0, 0, operation);
+    if (operation == TU_CAP_ADMIT_SESSION)
+        return cap_profile::admit_remote(process, data);
     if (operation == TU_CAP_RUN) {
         char name[sizeof(tunix_cap_generation::name)];
         if (auto error = string(*process.space, data, name, sizeof(name)))
@@ -2031,6 +2055,11 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                        p.no_new_privileges || confined || !cap_profile::boot_view(p) ||
                        service_role(p) != service_image::Role::none ||
                        __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)))
+        return -TU_EPERM;
+    const bool monitor = generation && (generation->spec.service_flags & TU_CAP_SESSION_MONITOR);
+    auto* handoff = p.space->remote_session;
+    if (monitor && (!handoff || handoff->entered || handoff->monitor != generation ||
+                    !handoff->listener->admits(authority.user.effective)))
         return -TU_EPERM;
     char name[TU_PATH_MAX] = "fd-exec";
     Image image;
@@ -2164,10 +2193,16 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     }
     // Disk faults and sibling retirement can sleep. Recheck at launch commit
     // so a withdrawn generation cannot admit a newly prepared identity.
-    if (generation && __atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE)) {
+    if (generation && (__atomic_load_n(&generation->revoked, __ATOMIC_ACQUIRE) ||
+                       (monitor && !handoff->listener->admits(authority.user.effective)))) {
         release_files(replacement_files);
         release_space(*space);
         return -TU_EPERM;
+    }
+    if (monitor) {
+        p.space->remote_session = nullptr;
+        space->remote_session = handoff;
+        handoff->entered = true;
     }
     if (generation) {
         set_directory(p, p.filesystem->root);

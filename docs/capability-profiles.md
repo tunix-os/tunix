@@ -48,7 +48,18 @@ dedicated, unprivileged run UID for a daemon that needs only a scoped operation.
 | `4 PORT` or `6 PORT` | First privileged TCP bind. Additional grants use `tcp4/PORT` or `tcp6/PORT`. Ports are 1–1023. |
 | `none 0` | Omit the initial TCP grant. |
 | `compat-view` | Request an isolated compatibility view using `tunix_namespace_compat(TU_CAP_PROFILE_SCOPE)`. Ordinary namespace attachment, entry and retention rules apply. |
-| `remote-auth` | Connect to the signed account provider using `tunix_service_connect(TU_CAP_PROFILE_SCOPE, "users", O_NONBLOCK \| O_CLOEXEC)`. The provider accepts only password verification (`TU_USER_AUTHENTICATE`, `TU_USER_LOGIN`) on this connection. The reply describes the authenticated account. |
+| `remote-auth` | Connect to the signed account provider using `tunix_service_connect(TU_CAP_PROFILE_SCOPE, "users", O_NONBLOCK \| O_CLOEXEC)`. Password verification returns an account description. A session monitor can also request a one-use credential decision for its own process and image. |
+| `session-listener` | Fork one child eligible to launch the reviewed `NAME-session` monitor generation. Its launcher UID must match the listener’s run UID. |
+| `session-monitor` | Launch through a listener handoff. With `remote-auth`, fork a session under the nonroot identity admitted by the signed account provider. |
+
+Ordinary fork drops the profile. The listener handoff pins both generations
+and becomes usable only when the child securely execs the exact monitor.
+The provider binds an authenticated account to the monitor’s process and image
+incarnations. The monitor has 30 seconds to redeem the decision. The kernel
+rechecks provider identity and revocation, charges the child task to its new
+UID, and consumes the decision when it publishes the child. The shell receives
+the authenticated UID, GID, supplementary groups and login name. It inherits
+ordinary descriptor authority. See [OpenSSH](openssh.md).
 
 Profiled operations select the exact provider incarnation captured at exec.
 Restart the client after provider replacement. Threads share grants. Fork and
@@ -56,8 +67,8 @@ ordinary exec drop them. A separate process cannot clone the granted address
 space or share its descriptor table. A remote-auth endpoint checks the owning process, image and effective UID
 on I/O, including when a child inherits its descriptor. Remote authentication
 uses the account service's normal password, aging, revision and rate policies.
-Session creation, credential transitions and PTY setup for a future remote login
-are separate consumer work.
+Remote sessions allocate PTYs after the account transition so the resulting
+terminal belongs to the authenticated user.
 
 `capctl status` lists the approved, live and staged generation IDs.
 `capctl disable NAME` withdraws authority for future operations. Already

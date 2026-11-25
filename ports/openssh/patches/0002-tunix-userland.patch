@@ -1,0 +1,653 @@
+--- a/auth-passwd.c
++++ b/auth-passwd.c
+@@ -37,6 +37,13 @@
+  */
+ 
+ #include "includes.h"
++#ifdef __tunix__
++#include <tunix.h>
++#include <tunix/ipc.h>
++#include <tunix/cap_profile.h>
++#include <tunix/user_service.h>
++#include <poll.h>
++#endif
+ 
+ #include <sys/types.h>
+ 
+@@ -55,6 +62,10 @@
+ #include "sshkey.h"
+ #include "hostfile.h"
+ #include "auth.h"
++#ifdef __tunix__
++#include "sshbuf.h"
++#include "digest.h"
++#endif
+ #include "auth-options.h"
+ 
+ extern struct sshbuf *loginmsg;
+@@ -189,6 +200,59 @@
+ 		return (auth_close(as));
+ 	}
+ }
++#elif defined(__tunix__)
++/* This RPC carries either a password or a canonical public-key digest. Only
++ * the approved monitor may attest a signature to the account service. */
++static int
++tunix_account(Authctxt *ctx, unsigned op, const char *password, const char *digest)
++{
++	struct tunix_user_request req = { .version = TUNIX_USER_VERSION,
++	    .size = sizeof(req), .sequence = 1, .operation = op, .purpose = TU_USER_LOGIN };
++	struct tunix_user_reply reply;
++	if (strlen(ctx->user) >= sizeof(req.name) || strlen(password) >= sizeof(req.password))
++		return 0;
++	int fd = tunix_service_connect(TU_CAP_PROFILE_SCOPE, "users", O_NONBLOCK | O_CLOEXEC);
++	if (fd < 0)
++		return 0;
++	strlcpy(req.name, ctx->user, sizeof(req.name));
++	strlcpy(req.password, password, sizeof(req.password));
++	strlcpy(req.ssh_key_digest, digest, sizeof(req.ssh_key_digest));
++	ssize_t sent = write(fd, &req, sizeof(req));
++	explicit_bzero(&req, sizeof(req));
++	struct pollfd item = { .fd = fd, .events = POLLIN };
++	int ok = sent == sizeof(req) && poll(&item, 1, 30000) == 1 &&
++	    read(fd, &reply, sizeof(reply)) == sizeof(reply) &&
++	    reply.version == TUNIX_USER_VERSION && reply.size == sizeof(reply) &&
++	    reply.sequence == 1 && !reply.error && !reply.password_change_required &&
++	    ctx->valid && ctx->pw->pw_uid == reply.uid && ctx->pw->pw_gid == reply.gid;
++	close(fd);
++	return ok;
++}
++
++int
++tunix_user_key(Authctxt *ctx, const struct sshkey *key, int verified)
++{
++	struct sshbuf *line = sshbuf_new();
++	u_char hash[32];
++	char hex[65];
++	int ok = 0;
++	if (line != NULL && !sshkey_is_cert(key) && sshkey_format_text(key, line) == 0 &&
++	    ssh_digest_memory(SSH_DIGEST_SHA256, sshbuf_ptr(line), sshbuf_len(line), hash, sizeof(hash)) == 0) {
++		for (size_t i = 0; i < sizeof(hash); i++)
++			snprintf(hex + 2 * i, 3, "%02x", hash[i]);
++		ok = tunix_account(ctx, verified ? TU_USER_SSH_KEY_VERIFIED : TU_USER_SSH_KEY_CHECK, "", hex);
++	}
++	sshbuf_free(line);
++	return ok;
++}
++
++int
++sys_auth_passwd(struct ssh *ssh, const char *password)
++{
++	Authctxt *ctx = ssh->authctxt;
++	return password[0] && tunix_account(ctx, ctx->valid ?
++	    TU_USER_REMOTE_SESSION : TU_USER_AUTHENTICATE, password, "");
++}
+ #elif !defined(CUSTOM_SYS_AUTH_PASSWD)
+ int
+ sys_auth_passwd(struct ssh *ssh, const char *password)
+--- a/auth.h
++++ b/auth.h
+@@ -137,6 +137,9 @@
+ int
+ auth_rhosts2(struct passwd *, const char *, const char *, const char *);
+ 
++#ifdef __tunix__
++int tunix_user_key(Authctxt *, const struct sshkey *, int);
++#endif
+ int      auth_password(struct ssh *, const char *);
+ 
+ int	 hostbased_key_allowed(struct ssh *, struct passwd *,
+--- a/defines.h
++++ b/defines.h
+@@ -55,7 +55,17 @@
+ /*
+  * Definitions for IP type of service (ip_tos)
+  */
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
++#ifdef __tunix__
++#define IPPORT_RESERVED 1024
++#define IN_LOOPBACKNET 127
++#define EPFNOSUPPORT EAFNOSUPPORT
++#define timerclear(tv) ((tv)->tv_sec = (tv)->tv_usec = 0)
++#define timerisset(tv) ((tv)->tv_sec || (tv)->tv_usec)
++#define timercmp(a,b,op) ((a)->tv_sec == (b)->tv_sec ? (a)->tv_usec op (b)->tv_usec : (a)->tv_sec op (b)->tv_sec)
++#endif
+ #ifndef IPTOS_LOWDELAY
+ # define IPTOS_LOWDELAY          0x10
+ # define IPTOS_THROUGHPUT        0x08
+--- a/hostfile.c
++++ b/hostfile.c
+@@ -44,7 +44,9 @@
+ #include <netinet/in.h>
+ 
+ #include <errno.h>
++#ifndef __tunix__
+ #include <resolv.h>
++#endif
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+--- a/includes.h
++++ b/includes.h
+@@ -115,7 +115,9 @@
+ #endif
+ 
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <netinet/in_systm.h> /* For typedefs */
++#endif
+ #ifdef HAVE_RPC_TYPES_H
+ # include <rpc/types.h> /* For INADDR_LOOPBACK */
+ #endif
+--- a/log.c
++++ b/log.c
+@@ -45,7 +45,12 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef __tunix__
+ #include <syslog.h>
++#else
++/* Tunix supervisors collect stderr; priority names below are local selectors. */
++enum { LOG_CRIT, LOG_ERR, LOG_INFO, LOG_DEBUG };
++#endif
+ #include <unistd.h>
+ #if defined(HAVE_STRNVIS) && defined(HAVE_VIS_H) && !defined(BROKEN_STRNVIS)
+ # include <vis.h>
+@@ -57,7 +62,9 @@
+ static LogLevel log_level = SYSLOG_LEVEL_INFO;
+ static int log_on_stderr = 1;
+ static int log_stderr_fd = STDERR_FILENO;
++#ifndef __tunix__
+ static int log_facility = LOG_AUTH;
++#endif
+ static const char *argv0;
+ static log_handler_fn *log_handler;
+ static void *log_handler_ctx;
+@@ -209,6 +216,9 @@
+ 	log_handler = NULL;
+ 	log_handler_ctx = NULL;
+ 
++#ifdef __tunix__
++	log_on_stderr = on_stderr ? on_stderr : 1;
++#else
+ 	log_on_stderr = on_stderr;
+ 	if (on_stderr)
+ 		return;
+@@ -270,6 +280,7 @@
+ #else
+ 	openlog(argv0 ? argv0 : __progname, LOG_PID, log_facility);
+ 	closelog();
++#endif
+ #endif
+ }
+ 
+@@ -410,7 +421,9 @@
+ 		    (log_on_stderr > 1) ? ": " : "",
+ 		    (int)sizeof msgbuf - 3, fmtbuf);
+ 		(void)write(log_stderr_fd, msgbuf, strlen(msgbuf));
+-	} else {
++	}
++#ifndef __tunix__
++	else {
+ #if defined(HAVE_OPENLOG_R) && defined(SYSLOG_DATA_INIT)
+ 		openlog_r(progname, LOG_PID, log_facility, &sdata);
+ 		syslog_r(pri, &sdata, "%.500s", fmtbuf);
+@@ -421,6 +434,7 @@
+ 		closelog();
+ #endif
+ 	}
++#endif
+ 	errno = saved_errno;
+ }
+ 
+--- a/misc.c
++++ b/misc.c
+@@ -43,7 +43,9 @@
+ #include <unistd.h>
+ 
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ #include <netinet/tcp.h>
+ #include <arpa/inet.h>
+ 
+@@ -591,15 +593,30 @@
+ int
+ a2port(const char *s)
+ {
++
++#ifdef __tunix__
++	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
++	struct addrinfo *res;
++#else
+ 	struct servent *se;
++#endif
+ 	long long port;
+ 	const char *errstr;
+ 
+ 	port = strtonum(s, 0, 65535, &errstr);
+ 	if (errstr == NULL)
+ 		return (int)port;
++
++#ifdef __tunix__
++	if (getaddrinfo("127.0.0.1", s, &hints, &res) == 0) {
++		int number = ntohs(((struct sockaddr_in *)res->ai_addr)->sin_port);
++		freeaddrinfo(res);
++		return number;
++	}
++#else
+ 	if ((se = getservbyname(s, "tcp")) != NULL)
+ 		return ntohs(se->s_port);
++#endif
+ 	return -1;
+ }
+ 
+@@ -3241,7 +3258,10 @@
+ 	case SIGSEGV:
+ 	case SIGBUS:
+ 	case SIGTRAP:
++
++#ifdef SIGSYS
+ 	case SIGSYS:
++#endif
+ 	case SIGFPE:
+ 	case SIGILL:
+ 	case SIGABRT:
+--- a/monitor.c
++++ b/monitor.c
+@@ -1309,8 +1309,16 @@
+ 			if (!key_base_type_match(auth_method, key,
+ 			    options.pubkey_accepted_algos))
+ 				break;
++#ifdef __tunix__
++			allowed = options.num_authkeys_files == 1 &&
++			    strcmp(options.authorized_keys_files[0], ".ssh/authorized_keys") == 0 &&
++			    !auth_key_is_revoked(key) && tunix_user_key(authctxt, key, 0);
++			if (allowed && (opts = sshauthopt_new_with_keys_defaults()) == NULL)
++				fatal_f("key options allocation failed");
++#else
+ 			allowed = user_key_allowed(ssh, authctxt->pw, key,
+ 			    pubkey_auth_attempt, &opts);
++#endif
+ 			break;
+ 		case MM_HOSTKEY:
+ 			auth_method = "hostbased";
+@@ -1611,6 +1619,12 @@
+ 			ret = SSH_ERR_SIGNATURE_INVALID;
+ 		}
+ 	}
++#ifdef __tunix__
++	/* OpenSSH has verified the user blob, exchange ID, signature and any
++	 * required authenticator flags. Recheck current account and key policy. */
++	if (ret == 0 && key_blobtype == MM_USERKEY && !tunix_user_key(authctxt, key, 1))
++		ret = SSH_ERR_SIGNATURE_INVALID;
++#endif
+ 	auth2_record_key(authctxt, ret == 0, key);
+ 
+ 	if (key_blobtype == MM_USERKEY && ret == 0)
+--- a/openbsd-compat/bsd-closefrom.c
++++ b/openbsd-compat/bsd-closefrom.c
+@@ -89,6 +89,13 @@
+ {
+     (void) fcntl(lowfd, F_CLOSEM, 0);
+ }
++#elif defined(__tunix__)
++void
++closefrom(int lowfd)
++{
++	if (close_range(lowfd, UINT_MAX, 0) == -1)
++		closefrom_fallback(lowfd);
++}
+ #elif defined(HAVE_LIBPROC_H) && defined(HAVE_PROC_PIDINFO)
+ void
+ closefrom(int lowfd)
+--- a/openbsd-compat/getrrsetbyname.c
++++ b/openbsd-compat/getrrsetbyname.c
+@@ -47,7 +47,17 @@
+ 
+ #include "includes.h"
+ 
+-#if !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS)
++#ifdef __tunix__
++#include "getrrsetbyname.h"
++/* network-srv exposes address and PTR queries; SSHFP is unavailable. */
++int getrrsetbyname(const char *host, unsigned int cls, unsigned int type,
++    unsigned int flags, struct rrsetinfo **result)
++{
++    *result = NULL;
++    return ERRSET_FAIL;
++}
++void freerrset(struct rrsetinfo *result) {}
++#elif !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS)
+ 
+ #include <stdlib.h>
+ #include <string.h>
+--- a/openbsd-compat/getrrsetbyname.h
++++ b/openbsd-compat/getrrsetbyname.h
+@@ -54,9 +54,13 @@
+ 
+ #include <sys/types.h>
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <arpa/nameser.h>
++#endif
+ #include <netdb.h>
++#ifndef __tunix__
+ #include <resolv.h>
++#endif
+ 
+ #ifndef HFIXEDSZ
+ #define HFIXEDSZ 12
+--- a/openbsd-compat/port-net.c
++++ b/openbsd-compat/port-net.c
+@@ -21,7 +21,9 @@
+ 
+ #include <netinet/in.h>
+ #include <arpa/inet.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+--- a/readconf.c
++++ b/readconf.c
+@@ -22,7 +22,9 @@
+ 
+ #include <net/if.h>
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ #include <arpa/inet.h>
+ 
+ #include <ctype.h>
+@@ -509,11 +511,21 @@
+ default_ssh_port(void)
+ {
+ 	static int port;
++
++#ifndef __tunix__
+ 	struct servent *sp;
++#endif
+ 
+ 	if (port == 0) {
++
++#ifdef __tunix__
++		port = a2port(SSH_SERVICE_NAME);
++		if (port < 1)
++			port = SSH_DEFAULT_PORT;
++#else
+ 		sp = getservbyname(SSH_SERVICE_NAME, "tcp");
+ 		port = sp ? ntohs(sp->s_port) : SSH_DEFAULT_PORT;
++#endif
+ 	}
+ 	return port;
+ }
+--- a/servconf.c
++++ b/servconf.c
+@@ -21,7 +21,9 @@
+ #endif
+ 
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ #ifdef HAVE_NET_ROUTE_H
+ #include <net/route.h>
+ #endif
+@@ -2485,6 +2487,11 @@
+ 		found = options->num_auth_methods == 0;
+ 		value = 0; /* seen "any" pseudo-method */
+ 		while ((arg = argv_next(&ac, &av)) != NULL) {
++			/* The account service issues a single-factor session decision. */
++#ifdef __tunix__
++			if (strcmp(arg, "any") && strcmp(arg, "password") && strcmp(arg, "publickey"))
++				fatal("%s line %d: unsupported Tunix authentication method list", filename, linenum);
++#endif
+ 			if (strcmp(arg, "any") == 0) {
+ 				if (nstrs > 0) {
+ 					fatal("%s line %d: \"any\" must "
+--- a/session.c
++++ b/session.c
+@@ -106,7 +106,7 @@
+  * sshd-session.c:privsep_postauth) or that PTY allocation doesn't require
+  * privileges to begin with (e.g. Cygwin).
+  */
+-#ifdef DISABLE_FD_PASSING
++#if defined(DISABLE_FD_PASSING) || defined(__tunix__)
+ #define mm_pty_allocate pty_allocate
+ #endif
+ 
+@@ -1269,6 +1269,9 @@
+ static void
+ safely_chroot(const char *path, uid_t uid)
+ {
++#ifdef __tunix__
++	fatal("ChrootDirectory is unavailable on Tunix");
++#else
+ 	const char *cp;
+ 	char component[PATH_MAX];
+ 	struct stat st;
+@@ -1314,6 +1317,7 @@
+ 	if (chdir("/") == -1)
+ 		fatal_f("chdir(/) after chroot: %s", strerror(errno));
+ 	verbose("Changed root directory to \"%s\"", path);
++#endif
+ }
+ 
+ /* Set login name, uid, gid, and groups. */
+@@ -2263,7 +2267,11 @@
+ void
+ session_pty_cleanup(Session *s)
+ {
++#ifdef __tunix__
++	session_pty_cleanup2(s);
++#else
+ 	mm_session_pty_cleanup2(s);
++#endif
+ }
+ 
+ static char *
+--- a/ssh-agent.c
++++ b/ssh-agent.c
+@@ -2577,7 +2577,7 @@
+ 	if (stdfd_devnull(1, 1, 1) == -1)
+ 		error_f("stdfd_devnull failed");
+ 
+-#ifdef HAVE_SETRLIMIT
++#if defined(HAVE_SETRLIMIT) && defined(RLIMIT_CORE)
+ 	/* deny core dumps, since memory contains unencrypted private keys */
+ 	rlim.rlim_cur = rlim.rlim_max = 0;
+ 	if (setrlimit(RLIMIT_CORE, &rlim) == -1) {
+--- a/sshbuf-misc.c
++++ b/sshbuf-misc.c
+@@ -26,7 +26,9 @@
+ #include <stdio.h>
+ #include <limits.h>
+ #include <string.h>
++#ifndef __tunix__
+ #include <resolv.h>
++#endif
+ #include <ctype.h>
+ #include <unistd.h>
+ 
+--- a/sshd-auth.c
++++ b/sshd-auth.c
+@@ -28,6 +28,9 @@
+  */
+ 
+ #include "includes.h"
++#ifdef __tunix__
++#include <tunix.h>
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/ioctl.h>
+@@ -187,11 +190,13 @@
+ 	/* Demote the child */
+ 	if (privsep_chroot) {
+ 		/* Change our root directory */
++#ifndef __tunix__
+ 		if (chroot(_PATH_PRIVSEP_CHROOT_DIR) == -1)
+ 			fatal("chroot(\"%s\"): %s", _PATH_PRIVSEP_CHROOT_DIR,
+ 			    strerror(errno));
+ 		if (chdir("/") == -1)
+ 			fatal("chdir(\"/\"): %s", strerror(errno));
++#endif
+ 
+ 		/*
+ 		 * Drop our privileges
+@@ -204,6 +209,12 @@
+ 			fatal("setgroups: %.100s", strerror(errno));
+ 		permanently_set_uid(privsep_pw);
+ 	}
++
++#ifdef __tunix__
++	/* The pre-auth packet parser needs only its preconnected descriptors. */
++	if (tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0) < 0)
++		fatal("cannot confine the pre-authentication process");
++#endif
+ 
+ 	/* sandbox ourselves */
+ #ifdef HAVE_PLEDGE
+@@ -447,6 +458,12 @@
+ 	sigset_t sigmask;
+ 	uint64_t timing_secret = 0;
+ 
++#ifdef __tunix__
++	if (dup2(STDOUT_FILENO, PRIVSEP_MONITOR_FD) == -1 ||
++	    dup2(STDERR_FILENO, PRIVSEP_LOG_FD) == -1 ||
++	    dup2(STDIN_FILENO, STDOUT_FILENO) == -1 || stdfd_devnull(0, 0, 1) == -1)
++		_exit(1);
++#endif
+ 	closefrom(PRIVSEP_MIN_FREE_FD);
+ 	sigemptyset(&sigmask);
+ 	sigprocmask(SIG_SETMASK, &sigmask, NULL);
+--- a/sshd-session.c
++++ b/sshd-session.c
+@@ -28,6 +28,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef __tunix__
++#include <tunix.h>
++#include <tunix/cap_profile.h>
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/ioctl.h>
+@@ -361,7 +365,15 @@
+ 		closefrom(PRIVSEP_MIN_FREE_FD);
+ 
+ 		saved_argv[0] = options.sshd_auth_path;
++#ifdef __tunix__
++		/* Profile entry preserves only the three standard descriptors. */
++		if (dup2(PRIVSEP_MONITOR_FD, STDOUT_FILENO) != -1 &&
++		    dup2(PRIVSEP_LOG_FD, STDERR_FILENO) != -1)
++			tunix_syscall6(TU_CAP_PROFILE, TU_CAP_RUN, (uintptr_t)"sshd-auth", 0, 0, 0, 0);
++		_exit(1);
++#else
+ 		execv(options.sshd_auth_path, saved_argv);
++#endif
+ 
+ 		fatal_f("exec of %s failed: %s",
+ 		    options.sshd_auth_path, strerror(errno));
+@@ -374,7 +386,11 @@
+ 	/* New socket pair */
+ 	monitor_reinit(pmonitor);
+ 
++#ifdef __tunix__
++	pmonitor->m_pid = tunix_remote_fork(TU_CAP_FORK_SESSION);
++#else
+ 	pmonitor->m_pid = fork();
++#endif
+ 	if (pmonitor->m_pid == -1)
+ 		fatal("fork of unprivileged child failed");
+ 	else if (pmonitor->m_pid != 0) {
+@@ -932,6 +948,11 @@
+ 	if (!rexeced_flag)
+ 		fatal("sshd-session should not be executed directly");
+ 
++#ifdef __tunix__
++	if (dup2(STDOUT_FILENO, REEXEC_CONFIG_PASS_FD) == -1 ||
++	    dup2(STDIN_FILENO, STDOUT_FILENO) == -1)
++		_exit(1);
++#endif
+ 	closefrom(REEXEC_MIN_FREE_FD);
+ 
+ 	platform_pre_session_start();
+--- a/sshd.c
++++ b/sshd.c
+@@ -25,6 +25,10 @@
+  */
+ 
+ #include "includes.h"
++#ifdef __tunix__
++#include <tunix.h>
++#include <tunix/cap_profile.h>
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/ioctl.h>
+@@ -1187,7 +1191,12 @@
+ 			set_nonblock(config_s[0]);
+ 			listening++;
+ 			child = child_register(config_s[0], *newsock);
+-			if ((child->pid = fork()) == 0) {
++#ifdef __tunix__
++			child->pid = tunix_remote_fork(TU_CAP_FORK_MONITOR);
++#else
++			child->pid = fork();
++#endif
++			if (child->pid == 0) {
+ 				/*
+ 				 * Child.  Close the listening and
+ 				 * max_startup sockets.  Start using
+@@ -1562,6 +1571,16 @@
+ 	/* Fill in default values for those options not explicitly set. */
+ 	fill_default_server_options(&options);
+ 
++#ifdef __tunix__
++	/* The key belongs to the dedicated listener account provisioned locally. */
++	if (!test_flag) {
++		struct passwd *service = getpwnam(SSH_PRIVSEP_USER);
++		if (service == NULL || service->pw_uid == 0 ||
++		    service->pw_uid != geteuid() || service->pw_gid != getegid())
++			fatal("Tunix listener requires the configured sshd account");
++	}
++#endif
++
+ 	/* Check that options are sensible */
+ 	if (options.authorized_keys_command_user == NULL &&
+ 	    (options.authorized_keys_command != NULL &&
+@@ -1933,7 +1952,13 @@
+ 	closefrom(REEXEC_MIN_FREE_FD);
+ 
+ 	ssh_signal(SIGHUP, SIG_IGN); /* avoid reset to SIG_DFL */
++#ifdef __tunix__
++	if (dup2(REEXEC_CONFIG_PASS_FD, STDOUT_FILENO) == -1 ||
++	    tunix_syscall6(TU_CAP_PROFILE, TU_CAP_RUN, (uintptr_t)"sshd-session", 0, 0, 0, 0) < 0)
++		fatal("approved sshd-session handoff failed");
++#else
+ 	execv(rexec_argv[0], rexec_argv);
++#endif
+ 
+ 	fatal("rexec of %s failed: %s", rexec_argv[0], strerror(errno));
+ }
+--- a/sshkey.c
++++ b/sshkey.c
+@@ -45,7 +45,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef __tunix__
+ #include <resolv.h>
++#endif
+ #include <time.h>
+ #include <util.h>
+ 

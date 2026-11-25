@@ -48,7 +48,9 @@ providers use native dlopen, with unsupported address-to-object discovery disabl
 Installed OpenSSL commands/DSOs omit debug sections to fit existing image limits;
 the private build retains symbols.
 
-This profile excludes deprecated OpenSSL APIs, pathname UNIX BIOs, kernel TLS,
+OpenSSH uses the low-level EC and RSA interfaces deprecated in OpenSSL 3.0.
+The build retains those interfaces and omits APIs deprecated through 1.1.1.
+This profile excludes pathname UNIX BIOs, kernel TLS,
 AF_ALG, secure-heap locking and application syslog/HTTP-daemon integration.
 Wget NTLM is disabled; its certificate API uses modern OpenSSL entry points.
 Its in-process HSTS behavior remains, but saving the shared HSTS database is

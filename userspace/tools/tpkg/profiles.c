@@ -93,7 +93,8 @@ void cap_publish(sqlite3 *db, const char *name)
         fail("incomplete membership");
     sqlite3_stmt *manifest = statement(
         db,
-        "SELECT coalesce((SELECT sum(CASE operation WHEN 'compat-view' THEN 1 WHEN 'remote-auth' THEN 2 END) FROM cap_service WHERE generation=?1),0),"
+        "SELECT coalesce((SELECT sum(CASE operation WHEN 'compat-view' THEN 1 WHEN 'remote-auth' THEN 2 END) FROM cap_service WHERE generation=?1),0)"
+        "+coalesce((SELECT sum(CASE operation WHEN 'session-listener' THEN 4 WHEN 'session-monitor' THEN 8 END) FROM cap_session_grant WHERE generation=?1),0),"
         "(SELECT coalesce(sum(length(CAST(value AS BLOB))+1),0) FROM cap_argument WHERE generation=?1)");
     sqlite3_bind_int64(manifest, 1, request.generation);
     if (!row(manifest))
@@ -240,6 +241,7 @@ void cap_copy_policy(sqlite3 *db, sqlite3_int64 prior, sqlite3_int64 next)
         db,
         "INSERT INTO cap_argument SELECT ?2,position,value FROM cap_argument WHERE generation=?1",
         prior, next);
+    cap_copy_rows(db, "INSERT INTO cap_session_grant SELECT ?2,operation FROM cap_session_grant WHERE generation=?1", prior, next);
     cap_copy_rows(
         db, "INSERT INTO cap_service SELECT ?2,operation FROM cap_service WHERE generation=?1",
         prior, next);

@@ -33,9 +33,12 @@ enum tunix_user_operation {
     TU_GROUP_LOOKUP = 15,
     TU_USER_SESSION_RESTORE =
         16, ///< Init reconciles a live kernel identity after provider replacement.
-    TU_USER_STORAGE_AUTHORIZE = 17 ///< Attested storage peer + one kernel-made requester proof FD.
+    TU_USER_STORAGE_AUTHORIZE = 17, ///< Attested storage peer + one kernel-made requester proof FD.
         // Reply.session identifies the checked requester process; uid is its
         // principal. This reply is bound to the conversation, never a bearer cap.
+    TU_USER_REMOTE_SESSION = 18, ///< Verify a password and authorize one account-bound session fork.
+    TU_USER_SSH_KEY_CHECK = 19, ///< Check the account and key policy. No credential decision.
+    TU_USER_SSH_KEY_VERIFIED = 20 ///< Approved monitor verified the signature and connection binding.
 };
 
 enum tunix_user_status { TU_USER_DEGRADED = 1, TU_USER_NEEDS_SETUP = 2 };
@@ -70,7 +73,12 @@ struct tunix_user_request {
         revision; ///< No sequence reuse; revision guards edits against stale observations.
     uint32_t purpose,
         gid; ///< Purpose is checked policy; gid selects a primary group for ADD/MODIFY.
-    char name[33], replacement[33], description[129], home[257], shell[257];
+    char name[33], replacement[33];
+    union {
+        char description[129];
+        char ssh_key_digest[129]; ///< SSH operations: lowercase SHA-256 hex over "algorithm base64".
+    };
+    char home[257], shell[257];
     /** Current/verification phrase and proposed replacement. SETUP requires
      * matching nonempty fields. Canonical zero padding; wipe after every call. */
     char password[TUNIX_USER_PASSWORD], new_password[TUNIX_USER_PASSWORD];

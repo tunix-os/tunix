@@ -1,5 +1,5 @@
 DEMO_PORTS := coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which tree ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
-DEMO_PORTS += tzdata
+DEMO_PORTS += tzdata openssh
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo
 .PHONY: demo-prebuilts demo-offline
 demo-prebuilts:

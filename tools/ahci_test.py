@@ -483,9 +483,12 @@ def run(args):
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
-        if args.httpget or args.sntp or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
+        if args.httpget or args.openssh or args.sntp or args.dhcp_peer or args.https_tools or (args.tpkg_tools and args.nic):
             command[-1] += ',netdev=httpwire'
-            command += ['-netdev', 'user,id=httpwire,net=10.0.2.0/24']
+            backend = 'user,id=httpwire,net=10.0.2.0/24'
+            if args.ssh_forward:
+                backend += f',hostfwd=tcp:127.0.0.1:{args.ssh_forward}-:22'
+            command += ['-netdev', backend]
             if args.httpget_profile or args.httpget_capture:
                 command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
         if args.profile not in ('normal', 'group-denied', 'root', 'root-recovery'):
@@ -642,6 +645,9 @@ def run(args):
                                 elif args.wave7_tools:
                                     import wave7_fixture
                                     observed = wave7_fixture.exercise(qmp, serial, uefi=args.uefi)
+                                elif args.openssh:
+                                    from openssh_fixture import exercise
+                                    observed = exercise(qmp, serial, args.ssh_forward, args.openssh_key)
                                 elif args.https_tools:
                                     import https_fixture
                                     observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port)
@@ -682,7 +688,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools:
+                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools and not args.openssh:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.unix_socket_probe:
                                     from httpget_fixture import guest_command
@@ -1028,6 +1034,9 @@ if __name__ == '__main__':
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
+    parser.add_argument('--ssh-forward', type=int)
+    parser.add_argument('--openssh-key', type=Path)
+    parser.add_argument('--openssh', action='store_true')
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
     parser.add_argument('--https-benchmark', action='store_true')

@@ -4,6 +4,7 @@
 #include "sessions.hpp"
 #include <tunix/network_service.h>
 #include <tunix/storage.h>
+#include <tunix/cap_profile.h>
 #include <sys/ioctl.h>
 #include "../shared_event.hpp"
 #include <tunix/ipc.h>
@@ -273,13 +274,22 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     reply.version = TUNIX_USER_VERSION;
     reply.size = sizeof(reply);
     reply.sequence = request.sequence;
-    // This rendezvous authorizes only remote password verification. Console
+    // A remote rendezvous admits only the reviewed authentication methods. Console
     // autologin, setup, session registration and account mutation have separate
     // authority even when the daemon happens to run as uid zero.
-    const bool remote = client.service_peer.flags == TUNIX_SERVICE_PEER_REMOTE_AUTH;
+    const bool remote = client.service_peer.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH;
+    const bool monitor = remote && (client.service_peer.flags & TUNIX_SERVICE_PEER_SESSION_MONITOR);
+    const bool key = request.operation == TU_USER_SSH_KEY_CHECK ||
+                     request.operation == TU_USER_SSH_KEY_VERIFIED;
+    const bool session_login = request.operation == TU_USER_REMOTE_SESSION ||
+                               request.operation == TU_USER_SSH_KEY_VERIFIED;
+    if ((session_login || key) && !monitor) {
+        reply.error = EPERM;
+        return;
+    }
     if (remote && (client.service_peer.provider != runtime.incarnation ||
         client.service_peer.incarnation != client.peer.process ||
-        request.operation != TU_USER_AUTHENTICATE || request.purpose != TU_USER_LOGIN)) {
+        (!session_login && !key && request.operation != TU_USER_AUTHENTICATE) || request.purpose != TU_USER_LOGIN)) {
         reply.error = EPERM;
         return;
     }
@@ -440,18 +450,22 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         reply.error = EIO;
         return;
     }
-    if (request.operation == TU_USER_AUTHENTICATE) {
+    if (request.operation == TU_USER_AUTHENTICATE || session_login || key) {
         if (request.flags || request.purpose < TU_USER_LOGIN || request.purpose > TU_USER_PASSWD) {
             reply.error = EINVAL;
             return;
         }
-        if (remote && !request.password[0]) {
+        if (remote && !key && !request.password[0]) {
             reply.error = EACCES;
             return;
         }
-        const auto decision =
-            auth.authenticate(published, client.context, remote ? Purpose::remote_login : Purpose(request.purpose), request.name,
-                              request.password, now(), utc_day(), &client.recent);
+        auto decision = key ? Authenticator::ssh_account(published, request.name, utc_day())
+                            : auth.authenticate(published, client.context,
+                                      remote ? Purpose::remote_login : Purpose(request.purpose),
+                                      request.name, request.password, now(), utc_day(), &client.recent);
+        if (key && !decision.error &&
+            !authorized_ssh_key(published.accounts[published.user(request.name)], request.ssh_key_digest))
+            decision.error = EACCES;
         describe(reply, decision);
         if (!decision.error) {
             reply.terminal = client.context.terminal;
@@ -467,6 +481,25 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.error = ESTALE;
             reply.revision = runtime.current->data.revision;
             client.recent = {};
+        }
+        if (session_login && !reply.error) {
+            if (!decision.uid || decision.password_change_required) {
+                reply.error = EACCES;
+            } else {
+                tunix_remote_identity id{};
+                id.process = client.peer.process;
+                id.image = client.service_peer.image;
+                id.pid = client.peer.pid;
+                id.uid = decision.uid;
+                id.gid = decision.gid;
+                id.group_count = decision.group_count;
+                memcpy(id.groups, decision.groups, sizeof(id.groups));
+                memcpy(id.name, decision.name, sizeof(id.name));
+                const long result = tunix_syscall6(TU_CAP_PROFILE, TU_CAP_ADMIT_SESSION,
+                                                   uintptr_t(&id), 0, 0, 0, 0);
+                if (result < 0)
+                    reply.error = int(-result);
+            }
         }
         if (!remote && !decision.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
             runtime.current->data.revision == published.revision) {
@@ -901,6 +934,9 @@ int run(uint64_t incarnation) {
                                     storage_requester(runtime, client, requester);
                 const auto rate_uid = broker ? requester.uid : client.peer.uid;
                 if (client.request.operation == TU_USER_AUTHENTICATE ||
+                    client.request.operation == TU_USER_REMOTE_SESSION ||
+                    client.request.operation == TU_USER_SSH_KEY_CHECK ||
+                    client.request.operation == TU_USER_SSH_KEY_VERIFIED ||
                     client.request.operation == TU_USER_PASSWORD ||
                     (client.request.operation == TU_USER_STORAGE_AUTHORIZE && rate_uid)) {
                     // Rate state is dispatcher-owned. Bound costly work before

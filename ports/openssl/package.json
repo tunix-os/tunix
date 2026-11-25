@@ -28,6 +28,7 @@
     "no-ktls",
     "no-secure-memory",
     "--with-rand-seed=getrandom",
+    "--api=1.1.1",
     "no-deprecated"
   ],
   "install_args": [],

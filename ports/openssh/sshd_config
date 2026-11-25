@@ -1,0 +1,12 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+PidFile none
+PermitRootLogin no
+PermitEmptyPasswords no
+AuthenticationMethods any
+PasswordAuthentication yes
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+KbdInteractiveAuthentication no
+DisableForwarding yes
+Subsystem sftp internal-sftp

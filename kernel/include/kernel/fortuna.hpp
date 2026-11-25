@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../include/tunix/crypto/sha256.hpp"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -6,15 +7,7 @@ namespace kernel::crypto {
 /// Explicit erasure, including temporary keys and unused keystream.
 void wipe(void*, size_t);
 
-/** Allocation-free incremental SHA-256. init before update; finish erases state. */
-struct Sha256 {
-    uint32_t state[8]{};
-    uint64_t bytes = 0;
-    uint8_t buffer[64]{};
-    void init();
-    void update(const void*, size_t);
-    void finish(uint8_t output[32]);
-};
+using tunix::crypto::Sha256;
 
 /// FreeBSD ChaCha mode uses all four final words as a little-endian counter.
 struct Counter {

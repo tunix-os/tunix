@@ -2048,7 +2048,7 @@ $(BUILD_DIR)/tests/libc_memory_benchmark: tests/libc_memory_benchmark.cpp usersp
 test: test-fortuna
 test-fortuna: $(BUILD_DIR)/tests/fortuna_test
 	$<
-$(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp
+$(BUILD_DIR)/tests/fortuna_test: tests/fortuna_test.cpp kernel/crypto/fortuna.cpp kernel/crypto/sha256.cpp kernel/crypto/chacha.cpp kernel/crypto/chacha_simd.cpp kernel/include/kernel/fortuna.hpp include/tunix/crypto/sha256.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-pie -no-pie $(filter %.cpp,$^) -lcrypto -o "$@"
 
@@ -2905,8 +2905,13 @@ $(BUILD_DIR)/tests/user_store_test: tests/user_store_test.cpp userspace/services
 test: test-user-store
 
 .PHONY: test-user-auth
-test-user-auth: $(BUILD_DIR)/tests/user_auth_test
+test-user-auth: $(BUILD_DIR)/tests/user_auth_test $(BUILD_DIR)/tests/user_ssh_keys_test
 	$<
+	$(BUILD_DIR)/tests/user_ssh_keys_test
+
+$(BUILD_DIR)/tests/user_ssh_keys_test: tests/user_ssh_keys_test.cpp userspace/services/user/ssh_keys.cpp userspace/services/user/auth.hpp kernel/crypto/sha256.cpp include/tunix/crypto/sha256.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude $(filter %.cpp,$^) -o "$@"
 
 $(BUILD_DIR)/tests/user_auth_test: tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/auth.hpp userspace/services/user/password.cpp userspace/services/user/password.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp
 	@mkdir -p "$(@D)"
