@@ -1094,7 +1094,7 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 test: test-service-signing
 
 SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
@@ -1104,7 +1104,7 @@ test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/
 test: test-service-policy
 
 SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
-$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_INSTANCE_SOURCES) -o "$@"
@@ -2101,9 +2101,9 @@ test-network-nic-queue-tsan:
 .PHONY: test-e1000-queue
 test-e1000-queue: $(BUILD_DIR)/tests/e1000_queue_test
 	$<
-$(BUILD_DIR)/tests/e1000_queue_test: tests/e1000_queue_test.cpp userspace/services/nic/e1000_queue.hpp
+$(BUILD_DIR)/tests/e1000_queue_test: tests/e1000_queue_test.cpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 test: test-e1000-queue
 
 .PHONY: nic-multi-images test-nic-multi test-nic-multi-uefi
@@ -2118,7 +2118,7 @@ test: test-network-nic-transport
 test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
 	$<
 	$< shared
-$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
+$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/hardware_queue.hpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2547,7 +2547,7 @@ $(BUILD_DIR)/tests/rtl8169_queue_test: tests/rtl8169_queue_test.cpp userspace/se
 test: test-rtl8169-service-policy
 test-rtl8169-service-policy: $(BUILD_DIR)/tests/rtl8169_service_policy_test
 	$(BUILD_DIR)/tests/rtl8169_service_policy_test
-$(BUILD_DIR)/tests/rtl8169_service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/nic_policy.hpp
+$(BUILD_DIR)/tests/rtl8169_service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -DTUNIX_N100_NIC=1 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
 

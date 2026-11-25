@@ -47,20 +47,24 @@ class Transport {
 
     static constexpr unsigned initial_tx = 4;
     nic::ReceiveTarget rx_;
-    unsigned tx_credits_ = initial_tx;
-    bool stopping_{}, batching_{}, kick_pending_{};
+    nic::TransmitTarget tx_;
+    bool stopping_{}, batching_{}, kick_pending_{}, train_waiting_{};
     uint64_t received_{}, transmitted_{};
     void* input_context_{};
     void (*input_)(void*, Bytes){};
 
-    bool submit(unsigned lane, unsigned slot, unsigned length) {
+    unsigned stride(unsigned lane) const {
+        return !lane && client_.tso ? nic::tso_stride : nic::packet_stride;
+    }
+
+    bool submit(unsigned lane, unsigned slot, unsigned length, unsigned mss = 0) {
         auto& map = client_.lanes[lane];
         const auto read = __atomic_load_n(&map.cursor(2)->sequence, __ATOMIC_ACQUIRE);
         if (submitted_[lane] - read >= map.value.entries || submitted_[lane] == UINT64_MAX)
             return false;
         const auto request = submitted_[lane] + 1;
         map.submissions()[submitted_[lane] & (map.value.entries - 1)] = {
-            request, request, request, slot + 1, 0, length, nic::Operation(lane + 1), 0, {}};
+            request, request, request, slot + 1, 0, length, nic::Operation(lane + 1), uint16_t(mss ? nic::tcp4_segmentation : 0), {mss}};
         auto& l = lanes_[lane];
         auto& lease = l.leases[slot];
         lease.request = request;
@@ -164,7 +168,7 @@ public:
     explicit Transport(nic::Client& client)
         : client_(client),
           lanes_{Lane(client.lanes[0].value.entries), Lane(client.lanes[1].value.entries)},
-          rx_(client.lanes[1].value.entries) {}
+          rx_(client.lanes[1].value.entries), tx_(client.lanes[0].value.entries) {}
 
     Transport(const Transport&) = delete;
     Transport& operator=(const Transport&) = delete;
@@ -190,7 +194,7 @@ private:
     // fixed object, mapping and setup request fund many disjoint packet slots.
     int add_bank(unsigned lane, unsigned count) {
         auto& l = lanes_[lane];
-        const unsigned bytes = count * nic::packet_stride;
+        const unsigned bytes = count * stride(lane);
         const int object = tunix_shm_create(bytes, O_CLOEXEC);
         if (object < 0)
             return errno;
@@ -215,7 +219,7 @@ private:
         l.leases[l.funded].bank_count = count;
         for (unsigned i = 0; i < count; ++i) {
             const auto slot = l.funded++;
-            l.leases[slot].data = data + i * nic::packet_stride;
+            l.leases[slot].data = data + i * stride(lane);
             l.free[slot / 64] |= uint64_t(1) << (slot % 64);
         }
         return 0;
@@ -228,7 +232,7 @@ private:
         l.retry_at = 0;
         if (target > l.funded) {
             // Fixed native packet objects currently admit 64 KiB per mapping.
-            const unsigned max_bank = TU_NIC_BUFFER_MAX_BYTES / nic::packet_stride;
+            const unsigned max_bank = TU_NIC_BUFFER_MAX_BYTES / stride(lane);
             unsigned count = target - l.funded;
             count = (count + 1) & ~1u; // two 2-KiB slots per backed page
             const int e = add_bank(lane, count < max_bank ? count : max_bank);
@@ -285,7 +289,7 @@ private:
             return false;
         if (lane && profile::active)
             ++profile::active->values[profile::rx_bank_trims];
-        munmap(l.leases[first].data, bank.count * nic::packet_stride);
+        munmap(l.leases[first].data, bank.count * stride(lane));
         while (l.funded > first) {
             const unsigned i = --l.funded;
             l.leases[i] = {};
@@ -307,15 +311,33 @@ public:
 
     void credits(unsigned rx, unsigned tx) {
         rx_.configure(rx);
-        tx_credits_ = tx < lanes_[0].leases.size() ? tx : lanes_[0].leases.size();
+        tx_.configure(tx);
     }
 
     uint64_t deadline() const {
         auto next = rx_.deadline();
+        if (tx_.deadline() < next) next = tx_.deadline();
         for (const auto& lane : lanes_)
             if (lane.retry_at && lane.retry_at < next)
                 next = lane.retry_at;
         return next;
+    }
+
+    // A single owner fills this lease synchronously. It becomes visible to
+    // the driver only after commit_train publishes its SQ entry.
+    uint8_t* train_buffer(unsigned& slot) {
+        if (!client_.tso || stopping_) return nullptr;
+        slot = lanes_[0].available(tx_.slots());
+        if (slot != UINT32_MAX) return lanes_[0].leases[slot].data;
+        train_waiting_ = true;
+        return nullptr;
+    }
+
+    bool commit_train(unsigned slot, unsigned length, unsigned mss) {
+        if (!submit(0, slot, length, mss)) return false;
+        if (!batching_) return client_.kick();
+        kick_pending_ = true;
+        return true;
     }
 
     unsigned funded_rx() const {
@@ -339,7 +361,7 @@ public:
         submitted = false;
         if (stopping_ || !frame.data || frame.size < 14 || frame.size > 1514)
             return false;
-        const unsigned slot = lanes_[0].available(tx_credits_);
+        const unsigned slot = lanes_[0].available(tx_.slots());
         if (slot != UINT32_MAX) {
             memcpy(lanes_[0].leases[slot].data, frame.data, frame.size);
             if (!submit(0, slot, unsigned(frame.size)))
@@ -364,7 +386,12 @@ public:
         if (stopping_) return false;
         owner.tick(now); // Age caches before newly received packets refresh them.
         rx_.tick(now);
-        if (!collect(&owner, now) || !adjust(1, rx_.slots(), now) || !adjust(0, tx_credits_, now))
+        tx_.tick(now);
+        if (train_waiting_) {
+            tx_.observe(now, lanes_[0].live, lanes_[0].funded, true);
+            train_waiting_ = false;
+        }
+        if (!collect(&owner, now) || !adjust(1, rx_.slots(), now) || !adjust(0, tx_.slots(), now))
             return false;
         if (idle_tx())
             owner.transmit_quiescent(now);
@@ -372,7 +399,7 @@ public:
         if (!post_rx())
             return false;
         while (owner.output()) {
-            const unsigned slot = lanes_[0].available(tx_credits_);
+            const unsigned slot = lanes_[0].available(tx_.slots());
             if (slot == UINT32_MAX)
                 break;
             const auto* frame = owner.output();
@@ -381,6 +408,7 @@ public:
                 return false;
             owner.output_done();
         }
+        tx_.observe(now, lanes_[0].live, lanes_[0].funded, owner.output() != nullptr);
         if (profile::active && owner.output())
             ++profile::active->values[profile::tx_pressure];
         const bool changed = before != submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
@@ -443,7 +471,7 @@ public:
             auto& l = lanes_[lane];
             for (unsigned slot = 0; slot < l.funded;) {
                 auto& bank = l.leases[slot];
-                munmap(bank.data, bank.bank_count * nic::packet_stride);
+                munmap(bank.data, bank.bank_count * stride(lane));
                 slot += bank.bank_count;
             }
             l.funded = 0; // Peer releases its own bank mappings at CLOSE.

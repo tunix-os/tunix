@@ -86,7 +86,7 @@ inline void qualify(Client& client) {
         require(mprotect(reinterpret_cast<void*>(readonly), 4096, PROT_READ | PROT_WRITE) == -1,
                 "foreign cursor write ceiling");
     }
-    const auto submit = [&](unsigned lane, unsigned buffer, unsigned length) {
+    const auto submit = [&](unsigned lane, unsigned buffer, unsigned length, bool publish = true) {
         auto& map = client.lanes[lane];
         const auto producer = submitted[lane];
         const auto consumer = __atomic_load_n(&map.cursor(2)->sequence, __ATOMIC_ACQUIRE);
@@ -100,7 +100,8 @@ inline void qualify(Client& client) {
                                             Operation(lane + 1),
                                             0,
                                             {}};
-        __atomic_store_n(&map.cursor(1)->sequence, ++submitted[lane], __ATOMIC_RELEASE);
+        ++submitted[lane];
+        if (publish) __atomic_store_n(&map.cursor(1)->sequence, submitted[lane], __ATOMIC_RELEASE);
     };
     const auto collect = [&](unsigned lane, unsigned count, bool cancelled) {
         auto& map = client.lanes[lane];
@@ -134,7 +135,8 @@ inline void qualify(Client& client) {
         frame[12] = 0x88;
         frame[13] = 0xb7;
         memset(frame + 14, 0x55, 114);
-        submit(0, i + 1, 128);
+        // Publish the burst together so an already-running driver sees all four.
+        submit(0, i + 1, 128, i == 3);
     }
     require(client.kick(), "RX starvation traffic");
     collect(0, 4, false);
@@ -145,7 +147,9 @@ inline void qualify(Client& client) {
     require(!client.rpc(0, ControlOperation::query, nullptr, 0, -1, &current),
             "RX starvation query");
     require(current.dropped == before.dropped, "RX starvation retains frames");
-    require(current.peak_tx == 4, "four committed hardware TX descriptors");
+    // The statistic is a lifetime high-water mark. Earlier owners on the
+    // same driver may have filled more slots than this four-frame fixture.
+    require(current.peak_tx >= 4, "four committed hardware TX descriptors");
     for (unsigned i = 0; i < 4; ++i)
         submit(1, i + 1, 1514);
     require(client.kick(), "RX starvation recovery wake");

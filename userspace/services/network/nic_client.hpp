@@ -38,6 +38,7 @@ public:
     int fd = -1;
     uint64_t mac{};
     unsigned groups = 1;
+    bool tso = false;
     Mappings lanes[2];
 
     static uint64_t now() {
@@ -133,7 +134,7 @@ public:
     }
 
     bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0, unsigned group = 0,
-              unsigned entries = TUNIX_NIC_QUEUE_ENTRIES) {
+              unsigned entries = TUNIX_NIC_QUEUE_ENTRIES, bool discover = true) {
         tunix_service_endpoint provider{};
         if (tunix_service_query(scope, &provider)) {
             dprintf(2, "network-srv: query scope=%d errno=%d\n", scope, errno);
@@ -144,8 +145,8 @@ public:
             dprintf(2, "network-srv: connect scope=%d errno=%d\n", scope, errno);
             return false;
         }
-        uint8_t wire[raw_nic::header_size + 16]{};
-        const auto opening = entries ? raw_nic::queue_open : raw_nic::queue_geometry;
+        uint8_t wire[raw_nic::header_size + 24]{};
+        const auto opening = entries ? raw_nic::queue_open : discover ? raw_nic::queue_capabilities : raw_nic::queue_geometry;
         raw_nic::Header query{opening, provider.instance, 1, 4, 0};
         raw_nic::encode(wire, query);
         raw_nic::put(wire + raw_nic::header_size, group, 4);
@@ -155,12 +156,20 @@ public:
             return false;
         }
         const auto bytes = recv(fd, wire, sizeof(wire), 0);
+        if (bytes == 0 && opening == raw_nic::queue_capabilities) {
+            // Legacy peer closed an unknown opening command. No mapping or
+            // queue operation has been published on this connection.
+            close(fd); fd = -1;
+            return open(scope, tokens, index, group, entries, false);
+        }
         if (bytes <= 0 || !raw_nic::decode(wire, size_t(bytes), query) || query.error ||
             query.operation != (opening | raw_nic::reply) || query.instance != provider.instance ||
             query.sequence != 1) {
             dprintf(2, "network-srv: raw query receive bytes=%ld errno=%d\n", long(bytes), errno);
             return false;
         }
+        tso = opening == raw_nic::queue_capabilities &&
+              (raw_nic::get(wire + raw_nic::header_size + 16, 8) & tcp4_segmentation);
         mac = raw_nic::get(wire + raw_nic::header_size, 6);
         groups = raw_nic::get(wire + raw_nic::header_size + 8, 2);
         if (!groups || groups > 16 || group >= groups ||
@@ -177,7 +186,8 @@ public:
                 return false;
             }
             Setup setup{
-                depth, i + 1, 1514, depth, !i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0,
+                depth, i + 1, 1514, depth, (!i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0) |
+                (!i && tso ? tcp4_segmentation : 0),
                 0};
             if (tokens && !i) {
                 const auto own = lanes[i].value.identity;

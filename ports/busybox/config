@@ -1,6 +1,7 @@
 # Reviewed native command and ash profile; normal installation remains opt-in.
 CONFIG_STATIC=y
 CONFIG_CAT=y
+CONFIG_FEATURE_COPYBUF_KB=64
 CONFIG_ECHO=y
 CONFIG_TRUE=y
 CONFIG_FALSE=y

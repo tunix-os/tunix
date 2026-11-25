@@ -1,4 +1,5 @@
 #include "userspace/services/network/direct/owner.hpp"
+#include <algorithm>
 #include <assert.h>
 #include <stdio.h>
 #include <vector>
@@ -128,7 +129,7 @@ int main() {
     unsigned calls = 0, consumed = 0, cancelled = 0;
     bool full = false;
     int remaining = -1;
-    auto run = [&](socket::Message& m) {
+    auto run = [&](socket::Message& m, const uint8_t* window = nullptr) {
         ++calls;
         assert(m.request.endpoint == 22 && m.request.cookie == 33 && m.request.incarnation == 44);
         assert(m.request.request >> 63);
@@ -148,10 +149,13 @@ int main() {
                 m.reply.error = TU_EAGAIN;
                 return;
             }
+            const unsigned n = remaining < 0 ? m.request.payload_bytes :
+                std::min(unsigned(remaining), unsigned(m.request.payload_bytes));
             if (remaining > 0)
-                --remaining;
-            accepted.insert(accepted.end(), m.data, m.data + m.request.payload_bytes);
-            m.reply.result = m.request.payload_bytes;
+                remaining -= n;
+            const auto* bytes = window ? window : m.data;
+            accepted.insert(accepted.end(), bytes, bytes + n);
+            m.reply.result = n;
         } else if (m.request.operation == socket::Operation::receive) {
             m.reply.outcome = socket::Outcome::offered;
             m.reply.token = 123;
@@ -193,26 +197,59 @@ int main() {
         n = 2;
     memcpy(request.data, "abcdefgh", 8);
     submit();
-    assert(response.result == 8 && response.completed == 4 && calls == 4 && publications == 1);
+    assert(response.result == 8 && response.completed == 4 && calls == 1 && publications == 1);
     assert(accepted.size() == 8 && !memcmp(accepted.data(), "abcdefgh", 8));
     assert(!owner.poll([&] { return uint64_t(1); }, run, publish) &&
-           calls == 4); // Same publication is never replayed.
+           calls == 1); // Same publication is never replayed.
     request.lengths[0] = UINT32_MAX;
     submit();
-    assert(response.result == -TU_EINVAL && calls == 4);
+    assert(response.result == -TU_EINVAL && calls == 1);
     request.lengths[0] = 2;
     control.rights = TU_RIGHT_READ;
     submit();
-    assert(response.result == -TU_EPERM && calls == 4);
+    assert(response.result == -TU_EPERM && calls == 1);
     control.rights |= TU_RIGHT_WRITE;
     full = true;
     submit();
     assert(response.result == -TU_EAGAIN && accepted.size() == 8);
     full = false;
-    remaining = 1;
+    remaining = 2;
     submit();
     assert(response.result == 2 && response.completed == 1 && accepted.size() == 10);
     assert(!owner.poll([&] { return uint64_t(1); }, run, publish) && accepted.size() == 10);
+    remaining = 3;
+    submit();
+    assert(response.result == 3 && response.completed == 2 && accepted.size() == 13);
+    // Only the copied control path can select provider memory. A partial
+    // acceptance across broker envelopes must never replay the first prefix.
+    std::vector<uint8_t> staging(4 * receive::page);
+    for (unsigned i = 0; i < staging.size(); ++i) staging[i] = uint8_t(i / 256 + i);
+    receive::Attachment window{7, uintptr_t(staging.data()), 0, 4, 0};
+    socket::Message extension{};
+    extension.request = attach.request;
+    extension.request.operation = socket::Operation::attach_transmit_window;
+    extension.request.payload_bytes = sizeof(window);
+    memcpy(extension.data, &window, sizeof(window));
+    extension.request.cookie++;
+    assert(owner.control(extension, run) && extension.reply.error);
+    extension.request.cookie--;
+    assert(owner.control(extension, run) && !extension.reply.error);
+    request = {};
+    request.operation = direct::Operation::send_window;
+    request.size = staging.size() + 1;
+    const auto previous = accepted.size();
+    submit();
+    assert(response.result == -TU_EINVAL && accepted.size() == previous);
+    request.size = staging.size();
+    control.rights = TU_RIGHT_READ;
+    submit();
+    assert(response.result == -TU_EPERM && accepted.size() == previous);
+    control.rights |= TU_RIGHT_WRITE;
+    remaining = socket::maximum_payload + 17;
+    submit();
+    assert(response.result == socket::maximum_payload + 17);
+    assert(!memcmp(accepted.data() + previous, staging.data(), response.result));
+    assert(!owner.poll([&] { return uint64_t(1); }, run, publish));
     remaining = -1;
     request = {};
     request.operation = direct::Operation::receive;

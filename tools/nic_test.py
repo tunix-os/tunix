@@ -296,8 +296,10 @@ def run(args):
                                          'network-srv: 64-lane admission, refusal and recovery passed',
                                          'network-srv: peer loss retained backing without fabricated completion',
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
-                                         'drops=0 peak-TX=4',
                                          'nic-test: UDP lifecycle, timeouts, rights, quota and exec passed']
+                            if not any(int(peak) >= 4 for peak in re.findall(
+                                    r'nic: queue=\d+ [^\r\n]*?drops=0 peak-TX=(\d+)', text)):
+                                raise RuntimeError('missing four concurrent TX requests with zero drops')
                         groups = min(args.expected_groups, args.queues or 1)
                         nic_groups = verify_nic_groups(text, args.cpus, groups)
                         if groups > 1:

@@ -11,7 +11,7 @@ namespace network::direct {
  * @see [Direct socket contract](network-direct.md)
  */
 constexpr unsigned chunks = 4, chunk_bytes = 896, capacity = chunks * chunk_bytes;
-enum class Operation : uint32_t { send = 1, receive, commit, cancel };
+enum class Operation : uint32_t { send = 1, receive, commit, cancel, send_window };
 
 /** Single outstanding publication. Send batches concatenate lengths[] in data;
  * UDP uses one chunk of up to capacity bytes, TCP up to four chunk_bytes chunks.
@@ -28,6 +28,8 @@ struct Request {
     uint32_t lengths[chunks]{};
     uint8_t data[capacity]{};
     socket::Address6 peer6{}; ///< Kinds 5/6 only; preserves all IPv4 field offsets.
+    // Client-only cache under busy. Old kernels refuse the new mapping request.
+    uint64_t tx_identity{}, tx_mapping{};
 };
 
 /** Provider publication; the client snapshots and bounds-checks every field. */

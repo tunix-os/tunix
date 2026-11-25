@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
 import socket
 import subprocess
@@ -16,7 +17,104 @@ import root_image
 from httpget_fixture import guest_command
 
 
-def exercise(qmp, serial, forward, key):
+def zero_hash(size):
+    digest = hashlib.sha256()
+    block = bytes(1 << 20)
+    for offset in range(0, size, len(block)):
+        digest.update(block[:min(len(block), size - offset)])
+    return digest.hexdigest()
+
+
+def benchmark(peer, key, raw_port, qmp, serial):
+    size = 256 << 20
+    expected = zero_hash(size)
+
+    def receive(stream, label):
+        actual = hashlib.sha256()
+        count = 0
+        started = time.monotonic()
+        first = None
+        while True:
+            remaining = started + 120 - time.monotonic()
+            if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+                raise RuntimeError(f'{label}: timeout after {count} bytes')
+            data = os.read(stream.fileno(), 1 << 20)
+            if not data:
+                break
+            actual.update(data)
+            count += len(data)
+            if first is None and count >= 1 << 20:
+                first = time.monotonic() - started
+            if count > size:
+                raise RuntimeError(f'{label}: stream exceeds expected length')
+        elapsed = time.monotonic() - started
+        if count != size or actual.hexdigest() != expected:
+            raise RuntimeError(f'{label}: incorrect {count}-byte transfer')
+        print(f'{label}: 256 MiB in {elapsed:.3f} s ({256 / elapsed:.2f} MiB/s, first MiB {first:.3f} s)', flush=True)
+
+    profile_tx = bool(os.environ.get('SSH_PROFILE_TX'))
+    aes = ('aes128-gcm@openssh.com', 'cat /tmp/ssh-bulk')
+    cases = [aes, ('chacha20-poly1305@openssh.com', 'cat /tmp/ssh-bulk'),
+             (aes[0], '/usr/bin/ssh-stream-test stdout')]
+    samples_only = profile_tx or 'SSH_AES_SAMPLES' in os.environ
+    if profile_tx:
+        guest_command(qmp, serial, 'sysctl net.profile=1', 'net.profile = 1')
+    if samples_only:
+        samples = int(os.environ.get('SSH_AES_SAMPLES', '1'))
+        if samples < 1:
+            raise ValueError('SSH_AES_SAMPLES must be positive')
+        cases = [aes] * samples
+    for cipher, producer in cases:
+        command = [*peer, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'Compression=no',
+                   '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '-i', key, '-c', cipher, 'sshuser@127.0.0.1', producer]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as client:
+            try:
+                receive(client.stdout, f'Tunix SSH send {cipher} ({producer})')
+                if client.wait(timeout=10):
+                    raise RuntimeError('SSH client failed')
+            finally:
+                if client.poll() is None:
+                    client.kill()
+    if profile_tx:
+        guest_command(qmp, serial, 'sysctl net.profile=0')
+        counters = ('turns direct_wakes readiness_calls tx_pressure tcp_nic_same_owner '
+                    'tcp_nic_cross_owner tx_frames tcp_tx_trains tcp_tx_segments')
+        print(guest_command(qmp, serial, f'for k in {counters}; do sysctl net.profile_$k; done'),
+              flush=True)
+    if samples_only:
+        return 'SSH transmit samples completed'
+    # Reverse the data flow on the same forwarded sshd connection path. This
+    # separates guest send/receive asymmetry from NAT and client/server roles.
+    with tempfile.TemporaryFile() as source:
+        source.truncate(size)
+        command = [arg for arg in peer if arg != '-n']
+        command += ['-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'Compression=no',
+                    '-i', key, '-c', 'aes128-gcm@openssh.com', 'sshuser@127.0.0.1', 'openssl dgst -sha256']
+        started = time.monotonic()
+        result = subprocess.run(command, stdin=source, stdout=subprocess.PIPE, timeout=120, check=True)
+        elapsed = time.monotonic() - started
+        if result.stdout.split()[-1:] != [expected.encode()]:
+            raise RuntimeError('wrong digest for Tunix SSH server receive')
+        print(f'Tunix SSH server receive AES-GCM: 256 MiB in {elapsed:.3f} s ({256 / elapsed:.2f} MiB/s)', flush=True)
+    for credits, mode in ((4, 'serve'), (4, 'nodelay'), (4, 'poll'), (32, 'serve')):
+        guest_command(qmp, serial, f'sysctl net.nic.tx_credits={credits}', f'net.nic.tx_credits = {credits}')
+        guest_command(qmp, serial, f'/usr/bin/ssh-stream-test {mode} >/tmp/raw-log 2>&1 &')
+        guest_command(qmp, serial, 'for i in 1 2 3 4 5; do test -s /tmp/raw-log && break; sleep 1; done; cat /tmp/raw-log', 'plain TCP ready')
+        with socket.create_connection(('127.0.0.1', raw_port), timeout=60) as sock, sock.makefile('rb') as reader:
+            receive(reader, f'Tunix plain TCP send ({credits} TX credits, {mode})')
+        if mode == 'poll':
+            print(guest_command(qmp, serial, 'cat /tmp/raw-log', 'stream profile:'), flush=True)
+    guest_command(qmp, serial, 'sysctl net.nic.tx_credits=0', 'net.nic.tx_credits = 0')
+    report = guest_command(qmp, serial, 'sh /tmp/ssh-client-test', 'native SSH client verified', profile_large=True)
+    rates = [line for line in report.splitlines() if line.startswith('Bytes per second:')]
+    if len(rates) != 3:
+        raise RuntimeError('missing guest SSH client transfer rates')
+    for label, rate in zip(('AES-GCM receive', 'ChaCha20 receive', 'AES-GCM send'), rates):
+        print(f'Tunix SSH client {label}: {rate}', flush=True)
+    return report
+
+
+def exercise(qmp, serial, forward, key, raw_port=None):
     output = guest_command(qmp, serial, 'sh /tmp/ssh-server-setup', 'SSH listener prepared')
     keyboard = Keyboard(qmp)
     offset = serial.stat().st_size
@@ -44,6 +142,8 @@ def exercise(qmp, serial, forward, key):
         if result.returncode or result.stdout.split() != [b'/home/sshuser', b'1000']:
             report = guest_command(qmp, serial, 'sh /tmp/ssh-diagnostics')
             raise RuntimeError('inbound SSH failed: ' + report)
+        if raw_port:
+            return output + benchmark(peer, key, raw_port, qmp, serial)
         result = subprocess.run([*peer, '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'PreferredAuthentications=publickey', '-o', 'LogLevel=VERBOSE', 'sshuser@127.0.0.1',
             'cat /tmp/ssh-bulk'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
@@ -61,17 +161,33 @@ def main():
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--vendor', choices=('amd', 'intel'), required=True)
     parser.add_argument('--uefi', action='store_true')
+    parser.add_argument('--benchmark', action='store_true')
+    parser.add_argument('--nic', choices=('e1000e', 'virtio'), default='e1000e')
+    parser.add_argument('--vcpu-pins', default='1,2')
+    parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
+    size = (256 if args.benchmark else 4) << 20
+    expected = zero_hash(size)
     build = args.build_dir.resolve()
     vm = build / 'ports-vm'
     subprocess.run(['make', 'disk-uefi' if args.uefi else 'disk', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=ahci', 'ROOT_BOOT_TEST=1', 'BUSYBOX=1',
                     'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
+    # Root-image assembly, package interpreter and libc must share the exact
+    # guest profile, including the code that enrolls direct network mappings.
+    subprocess.run([sys.executable, 'tools/ports.py', 'stage', '--port', 'openssh',
+                    '--build-dir', vm, '--sdk', vm / 'sdk'], check=True, close_fds=False)
     with tempfile.TemporaryDirectory(prefix='ssh-peer-', dir=vm) as temp:
         work = Path(temp)
         probe = work / 'identity'
-        subprocess.run([build / 'sdk/bin/x86_64-unknown-tunix-cc', '-Wall', '-Werror',
+        subprocess.run([vm / 'sdk/bin/x86_64-unknown-tunix-cc', '-Wall', '-Werror',
                         'tests/ports/openssh/identity.c', '-o', probe], check=True)
+        extra = []
+        if args.benchmark:
+            stream = work / 'stream'
+            subprocess.run([vm / 'sdk/bin/x86_64-unknown-tunix-cc', '-O2', '-Wall', '-Werror',
+                            'tests/ports/openssh/stream.c', '-o', stream], check=True)
+            extra.append((stream, 'usr/bin/ssh-stream-test', 0o755))
         for key in ('host', 'guest'):
             subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', work / key], check=True)
         with socket.socket() as reservation:
@@ -80,6 +196,13 @@ def main():
             with socket.socket() as other:
                 other.bind(('127.0.0.1', 0))
                 forward = other.getsockname()[1]
+                with socket.socket() as raw:
+                    raw.bind(('127.0.0.1', 0))
+                    raw_port = raw.getsockname()[1]
+        host_source = work / 'host-stream'
+        host_source.write_text('#!/bin/sh\nif [ "$SSH_ORIGINAL_COMMAND" = sink ]; then exec sha256sum; fi\n'
+                               f'exec head -c {size} /dev/zero\n')
+        host_source.chmod(0o700)
         config = work / 'sshd_config'
         config.write_text(f"""ListenAddress 127.0.0.1:{port}
 ListenAddress [::1]:{port}
@@ -94,7 +217,7 @@ KbdInteractiveAuthentication no
 DisableForwarding yes
 PermitTTY no
 PermitUserRC no
-ForceCommand /usr/bin/head -c 4194304 /dev/zero
+ForceCommand {host_source}
 """)
         hosts = work / 'known_hosts'
         public_key = (work / 'host.pub').read_text()
@@ -115,16 +238,28 @@ ssh-add -l
 for cipher in aes128-gcm@openssh.com chacha20-poly1305@openssh.com; do
     echo "$cipher"
     ssh $opts -c "$cipher" -o LogLevel=VERBOSE -o UserKnownHostsFile=/tmp/test-hosts {getpass.getuser()}@10.0.2.2 data > /tmp/ssh-output
-    openssl dgst -sha256 /tmp/ssh-output | grep -F '{hashlib.sha256(bytes(4194304)).hexdigest()}'
+    openssl dgst -sha256 /tmp/ssh-output | grep -F '{expected}'
 done
 ssh $opts -6 -o UserKnownHostsFile=/tmp/test-hosts {getpass.getuser()}@fec0::2 data > /tmp/ssh-output
-openssl dgst -sha256 /tmp/ssh-output | grep -F '{hashlib.sha256(bytes(4194304)).hexdigest()}'
+openssl dgst -sha256 /tmp/ssh-output | grep -F '{expected}'
 echo 'get /tmp/ssh-output /tmp/sftp-copy' > /tmp/sftp-batch
 sftp -D /usr/libexec/openssh/sftp-server -b /tmp/sftp-batch
-openssl dgst -sha256 /tmp/sftp-copy | grep -F '{hashlib.sha256(bytes(4194304)).hexdigest()}'
+openssl dgst -sha256 /tmp/sftp-copy | grep -F '{expected}'
 ssh-agent -k
 echo 'native SSH client verified'
 """)
+        if args.benchmark:
+            checks = ['openssl speed -elapsed -seconds 1 -bytes 16384 -evp aes-128-gcm -aead']
+            for cipher in ('aes128-gcm@openssh.com', 'chacha20-poly1305@openssh.com'):
+                checks += [f'ssh -4 -n -F /dev/null -o BatchMode=yes -o Compression=no -o StrictHostKeyChecking=yes '
+                           f'-o UserKnownHostsFile=/tmp/test-hosts -o LogLevel=VERBOSE -p {port} -i /tmp/guest-key '
+                           f'-c {cipher} {getpass.getuser()}@10.0.2.2 data >/tmp/ssh-output',
+                           f"openssl dgst -sha256 /tmp/ssh-output | grep {expected}"]
+            checks += [f'ssh -4 -F /dev/null -o BatchMode=yes -o Compression=no -o StrictHostKeyChecking=yes '
+                       f'-o UserKnownHostsFile=/tmp/test-hosts -o LogLevel=VERBOSE -p {port} -i /tmp/guest-key '
+                       f'-c aes128-gcm@openssh.com {getpass.getuser()}@10.0.2.2 sink </tmp/ssh-bulk '
+                       f'| grep {expected}']
+            script.write_text('set -eux\n' + '\n'.join(checks) + "\necho 'native SSH client verified'\n")
         diag = work / 'diag'
         diag.write_text("ip addr show; ip route show; ip neigh show; ps -A -o pid= -o ppid= -o comm=; cat /var/log/sshd/current; dmesg | tail -n 20\n")
         setup = work / 'server-setup'
@@ -182,10 +317,11 @@ if ssh $opts -n sshuser@127.0.0.1 true; then exit 1; fi
 echo 'native SSH session verified'
 """)
         bulk = work / 'bulk'
-        bulk.write_bytes(bytes(4194304))
+        with bulk.open("wb") as source:
+            source.truncate(size)
         root = work / 'root.img'
         root_image.create(root, vm / 'userspace', 'busybox', login='autologin', network='user',
-                          size_mb=512, packages=build / 'ports-root', fixture_files=[
+                          size_mb=1024 if args.benchmark else 512, packages=vm / 'ports-root', fixture_files=[*extra,
                               (bulk, 'tmp/ssh-bulk', 0o644), (probe, 'usr/bin/ssh-identity-test', 0o755), (diag, 'tmp/ssh-diagnostics'), (setup, 'tmp/ssh-server-setup'), (server_test, 'tmp/ssh-server-test'),
                               (askpass, 'tmp/askpass', 0o700), (work/'guest', 'tmp/guest-key', 0o600), (work/'guest.pub', 'tmp/login.pub'), (hosts, 'tmp/test-hosts'),
                               (script, 'tmp/ssh-client-test')])
@@ -201,9 +337,11 @@ echo 'native SSH session verified'
                         time.sleep(.05)
                 subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--openssh', '--openssh-key', work / 'guest', '--ssh-forward', str(forward), '--nic',
+                    *(['--openssh-raw-port', str(raw_port), '--vcpu-pins', args.vcpu_pins,
+                       '--helper-cpus', args.helper_cpus, '--httpget-nic', args.nic] if args.benchmark else []),
                     '--vendor', args.vendor, *(['--uefi'] if args.uefi else []), '--root-source', root, '--executables', vm / 'userspace',
                     '--disk', vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img'),
-                    '--output', vm / 'ssh-results'], check=True)
+                    '--output', vm / ('ssh-benchmark-' + args.nic if args.benchmark else 'ssh-results')], check=True)
             finally:
                 peer.terminate()
 

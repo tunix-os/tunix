@@ -35,6 +35,7 @@ enum Metric : unsigned {
     tcp_drop_pool, tcp_drop_lane, tcp_drop_size,
     rx_bank_grows, rx_bank_trims, rx_bank_refusals,
     tcp_nic_same_owner, tcp_nic_cross_owner, tcp_deferred, tcp_retried,
+    tcp_tx_trains, tcp_tx_segments,
     count
 };
 
@@ -71,7 +72,8 @@ inline constexpr const char* names[count] = {"net.profile_turns",
                                              "net.profile_rx_bank_trims", "net.profile_rx_bank_refusals",
                                              "net.profile_tcp_nic_same_owner",
                                              "net.profile_tcp_nic_cross_owner",
-                                             "net.profile_tcp_deferred", "net.profile_tcp_retried"};
+                                             "net.profile_tcp_deferred", "net.profile_tcp_retried",
+                                             "net.profile_tcp_tx_trains", "net.profile_tcp_tx_segments"};
 
 /** Storage indexed by Metric. Workers mutate local copies; dispatcher-visible
  * copies publish each scalar atomically at the end of a completed turn. */

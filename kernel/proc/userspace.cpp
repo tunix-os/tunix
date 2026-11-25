@@ -2473,9 +2473,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return stream_service::control(unsigned(target), output, scope);
     }
     if (operation == TU_SERVICE_BINDING) {
-        if (scope || target > TU_BINDING_RECEIVE_WINDOW)
+        if (scope || target > TU_BINDING_TRANSMIT_WINDOW)
             return -TU_EINVAL;
-        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE || target == TU_BINDING_RECEIVE_WINDOW) {
+        if (target == TU_BINDING_ENROLL || target == TU_BINDING_RELEASE || target >= TU_BINDING_RECEIVE_WINDOW) {
             auto& process = *current_task()->process;
             ImageGuard image(process);
             return image ? service_binding::control(unsigned(target), output) : -TU_EAGAIN;

@@ -22,7 +22,9 @@ class Shared {
     using Submission = network::nic::Submission;
     using Ring = network::nic::Ring;
 
+    bool tso_allowed_{};
     struct Lane {
+        unsigned stride = network::nic::packet_stride;
         network::nic::Mappings mappings;
         network::nic::Buffers buffers;
         Ring::Ledger ledger;
@@ -91,7 +93,7 @@ class Shared {
                 const auto& bank = memory[first];
                 if (bank.object == object)
                     return true;
-                first += bank.bytes / network::nic::packet_stride;
+                first += bank.bytes / stride;
             }
             if (individual)
                 for (const auto& b : memory)
@@ -143,6 +145,8 @@ class Shared {
     }
 
 public:
+    void allow_tso(bool allowed) { tso_allowed_ = allowed; }
+
     explicit Shared(uint64_t instance) : instance_(instance) {}
 
     Shared(const Shared&) = delete;
@@ -282,6 +286,11 @@ public:
                 request.setup.max_frame != max_frame ||
                 request.setup.max_buffers != lane->buffers.capacity() || lane->last)
                 return false;
+            if (request.setup.features & network::nic::tcp4_segmentation) {
+                if (!tso_allowed_ || request.setup.direction != 1) return false;
+                lane->ledger.enable_tso();
+                lane->stride = network::nic::tso_stride;
+            }
             if (request.setup.features & network::nic::shared_notifications)
                 notification_.bind(lane->mappings.notice(2), lane->mappings.notice(1));
             break;
@@ -307,14 +316,14 @@ public:
                 break;
             }
             auto* base = reinterpret_cast<uint8_t*>(map.mapping[0]);
-            if (map.entries != uint64_t(bank.count) * network::nic::packet_stride)
+            if (map.entries != uint64_t(bank.count) * lane->stride)
                 error = EINVAL;
             // A bank takes the whole object. Disallow aliases across directions
             // and legacy registrations under the same authority.
             for (auto* other : lanes_)
                 if (other && other->overlaps(map.identity, 0, map.entries))
                     error = EEXIST;
-            if (error || !lane->buffers.add_bank(bank, map.direction, map.identity)) {
+            if (error || !lane->buffers.add_bank(bank, map.direction, map.identity, lane->stride)) {
                 munmap(base, map.entries);
                 if (!error)
                     error = EINVAL;
@@ -325,8 +334,8 @@ public:
                 lane->memory[id - 1] = {id,
                                         map.identity,
                                         base,
-                                        size_t(i) * network::nic::packet_stride,
-                                        network::nic::packet_stride,
+                                        size_t(i) * lane->stride,
+                                        lane->stride,
                                         i ? 0u : map.entries};
             }
             lane->bank_slots += bank.count;
@@ -341,7 +350,7 @@ public:
                 break;
             }
             auto& first = lane->memory[bank.first - 1];
-            if (!first.bytes || first.bytes != size_t(bank.count) * network::nic::packet_stride) {
+            if (!first.bytes || first.bytes != size_t(bank.count) * lane->stride) {
                 error = EINVAL;
                 break;
             }
@@ -486,10 +495,11 @@ public:
             } else if (lane == lanes_[0]) {
                 while (lane->count && hardware.pending() < hardware.capacity()) {
                     const auto& next = lane->at(0);
+                    if (!hardware.room(next.length, unsigned(next.reserved[0]))) break;
                     auto* b = lane->buffer(next.buffer);
                     if (!b || !lane->ledger.commit(next.request) ||
                         !hardware.submit(next.request, b->address + b->offset + next.offset,
-                                         next.length))
+                                         next.length, unsigned(next.reserved[0])))
                         return false;
                     lane->pop();
                     ++lane->in_flight;

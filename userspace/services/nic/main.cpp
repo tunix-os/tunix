@@ -274,9 +274,12 @@ bool Worker::connection(int fd) {
     Header h = first;
     auto* payload = message + header_size;
     put(payload, driver.mac, 6); put(payload + 6, max_frame, 2);
-    const bool geometry = h.operation == queue_geometry;
+    const bool geometry = h.operation == queue_geometry || h.operation == queue_capabilities;
     const bool opening = geometry || h.operation == queue_open;
-    h.bytes = opening ? 16 : 8;
+    const bool extended = h.operation == queue_capabilities;
+    h.bytes = extended ? 24 : opening ? 16 : 8;
+    shared.allow_tso(extended && driver.policy == 2);
+    if (extended) put(payload + 16, driver.policy == 2 ? network::nic::tcp4_segmentation : 0, 8);
     if (opening) {
         put(payload + 8, driver.pairs, 2); put(payload + 10, index, 2);
         put(payload + 12, 0, 4); // Legacy queue_open retains its reserved field.
@@ -514,7 +517,7 @@ extern "C" int main(int argc, char** argv, char** env) {
             Header h{};
             unsigned group = 0;
             bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
+                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
             if (okay && h.operation == moderation) {
                 uint8_t response[header_size + 2]{};
                 h.operation |= reply;
@@ -573,7 +576,7 @@ extern "C" int main(int argc, char** argv, char** env) {
                 close(p.fd); p = {};
                 continue;
             }
-            if (okay && (h.operation == queue_open || h.operation == queue_geometry)) {
+            if (okay && (h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities)) {
                 group = get(wire + header_size, 4);
                 okay = p.delegated && group < driver.pairs;
             }

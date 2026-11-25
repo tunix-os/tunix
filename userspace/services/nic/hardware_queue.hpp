@@ -34,9 +34,9 @@ public:
             realtek_active_ = true;
             return true;
         }
-        if (policy == 2 && bytes == 32768 && !pair) {
+        if (policy == 2 && bytes == layout::arena_bytes && !pair) {
             intel_.initialize(static_cast<volatile uint32_t*>(registers),
-                              static_cast<volatile uint8_t*>(arena));
+                              static_cast<uint8_t*>(arena));
             return true;
         }
         if (policy != 3 || pair >= 16 || bytes < (pair + 1) * virtio::Pair::arena_bytes)
@@ -56,6 +56,8 @@ public:
             realtek_.flush();
         else if (modern_)
             virtio_.flush();
+        else
+            intel_.flush();
     }
 
     unsigned capacity() const {
@@ -78,12 +80,18 @@ public:
         return failed_ || (modern_ && virtio_.failed());
     }
 
-    bool submit(uint64_t request, const void* bytes, unsigned size) {
+    bool room(unsigned size, unsigned mss) const {
+        if (realtek_active_ || modern_) return !mss && pending() < capacity();
+        return intel_.room(size, mss);
+    }
+
+    bool submit(uint64_t request, const void* bytes, unsigned size, unsigned mss = 0) {
+        if (mss && (realtek_active_ || modern_)) return false;
         if (realtek_active_) {
             return realtek_.submit(request, bytes, size);
         }
         if (!modern_)
-            return intel_.submit(request, static_cast<const uint8_t*>(bytes), size);
+            return intel_.submit(request, static_cast<const uint8_t*>(bytes), size, mss);
         const bool okay = virtio_.submit(request, bytes, size);
         if (!TUNIX_NIC_BATCH)
             virtio_.flush();

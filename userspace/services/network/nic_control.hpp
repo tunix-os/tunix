@@ -83,7 +83,7 @@ public:
             break;
         case ControlOperation::setup:
             memcpy(&result.setup, body, sizeof(Setup));
-            if (result.setup.reserved || (result.setup.features & ~shared_notifications) ||
+            if (result.setup.reserved || (result.setup.features & ~(shared_notifications | tcp4_segmentation)) ||
                 (result.setup.features && result.setup.direction != 1))
                 return fail();
             break;

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/device_admission.hpp>
+#include <tunix/e1000_queue_layout.hpp>
 
 namespace kernel::device::nic {
 // Intel 82574L rev 0 queue registers only. The kernel retains control/reset,
@@ -17,7 +18,7 @@ inline constexpr DevicePolicy policy{
     regions,
     1,
     "82574L RX/TX descriptor queues and doorbells; kernel-owned reset/NVM/IRQ controls",
-    {32768, {0x1000, 0x9000}, 1, 1, device_read | device_write}};
+    {tunix::e1000::arena_bytes, {tunix::e1000::iova, tunix::e1000::iova + tunix::e1000::arena_bytes}, 1, 1, device_read | device_write}};
 // Modern virtio-net is a separate reviewed virtual provider. Only doorbells are
 // writable by the driver: common configuration and MSI-X remain kernel-owned.
 #ifndef TUNIX_NIC_QUEUE_PAIRS

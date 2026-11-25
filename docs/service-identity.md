@@ -153,7 +153,7 @@ up a signed executable or a profile does not create such an instance.
 | --- | --- | --- | --- | --- | --- |
 | init | 1, kernel boot only | None | None | Controlled start/restart of EDU/NIC; start of terminal/input roles | None |
 | EDU driver | 2 | One reviewed EDU grant, 8 KiB DMA, one DMA object, one IRQ route | Two grants, 16 KiB DMA, two DMA objects, two IRQ routes | None | None |
-| NIC driver | 2 | One reviewed 82574L grant, 32 KiB DMA, one DMA object, one IRQ route | Two grants, 64 KiB DMA, two DMA objects, two IRQ routes | None | None |
+| NIC driver | 4 | One reviewed NIC grant with provider-specific DMA size, one DMA object and one IRQ route | Four instance slots charged against the largest supported NIC arena per slot | None | None |
 | Terminal service | 1 | No device grants | No device grants | None | None |
 | Input service | 1 | No device grants | No device grants | None | None |
 | Account service | 1 | No device grants | No device grants | Explicit root software-provider exception | Private account listener |

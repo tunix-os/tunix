@@ -215,6 +215,28 @@ void cancellation_and_loss() {
         assert(!buffers.remove(i));
 }
 
+void segmentation_admission() {
+    for (unsigned trial = 0; trial < 4; ++trial) {
+        Registry buffers{16};
+        assert(buffers.add_bank({1, 2}, 1, 11, tso_stride));
+        Ledger ledger(identity, Operation::transmit, 1514, buffers, 16);
+        if (trial) ledger.enable_tso();
+        auto sq = submission(1, 1);
+        sq.flags = tcp4_segmentation;
+        sq.length = trial == 2 ? tso_stride + 1 : 8192;
+        sq.reserved[0] = trial == 1 ? 0 : 1400;
+        if (trial != 3) {
+            assert(ledger.admit(sq) == Admission::malformed);
+            continue;
+        }
+        assert(ledger.admit(sq) == Admission::accepted && ledger.commit(1));
+        Completion completion{};
+        uint64_t cursor{};
+        assert(ledger.complete(1, 0, sq.length, completion, cursor));
+        assert(completion.length == sq.length && !completion.flags && ledger.acknowledge(cursor));
+    }
+}
+
 void malformed() {
     for (unsigned fault = 0; fault < 12; ++fault) {
         Registry buffers{32};
@@ -449,6 +471,7 @@ extern "C" int tunix_network_nic_queue_test() {
     adaptive_receive_target();
     negotiated_depth();
     cancellation_and_loss();
+    segmentation_admission();
     malformed();
     receive_and_isolation();
     completion_errors();

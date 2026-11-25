@@ -26,7 +26,7 @@ accepts UID-0 diagnostic clients with a connection directory and authenticated
 network-role delegates. Each protocol checks its provider/queue identity and
 increasing request sequences. Numeric UID 7 alone never grants network authority.
 
-The e1000e profile reserves a 32-KiB DMA arena. Virtio reserves 72 KiB per
+The e1000e profile reserves a 258-page DMA arena. Virtio reserves 72 KiB per
 compiled queue pair plus a kernel-only control page. Each instance owns one DMA
 object and one remapped IRQ route. Four role slots cover two reviewed NIC bindings with up to two retained
 instances per device. Device partitions are keyed by role and catalog epoch/record;
@@ -45,11 +45,12 @@ from a PCI ID alone.
 Userspace receives BAR0 offsets `0x2000..0x3fff`, containing RX/TX queue registers.
 The kernel retains control/reset, NVM/flash, PHY/MDIO, MAC filters, PCI configuration,
 MSI/MSI-X routing and other BARs. Queue registers allow arbitrary descriptor
-addresses, but the IOMMU exposes only the grant's arena at IOVA `0x1000..0x8fff`.
-The arena has eight RX descriptors, eight TX descriptors, eight independent
-2048-byte RX buffers and four independent 2048-byte TX buffers. The nonblocking
-`E1000Queue` engine permits four outstanding TX requests and reclaims each buffer
-only after descriptor completion. The copied endpoint still submits one at a time. Memory
+addresses, but the IOMMU exposes only the grant's 258-page arena starting at IOVA `0x1000`.
+Each direction has a page of 256 descriptors and a bank of 256 × 2048 bytes.
+TX leaves one descriptor free to distinguish full from empty. An ordinary frame
+uses one descriptor. A negotiated IPv4 TCP segmentation request uses a context
+and a data descriptor and reserves consecutive DMA slots through completion.
+One driver turn can ring a single doorbell for several submissions. The copied endpoint still submits one at a time. Memory
 publication/consumption uses release/acquire fences; MMIO uses UC mappings.
 
 The shared grant runtime now has a small trusted provider interface for interrupt

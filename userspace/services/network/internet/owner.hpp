@@ -264,6 +264,25 @@ private:
             ++stats.dropped;
             return true;
         }
+        // An unfragmented datagram already has its final, validated IP header
+        // and checksum. Only the Ethernet header and minimum-frame padding
+        // belong to this layer on the normal TCP path.
+        if (pending.size <= mtu) {
+            auto* frame = frames_.push();
+            if (!frame) return false;
+            memcpy(frame->bytes, destination.bytes, 6);
+            memcpy(frame->bytes + 6, mac_.bytes, 6);
+            write16(frame->bytes + 12, 0x0800);
+            memcpy(frame->bytes + 14, pending.bytes, pending.size);
+            frame->size = 14 + pending.size;
+            if (frame->size < 60) {
+                memset(frame->bytes + frame->size, 0, 60 - frame->size);
+                frame->size = 60;
+            }
+            record(ip);
+            ++stats.output;
+            return true;
+        }
         // Copy-only options on later fragments. Pad to a four-byte boundary.
         uint8_t copied[40]{};
         unsigned copy_size = 0;
@@ -636,13 +655,53 @@ public:
         error_count_ = 0;
     }
 
+    /** Complete a TCP segmentation template in an unpublished TX lease.
+     * Ordinary routing and ARP handle misses. Preserve the same ICMP quote
+     * history as software segmentation, including each segment's sequence. */
+    bool tcp_train(uint32_t source, uint32_t destination, uint8_t* frame,
+                   unsigned tcp_bytes, unsigned header, unsigned mss) {
+        SelectedRoute route;
+        if (!active_ || !owns(source) || owns(destination) || destination >> 24 == 127 ||
+            pending_count() || output() || !mss || header + 20 + mss > path_mtu(destination) ||
+            !routes_.select(interface_.attachment.domain, destination, source, route) ||
+            !(route.attachment == interface_.attachment))
+            return false;
+        const auto* neighbor = neighbors_.find(route.next_hop);
+        if (!neighbor || neighbor->state != Neighbors<>::State::reachable) return false;
+        memcpy(frame, neighbor->mac.bytes, 6);
+        memcpy(frame + 6, mac_.bytes, 6);
+        write16(frame + 12, 0x0800);
+        auto* ip = frame + 14;
+        memset(ip, 0, 20);
+        ip[0] = 0x45;
+        write16(ip + 2, 20 + tcp_bytes);
+        write16(ip + 4, uint16_t(id_ + 1));
+        write16(ip + 6, 0x4000);
+        ip[8] = 64;
+        ip[9] = 6;
+        write32(ip + 12, source);
+        write32(ip + 16, destination);
+        const auto sequence = read32(frame + 38);
+        for (unsigned offset = 0; offset < tcp_bytes - header; offset += mss) {
+            auto length = tcp_bytes - header - offset;
+            if (length > mss) length = mss;
+            auto& r = recent_[recent_next_++ % 32];
+            r = {true, source, destination, ++id_, uint16_t(20 + header + length), 6, {},
+                 now_ + 30000000000ull};
+            memcpy(r.first, frame + 34, 4);
+            write32(r.first + 4, sequence + offset);
+            ++stats.output;
+        }
+        return true;
+    }
+
     /** Queue an owned datagram. accepted means retained, not transmitted. The
      * physical route must belong to this owner; a coordinator selects the owner.
      * Local addresses/127/8 use the same bounded queue, without ARP or NIC access.
      * bound_source selects any admitted address on this link, including for
      * remote sends; zero uses deterministic routing source selection. */
     Send send(uint32_t destination, uint8_t protocol, Bytes payload, bool df = false,
-              Bytes opts = {}, uint32_t bound_source = 0) {
+              Bytes opts = {}, uint32_t bound_source = 0, uint64_t submitted_at = 0) {
         if (!active_)
             return Send::closed;
         if ((payload.size && !payload.data) || opts.size > 40 || opts.size % 4 ||
@@ -698,7 +757,7 @@ public:
         if (!local && !neighbors_.resolve(route.next_hop, now_))
             return Send::full;
         p.hop = local ? 0 : route.next_hop;
-        p.expires = now_ + 4000000000ull;
+        p.expires = (submitted_at > now_ ? submitted_at : now_) + 4000000000ull;
         p.active = true;
         return Send::accepted;
     }

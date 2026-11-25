@@ -65,9 +65,9 @@ int main(int argc, char**) {
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, sockets));
     raw_nic::Shared server(7);
     raw_nic::HardwareQueue engine;
-    alignas(64) uint8_t arena[32768]{};
+    alignas(64) static uint8_t arena[tunix::e1000::arena_bytes]{};
     uint32_t registers[2048]{};
-    assert(engine.initialize(2, registers, arena, 32768));
+    assert(engine.initialize(2, registers, arena, sizeof(arena)));
     uint64_t sequence = 0;
     const auto command = [&](ControlOperation operation, const void* payload, unsigned bytes,
                              unsigned handles = 0) {
@@ -110,11 +110,11 @@ int main(int argc, char**) {
     assert(server.tick(engine, saturated) && engine.pending() == 4 && server.peak_tx == 4);
     for (unsigned i = 0; i < 4; ++i)
         for (unsigned j = 0; j < 128; ++j)
-            assert(arena[0x6000 + i * 2048 + j] == i + 1);
+            assert(arena[tunix::e1000::tx_buffers + i * 2048 + j] == i + 1);
     const Cancel cancel{4, 0};
     command(ControlOperation::cancel, &cancel, sizeof(cancel));
     reply(EALREADY);
-    auto* tx = reinterpret_cast<raw_nic::E1000Queue::Tx*>(arena + 0x100);
+    auto* tx = reinterpret_cast<raw_nic::E1000Queue::Tx*>(arena + tunix::e1000::tx_table);
     for (unsigned i = 0; i < 4; ++i)
         tx[i].status = i == 3 ? 3 : 1;
     assert(server.tick(engine, saturated) && !engine.pending() && completed->sequence == 4);
@@ -160,7 +160,7 @@ int main(int argc, char**) {
     command(ControlOperation::register_buffer, &rx_buffer, sizeof(rx_buffer), 1);
     reply(0);
     auto* rx = reinterpret_cast<raw_nic::E1000Queue::Rx*>(arena);
-    memset(arena + 0x2000, 0xa5, 128);
+    memset(arena + tunix::e1000::rx_buffers, 0xa5, 128);
     rx[0].length = 128;
     rx[0].status = 3;
     assert(server.tick(engine, saturated) && rx[0].status == 3 && !server.dropped && !server.rx);

@@ -262,6 +262,12 @@ extern "C" void ipc_tests() {
     }
 
     check(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), "UNIX stream pair");
+    // An ordered stream read can span multiple atomic-write units.
+    static uint8_t bulk[12288], received_bulk[sizeof(bulk)];
+    for (unsigned i = 0; i < sizeof(bulk); ++i) bulk[i] = uint8_t(i ^ (i >> 8));
+    check(write(pair[1], bulk, sizeof(bulk)) == sizeof(bulk) &&
+              read(pair[0], received_bulk, sizeof(bulk)) == sizeof(bulk) &&
+              !memcmp(bulk, received_bulk, sizeof(bulk)), "bulk local stream read");
     ucred peer{};
     socklen_t peer_size = sizeof(peer);
     check(!getsockopt(pair[0], SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) &&

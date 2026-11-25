@@ -38,7 +38,8 @@ void Pool::drop(Binding& b) {
     // replace its aliases with prepared inert backing as well: a delayed/stuck
     // worker must never mistake a new binding at the same VA for its old one.
     const bool detached = !b.attached || backend_.detach(*b.file, b.identity, b.incarnation);
-    drop_receive(b, detached, b.control && b.control->receive_data);
+    drop_window(b, b.rx, detached, false);
+    drop_window(b, b.tx, detached, true);
     if (!b.group) {
         for (unsigned i = 0; i < 3; ++i) {
             if (b.server_address[i]) {
@@ -359,27 +360,27 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
 
 // Retirement shares enrollment's lock order and prepaid inert mapping policy.
 // The image gate at the syscall boundary excludes concurrent fork/exec.
-void Pool::drop_receive(Binding& b, bool detached, bool exposed) {
-    if (!b.rx_physical) return;
-    for (unsigned i = 0; i < 2; ++i) {
-        if (b.rx_client[i] &&
-            !(exposed ? user::close_service_mapping(*b.client, b.rx_client[i], &b)
-                      : user::revoke_service_mapping(*b.client, b.rx_client[i], &b)))
-            debug::panic("socket-rx", "client mapping retirement");
-        if (b.rx_server[i] &&
-            !(detached ? user::revoke_service_mapping(*b.server, b.rx_server[i], &b)
-                       : user::close_service_mapping(*b.server, b.rx_server[i], &b)))
-            debug::panic("socket-rx", "provider mapping retirement");
-        b.rx_client[i] = b.rx_server[i] = 0;
+void Pool::drop_window(Binding& b, Binding::Window& window, bool detached, bool transmit) {
+    if (!window.physical) return;
+    for (unsigned i = 0; i < (transmit ? 1u : 2u); ++i) {
+        if (window.client[i] &&
+            !(window.exposed ? user::close_service_mapping(*b.client, window.client[i], &b)
+                      : user::revoke_service_mapping(*b.client, window.client[i], &b)))
+            debug::panic("socket-window", "client mapping retirement");
+        if (window.server[i] &&
+            !(detached ? user::revoke_service_mapping(*b.server, window.server[i], &b)
+                       : user::close_service_mapping(*b.server, window.server[i], &b)))
+            debug::panic("socket-window", "provider mapping retirement");
+        window.client[i] = window.server[i] = 0;
     }
-    memory::pages.release(b.rx_physical, b.rx_pages + 1);
-    b.rx_physical = b.rx_pages = 0;
+    memory::pages.release(window.physical, window.pages + !transmit);
+    window = {};
 }
 
-long Pool::receive_window(user::Process& process, uint64_t identity, unsigned demand) {
+long Pool::window(user::Process& process, uint64_t identity, unsigned demand, bool transmit) {
     namespace rx = ::network::receive;
     static_assert(sizeof(tunix_service_control_page) <= control_stride);
-    if (!backend_.attach_receive || !demand) return -TU_ENOTSUP;
+    if (!backend_.attach_window || !demand) return -TU_ENOTSUP;
     Enrollment enrollment(*process.files);
     Guard gate(backend_);
     Binding* b;
@@ -388,42 +389,45 @@ long Pool::receive_window(user::Process& process, uint64_t identity, unsigned de
         b = find({this, &process, identity, 0});
     }
     if (!b || !b->control || !__atomic_load_n(&b->control->open, __ATOMIC_ACQUIRE) ||
-        !(b->control->rights & TU_RIGHT_READ) ||
+        !(b->control->rights & (transmit ? TU_RIGHT_WRITE : TU_RIGHT_READ)) ||
         (b->control->protocol != 1 && b->control->protocol != 5) ||
         !backend_.eligible(process, *b->file))
         return -TU_ENOTSUP;
-    if (b->rx_physical) return 0;
-    b->rx_pages = rx::pages_for(demand);
-    b->rx_physical = memory::pages.allocate(b->rx_pages + 1);
-    if (!b->rx_physical) return -TU_ENOMEM;
-    auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + b->rx_physical);
-    __builtin_memset(bytes, 0, (b->rx_pages + 1) * rx::page);
-    reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto physical = b->rx_physical + i * rx::page;
-        const auto size = (i ? b->rx_pages : 1) * rx::page;
+    auto& window = transmit ? b->tx : b->rx;
+    if (window.physical) return transmit ? long(window.client[0] | window.pages) : 0;
+    window.pages = rx::pages_for(demand);
+    window.physical = memory::pages.allocate(window.pages + !transmit);
+    if (!window.physical) return -TU_ENOMEM;
+    auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + window.physical);
+    __builtin_memset(bytes, 0, (window.pages + !transmit) * rx::page);
+    if (!transmit) reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;
+    for (unsigned i = 0; i < (transmit ? 1u : 2u); ++i) {
+        const auto physical = window.physical + i * rx::page;
+        const auto size = (transmit || i ? window.pages : 1) * rx::page;
         auto map = [&](user::Space& space, uintptr_t& address, bool writable) {
             address = user::reserve_service_mapping(space, physical, size, b);
             return address && user::prepare_service_mapping_close(space, address, b) &&
                    user::activate_service_mapping(space, address, b,
                        user::read | (writable ? unsigned(user::write) : 0u));
         };
-        if (!map(*b->client, b->rx_client[i], !i) || !map(*b->server, b->rx_server[i], true)) {
-            drop_receive(*b, true, false);
+        if (!map(*b->client, window.client[i], !i) || !map(*b->server, window.server[i], !transmit)) {
+            drop_window(*b, window, true, transmit);
             return -TU_ENOMEM;
         }
     }
-    const long result = backend_.attach_receive(*b->file, identity, b->rx_server[0],
-                                                b->rx_server[1], b->rx_pages);
+    const long result = backend_.attach_window(*b->file, identity, window.server[0],
+                                                window.server[1], window.pages, transmit);
     if (result) {
         // A lost reply may have exposed provider pointers. Ordinary binding
         // detach coordinates their lifetime, retaining inert aliases on doubt.
         if (result != -TU_EBUSY) drop(*b);
-        else drop_receive(*b, true, false);
+        else drop_window(*b, window, true, transmit);
         return result;
     }
-    b->control->receive_cursor = b->rx_client[0];
-    __atomic_store_n(&b->control->receive_data, b->rx_client[1] | b->rx_pages, __ATOMIC_RELEASE);
+    window.exposed = true;
+    if (transmit) return long(window.client[0] | window.pages);
+    b->control->receive_cursor = window.client[0];
+    __atomic_store_n(&b->control->receive_data, window.client[1] | window.pages, __ATOMIC_RELEASE);
     return 0;
 }
 

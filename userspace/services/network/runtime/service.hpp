@@ -101,6 +101,7 @@ class Runtime {
         bool atomic{}; ///< Trusted small datagrams may use DF without fragment IDs.
         Scoped6 source6{}, destination6{};
         bool ipv6{};
+        unsigned train_mss{}, train_offset{}; // Only IPv4 TCP data crosses as a train.
     };
 
     // A fragmentable UDP datagram can wait for an IPv4 ID for two minutes
@@ -162,6 +163,7 @@ class Runtime {
         unsigned index;
         tunix::service::CompletionNotification event;
         Pool pool;
+        PendingOutput pending[16]{};
         internet::Owner::Routes routes; // Owner-private immutable configuration snapshot.
         bool loopback = true;
         internet::IdHistory<128> ids;
@@ -774,6 +776,67 @@ class Runtime {
             return arc4random();
         }
 
+        uint8_t train_scratch[8 * 1460]; // One non-reentrant TCP flush per owner.
+        uint8_t* train_buffer(uint32_t source, uint32_t destination, unsigned& capacity) {
+            // Check local NIC credit or space in the cross-owner handoff
+            // before copying bytes from TCP retransmission storage.
+            unsigned route, slot;
+            uint32_t selected;
+            if (!select(destination, source, selected, route) || local(destination)) return nullptr;
+            const unsigned owner = index % runtime.groups_[route];
+            if (!__atomic_load_n(&runtime.tso_[route][owner], __ATOMIC_ACQUIRE)) return nullptr;
+            if (owner != index) {
+                // Leave room in one immutable handoff pin for all TCP options.
+                capacity = Pool::payload_capacity - 60;
+                return runtime.stream_output_[index][owner].available() ? train_scratch : nullptr;
+            }
+            if (pending[index].stream.packet || !runtime.stream_output_[index][index].empty()) return nullptr;
+            auto& link = links[route];
+            return link.internet && !link.internet->pending_count() && !link.internet->output() &&
+                   link.transport && link.transport->train_buffer(slot) ? train_scratch : nullptr;
+        }
+
+        // Complete and publish one private lease. A pre-publication refusal
+        // can fall back to software. After SQ publication, replay is forbidden.
+        bool submit_train(Link& link, unsigned slot, uint8_t* frame, uint32_t source,
+                          uint32_t destination, unsigned size, unsigned header, unsigned mss) {
+            if (!link.internet->tcp_train(source, destination, frame, size, header, mss))
+                return false;
+            if (!link.transport->commit_train(slot, 34 + size, mss)) fatal();
+            if (profile::active) {
+                ++profile_local.values[profile::tcp_tx_trains];
+                profile_local.values[profile::tcp_tx_segments] += (size - header + mss - 1) / mss;
+            }
+            return true;
+        }
+
+        bool emit_train(uint32_t source, uint32_t destination, tcp::Header header,
+                        tcp::Options options, internet::Bytes bytes, unsigned mss) {
+            unsigned route, slot;
+            uint32_t selected;
+            if (!select(destination, source, selected, route) || local(destination)) return false;
+            const unsigned owner = index % runtime.groups_[route];
+            if (owner != index) {
+                uint8_t packet[Pool::payload_capacity];
+                const auto size = tcp::encode(source, destination, header, options, bytes, packet,
+                                              sizeof(packet), true);
+                if (!size) return false;
+                auto pin = pool.create(packet, size);
+                if (!pin) return false;
+                Output out{source, destination, static_cast<Pool::Pin&&>(pin), 6, route};
+                out.train_mss = mss;
+                return queue_output(out, owner);
+            }
+            auto& link = links[route];
+            if (!link.transport || !link.internet) return false;
+            auto* frame = link.transport->train_buffer(slot);
+            if (!frame) return false;
+            const auto size = tcp::encode(source, destination, header, options, bytes, frame + 34,
+                                          nic::tso_stride - 34, true);
+            return size && submit_train(link, slot, frame, source, destination, size,
+                                        size - bytes.size, mss);
+        }
+
         bool emit(uint32_t source, uint32_t destination, tcp::Header header, tcp::Options options,
                   internet::Bytes bytes) {
             unsigned route = 0;
@@ -785,11 +848,19 @@ class Runtime {
                 tcp::encode(source, destination, header, options, bytes, packet, sizeof(packet));
             if (!size)
                 fatal();
+            // A remote unicast packet owned by this NIC worker needs no
+            // handoff pin or self-notification. Keep older queued packets ahead
+            // of it; loopback delivery remains deferred to avoid reentrancy.
+            const auto owner = index % runtime.groups_[route];
+            if (owner == index && !local(destination) && !pending[index].stream.packet &&
+                runtime.stream_output_[index][index].empty() && links[route].internet &&
+                links[route].internet->send(destination, 6, {packet, size}, true, {}, source,
+                                            nic::Client::now()) == internet::Owner::Send::accepted)
+                return true;
             auto pin = pool.create(packet, size);
             if (!pin)
                 return false;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin), 6, route};
-            const auto owner = index % runtime.groups_[route];
             return queue_output(output, owner);
         }
 
@@ -1157,7 +1228,7 @@ class Runtime {
                 fatal();
         }
 
-        void socket_request(socket::Message& m) {
+        void socket_request(socket::Message& m, bool direct_request = false, const uint8_t* window = nullptr) {
             const bool listener =
                 streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
@@ -1167,11 +1238,11 @@ class Runtime {
             else if ((m.request.operation == socket::Operation::create &&
                       m.request.argument[0] == 1) ||
                      streams.contains(m.request.endpoint))
-                streams.request(m, nic::Client::now());
+                streams.request(m, nic::Client::now(), false, direct_request, window);
             else if ((m.request.operation == socket::Operation::create &&
                       m.request.argument[0] == 5) ||
                      streams6.contains(m.request.endpoint))
-                streams6.request(m, nic::Client::now());
+                streams6.request(m, nic::Client::now(), false, direct_request, window);
             else if ((m.request.operation == socket::Operation::create &&
                       m.request.argument[0] == 6) ||
                      server6.contains(m.request.endpoint))
@@ -1450,12 +1521,54 @@ class Runtime {
                     out.packet.reset();
                     return true;
                 }
+                if (!out.packet) return work;
+                internet::Bytes bytes{out.packet.data(), out.packet.size()};
+                uint8_t segment[1500];
+                unsigned consumed = 0;
+                if (out.train_mss) {
+                    auto& link = links[out.interface];
+                    const unsigned header = (bytes.data[12] >> 4) * 4;
+                    unsigned slot;
+                    if (!out.train_offset) {
+                        if (auto* frame = link.transport->train_buffer(slot)) {
+                            memcpy(frame + 34, bytes.data, bytes.size);
+                            if (submit_train(link, slot, frame, out.source, out.destination,
+                                             bytes.size, header, out.train_mss)) {
+                                out.packet.reset();
+                                return true;
+                            }
+                        } else if (link.client.tso && !local(out.destination)) {
+                            // A live lease returns via CQ. Keep the train in
+                            // order while the interface owner pumps its queues.
+                            return work;
+                        }
+                    }
+                    // A route/neighbor/MTU may change after the handoff. Feed
+                    // complete wire segments through ordinary IP admission and
+                    // advance the immutable prefix only after it is accepted.
+                    const unsigned remaining = bytes.size - header - out.train_offset;
+                    consumed = remaining < out.train_mss ? remaining : out.train_mss;
+                    memcpy(segment, bytes.data, header);
+                    memcpy(segment + header, bytes.data + header + out.train_offset, consumed);
+                    internet::write32(segment + 4, internet::read32(bytes.data + 4) + out.train_offset);
+                    if (consumed < remaining) segment[13] &= ~tcp::push;
+                    bytes = {segment, header + consumed};
+                    internet::write16(segment + 16, tcp::checksum(out.source, out.destination, bytes));
+                }
+                auto finish_segment = [&] {
+                    if (out.train_mss) {
+                        out.train_offset += consumed;
+                        const unsigned header = (out.packet.data()[12] >> 4) * 4;
+                        if (out.train_offset < out.packet.size() - header) return;
+                    }
+                    out.packet.reset();
+                };
                 if (out.packet && local(out.destination)) {
                     internet::IPv4 packet{};
                     packet.source = out.source;
                     packet.destination = out.destination;
                     packet.protocol = out.protocol;
-                    packet.payload = {out.packet.data(), out.packet.size()};
+                    packet.payload = {bytes.data, bytes.size};
                     if (packet.protocol == 6)
                         tcp_input(this, packet);
                     else if (!Worker::input(this, packet) && packet.payload.size >= 8) {
@@ -1471,8 +1584,8 @@ class Runtime {
                                                binding.owner);
                         }
                     }
-                    out.packet.reset();
-                    work = true;
+                    finish_segment();
+                    return true;
                 }
                 if (out.packet) {
                     if (out.interface >= runtime.count_ || !links[out.interface].internet)
@@ -1482,7 +1595,7 @@ class Runtime {
                     // Age prior work before assigning a new packet deadline.
                     internet->tick(nic::Client::now());
                     const auto result = internet->send(
-                        out.destination, out.protocol, {out.packet.data(), out.packet.size()},
+                        out.destination, out.protocol, {bytes.data, bytes.size},
                         out.protocol == 6 || out.atomic, {}, out.source);
                     if (result != internet::Owner::Send::full) {
                         if (result != internet::Owner::Send::accepted) {
@@ -1490,8 +1603,8 @@ class Runtime {
                                 fatal();
                             tcp::Binding binding;
                             const tcp::Tuple tuple{out.source, out.destination,
-                                                   internet::read16(out.packet.data()),
-                                                   internet::read16(out.packet.data() + 2)};
+                                                   internet::read16(bytes.data),
+                                                   internet::read16(bytes.data + 2)};
                             if (out.protocol == 6 &&
                                 runtime.tcp_directory_.lookup(tuple, binding)) {
                                 Error notification{binding.endpoint,
@@ -1499,7 +1612,7 @@ class Runtime {
                                                    tuple.peer,
                                                    tuple.peer_port,
                                                    tuple.local,
-                                                   internet::read32(out.packet.data() + 4),
+                                                   internet::read32(bytes.data + 4),
                                                    tuple.local_port,
                                                    internet->mtu(tuple.peer),
                                                    6};
@@ -1518,7 +1631,7 @@ class Runtime {
                                 }
                             }
                         }
-                        out.packet.reset();
+                        finish_segment();
                         work = true;
                     }
                 }
@@ -1572,6 +1685,7 @@ class Runtime {
                 link.interface = device;
                 if (!link.client.open(6 + device, nullptr, 0, index))
                     fatal();
+                __atomic_store_n(&runtime.tso_[device][index], link.client.tso, __ATOMIC_RELEASE);
                 const auto interface = runtime.configuration_.primary[device];
                 internet::Mac mac;
                 for (unsigned i = 0; i < 6; ++i)
@@ -1606,7 +1720,7 @@ class Runtime {
                 link.internet->reassembled_errors(&link, reassembled_error);
             }
             __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
-            PendingOutput pending[16];
+
             uint64_t waits = 0, timed = 0;
             unsigned control_turn = 0;
 #if TUNIX_NETWORK_BENCHMARK
@@ -1828,7 +1942,7 @@ class Runtime {
                     if (all_egress_retired)
                         ids.quiescent(nic::Client::now());
                 }
-                auto run = [&](socket::Message& m) { socket_request(m); };
+                auto run = [&](socket::Message& m, const uint8_t* window = nullptr) { socket_request(m, true, window); };
                 bool wake_waiters = false;
                 if (direct.poll([] { return nic::Client::now(); }, run,
                                 [&](socket::Message& m) { publish(m); },
@@ -2009,6 +2123,7 @@ class Runtime {
     const unsigned count_, worker_count_;
     cpu_set_t allowed_{};
     unsigned groups_[2]{1, 1};
+    bool tso_[2][16]{}; // Negotiated per NIC queue and published to packet owners.
     internet::Attachment attachments_[2]{};
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
@@ -2023,7 +2138,7 @@ class Runtime {
     unsigned ack_delay_us_ = 20000;
     bool coalesce_windows_ = true;
     bool profile_enabled_{}; // Opt-in measurement; ordinary packet paths do not read TSC.
-    unsigned rx_credits_ = 0, tx_credits_ = 4;
+    unsigned rx_credits_ = 0, tx_credits_ = 0;
     unsigned receive_window_ = 65535, receive_max_ = tcp::default_receive_ceiling;
     bool receive_auto_ = true; // Qualified fixed-window/automatic N100 comparison.
     runtime::WorkSettings work_settings_;
@@ -2596,7 +2711,7 @@ class Runtime {
                 if ((!key && (!t.value || t.value > 64)) ||
                     ((key == 1 || key == windows_key) && t.value > 1) ||
                     (key == delay_key && t.value > 200000) ||
-                    ((key == rx_key || key == tx_key) && ((!t.value && key == tx_key) || t.value > nic::max_entries)) ||
+                    ((key == rx_key || key == tx_key) && t.value > nic::max_entries) ||
                     (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
                     (key == receive_max_key && (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
                     (key == receive_auto_key && t.value > 1) ||
@@ -2670,9 +2785,9 @@ class Runtime {
                 strcpy(t.unit, key == delay_key ? "us" : "bool");
             }
             if (key == rx_key || key == tx_key) {
-                t.minimum = key == tx_key;
+                t.minimum = 0;
                 t.maximum = nic::max_entries;
-                t.initial = key == rx_key ? 0 : 4;
+                t.initial = 0;
                 t.value = key == rx_key ? rx_credits_ : tx_credits_;
                 strcpy(t.name, key == rx_key ? "net.nic.rx_credits" : "net.nic.tx_credits");
                 strcpy(t.unit, "buffers");

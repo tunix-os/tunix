@@ -63,3 +63,51 @@ UID 10. The listener owns the mode-0600 host key. To require keys on all
 connections, set `PasswordAuthentication no` and `AuthenticationMethods publickey`
 in `/etc/ssh/sshd_config` and restart the daemon with `sv restart sshd`.
 The packaged configuration disables forwarding. See [capability profiles](capability-profiles.md).
+
+## Measuring bulk transfers
+
+Run `make -j32 benchmark-openssh IOMMU_TEST_VENDOR=amd` on the Ryzen 9950X.
+Select `SSH_BENCH_NIC=virtio` to repeat with virtio-net. On another host,
+set `SSH_BENCH_VCPUS` and `SSH_BENCH_HELPERS` for its topology. Run one
+benchmark at a time. The fixture verifies vCPU placement and transfers 256 MiB
+of SHA-256-checked data with SSH compression disabled. It measures both
+directions, reverses client/server roles, and serves the same guest file over
+plain TCP through a second QEMU host forward. Guest SSH client timings come
+from OpenSSH's transfer report. Host client timings include connection setup.
+
+Before bulk TCP send windows and stream-read batching, the 9950X with two same-LLC vCPUs and e1000e delivered
+41 MiB/s with AES-128-GCM and 36–41 MiB/s with ChaCha20-Poly1305. Reversing
+the flow on the same host-forwarded port gave 80 MiB/s into the Tunix server
+with AES-GCM, including hashing in the guest. The raw TCP control
+reached 51 MiB/s, or 45–56 MiB/s with TCP_NODELAY. Adding a signal-mask
+change and readiness poll before each nonblocking write yielded 45–53 MiB/s.
+The Tunix client received at 85–92 MiB/s with AES-GCM and sent at 43–50 MiB/s.
+These measurements describe the QEMU user-network path. Guest OpenSSL processed
+16 KiB AES-GCM blocks at 26.8 GB/s in isolation. With virtio-net, AES-GCM
+server output also reached 41 MiB/s, while the plain TCP_NODELAY control
+reached 60 MiB/s.
+
+On the same e1000e and guest CPU placement, four consecutive 256 MiB Tunix
+server sends with AES-128-GCM measured 111.3, 137.2, 115.4 and 131.9 MiB/s
+(median 123.6). The Linux guest reached 139.9–141.8 MiB/s warm over two
+boots and 67–68 MiB/s with TSO/GSO disabled. Both guests served a sparse file
+to a Linux host client through QEMU user networking with compression disabled.
+Each sample includes a fresh session and client-side SHA-256 verification.
+The sparse file isolates the SSH transmit path from physical storage throughput.
+TCP and NIC owners can share a worker or hand off a
+batch across workers. Connection placement contributes to run-to-run variation.
+
+The OpenSSH session worker reads child stdout from a local stream socketpair.
+Allowing one read to drain the queued prefix reduced direct completion wakes
+from 70,475 to 20,625 per transfer. On the same profiled runs, TCP segments per
+offload submission rose from 2.0 to 5.5. The 4096-byte atomic write guarantee
+continues to apply. BusyBox uses a 64 KiB buffer for bulk copies and falls back
+to 4 KiB if allocation fails.
+
+Use `SSH_AES_SAMPLES=4` for consecutive AES-GCM server sends in one boot. Each sample opens a fresh authenticated session and counts toward the
+normal login rate limit. `SSH_PROFILE_TX=1` additionally collects owner counters.
+For the Linux control on the Ryzen host, run
+`python tools/openssh_linux_benchmark.py --kernel /path/to/vmlinuz --release RELEASE`
+with the matching installed e1000e modules. Add `--software-segmentation` to
+disable TSO/GSO. The helper uses the host's BusyBox and split OpenSSH binaries
+in a disposable initramfs and exposes the SSH port on host loopback.

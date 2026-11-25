@@ -2,14 +2,14 @@
 #include <stdint.h>
 
 namespace network::nic {
-/// Per-lane RX policy. The owner applies the target to its separately accounted
+/// Per-lane policy. The owner applies the target to its separately accounted
 /// banks; a target alone does not reserve memory or transfer packet ownership.
-class ReceiveTarget {
+template<unsigned Initial> class CreditTarget {
 public:
-    static constexpr unsigned initial = 8;
+    static constexpr unsigned initial = Initial;
     static constexpr uint64_t quiet_ns = 1000000000;
 
-    explicit ReceiveTarget(unsigned capacity) : capacity_(capacity) {}
+    explicit CreditTarget(unsigned capacity) : capacity_(capacity) {}
 
     void configure(unsigned requested) {
         if (requested)
@@ -19,8 +19,8 @@ public:
         automatic_ = !requested;
     }
 
-    void observe(uint64_t now, uint64_t backlog, unsigned funded, bool data_only) {
-        if (!automatic_ || !data_only || backlog < slots_)
+    void observe(uint64_t now, uint64_t backlog, unsigned funded, bool pressure) {
+        if (!automatic_ || !pressure || backlog < slots_)
             return;
         decay_at_ = now + quiet_ns;
         if (slots_ <= funded && slots_ < capacity_)
@@ -47,4 +47,7 @@ private:
     bool automatic_ = true;
     uint64_t decay_at_{};
 };
+
+using ReceiveTarget = CreditTarget<8>;
+using TransmitTarget = CreditTarget<4>;
 }

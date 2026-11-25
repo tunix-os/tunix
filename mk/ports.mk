@@ -296,7 +296,10 @@ test-cmake benchmark-compile: sdk
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/cmake" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/cmake/ports-root" --cmake-source $(if $(filter benchmark-compile,$@),--compile-matrix)
 
-.PHONY: test-openssh test-openssh-uefi
-test-openssh test-openssh-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --exact --port openssh --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/openssh_fixture.py --build-dir "$(BUILD_DIR)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)
+SSH_BENCH_NIC ?= e1000e
+SSH_BENCH_VCPUS ?= 1,2
+SSH_BENCH_HELPERS ?= 0,8,16,24
+.PHONY: test-openssh test-openssh-uefi benchmark-openssh
+test-openssh test-openssh-uefi benchmark-openssh:
+	+$(PYTHON) tools/openssh_fixture.py --build-dir "$(BUILD_DIR)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi) \
+	  $(if $(filter benchmark-openssh,$@),--benchmark --nic "$(SSH_BENCH_NIC)" --vcpu-pins "$(SSH_BENCH_VCPUS)" --helper-cpus "$(SSH_BENCH_HELPERS)")

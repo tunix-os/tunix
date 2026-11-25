@@ -25,7 +25,9 @@ struct tunix_service_control_page {
  * returned interface/identity, descriptor=-1 and control=0. RELEASE uses the same
  * fields with sequence=0 and retires only this process-owned binding, not its FD. All reserved fields
  * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
-enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE, TU_BINDING_RECEIVE_WINDOW };
+enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE, TU_BINDING_RECEIVE_WINDOW,
+       /* Return the client VA with the page count in its low 12 bits. */
+       TU_BINDING_TRANSMIT_WINDOW };
 
 enum {
     TU_INTERFACE_TERMINAL = 1,

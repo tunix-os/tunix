@@ -754,10 +754,10 @@ const service_binding::Backend binding_backend{
     [](vfs::File& file) -> service_binding::FlagMirror*& {
         return static_cast<Endpoint*>(file.context)->mirrors;
     },
-    [](vfs::File& file, uint64_t id, uintptr_t cursor, uintptr_t data, unsigned pages) -> long {
+    [](vfs::File& file, uint64_t id, uintptr_t cursor, uintptr_t data, unsigned pages, bool transmit) -> long {
         auto& e = *static_cast<Endpoint*>(file.context);
         binding_message = {};
-        binding_message.request.operation = wire::Operation::attach_receive_window;
+        binding_message.request.operation = transmit ? wire::Operation::attach_transmit_window : wire::Operation::attach_receive_window;
         const ::network::receive::Attachment attachment{id, cursor, data, pages, 0};
         x86::copy_ram(binding_message.data, &attachment, sizeof(attachment));
         binding_message.request.payload_bytes = sizeof(attachment);

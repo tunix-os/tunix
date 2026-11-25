@@ -184,7 +184,7 @@ template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = u
                2 * gain >= capacity;
     }
 
-    bool emit(uint32_t sequence, uint8_t flags, Bytes bytes = {}) {
+    bool emit(uint32_t sequence, uint8_t flags, Bytes bytes = {}, unsigned train_mss = 0) {
         Header header{source_port_,
                       destination_port_,
                       sequence,
@@ -207,12 +207,18 @@ template <class Output, class Receiver = ReceiveBuffer<65536>, class Address = u
         }
         if (!(flags & (syn | rst)) && (flags & ack) && sack_permitted_) {
             const unsigned overhead = timestamps_ ? 12 : 0;
-            const unsigned room = mss_ > bytes.size + overhead ? mss_ - bytes.size - overhead : 0;
+            const auto wire_bytes = train_mss ? train_mss : bytes.size;
+            const unsigned room = mss_ > wire_bytes + overhead ? mss_ - wire_bytes - overhead : 0;
             const unsigned blocks = room >= 12 ? (room - 4) / 8 : 0;
             const unsigned maximum = timestamps_ ? 3 : 4;
             options.sacks = receive_.sacks(options.blocks, blocks < maximum ? blocks : maximum);
         }
-        if (!output_.emit(source_, destination_, header, options, bytes))
+        if (train_mss) {
+            if constexpr (requires { output_.emit_train(source_, destination_, header, options, bytes, train_mss); }) {
+                if (!output_.emit_train(source_, destination_, header, options, bytes, train_mss))
+                    return false;
+            } else return false;
+        } else if (!output_.emit(source_, destination_, header, options, bytes))
             return false;
         if (flags & syn) {
             if (!handshake_sent_) {
@@ -540,8 +546,13 @@ public:
     }
 
     bool writable() const {
+        // Advertise useful space after backpressure. A single ACK of a bulk
+        // flight should not alternate poll and park for every MSS. As in the
+        // Linux stream write-space test, the threshold scales with queued
+        // bytes. An explicit nonblocking send can still use any free prefix.
+        const unsigned space = send_.available();
         return (state_ == State::established || state_ == State::close_wait) && !write_closed_ &&
-               send_.available();
+               space && space >= send_.size() / 2;
     }
 
     bool connected() const {
@@ -936,16 +947,32 @@ public:
             if (outstanding >= limit)
                 break;
             unsigned room = limit - outstanding;
-            if (room > segment_limit())
-                room = segment_limit();
-            const auto count = send_.copy(next_, data, room);
+            const unsigned mss = segment_limit();
+            unsigned count = 0, capacity = 8 * 1460;
+            if constexpr (NetworkHeader == 20 && requires { output_.train_buffer(source_, destination_, capacity); }) {
+                // Charge the same fairness, flow-control and congestion budgets
+                // as individual wire segments. Retransmits use software framing.
+                if (next_ == maximum_ && room >= 2 * mss && send_.end() - next_ >= 2 * mss) {
+                    const unsigned maximum = (8 - budget) * mss;
+                    auto* scratch = output_.train_buffer(source_, destination_, capacity);
+                    if (room > capacity) room = capacity;
+                    unsigned n = scratch ? send_.copy(next_, scratch, room < maximum ? room : maximum) : 0;
+                    n -= n % mss;
+                    if (n >= 2 * mss && emit(next_, ack | push, {scratch, n}, mss)) {
+                        count = n;
+                        budget += n / mss - 1;
+                    }
+                }
+            }
+            const bool submitted = count != 0;
+            if (!count) count = send_.copy(next_, data, room < mss ? room : mss);
             if (count) {
                 // Nagle holds a short segment behind an outstanding flight.
                 // Closing flushes the tail; retransmission never takes this path.
                 if (!nodelay_ && !write_closed_ && flight() && count < segment_limit())
                     break;
                 const auto end = next_ + count;
-                if (!emit(next_, uint8_t(ack | push), {data, count}))
+                if (!submitted && !emit(next_, uint8_t(ack | push), {data, count}))
                     break;
                 if (!sample_ && !before(next_, maximum_)) {
                     sample_ = true;

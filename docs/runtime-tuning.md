@@ -77,7 +77,7 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
 | `net.nic.rx_credits` | 0; 0–4096 buffers | Zero adapts to burst pressure per queue. Positive values request a fixed posting target, clamped to the negotiated queue depth |
-| `net.nic.tx_credits` | 4; 1–4096 buffers | Per-queue posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
+| `net.nic.tx_credits` | 0; 0–4096 buffers | Automatic starts at four and grows when pending output exhausts funded credits. Positive values select a fixed posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
 | `net.work.cross_items` | 96; 1–4096 items | Total cross-owner callbacks per turn, shared across all sources/classes |
 | `net.work.cross_us` | 1000; 1–100000 us | Cross-owner time target, checked at timer checkpoints; no callback preemption |

@@ -188,7 +188,7 @@ against peers with whom the process deliberately shares writable memory.
 Pipes are byte streams with 4096-byte atomic writes; larger writes may interleave
 and nonblocking writes may return partial progress. Native channels preserve
 1..4096-byte records; too-small reads return EMSGSIZE without consuming a record.
-Each direction holds 16384 bytes and channels hold at most 64 records. Zero-byte
+A byte-stream read can consume the entire queued prefix in one call, including across ring wrap. Each direction holds 16384 bytes and channels hold at most 64 records. Zero-byte
 native channel read/write is a no-op. Empty/full nonblocking operations return
 EAGAIN; drained peer closure yields EOF, and writes to a closed reader generate
 SIGPIPE/EPIPE. Failed read copyout leaves queued data intact.

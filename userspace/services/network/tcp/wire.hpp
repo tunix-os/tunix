@@ -232,7 +232,7 @@ inline Decode decode(const ipv6::Packet& ip, Segment& output) {
  * not overlap. All validation and option construction precede output mutation.
  * Caller retains retransmission bytes separately from NIC completion leases. */
 template <class Address> inline size_t encode(Address source, Address destination, const Header& h, const Options& o,
-                     Bytes payload, uint8_t* output, size_t capacity) {
+                     Bytes payload, uint8_t* output, size_t capacity, bool hardware_checksum = false) {
     if (!output || (payload.size && !payload.data) || payload.size > 65495 || o.sacks > 4 ||
         (o.has_scale && o.scale > 14) ||
         (!(h.flags & syn) && (o.has_mss || o.has_scale || o.sack_permitted)) ||
@@ -293,7 +293,7 @@ template <class Address> inline size_t encode(Address source, Address destinatio
     if (payload.size)
         memcpy(output + header, payload.data, payload.size);
     const auto total = header + payload.size;
-    write16(output + 16, checksum(source, destination, {output, total}));
+    if (!hardware_checksum) write16(output + 16, checksum(source, destination, {output, total}));
     return total;
 }
 }

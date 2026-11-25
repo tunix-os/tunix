@@ -322,7 +322,7 @@ public:
     }
 
     /** Only trusted local adapters select internal; no wire field selects a realm. */
-    void request(socket::Message& m, uint64_t now, bool internal = false) {
+    void request(socket::Message& m, uint64_t now, bool internal = false, bool direct = false, const uint8_t* window = nullptr) {
         now_ = now;
         using Op = socket::Operation;
         const auto r = m.request;
@@ -350,7 +350,7 @@ public:
         int error = 0;
         bool lease_busy = false;
         if (r.abi_version != socket::version || r.flags || r.reserved || !r.request || !r.cookie ||
-            r.payload_bytes > socket::maximum_payload || !fields(r))
+            (window ? (!direct || r.operation != Op::send || r.argument[1]) : r.payload_bytes > socket::maximum_payload) || !fields(r))
             error = EINVAL;
         else if (r.operation == Op::create) {
             if (s || r.endpoint || r.argument[0] != Family::tcp_kind || r.argument[1] || r.payload_bytes)
@@ -521,7 +521,7 @@ public:
                 error = s->tcp().error();
                 s->tcp().clear_error();
             } else {
-                const long result = s->tcp().append({m.data, r.payload_bytes});
+                const long result = s->tcp().append({window ? window : m.data, r.payload_bytes});
                 if (result < 0)
                     error = -result;
                 else
@@ -638,7 +638,10 @@ public:
                 lease_busy ? socket::Outcome::rejected_no_effect : socket::Outcome::completed;
             m.reply.token = m.reply.result = m.reply.payload_bytes = 0;
         }
-        if (s)
+        // A successful direct send returns its byte count through the shared
+        // lane. Only a change to poll readiness needs a separate kernel wake.
+        // All offer releases and mediated replies keep their sequence fences.
+        if (s && (!direct || r.operation != Op::send || error || readiness(*s) != s->last_ready))
             state(*s, m);
     }
 

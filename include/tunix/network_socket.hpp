@@ -23,7 +23,8 @@ enum class Operation : uint16_t {
     attach_direct = 16, ///< Kernel-only mapping enrollment; never accepted from shared requests.
     detach_direct = 17,
     management = 18, ///< Copied administrative descriptor; never accepted by direct lanes.
-    attach_receive_window = 19 ///< Kernel-only extension of an existing read binding.
+    attach_receive_window = 19, ///< Kernel-only extension of an existing read binding.
+    attach_transmit_window = 20 ///< Kernel-admitted client-writable TCP staging area.
 };
 
 /** Internal broker envelope, never a caller-selected replacement for FD rights.

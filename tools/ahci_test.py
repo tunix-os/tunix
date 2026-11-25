@@ -488,6 +488,8 @@ def run(args):
             backend = 'user,id=httpwire,net=10.0.2.0/24'
             if args.ssh_forward:
                 backend += f',hostfwd=tcp:127.0.0.1:{args.ssh_forward}-:22'
+            if args.openssh_raw_port:
+                backend += f',hostfwd=tcp:127.0.0.1:{args.openssh_raw_port}-:2222'
             command += ['-netdev', backend]
             if args.httpget_profile or args.httpget_capture:
                 command += ['-object', f'filter-dump,id=httpcap,netdev=httpwire,file={args.output.resolve() / (label + ".pcap")}']
@@ -505,7 +507,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.unix_socket_benchmark):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -527,7 +529,7 @@ def run(args):
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.unix_socket_benchmark):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark):
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -626,7 +628,7 @@ def run(args):
                                         name, value = setting.split('=', 1)
                                         guest_command(qmp, serial, 'sysctl ' + setting,
                                                       name + ' = ' + str(int(value)))
-                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop) and 'clock: common source=validated-TSC' not in text:
+                                if (args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or args.htop or args.openssh_raw_port) and 'clock: common source=validated-TSC' not in text:
                                     raise RuntimeError('userland timing requires a qualified common TSC')
                                 if affinity:
                                     from qemu_affinity import pin_helpers, verify_affinity
@@ -647,7 +649,7 @@ def run(args):
                                     observed = wave7_fixture.exercise(qmp, serial, uefi=args.uefi)
                                 elif args.openssh:
                                     from openssh_fixture import exercise
-                                    observed = exercise(qmp, serial, args.ssh_forward, args.openssh_key)
+                                    observed = exercise(qmp, serial, args.ssh_forward, args.openssh_key, args.openssh_raw_port)
                                 elif args.https_tools:
                                     import https_fixture
                                     observed = https_fixture.exercise(qmp, serial, args.https_port, benchmark=args.https_benchmark, internet=args.https_internet, http_port=args.https_http_port)
@@ -832,7 +834,9 @@ def run(args):
                                 # stopped multi-GiB scratch image in place.
                                 raw = str(path) + '?offset=' + str(2048 * 512)
                             else:
-                                raw = (args.output / (label + '.ext2.raw')).resolve()
+                                # Bulk SSH runs retain timing, hashes and fsck output.
+                                raw_dir = work if args.openssh_raw_port else args.output
+                                raw = (raw_dir / (label + '.ext2.raw')).resolve()
                                 with path.open('rb') as disk, raw.open('wb') as volume:
                                     disk.seek(2048 * 512)
                                     shutil.copyfileobj(disk, volume, 1024 * 1024)
@@ -844,7 +848,7 @@ def run(args):
                                     assert "fsck: LABEL=MOUNTFAT repaired" in text
                                     assert "fsck: pass 2 checking tunix:disk0p2" not in text
                                 mount_fixture.verify(path, args.output, args.boot_fsck)
-                            if args.profile == 'root' and args.native_product not in ('cmake', 'cmake-matrix', 'cache-scale'):
+                            if args.profile == 'root' and not args.openssh_raw_port and args.native_product not in ('cmake', 'cmake-matrix', 'cache-scale'):
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
@@ -1034,6 +1038,7 @@ if __name__ == '__main__':
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
+    parser.add_argument('--openssh-raw-port', type=int)
     parser.add_argument('--ssh-forward', type=int)
     parser.add_argument('--openssh-key', type=Path)
     parser.add_argument('--openssh', action='store_true')

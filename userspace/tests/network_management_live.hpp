@@ -80,7 +80,7 @@ static void network_management_live(int scope) {
         for (unsigned value : credit_values) {
             prepare_tune(TU_SYSCTL_WRITE, value);
             strcpy(tune.tuning.name, name);
-            if ((!value && !strcmp(name, "net.nic.tx_credits")) || value > 4096)
+            if (value > 4096)
                 check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
                       "NIC posting credit bounds");
             else {
@@ -90,7 +90,7 @@ static void network_management_live(int scope) {
                       "NIC credit checkpoint");
             }
         }
-        prepare_tune(TU_SYSCTL_WRITE, !strcmp(name, "net.nic.rx_credits") ? 0 : 4);
+        prepare_tune(TU_SYSCTL_WRITE, 0);
         strcpy(tune.tuning.name, name);
         check(!tunix_network_management(writer, &tune), "restore NIC posting credits");
     }

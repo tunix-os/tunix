@@ -102,16 +102,22 @@ static void tcp_live(unsigned interfaces) {
     size_t pressure_sent = 0;
     bool full = false;
     for (unsigned attempt = 0; attempt < 40; ++attempt) {
-        const auto n = send(client, pressure, sizeof(pressure), MSG_NOSIGNAL);
+        const auto requested = attempt ? sizeof(pressure) : network::direct::capacity;
+        const auto sequence = direct_response->sequence;
+        const auto n = send(client, pressure, requested, MSG_NOSIGNAL);
         if (!attempt)
             check(n == network::direct::capacity && direct_response->completed == 4,
                   "TCP four-chunk batch completes without per-chunk kernel calls");
+        if (attempt == 1)
+            check(n == long(requested) && direct_response->sequence == sequence + 1 &&
+                      !direct_response->completed,
+                  "TCP bulk window accepts a single validated prefix");
         if (n < 0) {
             check(errno == EAGAIN, "TCP bounded send backpressure");
             full = true;
             break;
         }
-        check(n > 0 && n <= 8164, "TCP bounded partial stream write");
+        check(n > 0 && size_t(n) <= requested, "TCP bounded partial stream write");
         pressure_sent += n;
     }
     check(full && pressure_sent >= 32768, "TCP retained send window filled");

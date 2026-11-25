@@ -54,8 +54,8 @@ struct Backend {
     /// Only for protocols whose direct offers are always nonblocking. A no-effect
     /// rejection rechecks current file flags on the mediated path.
     FlagMirror*& (*flag_mirrors)(vfs::File&) = nullptr;
-    long (*attach_receive)(vfs::File&, uint64_t identity, uintptr_t cursor, uintptr_t data,
-                           unsigned pages) = nullptr;
+    long (*attach_window)(vfs::File&, uint64_t identity, uintptr_t cursor, uintptr_t data,
+                           unsigned pages, bool transmit) = nullptr;
 };
 
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
@@ -94,9 +94,12 @@ class Pool {
         int descriptor = -1;
         unsigned lane = 0;
         FlagMirror mirror;
-        uint64_t rx_physical = 0;
-        uintptr_t rx_client[2]{}, rx_server[2]{};
-        unsigned rx_pages = 0;
+        struct Window {
+            uint64_t physical{};
+            uintptr_t client[2]{}, server[2]{};
+            unsigned pages{};
+            bool exposed{};
+        } rx, tx;
         uintptr_t client_address[3]{}, server_address[3]{};
         tunix_service_control_page* control = nullptr;
         bool attached = false, exposed = false, charged = false;
@@ -123,7 +126,7 @@ class Pool {
     static bool complete(void*);
     static uint32_t* sequence(const Binding&);
     void drop(Binding&);
-    void drop_receive(Binding&, bool detached, bool exposed);
+    void drop_window(Binding&, Binding::Window&, bool detached, bool transmit);
     bool prepare_group(Binding&, unsigned lanes, unsigned lane);
     void drop_group(Binding&, bool detached);
     void destroy_group(Group&);
@@ -159,7 +162,7 @@ public:
      * @return Zero on retirement, or negative ENOENT for a stale/foreign identity.
      */
     long release(user::Process&, uint64_t identity);
-    long receive_window(user::Process&, uint64_t identity, unsigned demand);
+    long window(user::Process&, uint64_t identity, unsigned demand, bool transmit);
     /// Kick the provider, optionally waiting for the requested response sequence.
     long wait(user::Process&, uint64_t identity, uint32_t sequence, bool kick_only);
     /// Callers already hold this backend's authority gate for withdrawals.

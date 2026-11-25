@@ -12,9 +12,12 @@ constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},
     {&device::nic::virtio_policy, device::nic::virtio_policy.limits},
     {&device::nic::rtl8169_policy, device::nic::rtl8169_policy.limits}};
-constexpr uint64_t nic_dma_max = device::nic::virtio_policy.limits.dma_bytes >
-    device::nic::rtl8169_policy.limits.dma_bytes ? device::nic::virtio_policy.limits.dma_bytes :
-    device::nic::rtl8169_policy.limits.dma_bytes;
+constexpr uint64_t nic_dma_max = [] {
+    uint64_t largest = 0;
+    for (const auto& nic : nic_devices)
+        if (nic.limits.dma_bytes > largest) largest = nic.limits.dma_bytes;
+    return largest;
+}();
 constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
     {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",

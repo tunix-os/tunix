@@ -23,8 +23,17 @@ The shared protocol is defined in `include/tunix/network_direct.hpp`.
 
 Libc routes read/write, readv/writev, send/recv, sendto/recvfrom and
 sendmsg/recvmsg through the reviewed adapter. TCP sends batch up to four ordered
-896-byte chunks in one publication/completion. Processing stops at the first
-short write or error; the result is the accepted prefix. UDP sends remain atomic.
+896-byte chunks in one publication/completion. The owner submits the contiguous
+bytes to TCP in one send. This avoids flushing each chunk as a separate segment
+when TCP_NODELAY is enabled. A short send reports the accepted prefix across
+chunk boundaries. For a larger connected TCP write, libc can enroll a
+per-socket staging window on demand. The kernel checks the write right and
+maps the pages writable to the client and read-only to the exact provider.
+Libc copies the caller's prefix there before publication. The owner validates
+the length against the trusted mapping and copies the accepted prefix into its
+own retransmission buffer. The reply gives that byte count. The sender reuses
+the window only after completion. Fork, revocation and peer loss follow the
+same protected-mapping lifetime as receive windows. UDP sends remain atomic.
 Each page carries at most 3584 payload bytes. Larger UDP sends **and receive
 buffers** use the copied path, so the direct page limit cannot introduce extra
 receive truncation. Unsupported flags/ancillary forms also retain native handling.

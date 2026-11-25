@@ -138,8 +138,13 @@ retains its reserved bytes. QUEUE_GEOMETRY additionally reports separate TX/RX
 depth recommendations; the client and driver still validate actual kernel
 geometry at SETUP. Individual registrations and dense banks are mutually
 exclusive within a lane. Fixed packet objects currently admit at most 64 KiB
-each. Multiple banks may back the same lane. The data path uses 60–1514-byte
-frames independently of the private hardware descriptor count.
+each. Multiple banks may back the same lane. Ordinary TX and RX carry 60–1514-byte frames independently of the hardware
+descriptor count. QUEUE_CAPABILITIES extends the geometry reply with a 64-bit
+feature mask. A mutually enabled TCPv4 segmentation bit on TX selects 16 KiB
+TX slots. A submission with that flag carries MSS in reserved[0]. The driver
+checks lengths, offsets, IPv4 DF, and TCP data flags in its private DMA copy
+before building descriptors. One completion returns the whole lease. Legacy
+openings, RX, and providers without the feature retain 2 KiB bank slots.
 
 Temporary exhaustion of a live lane's RX credits leaves completed frames in
 private hardware buffers. The driver resumes delivery after repost; it still

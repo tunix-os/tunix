@@ -190,17 +190,41 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         unlock();
         return {};
     }
-    const size_t count = total < wire::capacity ? total : wire::capacity;
+    // Admission is lazy and process-bound. The lane lock also protects this
+    // one-entry cache across competing callers and signal-handler reentry.
+    uint8_t* staging = request->data;
+    size_t capacity = wire::capacity;
+    if (stream && sending && total > capacity && !h.msg_name) {
+        if (request->tx_identity != control->identity) {
+            tunix_service_binding probe{1, sizeof(probe), TU_INTERFACE_NETWORK, 0, -1, 0,
+                                        control->identity, 0, total > UINT32_MAX ? UINT32_MAX : unsigned(total), 0};
+            const int saved = errno;
+            const long result = tunix_service_binding_control(TU_BINDING_TRANSMIT_WINDOW, &probe);
+            errno = saved;
+            request->tx_mapping = result > 0 ? uint64_t(result) : 0;
+            request->tx_identity = control->identity;
+        }
+        if (const auto mapping = request->tx_mapping) {
+            const size_t pages = mapping % network::receive::page;
+            if (pages && pages <= network::receive::maximum_pages) {
+                staging = reinterpret_cast<uint8_t*>(mapping - pages);
+                capacity = pages * network::receive::page;
+            }
+        }
+    }
+    const bool bulk = staging != request->data;
+    const size_t count = total < capacity ? total : capacity;
     wire::Request prepared{};
     prepared.identity = control->identity;
     prepared.operation = sending ? wire::Operation::send : wire::Operation::receive;
+    if (bulk) prepared.operation = wire::Operation::send_window;
     prepared.flags = flags;
     prepared.size = count;
     prepared.peer = peer;
     prepared.peer6 = peer6;
     prepared.destination = sending && h.msg_name;
     if (sending) {
-        prepared.count = stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes : 1;
+        prepared.count = bulk ? 0 : stream && count ? (count + wire::chunk_bytes - 1) / wire::chunk_bytes : 1;
         for (unsigned i = 0, left = count; i < prepared.count; ++i) {
             const unsigned bytes = stream && left > wire::chunk_bytes ? wire::chunk_bytes : left;
             prepared.lengths[i] = bytes;
@@ -210,7 +234,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
         for (size_t i = 0; i < h.msg_iovlen && offset < count; ++i) {
             const size_t bytes =
                 vectors[i].iov_len < count - offset ? vectors[i].iov_len : count - offset;
-            if (bytes && !copy(prepared.data + offset, vectors[i].iov_base, bytes)) {
+            if (bytes && !copy(staging + offset, vectors[i].iov_base, bytes)) {
                 unlock();
                 return Result::completed(-EFAULT);
             }
@@ -219,7 +243,7 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     }
     // Do not overwrite busy or the published sequence during preparation.
     memcpy(reinterpret_cast<uint8_t*>(request) + 8, reinterpret_cast<const uint8_t*>(&prepared) + 8,
-           offsetof(wire::Request, data) - 8 + (sending ? count : 0));
+           offsetof(wire::Request, data) - 8);
     request->peer6 = prepared.peer6;
     if (!Shared::opened(control))
         return unknown(control, __builtin_LINE());

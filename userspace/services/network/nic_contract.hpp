@@ -10,6 +10,8 @@ namespace network::nic {
  */
 constexpr uint32_t version = 1;
 constexpr uint64_t shared_notifications = 1; ///< SETUP feature: directional cursor-page bells.
+constexpr uint64_t tcp4_segmentation = 2; ///< Negotiated TX-only TCPv4 segmentation.
+constexpr unsigned tso_stride = 16384; ///< Bounded DMA aggregate, including link/transport headers.
 constexpr uint32_t min_entries = TU_NIC_QUEUE_MIN_ENTRIES, max_entries = TU_NIC_QUEUE_MAX_ENTRIES;
 
 enum class Operation : uint16_t { transmit = 1, receive_post = 2 };
@@ -26,8 +28,8 @@ struct Submission {
     uint32_t offset;
     uint32_t length;
     Operation operation;
-    uint16_t flags;       ///< Zero in version 1.
-    uint64_t reserved[3]; ///< Must be zero.
+    uint16_t flags;       ///< Negotiated tcp4_segmentation on TX, otherwise zero.
+    uint64_t reserved[3]; ///< MSS in word zero for segmentation. All other words zero.
 };
 
 /** Exactly one terminal result per consumed valid SQE while the queue is live.
@@ -110,7 +112,7 @@ struct Setup {
     uint32_t direction; ///< 1=TX, 2=RX.
     uint32_t max_frame;
     uint32_t max_buffers;
-    uint64_t features; ///< shared_notifications on the TX lane, zero for copied hints.
+    uint64_t features; ///< TX negotiation for directional notifications and TCPv4 segmentation.
     uint64_t reserved;
 };
 

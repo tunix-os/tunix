@@ -58,6 +58,41 @@ Segment incoming(uint32_t seq, uint32_t acknowledgement, uint8_t flags = ack,
     return s;
 }
 
+// Compare the same small advertised window with successful offload and a
+// pre-publication refusal. Both must send exactly the same sequence prefix.
+void train_credit() {
+    struct Offload : Output {
+        uint8_t scratch[8 * 1460];
+        unsigned trains{};
+        bool accept{};
+        uint8_t* train_buffer(uint32_t, uint32_t, unsigned&) { return scratch; }
+        bool emit_train(uint32_t src, uint32_t dst, Header h, Options o, Bytes bytes,
+                        unsigned mss) {
+            assert(mss == 1460 && bytes.size == 2 * mss);
+            if (!accept) return false;
+            ++trains;
+            return emit(src, dst, h, o, bytes);
+        }
+    };
+    for (bool accept : {false, true}) {
+        Offload out;
+        out.accept = accept;
+        Connection<Offload> connection(out, 1, 2, 1000, 2000, UINT32_MAX - 2000, 0);
+        connection.established(50, 2 * 1460, 1460);
+        std::vector<uint8_t> bytes(8000);
+        for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i + i / 256);
+        assert(connection.append({bytes.data(), bytes.size()}) == long(bytes.size()));
+        unsigned count = 0;
+        for (const auto& packet : out.packets) {
+            assert(packet.header.sequence == uint32_t(UINT32_MAX - 1999 + count));
+            assert(!memcmp(bytes.data() + count, packet.bytes.data(), packet.bytes.size()));
+            count += packet.bytes.size();
+        }
+        assert(count == 2 * 1460 && out.trains == unsigned(accept));
+        assert(connection.retained() == bytes.size());
+    }
+}
+
 void receive_credit() {
     Output out;
     Conn opening(out, 1, 2, 1000, 2000, 100, 0, 65535);
@@ -1002,6 +1037,7 @@ void simultaneous() {
 
 int main() {
     receive_credit();
+    train_credit();
     scaled_receive_credit();
     partial_receive_funding();
     receive_autosizing(false);

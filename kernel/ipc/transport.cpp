@@ -331,8 +331,8 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 start = queue.head;
                 if (byte_stream(transport)) {
                     count = unsigned(bytes < queue.used ? bytes : queue.used);
-                    if (count > maximum_message)
-                        count = maximum_message;
+                    // Atomicity bounds writes. The reader owns this queued
+                    // prefix until checked copyout completes.
                     // The first attached byte delivers its control. End this
                     // recvmsg before the next control so both retain their
                     // position in the byte stream. Plain read drops control.

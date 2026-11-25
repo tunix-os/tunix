@@ -70,9 +70,19 @@ datagram may retain its lane head throughout the fragment-ID recovery interval.
 The separate TCP lane lets SYNs, data and ACKs make progress while that datagram
 waits. Both classes use the same round-robin work budget and NIC queue credits.
 
+For established remote IPv4 flows routed through an e1000e queue, a worker can
+submit several full-sized data segments as one negotiated NIC request.
+The advertised receive window, congestion window, path MTU and ordinary
+per-turn segment budget still bound the submission. When the socket and NIC have different worker owners, a single immutable
+packet pin carries the train over their existing TCP lane. The NIC owner
+revalidates the route, neighbor and path MTU. Software fallback consumes the
+queued prefix in order. The Internet owner records each wire segment for ICMP
+quote validation. Retransmission, control packets and devices without negotiated
+offload retain ordinary software segmentation.
+
 Each deployed connection retains a 32-KiB embedded send ring and borrows receive
-chunks from an owner-local pool. Runtime policy limits receive credit to 65535
-bytes; chunk alignment slack and presence bitmaps are charged separately.
+chunks from an owner-local pool. Receive credit starts at the configured initial window and grows under the
+[receive autosizing policy](#receive-credit-and-autosizing); chunk alignment slack and presence bitmaps are charged separately.
 Application write acceptance retains bytes in the send buffer. Wire submission
 and NIC completion never release them: only a validated cumulative ACK does.
 Ordered receive data uses bounded libc copies across chunk boundaries and bulk

@@ -5,7 +5,7 @@
 namespace raw_nic {
 constexpr size_t header_size = 32, max_frame = 1514, max_message = header_size + max_frame;
 
-enum Operation : uint16_t { info = 1, transmit = 2, receive = 3, queue_open = 4, statistics = 5, moderation = 6, counters = 7, rx_pressure = 8, queue_geometry = 9, rx_latency = 10, reply = 0x8000 };
+enum Operation : uint16_t { info = 1, transmit = 2, receive = 3, queue_open = 4, statistics = 5, moderation = 6, counters = 7, rx_pressure = 8, queue_geometry = 9, rx_latency = 10, queue_capabilities = 11, reply = 0x8000 };
 
 /** Optional one-shot statistics reply: little-endian policy u32 at 0; link u32
  * at 4 (valid/up/full-duplex bits 0/1/2, upper 16 bits speed in Mb/s); u64
@@ -54,19 +54,19 @@ inline bool decode(const uint8_t* input, size_t size, Header& output) {
     const Header h{uint16_t(get(input + 6, 2)), get(input + 8, 8), get(input + 16, 8),
                    uint32_t(get(input + 24, 4)), uint32_t(get(input + 28, 4))};
     const auto op = h.operation & ~reply;
-    if (op < info || op > rx_latency || !h.instance || !h.sequence || h.bytes > max_frame ||
+    if (op < info || op > queue_capabilities || !h.instance || !h.sequence || h.bytes > max_frame ||
         size != header_size + h.bytes || (h.error && (!(h.operation & reply) || h.bytes)))
         return false;
     if (!(h.operation & reply)) {
         const bool valid = op == rx_pressure ? h.bytes <= 1
                          : op == transmit    ? h.bytes >= 60
-                         : (op == queue_open || op == queue_geometry) ? h.bytes == 4
+                         : (op == queue_open || op == queue_geometry || op == queue_capabilities) ? h.bytes == 4
                          : op == moderation  ? h.bytes == 0 || h.bytes == 2
                                              : h.bytes == 0;
         if (!valid) return false;
     }
     if ((h.operation & reply) && !h.error &&
-        (op == rx_latency ? h.bytes != 72
+        (op == queue_capabilities ? h.bytes != 24 : op == rx_latency ? h.bytes != 72
          : (op == counters || op == rx_pressure) ? h.bytes != 24
          : op == moderation ? h.bytes != 2
          : op == statistics ? h.bytes != 48

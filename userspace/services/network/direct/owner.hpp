@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix/network_direct.hpp>
+#include <tunix/network_receive.hpp>
 #include <tunix/abi.h>
 #include <string.h>
 #include "../../owner_storage.hpp"
@@ -14,6 +15,8 @@ class Owner {
     struct Binding {
         Attachment mapping{};
         uint64_t endpoint{}, cookie{}, incarnation{}, offer{}, offered_request{}, expires{};
+        const uint8_t* transmit{};
+        unsigned transmit_bytes{};
         bool used{}, poisoned{};
     };
 
@@ -31,7 +34,7 @@ class Owner {
         memset(static_cast<void*>(&message_), 0, offsetof(socket::Message, data));
     }
 
-    template <class Run> void command(Binding& b, socket::Operation operation, Run& run) {
+    template <class Run> void command(Binding& b, socket::Operation operation, Run& run, const uint8_t* window = nullptr) {
         if (next_request_ < (uint64_t(1) << 63)) {
             b.poisoned = true;
             message_.reply.error = TU_EOVERFLOW;
@@ -46,7 +49,10 @@ class Owner {
         // Exhaustion is terminal, never wrap into the kernel request namespace.
         if (!next_request_)
             b.poisoned = true;
-        run(message_);
+        if constexpr (requires { run(message_, window); })
+            run(message_, window);
+        else
+            run(message_); // Control-only adapters never submit a window.
     }
 
     template <class Run> bool finish(Binding& b, bool consume, Run& run) {
@@ -83,6 +89,28 @@ class Owner {
         }
         if (r.token)
             return;
+        if (r.operation == Operation::send_window) {
+            if (!(control->rights & TU_RIGHT_WRITE)) {
+                response_.result = -TU_EPERM;
+                return;
+            }
+            if (!b.transmit || !r.size || r.size > b.transmit_bytes || r.count ||
+                r.destination || (r.flags & ~(TU_MSG_DONTWAIT | TU_MSG_NOSIGNAL)))
+                return;
+            // Only the owner-private call receives this bounded pointer. TCP
+            // copies accepted bytes directly into its retransmission storage.
+            message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
+            message_.request.payload_bytes = r.size;
+            if constexpr (requires { run(message_, b.transmit); }) {
+                command(b, socket::Operation::send, run, b.transmit);
+                if (message_.reply.result > r.size) {
+                    b.poisoned = true;
+                    response_.result = -TU_EIO;
+                } else response_.result = message_.reply.error ? -long(message_.reply.error)
+                                                               : long(message_.reply.result);
+            }
+            return;
+        }
         if (r.operation == Operation::send) {
             if (!(control->rights & TU_RIGHT_WRITE)) {
                 response_.result = -TU_EPERM;
@@ -106,36 +134,40 @@ class Owner {
             }
             if (r.size != total)
                 return;
+            // The private snapshot is contiguous. Chunk lengths describe the
+            // accepted prefix to libc; they are not TCP record boundaries.
+            // Submit once so TCP_NODELAY cannot flush each 896-byte piece.
+            static_assert(capacity + sizeof(socket::Address6) <= socket::maximum_payload);
+            reset_message();
+            message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
+            message_.request.argument[1] = r.destination;
+            const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
+            const unsigned prefix = r.destination ? (ipv6 ? sizeof(r.peer6) : sizeof(r.peer)) : 0;
+            if (prefix) {
+                if (ipv6) memcpy(message_.data, &r.peer6, prefix);
+                else memcpy(message_.data, &r.peer, prefix);
+            }
+            memcpy(message_.data + prefix, r.data, total);
+            message_.request.payload_bytes = prefix + total;
+            command(b, socket::Operation::send, run);
+            if (message_.reply.error) {
+                response_.result = -long(message_.reply.error);
+                return;
+            }
+            const auto sent = message_.reply.result;
+            if (sent > total) {
+                b.poisoned = true;
+                response_.result = -TU_EIO;
+                return;
+            }
+            response_.result = sent;
             unsigned offset = 0;
-            response_.result = 0;
             for (unsigned i = 0; i < r.count; ++i) {
-                reset_message();
-                message_.request.argument[0] = 1 | ((r.flags & TU_MSG_NOSIGNAL) ? 2 : 0);
-                message_.request.argument[1] = r.destination;
-                const bool ipv6 = b.mapping.kind == 5 || b.mapping.kind == 6;
-                const unsigned prefix = r.destination ? (ipv6 ? sizeof(r.peer6) : sizeof(r.peer)) : 0;
-                if (prefix) {
-                    if (ipv6) memcpy(message_.data, &r.peer6, prefix);
-                    else memcpy(message_.data, &r.peer, prefix);
-                }
-                memcpy(message_.data + prefix, r.data + offset, r.lengths[i]);
-                message_.request.payload_bytes = prefix + r.lengths[i];
-                command(b, socket::Operation::send, run);
-                if (message_.reply.error) {
-                    if (!offset)
-                        response_.result = -long(message_.reply.error);
+                if (sent == offset && sent != total && r.lengths[i])
                     break;
-                }
-                const auto sent = message_.reply.result;
-                if (sent > r.lengths[i]) {
-                    b.poisoned = true;
-                    response_.result = -TU_EIO;
-                    break;
-                }
-                offset += sent;
-                response_.result = offset;
                 ++response_.completed;
-                if (sent < r.lengths[i])
+                offset += r.lengths[i];
+                if (sent < offset)
                     break;
             }
         } else if (r.operation == Operation::receive) {
@@ -198,7 +230,8 @@ public:
     template <class Run> bool control(socket::Message& m, Run& run) {
         const auto r = m.request;
         if (r.operation != socket::Operation::attach_direct &&
-            r.operation != socket::Operation::detach_direct)
+            r.operation != socket::Operation::detach_direct &&
+            r.operation != socket::Operation::attach_transmit_window)
             return false;
         m.reply = {socket::version,
                    r.operation,
@@ -211,6 +244,23 @@ public:
                    0,
                    0,
                    0};
+        if (r.operation == socket::Operation::attach_transmit_window) {
+            receive::Attachment a{};
+            if (r.payload_bytes == sizeof(a)) memcpy(&a, m.data, sizeof(a));
+            for (auto& b : bindings_) {
+                if (!b.used || b.mapping.identity != a.identity || b.endpoint != r.endpoint ||
+                    b.cookie != r.cookie || b.incarnation != r.incarnation) continue;
+                if (a.cursor && !a.data && !a.reserved && !b.transmit &&
+                    (b.mapping.kind == 1 || b.mapping.kind == 5) &&
+                    a.pages && a.pages <= receive::maximum_pages) {
+                    b.transmit = reinterpret_cast<const uint8_t*>(a.cursor);
+                    b.transmit_bytes = a.pages * receive::page;
+                    return true;
+                }
+            }
+            m.reply.error = TU_EBUSY;
+            return true;
+        }
         if (r.operation == socket::Operation::attach_direct) {
             Attachment a{};
             if (r.payload_bytes != sizeof(a)) {

@@ -15,6 +15,8 @@ template <unsigned Capacity, unsigned Bytes> class PacketPool {
     static_assert(Capacity && Bytes);
 
 public:
+    static constexpr unsigned payload_capacity = Bytes;
+
     struct Key {
         uint64_t pool{}, generation{};
         unsigned slot{};

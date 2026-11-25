@@ -64,8 +64,10 @@ public:
 
     unsigned append(internet::Bytes input) {
         const auto count = input.size < available() ? unsigned(input.size) : available();
-        for (unsigned i = 0; i < count; ++i)
-            bytes_[(end() + i) & (Capacity - 1)] = input.data[i];
+        const unsigned slot = end() & (Capacity - 1);
+        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+        if (first) memcpy(bytes_ + slot, input.data, first);
+        if (count > first) memcpy(bytes_, input.data + first, count - first);
         count_ += count;
         return count;
     }
@@ -75,8 +77,10 @@ public:
         if (offset > count_)
             return 0;
         const auto count = count_ - offset < capacity ? count_ - offset : capacity;
-        for (unsigned i = 0; i < count; ++i)
-            output[i] = bytes_[(sequence + i) & (Capacity - 1)];
+        const unsigned slot = sequence & (Capacity - 1);
+        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+        if (first) memcpy(output, bytes_ + slot, first);
+        if (count > first) memcpy(output + first, bytes_, count - first);
         return count;
     }
 
@@ -84,10 +88,10 @@ public:
         const uint32_t count = sequence - base_;
         if (count > count_)
             return false;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto slot = (base_ + i) & (Capacity - 1);
-            sacked_[slot / 8] &= ~(1u << (slot % 8));
-        }
+        const unsigned slot = base_ & (Capacity - 1);
+        const unsigned first = count < Capacity - slot ? count : Capacity - slot;
+        InlineReceiveStorage<Capacity>::bitmap(sacked_, slot, first, false);
+        InlineReceiveStorage<Capacity>::bitmap(sacked_, 0, count - first, false);
         base_ = sequence;
         count_ -= count;
         return true;

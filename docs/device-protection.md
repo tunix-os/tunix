@@ -1671,7 +1671,7 @@ or broader permissions implicitly.
 ## First raw NIC provider
 
 The explicit `NIC_LAB=1` path extends the common scoped grant runtime to Intel
-82574L queue registers and a 32-KiB DMA arena. Device-specific trusted hooks sit
+82574L queue registers and a dedicated 258-page DMA arena. Device-specific trusted hooks sit
 beneath the existing group/acquisition/whole-unit handoff and retirement gates;
 userspace owns actual descriptor processing and raw Ethernet I/O. The legacy EDU
 manager remains an EDU-only test path. See [the NIC contract](nic.md) for reviewed

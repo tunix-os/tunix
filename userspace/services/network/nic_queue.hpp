@@ -108,13 +108,13 @@ public:
     // Dense banks own complete distinct objects (validated by the caller).
     // Strictly increasing consecutive IDs allow direct addressing without a
     // registration scan per packet or quadratic enrollment work per bank.
-    bool add_bank(Bank bank, uint32_t access, uint64_t object) {
+    bool add_bank(Bank bank, uint32_t access, uint64_t object, unsigned stride = packet_stride) {
         if (!object || (access != 1 && access != 2) || bank.first != last_id_ + uint64_t(1) ||
             last_id_ > capacity() || !bank.count || bank.count > capacity() - last_id_)
             return false;
         for (unsigned i = 0; i < bank.count; ++i) {
             const unsigned id = bank.first + i;
-            entries_[id - 1] = {object, size_t(i) * packet_stride, packet_stride, id, access,
+            entries_[id - 1] = {object, size_t(i) * stride, stride, id, access,
                                 false};
         }
         last_id_ += bank.count;
@@ -199,6 +199,8 @@ public:
         return slots_.size();
     }
 
+    void enable_tso() { tso_ = direction_ == Operation::transmit; }
+
     bool matches(Identity identity) const {
         return identity.driver_instance == identity_.driver_instance &&
                identity.attachment == identity_.attachment && identity.queue == identity_.queue;
@@ -211,12 +213,14 @@ public:
         if (used_ == capacity())
             return Admission::pressure;
         auto* buffer = buffers_.find(request.buffer);
+        const bool aggregate = tso_ && request.flags == tcp4_segmentation &&
+                               request.reserved[0] && request.reserved[0] <= 1460;
         if (!request.request || request.request <= last_request_ || !request.lease ||
-            request.lease <= last_lease_ || request.operation != direction_ || request.flags ||
-            request.reserved[0] || request.reserved[1] || request.reserved[2] || !buffer ||
+            request.lease <= last_lease_ || request.operation != direction_ || (!aggregate && request.flags) ||
+            (!aggregate && request.reserved[0]) || request.reserved[1] || request.reserved[2] || !buffer ||
             buffer->busy || buffer->access != static_cast<uint32_t>(direction_) ||
             request.offset > buffer->extent || request.length > buffer->extent - request.offset ||
-            (direction_ == Operation::transmit ? request.length < 60 || request.length > max_frame_
+            (direction_ == Operation::transmit ? request.length < 60 || request.length > (aggregate ? tso_stride : max_frame_)
                                                : request.length < max_frame_)) {
             closed_ = true;
             return Admission::malformed;
@@ -269,7 +273,7 @@ public:
         if (!slot || (slot->state != State::committed && (require_committed || slot->state != State::queued)))
             return false;
         if ((error && length) ||
-            (!error && (length < 60 || length > max_frame_ ||
+            (!error && (length < 60 || length > (slot->request.flags ? tso_stride : max_frame_) ||
                         (direction_ == Operation::transmit && length != slot->request.length)))) {
             closed_ = true;
             return false;
@@ -378,6 +382,6 @@ private:
     LaneArray<unsigned> completed_;
     unsigned used_{};
     uint64_t produced_, consumed_, last_request_{}, last_lease_{};
-    bool closed_{}, sealed_{};
+    bool closed_{}, sealed_{}, tso_{};
 };
 }
