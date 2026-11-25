@@ -9,6 +9,7 @@
 #include "scheduling_internal.hpp"
 #include <tunix/robust_mutex.h>
 extern "C" void __tunix_once_abandon();
+extern "C" uintptr_t __stack_chk_guard;
 
 extern "C" long __tunix_clone_scheduled(int (*)(void*), void*, int, void*, pid_t*, void*, pid_t*,
                                         const tunix_sched_param*);
@@ -302,6 +303,7 @@ Control* allocate_tls() {
     auto* c = new (storage + before) Control{};
     // TLS storage is zero-filled by mmap; the complete TCB owns this mapping.
     c->prefix.self = uintptr_t(c);
+    c->stack_guard = __stack_chk_guard;
     c->version = TUNIX_PTHREAD_ABI_VERSION;
     c->bytes = sizeof(Control);
     c->references = 1; // Creator pin; publication can race child retirement.

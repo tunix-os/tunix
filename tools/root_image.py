@@ -186,7 +186,35 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     return inventory
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=()):
+def enable_demo_sshd(tree, image, work):
+    """Retain the demo VM's host identity when its disposable root is rebuilt."""
+    for directory in ('etc', 'etc/ssh', 'etc/sv', 'etc/sv/sshd'):
+        if (tree / directory).is_symlink():
+            raise ValueError(f'demo SSH directory is a symlink: /{directory}')
+    service = tree / 'etc/sv/sshd'
+    if not (service / 'run').is_file():
+        return  # Explicit custom port selections can omit OpenSSH.
+    key = image.with_name(image.name + '.ssh_host_ed25519_key')
+    if not os.path.lexists(key):
+        generated = work / 'host-key'
+        command('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(generated))
+        os.link(generated, key)  # The caller holds the image lock.
+    regular(key)
+    if key.stat().st_uid != os.getuid() or key.stat().st_mode & 0o077:
+        raise ValueError(f'demo SSH host key must be private to its owner: {key}')
+    guest_key = tree / 'etc/ssh/ssh_host_ed25519_key'
+    public = command('ssh-keygen', '-y', '-P', '', '-f', str(key)).stdout
+    with os.fdopen(os.open(guest_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
+        out.write(key.read_bytes())
+    with guest_key.with_suffix('.pub').open('xb') as out:
+        out.write(public)
+    (service / 'run').rename(service / 'run.packaged')
+    shutil.copyfile(Path(__file__).with_name('demo') / 'sshd-first-run', service / 'run')
+    (service / 'run').chmod(0o755)
+    (service / 'down').unlink()
+
+
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False):
     """Caller holds the image lock; replacement publishes only after verification."""
     if not 128 <= size_mb <= 32768:
         raise ValueError("root size must be 128..32768 MiB")
@@ -206,6 +234,8 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         root_uuid = uuid.uuid4()
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
                                tmp / 'seed.json' if package_seed else None, root_uuid=root_uuid)
+        if demo_sshd:
+            enable_demo_sshd(tree, path, tmp)
         for source, destination, *mode in fixture_files:
             target = tree / destination
             if not target.resolve().is_relative_to(tree) or target.exists() or target.is_symlink():
@@ -373,6 +403,7 @@ def main():
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
+    parser.add_argument('--demo-sshd', action='store_true', help='provision SSH for a disposable demo VM')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
     with (Path(str(args.image)+'.lock')).open('a') as lock:
@@ -380,7 +411,7 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

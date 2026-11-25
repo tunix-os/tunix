@@ -19,6 +19,30 @@ IPv6. Append `-uefi` to the make target for the OVMF boot profile.
 
 ## Enabling inbound SSH
 
+### From the host into a demo VM
+
+Default `make demo` forwards host TCP `127.0.0.1:2222` to guest port 22.
+On the guest console, log in as root and create a regular account:
+
+```sh
+useradd -m alice
+passwd alice
+```
+
+On the host, run `ssh -p 2222 alice@127.0.0.1`. The demo provisions the
+packaged capability profiles on its first boot and runs the ordinary sshd
+under runit. The VM host key is generated locally and retained beside the
+root image as `root.img.ssh_host_ed25519_key`. Check its fingerprint with
+`ssh-keygen -lf build/demo/data/root.img.ssh_host_ed25519_key`. Each fresh
+demo image resets guest accounts and authorized keys. Remote sessions use a
+non-root account; the blank demo root password is for the local console.
+
+Choose a different host port with `make demo DEMO_SSH_PORT=2223`.
+Set `DEMO_SSH_PORT=` to skip SSH provisioning and forwarding. Isolated
+network and NIC-free demos also skip both.
+
+### Other installations
+
 The package installs `/etc/sv/sshd` under runit with a `down` file. New images
 reserve UID/GID 9 for the listener and monitor and 10 for the pre-auth parser.
 Both accounts are locked. On an existing installation verify those identities before enabling the daemon. Generate a unique host key on

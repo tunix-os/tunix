@@ -469,6 +469,9 @@ separate per-thread dynamic TLS blocks without changing startup offsets; see
 thread, so they can use pthread APIs. The initial bootstrap TLS mapping and the
 interpreter's superseded bootstrap descriptor are released during startup.
 
+Managed threads expose the exec-time stack guard at FS:0x28 for x86-64 SDK
+binaries and in `__stack_chk_guard` for native GCC. Fork inherits the guard
+so protected frames can return in the child.
 The FS:0 self / FS:8 errno prefix remains valid for raw clone. The reserved prefix
 word is a registry-slot hint; libc validates the slot against FS:0 before reading
 any full TCB fields. pthread_self and get/setspecific require no registry lock or

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Only fresh demo images use this run script. Restore the packaged script
+# before serving so a runit restart never re-approves a revoked profile.
+set -eu
+exec 2>&1
+chown 9:9 /etc/ssh/ssh_host_ed25519_key
+for name in sshd-auth sshd-session sshd; do
+    staged=$(capctl stage-package "$name" openssh)
+    read -r profile entry active candidate <<END
+$staged
+END
+    test "$profile" = "$name"
+    generation=${candidate#candidate=}
+    case "$generation" in ''|0|*[!0-9]*) exit 1 ;; esac
+    capctl approve "$name" "$generation"
+done
+mv ./run.packaged ./run
+exec ./run

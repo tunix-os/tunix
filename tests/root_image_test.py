@@ -206,3 +206,23 @@ with tempfile.TemporaryDirectory() as name:
             raise AssertionError('published unchecked image')
     assert image.read_bytes() == old
 print('PASS: recovery superset, missing-binary detection and atomic fresh replacement')
+
+# Replacing the disposable disk must preserve the host's known_hosts entry.
+with tempfile.TemporaryDirectory() as name:
+    directory = Path(name)
+    keys = []
+    for attempt in range(2):
+        tree = directory / str(attempt)
+        service = tree / 'etc/sv/sshd'
+        service.mkdir(parents=True)
+        (service / 'run').write_text('exec profile-run sshd\n')
+        (service / 'down').touch()
+        (tree / 'etc/ssh').mkdir()
+        module.enable_demo_sshd(tree, directory / 'root.img', tree)
+        key = tree / 'etc/ssh/ssh_host_ed25519_key'
+        assert key.stat().st_mode & 0o777 == 0o600
+        assert not (service / 'down').exists()
+        assert (service / 'run.packaged').read_text() == 'exec profile-run sshd\n'
+        keys.append(key.with_suffix('.pub').read_bytes())
+    assert keys[0] == keys[1] and keys[0].startswith(b'ssh-ed25519 ')
+print('PASS: fresh demo roots retain their SSH host identity')

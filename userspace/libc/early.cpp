@@ -42,7 +42,7 @@ void copy_bytes(void* output, const void* input, size_t bytes) {
 }
 }
 
-extern "C" void __tunix_early_start(uintptr_t* stack) {
+extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_t* stack) {
     using namespace tunix::loader;
     auto* aux = stack + stack[0] + 2;
     while (*aux)
@@ -67,6 +67,9 @@ extern "C" void __tunix_early_start(uintptr_t* stack) {
         if (aux[0] == tunix::tls::auxiliary)
             tls = reinterpret_cast<tunix::tls::Layout*>(aux[1]);
     }
+    // SDK ports may use GCC's FS-relative protector. Bootstrap and managed
+    // TLS must agree across the switch performed by __tunix_thread_startup.
+    asm volatile("movq %0, %%fs:0x28" : : "r"(__stack_chk_guard) : "memory");
     if (!encoded)
         return;
     object.base = encoded - 1;

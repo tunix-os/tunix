@@ -15,9 +15,10 @@ struct Control {
     uint32_t version = TUNIX_PTHREAD_ABI_VERSION;
     uint32_t bytes = sizeof(Control);
     pthread_t identity = 0;
-    tunix_clock_target clock_target{};
     uint32_t clock_ready = 0;
     uint32_t kernel_tid = 0; // Kernel clears only after retirement and shadow cleanup.
+    uintptr_t stack_guard = 0; // GCC x86-64 TLS guard, inherited across fork.
+    tunix_clock_target clock_target{};
     Life life = Life::preparing;
     Reclaimer reclaimer = Reclaimer::joinable;
     uint32_t references = 1;
@@ -47,6 +48,7 @@ struct Control {
     } specific[128]{};
 };
 
+static_assert(offsetof(Control, stack_guard) == 0x28);
 static_assert(offsetof(Control, prefix) == 0);
 static_assert(offsetof(Control, kernel_tid) % alignof(uint32_t) == 0);
 /** Mark a syscall or return a negative errno before it starts. The caller

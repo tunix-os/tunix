@@ -140,7 +140,10 @@ inventory, including every native program, BusyBox alias and library. ACPI/PCIe 
 and signed terminal/NIC services remain enabled. Demo defaults to QEMU NAT and
 acquires its address, gateway and DNS using DHCPv4. `DEMO_DHCP=0` selects the
 static IPv4 NAT policy. Fresh NAT roots also enable IPv6 router discovery and
-SLAAC. `QEMU_NETWORK=isolated` selects the isolated hub.
+SLAAC. After creating a guest account with `useradd -m alice` and `passwd alice`,
+connect from the host with `ssh -p 2222 alice@127.0.0.1`. See the
+[demo SSH setup](docs/openssh.md#from-the-host-into-a-demo-vm) for port and host-key settings.
+`QEMU_NETWORK=isolated` selects the isolated hub.
 Boot self-tests, scheduler debug
 checks, benchmarks, and the root mutation fixture are disabled; normal info/error
 logs and runtime safety checks remain. Focus the QEMU window to type commands.

@@ -78,6 +78,9 @@ ifeq ($(QEMU_NETWORK),isolated)
 QEMU_NETDEV := hubport,id=wire,hubid=0
 else ifeq ($(QEMU_NETWORK),user)
 QEMU_NETDEV := user,id=wire,net=10.0.2.0/24,dhcpstart=10.0.2.15
+ifneq ($(strip $(QEMU_SSH_PORT)),)
+QEMU_NETDEV := $(QEMU_NETDEV),hostfwd=tcp:127.0.0.1:$(QEMU_SSH_PORT)-:22
+endif
 else
 $(error QEMU_NETWORK must be isolated or user)
 endif
@@ -109,12 +112,13 @@ ROOT_IMAGE_ACTION ?= create
 ROOT_LOGIN_POLICY ?= firstboot
 ROOT_NETWORK_DHCP ?= 0
 ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),$(if $(filter 1,$(ROOT_NETWORK_DHCP)),user-dhcp,user),isolated)
+ROOT_SSH_OPTION = $(if $(and $(filter demo,$(ROOT_LOGIN_POLICY)),$(filter user user-dhcp,$(ROOT_NETWORK_PROFILE)),$(strip $(QEMU_SSH_PORT))),--demo-sshd)
 ROOT_SIZE_MB ?= 16384
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -170,6 +174,7 @@ test-keyboard-uefi: check-qemu disk-uefi
 # on every launch; ordinary root-image/run still preserve their existing disk.
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
 DEMO_DHCP ?= 1
+DEMO_SSH_PORT ?= 2222
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
 DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
@@ -179,7 +184,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
+	  QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
 
 # Match demo's image selection, rather than the separate ROOT_IMAGE default.
 .PHONY: demo-check demo-repair

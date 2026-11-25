@@ -5,6 +5,7 @@
 #include <unistd.h>
 #if TUNIX_SELF_TESTS
 extern "C" size_t __tunix_thread_storage(int);
+extern "C" uintptr_t __stack_chk_guard;
 
 namespace {
 void check(bool ok, const char* message) {
@@ -32,7 +33,14 @@ void destructor(void* value) {
               "destructor repopulation");
 }
 
+uintptr_t tls_stack_guard() {
+    uintptr_t guard;
+    asm volatile("movq %%fs:0x28, %0" : "=r"(guard));
+    return guard;
+}
+
 void* run(void* value) {
+    check(tls_stack_guard() == __stack_chk_guard, "pthread stack protector guard");
     check(initialized == 0x123456789abcdef0ull, "fresh initialized TLS");
     check(!(uintptr_t(&initialized) & 63), "TLS alignment");
     for (auto b : zeroed)
@@ -234,9 +242,12 @@ void realtime_scheduling_tests() {
 }
 
 extern "C" void pthread_tests() {
+    const auto guard_before_fork = tls_stack_guard();
+    check(guard_before_fork == __stack_chk_guard, "main thread stack protector guard");
     const auto process = fork();
     check(process >= 0, "test fork");
     if (!process) {
+        check(tls_stack_guard() == guard_before_fork, "fork preserves protected frames");
         check(pthread_self() != 0, "fork survivor registration");
         affinity_test::run();
         // Exercise every failing step before the first worker is published.
