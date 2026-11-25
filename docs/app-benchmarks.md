@@ -2,8 +2,10 @@
 
 Run `make -j32 benchmark-apps` on the Ryzen 9950X. The target stages cached
 tpkgs in `build/app-bench` and boots a disposable 8 GiB KVM guest with
-production LTO and two vCPUs by default. It requires a qualified common TSC and records
-QEMU affinity before and after measurement. The defaults place the vCPUs on
+production LTO and two vCPUs by default. Before measuring, it requires a
+qualified common TSC and a successful userspace probe of the selected
+`QEMU_WAIT` backend. It records QEMU affinity before and after measurement.
+The defaults place the vCPUs on
 separate physical cores in one LLC. Use `USERLAND_BENCH_VCPUS` and
 `USERLAND_BENCH_HELPERS` to match another host or to compare split LLCs and
 SMT siblings. `APP_BENCH_SAMPLES` defaults to three. The guest serial,
@@ -61,6 +63,9 @@ two-worker cases also measure scheduling, contention and topology. Keep
 these comparisons separate from storage and IPC benchmarks.
 
 ### First Ryzen 9950X baseline
+
+The historical Ryzen results below used the software wait fallback. The
+benchmark launcher added MWAITX passthrough and qualification after those runs.
 
 Medians of three sequential samples on host CPUs 1 and 2. The Tunix guest
 used QEMU/KVM and the native Linux reference used GCC 15.2 and the same

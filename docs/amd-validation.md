@@ -17,10 +17,10 @@ explicit masking, and blocks live migration even with invariant TSC masked.
 TCG cannot provide this native path. The policy test exercises positive exposure,
 masking, disabled cpu-pm, migratable profiles and actual migration refusal.
 
-`make run` now defaults to `QEMU_WAIT=auto`: the MWAITX launch profile on this
-supporting host/fork, otherwise WAITPKG. This chooses launch options, not a claim
-that the instruction executed. Kernel and libc qualification remain authoritative.
-The explicit profiles and `QEMU_WAIT=none` remain available.
+`make run` and the benchmark runners default to `QEMU_WAIT=auto`, selecting
+MWAITX on this host and WAITPKG on hosts without MWAITX. QEMU requires the
+selected feature at startup. Benchmark runs also check the guest's execution
+qualification. Explicit feature masking belongs to the dedicated regression tests.
 
 Passed functional checks include:
 
@@ -144,9 +144,9 @@ not unrelated host interrupts or execution. Require common-TSC/CPL3 qualificatio
 and actual MWAITX attempts for every required-backend run.
 
 ```sh
-make -j2 benchmark-userspace USER_TEST_CPU_PM=1 SYNC_BENCH_REQUIRE_BACKEND=mwaitx \
+make -j2 benchmark-userspace QEMU_WAIT=mwaitx \
   SYNC_BENCH_VCPU_CPUS=1,2 SYNC_BENCH_HELPER_CPUS=0,8,16,24
-make -j2 benchmark-service USER_TEST_CPU_PM=1 SERVICE_BENCH_REQUIRE_BACKEND=mwaitx \
+make -j2 benchmark-service QEMU_WAIT=mwaitx \
   SERVICE_BENCH_VCPU_CPUS=1,2 SERVICE_BENCH_HELPER_CPUS=0,8,16,24
 ```
 

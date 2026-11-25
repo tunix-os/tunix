@@ -15,11 +15,15 @@ from terminal_fixture import Keyboard, has_shell_prompt
 
 def configure_topology(command, pins):
     rows = {row['cpu']: row for row in host_topology()}
-    if len(pins) != 2 or pins[1] in rows[pins[0]]['siblings']:
+    threads = 2 if len(pins) == 4 else 1
+    if len(pins) != 2 * threads or pins[threads] in rows[pins[0]]['siblings']:
         raise ValueError('interactive benchmark needs two distinct physical cores')
-    same = pins[1] in rows[pins[0]]['llc_cpus']
-    command[command.index('-smp') + 1] = ('2,sockets=1,cores=2,threads=1' if same else
-                                           '2,sockets=2,cores=1,threads=1')
+    if threads == 2 and any(set(pins[i:i+2]) != set(rows[pins[i]]['siblings']) for i in (0, 2)):
+        raise ValueError('four-vCPU interactive placement needs two ordered SMT sibling pairs')
+    same = pins[threads] in rows[pins[0]]['llc_cpus']
+    sockets = 1 if same else 2
+    command[command.index('-smp') + 1] = (
+        f'{len(pins)},sockets={sockets},cores={2 // sockets},threads={threads}')
     if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
         command[command.index('-cpu') + 1] += ',topoext=on'
 
@@ -58,23 +62,23 @@ def read_physical(qtest, ranges):
             return results
 
 
-def snapshot(qmp, qtest, kernel):
+def snapshot(qmp, qtest, kernel, cpus):
     layout = addresses(kernel)
     qmp_commands(qmp, [('stop', {})])
     try:
-        rows = read_physical(qtest, [(base, 2*stride) for base, stride in layout.values()])
+        rows = read_physical(qtest, [(base, cpus * stride) for base, stride in layout.values()])
         return dict(zip(layout, rows))
     finally:
         qmp_commands(qmp, [('cont', {})])
 
 
-def key_cursors(qtest, kernel):
-    # No input is injected until both cursors have been read. These aligned
+def key_cursors(qtest, kernel, cpus):
+    # No input is injected until all cursors have been read. These aligned
     # single-writer counters need no simultaneous snapshot. Stopping vCPUs
     # here would distort the first keystrokes under CPU competition.
     base, stride = addresses(kernel)['interactive_trace']
     return [struct.unpack('<Q', value)[0] for value in
-            read_physical(qtest, [(base, 8), (base + stride, 8)])]
+            read_physical(qtest, [(base + cpu * stride, 8) for cpu in range(cpus)])]
 
 
 def input_chains(cursors, trace):
@@ -100,10 +104,12 @@ def input_chains(cursors, trace):
 
 
 def profile(before, after):
-    delta = [v-u for u, v in zip(struct.unpack('<16Q', before['wake_placement']),
-                                 struct.unpack('<16Q', after['wake_placement']))]
+    placement = before['wake_placement']
+    cpus = len(placement) // 64
+    delta = [v-u for (u,), (v,) in zip(struct.iter_unpack('<Q', placement),
+                                       struct.iter_unpack('<Q', after['wake_placement']), strict=True)]
     rows, cursors = [], []
-    for cpu in range(2):
+    for cpu in range(cpus):
         offset = cpu * 11072
         old = struct.unpack_from('<99Q', before['interactive_trace'], offset)
         new = struct.unpack_from('<99Q', after['interactive_trace'], offset)
@@ -152,11 +158,11 @@ def guest_command(qmp, serial, line, expected):
     raise RuntimeError('scheduler command timeout: ' + text[-800:])
 
 
-def key_echo(qmp, serial, qtest, kernel, tracing):
+def key_echo(qmp, serial, qtest, kernel, tracing, cpus):
     start = serial.stat().st_size
     type_command(qmp, '/bin/sched-interactive echo')
     wait_for(serial, start, b'echo probe ready')
-    previous = key_cursors(qtest, kernel) if tracing else None
+    previous = key_cursors(qtest, kernel, cpus) if tracing else None
     times = []
     for i in range(32):
         key = 'x' if i % 2 else 'z'
@@ -166,7 +172,7 @@ def key_echo(qmp, serial, qtest, kernel, tracing):
         wait_for(serial, start, key.encode())
         times.append(time.monotonic_ns() - begin)
         time.sleep(.015)
-    details = (dict(input_chains=input_chains(previous, snapshot(qmp, qtest, kernel)['interactive_trace']))
+    details = (dict(input_chains=input_chains(previous, snapshot(qmp, qtest, kernel, cpus)['interactive_trace']))
                if tracing else None)
     Keyboard(qmp).key('ret')
     wait_for(serial, start, b'echo probe passed')
@@ -179,10 +185,12 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
     if 'clock: common source=validated-TSC' not in text:
         raise RuntimeError('scheduler latency requires qualified common TSC')
     host = {r['cpu']: r for r in host_topology()}
-    a, b = affinity['vcpu_cpus']
-    masks = [3, 3] if b in host[a]['llc_cpus'] else [1, 2]
-    for cpu, mask in enumerate(masks):
-        if not re.search(rf'topology: CPU={cpu} .*siblings=0x{1<<cpu:x} LLC=0x{mask:x} .*cache-known=1', text):
+    pins = affinity['vcpu_cpus']
+    cpus = len(pins)
+    for cpu, pin in enumerate(pins):
+        siblings = sum(1 << index for index, peer in enumerate(pins) if peer in host[pin]['siblings'])
+        llc = sum(1 << index for index, peer in enumerate(pins) if peer in host[pin]['llc_cpus'])
+        if not re.search(rf'topology: CPU={cpu} .*siblings=0x{siblings:x} LLC=0x{llc:x} .*cache-known=1', text):
             raise RuntimeError('guest topology differs from pinned host topology')
     kernel = disk.parent.parent / 'kernel/tunix.elf'
     from build_profile import capture
@@ -216,28 +224,31 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
     orders = ((5, 2, 1, 0, -1), (2, 0, -1, 5, 1), (-1, 1, 5, 0, 2))
     if placement_only:
         orders = ((1, -1), (-1, 1), (1, -1))
+        if cpus == 4:
+            orders = ((1, -1, -2), (-2, 1, -1), (-1, -2, 1))
     for order in orders:
         for ms in order:
-            ns = abs(ms or 5) * 1000000
+            ns = (1 if ms < 0 else ms or 5) * 1000000
+            idle_wake = -ms if ms < 0 else 0
             for key, value in [('request_ns', ns), ('short_bursts', int(ms == 0)),
-                               ('idle_wake', int(ms < 0))]:
+                               ('idle_wake', idle_wake)]:
                 name = 'kern.sched.' + key
                 guest_command(qmp, serial, f'sysctl {name}={value}', f'{name} = {value}')
             before = verify_affinity(process, affinity)
             details, rows = None, []
             if not keys_only:
-                previous = snapshot(qmp, qtest, kernel) if tracing else None
+                previous = snapshot(qmp, qtest, kernel, cpus) if tracing else None
                 text = guest_command(qmp, serial, '/bin/sched-interactive', 'scheduler interactive probe passed')
                 rows = [line.strip() for line in text.splitlines() if line.startswith('sched-')]
                 if len(rows) != 40:
                     raise RuntimeError('incomplete scheduler probe: ' + text)
-                details = profile(previous, snapshot(qmp, qtest, kernel)) if tracing else None
-            echo, key_profile = key_echo(qmp, serial, qtest, kernel, tracing)
+                details = profile(previous, snapshot(qmp, qtest, kernel, cpus)) if tracing else None
+            echo, key_profile = key_echo(qmp, serial, qtest, kernel, tracing, cpus)
             if tracing and len(key_profile['input_chains']) != 32:
                 raise RuntimeError('missing correlated input publications')
             after = verify_affinity(process, affinity)
             records.append(dict(request_ns=ns, adaptive=not ms, before=before, after=after, rows=rows,
-                                idle_wake=ms < 0, profile=details, key_profile=key_profile, key_echo_ns=echo))
+                                idle_wake=idle_wake, profile=details, key_profile=key_profile, key_echo_ns=echo))
             (output / 'scheduler.json').write_text(json.dumps(records, indent=2))
 
 

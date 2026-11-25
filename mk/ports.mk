@@ -114,7 +114,7 @@ test-vim test-vim-uefi: sdk
 .PHONY: test-https test-https-uefi
 test-https test-https-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave6-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark) $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm)
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark)
 
 .PHONY: benchmark-https
 benchmark-https:

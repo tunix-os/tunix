@@ -22,10 +22,12 @@ def main():
     parser.add_argument('--vcpu-cpus', help='ordered host CPU assignment')
     parser.add_argument('--helper-cpus', help='host CPU assignment for QEMU helpers')
     args = parser.parse_args()
+    if args.cpus < 2:
+        parser.error('native wait benchmarking requires at least two guest CPUs')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output/'results.json').unlink(missing_ok=True)
     command = [sys.executable, str(ROOT / 'tools/smoke.py'), '--disk', str(args.disk),
-               '--accel', 'kvm', '--cpu', 'host,migratable=off', '--cpu-pm',
+               '--accel', 'kvm', '--cpu', 'host,migratable=off', '--native-wait',
                '--cpus', str(args.cpus), '--timeout', '240',
                '--expect', 'userspace: IPC benchmarks passed']
     if args.topology:
@@ -49,7 +51,7 @@ def main():
         fields = dict(item.split('=', 1) for item in line.split()[1:])
         key = (fields.pop('transport'), fields.pop('domain'), int(fields.pop('bytes')))
         groups[key].append({k: int(v) for k, v in fields.items()})
-    if len(groups) != 41:
+    if len(groups) != 25:
         raise SystemExit('missing IPC workloads')
     rows = []
     for (transport, domain, size), samples in groups.items():
@@ -65,7 +67,7 @@ def main():
         fields = dict(item.split('=', 1) for item in line.split()[1:])
         key = (fields.pop('transport'), int(fields.pop('bytes')))
         throughput_groups[key].append({k: int(v) for k, v in fields.items()})
-    if len(throughput_groups) != 6:
+    if len(throughput_groups) != 4:
         raise SystemExit('missing throughput workloads')
     throughput = []
     for (transport, size), samples in throughput_groups.items():

@@ -11,7 +11,7 @@ import time
 from qemu_affinity import (Qmp, cpu_list, host_topology, pin_helpers, pin_vcpus,
                            validate_pins, verify_affinity)
 import uefi
-from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
+from qemu_platform import GUEST_MEMORY_MIB, iommu_flags, native_wait_args, native_wait_profile
 
 EXPECTED = b"tunix: interrupt and kthread bring-up complete"
 SGR = re.compile(rb"\x1b\[[0-9;]*m")
@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--cpu", default="host,migratable=off")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="kvm")
     parser.add_argument("--cpu-pm", action="store_true", help="enable KVM native monitor waits (QEMU cpu-pm)")
+    parser.add_argument("--native-wait", nargs="?", const="auto", choices=("auto", "mwaitx", "waitpkg"),
+                        help="require native wait execution in the guest (default profile from QEMU_WAIT)")
     parser.add_argument("--cpus", type=int, default=1)
     parser.add_argument("--topology", help="QEMU -smp topology, e.g. 6,sockets=2,cores=3,threads=1")
     parser.add_argument("--vcpu-cpus", help="ordered host CPU list, one singleton affinity per vCPU")
@@ -53,6 +55,16 @@ def main():
         parser.error("cpus must be positive")
     if args.cpu_pm and args.accel != "kvm":
         parser.error("--cpu-pm requires --accel kvm")
+    cpu_args = ['-cpu', args.cpu]
+    if args.native_wait:
+        if args.accel != 'kvm' or args.cpu_pm:
+            parser.error('--native-wait selects CPU power management and requires KVM')
+        try:
+            profile = native_wait_profile(None if args.native_wait == 'auto' else args.native_wait)
+            cpu_args = native_wait_args(args.cpu, profile)
+        except ValueError as error:
+            parser.error(str(error))
+        args.require.append(f'init: native wait backend={profile}')
     pinned = args.vcpu_cpus is not None
     if bool(args.pin_checkpoint) != bool(args.pin_measurement_start) or (args.pin_checkpoint and not pinned):
         parser.error('checkpoint requires pinning and both checkpoint/measurement-start markers')
@@ -93,7 +105,7 @@ def main():
             command = [*prefix,
                 args.qemu, "-machine", args.machine, "-accel", args.accel, "-m", args.memory,
                 "-smp", args.topology or str(args.cpus),
-                "-cpu", args.cpu,
+                *cpu_args,
                 "-drive", f"file={args.disk.resolve()},format=raw,if=ide,index=0",
                 "-boot", "c", "-display", "none", "-monitor", "none",
                 "-serial", f"file:{serial}", "-nic", "none", "-snapshot",

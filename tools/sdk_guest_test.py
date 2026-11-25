@@ -47,7 +47,6 @@ def main():
     parser.add_argument('--https-tools', action='store_true')
     parser.add_argument('--https-internet', action='store_true')
     parser.add_argument('--https-benchmark', action='store_true')
-    parser.add_argument('--https-cpu-pm', action='store_true')
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
@@ -189,7 +188,6 @@ def main():
                     '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus,
                     *(['--https-benchmark'] if args.https_benchmark else []),
                     *(['--https-internet'] if args.https_internet else []),
-                    *(['--https-cpu-pm'] if args.https_cpu_pm else []),
                     '--executables', str(vm / 'userspace'), '--disk',
                     str(vm / ('images/tunix-uefi.img' if args.uefi else 'images/tunix.img')),
                     '--output', str(vm / ('https-benchmark-results' if args.https_benchmark else

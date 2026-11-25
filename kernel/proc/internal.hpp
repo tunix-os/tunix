@@ -59,6 +59,7 @@ struct Thread {
     unsigned fair_cpu = 0;
     int64_t fair_lag = 0;
     bool fair_lease = false;
+    uint64_t smt_wake_after = 0; ///< Thread lock. Earliest repeat SMT wake migration.
 #if TUNIX_SCHED_LLC_ASSIST
     bool fair_linked = false, fair_mobile = false; // Owning queue lock.
     uint64_t balance_after = 0;                    // Ready queue or detached Thread ownership.

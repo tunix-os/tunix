@@ -137,12 +137,13 @@ parallelism on the N100), with
 `SERVICE_TEST_WAIT=waitpkg USER_TEST_CPU_PM=0` on the N100 or
 `SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1` on the 9950X.
 Keep two guest CPUs: one-CPU guests park.
-Required-backend runs must pass common-TSC/CPL3 qualification and record actual
-hardware-helper attempts with no PAUSE fallback. Benchmarks need the same gates
-plus verified affinity. On the N100 set `SERVICE_BENCH_REQUIRE_BACKEND=waitpkg
-USER_TEST_CPU_PM=0 SERVICE_BENCH_HELPER_CPUS=0,3`; on the 9950X set
-`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1
-SERVICE_BENCH_HELPER_CPUS=0,8,16,24`.
+Required-backend service runs must pass common-TSC/CPL3 qualification and record
+actual hardware-helper attempts with no PAUSE fallback. Benchmarks require native
+wait qualification and verified affinity where the fixture pins vCPUs. Calls in
+explicit hardware wait samples must exercise the selected backend. Benchmarks
+default to the same host-derived hardware
+profile as normal launches. Use `SERVICE_BENCH_HELPER_CPUS=0,3` on the N100
+and `SERVICE_BENCH_HELPER_CPUS=0,8,16,24` on the 9950X.
 See `docs/intel-validation.md`, `docs/amd-validation.md` and
 `docs/synchronization.md` for qualification and limits.
 Before physical N100 bring-up, read `docs/n100-hardware.md`: the board survey
@@ -620,12 +621,12 @@ GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 
 `make run` (alias `make qemu`), `make run-headless`, and `make debug` default to
 `-cpu host,migratable=off -accel kvm`. They intentionally do not silently fall back to TCG.
-Interactive targets default to `QEMU_WAIT=auto`: native AMD MWAITX with
-`cpu-pm=on`, otherwise the WAITPKG profile with `cpu-pm=off`;
-`QEMU_WAIT=none` masks user wait extensions. Masks for the fork-only `mwaitx`
-property are emitted only when QEMU recognizes it. The explicit `mwaitx` profile requires the maintained fork and actual host support.
-No profile forces unsupported features; libc AUTO uses qualified hardware waits.
-Test/benchmark opt-ins are independent. Interactive QEMU defaults to four CPUs
+Interactive and benchmark targets default to `QEMU_WAIT=auto`, which selects
+native AMD MWAITX with `cpu-pm=on` or WAITPKG with `cpu-pm=off`. Explicit
+`mwaitx` and `waitpkg` profiles require the selected feature at QEMU startup.
+Init reports its qualified libc backend and benchmarks reject unavailable
+execution. Dedicated regression fixtures retain explicit CPU masking. Interactive
+QEMU defaults to four CPUs
 and 8192 MiB RAM; benchmark targets default to two CPUs. Use `QEMU_CPUS=4` for functional SMP and
 `QEMU_MEMORY=16G` for additional high-memory coverage. Use at least 8 GiB for
 representative guests; reserve smaller sizes for explicit pressure fixtures. Ctrl-a x exits terminal QEMU.
@@ -692,9 +693,8 @@ helpers to 0/3; `SERVICE_BENCH_VCPU_CPUS`, `SERVICE_BENCH_HELPER_CPUS` and
 `SERVICE_BENCH_OUTPUT` override placement/output. Runs must remain sequential
 without concurrent builds or stress. The runner requires common-TSC/CPL3
 qualification, verified affinity and actual worker hardware attempts in each
-required-backend sample. `SERVICE_BENCH_REQUIRE_BACKEND=waitpkg` is the N100
-default; supporting AMD uses `mwaitx USER_TEST_CPU_PM=1` with compatible QEMU.
-PARK, AUTO and the required backend are interleaved in one run. Preserve raw
+required-backend sample. WAITPKG is the N100 default and MWAITX is the 9950X
+default. AUTO and the required backend are interleaved in one run. Preserve raw
 serial, JSON, source/image hashes and affinity reports under BUILD_DIR. Read
 docs/service-benchmark.md before interpreting latency, guest scheduled time,
 transport counts or configured pool sizes. `test-service-benchmark-runner`
@@ -1340,8 +1340,8 @@ mode after fork, and clear the entry on committed exec. `test-userspace` checks
 CPU-bound delivery, mode transitions, cleanup, self-cancel and fork.
 
 `make test-thread-runtime` runs the functional matrix sequentially (1/4/16 CPUs,
-forced xstate, CET and production). `USER_TEST_CPU_PM=1` opts userspace tests and
-benchmarks into native waits. Stage-6 per-thread execution telemetry and runtime
+forced xstate, CET and production). Userspace tests select CPU-PM for the active
+hardware profile by default and can override it in negative cases. Per-thread execution telemetry and runtime
 mapping/thread high-water snapshots compile only with SELF_TESTS or PERF_TESTS;
 production returns ENOTSUP for TU_ARCH_THREAD_STATS. Do not conflate guest scheduled
 wall time with host CPU residency, or mapped virtual bytes with RSS. The benchmark
@@ -3049,7 +3049,7 @@ Trust-store updates are pinned, reviewed source changes, not build-time refreshe
 Run test-https[-uefi] sequentially, include IPv4/IPv6 native DNS and transfers,
 and use HTTPS_INTERNET=1 for explicit external/default-CA checks. `benchmark-https`
 uses production LTO, two pinned guest vCPUs and helper placement appropriate for
-the current host; USER_TEST_CPU_PM=1 enables the 9950X MWAITX backend. Run no
+the current host. It requires the guest's native wait qualification. Run no
 concurrent builds/stress. Compare HTTPS with plain HTTP and record Linux client
 versions/placement; bare-host loopback is not equivalent to an emulated-NIC VM.
 

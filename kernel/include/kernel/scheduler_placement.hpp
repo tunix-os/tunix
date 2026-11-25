@@ -92,6 +92,16 @@ bool prefer_idle_core(unsigned candidate, unsigned selected, uint64_t llc, Empty
            empty(candidate) && !empty(selected);
 }
 
+template <typename Busy>
+bool any_cpu_busy(uint64_t cpus, Busy busy) {
+    while (cpus) {
+        if (busy(unsigned(__builtin_ctzll(cpus))))
+            return true;
+        cpus &= cpus - 1;
+    }
+    return false;
+}
+
 // Candidate CPUs are already restricted to the online, allowed LLC peers of
 // an off-stack waiter. Check the whole SMT core, including disallowed siblings.
 template <typename Siblings, typename Busy>
@@ -100,10 +110,7 @@ unsigned idle_peer_core(uint64_t candidates, Siblings siblings_of, Busy busy) {
         const unsigned cpu = __builtin_ctzll(candidates);
         const auto siblings = siblings_of(cpu);
         candidates &= ~(siblings | (uint64_t(1) << cpu));
-        auto remaining = siblings;
-        while (remaining && !busy(unsigned(__builtin_ctzll(remaining))))
-            remaining &= remaining - 1;
-        if (siblings && !remaining)
+        if (siblings && !any_cpu_busy(siblings, busy))
             return cpu;
     }
     return UINT32_MAX;

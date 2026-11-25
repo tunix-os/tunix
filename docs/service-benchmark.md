@@ -24,14 +24,14 @@ processes/interrupts or eliminate frequency and scheduling variation. Keep runs
 sequential with no concurrent builds/stress. Use `SERVICE_BENCH_VCPU_CPUS` and
 `SERVICE_BENCH_HELPER_CPUS` only when the host topology requires different cores.
 
-The required backend defaults to WAITPKG. A qualified common TSC, CPL3 usable bit
+The required backend defaults to the host's native wait profile. A qualified common TSC, CPL3 usable bit
 and nonzero worker hardware-helper attempts with no participant PAUSE fallback are
-required for every explicit hardware sample. PARK must have no brief-wait attempts.
+required for every explicit hardware sample.
 The script rejects missing/duplicate samples, wrong workload geometry, malformed
 latencies, absent mixed-load progress and unexpected steady-state record-byte
 counts. A host test exercises these rejection paths. Unavailable hardware cannot
-produce a successful comparison. Supporting AMD uses
-`SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1`; the maintained fork supplies guarded native MWAITX passthrough. On the 9950X
+produce a successful comparison. The maintained QEMU fork supplies guarded
+native MWAITX passthrough on supported AMD hosts. On the 9950X
 set helpers to `0,8,16,24`; see [AMD validation](amd-validation.md) for placement
 and measured results.
 
@@ -44,7 +44,7 @@ BUILD_DIR and is not committed.
 ## Workloads and interpretation
 
 Each of five samples creates a fresh service and connection, warms 32 requests,
-then measures 128 transforms. AUTO, PARK and the qualified hardware backend are
+then measures 128 transforms. AUTO and the qualified hardware backend are
 interleaved with transport order rotated between samples. Isolated cases compare
 64- and 1024-byte copied/shared payloads at outstanding depths 1 and 8, plus a
 65536-byte shared case at both depths. Shared pools negotiate the tested payload

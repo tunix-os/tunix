@@ -219,7 +219,7 @@ def main():
     if 'AuthenticAMD' in cpuinfo:
         cpu += ',topoext=on'
     command = [sys.executable, str(ROOT/'tools/smoke.py'), '--disk', str(args.disk),
-               '--accel', 'kvm', '--cpu', cpu, '--cpu-pm', '--cpus', str(args.cpus),
+               '--accel', 'kvm', '--cpu', cpu, '--native-wait', '--cpus', str(args.cpus),
                '--topology', args.topology, '--vcpu-cpus', args.vcpu_cpus,
                '--helper-cpus', args.helper_cpus, '--affinity-report', str(args.output/'affinity.json'),
                '--pin-checkpoint', 'sched-bench: placement checkpoint',

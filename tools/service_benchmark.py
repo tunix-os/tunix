@@ -45,20 +45,16 @@ def parse(output, required):
         if mode == required and (row['worker_hardware'] <= 0 or any(
                 row[who + '_pauses'] for who in ('client', 'worker', 'dispatcher', 'busy'))):
             raise ValueError('hardware sample lacks worker execution or fell back to PAUSE')
-        if mode == 'park' and any(row[who + '_' + counter]
-                                  for who in ('client', 'worker', 'dispatcher', 'busy')
-                                  for counter in ('hardware', 'pauses')):
-            raise ValueError('PARK sample used a brief wait')
         if case == 'mixed' and (row['busy_measured_requests'] <= 0 or row['compute_batches'] <= 0):
             raise ValueError('mixed workload lacks overlapping progress')
         groups[(mode, transport, row['bytes'], row['depth'], case)].append(row)
     expected = {(mode, transport, size, depth, 'isolated')
-                for mode in ('auto', 'park', required)
+                for mode in ('auto', required)
                 for transport in ('copied', 'shared')
                 for size in (64, 1024, 65536) if transport == 'shared' or size <= 1024
                 for depth in (1, 8)}
     expected |= {(mode, transport, 1024, 1, 'mixed')
-                 for mode in ('auto', 'park', required) for transport in ('copied', 'shared')}
+                 for mode in ('auto', required) for transport in ('copied', 'shared')}
     if set(groups) != expected:
         raise ValueError('missing or unexpected workloads')
     rows = []
@@ -123,20 +119,23 @@ def parse_dependency(output, required):
 
 
 def main():
+    from qemu_platform import native_wait_profile
+
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vcpu-cpus', default='1,2')
     parser.add_argument('--helper-cpus', default='0,3')
-    parser.add_argument('--require-backend', choices=('waitpkg', 'mwaitx'), default='waitpkg')
+    parser.add_argument('--require-backend', choices=('waitpkg', 'mwaitx'))
     parser.add_argument('--cpu', default='host,migratable=off')
-    parser.add_argument('--cpu-pm', action='store_true')
     parser.add_argument('--dependency', action='store_true')
     args = parser.parse_args()
+    args.require_backend = native_wait_profile(args.require_backend)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'results.json').unlink(missing_ok=True)
     command = [sys.executable, str(ROOT / 'tools/smoke.py'), '--disk', str(args.disk),
                '--accel', 'kvm', '--cpu', args.cpu, '--cpus', '2', '--timeout', '240',
+               '--native-wait', args.require_backend,
                '--expect', 'userspace: service benchmarks passed',
                '--expect-any', 'service-bench: FAILED',
                '--require', 'userspace: service benchmarks passed',
@@ -150,8 +149,6 @@ def main():
                         'service-bench: placement checkpoint': 'dependency-bench: placement checkpoint',
                         'service-bench-config': 'dependency-bench-config'}
         command = [replacements.get(part, part) for part in command]
-    if args.cpu_pm:
-        command.append('--cpu-pm')
     source_paths = subprocess.check_output(
         ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=ROOT
     ).decode().split('\0')

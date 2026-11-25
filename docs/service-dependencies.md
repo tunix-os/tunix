@@ -146,7 +146,7 @@ analysis is still needed before changing scheduler handoff policy.
 On the 9950X, run sequentially without concurrent builds or stress:
 
 ```sh
-make -j32 benchmark-dependency SERVICE_BENCH_REQUIRE_BACKEND=mwaitx USER_TEST_CPU_PM=1 \
+make -j32 benchmark-dependency QEMU_WAIT=mwaitx \
   SERVICE_BENCH_HELPER_CPUS=0,8,16,24 DEPENDENCY_BENCH_OUTPUT=build/dependency-screen/new-run
 ```
 

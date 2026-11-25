@@ -24,26 +24,24 @@ QEMU_CPUS ?= 4
 QEMU_FLAGS ?=
 GDB_PORT ?= 1234
 
-# Interactive native-wait profile. Only mask unwanted features: host/KVM
-# enumeration and libc's CPL3 probe still decide whether execution is usable.
-QEMU_WAIT ?= auto
-# Select a native launch profile; the emulator and libc still qualify execution.
-# Keep old/local binaries usable during bootstrap without unknown properties.
-QEMU_MWAITX_MASK := $(shell "$(QEMU)" -cpu help 2>/dev/null | grep -qw mwaitx && printf ',mwaitx=off')
+# Normal KVM launches require a native wait instruction. QEMU rejects a requested
+# feature it cannot expose, and libc separately qualifies execution in ring 3.
+export QEMU_WAIT ?= auto
 QEMU_HOST_MWAITX := $(shell grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | grep -qw mwaitx && printf yes)
-QEMU_NATIVE_WAIT := $(if $(and $(QEMU_MWAITX_MASK),$(QEMU_HOST_MWAITX)),mwaitx,waitpkg)
-QEMU_WAIT_PROFILE := $(if $(filter auto,$(QEMU_WAIT)),$(QEMU_NATIVE_WAIT),$(QEMU_WAIT))
+QEMU_NATIVE_WAIT := $(if $(QEMU_HOST_MWAITX),mwaitx,waitpkg)
+ifeq ($(QEMU_WAIT),auto)
+QEMU_WAIT_PROFILE := $(QEMU_NATIVE_WAIT)
+else
+QEMU_WAIT_PROFILE := $(QEMU_WAIT)
+endif
 ifeq ($(QEMU_WAIT_PROFILE),mwaitx)
-QEMU_WAIT_CPU := ,waitpkg=off
+QEMU_WAIT_CPU := ,mwaitx=on,waitpkg=off,enforce=on
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=on
 else ifeq ($(QEMU_WAIT_PROFILE),waitpkg)
-QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK)
-QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
-else ifeq ($(QEMU_WAIT_PROFILE),none)
-QEMU_WAIT_CPU := $(QEMU_MWAITX_MASK),waitpkg=off
+QEMU_WAIT_CPU := ,mwaitx=off,waitpkg=on,enforce=on
 QEMU_WAIT_FLAGS := -overcommit cpu-pm=off
 else
-$(error QEMU_WAIT must be auto, mwaitx, waitpkg, or none)
+$(error QEMU_WAIT must be auto, mwaitx, or waitpkg)
 endif
 
 # Normal virtual-platform handoff is explicit and independent of CPU passthrough.
@@ -138,7 +136,7 @@ debug: disk
 
 smoke: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" \
-	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" --native-wait \
 	  --accel "$(QEMU_TEST_ACCEL)" --memory "$(QEMU_MEMORY)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" --timeout 180 --expect '$(if $(filter 1,$(BASH) $(BUSYBOX)),tunix$$ ,keytest: ready>)'
 
 OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
@@ -156,7 +154,7 @@ run-uefi run-uefi-headless debug-uefi:
 smoke-uefi test-uefi: check-qemu disk-uefi
 	$(PYTHON) tools/smoke.py --disk "$(UEFI_IMAGE)" --uefi \
 	  --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
-	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --machine "$(QEMU_MACHINE_FLAGS)" --iommu "$(QEMU_IOMMU_PROFILE)" --native-wait \
 	  --accel "$(QEMU_TEST_ACCEL)" --cpu "$(QEMU_TEST_CPU)" --cpus "$(QEMU_CPUS)" \
 	  --memory "$(QEMU_MEMORY)" --timeout 180 --expect '$(if $(filter 1,$(BASH) $(BUSYBOX)),tunix$$ ,keytest: ready>)' \
 	  --require 'firmware=UEFI display=RGB'

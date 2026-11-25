@@ -82,8 +82,8 @@ Functional test success alone is not accepted as performance evidence.
 `make benchmark-network NETWORK_OWNERS=2` builds the isolated image and Linux
 peer, then runs the benchmark. `NETWORK_BENCH_VCPU_CPUS`,
 `NETWORK_BENCH_HELPER_CPUS`, `NETWORK_BENCH_BACKEND`, `NETWORK_BENCH_VENDOR` and
-`NETWORK_BENCH_OUTPUT` select host placement/backend/output; `NETWORK_BENCH_WAIT`
-must select the matching guest instruction (3 MWAITX, 4 WAITPKG).
+`NETWORK_BENCH_OUTPUT` select placement, backend and output. The default backend
+comes from `QEMU_WAIT` and selects the same instruction in the guest image.
 
 Equivalent low-level entry points are:
 
@@ -97,9 +97,9 @@ unshare -Urn python3 tools/network_benchmark.py \
 ```
 
 Those CPU numbers apply to the development 9950X. Recheck host topology first;
-use 1/9 for split LLC and 1/17 for SMT there. On the N100 use 1/2, helpers 0/3,
-`NETWORK_BENCH_WAIT=4` and `--require-backend waitpkg`. Current retained results
-are AMD host measurements, not N100 or physical-NIC performance qualification.
+use 1/9 for split LLC and 1/17 for SMT there. On the N100 use 1/2, helpers 0/3
+and `--require-backend waitpkg` when calling the runner directly. The retained
+measurements come from the AMD host with virtual NICs.
 
 ## Tuning controls
 

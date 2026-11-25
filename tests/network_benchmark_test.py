@@ -23,7 +23,7 @@ def fixture():
                     lines.append(f'network-bench {key} operations=256 ns=2000000 p50_ns=300 p99_ns=1000 hardware={mode} pauses=0 direct={mode * 512} client_cpus=3')
                     for role in ('app', 'stack', 'nic0', 'nic1'):
                         lines.append(f'network-bench-cpu role={role} {key} user_ns=10 kernel_ns=5 irq_ns=2 rss_before=4096 rss_after=4096')
-    for kind in ('udp', 'tcp', 'output', 'errors', 'frames'):
+    for kind in ('udp', 'tcp', 'output', 'stream_output', 'errors', 'frames'):
         lines.append(f'network-bench-queues kind={kind} publications=100 pressure=0 peak=8 capacity=32')
     for owner in range(2):
         lines.append(f'network-bench-timers owner={owner} late=0 sum_ns=0 max_ns=0')
@@ -55,6 +55,7 @@ class Evidence(unittest.TestCase):
             source.replace('direct=512', 'direct=0', 1),
             source.replace('client_cpus=3', 'client_cpus=1', 1),
             source.replace('peak=8 capacity=32', 'peak=33 capacity=32', 1),
+            source.replace('kind=stream_output', 'kind=output', 1),
             source.replace('role=nic1 sample=0', 'role=nic0 sample=0', 1),
             source.replace('shared-RX=100', 'shared-RX=0', 1),
             source.replace('drops=0', 'drops=1', 1),

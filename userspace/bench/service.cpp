@@ -301,15 +301,14 @@ extern "C" void service_benchmarks() {
            "samples=%u warmup=%u iterations=%u workers=2 batch=4 header_bytes=80\n",
            info.cpus, (unsigned long long)info.tsc_hz, (unsigned long long)info.features,
            (unsigned long long)usable, modes[hardware], samples, warmup, iterations);
-    // Alternate transport/backend order across samples to expose drift rather
-    // than running all hardware observations after all fallback observations.
-    const int backends[]{TUNIX_SYNC_AUTO, TUNIX_SYNC_PARK, hardware};
+    // Alternate transport and mode order across samples to expose drift.
+    const int backends[]{TUNIX_SYNC_AUTO, hardware};
     const unsigned depths[]{1, 8}, sizes[]{64, 1024, 65536};
     for (unsigned sample = 0; sample < samples; ++sample) {
         for (unsigned depth : depths) {
             for (unsigned size : sizes) {
-                for (unsigned which = 0; which < 3; ++which) {
-                    const int mode = backends[(which + sample) % 3];
+                for (unsigned which = 0; which < 2; ++which) {
+                    const int mode = backends[(which + sample) % 2];
                     for (unsigned transport = 0; transport < 2; ++transport) {
                         const bool shared = (transport + sample) % 2;
                         if (shared || size <= max_inline) {
@@ -319,9 +318,9 @@ extern "C" void service_benchmarks() {
                 }
             }
         }
-        for (unsigned which = 0; which < 3; ++which) {
+        for (unsigned which = 0; which < 2; ++which) {
             for (unsigned transport = 0; transport < 2; ++transport) {
-                run((transport + sample) % 2, 1024, 1, backends[(which + sample) % 3], sample,
+                run((transport + sample) % 2, 1024, 1, backends[(which + sample) % 2], sample,
                     true);
             }
         }

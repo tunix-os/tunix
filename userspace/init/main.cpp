@@ -15,6 +15,7 @@ extern "C" void user_service_tests();
 #include <tunix/input_service.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
+#include <tunix/sync.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -1495,6 +1496,10 @@ extern "C" int main(int argc, char** argv, char**) {
           "init identity/stack");
     check(tunix_service_role() == TU_ROLE_INIT, "controlled init role");
     print("Hello world from userspace (ring 3)!\n");
+    const auto waits = tunix_sync_usable_waits();
+    print(waits & TU_WAIT_MWAITX    ? "init: native wait backend=mwaitx\n"
+          : waits & TU_WAIT_WAITPKG ? "init: native wait backend=waitpkg\n"
+                                    : "init: native wait backend=unavailable (using fallback)\n");
 #if TUNIX_ROOT_DISK
     const bool disk_root_active = activate_fstab_root() == 0;
     if (!disk_root_active)

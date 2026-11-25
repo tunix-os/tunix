@@ -232,7 +232,7 @@ extern int __tunix_umwait(uint32_t*, uint32_t, uint32_t);
 static int qualify(void) {
     struct tunix_wait_info info = {0};
     if (tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, (uintptr_t)&info, 0, 0, 0, 0) ||
-        info.cpus != 2 || !info.tsc_hz)
+        (info.cpus != 2 && info.cpus != 4) || !info.tsc_hz)
         return 1;
     uint64_t usable = tunix_sync_usable_waits();
     _Alignas(64) uint32_t word = 0;

@@ -17,17 +17,14 @@ ROOT = Path(__file__).resolve().parent.parent
 QEMU = ROOT / "build/tools/qemu-build/qemu-system-x86_64"
 
 
-def summarize(text):
+def summarize(text, required):
     groups = collections.defaultdict(list)
     configuration = None
-    unavailable = []
     runtime = collections.defaultdict(list)
     for line in text.splitlines():
         if line.startswith("sync-bench-config "):
             configuration = {k: int(v) for k, v in
                              (item.split("=", 1) for item in line.split()[1:])}
-        elif line.startswith("sync-bench-unavailable "):
-            unavailable.append(line.split("=", 1)[1])
         elif line.startswith("runtime-bench "):
             fields = dict(item.split("=", 1) for item in line.split()[1:])
             runtime[fields.pop("case")].append({k: int(v) for k, v in fields.items()})
@@ -35,8 +32,11 @@ def summarize(text):
             fields = dict(item.split("=", 1) for item in line.split()[1:])
             key = (fields.pop("mode"), fields.pop("case"), int(fields["threads"]))
             groups[key].append({k: int(v) for k, v in fields.items()})
-    if not configuration or "userspace: synchronization benchmarks passed" not in text:
-        raise ValueError("missing configuration or completion marker")
+    bit = {'mwaitx': 1, 'waitpkg': 2}[required]
+    if (not configuration or configuration["cpus"] < 2 or not configuration["tsc_hz"]
+            or not configuration["usable"] & bit
+            or "userspace: synchronization benchmarks passed" not in text):
+        raise ValueError("missing native wait qualification or completion marker")
     results = []
     for (mode, case, threads), rows in groups.items():
         if sorted(r["sample"] for r in rows) != list(range(configuration["samples"])):
@@ -59,12 +59,9 @@ def summarize(text):
             "kernel_scanned": sum(r["scanned"] for r in rows),
             "kernel_matched": sum(r["matched"] for r in rows), "samples": rows,
         })
-    if not results:
-        raise ValueError("no benchmark samples")
-    for result in results:
-        if (result["mode"] == "auto" and result["hardware_attempts"] and
-                (configuration["cpus"] < 2 or not configuration["usable"])):
-            raise ValueError("AUTO used a hardware wait without a qualified SMP backend")
+    if ({result["mode"] for result in results} != {"auto", required}
+            or not any(result["mode"] == required and result["hardware_attempts"] for result in results)):
+        raise ValueError("missing native wait samples or unexpected benchmark mode")
     lifecycle = []
     for case, rows in runtime.items():
         if sorted(r["sample"] for r in rows) != list(range(configuration["samples"])):
@@ -74,36 +71,34 @@ def summarize(text):
                           "median_reclaim_ns": statistics.median(r["reclaim_ns"] for r in rows)})
     if len(lifecycle) != 4:
         raise ValueError("missing lifecycle/TLS benchmark coverage")
-    return {"configuration": configuration, "unavailable": unavailable, "results": results,
+    return {"configuration": configuration, "results": results,
             "runtime_results": lifecycle}
 
 
 def main():
+    from qemu_platform import native_wait_profile
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / "build/sync-benchmark/results")
     parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--cpu", default="host,migratable=off")
-    parser.add_argument("--cpu-pm", action="store_true")
     parser.add_argument("--vcpu-cpus", help="ordered host CPU list, one core per vCPU")
     parser.add_argument("--helper-cpus", help="separate host CPUs for QEMU helper threads")
     parser.add_argument("--require-backend", choices=("mwaitx", "waitpkg"),
                         help="stop and fail if the requested backend does not qualify")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    args.require_backend = native_wait_profile(args.require_backend)
     if (args.vcpu_cpus is None) != (args.helper_cpus is None):
         parser.error("pinning requires both --vcpu-cpus and --helper-cpus")
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "results.json").unlink(missing_ok=True)
     command = [sys.executable, str(ROOT / "tools/smoke.py"), "--disk", str(args.disk),
                "--accel", "kvm", "--cpu", args.cpu, "--cpus", str(args.cpus),
+               "--native-wait", args.require_backend,
                "--timeout", str(args.timeout), "--expect",
-               "userspace: synchronization benchmarks passed"]
-    if args.cpu_pm:
-        command.append("--cpu-pm")
-    unavailable_marker = f"sync-bench-unavailable mode={args.require_backend}"
-    if args.require_backend:
-        command += ["--expect-any", unavailable_marker]
+               "userspace: synchronization benchmarks passed", "--expect-any", "sync-bench: FAILED"]
     affinity_path = args.output / "affinity.json"
     if args.vcpu_cpus is not None:
         command += ["--vcpu-cpus", args.vcpu_cpus, "--helper-cpus", args.helper_cpus,
@@ -116,11 +111,7 @@ def main():
     if result.returncode:
         print(result.stdout)
         return result.returncode
-    if args.require_backend and unavailable_marker in result.stdout:
-        print(result.stdout)
-        print(f"FAIL: required {args.require_backend} backend did not qualify")
-        return 1
-    data = summarize(result.stdout)
+    data = summarize(result.stdout, args.require_backend)
     usage_after = resource.getrusage(resource.RUSAGE_CHILDREN)
     xstate = re.search(r"xstate: save=(\S+) bytes=(\d+) mask=(0x[0-9a-fA-F]+)", result.stdout)
     from build_profile import capture
@@ -154,7 +145,6 @@ def main():
     for row in data["runtime_results"]:
         print(f'{row["case"]}: {row["median_ns_per_op"]:.2f} ns/op; '
               f'reclamation observation {row["median_reclaim_ns"]:.0f} ns')
-    print("Unavailable backends:", ", ".join(data["unavailable"]) or "none")
     print("Raw samples and host metadata:", args.output)
     return 0
 

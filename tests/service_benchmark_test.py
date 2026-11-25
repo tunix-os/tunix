@@ -17,7 +17,7 @@ def fixture():
                  for transport in ('copied', 'shared') for size in (64, 1024, 65536)
                  if transport == 'shared' or size <= 1024 for depth in (1, 8)]
     workloads += [('mixed', transport, 1024, 1) for transport in ('copied', 'shared')]
-    for mode in ('auto', 'park', 'waitpkg'):
+    for mode in ('auto', 'waitpkg'):
         for case, transport, size, depth in workloads:
             for sample in range(5):
                 row = dict(mode=mode, case=case, transport=transport, bytes=size, depth=depth,
@@ -28,7 +28,7 @@ def fixture():
                            client_tx_bytes=128*(160 + (size if transport == 'copied' else 0)),
                            client_rx_bytes=128*(160 + (size if transport == 'copied' else 0)))
                 for who in ('client', 'worker', 'dispatcher', 'busy'):
-                    row[who + '_hardware'] = int(mode != 'park')
+                    row[who + '_hardware'] = 1
                     row[who + '_pauses'] = 0
                 lines.append('service-bench ' + ' '.join(f'{key}={value}' for key, value in row.items()))
     return '\n'.join(lines)
@@ -37,7 +37,7 @@ def fixture():
 class EvidenceTests(unittest.TestCase):
     def test_complete(self):
         _, rows = benchmark.parse(fixture(), 'waitpkg')
-        self.assertEqual(len(rows), 36)
+        self.assertEqual(len(rows), 24)
 
     def test_reject_invalid_evidence(self):
         original = fixture()
@@ -49,6 +49,7 @@ class EvidenceTests(unittest.TestCase):
             original.replace('usable=2', 'usable=0'),
             original.replace('features=2', 'features=0'),
             original.replace('worker_hardware=1', 'worker_hardware=0'),
+            original.replace('mode=auto', 'mode=park'),
             original.replace('worker_pauses=0', 'worker_pauses=1'),
             original.replace('compute_batches=1', 'compute_batches=0'),
             original.replace('busy_measured_requests=8', 'busy_measured_requests=0'),

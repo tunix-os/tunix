@@ -98,6 +98,8 @@ Scheduler& scheduler() {
 }
 
 #if TUNIX_SCHED_EEVDF
+constexpr uint64_t smt_wake_interval = 5000000;
+
 static_assert(TUNIX_SCHED_PROTECT_NS >= 0 &&
               TUNIX_SCHED_PROTECT_NS <= sched::FairAccount::maximum_request);
 
@@ -1337,6 +1339,10 @@ extern "C" {
 
 #if TUNIX_SCHED_EEVDF || TUNIX_SCHED_WAKE_PROFILE
 // Load is a routing hint. The caller holds the thread lock and enqueue revalidates affinity.
+static bool cpu_has_runnable(unsigned cpu) {
+    return __atomic_load_n(&schedulers[cpu].load, __ATOMIC_RELAXED) != 0;
+}
+
 static x86::CpuId idle_wake_target(const Thread& t) {
     const auto home = x86::topology::get(t.cpu.value);
     if (!home.core_known || !home.cache_known)
@@ -1345,7 +1351,7 @@ static x86::CpuId idle_wake_target(const Thread& t) {
     const auto candidates = t.affinity & home.llc & ~home.siblings & ((uint64_t(1) << online) - 1);
     return {sched::idle_peer_core(candidates,
                                   [](unsigned i) { return x86::topology::get(i).siblings; },
-                                  [](unsigned i) { return __atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED); })};
+                                  cpu_has_runnable)};
 }
 #endif
 
@@ -1359,14 +1365,14 @@ void wake_locked(Thread& t) {
 #endif
     x86::CpuId target = automatic_cpu;
 #if TUNIX_SCHED_WAKE_PROFILE || TUNIX_SCHED_EEVDF
-    const bool experiment = TUNIX_SCHED_EEVDF && !t.timed_park &&
+    unsigned mode = 0;
 #if TUNIX_SCHED_EEVDF
-                            !t.realtime.priority() &&
+    if (!t.timed_park && !t.realtime.priority())
+        mode = tuning::get(tuning::scheduler_idle_wake);
 #endif
-                            tuning::get(tuning::scheduler_idle_wake);
-    if (TUNIX_SCHED_WAKE_PROFILE || experiment) {
+    if (TUNIX_SCHED_WAKE_PROFILE || mode) {
         const bool movable = !t.on_cpu && t.migration_pins == 1;
-        const bool busy = movable && __atomic_load_n(&schedulers[t.cpu.value].load, __ATOMIC_RELAXED);
+        const bool busy = movable && cpu_has_runnable(t.cpu.value);
         const auto idle = busy ? idle_wake_target(t) : automatic_cpu;
 #if TUNIX_SCHED_WAKE_PROFILE
         auto& row = tunix_wake_placement[x86::current_cpu().id.value].wait[t.timed_park];
@@ -1375,13 +1381,32 @@ void wake_locked(Thread& t) {
         row.busy_owner += busy;
         row.idle_core += idle.value != automatic_cpu.value;
 #endif
-        if (experiment && idle.value != automatic_cpu.value) {
+#if TUNIX_SCHED_EEVDF
+        if (mode)
+            target = idle;
+        if (mode == 2 && movable && !busy) {
+            // An idle logical CPU can still share a core with runnable work.
+            const auto home = x86::topology::get(t.cpu.value);
+            const auto siblings = home.siblings & ~(1ull << t.cpu.value);
+            if (home.core_known && home.cache_known &&
+                sched::any_cpu_busy(siblings, cpu_has_runnable)) {
+                const auto now = clock::now();
+                if (now >= t.smt_wake_after) {
+                    target = idle_wake_target(t);
+                    // Keep a recent wake migration warm for at least one load
+                    // balancing interval. Ordinary affinity still takes priority.
+                    if (target.value != automatic_cpu.value)
+                        t.smt_wake_after = now + smt_wake_interval;
+                }
+            }
+        }
+        if (target.value != automatic_cpu.value) {
             // No callback owns this stack. Transfer the wait's only pin before
             // publishing it, and tell resumed cleanup that it has been released.
             __atomic_sub_fetch(&t.migration_pins, 1u, __ATOMIC_RELAXED);
             t.wait_pin_released = true;
-            target = idle;
         }
+#endif
     }
 #endif
 #if TUNIX_PERF_TESTS

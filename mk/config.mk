@@ -153,8 +153,8 @@ NETWORK_BENCH_WAIT ?= 3
 ifeq ($(filter $(NETWORK_BENCHMARK),0 1),)
 $(error NETWORK_BENCHMARK must be 0 or 1)
 endif
-ifeq ($(filter $(NETWORK_BENCH_WAIT),0 1 3 4),)
-$(error NETWORK_BENCH_WAIT must be AUTO=0, PARK=1, MWAITX=3 or WAITPKG=4)
+ifeq ($(filter $(NETWORK_BENCH_WAIT),3 4),)
+$(error NETWORK_BENCH_WAIT must be MWAITX=3 or WAITPKG=4)
 endif
 ifeq ($(filter $(NETWORK_OWNERS),1 2 4 8 16),)
 $(error NETWORK_OWNERS must be 1, 2, 4, 8 or 16)

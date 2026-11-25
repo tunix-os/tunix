@@ -37,10 +37,16 @@ latency nor a graphics compositor.
 
 The runner rotates 1/2/5 ms requests, adaptive requests and the untimed
 same-LLC wake experiment. `INTERACTIVE_PLACEMENT=1` selects paired fixed-1-ms
-control and placement measurements. Every run verifies both vCPUs and helpers
+control and placement measurements. Every run verifies vCPUs and helpers
 and saves its phases, frame skips, background work and placement in
 `scheduler.json`. Set `INTERACTIVE_RESULTS` to preserve independent runs. Run
 `python3 tools/interactive_fixture.py PATH/TO/scheduler.json` for a workload summary.
+
+To compare wake placement with SMT exposed on the 9950X, use
+`INTERACTIVE_PLACEMENT=1 INTERACTIVE_CPUS=4 SERVICE_BENCH_VCPU_CPUS=1,17,2,18`
+with the same helper mask. Supply two ordered pairs of real SMT siblings.
+This run interleaves the control, logical-CPU idle wake, and whole-core
+idle wake at the same 1 ms request length.
 
 Set `INTERACTIVE_DOWNLOAD=1 INTERACTIVE_PROFILE=0` with a separate results
 directory to compare fixed 5 ms and 1 ms requests during 64 MiB HTTP-to-ext2
@@ -51,6 +57,34 @@ the PTY probe, including worker startup and collection. The fixture checks
 the final saved payload offline after stopping the guest.
 The host serves the file on loopback through QEMU NAT. These results include
 virtual NIC, socket-service and ext2 work.
+
+## SMT wake placement on the Ryzen 9950X
+
+The whole-core experiment adds a check for a busy SMT sibling when the
+waiter's home logical CPU is idle. It moves an eligible untimed waiter only
+to an idle physical core in the same LLC. A 5 ms per-thread cooldown limits
+repeat sibling-triggered migrations.
+
+Three interleaved 7-Zip 26.06 trials ran with qualified MWAITX, seven physical
+cores per LLC, and both SMT threads per core. The table gives median
+compression throughput in MiB/s, using a fixed 4 MiB LZMA dictionary.
+
+| Workers | Ordinary placement | Busy logical CPU | Busy logical CPU or SMT sibling |
+| ---: | ---: | ---: | ---: |
+| 8 | 64.21 | 65.27 | 77.25 |
+| 14 | 95.35 | 92.21 | 102.70 |
+| 24 | 127.40 | 125.50 | 129.31 |
+
+The four-vCPU interactive control and whole-core mode both completed every
+release in three trials at a 1 ms request. Under six competitors at 120 Hz,
+median PTY round-trip p99 rose from 3.08 to 3.22 ms, mixed ext2 p99 fell from
+3.50 to 2.81 ms, and synthetic paint p99 rose from 1.48 to 1.96 ms. Median
+keyboard echo p95 stayed near 1.1 ms. Eight-worker decompression fell from
+468 to 446 MiB/s.
+
+The mixed results keep whole-core placement opt-in through
+`kern.sched.idle_wake=2`. Mode 1 retains the original logical-CPU experiment,
+and mode 0 is the default.
 
 ## Attribution
 

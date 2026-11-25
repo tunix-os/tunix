@@ -45,6 +45,9 @@ int main() {
     auto busy = [&](unsigned cpu) { return cpus[cpu].load > 0; };
     cpus[1].load = cpus[2].load = 0;
     // Both eligible logical CPUs have a busy sibling outside the allowed mask.
+    assert(!busy(1) && any_cpu_busy(siblings(1) & ~(1ull << 1), busy));
+    assert(!any_cpu_busy(siblings(0) & ~(1ull << 0), busy));
+    assert(!any_cpu_busy(0, busy)); // Unknown or single-threaded core.
     assert(idle_peer_core(6, siblings, busy) == UINT32_MAX);
     cpus[3].load = 0;
     assert(idle_peer_core(6, siblings, busy) == 2);

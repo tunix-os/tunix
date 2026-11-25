@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise isolated AHCI disks; never opens a host block device."""
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import contextlib
 import json
@@ -457,8 +457,14 @@ def run(args):
                 os.fsync(stream.fileno())
                 original_hashes.append(hashlib.file_digest(stream, 'sha256').hexdigest())
         qmp, qtest = work / 'qmp', work / 'qtest'
+        benchmark = any((args.app_bench, args.fsbench, args.httpget_profile, args.https_benchmark,
+                         args.openssh_raw_port, args.unix_socket_benchmark, args.scheduler_probe,
+                         args.sdk_benchmark, args.utilities_benchmark, args.pipe_benchmark,
+                         args.native_product == 'cmake-matrix'))
+        wait = native_wait_profile()
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.build_cpus), '-m', str(args.memory_mib) + 'M',
+                   '-accel', 'kvm', *native_wait_args('host,migratable=off', wait),
+                   '-smp', str(args.build_cpus), '-m', str(args.memory_mib) + 'M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
@@ -483,8 +489,6 @@ def run(args):
         if args.scheduler_probe:
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
-        if args.https_cpu_pm:
-            command += ['-overcommit', 'cpu-pm=on']
         if args.nic:
             command += ['-device', 'pcie-root-port,id=nicport,bus=pcie.0,addr=3,chassis=3',
                         '-device', ('virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq=off,vectors=2' if args.httpget_nic == 'virtio' else 'e1000e') + ',id=nic0,bus=nicport,addr=0,romfile=,mac=52:54:00:12:34:56']
@@ -587,6 +591,8 @@ def run(args):
                     busybox_ready = (not args.busybox_default or
                                      'userspace: native BusyBox FAT32 commands/persistence passed' in text)
                     prompt_ready = has_shell_prompt(text) if args.shell or args.busybox_default else 'keytest: ready>' in text
+                    if benchmark and prompt_ready and f'init: native wait backend={wait}' not in text:
+                        raise RuntimeError(f'benchmark requires qualified {wait.upper()} in userspace')
                     if args.app_bench and prompt_ready:
                         from app_benchmark import exercise
                         from qemu_affinity import pin_helpers, verify_affinity
@@ -1065,7 +1071,6 @@ if __name__ == '__main__':
     parser.add_argument('--scheduler-keys', action='store_true')
     parser.add_argument('--scheduler-placement', action='store_true')
     parser.add_argument('--scheduler-probe', type=Path)
-    parser.add_argument('--https-cpu-pm', action='store_true')
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
@@ -1113,8 +1118,8 @@ if __name__ == '__main__':
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
-    if args.build_cpus != 2 and not (args.native_build or args.app_bench):
-        parser.error('custom CPU counts require a native build or application benchmark')
+    if args.build_cpus != 2 and not (args.native_build or args.app_bench or args.scheduler_probe):
+        parser.error('custom CPU counts require a native build, application benchmark or scheduler probe')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
     args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.htop or args.wave7_tools or args.storage_tools or args.tpkg_tools
@@ -1123,7 +1128,9 @@ if __name__ == '__main__':
     if args.app_bench and (len(args.vcpu_pins) != args.build_cpus
                            or not 1 <= min(args.app_bench_workers) <= max(args.app_bench_workers) <= args.build_cpus):
         parser.error('application benchmark worker counts and pins must fit the guest CPUs')
-    if not args.app_bench and len(args.vcpu_pins) != 2:
+    if args.scheduler_probe and (args.build_cpus not in (2, 4) or len(args.vcpu_pins) != args.build_cpus):
+        parser.error('scheduler probe requires two or four matching vCPU pins')
+    if not (args.app_bench or args.scheduler_probe) and len(args.vcpu_pins) != 2:
         parser.error('storage performance fixtures require exactly two vCPU pins')
     if args.fsbench_streams:
         if not (args.fsbench and args.shell and args.shell_kind == 'busybox' and

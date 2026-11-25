@@ -14,7 +14,7 @@ $(BUILD_DIR)/tests/service_notification_test: tests/service_notification_test.cp
 USER_TEST_ACCEL ?= kvm
 USER_TEST_CPU ?= host,migratable=off
 USER_TEST_CPUS ?= 4
-USER_TEST_CPU_PM ?= 0
+USER_TEST_CPU_PM ?= $(if $(and $(filter kvm,$(USER_TEST_ACCEL)),$(filter mwaitx,$(QEMU_WAIT_PROFILE))),1,0)
 .PHONY: test-userspace test-user-irqs test-keyboard test-pthreads
 test-pthreads test-sync: test-userspace
 # These profiles retain keytest for static PIE/TLS and keyboard coverage.
@@ -394,15 +394,15 @@ $(BUILD_DIR)/tests/thread_abi_test: tests/thread_abi_test.cpp userspace/include/
 .PHONY: test-sync benchmark-userspace
 SYNC_BENCH_VCPU_CPUS ?=
 SYNC_BENCH_HELPER_CPUS ?=
-SYNC_BENCH_REQUIRE_BACKEND ?=
+SYNC_BENCH_REQUIRE_BACKEND ?= $(QEMU_WAIT_PROFILE)
 benchmark-userspace: USER_TEST_CPUS = 2
 benchmark-userspace: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/sync-benchmark" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1
 	$(PYTHON) tools/sync_benchmark.py --disk "$(BUILD_DIR)/sync-benchmark/images/tunix.img" \
-	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --cpu "$(USER_TEST_CPU)" --cpus "$(USER_TEST_CPUS)" \
 	  $(if $(SYNC_BENCH_VCPU_CPUS),--vcpu-cpus "$(SYNC_BENCH_VCPU_CPUS)") \
 	  $(if $(SYNC_BENCH_HELPER_CPUS),--helper-cpus "$(SYNC_BENCH_HELPER_CPUS)") \
-	  $(if $(SYNC_BENCH_REQUIRE_BACKEND),--require-backend "$(SYNC_BENCH_REQUIRE_BACKEND)") \
+	  --require-backend "$(SYNC_BENCH_REQUIRE_BACKEND)" \
 	  --output "$(BUILD_DIR)/sync-benchmark/results-$(USER_TEST_CPUS)"
 
 .PHONY: test-user-waits
@@ -427,13 +427,13 @@ test-mwaitx: test-qemu-mwaitx
 test-thread-runtime: check-qemu
 	$(MAKE) test
 	@for cpus in 1 4 16; do \
-	  $(MAKE) test-userspace USER_TEST_CPUS=$$cpus USER_TEST_CPU_PM=1 || exit 1; \
+	  $(MAKE) test-userspace USER_TEST_CPUS=$$cpus || exit 1; \
 	done
 	$(MAKE) test-xstate
 	$(MAKE) test-cet
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/thread-production" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=0
 	$(PYTHON) tools/smoke.py --disk "$(BUILD_DIR)/thread-production/images/tunix.img" \
-	  --cpus 4 --cpu-pm --timeout 60 --expect 'keytest: ready>' \
+	  --cpus 4 --native-wait --timeout 60 --expect 'keytest: ready>' \
 	  --require 'Hello world from userspace (ring 3)!'
 
 # Production permission policy without kernel locks or synthetic user processes.
@@ -804,14 +804,14 @@ test-service-demo test-service-demo-uefi: check-qemu
 SERVICE_BENCH_OUTPUT ?= $(BUILD_DIR)/service-benchmark/results
 SERVICE_BENCH_VCPU_CPUS ?= 1,2
 SERVICE_BENCH_HELPER_CPUS ?= 0,3
-SERVICE_BENCH_REQUIRE_BACKEND ?= waitpkg
+SERVICE_BENCH_REQUIRE_BACKEND ?= $(QEMU_WAIT_PROFILE)
 .PHONY: benchmark-service
 benchmark-service: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/service-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=1 SERVICE_BENCHMARK=1
 	$(PYTHON) tools/service_benchmark.py --disk "$(BUILD_DIR)/service-benchmark/images/tunix.img" \
 	  --output "$(SERVICE_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
 	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \
-	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
+	  --cpu "$(USER_TEST_CPU)"
 
 # Short whole-chain screening; separate from the warmed throughput benchmark.
 DEPENDENCY_WARM ?= 0
@@ -822,7 +822,7 @@ benchmark-dependency: check-qemu
 	$(PYTHON) tools/service_benchmark.py --dependency --disk "$(BUILD_DIR)/service-demo/images/tunix.img" \
 	  --output "$(DEPENDENCY_BENCH_OUTPUT)" --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" \
 	  --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" --require-backend "$(SERVICE_BENCH_REQUIRE_BACKEND)" \
-	  --cpu "$(USER_TEST_CPU)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm)
+	  --cpu "$(USER_TEST_CPU)"
 
 .PHONY: test-service-benchmark-runner
 test: test-service-benchmark-runner
@@ -1926,8 +1926,7 @@ SHARED_RESIZE_BENCH_HELPER_CPUS ?= 0,8,16,24
 benchmark-shared-resize: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/shared-resize-benchmark" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 LTO_DEFAULT=1 SHARED_RESIZE_TEST=$(SHARED_RESIZE_BENCH_MODE)
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/shared-resize-benchmark/images/tunix.img" \
-	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 120 \
-	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
+	  --accel kvm --cpu "$(USER_TEST_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 120 --native-wait \
 	  --vcpu-cpus "$(SHARED_RESIZE_BENCH_VCPU_CPUS)" --helper-cpus "$(SHARED_RESIZE_BENCH_HELPER_CPUS)" \
 	  --affinity-report "$(BUILD_DIR)/shared-resize-benchmark/affinity.json" \
 	  --pin-checkpoint 'shared-resize-bench: ready' --pin-measurement-start 'shared-resize-bench: sample=' \
@@ -2296,8 +2295,9 @@ test-nic-mq test-nic-mq-uefi:
 	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" --nic-model "$(NIC_MQ_MODEL)" --queues "$(NIC_TEST_QUEUES)" --expected-groups "$(NIC_TEST_QUEUES)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/mq-results"
 
 .PHONY: network-benchmark-images
+network-benchmark-images: NETWORK_BENCH_WAIT = $(if $(filter waitpkg,$(NETWORK_BENCH_BACKEND)),4,3)
 network-benchmark-images: check-qemu
-	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/network-benchmark" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 NIC_LAB=0 NIC_BOOT_TEST=0 NIC_MULTI_TEST=0 NETWORK_BENCHMARK=1 NIC_QUEUE_PAIRS="$(NETWORK_OWNERS)" PERF_TESTS=1 SELF_TESTS=0 SCHED_DEBUG=0 BASH=0
+	$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/network-benchmark" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 NIC_LAB=0 NIC_BOOT_TEST=0 NIC_MULTI_TEST=0 NETWORK_BENCHMARK=1 NETWORK_BENCH_WAIT="$(NETWORK_BENCH_WAIT)" NIC_QUEUE_PAIRS="$(NETWORK_OWNERS)" PERF_TESTS=1 SELF_TESTS=0 SCHED_DEBUG=0 BASH=0
 
 .PHONY: test-network-benchmark-runner
 test: test-network-benchmark-runner
@@ -2306,7 +2306,7 @@ test-network-benchmark-runner:
 
 NETWORK_BENCH_VCPU_CPUS ?= 1,2
 NETWORK_BENCH_HELPER_CPUS ?= 0,8,16,24
-NETWORK_BENCH_BACKEND ?= mwaitx
+NETWORK_BENCH_BACKEND ?= $(QEMU_WAIT_PROFILE)
 NETWORK_BENCH_VENDOR ?= amd
 NETWORK_BENCH_OUTPUT ?= $(BUILD_DIR)/network-benchmark/results
 .PHONY: benchmark-network
@@ -2970,6 +2970,7 @@ $(BUILD_DIR)/tests/storage_broker_policy_test: tests/storage_broker_policy_test.
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp -o "$@"
 
 INTERACTIVE_PROFILE ?= 1
+INTERACTIVE_CPUS ?= 2
 INTERACTIVE_BUILD ?= $(BUILD_DIR)/interactive$(if $(filter 0,$(INTERACTIVE_PROFILE)),-perf)
 INTERACTIVE_PLACEMENT ?= 0
 INTERACTIVE_DOWNLOAD ?= 0
@@ -2981,7 +2982,7 @@ benchmark-interactive: check-qemu
 	"$(INTERACTIVE_BUILD)/sdk/bin/x86_64-unknown-tunix-cc" -O2 -Wall -Wextra -Werror userspace/bench/interactive.c -o "$(INTERACTIVE_BUILD)/probe"
 	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk \
 	  $(if $(filter 1,$(INTERACTIVE_DOWNLOAD)),--nic --httpget --httpget-size-mib 64) $(if $(filter 0,$(INTERACTIVE_PROFILE)),--scheduler-no-trace) $(if $(filter 1,$(INTERACTIVE_PLACEMENT)),--scheduler-placement) $(if $(filter 1,$(INTERACTIVE_KEYS)),--scheduler-keys) --scheduler-probe "$(INTERACTIVE_BUILD)/probe" --disk "$(INTERACTIVE_BUILD)/images/tunix.img" \
-	  --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" $(if $(filter 1,$(USER_TEST_CPU_PM)),--https-cpu-pm) \
+	  --build-cpus "$(INTERACTIVE_CPUS)" --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" \
 	  --executables "$(INTERACTIVE_BUILD)/userspace" --output "$(INTERACTIVE_RESULTS)"
 
 .PHONY: test-sntp test-sntp-uefi

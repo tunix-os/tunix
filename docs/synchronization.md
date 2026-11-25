@@ -180,12 +180,12 @@ not establish the best MWAITX lock policy. Earlier AMD mutex/RW results were mix
 and measurements are
 retained in [historical notes](historical_notes.md#amd-mwaitx-experiment).
 
-AMD comparison protocol (retain it when repeating on a new host):
+AMD qualification on a new host follows this process.
 
 - Use the maintained fork's guarded native passthrough, enable cpu-pm, and
   require actual MWAITX qualification on the host.
-- Repeat pinned comparisons of current AUTO, forced PAUSE, immediate parking
-  and forced MWAITX, retaining raw samples, image/emulator hashes and verified
+- Repeat pinned comparisons of current AUTO and forced MWAITX, retaining raw
+  samples, image/emulator hashes and verified
   affinity. Use two guest vCPUs initially, distinct host cores and separate
   helper cores chosen from that host's topology; do not assume the N100 IDs.
 - Compare shared/longer-critical-section/paired mutex and mixed RW workloads
@@ -193,12 +193,10 @@ AMD comparison protocol (retain it when repeating on a new host):
   Retain condition/semaphore handoffs to detect regressions from changing
   condition mutex reacquisition. Check throughput, sampled tails and futex
   rates across repeated qualified boots.
-- If PAUSE wins consistently for MWAITX mutex/RW acquisition, benchmark a
-  candidate AUTO exception against current AUTO before adopting it. Do not
-  copy the Intel exception solely for symmetry. Run synchronization regressions,
-  unavailable-backend fallback and single-CPU tests after any policy change.
+- Run synchronization regressions, unavailable-backend fallback and single-CPU
+  tests after any policy change.
 
-Use `USER_TEST_CPU_PM=1 SYNC_BENCH_REQUIRE_BACKEND=mwaitx` with
+Use `QEMU_WAIT=mwaitx` with
 `make benchmark-userspace BASH=0 USER_TEST_CPUS=2`, plus host-appropriate
 `SYNC_BENCH_VCPU_CPUS` and `SYNC_BENCH_HELPER_CPUS`. An unavailable backend or
 failed common-TSC qualification is not performance evidence.
@@ -263,10 +261,10 @@ suites, and results are not comparable to those projects' published scores.
 
 `make test-thread-runtime` runs the host checks, 1/4/16-vCPU userspace matrix,
 forced xstate backends, CET negative tests and production boot sequentially.
-`USER_TEST_CPU_PM=1` enables native waits for `test-userspace` and
-`benchmark-userspace`; unavailable optional backends remain explicit skips.
-AUTO is now benchmarked alongside forced park/PAUSE/MWAITX/WAITPKG. The runner
-rejects AUTO hardware attempts without a qualified backend or on a single CPU.
+`test-userspace` uses the host's native wait profile by default.
+`benchmark-userspace` compares AUTO against the selected MWAITX or WAITPKG
+backend. The runner requires an SMP guest, successful startup qualification and
+recorded use of the forced hardware backend.
 
 `TU_ARCH_THREAD_STATS` is a read-only, versioned **current-thread** snapshot of
 scheduled nanoseconds, dispatches, IRQ-return preemptions, CPU migrations and

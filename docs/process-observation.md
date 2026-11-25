@@ -373,7 +373,7 @@ with zero PAUSE fallbacks. Logs are `build/clock4-*.log`.
 
 The first OVMF run with CPU-PM enabled stalled before kernel entry; its log is
 `build/clock4-production-uefi-cpu-pm-stall.log`. The successful UEFI run used
-`QEMU_WAIT=none` (CPU-PM disabled). BIOS service profiles separately qualify
+masked wait extensions with CPU-PM disabled. BIOS service profiles separately qualify
 MWAITX. These are functional checks, not performance or physical-hardware results.
 
 ## Native commands
@@ -462,7 +462,7 @@ ps selection/header/argv output, no-match/error statuses, and existing top sampl
 
 Stages 5–7 passed on the Ryzen 9 9950X with `-j32` builds and sequential two-vCPU
 KVM runs: full `make test`, final `test-ps`, production `test-process-info` and
-`test-process-info-uefi QEMU_WAIT=none`, plus `test-top USER_TEST_CPU_PM=1`.
+`test-process-info-uefi` with wait extensions masked, plus `test-top USER_TEST_CPU_PM=1`.
 Service execution passed required MWAITX (1592 worker/179 dispatcher hardware
 attempts, zero pauses), AUTO (1493/260, zero pauses), and AUTO with both wait
 extensions masked (zero hardware attempts, 2134 pauses, 411 worker/121 dispatcher

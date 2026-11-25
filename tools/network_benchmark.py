@@ -5,7 +5,7 @@ Invoke explicitly under unshare -Urn. No scripted queue mapping, host interface,
 route, firewall or persistent namespace is changed. The native Linux peer uses
 SO_REUSEPORT UDP workers and independent TCP connections on helper CPUs.
 """
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import hashlib
 import json
@@ -86,8 +86,8 @@ def parse(text, owners, required, family=4):
     if any(int(r[k]) < 0 for r in cpu for k in ('user_ns', 'kernel_ns', 'irq_ns', 'rss_before', 'rss_after')):
         raise ValueError('invalid CPU/RSS counter')
     queues = records(text, 'network-bench-queues ')
-    if sorted(r['kind'] for r in queues) != ['errors', 'frames', 'output', 'tcp', 'udp']:
-        raise ValueError('missing owner queue occupancy')
+    if sorted(r['kind'] for r in queues) != ['errors', 'frames', 'output', 'stream_output', 'tcp', 'udp']:
+        raise ValueError('missing or unexpected owner queue occupancy')
     for row in queues:
         if int(row['capacity']) != 32 or not 0 <= int(row['peak']) <= 32:
             raise ValueError('invalid owner occupancy')
@@ -154,7 +154,8 @@ def run(args):
         serial = args.output.resolve() / 'serial.log'
         serial.unlink(missing_ok=True)
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
-                   '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
+                   *native_wait_args('host,migratable=off', args.require_backend),
+                   '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{temporary}/qmp,server=on,wait=off',
@@ -162,8 +163,7 @@ def run(args):
                    '-S', '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', ('amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'
                                if args.vendor == 'amd' else 'intel-iommu,id=vi,intremap=on'),
-                   '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
-                   '-overcommit', 'cpu-pm=on' if args.require_backend == 'mwaitx' else 'cpu-pm=off']
+                   '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1']
         try:
             for port in range(2):
                 name = f'tunixnic{port}'
@@ -285,9 +285,11 @@ def main():
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--vcpu-cpus', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
-    parser.add_argument('--require-backend', choices=['mwaitx', 'waitpkg'], default='mwaitx')
+    parser.add_argument('--require-backend', choices=['mwaitx', 'waitpkg'])
     parser.add_argument('--timeout', type=int, default=300)
-    run(parser.parse_args())
+    args = parser.parse_args()
+    args.require_backend = native_wait_profile(args.require_backend)
+    run(args)
 
 
 if __name__ == '__main__':

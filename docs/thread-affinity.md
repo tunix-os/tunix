@@ -179,6 +179,8 @@ An untimed wait normally retains its migration pin through resumed cleanup.
 The CPU-local EEVDF `kern.sched.idle_wake` experiment may release that single
 pin under the thread lock after removal from the wait queue. The source stack
 must already be retired, and the thread must have an allowed idle core in the
-same known LLC. The resumed waiter records that its pin was already released.
+same known LLC. Mode 2 can select that core when the home logical CPU is idle
+and a busy SMT sibling shares its physical core. The resumed waiter records
+that its pin was already released.
 Other pins, the on-stack wake race and timed callback/cancel ownership retain
 their ordinary placement rules.

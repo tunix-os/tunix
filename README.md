@@ -237,16 +237,16 @@ make run
 `make run`, `make run-headless`, and `make debug` default to **`-cpu host,migratable=off -accel kvm`**.
 KVM must be available and accessible; these targets do not silently fall back.
 The guest must satisfy the CPUID feature contract even when launched with host
-features. Interactive launches default to `QEMU_WAIT=auto`: MWAITX with
-`cpu-pm=on` when the host and maintained fork support it, otherwise WAITPKG with
-`cpu-pm=off`. `QEMU_WAIT=none` masks user waits; explicit `mwaitx` and `waitpkg`
-profiles remain available. Profiles never force unsupported CPU features.
-Native MWAITX also requires KVM exit-disable support and blocks migration.
+features. Normal launches use `QEMU_WAIT=auto`, selecting MWAITX with
+`cpu-pm=on` on MWAITX hosts and WAITPKG with `cpu-pm=off` otherwise. Explicit
+`mwaitx` and `waitpkg` profiles require QEMU and KVM to expose that feature.
+Native MWAITX requires KVM exit-disable support and blocks migration.
 Libc AUTO prefers execution-qualified MWAITX, then WAITPKG, with PAUSE/futex
 fallback. WAITPKG-backed mutex/RW acquisition uses PAUSE/futex following pinned
 N100 comparisons; event waits retain hardware waits. All waits are bounded;
 one-CPU guests promptly park.
-Regression and benchmark targets retain their separate wait opt-ins.
+Performance runners require successful guest execution qualification.
+Dedicated fault and fallback tests can still mask features explicitly.
 Exit terminal QEMU with **Ctrl-a x**. `make qemu` aliases `make run`.
 
 Normal BIOS/UEFI launches use Q35 with a split IRQ chip and `QEMU_IOMMU=auto`
@@ -306,7 +306,7 @@ make test-userspace                  # native KVM processes, signals, VFS and re
 make test-pthreads                   # pthread lifecycle/TLS within the userspace suite
 make test-sync                       # mutex/condition/once/RW/semaphore regressions
 make test-thread-runtime             # full stages 1–6 validation matrix
-make benchmark-userspace USER_TEST_CPU_PM=1 # measured AUTO and forced native waits
+make benchmark-userspace # measured AUTO and forced native waits
 make benchmark-userspace             # synchronization samples and host metadata
 make test-user-waits                 # native-host hardware-wait helper tests
 make test-mwaitx                     # native guest MWAITX timing/store/VM-exit qualification

@@ -159,8 +159,8 @@ void* ring_worker(void* pointer) {
     return nullptr;
 }
 
-void run_ring(bool process, unsigned bytes, int mode, const char* name) {
-    check(!tunix_sync_set_wait(mode));
+void run_ring(bool process, unsigned bytes) {
+    const char* name = "ring-auto";
     const auto setup_begin = now();
     const size_t span = (tunix_ring_bytes(8, bytes) + 4095) & ~size_t(4095);
     const int fd = tunix_shm_create(span * 2, O_CLOEXEC);
@@ -244,8 +244,8 @@ void run_ring(bool process, unsigned bytes, int mode, const char* name) {
     text("\n");
 }
 
-void throughput(bool rings, unsigned bytes, int mode, const char* name) {
-    check(!tunix_sync_set_wait(mode));
+void throughput(bool rings, unsigned bytes) {
+    const char* name = rings ? "ring-auto" : "channel";
     constexpr unsigned messages = 1024;
     int pair[2]{-1, -1}, object = -1;
     char* storage = nullptr;
@@ -510,6 +510,7 @@ void rights_benchmark() {
 }
 
 extern "C" void ipc_benchmarks() {
+    check(tunix_sync_usable_waits() && !tunix_sync_set_wait(TUNIX_SYNC_AUTO));
     // The host runner may pause QEMU here to place helpers created during boot.
     // It rejects a missed window; no measured interval includes this delay.
     text("ipc-bench: placement checkpoint\n");
@@ -521,19 +522,14 @@ extern "C" void ipc_benchmarks() {
         for (unsigned process = 0; process < 2; ++process)
             for (auto bytes : sizes)
                 run(pipe_mode, process, bytes);
-    const int modes[] = {TUNIX_SYNC_PARK, TUNIX_SYNC_PAUSE, TUNIX_SYNC_AUTO};
-    const char* names[] = {"ring-park", "ring-pause", "ring-auto"};
-    for (unsigned mode = 0; mode < 3; ++mode)
-        for (unsigned process = 0; process < 2; ++process)
-            for (auto bytes : sizes)
-                run_ring(process, bytes, modes[mode], names[mode]);
+    for (unsigned process = 0; process < 2; ++process)
+        for (auto bytes : sizes)
+            run_ring(process, bytes);
     const unsigned bulk_sizes[] = {64, 4096};
     for (unsigned bytes : bulk_sizes) {
-        throughput(false, bytes, TUNIX_SYNC_AUTO, "channel");
-        throughput(true, bytes, TUNIX_SYNC_PARK, "ring-park");
-        throughput(true, bytes, TUNIX_SYNC_AUTO, "ring-auto");
+        throughput(false, bytes);
+        throughput(true, bytes);
     }
-    check(!tunix_sync_set_wait(TUNIX_SYNC_AUTO));
     fanin();
     rights_benchmark();
     text("userspace: IPC benchmarks passed\n");

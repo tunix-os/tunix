@@ -393,16 +393,10 @@ extern "C" void sync_benchmarks() {
     configuration.field("iterations", iterations);
     configuration.field("interleaved_modes", 1);
     configuration.finish();
-    bool available[5]{};
-    for (int mode = TUNIX_SYNC_AUTO; mode <= TUNIX_SYNC_WAITPKG; ++mode) {
-        available[mode] = !tunix_sync_set_wait(mode);
-        if (!available[mode]) {
-            Line unavailable;
-            unavailable.text("sync-bench-unavailable mode=");
-            unavailable.text(modes[mode]);
-            unavailable.finish();
-        }
-    }
+    const int hardware = tunix_sync_usable_waits() & TU_WAIT_MWAITX ? TUNIX_SYNC_MWAITX
+                                                                    : TUNIX_SYNC_WAITPKG;
+    check(info.cpus >= 2 && !tunix_sync_set_wait(hardware));
+    const int backends[]{TUNIX_SYNC_AUTO, hardware};
     for (unsigned threads = 1; threads <= maximum_threads; threads *= 2) {
         for (unsigned workload = 0; workload <= robust_case; ++workload) {
             if ((workload == 4 || workload == 5) && threads != 2)
@@ -413,10 +407,8 @@ extern "C" void sync_benchmarks() {
                 continue;
             // Compare the same workload adjacently and rotate the first mode
             // across cases so that AUTO does not always run first.
-            for (unsigned offset = 0; offset < 5; ++offset) {
-                const auto mode = (threads + workload + offset) % 5;
-                if (!available[mode])
-                    continue;
+            for (unsigned offset = 0; offset < 2; ++offset) {
+                const auto mode = backends[(threads + workload + offset) % 2];
                 check(!tunix_sync_set_wait(mode));
                 benchmark(mode, workload, threads);
             }

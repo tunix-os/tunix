@@ -63,7 +63,7 @@ that file. General flock support is separate filesystem work.
 make -j32 test-https
 make -j32 test-https-uefi
 make -j32 test-https HTTPS_INTERNET=1
-make -j32 benchmark-https USER_TEST_CPU_PM=1
+make -j32 benchmark-https
 ```
 
 Run VMs sequentially. The functional fixture uses an ephemeral local TLS peer,
