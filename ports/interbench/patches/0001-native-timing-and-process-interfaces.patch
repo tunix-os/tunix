@@ -1,0 +1,644 @@
+--- a/Makefile
++++ b/Makefile
+@@ -1,8 +1,9 @@
+ CC=gcc
+ CFLAGS=-W -Wall -g -O2 -s -pipe
+-LDFLAGS=-lrt -lm -pthread
++LDLIBS=-lm -pthread
+ 
+-interbench: interbench.o hackbench.o -lm
++interbench: interbench.o hackbench.o
++	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+ interbench.o: interbench.c
+ hackbench.o: hackbench.c
+ 
+--- a/interbench.c
++++ b/interbench.c
+@@ -123,7 +123,7 @@
+ 
+ void init_sem(sem_t *sem);
+ void init_all_sems(struct sems *s);
+-void initialise_thread(int i);
++void initialise_thread(int i, int load);
+ void start_thread(struct thread *th);
+ void stop_thread(struct thread *th);
+ 
+@@ -143,35 +143,43 @@
+ 
+ unsigned long long get_nsecs(struct timespec *myts)
+ {
+-	if (clock_gettime(CLOCK_REALTIME, myts))
++	if (clock_gettime(CLOCK_MONOTONIC, myts))
+ 		terminal_error("clock_gettime");
+ 	return (myts->tv_sec * 1000000000 + myts->tv_nsec );
+ }
+ 
+ unsigned long get_usecs(struct timespec *myts)
+ {
+-	if (clock_gettime(CLOCK_REALTIME, myts))
++	if (clock_gettime(CLOCK_MONOTONIC, myts))
+ 		terminal_error("clock_gettime");
+ 	return (myts->tv_sec * 1000000 + myts->tv_nsec / 1000 );
+ }
+ 
+-void set_fifo(int prio)
++static void set_thread_policy(pthread_t thread, int policy, int priority)
+ {
+-	struct sched_param sp;
++	struct sched_param sp = { .sched_priority = priority };
++	int error = pthread_setschedparam(thread, policy, &sp);
+ 
+-	memset(&sp, 0, sizeof(sp));
+-	sp.sched_priority = prio;
+-	if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1) {
+-		if (errno != EPERM)
+-			terminal_error("sched_setscheduler");
++	if (error) {
++		errno = error;
++		terminal_error("pthread_setschedparam");
+ 	}
+ }
+ 
++static int fifo_available;
++
++void set_fifo(int prio)
++{
++	if (fifo_available)
++		set_thread_policy(pthread_self(), SCHED_FIFO, prio);
++}
++
+ void set_mlock(void)
+ {
+ 	int mlockflags;
+ 
+-	mlockflags = MCL_CURRENT | MCL_FUTURE;
++	/* Leave future pthread stack reservations subject to normal VM policy. */
++	mlockflags = MCL_CURRENT;
+ 	mlockall(mlockflags);	/* Is not critical if this fails */
+ }
+ 
+@@ -181,29 +189,27 @@
+ 		terminal_error("munlockall");
+ }
+ 
+-void set_thread_fifo(pthread_t pthread, int prio)
++void set_thread_fifo(pthread_t thread, int prio)
+ {
+-	struct sched_param sp;
+-	memset(&sp, 0, sizeof(sp));
+-	sp.sched_priority = prio;
+-	if (pthread_setschedparam(pthread, SCHED_FIFO, &sp) == -1)
+-		terminal_error("pthread_setschedparam");
++	set_thread_policy(thread, SCHED_FIFO, prio);
+ }
+ 
+ void set_normal(void)
+ {
+-	struct sched_param sp;
+-	memset(&sp, 0, sizeof(sp));
+-	sp.sched_priority = 0;
+-	if (sched_setscheduler(0, SCHED_OTHER, &sp) == -1) {
+-		fprintf(stderr, "Weird, could not unset RT scheduling!\n");
+-	}
++	set_thread_policy(pthread_self(), SCHED_OTHER, 0);
+ }
+ 
+ void set_nice(int prio)
+ {
++#ifndef __tunix__
+ 	if (setpriority(PRIO_PROCESS, 0, prio) == -1)
+ 		terminal_error("setpriority");
++#else
++	if (prio) {
++		errno = ENOTSUP;
++		terminal_error("nonzero nice value");
++	}
++#endif
+ }
+ 
+ int test_fifo(void)
+@@ -212,9 +218,9 @@
+ 	memset(&sp, 0, sizeof(sp));
+ 	sp.sched_priority = 99;
+ 	if (sched_setscheduler(0, SCHED_FIFO, &sp) == -1) {
+-		if (errno != EPERM)
++		if (errno != EPERM && errno != ENOSYS && errno != ENOTSUP)
+ 			terminal_error("sched_setscheduler");
+-		goto out_fail;
++		return 0;
+ 	}
+ 	if (sched_getscheduler(0) != SCHED_FIFO)
+ 		goto out_fail;
+@@ -225,22 +231,19 @@
+ 	return 0;
+ }
+ 
+-void set_thread_normal(pthread_t pthread)
++void sync_flush(void)
+ {
+-	struct sched_param sp;
+-	memset(&sp, 0, sizeof(sp));
+-	sp.sched_priority = 0;
+-	if (pthread_setschedparam(pthread, SCHED_OTHER, &sp) == -1)
+-		terminal_error("pthread_setschedparam");
++	if ((fflush(NULL)) == EOF)
++		terminal_error("fflush");
+ }
+ 
+-void sync_flush(void)
++static void sync_data(FILE *file)
+ {
+-	if ((fflush(NULL)) == EOF)
++	/* Fence the benchmark's own disk traffic before the next case. */
++	if (fflush(file) == EOF)
+ 		terminal_error("fflush");
+-	sync();
+-	sync();
+-	sync();
++	if (fsync(fileno(file)) == -1)
++		terminal_error("fsync");
+ }
+ 
+ unsigned long compute_allocable_mem(void)
+@@ -307,7 +310,7 @@
+  * Yes, sem_post and sem_wait shouldn't return -1 but they do so we must
+  * handle it.
+  */
+-inline void post_sem(sem_t *s)
++void post_sem(sem_t *s)
+ {
+ retry:
+ 	if ((sem_post(s)) == -1) {
+@@ -317,7 +320,7 @@
+ 	}
+ }
+ 
+-inline void wait_sem(sem_t *s)
++void wait_sem(sem_t *s)
+ {
+ retry:
+ 	if ((sem_wait(s)) == -1) {
+@@ -327,7 +330,7 @@
+ 	}
+ }
+ 
+-inline int trywait_sem(sem_t *s)
++int trywait_sem(sem_t *s)
+ {
+ 	int ret;
+ 
+@@ -341,7 +344,7 @@
+ 	return ret;
+ }
+ 
+-inline ssize_t Read(int fd, void *buf, size_t count)
++ssize_t Read(int fd, void *buf, size_t count)
+ {
+ 	ssize_t retval;
+ 
+@@ -355,7 +358,7 @@
+ 	return retval;
+ }
+ 
+-inline ssize_t Write(int fd, const void *buf, size_t count)
++static ssize_t Write(int fd, const void *buf, size_t count)
+ {
+ 	ssize_t retval;
+ 
+@@ -465,14 +468,20 @@
+ void create_pthread(pthread_t  * thread, pthread_attr_t * attr,
+ 	void * (*start_routine)(void *), void *arg)
+ {
+-	if (pthread_create(thread, attr, start_routine, arg))
++	int error = pthread_create(thread, attr, start_routine, arg);
++	if (error) {
++		errno = error;
+ 		terminal_error("pthread_create");
++	}
+ }
+ 
+ void join_pthread(pthread_t th, void **thread_return)
+ {
+-	if (pthread_join(th, thread_return))
++	int error = pthread_join(th, thread_return);
++	if (error) {
++		errno = error;
+ 		terminal_error("pthread_join");
++	}
+ }
+ 
+ void emulate_none(struct thread *th)
+@@ -663,6 +672,7 @@
+ 	}
+ 
+ out:
++	sync_data(fp);
+ 	if (fclose(fp) == -1)
+ 		terminal_error("fclose");
+ 	if (remove(name) == -1)
+@@ -779,7 +789,7 @@
+ 		}
+ 	}
+ 	for (i = 0 ; i < 3 ; i++) {
+-		initialise_thread(threads[i]);
++		initialise_thread(threads[i], NOT_BENCHING);
+ 		start_thread(&threadlist[threads[i]]);
+ 	}
+ 	wait_sem(s);
+@@ -974,34 +984,39 @@
+  */
+ void calibrate_loop(void)
+ {
+-	unsigned long long start_time, loops_per_msec, run_time = 0;
+-	unsigned long loops;
+-	struct timespec myts;
++	enum { samples = 7 };
++	const unsigned long long window_ns = 20000000;
++	unsigned long rates[samples], loops = 100000;
++	struct timespec ts;
++	unsigned long long elapsed;
++	int i;
+ 
+-	loops_per_msec = 100000;
+-redo:
+-	/* Calibrate to within 1% accuracy */
+-	while (run_time > 1010000 || run_time < 990000) {
+-		loops = loops_per_msec;
+-		start_time = get_nsecs(&myts);
++	/* Warm the core and choose a window large enough to resolve the rate. */
++	for (;;) {
++		unsigned long long start = get_nsecs(&ts);
+ 		burn_loops(loops);
+-		run_time = get_nsecs(&myts) - start_time;
+-		loops_per_msec = (1000000 * loops_per_msec / run_time ? :
+-			loops_per_msec);
++		elapsed = get_nsecs(&ts) - start;
++		if (elapsed >= window_ns / 2)
++			break;
++		loops *= 2;
+ 	}
+ 
+-	/* Rechecking after a pause increases reproducibility */
+-	sleep(1);
+-	loops = loops_per_msec;
+-	start_time = get_nsecs(&myts);
+-	burn_loops(loops);
+-	run_time = get_nsecs(&myts) - start_time;
+-
+-	/* Tolerate 5% difference on checking */
+-	if (run_time > 1050000 || run_time < 950000)
+-		goto redo;
++	/* Frequency changes and VM preemption can skew individual samples. */
++	for (i = 0; i < samples; i++) {
++		unsigned long long start = get_nsecs(&ts);
++		unsigned long rate;
++		int pos = i;
+ 
+-	ud.loops_per_ms = loops_per_msec;
++		burn_loops(loops);
++		elapsed = get_nsecs(&ts) - start;
++		rate = 1000000ULL * loops / elapsed;
++		while (pos > 0 && rates[pos - 1] > rate) {
++			rates[pos] = rates[pos - 1];
++			pos--;
++		}
++		rates[pos] = rate;
++	}
++	ud.loops_per_ms = rates[samples / 2];
+ }
+ 
+ void log_output(const char *format, ...) __attribute__ ((format(printf, 1, 2)));
+@@ -1028,18 +1043,17 @@
+ void show_latencies(struct thread *th)
+ {
+ 	struct data_table *tbj;
+-	struct tk_thread *tk;
+ 	double average_latency, deadlines_met, samples_met, sd, max_latency;
+ 	long double variance = 0;
+ 
+ 	tbj = th->dt;
+-	tk = &th->tkthread;
+ 
+ 	if (tbj->nr_samples > 1) {
+-		average_latency = tbj->total_latency / tbj->nr_samples;
+-		variance = (tbj->sum_latency_squared - (average_latency *
+-			average_latency) / tbj->nr_samples) / (tbj->nr_samples - 1);
+-		sd = sqrtl(variance);
++		long double sum = tbj->total_latency;
++		average_latency = sum / tbj->nr_samples;
++		variance = (tbj->sum_latency_squared - sum * sum / tbj->nr_samples) /
++			(tbj->nr_samples - 1);
++		sd = variance > 0 ? sqrtl(variance) : 0;
+ 	} else {
+ 		average_latency = tbj->total_latency;
+ 		sd = 0.0;
+@@ -1097,12 +1111,14 @@
+ 			terminal_error("open");
+ 		goto write;
+ 	}
+-	if (stat(name, &statbuf) == -1)
+-		terminal_error("stat");
++	if (fstat(tmp, &statbuf) == -1)
++		terminal_error("fstat");
++	if (close(tmp) == -1)
++		terminal_error("close");
+ 	if (statbuf.st_blksize < MIN_BLK_SIZE)
+ 		statbuf.st_blksize = MIN_BLK_SIZE;
+ 	bsize = statbuf.st_blksize;
+-	if (statbuf.st_size / 1024 / bsize == ud.ram / bsize)
++	if (statbuf.st_size / bsize == ud.ram / (bsize / 1024))
+ 		return;
+ 	if (remove(name) == -1)
+ 		terminal_error("remove");
+@@ -1123,13 +1139,23 @@
+ 		if (fwrite(buf, bsize, 1, fp) != 1)
+ 			terminal_fileopen_error(fp, "fwrite");
+ 	}
++	sync_data(fp);
+ 	if (fclose(fp) == -1)
+ 		terminal_error("fclose");
+-	sync_flush();
+ }
+ 
+ void get_ram(void)
+ {
++#ifdef __tunix__
++	long pages = sysconf(_SC_PHYS_PAGES);
++	long page_size = sysconf(_SC_PAGESIZE);
++
++	if (pages <= 0 || page_size < 1024)
++		terminal_error("sysconf");
++	ud.ram = (unsigned long)pages * (page_size / 1024);
++	/* Compressed pages share physical RAM; there is no separate swap disk. */
++	ud.swap = 0;
++#else
+ 	FILE *meminfo;
+         char aux[256];
+  
+@@ -1144,10 +1170,11 @@
+ 	if (fclose(meminfo) == -1)
+ 		terminal_error("fclose");
+ 
+-	if( !ud.ram || !ud.swap ) {
++#endif
++
++	if (!ud.ram || !ud.swap) {
+ 		unsigned long i;
+-		fprintf(stderr, "\nCould not get memory or swap size. ");
+-		fprintf(stderr, "Will not perform mem_load\n");
++		fprintf(stderr, "\nSeparate swap capacity unavailable; skipping Memload.\n");
+ 		for (i = 0 ; i < THREADS ; i++) {
+ 			if (!strcmp(threadlist[i].label, "Memload")) {
+ 				threadlist[i].load = 0;
+@@ -1211,22 +1238,16 @@
+ 	init_sem(&s->stopchild);
+ }
+ 
+-void initialise_thread(int i)
++void initialise_thread(int i, int load)
+ {
+ 	struct thread *th = &threadlist[i];
+ 
++	/* The helper reads this at startup to choose its scheduling policy. */
++	th->dt = &th->benchmarks[load];
++	initialise_thread_data(th->dt);
+ 	init_all_sems(&th->sem);
+-	/* Create the threads. Yes, the (long) cast is fugly but it's safe*/
+ 	create_pthread(&th->pthread, NULL, emulation_thread, (void*)(long)i);
+-
+ 	wait_sem(&th->sem.ready);
+-	/*
+-	 * We set this pointer generically to NOT_BENCHING and set it to the
+-	 * benchmarked array entry only on benched threads.
+-	 */
+-	th->dt = &th->benchmarks[NOT_BENCHING];
+-	initialise_thread_data(th->dt);
+-	
+ }
+ 
+ /* A pseudo-semaphore for processes using a pipe */
+@@ -1258,7 +1279,7 @@
+ 	thj = &threadlist[j];
+ 
+ 	set_nice(ud.load_nice);
+-	initialise_thread(j);
++	initialise_thread(j, NOT_BENCHING);
+ 
+ 	/* Tell main we're ready */
+ 	wakeup_with(l2m[1]);
+@@ -1288,10 +1309,7 @@
+ 	set_nice(ud.bench_nice);
+ 	if (ud.do_rt)
+ 		set_mlock();
+-	initialise_thread(i);
+-	/* Point the data table to the appropriate load being tested */
+-	thi->dt = &thi->benchmarks[j];
+-	initialise_thread_data(thi->dt);
++	initialise_thread(i, j);
+ 	if (ud.do_rt)
+ 		set_thread_fifo(thi->pthread, 95);
+ 	
+@@ -1309,10 +1327,8 @@
+ 	wait_on(m2b[0]);
+ 	stop_thread(thi);
+ 
+-	if (ud.do_rt) {
+-		set_thread_normal(thi->pthread);
++	if (ud.do_rt)
+ 		set_munlock();
+-	}
+ 	show_latencies(thi);
+ 
+ 	/* Tell main we've finished */
+@@ -1320,22 +1336,53 @@
+ 	exit(0);
+ }
+ 
++static void init_pipes(void);
++
++static void check_child(pid_t child)
++{
++	int status;
++
++	if (waitpid(child, &status, 0) == -1)
++		terminal_error("waitpid");
++	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
++		fprintf(stderr, "Benchmark child terminated abnormally\n");
++		exit(1);
++	}
++}
++
+ void bench(int i, int j)
+ {
+ 	pid_t bench_pid, load_pid;
+ 
++	init_pipes();
+ 	if ((load_pid = fork()) == -1)
+ 		terminal_error("fork");
+-	if (!load_pid)
++	if (!load_pid) {
++		close(m2l[1]);
++		close(l2m[0]);
++		close(m2b[0]);
++		close(m2b[1]);
++		close(b2m[0]);
++		close(b2m[1]);
+ 		run_loadchild(j);
++	}
++	close(m2l[0]);
++	close(l2m[1]);
+ 
+ 	/* Wait for load process to be ready */
+ 
+ 	wait_on(l2m[0]);
+ 	if ((bench_pid = fork()) == -1)
+ 		terminal_error("fork");
+-	if (!bench_pid)
++	if (!bench_pid) {
++		close(m2l[1]);
++		close(l2m[0]);
++		close(m2b[1]);
++		close(b2m[0]);
+ 		run_benchchild(i, j);
++	}
++	close(m2b[0]);
++	close(b2m[1]);
+ 
+ 	/* Wait for bench process to be ready */
+ 	wait_on(b2m[0]);
+@@ -1373,15 +1420,21 @@
+ 	/* Wait for load and bench processes to terminate */
+ 	wait_on(l2m[0]);
+ 	wait_on(b2m[0]);
++	check_child(load_pid);
++	check_child(bench_pid);
++	close(m2l[1]);
++	close(l2m[0]);
++	close(m2b[1]);
++	close(b2m[0]);
+ }
+ 
+-void init_pipe(int *pype)
++static void init_pipe(int *pype)
+ {
+ 	if (pipe(pype) == -1)
+ 		terminal_error("pipe");
+ }
+ 
+-void init_pipes(void)
++static void init_pipes(void)
+ {
+ 	init_pipe(m2l);
+ 	init_pipe(l2m);
+@@ -1418,29 +1471,6 @@
+ 	fprintf(stderr, "\nRecommend to run as root and set -L to number of CPUs on the system\n\n");
+ }
+ 
+-#ifdef DEBUG
+-void deadchild(int crap)
+-{
+-	pid_t retval;
+-	int status;
+-
+-	crap = 0;
+-
+-	if ((retval = waitpid(-1, &status, WNOHANG)) == -1) {
+-		if (errno == ECHILD)
+-			return;
+-		terminal_error("waitpid");
+-	}
+-	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+-		return;
+-	fprintf(stderr, "\nChild terminated abnormally ");
+-	if (WIFSIGNALED(status))
+-		fprintf(stderr, "with signal %d", WTERMSIG(status));
+-	fprintf(stderr, "\n");
+-	exit (1);
+-}
+-#endif
+-
+ int load_index(const char* loadname)
+ {
+ 	int i;
+@@ -1451,12 +1481,12 @@
+ 	return -1;
+ }
+ 
+-inline int bit_is_on(const unsigned int mask, int index)
++static inline int bit_is_on(const unsigned int mask, int index)
+ {
+ 	return (mask & (1 << index)) != 0;
+ }
+ 
+-inline void set_bit_on(unsigned int *mask, int index)
++static inline void set_bit_on(unsigned int *mask, int index)
+ {
+ 	*mask |= (1 << index);
+ }
+@@ -1478,8 +1508,6 @@
+ 	char *comment = NULL;
+ #ifdef DEBUG
+ 	feenableexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW);
+-	if (signal(SIGCHLD, deadchild) == SIG_ERR)
+-		terminal_error("signal");
+ #endif
+ 
+ 	while ((q = getopt(argc, argv, "hl:L:B:N:ut:bcnrC:I:m:w:x:W:X:")) != -1) {
+@@ -1571,7 +1599,12 @@
+ 		selected_benches = (unsigned int)-1;
+ 	selected_benches &= ~excluded_benches;
+ 
+-	if (!test_fifo()) {
++#ifdef __tunix__
++	set_nice(ud.bench_nice);
++	set_nice(ud.load_nice);
++#endif
++	fifo_available = test_fifo();
++	if (!fifo_available) {
+ 		fprintf(stderr, "Unable to get SCHED_FIFO (real time scheduling).\n");
+ 		fprintf(stderr, "You either need to run this as root user or have support for real time RLIMITS.\n");
+ 		if (ud.do_rt) {
+@@ -1673,8 +1706,9 @@
+ loops_known:
+ 	get_ram();
+ 	get_logfilename();
+-	create_read_file();
+-	init_pipes();
++	if (bit_is_on(selected_loads, load_index("Read")) ||
++	    bit_is_on(selected_loads, load_index("Compile")))
++		create_read_file();
+ 
+ 	if (ud.log && !(ud.logfile = fopen(ud.logfilename, "a"))) {
+ 		if (errno != EACCES)
+--- a/interbench.h
++++ b/interbench.h
+@@ -2,12 +2,14 @@
+ #ifndef INTERBENCH_H
+ #define INTERBENCH_H
+ 
++#include <pthread.h>
++
+ extern void *hackbench_thread(void *t);
+ extern void terminal_error(const char *name);
+-extern inline void post_sem(sem_t *s);
+-extern inline void wait_sem(sem_t *s);
+-extern inline int trywait_sem(sem_t *s);
+-extern inline ssize_t Read(int fd, void *buf, size_t count);
++extern void post_sem(sem_t *s);
++extern void wait_sem(sem_t *s);
++extern int trywait_sem(sem_t *s);
++extern ssize_t Read(int fd, void *buf, size_t count);
+ 
+ #define THREADS		13	/* The total number of different loads */
+ 
+--- a/hackbench.c
++++ b/hackbench.c
+@@ -9,7 +9,7 @@
+ #include <sys/socket.h>
+ #include <sys/wait.h>
+ #include <sys/time.h>
+-#include <sys/poll.h>
++#include <poll.h>
+ #include "interbench.h"
+ 
+ #define DATASIZE 100

@@ -11,9 +11,11 @@ class Queue;
 // and callback execution. Reclamation must quiesce all three on the owner CPU.
 struct Timer {
     using Callback = void (*)(void*);
+    enum class Delivery : uint8_t { deferred, wait_timeout };
 
-    constexpr explicit Timer(Callback fn, void* arg = nullptr)
-        : callback(fn), context(arg), work(deliver, this) {}
+    constexpr explicit Timer(Callback fn, void* arg = nullptr,
+                             Delivery mode = Delivery::deferred)
+        : delivery(mode), callback(fn), context(arg), work(deliver, this) {}
 
     Timer(const Timer&) = delete;
     Timer& operator=(const Timer&) = delete;
@@ -29,6 +31,8 @@ struct Timer {
     bool queued = false, running = false;
     bool cancelled = false;
     uint32_t owner = UINT32_MAX;
+    // The wait timeout path is a bounded, IRQ-safe wake of one waiter.
+    const Delivery delivery;
     Callback callback;
     void* context;
     irq::DeferredWork work;

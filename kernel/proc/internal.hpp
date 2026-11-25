@@ -32,7 +32,7 @@ struct Thread {
 #if TUNIX_SCHED_EEVDF
           fair(this),
 #endif
-          sleeper(wake, this) {
+          sleeper(wake, this, timer::Timer::Delivery::wait_timeout) {
     }
 
 #if TUNIX_SCHED_EEVDF

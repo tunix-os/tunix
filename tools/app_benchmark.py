@@ -1,4 +1,4 @@
-"""Qualify and measure packaged CPU workloads in a disposable Tunix guest."""
+"""Qualify and measure packaged application workloads in a disposable Tunix guest."""
 import argparse
 import os
 from pathlib import Path
@@ -20,6 +20,25 @@ STOCKFISH_BENCH_NODES = 2497913
 SCENE = '/usr/share/c-ray/scene'
 # Reference image from the pinned release and the same FP compiler flags.
 RENDER_SHA256 = 'f4261abfe8da50696d43e7f709702811947ff952aecc3dbcd78e69e51d05c598'
+
+
+def interbench_result(output, work, load, realtime):
+    unit = 'us' if realtime else 'ms'
+    number = r'(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)'
+    row = re.search(rf'^{load}[ \t]+{number}[ \t]+\+/-[ \t]+{number}'
+                    rf'[ \t]+{number}[ \t]+{number}[ \t]+{number}[ \t]*\r?$',
+                    output, re.MULTILINE)
+    header = f'Benchmarking simulated cpu of {work} '
+    if realtime:
+        header += 'real time '
+    if (not row or header + 'in the presence of simulated' not in output or
+            f'Latency +/- SD ({unit})' not in output or
+            'Unable to get SCHED_FIFO' in output or
+            'Creating file for read load' in output or
+            any(not 0 <= float(value) <= 100 for value in row.groups()[3:])):
+        raise RuntimeError('interbench did not produce a qualified result:\n' + output)
+    return dict(zip((f'mean_{unit}', f'sd_{unit}', f'max_{unit}', 'cpu_pct', 'deadlines_pct'),
+                    row.groups(), strict=True))
 
 
 def workloads(package, scene, worker_counts):
@@ -45,9 +64,21 @@ def workloads(package, scene, worker_counts):
         elif package == 'stockfish':
             command = ['stockfish', 'speedtest', str(workers), '128', '6']
             yield f'stockfish workers={workers}', command, r'^Nodes/second[ \t]*:[ \t]*([1-9]\d*)'
+        elif package == 'interbench':
+            for work, load, realtime in (('Video', 'None', False), ('Video', 'Burn', False),
+                                          ('X', 'Burn', False), ('Audio', 'Burn', True)):
+                command = ['interbench', '-c', '-t', '10', '-L', str(workers),
+                           '-W', work, '-w', load]
+                if realtime:
+                    command.append('-r')
+                title = f'interbench {work}/{load} workers={workers}'
+                yield (title, command, lambda output, w=work, l=load, rt=realtime:
+                       interbench_result(output, w, l, rt))
 
 
 def record(output, expected):
+    if callable(expected):
+        return expected(output)
     match = re.search(expected, output, re.MULTILINE)
     if not match or any(float(value) <= 0 for value in match.groups()):
         raise RuntimeError('benchmark did not produce a valid result:\n' + output)
@@ -95,6 +126,8 @@ def guest_script(work, packages, workers):
     check.write_text('\n'.join([*lines, 'echo "app benchmark checks passed"']) + '\n')
     measure = work / 'measure'
     lines = ['set -e']
+    if 'interbench' in packages:
+        lines.extend(('mkdir -p /tmp/interbench', 'cd /tmp/interbench'))
     for _, command, _ in suite(packages, SCENE, workers):
         lines.extend(('echo "app benchmark case"', shlex.join(command)))
     measure.write_text('\n'.join([*lines, 'echo "app benchmark sample passed"']) + '\n')
@@ -126,23 +159,25 @@ def exercise(qmp, serial, packages, samples, workers):
 def native(args, packages):
     print(f'Native Linux reference | {platform.release()} | CPUs {args.vcpu_pins}', flush=True)
 
-    def run(command):
+    def run(command, cwd=None):
         binary = args.native_bin.resolve() / command[0]
         return subprocess.run(['taskset', '-c', args.vcpu_pins, binary, *command[1:]],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              env=dict(os.environ, LC_ALL='C'), text=True, timeout=150,
+                              env=dict(os.environ, LC_ALL='C'), cwd=cwd, text=True, timeout=150,
                               check=True).stdout
 
     if 'openssl' in packages:
         print(run(['openssl', 'version', '-a']).strip(), flush=True)
-    measure(suite(packages, args.scene, args.workers), args.samples,
-            lambda cases: [run(command) for _, command, _ in cases])
+    with tempfile.TemporaryDirectory(prefix='app-reference-') as tmp:
+        # Interbench writes calibration and load files relative to its cwd.
+        measure(suite(packages, args.scene.resolve() if args.scene else None, args.workers),
+                args.samples, lambda cases: [run(command, tmp) for _, command, _ in cases])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=Path('build/app-bench'))
-    parser.add_argument('--package', choices=PACKAGES, action='append')
+    parser.add_argument('--package', choices=(*PACKAGES, 'interbench'), action='append')
     parser.add_argument('--native-bin', type=Path, help='directory of matching Linux builds')
     parser.add_argument('--scene', type=Path, help='pinned upstream C-Ray scene for Linux')
     parser.add_argument('--samples', type=int, default=1)

@@ -1074,7 +1074,9 @@ if __name__ == '__main__':
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
-    parser.add_argument('--app-bench', choices=('openssl', 'coremark', 'c-ray', '7zip', 'stockfish'), action='append')
+    parser.add_argument('--app-bench',
+                        choices=('openssl', 'coremark', 'c-ray', '7zip', 'stockfish', 'interbench'),
+                        action='append')
     parser.add_argument('--app-bench-samples', type=int, default=1)
     parser.add_argument('--app-bench-workers', type=cpu_list, default=[1, 2])
     parser.add_argument('--app-bench-topology')

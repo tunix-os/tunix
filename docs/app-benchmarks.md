@@ -1,4 +1,4 @@
-# Application CPU benchmarks {#app_benchmarks}
+# Application benchmarks {#app_benchmarks}
 
 Run `make -j32 benchmark-apps` on the Ryzen 9950X. The target stages cached
 tpkgs in `build/app-bench` and boots a disposable 8 GiB KVM guest with
@@ -35,6 +35,62 @@ individually to run them on a persistent Tunix system. The 7-Zip and Stockfish
 ports reuse the Tunix cross compiler and packaged C++ runtime. A source build
 needs the toolchain products from `make gnu-seed`; a prebuilt needs only its
 runtime dependencies.
+
+## Interbench
+
+The opt-in `interbench` tpkg packages Con Kolivas's v0.31 benchmark. It
+measures the latency and jitter of synthetic desktop-style workloads and the
+fraction of deadlines met under load. The Tunix runner checks video with
+and without CPU contention, X-style work under contention, and a real-time
+audio workload. Each case runs for 10 seconds and uses two CPU burners
+where applicable in this example.
+
+```sh
+make -j32 benchmark-apps IOMMU_TEST_VENDOR=amd \
+    APP_BENCH_PORTS=interbench APP_BENCH_WORKERS=2
+```
+
+The runner requires access to `SCHED_FIFO` for the timing helper and rejects
+results if it is unavailable. Ordinary video and X-style work still run
+under the fair scheduler. Interbench reports mean, standard deviation and
+maximum latency in milliseconds for those cases and microseconds for the
+real-time case. It prints desired CPU time and deadlines met as percentages.
+
+When running manually, use a scratch directory. Calibration is saved there
+as `interbench.x86_loops_per_ms`. Run with `-b` to recalibrate in a reused
+scratch directory after changing the CPU placement or build.
+The default load set includes disk workloads that create files as large as
+guest RAM. Use `-w` to select a CPU-only load, for example
+`interbench -c -t 10 -L 2 -W Video -w Burn`. Tunix skips `Memload` because it
+requires separate disk swap capacity. Nonzero `-B` and `-N` nice values
+are unsupported by the native port.
+
+Use this same patch series for cross-OS comparisons. It uses monotonic elapsed
+time, calibrates from the median of warmed loop samples, and corrects the
+latency variance calculation. Calibration, simulated work and CPU burners
+call the same x86 burn routine so compiler unrolling cannot change the
+calibrated work. The X workload uses simulated CPU bursts and measures
+scheduler behavior without running a graphics server.
+Use the [terminal and paint benchmark](scheduler-interactive.md) alongside
+interbench when comparing changes to input dispatch and interactive policy.
+
+The Ryzen 9950X comparison used three 10-second samples per workload in
+sequential 8 GiB KVM guests running Tunix and Ubuntu Linux 7.0.0-44-generic.
+Each guest used host CPUs 1 and 2 on separate cores in the same LLC, with
+helpers on 0,8,16,24. Tunix qualified MWAITX and its guest LLC topology was
+unknown. The builds used the same burn routine and printed millisecond
+latencies to three decimal places.
+
+| Workload | Linux mean | Tunix mean | Linux worst | Tunix worst |
+| --- | ---: | ---: | ---: | ---: |
+| Video, idle | 0.004 ms | 0.011 ms | 0.007 ms | 0.057 ms |
+| Video, two burners | 0.255 ms | 0.097 ms | 2.338 ms | 16.682 ms |
+| X-style, two burners | 18.753 ms | 16.173 ms | 80.000 ms | 84.000 ms |
+
+The means are medians of the per-run means. The worst value is the largest
+observed across the three runs. Both guests met every idle video deadline.
+Under load Linux met 100% of video deadlines and Tunix met 99.3–99.8%.
+For X-style work Linux met 47.2–49.1% and Tunix met 51.8–53.4%.
 
 ## Comparing with Linux
 

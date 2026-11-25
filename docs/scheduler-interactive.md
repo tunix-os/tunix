@@ -7,6 +7,11 @@ deadlines. Weight still determines fair service. Changing request length
 preserves a task's existing remainder, virtual lag and deadline until renewal.
 A task alone on a CPU can continue ticklessly.
 
+Single-waiter timeouts finish in the timer interrupt on the CPU that owns
+the wait. This lets a woken FIFO thread retire its timer immediately.
+General timer callbacks still run in CPU-local deferred workers. Timer
+profiling therefore records deferred delivery only for those callbacks.
+
 The optional short-burst policy caps a renewal at 1 ms after a short blocking
 burst while the current burst is also under 1 ms. Elapsed CPU service accumulates
 across yields, preemption and migration. A real block starts a new burst. The

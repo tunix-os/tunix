@@ -19,7 +19,7 @@ interfaces.
 - @subpage wave7_tools "Pager, line editor and disk utilities"
 - @subpage https_ports "OpenSSL, certificate trust and HTTPS clients"
 - @subpage openssh_port "Native OpenSSH"
-- @subpage app_benchmarks "Application CPU benchmarks"
+- @subpage app_benchmarks "Application benchmarks"
 - @subpage md_docs_2hardware-observation "Native hardware observation"
 - @subpage md_docs_2kernel-log "Structured kernel log delivery"
 - @subpage md_docs_2observation-compatibility "Optional observation source adapters"

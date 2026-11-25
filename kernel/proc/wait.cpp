@@ -4,8 +4,8 @@
 
 namespace kernel::thread {
 
-// Timeout callbacks run on the timer owner CPU. The waiting thread stays
-// migration-pinned until cancellation also releases callback ownership.
+// Wake one waiter in the timer IRQ on its pinned CPU. The callback returns
+// before that CPU can dispatch the waiter and retire the timer.
 void Thread::wake(void* pointer) {
     auto& t = *static_cast<Thread*>(pointer);
     auto* queue = t.wait_queue; // Owner CPU, migration pinned until cancellation.
@@ -127,11 +127,10 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         park_current();
         x86::irq_restore(flags);
 
-        // Timer expiry may already have claimed a deferred callback. Drain that
-        // ownership before clearing wait_queue or allowing migration.
-        if (timed)
-            while (!timer::cancel(t->sleeper))
-                yield();
+        // IRQ delivery and cancel are serialized on this CPU while the wait
+        // owns the migration pin.
+        if (timed && !timer::cancel(t->sleeper))
+            debug::panic("wait", "timeout timer did not quiesce on its owner CPU");
 
         WaitResult result;
         {

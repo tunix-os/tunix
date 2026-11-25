@@ -37,8 +37,8 @@ void reprogram() {
     clock::arm_event(deadline);
 }
 
-// Hard IRQ work is bounded to 32 expirations. Callbacks are deferred so
-// callback cost and blocking restrictions do not extend interrupt latency.
+// Hard IRQ work is bounded to 32 expirations. Only single-waiter timeouts
+// finish here. General timer callbacks run in the deferred worker.
 void interrupt(x86::InterruptFrame&) {
 #if TUNIX_PERF_TESTS
     const auto entered = clock::now();
@@ -64,8 +64,14 @@ void interrupt(x86::InterruptFrame&) {
         timer->profile_irq = now;
         thread::interactive::latency(thread::interactive::expiry_irq, late);
 #endif
-        timer->queued = true;
-        irq::defer(timer->work);
+        if (timer->delivery == Timer::Delivery::wait_timeout) {
+            // Finish before the waiter can run on this CPU. A FIFO waiter
+            // could otherwise spin in cancel() ahead of the worker it preempted.
+            timer->callback(timer->context);
+        } else {
+            timer->queued = true;
+            irq::defer(timer->work);
+        }
     }
     reprogram(); // Remaining expired timers cause a prompt follow-up interrupt.
 #if TUNIX_PERF_TESTS
@@ -110,7 +116,7 @@ bool arm(Timer& timer, uint64_t deadline, uint64_t period) {
     x86::IrqGuard guard;
     auto& cpu = x86::current_cpu();
     if (!timer.callback || (timer.owner != UINT32_MAX && timer.owner != cpu.id.value) ||
-        timer.queued)
+        timer.queued || (period && timer.delivery == Timer::Delivery::wait_timeout))
         return false;
     auto* old_first = cpu.timers.first();
     const auto old_deadline = old_first ? old_first->deadline : UINT64_MAX;
