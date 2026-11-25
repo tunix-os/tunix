@@ -1,0 +1,19 @@
+--- a/src/Makefile
++++ b/src/Makefile
+@@ -686,6 +686,8 @@
+ endif
+ 
+ # On Android Bionic's C library comes with its own pthread implementation bundled in
++# Tunix libc also supplies pthread and clock functions.
++ifneq ($(TARGET_KERNEL),Tunix)
+ ifneq ($(OS),Android)
+ 	# Haiku has pthreads in its libroot, so only link it in on other platforms
+ 	ifneq ($(KERNEL),Haiku)
+@@ -708,6 +710,7 @@
+ 		endif
+ 		endif
+ 	endif
++endif
+ endif
+ 
+ ### 3.2.1 Debugging

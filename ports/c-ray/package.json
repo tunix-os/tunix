@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "c-ray",
+  "package_version": "1.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/jtsiomb/c-ray/tar.gz/refs/tags/c-ray-1.1",
+    "sha256": "8f356443548a41e46cb73586858c29d35d5fd77f7e126b65414caa9f2b800024"
+  },
+  "build_system": "make",
+  "dependencies": ["libm"],
+  "test_dependencies": ["openssl"],
+  "host_tools": ["make", "gcc", "patch", "install"],
+  "make_args": ["-C", "c-ray-mt", "CC=x86_64-unknown-tunix-gcc", "CFLAGS=-O3 -ffast-math -ffp-contract=off"],
+  "install_files": [
+    {"from": "c-ray-mt/c-ray-mt", "to": "usr/bin/c-ray-mt", "mode": "755"},
+    {"from": "c-ray-mt/scene", "source": true, "to": "usr/share/c-ray/scene"}
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{recipe}/../../LICENSE", "{destdir}/usr/share/licenses/c-ray/COPYING"]
+  ],
+  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "c-ray"]
+}

@@ -334,6 +334,25 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     (c / 'package.json').write_text(json.dumps(value_c))
     tree, _ = ports.prepare('c')
     assert (tree / 'data').read_text() == 'changed\n'
+    # External weights land in the prepared tree only after checksum validation.
+    asset = base / 'weights.bin'
+    asset.write_bytes(b'pinned weights')
+    entry = dict(path='weights.bin', url=asset.as_uri(),
+                 sha256=hashlib.sha256(asset.read_bytes()).hexdigest())
+    value_c['source']['files'] = [entry]
+    (c / 'package.json').write_text(json.dumps(value_c))
+    prepared, _ = ports.prepare('c')
+    assert prepared != tree and (prepared / 'weights.bin').read_bytes() == b'pinned weights'
+    assert (tree / 'data').read_text() == 'changed\n'
+    for destination in ('../outside', 'data'):
+        entry['path'] = destination
+        (c / 'package.json').write_text(json.dumps(value_c))
+        rejected(lambda: ports.prepare('c'))
+    entry.update(path='weights.bin', sha256='0' * 64)
+    (c / 'package.json').write_text(json.dumps(value_c))
+    rejected(lambda: ports.prepare('c'))
+    del value_c['source']['files']
+    (c / 'package.json').write_text(json.dumps(value_c))
     # Lzip releases use the same checksum and safe extraction policy.
     compressed_lzip = base / 'source.tar.lz'
     raw_tar = base / 'source.tar'

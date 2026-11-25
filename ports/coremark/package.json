@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "coremark",
+  "package_version": "1.01",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/eembc/coremark/tar.gz/refs/tags/v1.01",
+    "sha256": "99c5a6d63af85a281b4e4d6ccb522c446653c435dfec9455ad73ef9e71f28bde"
+  },
+  "build_system": "make",
+  "host_tools": ["make", "gcc", "patch"],
+  "make_args": [
+    "PORT_DIR=linux64",
+    "CC=x86_64-unknown-tunix-gcc",
+    "XCFLAGS=-DMULTITHREAD=32 -DUSE_PTHREAD=1",
+    "LFLAGS_END=-pthread",
+    "compile"
+  ],
+  "install_files": [
+    {"from": "coremark.exe", "to": "usr/bin/coremark", "mode": "755"},
+    {"from": "LICENSE.md", "source": true, "to": "usr/share/licenses/coremark/LICENSE.md"}
+  ],
+  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "coremark"]
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "stockfish",
+  "package_version": "19",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/official-stockfish/Stockfish/tar.gz/refs/tags/sf_19",
+    "sha256": "519b653d0d1ffb96531d982ccbe5c6a19425e8388e0e3c2f70f34b424ab32d76",
+    "files": [
+      {
+        "path": "src/nn-1a298aa575a0.nnue",
+        "url": "https://media.githubusercontent.com/media/official-stockfish/networks/master/nn-1a298aa575a0.nnue",
+        "sha256": "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2"
+      }
+    ]
+  },
+  "build_system": "make",
+  "cxx": true,
+  "runtime_dependencies": ["libstdcxx"],
+  "host_tools": ["make", "patch"],
+  "make_args": ["-C", "src", "ARCH=x86-64-avx2", "COMP=gcc", "KERNEL=Tunix", "GIT_SHA=", "GIT_DATE=", "GIT_DIFFINDEX=", "EXTRACXXFLAGS=-D_GLIBCXX_USE_C99_STDIO=1", "all"],
+  "install_files": [
+    {"from": "src/stockfish", "to": "usr/bin/stockfish", "mode": "755"},
+    {"from": "Copying.txt", "source": true, "to": "usr/share/licenses/stockfish/Copying.txt"},
+    {"from": "AUTHORS", "source": true, "to": "usr/share/doc/stockfish/AUTHORS"}
+  ],
+  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "stockfish"]
+}

@@ -1,0 +1,26 @@
+--- a/c-ray-mt/c-ray-mt.c
++++ b/c-ray-mt/c-ray-mt.c
+@@ -633,16 +633,14 @@
+ /* provide a millisecond-resolution timer for each system */
+ #if defined(unix) || defined(__unix__)
+ #include <time.h>
+-#include <sys/time.h>
+ unsigned long get_msec(void) {
+-	static struct timeval timeval, first_timeval;
+-	
+-	gettimeofday(&timeval, 0);
+-	if(first_timeval.tv_sec == 0) {
+-		first_timeval = timeval;
+-		return 0;
+-	}
+-	return (timeval.tv_sec - first_timeval.tv_sec) * 1000 + (timeval.tv_usec - first_timeval.tv_usec) / 1000;
++	struct timespec now;
++
++	if(clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
++		perror("clock_gettime");
++		exit(EXIT_FAILURE);
++	}
++	return (unsigned long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+ }
+ #elif defined(__WIN32__) || defined(WIN32)
+ #include <windows.h>

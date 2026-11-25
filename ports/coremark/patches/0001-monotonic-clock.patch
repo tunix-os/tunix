@@ -1,0 +1,19 @@
+--- a/linux64/core_portme.c
++++ b/linux64/core_portme.c
+@@ -13,7 +13,6 @@
+ #endif
+ 
+ #if (MEM_METHOD==MEM_MALLOC)
+-#include <malloc.h>
+ /* Function: portable_malloc
+ 	Provide malloc() functionality in a platform specific way.
+ */
+@@ -88,7 +87,7 @@
+ 	#define NSECS_PER_SEC 1000000000
+ 	#define EE_TIMER_TICKER_RATE 1000
+ 	#define CORETIMETYPE struct timespec 
+-	#define GETMYTIME(_t) clock_gettime(CLOCK_REALTIME,_t)
++	#define GETMYTIME(_t) clock_gettime(CLOCK_MONOTONIC,_t)
+ 	#define MYTIMEDIFF(fin,ini) ((fin.tv_sec-ini.tv_sec)*(NSECS_PER_SEC/TIMER_RES_DIVIDER)+(fin.tv_nsec-ini.tv_nsec)/TIMER_RES_DIVIDER)
+ 	/* setting to 1/1000 of a second resolution by default with linux */
+ 	#ifndef TIMER_RES_DIVIDER

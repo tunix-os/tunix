@@ -372,6 +372,19 @@ class Ports:
                     fetch_file(entry['url'], patch, entry['sha256'])
                     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0',
                                     '-p' + str(entry.get('strip', 1)), '-i', str(patch)], cwd=tree, check=True)
+                for entry in source.get('files', []):
+                    relative = Path(entry['path'])
+                    checksum = entry['sha256']
+                    if (not relative.parts or relative.is_absolute() or '..' in relative.parts
+                            or not re.fullmatch('[0-9a-f]{64}', checksum)):
+                        raise ValueError('invalid supplemental source')
+                    target = tree / relative
+                    if (target.exists() or target.is_symlink() or target.resolve() != target
+                            or not target.parent.is_dir()):
+                        raise ValueError('invalid supplemental source destination: ' + str(relative))
+                    cached = self.build / 'distfiles' / (checksum + '.data')
+                    fetch_file(entry['url'], cached, checksum)
+                    shutil.copyfile(cached, target)
                 for patch in patches:
                     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
                                    cwd=tree, check=True)
@@ -626,8 +639,15 @@ class Ports:
             raise ValueError('unsupported build system: ' + system)
         if system == 'data' and 'install_files' not in recipe:
             raise ValueError('data recipe requires explicit install_files: ' + name)
+        make_tools = []
+        if system == 'make' and recipe.get('cxx'):
+            for role, variable in [('CROSS_CC', 'CC'), ('CROSS_CXX', 'CXX')]:
+                compiler = tool_inputs[role]['path']
+                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
+                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
+                make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
         if system not in ('data', 'gcc-product', 'native-product'):
-            run(['make', *recipe.get('make_args', [])])
+            run(['make', *make_tools, *recipe.get('make_args', [])])
         package.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
             stage = Path(temporary)
@@ -650,7 +670,7 @@ class Ports:
                     if installed.is_dir():
                         installed.chmod(0o755)
             else:
-                run(['make', 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), recipe.get('install_target', 'install')])
+                run(['make', *make_tools, 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), recipe.get('install_target', 'install')])
             # Trusted, explicit host tools can generate package data (notably
             # terminfo) after cross-install. Never run a target-side generator.
             substitutions = dict(destdir=str(payload), source=str(source),

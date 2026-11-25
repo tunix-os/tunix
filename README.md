@@ -130,6 +130,8 @@ RAM and releases pages under pressure. `make test-cache-scale` checks both
 directions with a 1 GiB file. `make benchmark-compile` measures how native
 CMake compilation scales from one to 24 jobs using the packaged toolchain.
 See the [workloads and measured times](docs/vm-cache.md#compilation-and-memory-pressure-qualification).
+Use [`make benchmark-apps`](docs/app-benchmarks.md) for OpenSSL, C-Ray, CoreMark,
+7-Zip and Stockfish in a dedicated guest.
 
 For a normal user session, run `make demo`. GRUB requests 1920×1080 over UEFI,
 with 1280×720, 800×600 and firmware-selected fallbacks. Use e.g.

@@ -98,7 +98,9 @@ Recipes live at `ports/<name>/package.json`, with schema version 1 and a matchin
 `name`. Supported source kinds are:
 
 * `archive`: `url` and `sha256`, with optional ordered `upstream_patches` entries
-  containing `url`, `sha256` and `strip` (default 1).
+  containing `url`, `sha256` and `strip` (default 1). Optional `files` entries
+  supply separately verified assets using `path`, `url` and `sha256`. The
+  destination must be a new file under an existing source directory.
 * `submodule`: repository-relative `path`; its staged gitlink supplies the pin.
   An explicit `commit` can instead be required. The checkout must match; the
   runner never changes its branch or resets edits.
@@ -138,6 +140,9 @@ Other recipe fields:
 | `test_dependencies` | Extra target packages staged for a test only |
 | `guest_test` | Host orchestration command; `{build}` and `{sdk}` expand to workspace paths |
 | `source_date_epoch` | Reproducible-build timestamp, default zero |
+
+Make recipes with `"cxx": true` receive Tunix-targeting `CC` and `CXX`
+commands pointed at the isolated SDK dependency view.
 
 Configure uses explicit build/host triplets and `/usr` directories. Place only
 native-evidence-backed answers in `config.site`; a successful host probe is not

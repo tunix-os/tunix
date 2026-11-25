@@ -108,10 +108,10 @@ def dns_server(ipv6=False, hostname=b'tunix-http.test'):
         print(f'DNS fixture: received={len(queries)} errors={errors}', flush=True)
         assert not thread.is_alive() and not errors, errors
 
-def guest_command(qmp, serial, line, expected=None, profile_large=False):
+def guest_command(qmp, serial, line, expected=None, profile_large=False, *, timeout=None):
     start = len(serial.read_bytes())
     Keyboard(qmp).type_text(line + '\n')
-    deadline = time.monotonic() + (300 if profile_large else 150)
+    deadline = time.monotonic() + (timeout if timeout is not None else (300 if profile_large else 150))
     while time.monotonic() < deadline:
         text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
         if has_shell_prompt(text):

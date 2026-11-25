@@ -475,6 +475,11 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.app_bench_topology:
+            command[command.index('-smp') + 1] = args.app_bench_topology
+            if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
+                command[command.index('-cpu') + 1] += ',topoext=on'
+            command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
         if args.scheduler_probe:
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
@@ -507,7 +512,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.openssh_raw_port or args.unix_socket_benchmark):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -529,7 +534,7 @@ def run(args):
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench):
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -582,6 +587,17 @@ def run(args):
                     busybox_ready = (not args.busybox_default or
                                      'userspace: native BusyBox FAT32 commands/persistence passed' in text)
                     prompt_ready = has_shell_prompt(text) if args.shell or args.busybox_default else 'keytest: ready>' in text
+                    if args.app_bench and prompt_ready:
+                        from app_benchmark import exercise
+                        from qemu_affinity import pin_helpers, verify_affinity
+                        if 'root: ext2 root active' not in text or 'clock: common source=validated-TSC' not in text:
+                            raise RuntimeError('application benchmarks require an ext2 root and qualified common TSC')
+                        pin_helpers(process, affinity)
+                        affinity['measurement_start'] = verify_affinity(process, affinity)
+                        exercise(qmp, serial, args.app_bench, args.app_bench_samples, args.app_bench_workers)
+                        affinity['measurement_end'] = verify_affinity(process, affinity)
+                        (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
+                        return
                     if login and not login.done:
                         prompt_ready = False
                     if args.compatibility and not exercised_compatibility and has_shell_prompt(text):
@@ -1053,6 +1069,10 @@ if __name__ == '__main__':
     parser.add_argument('--https-port', type=int, default=0)
     parser.add_argument('--https-http-port', type=int, default=0)
     parser.add_argument('--sntp', action='store_true')
+    parser.add_argument('--app-bench', choices=('openssl', 'coremark', 'c-ray', '7zip', 'stockfish'), action='append')
+    parser.add_argument('--app-bench-samples', type=int, default=1)
+    parser.add_argument('--app-bench-workers', type=cpu_list, default=[1, 2])
+    parser.add_argument('--app-bench-topology')
     parser.add_argument('--daemons', action='store_true')
     parser.add_argument('--unix-socket-probe', type=Path)
     parser.add_argument('--unix-socket-benchmark', action='store_true')
@@ -1089,14 +1109,21 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    if args.build_cpus != 2 and not args.native_build:
-        parser.error('custom build CPU counts require a native build guest')
+    if args.app_bench and not (args.profile == 'root' and args.shell and args.root_source):
+        parser.error('--app-bench requires a root image and its shell')
+    if args.app_bench and args.app_bench_samples < 1:
+        parser.error('--app-bench-samples must be positive')
+    if args.build_cpus != 2 and not (args.native_build or args.app_bench):
+        parser.error('custom CPU counts require a native build or application benchmark')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
     args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.htop or args.wave7_tools or args.storage_tools or args.tpkg_tools
     if args.httpget_owner_profile and not (args.httpget and args.httpget_profile):
         parser.error('--httpget-owner-profile requires --httpget and --httpget-profile')
-    if len(args.vcpu_pins) != 2:
+    if args.app_bench and (len(args.vcpu_pins) != args.build_cpus
+                           or not 1 <= min(args.app_bench_workers) <= max(args.app_bench_workers) <= args.build_cpus):
+        parser.error('application benchmark worker counts and pins must fit the guest CPUs')
+    if not args.app_bench and len(args.vcpu_pins) != 2:
         parser.error('storage performance fixtures require exactly two vCPU pins')
     if args.fsbench_streams:
         if not (args.fsbench and args.shell and args.shell_kind == 'busybox' and
