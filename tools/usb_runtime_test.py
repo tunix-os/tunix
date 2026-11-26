@@ -84,7 +84,7 @@ def main():
                         key(code)
                     transcript = wait(lambda t: ']}\n' in t[start:].replace('\r', '') or
                                       ']}\r\n' in t[start:])
-                    candidates = re.findall(r'\{"version":1,"scope":"managed-usb2".*?\]\}',
+                    candidates = re.findall(r'\{"version":1,"scope":"managed-xhci".*?\]\}',
                                             transcript[start:])
                     if len(candidates) != 1:
                         raise RuntimeError('missing unique lsusb JSON snapshot')

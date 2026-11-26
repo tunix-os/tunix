@@ -14,5 +14,5 @@ GRUB_EFI_DIR ?= /usr/lib/grub/x86_64-efi
 disk-uefi: $(UEFI_IMAGE)
 $(UEFI_IMAGE): $(KERNEL_ELF) tools/make_uefi.py FORCE
 	$(PYTHON) tools/make_uefi.py --kernel "$(KERNEL_ELF)" --output "$@" \
-	  --gfxpayload "$(UEFI_GFXPAYLOAD)" --grub-dir "$(GRUB_EFI_DIR)" $(if $(UEFI_LOADER),--efi-output "$(UEFI_LOADER)") \
+	  --gfxpayload "$(UEFI_GFXPAYLOAD)" $(if $(UEFI_ROOT_SOURCE),--root-source "$(UEFI_ROOT_SOURCE)") --grub-dir "$(GRUB_EFI_DIR)" $(if $(UEFI_LOADER),--efi-output "$(UEFI_LOADER)") \
 	  $(if $(filter 1,$(DIAGNOSTIC_BOOT)),--diagnostic)

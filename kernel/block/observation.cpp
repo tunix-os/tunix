@@ -61,6 +61,16 @@ void failed(uint64_t lease) {
     registry.failed(lease);
 }
 
+void disconnect(const Device& device) {
+    const auto count = device_count();
+    for (unsigned i = 0; i < count; ++i)
+        if (block::device(i) == &device) {
+            LockedIrq guard(lock);
+            registry.disconnect(i);
+            return;
+        }
+}
+
 long query(struct tunix_hardware_query& out) {
     LockedIrq guard(lock);
     return registry.query(out, device_count());

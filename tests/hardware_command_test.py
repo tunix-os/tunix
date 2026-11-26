@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix="tunix-cpu-blk-usb-") as directory:
             assert len(value['records'][0]['brand']) == 48 and value['records'][0]['brand'][3] == '?'
             assert value['records'][0]['features'] == 20
         elif name=='lsusb':
-            assert value['scope']=='managed-usb2' and value['records'][0]['speed_kbps']==1500
+            assert value['scope']=='managed-xhci' and value['records'][0]['speed_kbps']==1500
         elif name=='lsblk':
             assert [r['name'] for r in value['records']]==['disk0','disk1']
             assert value['records'][0]['sector_bytes']==512

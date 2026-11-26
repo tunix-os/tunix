@@ -82,7 +82,7 @@ endif
 else
 $(error QEMU_NETWORK must be isolated or user)
 endif
-QEMU_NIC ?= $(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,1)
+QEMU_NIC ?= $(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,$(if $(or $(filter 1,$(USB_BOOT)),$(filter usb,$(ROOT_TRANSPORT))),0,1))
 ifeq ($(QEMU_NIC),1)
 ifeq ($(QEMU_IOMMU_PROFILE),none)
 $(error QEMU_NIC=1 requires a protected IOMMU profile)
@@ -100,10 +100,12 @@ $(error ROOT_DISK requires a protected Q35 IOMMU profile)
 endif
 ifeq ($(ROOT_TRANSPORT),nvme)
 QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device nvme,id=storage,bus=storageport,addr=0,serial=TUNIXROOT,max_ioqpairs=4,msix_qsize=5 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device nvme-ns,bus=storage,shared=off,drive=rootdata,nsid=$(ROOT_UNIT)
+else ifeq ($(ROOT_TRANSPORT),usb)
+QEMU_STORAGE_FLAGS := -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device usb-storage,id=rootusb,bus=usb.0,drive=rootdata
 else
 QEMU_STORAGE_FLAGS := -device pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off -device ich9-ahci,id=storage,bus=storageport,addr=0 -drive file=$(ROOT_IMAGE),format=raw,if=none,id=rootdata -device ide-hd,drive=rootdata,bus=storage.0
 endif
-QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)"
+QEMU_NIC_SETUP += --storage "$(ROOT_IMAGE)" $(if $(filter usb,$(ROOT_TRANSPORT)),--usb-storage)
 run qemu run-headless debug run-uefi run-uefi-headless debug-uefi: root-image
 endif
 ROOT_IMAGE_ACTION ?= create
@@ -120,7 +122,10 @@ root-reset: root-programs
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
-QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) $(QEMU_STORAGE_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
+ifeq ($(USB_BOOT),1)
+QEMU_USB_FLAGS := -device qemu-xhci,id=usb,msi=on,msix=off
+endif
+QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) $(QEMU_USB_FLAGS) $(QEMU_STORAGE_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
 QEMU_DISK := -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0 -boot c
 
 .PHONY: run qemu run-headless debug smoke
@@ -174,7 +179,7 @@ DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
 DEMO_DHCP ?= 1
 DEMO_SSH_PORT ?= 2222
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
-DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
+DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0 ROOT_TRANSPORT="$(ROOT_TRANSPORT)" AHCI_BOOT=$(if $(filter ahci,$(ROOT_TRANSPORT)),1,0) NVME_BOOT=$(if $(filter nvme,$(ROOT_TRANSPORT)),1,0) USB_BOOT=$(if $(filter usb,$(ROOT_TRANSPORT)),1,$(USB_BOOT)) AHCI_TEST=0 NVME_TEST=0 NVME_READ_TEST=0 \
 	  SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 SERVICE_DEMO=0 \
 	  SERVICE_BENCHMARK=0 IPC_BENCHMARK=0 SCHED_BENCHMARK=0 TASK_SCALE_COUNT=0 \
 	  IOMMU_BOOT=1 ACPI_NAMESPACE=1 ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto

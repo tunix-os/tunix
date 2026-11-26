@@ -203,10 +203,17 @@ long resolve_volume(const char* source, Volume& result, const Volume* scope) {
                 continue;
         }
         search.device = block::device(disk);
+        if (!block::online(*search.device))
+            continue;
         search.disk = disk;
-        const auto error = partition::inspect(*search.device, probe, &search);
+        auto next = search;
+        const auto error = partition::inspect(*search.device, probe, &next);
+        if (!block::online(*search.device))
+            continue;
         if (error && error != -TU_EINVAL && error != -TU_ENOTSUP)
             return error;
+        if (!error)
+            search = next;
     }
     if (search.ambiguous)
         return -TU_EEXIST;

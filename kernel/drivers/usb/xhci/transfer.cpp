@@ -5,6 +5,25 @@
 #include <kernel/debug.hpp>
 
 namespace kernel::usb::xhci::detail {
+bool wait_interrupt(Controller& c, uint64_t observed, uint64_t deadline) {
+    struct Watch {
+        Controller& controller;
+        uint64_t observed;
+    } watch{c, observed};
+    return c.wake.wait([](void* p) {
+        const auto& w = *static_cast<Watch*>(p);
+        return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) != w.observed;
+    }, &watch, deadline) == thread::WaitResult::ready;
+}
+
+bool set_configuration(Controller& c, Controller::Device& d, uint8_t value) {
+    size_t actual;
+    if (!d.configured && !control(c, d, {0, 9, value, 0, 0}, actual))
+        return false;
+    d.configured = true;
+    return true;
+}
+
 void acknowledge(Controller& c) {
     const auto pointer = c.events.dequeue();
     write(c, c.capability.runtime + 0x38, uint32_t(pointer) | 8);

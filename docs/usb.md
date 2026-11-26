@@ -1,4 +1,4 @@
-# USB and keyboard input
+# USB, keyboard input and mass storage
 
 Tunix keeps xHCI, USB enumeration, DMA ownership and transfer retirement in the
 kernel. A build-authenticated input service interprets HID reports, maintains a
@@ -18,7 +18,7 @@ to userspace. See [hardware delegation](hardware-delegation.md).
 
 The separate [hardware observation inventory](hardware-observation.md) copies device
 metadata for `lsusb`, including hubs and devices without supported class drivers.
-It covers managed USB2 transports only and grants no access to input reports,
+It covers managed xHCI transports and grants no access to input reports,
 USB controls or transport handles. Observation IDs are distinct from report handles;
 slot reuse gets a new ID and generation changes invalidate paginated queries.
 
@@ -29,14 +29,15 @@ The worker owns command/control transfers, copies completed interrupt reports,
 rearms IN transfers and checks root/hub attachment at 100-ms intervals. There
 are two controller slots, eight devices per controller and four HID interfaces
 per device. USB 2 hubs support up to 15 ports and five route tiers; configuration
-and report descriptors are limited to 4096 bytes. USB 3 device protocols, other
-host controllers, isochronous streaming and USB storage are not implemented.
+and report descriptors are limited to 4096 bytes. Directly attached SuperSpeed
+Bulk-Only devices use USB 3 root ports. Hub and HID support use USB 2.
 
 Interface identifiers carry monotonic generations. Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion
 currently contain the whole controller, retaining DMA backing and IOMMU mappings.
-General endpoint-error recovery is not implemented. A confirmed root-port
+BOT can clear a stalled bulk endpoint when the command's status remains
+recoverable. Unknown transfer ownership triggers containment. A confirmed root-port
 disconnect closes that port's devices before event draining; owned IN/control/OUT
 completions also recheck connection state to cover removal during a drain.
 They retain pending rings until successful Disable Slot and do not rearm or
@@ -78,6 +79,47 @@ A racing publisher sees the armed word and latches a VT-lane kick. Direct
 clients use their existing binding wait handshake. Cursor phases and exposed
 read leases supply absolute deadlines. Older producers that lack the wake
 handshake retain the bounded 1 ms fallback.
+
+## Mass storage
+
+`USB_BOOT=1` probes the default alternate of SCSI transparent Bulk-Only
+interfaces on managed xHCI controllers. The driver discovers LUN 0, reads
+capacity and enables writes when it can check write protection and complete
+SYNCHRONIZE CACHE. It registers 512- and 4096-byte logical sectors with the
+common disk layer. Partition parsing, scoped raw storage, mount and writeback
+all use their normal block interfaces. UAS, multiple LUNs and SuperSpeed hubs
+are outside the current transport profile.
+
+The migratable controller owner drives command wrapper, data and status stages.
+It parks on xHCI completion IRQs, checks status signatures/tags/residue and
+processes unrelated HID completions while waiting. One controller-local DMA
+buffer transfers up to 64 KiB in one Normal TRB without crossing the xHCI
+buffer boundary. Request staging stays in CPU-owned memory. The shared
+block ledger orders flushes and reserves writeback progress. Disk selection
+rotates between occupied slots and port topology polls run on their own cadence.
+
+Disconnect closes queue admission and cancels unpublished work. The worker waits
+for Disable Slot before reusing the rings or DMA buffer. A published command
+with unknown outcome reports uncertainty, and the driver never replays it.
+An unidentified completion contains the controller and retains its DMA backing.
+A replacement gets a fresh disk identity. Old inventory entries report offline,
+and existing mount ownership and data stay tied to their original disk. New
+volume lookups skip offline entries. The existing 16-entry block inventory counts
+all identities registered in a boot, including unplugged disks. Further
+attachments require a reboot once those entries are exhausted.
+
+`make run-uefi ROOT_DISK=1 ROOT_TRANSPORT=usb` attaches a USB root under the
+reviewed Q35 xHCI profile. `UEFI_ROOT_SOURCE=PARTUUID=<uuid>` passes an explicit
+GPT root selection through GRUB. For removable boot validation, run
+`make -j32 test-usb-storage-uefi IOMMU_TEST_VENDOR=amd` with `intel` to
+exercise VT-d emulation, or with `USB_TEST_HIGH_SPEED=1` to force USB 2.
+The test boots from a single generated GPT stick, verifies a 64 MiB file
+across clean reboot with Linux e2fsck and SHA-256, and at SuperSpeed exercises
+unplug during a throttled read from a write-protected 4 KiB-sector disk with a
+live USB keyboard, then mounts the reattached disk under a fresh identity.
+The fixture records cold-read and buffered-copy timing and QEMU backing I/O
+counts in `result.json`. Set `USB_TEST_VCPU_PINS` and `USB_TEST_HELPER_CPUS` to
+record verified placement. Physical AMD xHCI requires a reviewed platform handoff.
 
 ## Keyboard behavior
 

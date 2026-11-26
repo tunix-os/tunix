@@ -66,7 +66,7 @@ BLOCK reports registered immutable block devices: boot-local ID, sector count,
 logical sector size, maximum request size, writable support and flush support.
 `disk0` labels registry entry zero; it does not promise a `/dev/disk0` node.
 Writable support is geometry, not permission to write, mount state, or health.
-The inventory includes only admitted block backends, not firmware-owned disks.
+The inventory covers admitted block backends, including USB attachments. Offline USB identities remain visible.
 No query reads sectors or bypasses whole-medium admission.
 
 BLOCK_MEDIA gives each registered disk an explicit catalog-known flag and an
@@ -109,7 +109,7 @@ shows `disk0p1`, filesystem kind and `/` for the actual boot root. Names remain
 observational labels, not device nodes. The command supports up to 16 disks and
 2048 partition records; exceeding its bounds fails rather than truncating output.
 
-USB reports all validated device descriptors from managed xHCI USB2 transports,
+USB reports validated device descriptors from managed xHCI transports,
 independently of the privileged HID report interface. Hubs and devices without
 supported class drivers are visible. Records contain controller ordinal, root port,
 hub route, slot, depth, vendor/product/revision, USB version, device class tuple,
@@ -125,9 +125,9 @@ failure marks coverage partial. This metadata does not control DMA reclamation.
 A short IRQ-masked lock protects only bounded copied metadata, with no hardware
 operations, allocation, waits or userspace copies under it.
 
-The query's coverage is **managed USB2 transports**, not every USB controller or
-USB3 port on the machine. No enrolled controller is unavailable, not a complete
-empty machine inventory. `lsusb` explicitly prints this scope, gathers up to 64
+The query covers **managed xHCI transports**, including directly attached
+SuperSpeed devices. With zero enrolled controllers it reports unavailable.
+`lsusb` prints this scope, gathers up to 64
 records before output, and retries a generation change up to four times. Repeated
 churn fails without printing a mixed listing. The kernel's current registry has
 two controllers and eight slots each, checked against xHCI's bounds at build time.
@@ -168,7 +168,7 @@ inferred from matching policy or firmware reservations. Observation identities
 remain distinct from device authority. Arbitrary mount-path reporting must follow
 current namespace topology rather than cached names. Broader CPU feature coverage,
 USB interface summaries and selectable columns/filters are separate extensions;
-managed USB2 observations do not imply USB3 or unowned-controller support.
+inventory coverage follows the controllers and ports admitted by each platform.
 
 Logging, paging, runtime loading and optional compatibility views are implemented;
 see [kernel logs](kernel-log.md), [BusyBox](busybox-port.md),

@@ -51,6 +51,11 @@ public:
     bool owns(uint64_t pointer) const;
     uint64_t pointer(unsigned index) const;
     bool complete(uint64_t terminal);
+    // Valid after a halt: the owner must issue Set TR Dequeue Pointer before
+    // reusing the ring. The low bit is the dequeue cycle state.
+    uint64_t next_dequeue() const {
+        return (base_ + tail_ * sizeof(Trb)) | cycle_;
+    }
 
     bool pending() const {
         return pending_ != 0;

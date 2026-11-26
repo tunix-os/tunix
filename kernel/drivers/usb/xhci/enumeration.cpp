@@ -33,7 +33,7 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     d.route = route;
     d.rate = rate;
     d.depth = depth;
-    d.packet = rate == Speed::high ? 64 : 8;
+    d.packet = rate == Speed::super ? 512 : rate == Speed::high ? 64 : 8;
     d.page = c.device_page + (slot - 1) * device_pages;
     auto* input = page(c, d.page);
     auto* data = page(c, d.page + 3);
@@ -52,9 +52,10 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     size_t actual;
     if (!descriptor(c, d, 0x100, 8, actual) || actual != 8 || data[0] != 18 || data[1] != 1)
         return false;
-    const auto packet = data[7];
+    const unsigned packet = rate == Speed::super && data[7] == 9 ? 512 : data[7];
     if ((rate == Speed::low && packet != 8) || (rate == Speed::high && packet != 64) ||
-        (packet != 8 && packet != 16 && packet != 32 && packet != 64))
+        (rate == Speed::super ? packet != 512 :
+                               packet != 8 && packet != 16 && packet != 32 && packet != 64))
         return false;
     if (packet != d.packet) {
         if (!address_context(input, 4096, c.capability.context64, route, iova(d.page + 2), packet))
@@ -84,7 +85,7 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     observed.subclass = data[5];
     observed.protocol = data[6];
     observed.configurations = data[17];
-    observed.speed_kbps = rate == Speed::high ? 480000 : rate == Speed::full ? 12000 : 1500;
+    observed.speed_kbps = speed_kbps(protocol, d.speed_id, rate);
     observed.flags = TU_USB_DESCRIPTOR;
     d.observation = inventory::publish(observed);
     if (!d.observation)
@@ -101,10 +102,14 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     KLOG(info, "xhci", "USB device port=%u slot=%u vendor=%x product=%x config-bytes=%u route=%x",
          uint64_t(d.port), uint64_t(slot), uint64_t(vendor), uint64_t(product), uint64_t(total),
          uint64_t(route.route));
-    if (!hub_probe(c, d, configuration_data, depth, count))
+    if (rate != Speed::super && !hub_probe(c, d, configuration_data, depth, count))
         return false;
     if (c.persistent) {
-        if (!prepare_hid(c, d, configuration_data))
+        if (!prepare_storage(c, d, configuration_data))
+            return false;
+        if (!d.slot)
+            return true; // A disconnected storage probe completed slot retirement.
+        if (rate != Speed::super && !prepare_hid(c, d, configuration_data))
             return false;
         if (!inventory::update(d.observation,
                                TU_USB_DESCRIPTOR | TU_USB_READY | (d.hub ? TU_USB_HUB : 0)))
@@ -135,21 +140,22 @@ bool enumerate(Controller& c) {
     unsigned discovered = 0;
     for (unsigned port = 1; port <= c.capability.ports; ++port) {
         const auto& protocol = c.protocols.ports[port - 1];
-        if (protocol.major != 2)
+        if (protocol.major != 2 && !(c.persistent && protocol.major == 3))
             continue;
         const auto at = c.capability.operation + 0x400 + (port - 1) * 16;
         auto status = read(c, at);
         if (!(status & 1))
             continue;
-        if (!reset_port(io(c), c.capability, port, status))
+        if (protocol.major == 2 && !reset_port(io(c), c.capability, port, status))
             return false;
         thread::sleep_until(clock::now() + 10000000);
         status = read(c, at);
         if ((status & 3) != 3)
-            return false;
+            continue;
         const auto speed_id = uint8_t((status >> 10) & 15);
-        if (!probe_device(c, {0, uint8_t(port), speed_id}, speed(protocol, speed_id), 0,
-                          discovered))
+        const auto rate = speed(protocol, speed_id);
+        if (rate != Speed::unknown &&
+            !probe_device(c, {0, uint8_t(port), speed_id}, rate, 0, discovered))
             return false;
     }
     KLOG(info, "xhci", "root descriptor probe complete devices=%u", uint64_t(discovered));

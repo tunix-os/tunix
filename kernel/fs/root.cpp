@@ -18,7 +18,8 @@ const block::Device* boot_root_candidate(unsigned& partition) {
     static_assert(TUNIX_ROOT_SLOT >= 0 && TUNIX_ROOT_SLOT < 32);
     static_assert(TUNIX_ROOT_FUNCTION >= 0 && TUNIX_ROOT_FUNCTION < 8);
     const block::Selector selector{
-        TUNIX_ROOT_NVME ? block::Transport::nvme : block::Transport::ahci,
+        TUNIX_ROOT_NVME ? block::Transport::nvme :
+        TUNIX_ROOT_USB ? block::Transport::usb : block::Transport::ahci,
         TUNIX_ROOT_UNIT, TUNIX_ROOT_BUS >= 0, TUNIX_ROOT_SEGMENT,
         uint8_t(TUNIX_ROOT_BUS), TUNIX_ROOT_SLOT, TUNIX_ROOT_FUNCTION};
     partition = TUNIX_ROOT_PARTITION;

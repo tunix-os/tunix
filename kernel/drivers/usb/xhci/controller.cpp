@@ -141,7 +141,12 @@ bool startup_test() {
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;
         c.device_page = 5 + c.capability.scratchpads;
-        const unsigned pages = c.device_page + max_slots * device_pages;
+        unsigned pages = c.device_page + max_slots * device_pages;
+        if (c.persistent) {
+            // The xHCI Normal TRB buffer cannot cross a 64 KiB boundary.
+            c.storage_page = ((pages + 16) & ~15u) - 1;
+            pages = c.storage_page + storage::BulkOnly::payload_bytes / 4096;
+        }
         c.dma = memory::allocate_pages(pages);
         if (!c.dma.base)
             return false;

@@ -5,7 +5,7 @@ namespace kernel::block {
 constexpr size_t max_devices = 16;
 
 /** Descriptive attachment type; it grants no disk or DMA authority. */
-enum class Transport : uint8_t { unknown, ahci, nvme };
+enum class Transport : uint8_t { unknown, ahci, nvme, usb };
 
 /**
  * Immutable, copied device description. PCI location and unit identify an
@@ -23,7 +23,7 @@ struct Metadata {
     char serial[21]{}; ///< NUL-terminated, sanitized printable ASCII.
 };
 
-// Boot-owned devices, no hotplug or raw userspace authority. Backends own staging
+// Permanent disk identities with no raw userspace authority. Backends own staging
 // and DMA pins; a submitted write is a snapshot of the kernel source buffer.
 // Tickets cannot be released while a backend still needs their backing. A wait
 // returning uncertain is deliberately not proof that release will succeed.
@@ -37,6 +37,7 @@ struct Operations {
     uint64_t (*observe)(void*) = nullptr;
     /// Absolute monotonic deadline; true means activity (possibly spurious).
     bool (*wait_activity)(void*, uint64_t, uint64_t) = nullptr;
+    bool (*online)(void*) = nullptr; ///< Nonblocking media presence for new lookups.
 };
 
 struct Device {
@@ -70,11 +71,14 @@ private:
     friend bool release(Io);
 };
 
-// Single boot writer. Device identities are never reused, even after failure.
+// Append-only registration, serialized by the publisher. Fixed transports
+// publish during boot before USB begins. The USB adapter serializes its controllers.
+// Device identities are never reused, even after failure.
 // Registered objects are immutable; backend state has its own synchronization.
 const Device* register_device(Geometry, void*, Operations, const Metadata& = {});
 size_t device_count();
 const Device* device(size_t);
+bool online(const Device&);
 
 // Owner is trusted kernel authority, never a userspace token. Hold it through
 // final request/cache retirement. Close failure retains the original owner.

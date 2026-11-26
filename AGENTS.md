@@ -257,7 +257,16 @@ Native N100 FADT reset and S5 power-off passed via the USB shell; see
 docs/n100-hardware.md. The November 7 N100 storage run verified a synchronized
 4-GiB file after clean reboot; this does not qualify sudden physical power loss.
 
-## USB input
+## USB input and storage
+
+Read docs/usb.md for the BOT contract. Storage uses the kernel block ledger,
+64-KiB aligned controller DMA and non-DMA request staging. Keep disconnect
+separate from successful DMA retirement and never retarget old block identities.
+Run test-usb-storage-uefi with both virtual IOMMU vendors and USB_TEST_HIGH_SPEED=1
+after transfer or root-admission changes. The fixture boots from a GPT USB image,
+checks clean ext2 persistence from Linux and verifies unplug/replug while USB
+input stays live. Physical xHCI enrollment still follows the reviewed platform
+handoff policy.
 
 Read docs/usb.md before extending USB transport, HID interpretation or input
 service authority. USB_BOOT=1 is opt-in; virtual fixtures exclude concurrent

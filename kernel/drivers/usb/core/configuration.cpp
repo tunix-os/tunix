@@ -61,6 +61,13 @@ bool configuration(const uint8_t* bytes, size_t size, Configuration& output) {
             if (!current->alternate)
                 active_endpoints |= bit;
             current->endpoints[current->endpoint_count++] = {b[2], b[3], b[6], uint16_t(packet)};
+        } else if (d.type == 0x30) {
+            if (!current || !current->endpoint_count || d.length != 6 || b[2] > 15)
+                return false;
+            auto& endpoint = current->endpoints[current->endpoint_count - 1];
+            if (endpoint.companion)
+                return false;
+            endpoint.companion = b[2] + 1;
         } else if (d.type == 0x21 && current && current->device_class == 3) {
             if (hid || d.length < 6 || d.length != 6 + unsigned(b[5]) * 3 || !b[5])
                 return false;

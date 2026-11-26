@@ -36,8 +36,9 @@ bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signed userspace canonical/noncanonical terminal service.
-Opt-in [USB input](docs/usb.md) adds protected kernel xHCI transport, userspace HID
-interpretation and a private shared link to that terminal service.
+Opt-in [USB support](docs/usb.md) adds protected kernel xHCI transport, userspace HID
+interpretation and a private shared link to that terminal service. The kernel
+also supports USB Bulk-Only storage and ext2 root on an admitted controller.
 Eligible foreground programs use [direct shared terminal I/O](docs/terminal-direct.md)
 through libc, with kernel-controlled lifetime and mediated fallback.
 Copied channels, pipes, poll/select, [Unix sockets](docs/ipc.md#pathname-unix-sockets),
@@ -57,7 +58,7 @@ batch samples. See [process observation](docs/process-observation.md) and the
 
 `lscpu`, `lspci`, `lsblk` and `lsusb` expose [native hardware inventory](docs/hardware-observation.md)
 in text or `--json` form. Block output covers registered disks and owner-published
-partition/mount metadata; USB output covers managed USB2 transports. Observation grants no device-control authority.
+partition/mount metadata; USB output covers managed xHCI devices. Observation grants no device-control authority.
 
 `sntp` queries network time from `pool.ntp.org` by default. With administrator
 authority, `sntp -s` adjusts UTC once and `sntp -Ds` runs periodic synchronization

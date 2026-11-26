@@ -111,7 +111,7 @@ struct tunix_block_detail {
     char model[41], serial[21];
 };
 enum { TU_BLOCK_PCI_VALID = 1 };
-enum { TU_DISK_UNKNOWN = 0, TU_DISK_AHCI = 1, TU_DISK_NVME = 2 };
+enum { TU_DISK_UNKNOWN = 0, TU_DISK_AHCI = 1, TU_DISK_NVME = 2, TU_DISK_USB = 3 };
 
 enum { TU_BLOCK_WRITABLE = 1, TU_BLOCK_FLUSH = 2 };
 
@@ -131,7 +131,7 @@ struct tunix_block_media {
     uint32_t partitions, flags;
 };
 
-enum { TU_MEDIA_CATALOG_KNOWN = 1, TU_MEDIA_WRITE_OWNER = 2, TU_MEDIA_FAILED = 4 };
+enum { TU_MEDIA_CATALOG_KNOWN = 1, TU_MEDIA_WRITE_OWNER = 2, TU_MEDIA_FAILED = 4, TU_MEDIA_OFFLINE = 8 };
 
 struct tunix_partition_record {
     uint64_t identity, disk, first, sectors, lease;

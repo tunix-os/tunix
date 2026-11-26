@@ -81,7 +81,8 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
     clean(detail.model);
     clean(detail.serial);
     const char* transport = detail.transport == TU_DISK_AHCI ? "ahci"
-                          : detail.transport == TU_DISK_NVME ? "nvme" : "unknown";
+                          : detail.transport == TU_DISK_NVME ? "nvme"
+                          : detail.transport == TU_DISK_USB ? "usb" : "unknown";
     if (json) {
         printf("{\"transport\":\"%s\",\"unit\":%u,\"model\":\"%s\",\"serial\":\"%s\","
                "\"pci_valid\":%s,\"segment\":%u,\"bus\":%u,\"slot\":%u,\"function\":%u,",
@@ -101,6 +102,8 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
                unsigned(bool(r.flags & TU_BLOCK_FLUSH)));
         printf("    transport=%s unit=%u model=%s serial=%s", transport, detail.unit,
                detail.model, detail.serial);
+        if (media.flags & TU_MEDIA_OFFLINE)
+            fputs(" offline", stdout);
         if (detail.flags & TU_BLOCK_PCI_VALID)
             printf(" pci=%04x:%02x:%02x.%u", detail.segment, detail.bus, detail.slot, detail.function);
         putchar('\n');
@@ -273,7 +276,7 @@ int usb_main(bool json) {
         return 1;
     }
     if (json)
-        printf("{\"version\":1,\"scope\":\"managed-usb2\",\"status\":\"%s\","
+        printf("{\"version\":1,\"scope\":\"managed-xhci\",\"status\":\"%s\","
                "\"total\":%u,\"records\":[",
                state(status), count);
     else {

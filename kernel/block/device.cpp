@@ -21,7 +21,7 @@ bool registered(const Device* object) {
 
 const Device* register_device(Geometry geometry, void* context, Operations operations,
                               const Metadata& metadata) {
-    if (metadata.transport > Transport::nvme ||
+    if (metadata.transport > Transport::usb ||
         (metadata.pci_valid && (metadata.slot > 31 || metadata.function > 7)))
         return nullptr;
     const auto index = device_count();
@@ -52,12 +52,18 @@ const Device* device(size_t index) {
     return index < device_count() ? devices + index : nullptr;
 }
 
+bool online(const Device& disk) {
+    return !disk.operations.online || disk.operations.online(disk.context);
+}
+
 const Device* select(const Selector& selection) {
-    if (selection.transport == Transport::unknown || selection.transport > Transport::nvme ||
+    if (selection.transport == Transport::unknown || selection.transport > Transport::usb ||
         (selection.pci && (selection.slot > 31 || selection.function > 7)))
         return nullptr;
     const Device* found = nullptr;
     for (size_t i = 0; i < device_count(); ++i) {
+        if (!online(devices[i]))
+            continue;
         const auto& m = devices[i].metadata;
         if (m.transport != selection.transport || m.unit != selection.unit ||
             (selection.pci && (!m.pci_valid || m.segment != selection.segment ||

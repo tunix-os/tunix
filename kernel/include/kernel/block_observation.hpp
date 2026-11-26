@@ -135,14 +135,23 @@ public:
             }
     }
 
+    void disconnect(unsigned disk) {
+        if (disk < max_devices && !offline_[disk]) {
+            (void)advance();
+            offline_[disk] = true;
+        }
+    }
+
     long query(struct tunix_hardware_query& out, unsigned devices) const {
-        if (exhausted_)
+        // Each append advances the snapshot even before its first catalog scan.
+        if (exhausted_ || generation_ > UINT64_MAX - devices)
             return -TU_EOVERFLOW;
         const bool media = out.kind == TU_HARDWARE_BLOCK_MEDIA;
         const uint64_t limit = media ? devices : uint64_t(devices) * partition::capacity;
         if (devices > max_devices || out.cursor > limit || (!out.generation && out.cursor))
             return -TU_EINVAL;
-        if (out.generation && out.generation != generation_)
+        const auto generation = generation_ + devices;
+        if (out.generation && out.generation != generation)
             return -TU_EAGAIN;
         const auto cursor = out.cursor;
         const auto kind = out.kind;
@@ -151,7 +160,7 @@ public:
         out.bytes = sizeof(out);
         out.kind = kind;
         out.cursor = cursor;
-        out.generation = generation_;
+        out.generation = generation;
         out.status = exhausted_ ? TU_HARDWARE_PARTIAL : TU_HARDWARE_COMPLETE;
         for (unsigned i = 0; i < devices; ++i)
             out.total += media ? 1 : media_[i].partitions;
@@ -161,6 +170,8 @@ public:
                 auto& record = out.records.media[out.count++];
                 record = media_[index];
                 record.identity = index + 1;
+                if (offline_[index])
+                    record.flags |= TU_MEDIA_OFFLINE;
             } else {
                 const unsigned disk = index / partition::capacity,
                                part = index % partition::capacity;
@@ -191,6 +202,7 @@ private:
         return true;
     }
 
+    bool offline_[max_devices]{};
     unsigned references_[max_devices]{};
     tunix_block_media media_[max_devices]{};
     tunix_partition_record entries_[max_devices][partition::capacity]{};
@@ -206,5 +218,6 @@ void filesystem(uint64_t id, unsigned type, uint64_t mount_device);
 void unselect(uint64_t id);
 void mounted(uint64_t id, bool attached, bool root = false);
 void failed(uint64_t lease);
+void disconnect(const Device&);
 long query(struct tunix_hardware_query&);
 }

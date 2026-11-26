@@ -1,7 +1,8 @@
-# Kernel block I/O, AHCI and NVMe
+# Kernel block I/O, AHCI, NVMe and USB
 
-Kernel block requests and the bounded AHCI and [NVMe](nvme.md) backends support [FAT32](fat32.md)
-and [ext2](ext2.md) through explicit VFS mounts. Raw userspace IO is available only through explicit
+The kernel block layer connects AHCI, [NVMe](nvme.md) and
+[USB Bulk-Only](usb.md#mass-storage) devices to [FAT32](fat32.md) and
+[ext2](ext2.md) through explicit VFS mounts. Raw userspace IO is available only through explicit
 [scoped storage descriptors](storage-capabilities.md); registry names are not
 ambient device nodes. See [writable filesystems](writable-filesystems.md) for writable
 mount admission, ACL changes, privileged execution, durability and disk root.
@@ -38,9 +39,11 @@ status and signals sticky completions; it does not allocate, copy data or wait.
 ## Request and memory contracts
 
 `kernel/include/kernel/block_device.hpp` defines the transport-independent
-registry and submit/cancel/wait/release API. Registration has a single boot writer;
-identities are never reused. Each registered device also owns a copied description:
-transport, optional PCI location, transport unit (AHCI port or NVMe NSID),
+registry and submit/cancel/wait/release API. Fixed devices register at boot.
+USB may append an attachment later. Disk identities are never reused, so
+open volumes and cache state stay bound to their original medium across replug.
+Each registered device owns a copied description with transport, optional PCI
+location, transport unit (AHCI port, NVMe NSID or USB attachment sequence),
 and bounded sanitized model/serial strings. The additive BLOCK_DETAIL observation query and lsblk expose these fields without
 changing existing query sizes or granting raw disk access. Attachment coordinates are
 boot-local; model/serial strings neither prove uniqueness nor grant authority.

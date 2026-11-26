@@ -3,8 +3,17 @@
 
 namespace kernel::usb::xhci {
 Speed speed(const PortProtocol& p, uint8_t id) {
-    if (!id || id > 15 || p.major != 2)
+    if (!id || id > 15 || (p.major != 2 && p.major != 3))
         return Speed::unknown;
+    if (p.major == 3) {
+        if (!p.speed_count)
+            return id == 4 || (p.minor >= 0x10 && id <= 7 && id >= 5)
+                       ? Speed::super : Speed::unknown;
+        for (unsigned i = 0; i < p.speed_count; ++i)
+            if ((p.speeds[i] & 15) == id)
+                return Speed::super;
+        return Speed::unknown;
+    }
     if (!p.speed_count)
         return id == 1   ? Speed::full
                : id == 2 ? Speed::low
@@ -28,6 +37,33 @@ Speed speed(const PortProtocol& p, uint8_t id) {
                                      : Speed::unknown;
     }
     return result;
+}
+
+uint32_t speed_kbps(const PortProtocol& p, uint8_t id, Speed rate) {
+    switch (rate) {
+    case Speed::low: return 1500;
+    case Speed::full: return 12000;
+    case Speed::high: return 480000;
+    case Speed::super: break;
+    default: return 0;
+    }
+    if (!p.speed_count)
+        return id == 4 ? 5000000 : 0;
+    uint32_t reported = 0;
+    for (unsigned i = 0; i < p.speed_count; ++i) {
+        const auto psi = p.speeds[i];
+        if ((psi & 15) != id)
+            continue;
+        uint64_t value = psi >> 16;
+        for (unsigned exp = (psi >> 4) & 3; exp; --exp)
+            value *= 1000;
+        value /= 1000;
+        // The inventory has one field. Represent the lower signaling rate
+        // when firmware reports separate RX and TX values for this ID.
+        if (value && value <= UINT32_MAX && (!reported || value < reported))
+            reported = value;
+    }
+    return reported;
 }
 
 bool reset_port(device::ControllerControl io, const Capability& c, unsigned port,

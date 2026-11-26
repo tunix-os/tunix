@@ -3004,3 +3004,15 @@ test-unix-sockets test-unix-sockets-uefi: busybox-root-images sdk
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" \
 	  --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/busybox-root/unix-socket-results"
+
+.PHONY: test-usb-storage-uefi
+test-usb-storage-uefi: check-qemu
+	+$(MAKE) disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/usb-storage" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=usb ROOT_PARTITION=2 \
+	  UEFI_ROOT_SOURCE=PARTUUID=40bf87b9-746d-46e7-896a-3cd9e1cbaa29 \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/usb_storage_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HIGH_SPEED)),--high-speed) \
+	  $(if $(USB_TEST_VCPU_PINS),--vcpu-pins "$(USB_TEST_VCPU_PINS)" --helper-cpus "$(USB_TEST_HELPER_CPUS)") \
+	  --disk "$(BUILD_DIR)/usb-storage/images/tunix-uefi.img" --programs "$(BUILD_DIR)/usb-storage/userspace" \
+	  --output "$(BUILD_DIR)/usb-storage/results-$(IOMMU_TEST_VENDOR)-$(if $(filter 1,$(USB_TEST_HIGH_SPEED)),high,super)"

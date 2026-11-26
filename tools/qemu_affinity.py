@@ -126,8 +126,11 @@ class Qmp:
             raise RuntimeError('QMP disconnected')
         return json.loads(line)
 
-    def command(self, name):
-        self.stream.write(json.dumps({'execute': name}).encode() + b'\n')
+    def command(self, name, arguments=None):
+        request = {'execute': name}
+        if arguments is not None:
+            request['arguments'] = arguments
+        self.stream.write(json.dumps(request).encode() + b'\n')
         self.stream.flush()
         while True:
             reply = self._read()

@@ -20,6 +20,8 @@ bool address_context(void* buffer, size_t bytes, bool wide, DeviceRoute, uint64_
                      uint16_t max_packet);
 // Add one USB 2 interrupt endpoint to a fresh Configure Endpoint input context.
 // Caller supplies a stable output Slot Context snapshot after Address Device.
+bool bulk_context(void*, size_t, bool, const void*, Speed, EndpointDescription, uint64_t ring);
+
 bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed,
                        EndpointDescription, uint64_t ring);
 }

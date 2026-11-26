@@ -5,6 +5,7 @@ namespace kernel::usb {
 struct EndpointDescription {
     uint8_t address = 0, attributes = 0, interval = 0;
     uint16_t packet = 0;
+    uint8_t companion = 0; ///< SuperSpeed bMaxBurst plus one; zero when absent.
 };
 
 struct AlternateDescription {

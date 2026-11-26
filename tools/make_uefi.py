@@ -16,6 +16,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--efi-output', type=Path,
                         help='also retain the standalone loader for an existing GRUB/ESP')
+    parser.add_argument('--root-source', default='', help='optional Tunix root= selector')
     parser.add_argument('--diagnostic', action='store_true',
                         help='show a framebuffer handoff notice before entering the kernel')
     parser.add_argument('--grub-font', type=Path, default=Path('/usr/share/grub/unicode.pf2'))
@@ -26,6 +27,9 @@ def main():
     if not all(re.fullmatch(r'auto|[1-9][0-9]*x[1-9][0-9]*(?:x(?:24|32))?', mode)
                for mode in args.gfxpayload.split(',')):
         parser.error('invalid GRUB graphics mode list')
+    if args.root_source and not re.fullmatch(r'[A-Za-z0-9:=._-]+', args.root_source):
+        parser.error('invalid Tunix root selector')
+    root_arg = f' root={args.root_source}' if args.root_source else ''
     if not args.kernel.read_bytes().startswith(b'\x7fELF'):
         parser.error('kernel must be an ELF')
     outputs = [args.output] + ([args.efi_output] if args.efi_output else [])
@@ -55,12 +59,12 @@ def main():
                               'set gfxmode=800x600x32,auto\nset gfxpayload=keep\n'
                               'terminal_output gfxterm\n'
                               'echo "Tunix diagnostic: GRUB loading embedded kernel"\n'
-                              'multiboot2 (memdisk)/boot/tunix.elf\n'
+                              f'multiboot2 (memdisk)/boot/tunix.elf{root_arg}\n'
                               'echo "Tunix diagnostic: entering kernel; waiting for framebuffer"\n'
                               'sleep 2\nboot\n')
         else:
             config.write_text('insmod all_video\n'
-                              'multiboot2 (memdisk)/boot/tunix.elf\n'
+                              f'multiboot2 (memdisk)/boot/tunix.elf{root_arg}\n'
                               f'set gfxpayload={args.gfxpayload}\nboot\n')
         subprocess.run([args.grub_mkstandalone, '-O', 'x86_64-efi', '-d', args.grub_dir,
                         '--locales=', '--fonts=', '--modules=multiboot2 all_video',

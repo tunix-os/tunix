@@ -80,4 +80,38 @@ bool interrupt_context(void* buffer, size_t bytes, bool wide, const void* slot_c
     return true;
 }
 
+bool bulk_context(void* buffer, size_t bytes, bool wide, const void* slot_context, Speed speed,
+                  EndpointDescription e, uint64_t ring) {
+    const size_t stride = wide ? 16 : 8;
+    if (!buffer || (uintptr_t(buffer) & 63) || bytes < 33 * stride * sizeof(uint32_t) ||
+        !slot_context || (uintptr_t(slot_context) & 3) || !(e.address & 15) || (e.address & 0x70) ||
+        e.attributes != 2 || !ring || (ring & 15))
+        return false;
+    const unsigned packet = e.packet;
+    if (speed == Speed::super ? packet != 1024 || !e.companion || e.companion > 16 :
+        e.companion || (speed == Speed::high ? packet != 512 :
+                       speed != Speed::full ||
+                       (packet != 8 && packet != 16 && packet != 32 && packet != 64)))
+        return false;
+    const bool in = e.address & 128;
+    const unsigned index = (e.address & 15) * 2 + in;
+    auto* words = static_cast<uint32_t*>(buffer);
+    const auto* slot = static_cast<const uint32_t*>(slot_context);
+    for (size_t i = 0; i < 33 * stride; ++i)
+        words[i] = 0;
+    words[1] = 1u | (1u << index);
+    const unsigned previous = slot[0] >> 27;
+    auto* input_slot = words + stride;
+    input_slot[0] = (slot[0] & 0x07ffffff) | ((previous > index ? previous : index) << 27);
+    input_slot[1] = slot[1];
+    input_slot[2] = slot[2];
+    auto* ep = words + (index + 1) * stride;
+    const unsigned burst = e.companion ? e.companion - 1 : 0;
+    ep[1] = (3u << 1) | ((in ? 6u : 2u) << 3) | (burst << 8) | (packet << 16);
+    ep[2] = uint32_t(ring) | 1;
+    ep[3] = ring >> 32;
+    ep[4] = packet;
+    return true;
+}
+
 }

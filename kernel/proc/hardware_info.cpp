@@ -19,8 +19,6 @@ long hardware_query(uintptr_t address) {
     if (request.version != TU_HARDWARE_VERSION || request.bytes != sizeof(request) ||
         request.reserved[0] || request.reserved[1] ||
         (request.kind < TU_HARDWARE_CPU || request.kind > TU_HARDWARE_BLOCK_DETAIL) ||
-        ((request.kind < TU_HARDWARE_USB || request.kind == TU_HARDWARE_BLOCK_DETAIL) &&
-         request.generation && request.generation != 1) ||
         (!request.generation && request.cursor))
         return -TU_EINVAL;
     if (request.kind == TU_HARDWARE_USB) {
@@ -35,22 +33,27 @@ long hardware_query(uintptr_t address) {
             return error;
         return copy_to(*caller.space, address, &request, sizeof(request)) ? 0 : -TU_EFAULT;
     }
-    // CPU/PCI inventories and block registrations are immutable before userspace starts.
-    // Generation 1 is scoped to this boot, not persistent machine identity.
+    // CPU and PCI inventory is static. The permanent block registry can grow
+    // while paginating, so use the sampled count as its boot-local generation.
     const auto kind = request.kind;
     const auto cursor = request.cursor;
+    const bool blocks = kind == TU_HARDWARE_BLOCK || kind == TU_HARDWARE_BLOCK_DETAIL;
+    const auto disk_count = blocks ? block::device_count() : 0;
+    const auto generation = disk_count + 1;
+    if (request.generation && request.generation != generation)
+        return blocks ? -TU_EAGAIN : -TU_EINVAL;
     request = {};
     request.version = TU_HARDWARE_VERSION;
     request.bytes = sizeof(request);
     request.kind = kind;
-    request.generation = 1;
+    request.generation = generation;
     request.cursor = cursor;
     const auto& discovery = pci::platform_discovery();
     const bool cpu_kind = kind == TU_HARDWARE_CPU || kind == TU_HARDWARE_CPU_DETAIL;
     const bool pci_kind = kind == TU_HARDWARE_PCI || kind == TU_HARDWARE_PCI_DETAIL;
     request.total = cpu_kind   ? smp::online_count()
                     : pci_kind ? discovery.inventory.count
-                               : block::device_count();
+                               : disk_count;
     if (cursor > request.total)
         return -TU_EINVAL;
     request.status = !pci_kind || discovery.state == pci::DiscoveryState::complete
@@ -134,6 +137,7 @@ long hardware_query(uintptr_t address) {
             out.function = m.function;
             out.transport = m.transport == block::Transport::ahci ? TU_DISK_AHCI
                           : m.transport == block::Transport::nvme ? TU_DISK_NVME
+                          : m.transport == block::Transport::usb ? TU_DISK_USB
                                                                  : TU_DISK_UNKNOWN;
             for (size_t n = 0; n < sizeof(out.model); ++n)
                 out.model[n] = m.model[n];

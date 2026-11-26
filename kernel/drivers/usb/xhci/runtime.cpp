@@ -14,12 +14,15 @@ void close_device(Controller& c, Controller::Device& d) {
     KLOG(info, "usb", "retiring controller=%u slot=%u port=%u route=%x",
          uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(d.port), uint64_t(d.route.route));
     d.retiring = true;
+    close_storage(d);
     if (d.observation)
         inventory::update(d.observation,
                           TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
     for (auto& h : d.hid)
         if (h.active)
             runtime::withdraw(h.handle);
+}
+
 }
 
 // Close every member before draining events: no sibling on an unplugged root
@@ -30,6 +33,7 @@ void close_root(Controller& c, unsigned port) {
             close_device(c, d);
 }
 
+namespace {
 bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
     const Trb request{iova(h.page + 1), h.bytes, (1u << 10) | (1u << 5) | (1u << 2)};
     uint64_t ignored;
@@ -107,7 +111,7 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
     if (!count)
         return true;
     size_t actual;
-    if (!control(c, d, {0, 9, config.value, 0, 0}, actual))
+    if (!set_configuration(c, d, config.value))
         return false;
     // Interface-recipient HID requests require the device configuration to be
     // selected. Physical composite gadgets reject them in Addressed state.
@@ -183,6 +187,11 @@ bool runtime_event(Controller& c, const Trb& event) {
     if (d.retiring && endpoint == 1 &&
         (d.ep0.owns(event.parameter) || disabled_doorbell(event, true, slot, 1)))
         return true;
+    for (auto& ep : d.bulk) {
+        if (ep.address && ep.index() == endpoint && d.retiring &&
+            (ep.ring.owns(event.parameter) || disabled_doorbell(event, true, slot, endpoint)))
+            return true;
+    }
     for (auto& h : d.hid) {
         if (h.active && (disabled_doorbell(event, d.retiring, slot, h.endpoint) ||
                          disabled_doorbell(event, d.retiring, slot, h.output_endpoint)))
@@ -310,7 +319,9 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
     return false;
 }
 
-bool scan(Controller& c) {
+bool scan_ports(Controller&);
+
+bool scan(Controller& c, bool topology) {
     // Root-port disconnect observation precedes event draining, but each owned
     // completion rechecks it too: the cable may be removed between these steps.
     for (auto& d : c.devices)
@@ -328,9 +339,27 @@ bool scan(Controller& c) {
         for (auto& d : c.devices)
             if (d.slot && d.retiring && d.depth == unsigned(depth) && !retire(c, d))
                 return false;
+    if (topology && !scan_ports(c))
+        return false;
+    // Bound class work per turn so a busy service cannot starve port retirement.
+    for (unsigned budget = 0; budget < 4; ++budget) {
+        runtime::Output request;
+        const unsigned first = c.ordinal * max_slots * max_hids;
+        if (!runtime::output_take(first, first + max_slots * max_hids, request))
+            break;
+        long result = -TU_EIO;
+        const bool safe = send_output(c, request, result);
+        runtime::output_complete(request.ticket, safe ? result : -TU_EIO);
+        if (!safe)
+            return false;
+    }
+    return true;
+}
+
+bool scan_ports(Controller& c) {
     for (unsigned port = 1; port <= c.capability.ports; ++port) {
         const auto& protocol = c.protocols.ports[port - 1];
-        if (protocol.major != 2)
+        if (protocol.major != 2 && protocol.major != 3)
             continue;
         bool present = false;
         unsigned occupied = 0;
@@ -351,7 +380,7 @@ bool scan(Controller& c) {
         thread::sleep_until(clock::now() + 100000000);
         if (!(read(c, at) & 1))
             continue;
-        if (!reset_port(io(c), c.capability, port, status))
+        if (protocol.major == 2 && !reset_port(io(c), c.capability, port, status))
             return false;
         thread::sleep_until(clock::now() + 10000000);
         status = read(c, at);
@@ -359,7 +388,9 @@ bool scan(Controller& c) {
             continue;
         const auto speed_id = uint8_t((status >> 10) & 15);
         unsigned count = 0;
-        if (!probe_device(c, {0, uint8_t(port), speed_id}, speed(protocol, speed_id), 0, count))
+        const auto rate = speed(protocol, speed_id);
+        if (rate != Speed::unknown &&
+            !probe_device(c, {0, uint8_t(port), speed_id}, rate, 0, count))
             return false;
     }
     for (auto& d : c.devices) {
@@ -367,18 +398,6 @@ bool scan(Controller& c) {
             continue;
         unsigned count = 0;
         if (!scan_hub(c, d, count))
-            return false;
-    }
-    // Bound class work per turn so a busy service cannot starve port retirement.
-    for (unsigned budget = 0; budget < 4; ++budget) {
-        runtime::Output request;
-        const unsigned first = c.ordinal * max_slots * max_hids;
-        if (!runtime::output_take(first, first + max_slots * max_hids, request))
-            break;
-        long result = -TU_EIO;
-        const bool safe = send_output(c, request, result);
-        runtime::output_complete(request.ticket, safe ? result : -TU_EIO);
-        if (!safe)
             return false;
     }
     return true;
@@ -389,19 +408,31 @@ void worker(void* context) {
     thread::verify_migratable_worker("xhci");
     auto& c = *static_cast<Controller*>(context);
     KLOG(info, "usb", "controller worker ready controller=%u", uint64_t(c.ordinal));
+    uint64_t next_topology = 0;
     for (;;) {
-        // Snapshot before draining. An IRQ anywhere after this point makes the
-        // wait predicate true, including an arrival just before sleeping.
-        c.observed_interrupts = __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE);
-        if (!scan(c))
+        const auto interrupts = __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE);
+        const auto work = __atomic_load_n(&c.storage_work, __ATOMIC_ACQUIRE);
+        const auto now = clock::now();
+        const bool topology = now >= next_topology;
+        if (topology)
+            next_topology = now + 100000000;
+        bool worked;
+        if (!scan(c, topology) || !service_storage(c, worked))
             break;
-        c.wake.wait(
-            [](void* p) {
-                auto& c = *static_cast<Controller*>(p);
-                return __atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE) != c.observed_interrupts;
-            },
-            &c, clock::now() + 100000000);
+        if (worked)
+            continue;
+        struct Watch {
+            Controller& controller;
+            uint64_t interrupts, work;
+        } watch{c, interrupts, work};
+        c.wake.wait([](void* p) {
+            const auto& w = *static_cast<Watch*>(p);
+            return __atomic_load_n(&w.controller.interrupts, __ATOMIC_ACQUIRE) != w.interrupts ||
+                   __atomic_load_n(&w.controller.storage_work, __ATOMIC_ACQUIRE) != w.work;
+        }, &watch, next_topology);
     }
+    for (auto& d : c.devices)
+        close_storage(d);
     inventory::controller(c.ordinal, false);
     for (auto& d : c.devices)
         if (d.observation)
