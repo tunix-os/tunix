@@ -15,7 +15,17 @@ import zlib
 import uefi
 
 
-def decode_ppm(data, alphabet):
+def framebuffer_alphabet():
+    font = Path(__file__).resolve().parent.parent / 'kernel/drivers/font8x8.hpp'
+    glyphs = []
+    for line in font.read_text().splitlines():
+        values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])
+        if len(values) == 8:
+            glyphs.append(tuple(int(value, 16) for value in values))
+    return {glyphs[code]: chr(code) for code in range(32, 127)}
+
+
+def decode_ppm(data, alphabet, *, full_screen=False):
     magic, dimensions, maximum, pixels = data.split(b'\n', 3)
     width, height = map(int, dimensions.split())
     if (magic != b'P6' or maximum != b'255' or width < 1 or height < 1 or
@@ -24,9 +34,9 @@ def decode_ppm(data, alphabet):
     if width < 640 or height < 400:
         return '', width, height, pixels  # Transient firmware/VGA modes precede GOP.
     lines = []
-    for row in range(25):
+    for row in range(height // 16 if full_screen else 25):
         line = ''
-        for column in range(80):
+        for column in range(width // 8 if full_screen else 80):
             glyph = []
             for y in range(8):
                 bits = 0
@@ -70,13 +80,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     # Each run retains its own evidence; a later success never erases a timeout.
     output = Path(tempfile.mkdtemp(prefix='run-', dir=args.output)).resolve()
-    font = Path(__file__).resolve().parent.parent / 'kernel/drivers/font8x8.hpp'
-    glyphs = []
-    for line in font.read_text().splitlines():
-        values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])
-        if len(values) == 8:
-            glyphs.append(tuple(int(value, 16) for value in values))
-    alphabet = {glyphs[code]: chr(code) for code in range(32, 127)}
+    alphabet = framebuffer_alphabet()
     result = dict(passed=False, serial_device=False, frames=[],
                   image_sha256=hashlib.sha256(args.disk.read_bytes()).hexdigest())
     start = time.monotonic()

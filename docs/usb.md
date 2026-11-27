@@ -9,7 +9,9 @@ unchanged. Applications use their ordinary terminal descriptors, not raw keys.
 
 The input/terminal services also serve PS/2-only builds. `USB_BOOT=1` enables
 the additional USB hardware transport; it is opt-in. The initial reviewed providers are
-QEMU's exact MSI-only qemu-xhci fixture and the explicit AZW N100 board handoff.
+QEMU's qemu-xhci fixture and the explicit AZW N100 board handoff. The Q35
+provider masks and disables MSI-X when present. The driver uses one MSI vector
+after verifying that the competing interrupt mode is disabled.
 Virtual USB fixtures exclude concurrent managed NIC grants. The explicit N100
 network profile supports its reviewed Realtek NIC alongside kernel USB/NVMe
 owners under the retained board handoff; see [native NIC support](rtl8169.md).

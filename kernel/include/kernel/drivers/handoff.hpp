@@ -49,6 +49,12 @@ struct ControllerStop {
 bool stop_nvme(ControllerControl, ControllerStop&);
 bool stop_xhci(ControllerControl, ControllerStop&);
 
+// Narrow boot handoff for an already halted, firmware-released endpoint.
+// Caller owns its BAR/configuration and excludes AML/software submissions.
+// Only latch OS ownership and mask local IRQ enables. No reset, DMA startup,
+// bridge write or transfer of isolation-group authority.
+bool claim_halted_xhci(ControllerControl, ControllerStop&);
+
 // Platform-owned HPET block, with firmware event ownership already retired.
 // Disables all timer interrupts without stopping the shared main counter.
 // No time/pause callbacks are needed. The same single-use/retention rules apply.

@@ -1,4 +1,4 @@
-#include <kernel/platform/azw_n100_graphics.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/iommu_scope.hpp>
 #include <kernel/pci.hpp>
 #include <kernel/acpi.hpp>

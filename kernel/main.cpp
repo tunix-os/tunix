@@ -90,6 +90,9 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     if (TUNIX_SCHED_BENCHMARK && !kernel::scheduler_benchmark())
         kernel::debug::panic("sched-bench", "measurement failed");
     kernel::diagnostic::checkpoint("17 ACPI namespace and hardware runtime");
+#if TUNIX_HARDWARE_SURVEY
+    kernel::iommu::survey_f34_handoff();
+#endif
     if (TUNIX_ACPI_NAMESPACE && !kernel::acpi::discover_namespace()) {
         if (TUNIX_PCI_DISCOVERY != 3) {
             kernel::debug::panic("acpi", "namespace discovery failed");
@@ -112,8 +115,14 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
     }
     kernel::diagnostic::checkpoint("20 platform summary");
     kernel::pci::print_platform_summary();
+#if TUNIX_HARDWARE_SURVEY
+    kernel::iommu::survey_platform();
+#endif
     kernel::console::write("tunix: interrupt and kthread bring-up complete\n");
     kernel::diagnostic::checkpoint("21 userspace startup");
+#if TUNIX_HARDWARE_SURVEY
+    kernel::diagnostic::seal();
+#endif
     if ((TUNIX_SELF_TESTS && !kernel::irq::finish_self_tests()) || !kernel::user::start())
         kernel::debug::panic("user", "userspace startup failed");
     kernel::diagnostic::replay();
@@ -157,9 +166,14 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
             } else {
                 KLOG(info, "irq", "ACPI, CPU-local state and deferred-work foundations ready");
                 kernel::diagnostic::checkpoint("09 APIC and IRQ routing");
-                if (!kernel::apic::prepare() || !kernel::apic::initialize_local() ||
-                    !kernel::irq::initialize() || (TUNIX_SELF_TESTS && !kernel::apic::self_test()))
-                    kernel::debug::panic("apic", "initialization/self-IPI failed");
+                if (!kernel::apic::prepare())
+                    kernel::debug::panic("apic", "local APIC preparation failed");
+                if (!kernel::apic::initialize_local())
+                    kernel::debug::panic("apic", "BSP local APIC initialization failed");
+                if (!kernel::irq::initialize())
+                    kernel::debug::panic("irq", "I/O APIC initialization failed");
+                if (TUNIX_SELF_TESTS && !kernel::apic::self_test())
+                    kernel::debug::panic("apic", "self-IPI failed");
                 KLOG(info, "apic", "backend=%s self-test=%s",
                      kernel::x86::current_cpu().x2apic_mode ? "x2APIC" : "xAPIC",
                      TUNIX_SELF_TESTS ? "passed" : "disabled");

@@ -257,6 +257,19 @@ Native N100 FADT reset and S5 power-off passed via the USB shell; see
 docs/n100-hardware.md. The November 7 N100 storage run verified a synchronized
 4-GiB file after clean reboot; this does not qualify sudden physical power loss.
 
+## Hardware survey USB
+
+Put device and firmware quirks in the subsystem that implements the relevant protocol.
+Keep board measurements and qualification records in docs. Adding a machine should
+never require adding a per-system source directory.
+
+Read docs/hardware-survey-usb.md. The independent image boots a Linux initramfs
+and signed Tunix survey init. Both check the image's PARTUUID and per-volume marker
+before writing reports, and qualify the refusal with unchanged image bytes.
+The Linux build uses a matching local kernel/module tree. Use a built-in serial
+console for test-hardware-survey-usb. Physical survey boots are observational except for F34's matched, dormant
+xHCI endpoints. Its survey worker chains on-die USB retirement after the boot controller drains. Keep protected DMA startup gated on whole-unit handoff.
+
 ## USB input and storage
 
 Read docs/usb.md for the BOT contract. Storage uses the kernel block ledger,
@@ -583,7 +596,6 @@ and functional KVM evidence do not qualify normal deployment or performance.
 | `kernel/irq/` | Timer queues and CPU-local deferred consumers |
 | `kernel/firmware/` | ACPI parsing and platform discovery |
 | `kernel/drivers/` | VGA/RGB display, COM1 serial, PS/2, AHCI, USB/xHCI and reusable handoff protocols |
-| `kernel/platform/` | Bounded Q35 and AZW N100 board policy, firmware quirks and physical handoff |
 | `kernel/block/` | Checked block requests, FIFO/lifetime policy and immutable device registry |
 | `kernel/tty/` | Terminal authority, service broker and direct-mapping lifetime |
 | `kernel/console.cpp`, `kernel/debug.cpp` | Scoped foreground colors, shared kernel formatter and serialized printf/log records |

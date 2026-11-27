@@ -40,7 +40,7 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
             return false;
         ReservedMemory ranges[8]{};
         size_t ranges_count = 0;
-        error_ = physical_.review
+        error_ = physical_.review && firmware.dmar.length
             ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges, 8, ranges_count)
             : resolve(firmware, inventory, config, i, sources_[i]);
         if (error_ != ScopeError::none)

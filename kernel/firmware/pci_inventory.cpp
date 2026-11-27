@@ -1,5 +1,5 @@
-#include <kernel/platform/azw_n100.hpp>
-#include "profile.hpp"
+#include <kernel/dmar_handoff.hpp>
+#include "pci_inventory.hpp"
 
 namespace kernel::platform::azw_n100 {
 bool matches_inventory(const pci::Inventory& inventory) {

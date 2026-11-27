@@ -9,6 +9,7 @@
 #include <kernel/irq_state.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/format.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/cpu_policy.hpp>
 #include <kernel/x86_features.hpp>
@@ -101,6 +102,31 @@ void worker(void*) {
     __atomic_store_n(&worker_ok[id], ok, __ATOMIC_RELEASE);
 }
 
+// Only one AP starts at a time. Publish progress without taking the console
+// lock, so even a wedged AP cannot prevent the BSP from reporting its stage.
+const char* startup_stage;
+
+void mark_startup(const char* stage) {
+    if constexpr (TUNIX_HARDWARE_SURVEY)
+        __atomic_store_n(&startup_stage, stage, __ATOMIC_RELEASE);
+}
+
+[[noreturn]] void startup_panic(const char* pattern, ...) {
+    char message[160];
+    size_t used = 0;
+    va_list args;
+    va_start(args, pattern);
+    format::write(pattern, args, [&](char c) {
+        if (used == sizeof(message) - 1)
+            return false;
+        message[used++] = c;
+        return true;
+    });
+    va_end(args);
+    message[used] = 0;
+    debug::panic("smp", message);
+}
+
 [[noreturn]] void secondary_ready(void* pointer) {
     auto* cpu = static_cast<x86::CpuLocal*>(pointer);
     __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
@@ -110,13 +136,22 @@ void worker(void*) {
 // Publish online only after CPU-local IRQ, clock, timer, and scheduler state
 // is ready. The BSP then admits this CPU to placement and shootdown masks.
 extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
+    mark_startup("CPU-local state/IDT");
     x86::initialize_secondary_interrupts(*cpu, boot_stacks[cpu->id.value]);
+    mark_startup("PCID");
     x86::initialize_pcid();
-    if (!apic::initialize_local() || !clock::initialize_local())
-        debug::panic("smp", "AP initialization failed");
+    mark_startup("local APIC");
+    if (!apic::initialize_local())
+        debug::panic("smp", "AP local APIC initialization failed");
+    mark_startup("clock calibration");
+    if (!clock::initialize_local(mark_startup))
+        debug::panic("smp", "AP clock initialization failed");
+    mark_startup("timer");
     timer::initialize_local();
     install_handlers();
+    mark_startup("scheduler");
     thread::initialize_local();
+    mark_startup("CET continuation");
     x86_cet_start(secondary_ready, cpu);
 }
 }
@@ -171,23 +206,31 @@ bool initialize() {
 
     for (uint32_t i = 1; i < expected; ++i) {
         auto& cpu = x86::cpu_at({i});
+        const auto target = cpu.apic_id; // Retain the firmware destination across AP discovery.
+        mark_startup("trampoline");
         parameters[2] = boot_stacks[i] - 8;
         parameters[3] = reinterpret_cast<uintptr_t>(&cpu);
-        if (!apic::send(cpu.apic_id, 0xc500))
+        if (!apic::send(target, 0xc500))
             return false; // INIT assert, level trigger.
         clock::delay(10000000);
-        if (!apic::send(cpu.apic_id, 0x8500))
+        if (!apic::send(target, 0x8500))
             return false; // INIT deassert.
-        if (!apic::send(cpu.apic_id, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
+        if (!apic::send(target, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
             return false; // SIPI: selected low-memory page.
         clock::delay(200000);
-        if (!apic::send(cpu.apic_id, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
+        if (!apic::send(target, 0x600 | uint32_t(x86::ap_trampoline_address() >> 12)))
             return false;
-        const auto limit = clock::reference_now() + 1000000000;
-        while (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE) && clock::reference_now() < limit)
+        // Keep the BSP off the shared reference timer while the AP calibrates.
+        const auto start = clock::startup_watchdog_ns();
+        while (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE) &&
+               clock::startup_watchdog_ns() - start < 1000000000)
             x86::pause();
-        if (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE))
+        if (!__atomic_load_n(&cpu.online, __ATOMIC_ACQUIRE)) {
+            if constexpr (TUNIX_HARDWARE_SURVEY)
+                startup_panic("AP startup timeout CPU=%u APIC-ID=%u stage=%s", uint64_t(i),
+                              uint64_t(target.value), __atomic_load_n(&startup_stage, __ATOMIC_ACQUIRE));
             debug::panic("smp", "AP startup timeout");
+        }
         __atomic_store_n(&count, i + 1, __ATOMIC_RELEASE);
         KLOG(info, "smp", "CPU=%u APIC-ID=%u backend=%s online", uint64_t(i),
              uint64_t(cpu.apic_id.value), cpu.x2apic_mode ? "x2APIC" : "xAPIC");

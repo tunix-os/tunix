@@ -3,6 +3,7 @@
 #include <kernel/console.hpp>
 #include <kernel/display.hpp>
 #include <kernel/serial.hpp>
+#include <kernel/format.hpp>
 
 namespace kernel::diagnostic {
 // Boot-owned storage remains readable in a stopped VM, including after panic.
@@ -22,6 +23,40 @@ void append_text(char*& target, const char* text, const char* end) {
 void capture(const char* text) {
     transcript.append(text);
 }
+
+#if TUNIX_HARDWARE_SURVEY
+namespace {
+char cold_state[192];
+bool cold_state_ready;
+}
+
+void handoff_summary(const char* fmt, ...) {
+    if (__atomic_load_n(&cold_state_ready, __ATOMIC_ACQUIRE))
+        return;
+    size_t used = 0;
+    va_list args;
+    va_start(args, fmt);
+    format::write(fmt, args, [&](char c) {
+        if (used + 1 >= sizeof(cold_state))
+            return false;
+        cold_state[used++] = c;
+        return true;
+    });
+    va_end(args);
+    cold_state[used] = 0;
+    __atomic_store_n(&cold_state_ready, true, __ATOMIC_RELEASE);
+}
+
+void seal() {
+    if (__atomic_load_n(&cold_state_ready, __ATOMIC_ACQUIRE))
+        console::printf("[handoff] %s\n", cold_state);
+    BootLog::Window window;
+    if (transcript.window(window))
+        console::printf("[boot] transcript first-byte=%u dropped-spans=%u limited-spans=%u\n",
+                        window.begin, window.dropped_spans, window.limited_spans);
+    transcript.seal();
+}
+#endif
 
 const char* last_phase() {
     return __atomic_load_n(&phase, __ATOMIC_ACQUIRE);
@@ -79,6 +114,12 @@ bool fatal(const char* component, const char* message) {
     append_text(cursor, component, end);
     append_text(cursor, ": ", end);
     append_text(cursor, message, end);
+#if TUNIX_HARDWARE_SURVEY
+    if (__atomic_load_n(&cold_state_ready, __ATOMIC_ACQUIRE)) {
+        append_text(cursor, "\n", end);
+        append_text(cursor, cold_state, end);
+    }
+#endif
     *cursor++ = '\n';
     *cursor = 0;
     __atomic_store_n(&message_ready, true, __ATOMIC_RELEASE);

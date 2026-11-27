@@ -166,6 +166,11 @@ bool io_access(const IoHandle* handle, size_t offset, unsigned width, bool write
     if (!handle || offset >= handle->bytes || width > handle->bytes - offset) {
         return false;
     }
+    // i8042 INB 0x64 samples status without consuming a queued byte. Some
+    // firmware reads it between chipset routing writes in _PIC. OUTB at the
+    // same port issues a command, and INB 0x60 drains the driver's input.
+    if (!write && width == 1 && handle->base + offset == 0x64)
+        return true;
     if (!io_allowed({handle->base + offset, handle->base + offset + width})) {
         return false;
     }

@@ -946,21 +946,25 @@ handler reports events without initiating shutdown. GPE and Notify policy is des
 
 FACS reads for the real firmware global lock are tracked live accesses. HPET
 observation for AML `_STA` is allowed, with writes still excluded. SystemIO handles
-are allocation-free checked extents; actual transactions enforce protected ports.
+are allocation-free checked extents. AML can sample i8042 status with a single
+byte read at port 0x64. Writes, wider accesses overlapping that port, and all
+accesses to data port 0x60 remain excluded.
 Fixed GAS mappings are prepared before SCI publication, avoiding allocation under
 uACPI's register spinlock. Two documented vendor changes preserve SystemMemory
 when splitting PM1 event blocks and eagerly map fixed registers; invalid advertised
 register mappings fail initialization. See `third_party/uacpi/README.tunix.md`.
 
-AML SystemMemory regions wholly inside one firmware MCFG function now route
-through the existing PCI callbacks. The adapter decodes segment/BDF/offset from
-validated MCFG allocations, acquires normal configuration ownership, and retains
-the PCI handle until region detach. Partial ECAM overlaps, ambiguous layouts,
-cross-function regions and unsupported transaction widths reject; ordinary
-memory still delegates to the built-in handler. PCI header write restrictions
-apply equally to these aliases. There is no general writable ECAM mapping exposed
-to AML. `test-acpi-memory-region` checks routing, delegation, bounds and failed
-attachment cleanup under ASan/UBSan.
+AML SystemMemory declarations up to one page retain their mapping or checked
+PCI handle until detach. Larger declarations open only the requested field for
+each access and release its mapping or handle afterward. This accommodates BIOS
+tables describing whole chipset apertures while preserving ownership checks on
+each transaction. Firmware ownership reservations retain their normal lifetime.
+An extent inside one MCFG function uses the existing PCI callbacks with its
+decoded segment/BDF/offset. Partial ECAM overlaps, ambiguous layouts,
+cross-function transactions and unsupported PCI widths reject. Ordinary memory
+uses the built-in handler. PCI header write restrictions apply equally to these
+aliases. `test-acpi-memory-region` checks routing, delegation, bounds and
+failed attachment cleanup under ASan/UBSan.
 
 Live SystemMemory mappings preserve each firmware page's write protection and
 WB/UC cache policy. Read-only regions can be read without requesting writable
@@ -1165,7 +1169,7 @@ resumes after all required units are enabled and the IOAPIC owner is installed. 
 not facts inferred from a host chipset.
 
 The only active platform/device handoff provider remains the reviewed Q35 emulator
-profile. Normal boot and laboratory adapters share `kernel/platform/q35/handoff.cpp`;
+profile. Normal boot and laboratory adapters share `kernel/iommu/q35_handoff.cpp`;
 they are not physical-hardware ownership procedures. General physical providers,
 firmware-managed DMA handoff and reserved-region policy still require review and
 qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;
@@ -1189,10 +1193,14 @@ limits. Both initial attachment and regrant use the selected context AW/root.
 the runner requires actual selected-walk and DMA/IRQ evidence for every engine.
 The checked DMAR structure subset also accepts revision-2 firmware, while unknown
 records/revisions remain non-authoritative. Reserved-DMA obligations still refuse
-unreviewed handoff. Published infrastructure remains boot-owned. One trusted IOAPIC
-bank covers online CPUs/vectors/trigger modes with exact source validation;
-multiple IOAPICs, non-direct scope paths and destinations above 255 are not
-supported by the laboratory adapter. Completion failures poison admission.
+unreviewed handoff. Published infrastructure remains boot-owned. Intel retains one trusted IOAPIC bank
+per engine for online CPUs/vectors/trigger modes with exact source validation.
+AMD provisions separate tables for distinct IOAPIC requesters and invalidates
+the selected source on pin updates. The transition checks every controller
+for masked pins and outstanding remote EOIs. AMD directed EOI requires
+version 0x20 or newer on every participating controller. The laboratory fixture
+exercises one IOAPIC. Non-direct Intel scope paths and destinations above 255
+remain unsupported. Completion failures poison admission.
 
 ## Implemented general-admission foundation
 

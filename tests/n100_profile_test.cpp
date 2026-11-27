@@ -1,5 +1,5 @@
-#include <kernel/platform/azw_n100.hpp>
-#include "../kernel/platform/azw_n100/profile.hpp"
+#include <kernel/dmar_handoff.hpp>
+#include "../kernel/firmware/pci_inventory.hpp"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>

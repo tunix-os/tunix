@@ -1,5 +1,5 @@
 #include <kernel/iommu_survey.hpp>
-#include <kernel/platform/azw_n100_graphics.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
 using namespace kernel::platform::azw_n100;
 #include <cassert>
 #include <cstdio>

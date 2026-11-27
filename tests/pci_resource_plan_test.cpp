@@ -29,6 +29,19 @@ static bool read(void*, Address a, uint16_t offset, unsigned, uint32_t& value) {
     return true;
 }
 
+// Model optional windows that read zero, with no matching parent aperture.
+static bool zero_windows(void* ctx, Address a, uint16_t at, unsigned width, uint32_t& value) {
+    if (at == 0x24 || at == 0x1c) {
+        value = 0;
+        return true;
+    }
+    if (at == 0x20) {
+        value = a.bus == 32 ? 0x91f09000 : 0x90f09000;
+        return true;
+    }
+    return read(ctx, a, at, width, value);
+}
+
 int main() {
     static acpi::NamespaceRoots roots;
     roots.count = 2;
@@ -75,6 +88,16 @@ int main() {
     assert(plan.claim_device(3, SpaceKind::memory, {0x90002000, 0x90003000}, 6, token));
     assert(!plan.claim_device(4, SpaceKind::memory, {0x90004000, 0x90005000}, 7, token));
     assert(!plan.initialize(roots, inventory, config, nullptr, 0));
+    static ResourcePlan zeros;
+    roots.roots[0].windows[1].range = {0x90000000, 0x92000000};
+    roots.roots[1].windows[1].range = {0x200000000, 0x204000000};
+    assert(zeros.initialize(roots, inventory, {nullptr, zero_windows, 4096}, nullptr, 0));
+    assert(zeros.claim_device(2, SpaceKind::memory, {0x90100000, 0x90108000}, 4, token));
+    assert(!zeros.claim_device(2, SpaceKind::memory, {0, 4096}, 4, token));
+    assert(!zeros.claim_device(2, SpaceKind::io, {0x80, 0x81}, 4, token));
+    assert(zeros.conflicts({SpaceKind::memory, 0}, {0, 4096}, UINT16_MAX));
+    assert(zeros.conflicts({SpaceKind::io, 0}, {0x80, 0x81}, UINT16_MAX));
+    roots.roots[0].windows[1].range = {0x200000000, 0x204000000};
     static ResourcePlan bad;
     roots.roots[1].windows[1].range = {0x200000000, 0x204000000};
     assert(!bad.initialize(roots, inventory, config, nullptr, 0));

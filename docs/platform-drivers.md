@@ -11,18 +11,21 @@ ID is not a substitute for discovery, resource ownership or DMA isolation.
 | `kernel/drivers/usb/xhci_handoff.cpp` | USB firmware semaphore transfer and controller stop |
 | `kernel/drivers/timer/hpet_handoff.cpp` | HPET interrupt gating with counter/routing preservation |
 | `kernel/drivers/handoff/internal.hpp` | Shared checked register reads and retained transition state |
-| `kernel/platform/q35/handoff.cpp` | Reviewed virtual-platform handoff used by normal boot and labs |
-| `kernel/platform/azw_n100/profile.*` | Exact board inventory and reviewed assigned BAR sizes |
-| `kernel/platform/azw_n100/graphics.cpp` | Pure graphics configuration/layout/GGTT validation |
-| `kernel/platform/azw_n100/graphics_handoff.cpp` | Live reserved-memory and framebuffer qualification |
-| `kernel/platform/azw_n100/controllers.cpp`, `diagnostics.cpp` | Read-only physical evidence collection |
-| `kernel/platform/azw_n100/handoff.cpp` | Retained whole-board resource claims and controller/firmware handoff |
+| `kernel/iommu/q35_handoff.cpp` | Reviewed virtual-platform handoff used by normal boot and labs |
+| `kernel/firmware/pci_inventory.*` | Exact board inventory and reviewed assigned BAR sizes |
+| `kernel/drivers/display/intel_stolen.cpp` | Pure graphics configuration/layout/GGTT validation |
+| `kernel/drivers/display/intel_gop.cpp` | Live reserved-memory and framebuffer qualification |
+| `kernel/pci/controller_survey.cpp`, `kernel/iommu/dmar_survey.cpp` | Read-only physical evidence collection |
+| `kernel/iommu/dmar_handoff.cpp` | Retained whole-board resource claims and controller/firmware handoff |
+| `kernel/drivers/usb/xhci/firmware_retirement.cpp` | Retire a halted controller with verified ECAM and BAR ownership |
+| `kernel/iommu/ivrs_handoff.cpp`, `ivrs_survey.cpp` | AMD-Vi firmware evidence and admission for the survey |
 | `kernel/iommu/` | Vendor engines, queues, scopes, takeover ordering and restricted page tables |
 
-Public interfaces mirror this split under `kernel/include/kernel/drivers/` and
-`kernel/include/kernel/platform/`. The build recursively discovers these two
-subtrees while retaining explicit architecture selection. Pure board predicates
-and controller state machines remain host-testable without MMIO or kernel runtime.
+Keep device operations with their driver, resource arbitration in PCI and
+remapper admission in the IOMMU subsystem. Record hardware observations in
+the survey documentation. A firmware-specific match or inventory table belongs
+with the policy that consumes it. Adding a machine never requires a directory
+for that machine.
 
 ## Initial AZW MINI S / N100 qualification
 

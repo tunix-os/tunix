@@ -32,7 +32,10 @@ struct RealtimeSample {
 };
 bool realtime_sample(RealtimeSample&);
 uint64_t realtime_generation();
-bool initialize_local();              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
+// During serial AP startup the BSP needs only a same-CPU elapsed interval.
+uint64_t startup_watchdog_ns();
+using CalibrationProgress = void (*)(const char*);
+bool initialize_local(CalibrationProgress progress = nullptr);              // Calibrate a CPU's LAPIC and qualify its TSC epoch.
 void finalize();                      // BSP after AP admission: validate a common TSC epoch.
 bool common_tsc();
 void configure_userspace(bool enabled); ///< Select fast reads; never override qualification.

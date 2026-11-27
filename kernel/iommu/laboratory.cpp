@@ -4,7 +4,7 @@
 #include <kernel/iommu_laboratory.hpp>
 #include <kernel/iommu.hpp>
 #include <kernel/iommu_platform.hpp>
-#include <kernel/platform/q35.hpp>
+#include <kernel/q35_handoff.hpp>
 #include <kernel/iommu_interrupt_test.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/pci_laboratory.hpp>

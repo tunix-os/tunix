@@ -333,6 +333,11 @@ long boot_control(Process& process, const tunix_mount_request& request) {
         char source[sizeof(request.source)];
         if (!memory::boot_information().root_source(source, sizeof(source)))
             return -TU_EINVAL;
+#if TUNIX_HARDWARE_SURVEY
+        constexpr char prefix[] = "PARTUUID=";
+        if (__builtin_memcmp(source, prefix, sizeof(prefix) - 1))
+            return -TU_EINVAL;
+#endif
         if (*source) {
             Volume located;
             if (auto error = resolve_volume(source, located))

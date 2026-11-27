@@ -38,17 +38,37 @@ void write(unsigned offset, uint32_t value) {
     }
 }
 
+void report_mapping_failure(const char* controller, uint64_t address) {
+    memory::FirmwareMemory firmware{};
+    const auto& boot = memory::boot_information();
+    const memory::Range page{address, address + memory::page_size};
+    const bool described = boot.firmware_memory(page, firmware);
+    KLOG(error, "apic",
+         "%s MMIO mapping refused address=%x RAM-alias=%u firmware-policy=%u firmware-WB=%u",
+         controller, address, uint64_t(memory::physical_pointer({address}) != nullptr),
+         uint64_t(described), uint64_t(described && firmware.write_back));
+}
+
 // Validate the firmware/controller address before using its MMIO mapping.
 // Legacy PIC lines remain masked while APIC routing is established.
 bool prepare() {
-    if (!x86::current_cpu().capabilities.apic)
+    if (!x86::current_cpu().capabilities.apic) {
+        KLOG(error, "apic", "CPUID does not advertise a local APIC");
         return false;
-    const auto base = x86::rdmsr(0x1b) & 0x000ffffffffff000ull;
-    if (base != acpi::platform().local_apic_address)
+    }
+    const auto base_msr = x86::rdmsr(0x1b);
+    const auto base = base_msr & 0x000ffffffffff000ull;
+    const auto firmware = acpi::platform().local_apic_address;
+    if (base != firmware) {
+        KLOG(error, "apic", "local APIC base mismatch IA32_APIC_BASE=%x MADT=%x", base_msr,
+             firmware);
         return false;
+    }
     const auto mapping = memory::map_device({base}, 1);
-    if (!mapping.base)
+    if (!mapping.base) {
+        report_mapping_failure("local APIC", base);
         return false;
+    }
     registers = static_cast<volatile uint32_t*>(mapping.base);
     mapped_address = base;
     // Remap both 8259s into reserved vectors, then mask every legacy line.
@@ -70,16 +90,21 @@ bool prepare() {
 bool initialize_local() {
     auto& cpu = x86::current_cpu();
     auto base = x86::rdmsr(0x1b);
-    if (!cpu.capabilities.apic || (base & 0x000ffffffffff000ull) != mapped_address)
+    if (!cpu.capabilities.apic || (base & 0x000ffffffffff000ull) != mapped_address) {
+        KLOG(error, "apic", "local APIC rejected CPUID.apic=%u IA32_APIC_BASE=%x mapped=%x",
+             uint64_t(cpu.capabilities.apic), base, mapped_address);
         return false;
+    }
     bool use_x2 = cpu.capabilities.x2apic;
 #ifdef TUNIX_FORCE_XAPIC
     if (base & (1ull << 10))
         return false; // Never downgrade firmware's active x2APIC.
     use_x2 = false;
 #endif
-    if ((base & (1ull << 10)) && !use_x2)
+    if ((base & (1ull << 10)) && !use_x2) {
+        KLOG(error, "apic", "firmware enabled x2APIC with no supported x2APIC backend");
         return false;
+    }
     if (!(base & (1ull << 11))) {
         base |= 1ull << 11;
         x86::wrmsr(0x1b, base);
@@ -88,9 +113,13 @@ bool initialize_local() {
         x86::wrmsr(0x1b, base | (1ull << 10));
     cpu.x2apic_mode = use_x2;
     cpu.apic_id = {use_x2 ? read(0x20) : read(0x20) >> 24};
-    const auto maximum_lvt = (read(0x30) >> 16) & 255;
-    if (maximum_lvt < 3)
+    const auto version = read(0x30);
+    const auto maximum_lvt = (version >> 16) & 255;
+    if (maximum_lvt < 3) {
+        KLOG(error, "apic", "local APIC has too few LVT entries id=%u version-register=%x",
+             uint64_t(cpu.apic_id.value), uint64_t(version));
         return false;
+    }
     write(0x320, 1u << 16);
     write(0x350, 1u << 16);
     write(0x360, 1u << 16);
@@ -111,15 +140,20 @@ bool initialize_local() {
     for (size_t i = 0; i < platform.processor_count; ++i)
         if (platform.processors[i].apic_id == cpu.apic_id.value)
             uid = platform.processors[i].uid;
-    if (uid == UINT32_MAX)
+    if (uid == UINT32_MAX) {
+        KLOG(error, "apic", "local APIC id=%u has no usable MADT UID", uint64_t(cpu.apic_id.value));
         return false;
+    }
     bool configured[2]{};
     for (size_t i = 0; i < platform.nmi_count; ++i) {
         const auto& nmi = platform.nmis[i];
         if (!nmi.local || (!nmi.all_processors && nmi.uid != uid))
             continue;
-        if (configured[nmi.lint])
+        if (configured[nmi.lint]) {
+            KLOG(error, "apic", "duplicate local NMI route uid=%u lint=%u", uint64_t(uid),
+                 uint64_t(nmi.lint));
             return false;
+        }
         configured[nmi.lint] = true;
         const uint32_t bits = 0x400 | ((nmi.flags & 3) == 3 ? 1u << 13 : 0) |
                               (((nmi.flags >> 2) & 3) == 3 ? 1u << 15 : 0);

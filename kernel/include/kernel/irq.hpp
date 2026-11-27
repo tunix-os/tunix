@@ -21,7 +21,7 @@ struct Route {
 };
 
 bool initialize();
-// Boot transition only, one IOAPIC, no active routes or global NMI sources.
+// Boot transition only, all I/O APICs quiescent, no active routes or global NMI sources.
 // Preparation runs before the short masked register commit. A sleepable backend
 // requires a BSP-pinned ordinary thread with IF set and no atomic exclusions.
 struct PreparedRoute {
@@ -30,7 +30,7 @@ struct PreparedRoute {
     uint8_t eoi_vector = 0;
 };
 
-using Remap = bool (*)(void*, unsigned, uint32_t, uint8_t, bool, PreparedRoute&);
+using Remap = bool (*)(void*, size_t controller, unsigned pin, uint32_t, uint8_t, bool, PreparedRoute&);
 bool remapping_quiescent();
 bool install_remapper(Remap, void*, bool sleepable = false);
 void finish_eoi(uint8_t vector); // IRQ core, after LAPIC EOI; never sleeps.

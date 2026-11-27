@@ -1,13 +1,13 @@
 #include <kernel/iommu_platform.hpp>
 #include <kernel/iommu_survey.hpp>
-#include <kernel/platform/azw_n100.hpp>
+#include <kernel/dmar_handoff.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/storage_faults.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/usb/xhci.hpp>
-#include <kernel/platform/q35.hpp>
+#include <kernel/q35_handoff.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
@@ -255,12 +255,16 @@ bool initialize_platform() {
         platform::azw_n100::matches_inventory(pci::platform_inventory())) {
         physical_n100 = true;
     }
-    if (!kvm && !physical_n100) {
+    bool endpoint_only = false;
+#if TUNIX_HARDWARE_SURVEY
+    endpoint_only = !hypervisor && matches_f34_usb_firmware();
+#endif
+    if (!kvm && !physical_n100 && !endpoint_only) {
         KLOG(warning, "iommu",
              "activation refused: no reviewed KVM platform; physical handoff unqualified");
         return true;
     }
-    if (!physical_n100) {
+    if (!physical_n100 && !endpoint_only) {
         // fw_cfg is read once at boot; no IRQ/device path shares its selector.
         const firmware::FwCfg fw{
             nullptr,
@@ -281,7 +285,18 @@ bool initialize_platform() {
             return true;
         }
     }
-    auto* task = thread::create(initialize, nullptr, {0});
+    auto worker = initialize;
+#if TUNIX_HARDWARE_SURVEY
+    if (endpoint_only)
+        worker = [](void*) {
+            const auto& io = acpi::platform().io;
+            pci::EcamTransport reader{io.ecam, io.ecam_count};
+            retire_f34_usb_firmware({&reader, pci::EcamTransport::read, 4096});
+            if (!reader.release())
+                debug::panic("handoff", "endpoint configuration mapping retirement failed");
+        };
+#endif
+    auto* task = thread::create(worker, nullptr, {0});
     if (!task) {
         return false;
     }
@@ -294,8 +309,84 @@ bool initialize_platform() {
             }
         }
     }
-    return thread::reap(*task) && success;
+    return thread::reap(*task) && (endpoint_only || success);
 }
+
+#if TUNIX_HARDWARE_SURVEY
+void survey_platform() {
+    const auto& fw = acpi::platform().io;
+    for (size_t i = 0; i < fw.ecam_count; ++i) {
+        const auto& window = fw.ecam[i];
+        KLOG(info, "survey", "ECAM segment=%u buses=%u..%u bus-zero base=%x",
+             uint64_t(window.segment), uint64_t(window.first_bus), uint64_t(window.last_bus),
+             window.base);
+    }
+    if (!fw.ivrs.length && !fw.dmar.length)
+        return;
+
+    // Use only copied, structurally validated IVRS records. Keep offsets even
+    // when a native revision remains unsupported for ownership transfer.
+    const auto& ivrs = fw.ivrs;
+    if (ivrs.length)
+        KLOG(info, "survey", "IVRS bytes=%u records=%u fully decoded=%u",
+             uint64_t(ivrs.length), uint64_t(ivrs.count), uint64_t(ivrs.understood));
+    auto field = [](const uint8_t* bytes, unsigned count) {
+        uint64_t value = 0;
+        for (unsigned i = 0; i < count; ++i)
+            value |= uint64_t(bytes[i]) << (8 * i);
+        return value;
+    };
+    for (size_t i = 0; i < ivrs.count; ++i) {
+        const auto& record = ivrs.records[i];
+        const auto* bytes = ivrs.bytes + record.offset;
+        if (record.type == 0x10 || record.type == 0x11 || record.type == 0x40) {
+            KLOG(info, "survey", "IVHD type=%x offset=%x bytes=%u segment=%u unit=%x registers=%x",
+                 uint64_t(record.type), uint64_t(record.offset), uint64_t(record.length),
+                 field(bytes + 16, 2), field(bytes + 4, 2), field(bytes + 8, 8));
+        } else if (record.type >= 0x20 && record.type <= 0x22) {
+            KLOG(info, "survey", "IVMD type=%x offset=%x first=%x auxiliary=%x base=%x length=%x flags=%x",
+                 uint64_t(record.type), uint64_t(record.offset), field(bytes + 4, 2),
+                 field(bytes + 6, 2), field(bytes + 16, 8), field(bytes + 24, 8), uint64_t(bytes[1]));
+        } else {
+            KLOG(info, "survey", "unknown IVRS record type=%x offset=%x bytes=%u",
+                 uint64_t(record.type), uint64_t(record.offset), uint64_t(record.length));
+        }
+    }
+
+    // Resolve boot-critical endpoint scope from the published topology and
+    // bounded PCI capability reads. This carries no ownership or DMA grant.
+    const auto& inventory = pci::platform_inventory();
+    pci::EcamTransport reader{fw.ecam, fw.ecam_count};
+    const pci::Config config{&reader, pci::EcamTransport::read, 4096};
+    constexpr const char* errors[]{"resolved", "absent", "unsupported", "ambiguous",
+                                  "topology", "reserved"};
+    static_assert(unsigned(ScopeError::reserved) + 1 == sizeof(errors) / sizeof(*errors));
+    for (size_t i = 0; i < inventory.count; ++i) {
+        const auto& f = inventory.functions[i];
+        // After PCI discovery, record every enabled bus master, including bridges
+        // and devices with no ordinary IVRS requester entry. They matter to a
+        // whole-engine handoff even when no Tunix driver will attach to them.
+        uint32_t command;
+        if (ivrs.length && !platform_dma_active() &&
+            config.read(config.context, f.address, 4, 2, command) && (command & 4))
+            KLOG(info, "handoff", "bus master %x:%x:%x.%x vendor=%x device=%x class=%x",
+                 uint64_t(f.address.segment), uint64_t(f.address.bus), uint64_t(f.address.device),
+                 uint64_t(f.address.function), uint64_t(f.vendor), uint64_t(f.device_id),
+                 uint64_t(f.class_revision >> 8));
+        const auto kind = f.class_revision >> 24;
+        if (kind != 1 && kind != 2 && kind != 3 && (f.class_revision >> 16) != 0x0c03)
+            continue;
+        Scope scope{};
+        const auto status = resolve(fw, inventory, config, i, scope);
+        KLOG(info, "survey", "requester %x:%x:%x.%x scope=%s unit=%x registers=%x dma-source=%x",
+             uint64_t(f.address.segment), uint64_t(f.address.bus), uint64_t(f.address.device),
+             uint64_t(f.address.function), errors[unsigned(status)], uint64_t(scope.unit_id),
+             scope.registers, uint64_t(scope.requester));
+    }
+    if (!reader.release())
+        KLOG(warning, "survey", "ECAM survey mapping could not be retired");
+}
+#endif
 
 bool platform_dma_active() {
     if (!success || !count) {

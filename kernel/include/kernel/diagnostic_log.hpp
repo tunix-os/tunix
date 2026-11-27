@@ -9,7 +9,12 @@ namespace kernel::diagnostic {
 // try once, and copy small spans so report rendering cannot monopolize capture.
 class BootLog {
 public:
+#if TUNIX_HARDWARE_SURVEY
+    // The live survey retains verbose discovery across an entire platform.
+    static constexpr size_t capacity = 512 * 1024;
+#else
     static constexpr size_t capacity = 64 * 1024;
+#endif
     static constexpr size_t max_append = 4096;
     static constexpr size_t max_read = 512;
 
@@ -23,6 +28,10 @@ public:
             __atomic_fetch_add(&dropped_, uint64_t(1), __ATOMIC_RELAXED);
             return;
         }
+        if (__atomic_load_n(&sealed_, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&busy_, false, __ATOMIC_RELEASE);
+            return;
+        }
         size_t length = 0;
         while (length < max_append && text[length]) {
             data_[end_++ % capacity] = text[length++];
@@ -33,6 +42,10 @@ public:
             ++limited_;
         __atomic_store_n(&busy_, false, __ATOMIC_RELEASE);
     }
+
+    // An existing writer may finish. Later writers cannot change the window.
+    // A reader that observes that writer still receives the ordinary busy result.
+    void seal() { __atomic_store_n(&sealed_, true, __ATOMIC_RELEASE); }
 
     bool window(Window& output) {
         if (__atomic_exchange_n(&busy_, true, __ATOMIC_ACQUIRE))
@@ -62,7 +75,7 @@ private:
     uint64_t begin() const { return end_ > capacity ? end_ - capacity : 0; }
     char data_[capacity]{};
     uint64_t end_ = 0, dropped_ = 0, limited_ = 0;
-    bool busy_ = false;
+    bool busy_ = false, sealed_ = false;
 };
 
 } // namespace kernel::diagnostic

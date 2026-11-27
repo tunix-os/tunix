@@ -6,6 +6,12 @@
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <new>
+#if TUNIX_HARDWARE_SURVEY
+#include <kernel/diagnostic_log.hpp>
+namespace kernel::diagnostic {
+extern BootLog transcript;
+}
+#endif
 
 namespace kernel::logging {
 namespace {
@@ -172,6 +178,80 @@ const vfs::Operations operations{read,      nullptr,
                                  stat,      false,
                                  false,     [](vfs::File&) { notify(); },
                                  true};
+
+long install(vfs::File& file, user::Files* files, uint64_t rights) {
+    const vfs::Descriptor descriptor{&file, rights, true};
+    int slot = -1;
+    const auto installed = vfs::install_received(
+        *files, &descriptor, 1, true,
+        [](void* context, const int* slots, unsigned count) {
+            if (count != 1)
+                return false;
+            *static_cast<int*>(context) = slots[0];
+            return true;
+        },
+        &slot);
+    vfs::put(&file);
+    return installed < 0 ? installed : slot;
+}
+
+#if TUNIX_HARDWARE_SURVEY
+long boot_read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
+    if (user::active_service_role(*user::current_task()->process) != service_image::Role::init)
+        return -TU_EPERM;
+    int64_t position;
+    if (!vfs::position_begin(file, position))
+        return -TU_EINTR;
+    const auto& window = *static_cast<diagnostic::BootLog::Window*>(file.context);
+    char output[diagnostic::BootLog::max_read];
+    size_t copied = 0;
+    long result = 0;
+    const auto offset = window.begin + position;
+    if (offset < window.end) {
+        if (bytes > window.end - offset)
+            bytes = window.end - offset;
+        const auto status = diagnostic::transcript.read(offset, output, bytes, copied);
+        if (status != diagnostic::BootLog::Result::ok)
+            result = status == diagnostic::BootLog::Result::busy ? -TU_EAGAIN : -TU_EIO;
+        else if (copied && !transfer.out(transfer.context, 0, output, copied))
+            result = -TU_EFAULT;
+        else
+            result = copied;
+    }
+    vfs::position_end(file, position + (result > 0 ? result : 0));
+    return result;
+}
+
+const vfs::Operations boot_operations{
+    boot_read, nullptr, nullptr,
+    [](vfs::File& file) { memory::deallocate(file.context); },
+    nullptr, nullptr, stat};
+
+long open_boot(user::Process& process) {
+    if (user::active_service_role(process) != service_image::Role::init)
+        return -TU_EPERM;
+    auto* file = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    auto* context = memory::allocate(sizeof(diagnostic::BootLog::Window),
+                                     alignof(diagnostic::BootLog::Window));
+    if (!file || !context) {
+        memory::deallocate(file);
+        memory::deallocate(context);
+        return -TU_ENOMEM;
+    }
+    auto* window = new (context) diagnostic::BootLog::Window;
+    if (!diagnostic::transcript.window(*window)) {
+        memory::deallocate(file);
+        memory::deallocate(context);
+        return -TU_EAGAIN;
+    }
+    auto& reader = *new (file) vfs::File{};
+    reader.context = window;
+    reader.operations = &boot_operations;
+    reader.flags = TU_O_RDONLY;
+    return install(reader, process.files, TU_RIGHT_READ | TU_RIGHT_STAT);
+}
+#endif
+
 }
 
 void capture(unsigned level, const char* component, const char* text, va_list args) {
@@ -215,11 +295,20 @@ bool initialize() {
 }
 
 long open(unsigned flags) {
-    if (flags & ~(TU_LOG_FOLLOW | TU_LOG_NONBLOCK))
+#if TUNIX_HARDWARE_SURVEY
+    const bool boot_trace = flags == TU_LOG_BOOT_TRACE;
+#else
+    constexpr bool boot_trace = false;
+#endif
+    if (!boot_trace && (flags & ~(TU_LOG_FOLLOW | TU_LOG_NONBLOCK)))
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
     if (!privileged() || user::capability_mode(process))
         return -TU_EPERM;
+#if TUNIX_HARDWARE_SURVEY
+    if (boot_trace)
+        return open_boot(process);
+#endif
     if (__atomic_fetch_add(&views, 1u, __ATOMIC_ACQ_REL) >= max_views) {
         __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
         return -TU_EMFILE;
@@ -244,19 +333,7 @@ long open(unsigned flags) {
     file->context = reader;
     file->operations = &operations;
     file->flags = TU_O_RDONLY | ((flags & TU_LOG_NONBLOCK) ? TU_O_NONBLOCK : 0);
-    vfs::Descriptor descriptor{file, TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT | TU_RIGHT_SETFL,
-                               true};
-    int slot = -1;
-    const auto installed = vfs::install_received(
-        *process.files, &descriptor, 1, true,
-        [](void* context, const int* slots, unsigned count) {
-            if (count != 1)
-                return false;
-            *static_cast<int*>(context) = slots[0];
-            return true;
-        },
-        &slot);
-    vfs::put(file);
-    return installed < 0 ? installed : slot;
+    return install(*file, process.files,
+                   TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT | TU_RIGHT_SETFL);
 }
 }

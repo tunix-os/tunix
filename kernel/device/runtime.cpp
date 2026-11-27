@@ -8,7 +8,7 @@
 #include <kernel/edu_policy.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/rtl8169_policy.hpp>
-#include <kernel/platform/azw_n100.hpp>
+#include <kernel/dmar_handoff.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/pci_transport.hpp>

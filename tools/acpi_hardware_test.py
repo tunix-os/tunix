@@ -26,7 +26,10 @@ def field(key, flags, fields):
 def hardware_fixture():
     body = name('_ADR', integer(4 << 16))
     body += name('INIT', integer(0))
-    body += method('_INI', b'\x70' + integer(0x1234) + b'INIT')
+    body += region('KBDD', 1, integer(0x64), 1)
+    body += field('KBDD', 1, b'PD64\x08')
+    # Match the two i8042 status reads in Gigabyte F34's _PIC -> DSPI.
+    body += method('_INI', b'\x70PD64\x60' * 2 + b'\x70' + integer(0x1234) + b'INIT')
     body += method('RINI', b'\xa4INIT')
     body += method('NTFY', b'\x86\\/\x03_SB_PCI0TDEV' + integer(0x80) + b'\xa4\x01')
     body += region('PCFG', 2, integer(0), 256)
@@ -35,7 +38,8 @@ def hardware_fixture():
     body += field('PCFG', 3, b'IDEN\x20\x00\x40\x06BAR0\x20BAR1\x20')
     body += method('RDID', b'\xa4IDEN')
     for prefix, space, bar, mask, size, entry in (
-            ('M', 0, b'BAR0', 0xfffffff0, 4096, 'MTST'),
+            # Exercise sparse firmware declarations against real emulated registers.
+            ('M', 0, b'BAR0', 0xfffffff0, 8 << 20, 'MTST'),
             ('I', 1, b'BAR1', 0xfffffffc, 256, 'ITST')):
         reg, sel, off, data, count, target, value = [
             (prefix + part).encode() for part in ('REG', 'SEL', 'OFF', 'DAT', 'CNT', 'TGT', 'VAL')]
@@ -64,6 +68,12 @@ def run(args, machine, case):
     table = (args.output / (label + '.aml')).resolve()
     if case == 'regions':
         data = hardware_fixture()
+    elif case == 'denied-keyboard-command':
+        data = bytearray(fixture('io-write'))
+        data = data.replace(b'\x5b\x80REG0\x01' + integer(0x80),
+                            b'\x5b\x80REG0\x01' + integer(0x64))
+        data[9] = 0
+        data[9] = (-sum(data)) & 255
     elif case.startswith('osc-'):
         data = fixture(case)
     else:
@@ -152,8 +162,8 @@ def run(args, machine, case):
                     if '[panic]' in output:
                         raise RuntimeError(f'{label}: panic during SCI; see {serial}')
             else:
-                space = 'SystemIO' if case == 'denied-keyboard' else 'SystemMemory'
-                operation = 'perform IO' if case == 'denied-keyboard' else 'attach'
+                space = 'SystemIO' if case.startswith('denied-keyboard') else 'SystemMemory'
+                operation = 'perform IO' if case.startswith('denied-keyboard') else 'attach'
                 denial = f'unable to {operation} ({space}) operation region \\_SB_.TST0.REG0'
                 if case.startswith('osc-'):
                     denial = '_OSC=rejected native-control=0'
@@ -193,7 +203,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     for machine in ('q35', 'pc'):
-        cases = ('regions',) if args.storm else ('regions', 'denied-controller', 'denied-keyboard', 'denied-ram', 'osc-type', 'osc-control')
+        cases = ('regions',) if args.storm else ('regions', 'denied-controller', 'denied-keyboard', 'denied-keyboard-command', 'denied-ram', 'osc-type', 'osc-control')
         for case in cases:
             run(args, machine, case)
 

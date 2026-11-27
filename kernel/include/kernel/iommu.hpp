@@ -83,10 +83,10 @@ public:
     QueueSpace admission(unsigned descriptors, bool retirement = false);
     // Optional overflow reporting requires whole-unit containment by the caller.
     bool faults(Fault*, size_t capacity, size_t& count, bool* overflow = nullptr);
-    // One trusted IOAPIC gets an immutable Intel bank or mutable AMD entries.
+    // Intel uses one immutable source bank. AMD uses one mutable table per source.
     // PCI messages use separate entries with full requester-ID validation.
     // A PCI-only unit has no IOAPIC scope and must not receive fabricated entries.
-    bool enable_interrupts(const uint16_t* ioapic_requester);
+    bool enable_interrupts(const uint16_t* sources, size_t count);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
 
@@ -102,7 +102,7 @@ public:
     bool ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t&) const;
     uint32_t message_address(unsigned slot) const;
     uint16_t message_data(unsigned slot) const;
-    bool prepare_ioapic(unsigned pin, uint32_t destination, uint8_t vector, bool level,
+    bool prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector, bool level,
                         irq::PreparedRoute&);
 
     // Shared by device batches and sleepable IRQ preparation. Submit while
@@ -142,9 +142,13 @@ private:
     uint64_t interrupts_ = 0;
     thread::Mutex submission_;
     uint64_t amd_interrupts_[8]{}, message_entries_[64]{};
-    uint16_t ioapic_requester_ = 0;
+    struct InterruptSource {
+        uint64_t table;
+        uint16_t requester;
+    };
+    InterruptSource ioapics_[acpi::Platform::max_io_apics]{};
+    size_t ioapic_count_ = 0;
     unsigned message_base_ = 0;
-    bool ioapic_owned_ = false;
     bool interrupt_ready_ = false;
 
     memory::DeviceMapping registers_{};

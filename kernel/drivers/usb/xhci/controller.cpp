@@ -56,7 +56,8 @@ using namespace detail;
 
 bool retain(size_t index, uint64_t bar, size_t bytes) {
     if (count == max_controllers || index >= pci::platform_inventory().count || !bar ||
-        (bar & 4095) || (bytes != 65536 && bytes != 16384))
+        bytes < 4096 || bytes > UINT32_MAX || (bytes & (bytes - 1)) ||
+        (bar & (bytes - 1)) || bar > UINT64_MAX - bytes)
         return false;
     for (unsigned i = 0; i < count; ++i)
         if (controllers[i].index == index || controllers[i].physical == bar)
@@ -75,7 +76,7 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         const auto& inv = pci::platform_inventory();
         const auto& f = inv.functions[c.index];
         if (c.engine || (f.class_revision >> 8) != 0x0c0330 || !f.capabilities[pci::msi] ||
-            f.capabilities[pci::msix])
+            f.ambiguous_capabilities)
             return false;
         // The strict virtual resolver rejects any RMRR anywhere in DMAR. This
         // physical adapter instead consumes the completed board handoff, then
@@ -84,7 +85,7 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         iommu::ReservedMemory reserved[8];
         size_t reserved_count = 0;
         const auto route =
-            physical ? iommu::inspect_intel_route(acpi::platform().io, inv, config, c.index,
+            physical && acpi::platform().io.dmar.length ? iommu::inspect_intel_route(acpi::platform().io, inv, config, c.index,
                                                   c.source, reserved, 8, reserved_count)
                      : iommu::resolve(acpi::platform().io, inv, config, c.index, c.source);
         if (route != iommu::ScopeError::none || reserved_count) {
@@ -138,6 +139,10 @@ bool startup_test() {
         auto* config = static_cast<volatile uint8_t*>(c.config.base);
         auto* command = reinterpret_cast<volatile uint16_t*>(config + 4);
         auto* msi = reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msi] + 2);
+        // The handoff provider must retire firmware MSI-X before we select MSI.
+        if (f.capabilities[pci::msix] &&
+            (*reinterpret_cast<volatile uint16_t*>(config + f.capabilities[pci::msix] + 2) & 0x8000))
+            return false;
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;
         c.device_page = 5 + c.capability.scratchpads;

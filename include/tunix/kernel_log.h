@@ -5,7 +5,7 @@
 #define TU_LOG_COMPONENT_BYTES 32
 #define TU_LOG_TEXT_BYTES 384
 
-enum { TU_LOG_FOLLOW = 1, TU_LOG_NONBLOCK = 2 };
+enum { TU_LOG_FOLLOW = 1, TU_LOG_NONBLOCK = 2, TU_LOG_BOOT_TRACE = 4 };
 enum { TU_LOG_TIMESTAMP = 1, TU_LOG_TRUNCATED = 2, TU_LOG_LOSS = 4, TU_LOG_EARLY = 8 };
 
 // Fixed native read record. Read buffers must hold at least one complete record.
@@ -22,6 +22,8 @@ struct tunix_log_record {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* TU_LOG_BOOT_TRACE is a byte stream available to signed survey init. Other
+ * opens return structured log records with the usual privilege checks. */
 int tunix_log_open(unsigned flags);
 #ifdef __cplusplus
 }

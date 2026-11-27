@@ -2,6 +2,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/boot_root.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/mount_namespace.hpp>
 #include <kernel/ext2.hpp>
 #include <tunix/mount.h>
@@ -48,6 +49,26 @@ long boot_fstab(const block::Device& device, unsigned partition, char* out, size
         error = volume.inode(2, root);
     if (!error)
         error = volume.lookup(root, "etc", etc);
+#if TUNIX_HARDWARE_SURVEY
+    if (!error) {
+        // Check the marker through the unmounted candidate before signed init
+        // can invoke fsck or activate the writable root.
+        ext2::Inode marker;
+        char source[64]{};
+        char identity[37]{};
+        if (!memory::boot_information().root_source(source, sizeof(source)) ||
+            source[9 + 36] ||
+            volume.lookup(etc, "tunix-survey-id", marker) ||
+            (marker.mode & TU_S_IFMT) != TU_S_IFREG || marker.size != sizeof(identity) ||
+            volume.read(marker, 0, identity, sizeof(identity)) || identity[36] != '\n')
+            error = -TU_EINVAL;
+        for (unsigned i = 0; !error && i < 36; ++i)
+            if (!source[9 + i] || source[9 + i] != identity[i])
+                error = -TU_EINVAL;
+    }
+    if (error == -TU_ENOENT)
+        error = -TU_EINVAL;
+#endif
     if (!error)
         error = volume.lookup(etc, "fstab", file);
     if (error == -TU_ENOENT) {

@@ -133,13 +133,22 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
     if (begin < end && !add({SpaceKind::memory, 0}, {begin, end})) {
         return false;
     }
+    // Optional bridge windows can be hardwired to zero. Linux probes their
+    // writability; this firmware-only planner never writes bridge registers.
+    // For an ambiguous zero pair, reserve its entire possible
+    // decode range. Other, disjoint assigned BARs can still be claimed.
+    const auto optional = [&](SpaceKind kind, uint32_t encoding, Range range) {
+        const Space space{kind, 0};
+        return encoding ? add(space, range) : exclude(space, range);
+    };
     begin = uint64_t(prefetch & 0xfff0) << 16;
     uint64_t last = (prefetch & 0xfff00000) | 0xfffff;
     if (prefetch & 1) {
         begin |= uint64_t(high_base) << 32;
         last |= uint64_t(high_limit) << 32;
     }
-    if (begin <= last && (last == UINT64_MAX || !add({SpaceKind::memory, 0}, {begin, last + 1}))) {
+    if (begin <= last &&
+        (last == UINT64_MAX || !optional(SpaceKind::memory, prefetch, {begin, last + 1}))) {
         return false;
     }
     begin = (ports & 0xf0) << 8;
@@ -148,7 +157,7 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
         begin |= (upper & 0xffff) << 16;
         last |= upper & 0xffff0000;
     }
-    return begin > last || (last < 65536 && add({SpaceKind::io, 0}, {begin, last + 1}));
+    return begin > last || (last < 65536 && optional(SpaceKind::io, ports, {begin, last + 1}));
 }
 
 bool ResourcePlan::initialize(const acpi::NamespaceRoots& roots, const Inventory& inventory,
@@ -191,8 +200,10 @@ bool ResourcePlan::initialize(const acpi::NamespaceRoots& roots, const Inventory
         if (root >= roots.count || f.address.segment != roots.roots[root].segment ||
             (f.parent != UINT16_MAX && (f.parent >= i || roots_[f.parent] != root)))
             return false;
-        if ((f.header & 0x7f) == 1 && !bridge_windows(config, f, i, root))
+        if ((f.header & 0x7f) == 1 && !bridge_windows(config, f, i, root)) {
+            failed_bridge_ = (f.address.bus << 8) | (f.address.device << 3) | f.address.function;
             return false;
+        }
     }
     for (size_t i = 0; i < count; ++i) {
         if (!exclude(exclusions[i].space, exclusions[i].range))

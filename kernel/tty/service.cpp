@@ -139,7 +139,7 @@ void output(const uint8_t* bytes, size_t size) {
         if (!bytes[i] || used == TU_TERMINAL_TRANSFER) {
             text[used] = 0;
 
-            if constexpr (TUNIX_DIAGNOSTIC_BOOT)
+            if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY)
                 display::write_terminal(text);
             serial::write_raw(text);
             used = 0;
@@ -150,9 +150,9 @@ void output(const uint8_t* bytes, size_t size) {
     text[used] = 0;
 
     // Normal EMIT is serial-only: terminal-srv publishes screen cells itself.
-    // Diagnostic PID 1 has no terminal-srv, so its bootstrap output must also
-    // reach GOP and the diagnostic replay ring (physical N100 has no UART).
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT)
+    // Diagnostic and survey PID 1 run without terminal-srv. Mirror their
+    // bootstrap console to the display even when COM1 is unavailable.
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY)
         display::write_terminal(text);
     serial::write_raw(text);
 }

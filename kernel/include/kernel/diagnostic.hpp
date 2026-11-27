@@ -7,9 +7,19 @@
 
 namespace kernel::diagnostic {
 #if TUNIX_DIAGNOSTIC_BOOT
+void replay(); // Present the diagnostic screen after init launch.
+#else
+inline void replay() {}
+#endif
+
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
 void begin();
 void display_ready();
-void replay(); // Start an ordinary presentation thread after init launch.
+#if TUNIX_HARDWARE_SURVEY
+/// Publish one immutable BSP summary for the fatal display and sealed transcript.
+void handoff_summary(const char* format, ...);
+void seal(); // Stop collection before signed survey init streams the transcript.
+#endif
 // Phase names must have static lifetime. Checkpoints precede the operation.
 void checkpoint(const char* phase);
 void capture(const char* text);
@@ -21,7 +31,6 @@ const char* fatal_message();
 #else
 inline void begin() {}
 inline void display_ready() {}
-inline void replay() {}
 inline void checkpoint(const char*) {}
 inline void capture(const char*) {}
 inline bool fatal(const char*, const char*) { return false; }

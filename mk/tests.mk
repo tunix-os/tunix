@@ -1063,7 +1063,7 @@ $(BUILD_DIR)/tests/pci_resource_plan_test: tests/pci_resource_plan_test.cpp kern
 test: test-iommu-takeover
 test-iommu-takeover: $(BUILD_DIR)/tests/iommu_takeover_test
 	$<
-$(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
+$(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/include/kernel/amd_iommu_control.hpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp -o "$@"
 
@@ -1517,11 +1517,11 @@ $(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp ke
 test: test-iommu-survey
 test-iommu-survey: $(BUILD_DIR)/tests/iommu_survey_test
 	$<
-$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/platform/azw_n100/graphics.cpp kernel/include/kernel/iommu_survey.hpp kernel/include/kernel/platform/azw_n100_graphics.hpp
+$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp kernel/include/kernel/iommu_survey.hpp kernel/include/kernel/drivers/intel_stolen.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/platform/azw_n100/graphics.cpp -o "$@"
+	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp -o "$@"
 
 .PHONY: test-controller-handoff
 test: test-controller-handoff
@@ -1547,11 +1547,11 @@ $(BUILD_DIR)/tests/iommu_reserved_tables_test: tests/iommu_reserved_tables_test.
 test: test-n100-profile
 test-n100-profile: $(BUILD_DIR)/tests/n100_profile_test
 	$<
-$(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp kernel/platform/azw_n100/profile.cpp kernel/platform/azw_n100/profile.hpp kernel/include/kernel/platform/azw_n100.hpp
+$(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp kernel/firmware/pci_inventory.cpp kernel/firmware/pci_inventory.hpp kernel/include/kernel/dmar_handoff.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/n100_profile_test.cpp kernel/platform/azw_n100/profile.cpp -o "$@"
+	  tests/n100_profile_test.cpp kernel/firmware/pci_inventory.cpp -o "$@"
 
 .PHONY: test-usb-descriptors
 test: test-usb-descriptors

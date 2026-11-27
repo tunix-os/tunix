@@ -31,7 +31,7 @@ test-diagnostic-log: $(BUILD_DIR)/tests/diagnostic_log_test
 $(BUILD_DIR)/tests/diagnostic_log_test: tests/diagnostic_log_test.cpp kernel/diagnostic.cpp \
   kernel/include/kernel/diagnostic_log.hpp kernel/include/kernel/diagnostic.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iinclude -Ikernel/include \
 	  -DTUNIX_DIAGNOSTIC_BOOT=1 -DTUNIX_DIAGNOSTIC_BUILD='"host-test"' \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/diagnostic_log_test.cpp kernel/diagnostic.cpp -pthread -o "$@"
@@ -103,3 +103,26 @@ n100-network-uefi:
 	$(MAKE) n100-root-uefi N100_ROOT_BUILD_DIR="$(N100_NETWORK_BUILD_DIR)" \
 	  N100_HANDOFF=1 N100_NIC=1 USB_BOOT=1 \
 	  NVME_PERSIST_PARTUUID="$(NVME_PERSIST_PARTUUID)" NVME_PERSIST_FSUUID="$(NVME_PERSIST_FSUUID)"
+
+# Independent regular-file image. The Linux initramfs uses host modules matched
+# against the selected bzImage release. Choose the firmware's removable entry.
+SURVEY_BUILD_DIR ?= $(BUILD_DIR)/hardware-survey
+SURVEY_LINUX_KERNEL ?= /boot/vmlinuz-$(shell uname -r)
+SURVEY_IMAGE ?= $(SURVEY_BUILD_DIR)/images/tunix-survey.img
+SURVEY_RESULTS_MIB ?= 256
+SURVEY_PROFILE = HARDWARE_SURVEY=1 DIAGNOSTIC_BOOT=0 \
+  $(filter-out ROOT_DISK=0,$(foreach option,$(DIAGNOSTIC_DISABLED_OPTIONS),$(option)=0)) \
+  ROOT_DISK=1 ROOT_TRANSPORT=usb ROOT_PARTITION=2 USB_BOOT=1 ACPI_NAMESPACE=1 \
+  ACPI_RUNTIME=1 ACPI_HARDWARE=1 PCI_DISCOVERY=auto IOMMU_BOOT=1 LOG_LEVEL=3 LOG_MIRROR=1 \
+  N100_HANDOFF=0 N100_NIC=0 USB_START_TEST=0
+
+.PHONY: hardware-survey-usb
+hardware-survey-usb:
+	+$(MAKE) kernel check-gpr BUILD_DIR="$(SURVEY_BUILD_DIR)" $(SURVEY_PROFILE)
+	$(PYTHON) tools/make_survey_usb.py --linux "$(SURVEY_LINUX_KERNEL)" --grub-dir "$(GRUB_EFI_DIR)" \
+	  --tunix "$(SURVEY_BUILD_DIR)/kernel/tunix.elf" --results-mib "$(SURVEY_RESULTS_MIB)" --output "$(SURVEY_IMAGE)"
+
+.PHONY: test-hardware-survey-usb
+test-hardware-survey-usb: hardware-survey-usb check-qemu
+	$(PYTHON) tools/survey_usb_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --image "$(SURVEY_IMAGE)" --output "$(SURVEY_BUILD_DIR)/qemu-results"

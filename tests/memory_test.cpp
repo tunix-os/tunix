@@ -200,6 +200,17 @@ void firmware_memory_tests() {
         assert(!bad.parse(info));
         assert(!info.firmware_memory({0x200000, 0x201000}, policy));
     }
+    // B650I AORUS ULTRA F34 runtime MMIO includes both I/O APIC pages.
+    auto mmio = efi;
+    mmio.put32(tag + 16, 11);
+    mmio.put64(tag + 24, 0xf7000000);
+    mmio.put64(tag + 40, 0x7e00);
+    mmio.put64(tag + 48, 0x800000000000100dull);
+    assert(mmio.parse(info));
+    for (uint64_t base : {0xfec00000ull, 0xfec01000ull}) {
+        assert(info.firmware_memory({base, base + page_size}, policy));
+        assert(!policy.write_back && !policy.writable && !policy.nvs);
+    }
     auto restricted = efi;
     restricted.put64(tag + 48, 8 | 0x20000); // Read-only EFI memory.
     assert(restricted.parse(info));

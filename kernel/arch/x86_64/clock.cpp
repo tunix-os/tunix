@@ -204,9 +204,22 @@ bool initialize() {
     return true;
 }
 
+uint64_t startup_watchdog_ns() {
+    const auto& bsp = x86::current_cpu();
+    if (bsp.use_tsc)
+        return tsc_scale.ns(tsc() - bsp.tsc_epoch);
+    return reference_now();
+}
+
 // Every CPU separately checks TSC rate and LAPIC countdown frequency.
 // Event hardware remains local even when all clocks later share one TSC epoch.
-bool initialize_local() {
+bool initialize_local(CalibrationProgress progress) {
+    auto mark = [progress](const char* stage) {
+        if constexpr (TUNIX_HARDWARE_SURVEY)
+            if (progress)
+                progress(stage);
+    };
+    mark("LAPIC timer setup");
     auto& cpu = x86::current_cpu();
     apic::write(0x320, (1u << 16) | apic::timer_vector);
     apic::write(0x3e0, 3); // Divide by 16; frequency below includes this divider.
@@ -214,8 +227,9 @@ bool initialize_local() {
     // or another CPU holding the wrap-extension lock can otherwise inflate
     // only the reference interval and falsely halve the apparent TSC rate.
     struct Sample { uint64_t ns, cycles, width; uint32_t lapic; };
-    auto sample = [] {
-        auto read = [] {
+    auto sample = [&mark] {
+        auto read = [&mark] {
+            mark("reference counter read");
             const auto before = tsc();
             const auto raw = raw_reference();
             const auto lapic = apic::read(0x390);
@@ -226,6 +240,7 @@ bool initialize_local() {
             return read();
         // Other CPUs may be busy polling the wrapping PM timer during AP
         // bring-up. Waiting for its lock precedes both hardware samples.
+        mark("reference lock");
         LockedIrq guard(reference_lock);
         return read();
     };
@@ -233,10 +248,13 @@ bool initialize_local() {
     uint64_t bracket_ticks = UINT64_MAX;
     bool precise = false;
     for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        mark("LAPIC countdown start");
         apic::write(0x380, UINT32_MAX);
         const auto start = sample();
+        mark("5ms reference wait");
         delay(5000000);
         const auto end = sample();
+        mark("LAPIC countdown stop");
         apic::write(0x380, 0);
         if (end.ns <= start.ns || end.cycles <= start.cycles || start.lapic <= end.lapic)
             continue;
@@ -258,12 +276,14 @@ bool initialize_local() {
 #ifdef TUNIX_FORCE_COUNTDOWN
     cpu.deadline_timer = false;
 #endif
+    mark("calibration log");
     KLOG(info, "clock", "local TSC bracket-ticks=%u measured-hz=%u accepted=%u",
          bracket_ticks, measured_tsc, uint64_t(cpu.use_tsc));
     if (cpu.lapic_hz < 10000)
         return false;
     // The selected backend is immutable after calibration. Program its LVT
     // mode once, before the timer core owns all subsequent event updates.
+    mark("LAPIC event mode");
     apic::write(0x320, (cpu.deadline_timer ? 2u << 17 : 0) | apic::timer_vector);
     asm volatile("mfence" : : : "memory"); // Order xAPIC MMIO before deadline WRMSR.
     return true;

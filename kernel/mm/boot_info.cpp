@@ -329,7 +329,10 @@ bool BootInfo::firmware_memory(Range range, FirmwareMemory& output) const {
             if (cache && !(cache & (1u | 8u))) { // UC or WB supported by our PAT policy.
                 return false;
             }
-            const FirmwareMemory candidate{bool(cache & 8u), !(attributes & (0x1000 | 0x20000)),
+            // MMIO registers need UC when the descriptor offers both UC and WB.
+            // Other firmware regions retain their existing WB preference.
+            const bool write_back = (cache & 8u) && !(type == 11 && (cache & 1u));
+            const FirmwareMemory candidate{write_back, !(attributes & (0x1000 | 0x20000)),
                                            type == 10};
             if (described &&
                 (candidate.write_back != policy.write_back ||

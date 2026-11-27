@@ -1,4 +1,4 @@
-#include <kernel/platform/q35.hpp>
+#include <kernel/q35_handoff.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/device_provider.hpp>
@@ -22,7 +22,7 @@ bool nvme_fixture(const pci::Function& f) {
 bool usb_fixture(const pci::Function& f) {
     return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && f.vendor == 0x1b36 && f.device_id == 0x000d &&
            (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
-           f.capabilities[pci::msi] && !f.capabilities[pci::msix];
+           f.capabilities[pci::msi] && !f.ambiguous_capabilities;
 }
 
 bool claim_controller(const pci::Inventory& inventory, size_t i, uint64_t base, uint64_t bytes) {
@@ -198,6 +198,13 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         auto configuration = memory::map_device({physical}, 1);
         if (!configuration.base)
             return false;
+        if (f.capabilities[pci::msix]) {
+            auto* control = reinterpret_cast<volatile uint16_t*>(
+                uintptr_t(configuration.base) + f.capabilities[pci::msix] + 2);
+            *control = (*control | 0x4000) & ~0x8000;
+            if ((*control & 0xc000) != 0x4000)
+                return false;
+        }
         auto* msi = reinterpret_cast<volatile uint16_t*>(uintptr_t(configuration.base) +
                                                         f.capabilities[pci::msi] + 2);
         *msi = *msi & ~1u;

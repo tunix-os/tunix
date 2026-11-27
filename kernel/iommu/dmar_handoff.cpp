@@ -1,5 +1,5 @@
-#include <kernel/platform/azw_n100.hpp>
-#include <kernel/platform/azw_n100_graphics.hpp>
+#include <kernel/dmar_handoff.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/drivers/handoff.hpp>
 #include <kernel/drivers/rtl8169.hpp>
 #include <kernel/device_ownership.hpp>
@@ -11,7 +11,7 @@
 #include <kernel/nvme.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
-#include "profile.hpp"
+#include "../firmware/pci_inventory.hpp"
 
 namespace kernel::platform::azw_n100 {
 namespace {

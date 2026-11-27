@@ -1,12 +1,15 @@
-# Platform adapters and controller families may have nested directories. Keep
+# Controller families may have nested directories. Keep
 # architecture selection explicit; do not recursively build other architectures.
 # Keep auto-dependencies valid when a fixture passes the build directory by
 # absolute path and a developer later invokes Make with its relative spelling.
 kernel_dep_target = -MT '$$(BUILD_DIR)/$(patsubst $(BUILD_DIR)/%,%,$@)'
 kernel_subtree = $(wildcard $(1)/*.cpp) $(foreach d,$(wildcard $(1)/*/),$(call kernel_subtree,$(patsubst %/,%,$(d))))
-KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers) $(call kernel_subtree,kernel/platform))
-ifeq ($(DIAGNOSTIC_BOOT),0)
-KERNEL_CPP := $(filter-out kernel/diagnostic.cpp kernel/diagnostic_replay.cpp,$(KERNEL_CPP))
+KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers))
+ifneq ($(DIAGNOSTIC_BOOT),1)
+KERNEL_CPP := $(filter-out kernel/diagnostic_replay.cpp,$(KERNEL_CPP))
+endif
+ifeq ($(filter 1,$(DIAGNOSTIC_BOOT) $(HARDWARE_SURVEY)),)
+KERNEL_CPP := $(filter-out kernel/diagnostic.cpp,$(KERNEL_CPP))
 else
 CPPFLAGS += -DTUNIX_DIAGNOSTIC_BUILD='"$(shell git describe --always --dirty 2>/dev/null || printf unknown)"'
 endif

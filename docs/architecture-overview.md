@@ -15,7 +15,7 @@ root supplies normal programs while the embedded tree remains at /recovery.
 | CPU and VM | kernel/arch/x86_64, kernel/mm | Page/state transitions require CPU capability checks and completed invalidation. |
 | Tasks and waits | kernel/proc, kernel/irq | Scheduler owns runnable state; wakeups do not grant extra execution budget. |
 | Files and storage | kernel/fs, kernel/block, kernel/drivers | Owning paths/descriptions outlive names; buffers outlive confirmed I/O retirement. |
-| Hardware authority | kernel/device, kernel/iommu, kernel/platform | Whole-group admission, reviewed handoff and retained fault containment precede DMA. |
+| Hardware authority | kernel/device, kernel/iommu, kernel/firmware | Whole-group admission, reviewed handoff and retained fault containment precede DMA. |
 | Services | kernel/ipc, kernel/tty, userspace/services | Kernel controls identity and mappings; providers implement bounded protocols. |
 | Application runtime | userspace/libc, userspace/ldso, include/tunix | Native ABI and explicit source-port adapters preserve syscall authority. |
 

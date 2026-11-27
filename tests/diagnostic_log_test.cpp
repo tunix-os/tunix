@@ -66,6 +66,11 @@ int main() {
     assert(log.window(window) && window.end == old_end + BootLog::max_append);
     assert(window.limited_spans == 1);
 
+    const auto sealed_end = window.end;
+    log.seal();
+    log.append("after seal");
+    assert(log.window(window) && window.end == sealed_end);
+
     BootLog concurrent;
     constexpr unsigned rounds = 10000, width = 128;
     auto writer = [&](char value) {

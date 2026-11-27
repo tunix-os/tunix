@@ -24,6 +24,11 @@ public:
         return ready_;
     }
 
+    /// Requester ID of a bridge whose firmware windows prevented publication.
+    uint32_t failed_bridge() const {
+        return failed_bridge_;
+    }
+
     size_t count() const {
         return used_;
     }
@@ -42,6 +47,7 @@ private:
     size_t used_ = 0, excluded_ = 0;
     const Inventory* inventory_ = nullptr;
     bool ready_ = false;
+    uint32_t failed_bridge_ = UINT32_MAX;
     bool claim(device::Space, device::Range, device::ClaimKind, uint64_t, uint16_t,
                device::ResourceToken parent = {}, uint16_t root = UINT16_MAX);
     bool exclude(device::Space, device::Range);
@@ -52,6 +58,7 @@ private:
 
 ResourcePlan& platform_resources();
 bool prepare_platform_resources(Config);
+enum class ResourceRefusal { none, unavailable, ownership, routing };
 bool reserve_platform_resource(size_t function, device::SpaceKind, device::Range, uint64_t owner,
-                               device::ResourceToken&);
+                               device::ResourceToken&, ResourceRefusal* = nullptr);
 }

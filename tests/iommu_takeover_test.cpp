@@ -1,4 +1,5 @@
 #include <kernel/iommu_takeover.hpp>
+#include <kernel/amd_iommu_control.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace kernel;
@@ -93,6 +94,18 @@ void reset() {
 }
 
 int main() {
+    assert(iommu::amd_cold_engine(0, 0, 0));
+    constexpr uint64_t features = (1ull << 44) | (1ull << 50);
+    constexpr uint64_t f34_control = 0x220000000400ull;
+    assert(iommu::amd_cold_engine(f34_control, 0, features));
+    assert(!iommu::amd_cold_engine(f34_control | 1, 0, features));
+    assert(!iommu::amd_cold_engine(f34_control, 0, 1ull << 44));
+    assert(!iommu::amd_cold_engine(f34_control, 0, 1ull << 50));
+    assert(!iommu::amd_cold_engine(f34_control, 0, UINT64_MAX));
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        assert(!iommu::amd_cold_engine(f34_control, 1ull << bit, features));
+        assert(iommu::amd_cold_engine(1ull << bit, 0, features) == (bit == 45 || bit == 41 || bit == 10));
+    }
     reset();
     iommu::TakeoverPlan plan;
     assert(plan.prepare(firmware, discovery, catalog, config) && plan.count() == 2);
@@ -298,6 +311,30 @@ int main() {
     assert(!host.preserved(0));
     allow_fixed=false;
     assert(!host.consume(0,scope));
+    // A physical AMD provider uses strict IVRS routing. IVMD records still
+    // require separate support, even if the provider would approve the device.
+    reset();
+    discovery.inventory.count = catalog.count = catalog.groups = 1;
+    firmware.dmar = {};
+    auto& ivrs = firmware.ivrs;
+    ivrs.understood = true;
+    ivrs.length = 92;
+    ivrs.count = 1;
+    ivrs.records[0] = {48, 44, 0x11};
+    put(ivrs.bytes + 52, 2, 2);
+    put(ivrs.bytes + 56, 0xf7600000, 8);
+    put(ivrs.bytes + 64, 7, 2);
+    ivrs.bytes[88] = 1; // All devices on segment seven.
+    iommu::TakeoverPlan physical_amd;
+    assert(physical_amd.prepare_physical(firmware, discovery, catalog, config, fixed));
+    assert(physical_amd.quiesce(0, provider) && physical_amd.consume(0, scope));
+    assert(scope.vendor == iommu::Vendor::amd && !physical_amd.preserved(0));
+    ivrs.records[1] = {92, 32, 0x20};
+    ivrs.count++;
+    ivrs.length += 32;
+    iommu::TakeoverPlan reserved_amd;
+    assert(!reserved_amd.prepare_physical(firmware, discovery, catalog, config, fixed));
+    assert(reserved_amd.scope_error() == iommu::ScopeError::reserved);
     std::puts(
         "PASS: whole-unit takeover, multiple segments/units, aliases, epoch, retained failure and no partial activation");
 }

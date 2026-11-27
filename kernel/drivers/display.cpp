@@ -11,7 +11,7 @@ namespace kernel::display {
 namespace {
 // A separate five-line fatal band remains writable even over an interrupted
 // ordinary renderer. It is reserved only in the diagnostic profile.
-unsigned columns = 80, rows = TUNIX_DIAGNOSTIC_BOOT ? 20 : 25;
+unsigned columns = 80, rows = (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) ? 20 : 25;
 tunix_terminal_cell diagnostic_cells[80 * 20 * 2];
 tunix_terminal_cell* cells;
 tunix_terminal_cell* painted;
@@ -98,14 +98,17 @@ void paint(unsigned cell, unsigned shape) {
     painted[cell] = cells[cell];
 }
 
-void newline(bool carriage_return = true) {
+void newline(bool carriage_return = true, bool boot_output = false) {
     if (carriage_return)
         column = 0;
     if (++row < rows)
         return;
-    for (unsigned i = 0; i < columns * (rows - 1); ++i)
-        cells[i] = cells[i + columns];
-    row = rows - 1;
+    // Amortize GOP repaints during verbose surveys. Keep the last three
+    // quarters of the screen visible; terminal streams still scroll one row.
+    const unsigned shift = TUNIX_HARDWARE_SURVEY && boot_output ? rows / 4 : 1;
+    row = rows - shift;
+    for (unsigned i = 0; i < columns * row; ++i)
+        cells[i] = cells[i + columns * shift];
     for (unsigned i = row * columns; i < rows * columns; ++i)
         cells[i] = tunix_make_terminal_cell(' ', 7);
 }
@@ -113,7 +116,7 @@ void newline(bool carriage_return = true) {
 void render(const char* text, console::Color color, bool kernel_newlines) {
     if (!ready)
         return; // Early diagnostics still reach COM1.
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
         if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE))
             return;
     }
@@ -127,7 +130,7 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return; // Fatal/NMI output never waits on an interrupted writer.
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
         if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
             return;
@@ -136,7 +139,7 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     const auto attribute = uint8_t(console::normalize_color(color));
     for (; *text; ++text) {
         if (*text == '\n') {
-            newline(kernel_newlines);
+            newline(kernel_newlines, kernel_newlines);
         } else if (*text == '\r') {
             column = 0;
         } else if (*text == '\b') {
@@ -151,12 +154,12 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
             for (unsigned i = 0; i < spaces; ++i) {
                 cells[row * columns + column] = tunix_make_terminal_cell(' ', attribute);
                 if (++column == columns)
-                    newline();
+                    newline(true, kernel_newlines);
             }
         } else if (uint8_t(*text) >= 32 && *text != 127) {
             cells[row * columns + column] = tunix_make_terminal_cell(uint8_t(*text) < 128 ? uint8_t(*text) : '?', attribute);
             if (++column == columns)
-                newline();
+                newline(true, kernel_newlines);
         }
     }
     const auto cursor = row * columns + column;
@@ -182,11 +185,13 @@ bool initialize(const memory::BootInfo& boot) {
         ready = true;
         return true;
     }
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT && !TUNIX_HARDWARE_SURVEY) {
         cells = diagnostic_cells;
     } else {
         columns = fb.width / 8;
         rows = fb.height / 16;
+        if constexpr (TUNIX_HARDWARE_SURVEY)
+            rows -= 5; // GOP validation guarantees at least 25 rows; reserve the fatal band.
         if (columns > UINT16_MAX || rows > UINT16_MAX)
             return false; // winsize must be able to represent the handed-off viewport.
         const size_t bytes = size_t(columns) * rows * 2 * sizeof(tunix_terminal_cell);
@@ -260,7 +265,7 @@ void write_terminal(const char* text) {
 }
 
 void freeze_with_message(const char* text) {
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT) {
+    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
         __atomic_store_n(&frozen, true, __ATOMIC_RELEASE);
         if (!ready)
             return;
@@ -271,7 +276,7 @@ void freeze_with_message(const char* text) {
         // Only the first fatal owner enters here. These pixels share neither
         // cursor state nor cells with normal output, so no writer lock or
         // interrupted-context handshake is needed.
-        const unsigned first = rows * columns, end = 25 * columns;
+        const unsigned first = rows * columns, end = (rows + 5) * columns;
         const auto foreground = palette[uint8_t(console::Color::light_red)];
         for (unsigned cell = first; cell < end; ++cell)
             paint_glyph(cell, ' ', foreground, TU_CURSOR_NONE);

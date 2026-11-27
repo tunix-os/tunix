@@ -108,13 +108,19 @@ bool prepare_platform_resources(Config config) {
 }
 
 bool reserve_platform_resource(size_t index, device::SpaceKind kind, device::Range range,
-                               uint64_t owner, device::ResourceToken& output) {
+                               uint64_t owner, device::ResourceToken& output,
+                               ResourceRefusal* reason) {
     output = {};
+    auto result = ResourceRefusal::none;
     if (!plan.ready() || index >= platform_inventory().count || owner <= 1 ||
-        (kind != device::SpaceKind::memory && kind != device::SpaceKind::io) ||
-        !device::reserve_ownership({kind, 0}, range, owner))
-        return false;
-    // Failure retains the ownership reservation: it is not evidence of safe reuse.
-    return plan.claim_device(index, kind, range, owner, output);
+        (kind != device::SpaceKind::memory && kind != device::SpaceKind::io))
+        result = ResourceRefusal::unavailable;
+    else if (!device::reserve_ownership({kind, 0}, range, owner))
+        result = ResourceRefusal::ownership;
+    else if (!plan.claim_device(index, kind, range, owner, output))
+        result = ResourceRefusal::routing; // Retain the ledger reservation on failure.
+    if (reason)
+        *reason = result;
+    return result == ResourceRefusal::none;
 }
 }

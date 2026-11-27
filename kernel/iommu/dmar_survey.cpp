@@ -1,5 +1,5 @@
-#include <kernel/platform/azw_n100.hpp>
-#include <kernel/platform/azw_n100_graphics.hpp>
+#include <kernel/dmar_handoff.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/iommu_scope.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/pci_transport.hpp>

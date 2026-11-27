@@ -205,6 +205,12 @@ int main() {
     amd.count = 2;
     amd.length = 144;
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::none);
+    uint8_t settings = 0;
+    // The legacy and extended IVHDs must agree on settings as well as identity.
+    amd.bytes[139] = 0xd7;
+    assert(iommu::inspect_ioapic(firmware, result, 3, source, settings) ==
+           iommu::ScopeError::ambiguous);
+    amd.bytes[139] = 0;
     amd.bytes[141] ^= 1;
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::ambiguous);
     assert(source == 0x14);
@@ -214,8 +220,17 @@ int main() {
     amd.length = 160;
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::ambiguous);
     amd.count = 1;
-    special[3] = 1;
+    special[3] = 0xd7; // F34 APIC 32 requests special transaction pass bits.
+    uint8_t flags = 0;
+    assert(iommu::inspect_ioapic(firmware, result, 3, source, flags) == iommu::ScopeError::none);
+    assert(source == 0x14 && flags == 0xd7);
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::unsupported);
+    special[7] = 2; // Same numeric handle, separate HPET handle space.
+    assert(iommu::inspect_ioapic(firmware, result, 3, source, flags) == iommu::ScopeError::absent);
+    assert(iommu::inspect_amd_special(firmware, result, iommu::AmdSpecial::hpet, 3,
+                                      source, flags) == iommu::ScopeError::none);
+    assert(source == 0x14 && flags == 0xd7);
+    special[7] = 1;
     special[3] = 0;
     amd.records[0].length = 52;
     assert(iommu::resolve_ioapic(firmware, result, 3, source) == iommu::ScopeError::topology);

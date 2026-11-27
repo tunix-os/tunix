@@ -4,7 +4,7 @@
 
 namespace {
 constexpr uint16_t com1 = 0x3f8;
-#if TUNIX_DIAGNOSTIC_BOOT
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
 bool unavailable;
 #endif
 
@@ -21,7 +21,7 @@ uint8_t in(uint16_t port) {
 // COM1 is polled so output works before IRQ routing or deferred workers
 // exist. Wait for transmit-buffer availability before writing the next byte.
 void put(char c) {
-#if TUNIX_DIAGNOSTIC_BOOT
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
     // Physical preflight depends on the screen, never on an attached UART.
     // Bound polling without a clock/GS dependency and retire this optional sink
     // after its first timeout. Later writes then have constant small overhead.

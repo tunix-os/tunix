@@ -13,6 +13,7 @@ static bool fail_alloc, fail_open, fail_fallback;
 static pci::Address opened;
 static uint16_t last_offset;
 static unsigned last_width;
+static uint64_t mapped_base, mapped_size;
 
 namespace kernel::acpi {
 const Platform& platform() {
@@ -86,6 +87,8 @@ static uacpi_status fallback(uacpi_region_op op, void* opaque) {
     if (op == UACPI_REGION_OP_ATTACH) {
         auto& d = *static_cast<uacpi_region_attach_data*>(opaque);
         assert(!d.handler_context);
+        mapped_base = d.generic_info.base;
+        mapped_size = d.generic_info.length;
         if (fail_fallback)
             return UACPI_STATUS_MAPPING_FAILED;
         d.out_region_context = &delegated;
@@ -184,6 +187,38 @@ int main() {
     rw.byte_width = 8;
     assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_OK &&
            rw.value == 0xabcdef);
+    detach(d.out_region_context);
+    assert(!allocations && closes == opens);
+    // Gigabyte F34 reads just SMIB inside an eight-MiB chipset aperture.
+    const auto previous = delegated;
+    d = attach_data(0xfed80000, 8 << 20);
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_ATTACH, &d) == UACPI_STATUS_OK);
+    assert(delegated == previous);
+    rw.region_context = d.out_region_context;
+    rw.address = 0xfed8036a;
+    rw.byte_width = 1;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_OK);
+    assert(mapped_base == rw.address && mapped_size == 1 && delegated == previous + 3);
+    fail_fallback = true;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_MAPPING_FAILED);
+    fail_fallback = false;
+    detach(d.out_region_context);
+    assert(delegated == previous + 4 && !allocations);
+
+    // A sparse configuration declaration still uses checked PCI transactions.
+    d = attach_data(0xc0000000, 16 << 20);
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_ATTACH, &d) == UACPI_STATUS_OK);
+    rw.region_context = d.out_region_context;
+    rw.address = 0xc00a3078;
+    rw.byte_width = 4;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_OK);
+    assert((opened == pci::Address{0, 0, 20, 3}) && last_offset == 0x78 && last_width == 4);
+    rw.address = 0xc00a3004;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_WRITE, &rw) == UACPI_STATUS_DENIED);
+    rw.address = 0xc00a3fff;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_DENIED);
+    rw.address = 0xc1000000;
+    assert(tunix_acpi_memory_region(UACPI_REGION_OP_READ, &rw) == UACPI_STATUS_DENIED);
     detach(d.out_region_context);
     assert(!allocations && closes == opens);
     std::puts("ACPI SystemMemory delegation, ECAM routing, access refusal and lifetime passed");

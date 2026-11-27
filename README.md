@@ -39,6 +39,7 @@ provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signe
 Opt-in [USB support](docs/usb.md) adds protected kernel xHCI transport, userspace HID
 interpretation and a private shared link to that terminal service. The kernel
 also supports USB Bulk-Only storage and ext2 root on an admitted controller.
+The [hardware survey USB](docs/hardware-survey-usb.md) pairs a Linux firmware inventory with Tunix boot evidence.
 Eligible foreground programs use [direct shared terminal I/O](docs/terminal-direct.md)
 through libc, with kernel-controlled lifetime and mediated fallback.
 Copied channels, pipes, poll/select, [Unix sockets](docs/ipc.md#pathname-unix-sockets),

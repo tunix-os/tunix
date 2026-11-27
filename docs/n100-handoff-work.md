@@ -10,8 +10,8 @@ remains future work; this report does not authorize general device assignment.
   DMA_CTRL_PLATFORM_OPT_IN_FLAG: stop reviewed controllers, preserve only checked
   graphics backing, block other traffic, halt with protection/backing retained on
   unexpected DMA. This is not a proof of every SMM path or general assignment.
-- Keep controller protocols under `kernel/drivers/`, board policy/quirks under
-  `kernel/platform/`, and generic scope/tables/queues in `kernel/iommu/`.
+- Keep controller protocols under `kernel/drivers/`, firmware inventory in `kernel/firmware/`,
+  and remapper handoff in `kernel/iommu/`.
 - Capture through Linkr; no serial channel is available. Native USB shell input
   and ACPI reboot/shutdown are now qualified; see n100-hardware.md. Transcribe useful evidence, preserve concise
   verified results in docs, then delete screenshots and obsolete OCR data.

@@ -1,4 +1,4 @@
-#include <kernel/platform/azw_n100_graphics.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
 
 namespace kernel::platform::azw_n100 {
 bool survey_n100_graphics(RegisterReader reader, GraphicsSnapshot& output) {

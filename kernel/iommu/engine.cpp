@@ -1,3 +1,4 @@
+#include <kernel/amd_iommu_control.hpp>
 #include <kernel/iommu.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
@@ -174,7 +175,9 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
     }
     const bool intel = scope.vendor == Vendor::intel;
     // Never replace an enabled firmware engine or silently enable a bypass.
-    if ((intel && (read32(0x1c) & 0xff800000u)) || (!intel && read64(0x18))) {
+    const uint64_t amd_modes = intel ? 0 : read64(0x18);
+    if ((intel && (read32(0x1c) & 0xff800000u)) ||
+        (!intel && !amd_cold_engine(amd_modes, read64(0x2020), read64(0x30)))) {
         return fail();
     }
     if (intel) {
@@ -258,7 +261,7 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
         write64(0x2008, 0);
         write64(0x2010, 0);
         write64(0x2018, 0);
-        write64(0x18, 1 | (1 << 2) | (1 << 12));
+        write64(0x18, amd_modes | 1 | (1 << 2) | (1 << 12));
         if (!wait32(0x2020, (1 << 3) | (1 << 4), (1 << 3) | (1 << 4))) {
             return false;
         }
@@ -578,8 +581,9 @@ uint64_t interrupt_low(uint32_t destination, uint8_t vector, bool level) {
 }
 }
 
-bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
-    if (!healthy() || interrupts_) {
+bool Engine::enable_interrupts(const uint16_t* sources, size_t count) {
+    if (!healthy() || interrupts_ || count > acpi::Platform::max_io_apics ||
+        (count && !sources) || (scope_.vendor == Vendor::intel && count > 1)) {
         return false;
     }
     if (scope_.vendor == Vendor::amd) {
@@ -600,11 +604,19 @@ bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
             }
             dt[requesters_[i] * 4 + 2] = amd_interrupts_[i] | (2ull << 60) | (6 << 1) | 1;
         }
-        if (ioapic_requester) {
-            ioapic_requester_ = *ioapic_requester;
-            ioapic_owned_ = true;
-            dt[ioapic_requester_ * 4 + 2] = interrupts_ | (2ull << 60) | (8 << 1) | 1;
+        // Pins are local to a controller. Two controllers may both use pin 9
+        // without sharing an IRTE. Never alias a PCI message bank either.
+        for (size_t i = 0; i < count; ++i) {
+            auto& dte = dt[sources[i] * 4 + 2];
+            if (dte != 1)
+                return fail();
+            const auto table = i ? allocate() : interrupts_;
+            if (!table)
+                return fail();
+            ioapics_[i] = {table, sources[i]};
+            dte = table | (2ull << 60) | (8 << 1) | 1;
         }
+        ioapic_count_ = count;
         publish(dt, 512 * 4096);
         constexpr unsigned extended_features = 0x30;
         constexpr uint64_t invalidate_all_supported = 1ull << 6;
@@ -630,8 +642,10 @@ bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
     if (!(read64(0x10) & 8)) {
         return false;
     }
-    const auto cpus = ioapic_requester ? smp::online_count() : 0;
-    ioapic_owned_ = ioapic_requester != nullptr;
+    const auto cpus = count ? smp::online_count() : 0;
+    ioapic_count_ = count;
+    if (count)
+        ioapics_[0].requester = sources[0];
     message_base_ = cpus * vectors_per_cpu;
     unsigned entries = 256, size = 7;
     while (entries < message_base_ + 64) {
@@ -651,7 +665,7 @@ bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
         for (unsigned level = 0; level < 2; ++level) {
             for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
                 const auto index = cpu * vectors_per_cpu + level * 176 + vector - 0x30;
-                table[index * 2 + 1] = *ioapic_requester | (1 << 18); // SVT=SID, SQ=all bits.
+                table[index * 2 + 1] = sources[0] | (1 << 18); // SVT=SID, SQ=all bits.
                 table[index * 2] = interrupt_low(destination, vector, level);
             }
         }
@@ -675,7 +689,7 @@ bool Engine::enable_interrupts(const uint16_t* ioapic_requester) {
 }
 
 bool Engine::ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t& entry) const {
-    if (scope_.vendor != Vendor::intel || !healthy() || !interrupt_ready_ || !ioapic_owned_ ||
+    if (scope_.vendor != Vendor::intel || !healthy() || !interrupt_ready_ || !ioapic_count_ ||
         vector < 0x30 || vector >= 0xe0) {
         return false;
     }
@@ -701,27 +715,31 @@ uint16_t Engine::message_data(unsigned slot) const {
     return scope_.vendor == Vendor::amd ? slot : 0;
 }
 
-bool Engine::prepare_ioapic(unsigned pin, uint32_t destination, uint8_t vector, bool level,
+bool Engine::prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector, bool level,
                             irq::PreparedRoute& result) {
     result = {};
     if (scope_.vendor == Vendor::intel) {
-        if (!ioapic_entry(destination, vector, level, result.entry)) {
+        if (!ioapic_count_ || source != ioapics_[0].requester ||
+            !ioapic_entry(destination, vector, level, result.entry)) {
             return false;
         }
         result.entry |= vector;
         return true;
     }
-    if (!healthy() || !interrupt_ready_ || !ioapic_owned_ || pin >= 256 || destination > 255 ||
+    size_t i = 0;
+    while (i < ioapic_count_ && ioapics_[i].requester != source)
+        ++i;
+    if (!healthy() || !interrupt_ready_ || i == ioapic_count_ || pin >= 256 || destination > 255 ||
         vector < 0x30 || vector >= 0xe0 || !submission_.lock()) {
         return false;
     }
     Completion token;
     bool okay = admission(2) == QueueSpace::ready;
     if (okay) {
-        auto* entry = reinterpret_cast<uint32_t*>(words(interrupts_)) + pin;
+        auto* entry = reinterpret_cast<uint32_t*>(words(ioapics_[i].table)) + pin;
         *entry = 1 | (level ? 1 << 5 : 0) | (destination << 8) | (uint32_t(vector) << 16);
         publish(entry, 4);
-        okay = command((5ull << 60) | ioapic_requester_, 0) && complete(&token);
+        okay = command((5ull << 60) | source, 0) && complete(&token);
     }
     submission_.unlock();
     if (!okay || !wait(token)) {

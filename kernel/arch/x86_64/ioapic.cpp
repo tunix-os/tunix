@@ -117,7 +117,7 @@ bool program(Route& route, uint32_t destination, bool enabled) {
         return false; // Current destination bank uses eight-bit APIC IDs.
     route.prepared = false;
     PreparedRoute prepared;
-    if (remap && !remap(remap_context, route.gsi.value - c->base, destination, route.vector,
+    if (remap && !remap(remap_context, c - controllers, route.gsi.value - c->base, destination, route.vector,
                         route.level, prepared)) {
         return false;
     }
@@ -156,7 +156,7 @@ void finish_eoi(uint8_t vector) {
 
 bool remapping_quiescent() {
     x86::IrqGuard guard;
-    if (!control_context() || remap || controller_count != 1) {
+    if (!control_context() || remap || !controller_count) {
         return false;
     }
     for (size_t i = 0; i < route_count; ++i) {
@@ -170,11 +170,11 @@ bool remapping_quiescent() {
         }
     }
     LockedIrq lock(window_lock);
-    auto& c = controllers[0];
-    for (unsigned pin = 0; pin < c.count; ++pin) {
-        if ((read(c, 0x10 + pin * 2) & ((1 << 16) | (1 << 14))) != (1 << 16)) {
-            return false;
-        }
+    for (size_t i = 0; i < controller_count; ++i) {
+        auto& c = controllers[i];
+        for (unsigned pin = 0; pin < c.count; ++pin)
+            if ((read(c, 0x10 + pin * 2) & ((1 << 16) | (1 << 14))) != (1 << 16))
+                return false;
     }
     return true;
 }
@@ -187,9 +187,9 @@ bool install_remapper(Remap formatter, void* context, bool sleepable) {
     if (sleepable) {
         // AMD's table index differs from the delivered vector. Directed EOI
         // avoids clearing another pin whose index matches that vector.
-        if ((read(controllers[0], 1) & 255) < 0x20) {
-            return false;
-        }
+        for (size_t i = 0; i < controller_count; ++i)
+            if ((read(controllers[i], 1) & 255) < 0x20)
+                return false;
         for (unsigned i = 0; i < smp::online_count(); ++i) {
             bool supported = false;
             if (!smp::call(
@@ -318,18 +318,30 @@ bool initialize() {
     for (size_t i = 0; i < platform.io_apic_count; ++i) {
         const auto& source = platform.io_apics[i];
         const auto mapping = memory::map_device({source.address}, 1);
-        if (!mapping.base)
+        if (!mapping.base) {
+            apic::report_mapping_failure("I/O APIC", source.address);
             return false;
+        }
         auto& c = controllers[controller_count];
         c.registers = static_cast<volatile uint32_t*>(mapping.base);
         c.base = source.base.value;
-        c.count = ((read(c, 1) >> 16) & 255) + 1;
-        if (c.count > 120 || c.base > UINT32_MAX - c.count)
+        const auto version = read(c, 1);
+        c.count = ((version >> 16) & 255) + 1;
+        if (c.count > 120 || c.base > UINT32_MAX - c.count) {
+            KLOG(error, "irq", "invalid I/O APIC geometry address=%x gsi=%u version-register=%x",
+                 source.address, uint64_t(c.base), uint64_t(version));
             return false;
+        }
         for (size_t j = 0; j < controller_count; ++j)
             if (c.base < controllers[j].base + controllers[j].count &&
-                controllers[j].base < c.base + c.count)
+                controllers[j].base < c.base + c.count) {
+                KLOG(error, "irq", "overlapping I/O APIC ranges gsi=%u pins=%u peer-gsi=%u peer-pins=%u",
+                     uint64_t(c.base), uint64_t(c.count), uint64_t(controllers[j].base),
+                     uint64_t(controllers[j].count));
                 return false;
+            }
+        KLOG(debug, "irq", "I/O APIC address=%x GSI base=%u pins=%u firmware ID=%u",
+             source.address, uint64_t(c.base), uint64_t(c.count), uint64_t(source.id));
         for (uint32_t pin = 0; pin < c.count; ++pin)
             write(c, 0x10 + pin * 2, 1u << 16);
         ++controller_count;

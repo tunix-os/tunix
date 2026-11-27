@@ -186,6 +186,29 @@ int main() {
                    r.state == StopState::retained);
         }
     }
+    Fixture released;
+    released.xhci();
+    released.words[0x800 / 4] = 1;
+    released.words[0x804 / 4] = 0;
+    released.words[0x40 / 4] = 8;
+    released.words[0x44 / 4] = 0x11;
+    for (const auto& [offset, bit] : {std::pair{0x40, 1u}, {0x800, 1u << 16},
+                                     {0x804, 1u << 13}, {0x44, 1u << 11}}) {
+        auto f = released;
+        f.words[offset / 4] |= bit;
+        ControllerStop r;
+        assert(!claim_halted_xhci(f.io(), r) && f.writes.empty());
+    }
+    for (unsigned n : {1u, 2u}) {
+        auto f = released;
+        f.fail_write = n;
+        ControllerStop r;
+        assert(!claim_halted_xhci(f.io(), r) && r.state == StopState::retained);
+    }
+    ControllerStop owned;
+    assert(claim_halted_xhci(released.io(), owned) && owned.state == StopState::stopped);
+    assert((released.writes == std::vector<unsigned>{0x800, 0x40}));
+    assert(released.words[0x800 / 4] == ((1u << 24) | 1) && released.words[0x40 / 4] == 0);
     Fixture bios;
     bios.xhci();
     bios.bios_stuck = true;

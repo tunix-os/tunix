@@ -5,6 +5,11 @@ CPPFLAGS += -DTUNIX_COMPAT_TEST=$(COMPAT_TEST)
 # Disk-root mutation smoke is an explicit fixture, never part of normal boot.
 DIAGNOSTIC_BOOT ?= 0
 CPPFLAGS += -DTUNIX_DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT)
+HARDWARE_SURVEY ?= 0
+ifeq ($(filter $(HARDWARE_SURVEY),0 1),)
+$(error HARDWARE_SURVEY must be 0 or 1)
+endif
+CPPFLAGS += -DTUNIX_HARDWARE_SURVEY=$(HARDWARE_SURVEY)
 ROOT_BOOT_TEST ?= 0
 USER_TEST ?= 0
 ROOT_DISK ?= 0

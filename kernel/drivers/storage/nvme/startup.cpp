@@ -1,6 +1,6 @@
 #include "internal.hpp"
 #include <kernel/smp.hpp>
-#include <kernel/platform/azw_n100.hpp>
+#include <kernel/dmar_handoff.hpp>
 #include <new>
 
 namespace kernel::nvme::detail {
