@@ -3103,6 +3103,11 @@ public metadata and login-worker inheritance. Recheck account revision at final
 admission; never replay unknown mutation outcomes. UID alone does not establish
 provider or login-worker authority. Ordinary name lookup reads caller-namespace
 files; authentication uses the provider's private canonical snapshot.
+Account and storage conversations allocate with admission. Cancel queued work
+under the queue lock, and retain executing records and their proofs through
+completion even after disconnect. Keep UID rate windows tied to the stamped
+invoker and expire them independently of conversation lifetime. The roster is
+indexed by exact login incarnation.
 Fresh normal images provision a regular admin and locked direct root login;
 demo prompts for login with a blank root password. Preserve existing images/accounts. Logout retires
 ordinary physical descriptions/direct mappings before the next login. Four VTs

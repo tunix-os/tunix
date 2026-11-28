@@ -82,6 +82,46 @@ int main() {
         write(etc + "/passwd", "attacker:x:0:0::/:/bin/sh\n");
         assert(!reopened.load(*loaded) && loaded->user("attacker") < 0);
         assert(read(etc + "/passwd").find("attacker") == std::string::npos);
+
+        const int team = loaded->add_group("large-team");
+        assert(team >= 0);
+        const std::string long_path = "/" + std::string(255, 'x');
+        for (unsigned i = 0; i < 6600; ++i) {
+            char name[33];
+            snprintf(name, sizeof(name), "person%08uabcdefghijklmnopqr", i);
+            const int slot = loaded->add_user(name, 0, long_path.c_str(), long_path.c_str());
+            assert(slot >= 0 && loaded->groups[team].set(unsigned(slot), true));
+            memset(loaded->accounts[slot].description, 'y', 128);
+            if (i < 320) {
+                char group[33];
+                snprintf(group, sizeof(group), "team%u", i);
+                assert(loaded->add_group(group) >= 0);
+            }
+        }
+        assert(!loaded->validate());
+        ++loaded->revision;
+        Database snapshot;
+        assert(snapshot.clone_from(*loaded));
+        assert(!snapshot.remove_user("person00006599abcdefghijklmnopqr"));
+        assert(loaded->user("person00006599abcdefghijklmnopqr") >= 0);
+        int error = 0;
+        assert(reopened.commit(*loaded, error) == Store::Commit::complete && !error);
+        assert(std::filesystem::file_size(etc + "/tunix-users/accounts") > 4 * 1024 * 1024);
+        assert(read(etc + "/group").size() > 65536);
+        assert(!reopened.load(snapshot));
+        const int last = snapshot.user("person00006599abcdefghijklmnopqr");
+        assert(last >= 0 && snapshot.group("team319") >= 0 &&
+               snapshot.groups[snapshot.group("large-team")].contains(unsigned(last)));
+        const auto legacy = etc + "/legacy";
+        assert(!mkdir(legacy.c_str(), 0700));
+        for (const char* name : {"passwd", "group", "shadow"})
+            assert(std::filesystem::copy_file(etc + "/" + name, legacy + "/" + name));
+        Store importer;
+        assert(!importer.open(legacy.c_str(), getuid()) && !importer.load(snapshot));
+        const int imported = snapshot.user("person00006599abcdefghijklmnopqr");
+        assert(imported >= 0 && snapshot.group("team319") >= 0 &&
+               snapshot.groups[snapshot.group("large-team")].contains(unsigned(imported)));
+        puts("PASS: large canonical store, sparse membership, clone and reopen");
     }
     assert(!chmod((etc + "/tunix-users/accounts").c_str(), 0644));
     {
@@ -92,12 +132,12 @@ int main() {
     write(etc + "/tunix-users/accounts",
           "tunix-accounts:1:2:1000:1000\np:root:x:0:0::/:/bin/sh\ng:root:x:0:\n", 0600);
     {
+        const auto revision = loaded->revision;
         Store bad;
         assert(!bad.open(path, getuid()) && bad.load(*loaded) == EINVAL);
+        assert(loaded->revision == revision && loaded->group("team319") >= 0);
     }
     std::filesystem::remove_all(etc);
-    explicit_bzero(db.get(), sizeof(Database));
-    explicit_bzero(loaded.get(), sizeof(Database));
     puts(
         "PASS: canonical accounts, existing import, shadow aging/privacy, commit recovery and projection repair");
 }

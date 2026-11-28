@@ -1,5 +1,7 @@
 #include "runtime.hpp"
 #include "../control_packet.hpp"
+#include "../control_runtime.hpp"
+#include "rate_windows.hpp"
 #include "config.hpp"
 #include "sessions.hpp"
 #include <tunix/network_service.h>
@@ -23,13 +25,16 @@
 
 namespace service::users {
 namespace {
-constexpr unsigned connections = 24, maximum_workers = 4;
-enum class Phase : uint32_t { free, reading, queued, executing, complete, replying };
+constexpr unsigned accept_batch = 4;
+enum class Phase : uint32_t { reading, queued, executing, complete, replying };
 
 struct Conversation {
     int fd = -1;
     int requester_proof = -1; ///< Immutable kernel-made storage requester proof.
-    Phase phase = Phase::free;
+    Phase phase = Phase::reading;
+    Conversation* next_client = nullptr;
+    Conversation** job_link = nullptr;
+    Conversation* next_job = nullptr;
     tunix_login_peer peer{};
     tunix_service_peer service_peer{};
     Context context{};
@@ -65,14 +70,18 @@ struct Version {
         void* memory = malloc(sizeof(Version));
         if (!memory)
             return nullptr;
-        return base ? new (memory) Version{1, *base} : new (memory) Version{};
+        auto* version = new (memory) Version{};
+        if (base && !version->data.clone_from(*base)) {
+            version->release();
+            return nullptr;
+        }
+        return version;
     }
 
     void retain() { __atomic_add_fetch(&references, 1u, __ATOMIC_RELAXED); }
     void release() {
         if (__atomic_sub_fetch(&references, 1u, __ATOMIC_ACQ_REL))
             return;
-        explicit_bzero(&data, sizeof(data));
         this->~Version();
         free(this);
     }
@@ -105,16 +114,13 @@ struct Runtime {
     pthread_cond_t available = PTHREAD_COND_INITIALIZER;
     bool stopping = false, degraded = false;
 
-    struct Rate {
-        uint32_t uid = UINT32_MAX;
-        unsigned attempts = 0;
-        uint64_t since = 0;
-    } rates[64];
-
-    Conversation clients[connections];
+    RateWindows rates;
+    Conversation* clients = nullptr;
+    unsigned count = 0;
+    control::Jobs<Conversation> jobs;
     tunix::service::EventState* completion = nullptr;
     uint64_t next_connection = 1;
-    unsigned queue_cursor = 0, initialized = 0;
+    unsigned initialized = 0;
     int startup_error = 0;
 
     void lock() {
@@ -126,26 +132,17 @@ struct Runtime {
     }
 };
 
-void wipe(Conversation& conversation) {
-    if (conversation.fd >= 0)
-        close(conversation.fd);
-    if (conversation.requester_proof >= 0)
-        close(conversation.requester_proof);
-    conversation.requester_proof = -1;
-    explicit_bzero(&conversation.request, sizeof(conversation.request));
-    conversation.fd = -1;
-    conversation.peer = {};
-    conversation.service_peer = {};
-    conversation.context = {};
-    conversation.next = 1;
-    conversation.deadline = conversation.reply_after = 0;
-    conversation.recent = {};
-    conversation.pending = {};
-    conversation.pending_until = 0;
-    conversation.change_uid = UINT32_MAX;
-    conversation.change_revision = conversation.change_until = 0;
-    conversation.reply = {};
-    __atomic_store_n(&conversation.phase, Phase::free, __ATOMIC_RELEASE);
+void retire(Runtime& runtime, Conversation*& link) {
+    auto* client = link;
+    link = client->next_client;
+    --runtime.count;
+    if (client->fd >= 0)
+        close(client->fd);
+    if (client->requester_proof >= 0)
+        close(client->requester_proof);
+    explicit_bzero(&client->request, sizeof(client->request));
+    client->~Conversation();
+    free(client);
 }
 
 void describe(tunix_user_reply& reply, const Decision& decision) {
@@ -244,7 +241,7 @@ int mutation(Database& db, const tunix_user_request& request) {
 }
 
 bool administrator_ready(const Database& db) {
-    for (unsigned i = 0; i < account_capacity; ++i)
+    for (unsigned i = 0; i < db.accounts.size(); ++i)
         if (db.accounts[i].used && db.accounts[i].uid >= 1000 && db.administrator(i) &&
             Password::admitted(db.accounts[i].hash))
             return true;
@@ -692,6 +689,120 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     client.change_revision = client.change_until = 0;
 }
 
+int admit(Runtime& runtime, int listener, control::PollArray& events) {
+    if (!events.reserve(size_t(runtime.count) + 3))
+        return ENOMEM;
+    const int fd = tunix_service_accept(listener, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0)
+        return errno;
+    if (!runtime.next_connection) {
+        close(fd);
+        return EOVERFLOW;
+    }
+    void* memory = malloc(sizeof(Conversation));
+    if (!memory) {
+        close(fd);
+        return ENOMEM;
+    }
+    auto* client = new (memory) Conversation{};
+    client->fd = fd;
+    client->next_client = runtime.clients;
+    runtime.clients = client;
+    ++runtime.count;
+    auto& peer = client->peer;
+    socklen_t bytes = sizeof(peer);
+    socklen_t service_bytes = sizeof(client->service_peer);
+    if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &bytes) ||
+        bytes != sizeof(peer) || peer.version != TUNIX_LOGIN_VERSION ||
+        peer.size != sizeof(peer) || !peer.process ||
+        getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &client->service_peer, &service_bytes) ||
+        service_bytes != sizeof(client->service_peer)) {
+        retire(runtime, runtime.clients);
+        return 0;
+    }
+    client->context = {peer.uid, runtime.next_connection++, peer.terminal, peer.generation,
+                       peer.login.identity, peer.uid == 0 && !peer.login.identity};
+    client->deadline = now() + runtime.config.conversation_timeout;
+    return 0;
+}
+
+// The queue lock decides whether the dispatcher can cancel a request or a
+// worker already owns it. Finish executing jobs without the client socket.
+bool disconnect(Runtime& runtime, Conversation& client) {
+    close(client.fd);
+    client.fd = -1;
+    pthread_mutex_lock(&runtime.queue_lock);
+    const auto phase = __atomic_load_n(&client.phase, __ATOMIC_ACQUIRE);
+    if (phase == Phase::queued)
+        runtime.jobs.remove(client);
+    pthread_mutex_unlock(&runtime.queue_lock);
+    return phase == Phase::executing;
+}
+
+bool dispatch(Runtime& runtime, Conversation& client, short event) {
+    if (!event || client.fd < 0)
+        return true;
+    const auto phase = __atomic_load_n(&client.phase, __ATOMIC_ACQUIRE);
+    if (event & (POLLHUP | POLLERR | POLLNVAL))
+        return disconnect(runtime, client);
+    if (phase == Phase::reading && (event & POLLIN)) {
+        control::Received received;
+        const auto bytes =
+            control::receive(client.fd, &client.request, sizeof(client.request), received);
+        if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
+            return true;
+        const auto operation = client.request.operation;
+        if (bytes != sizeof(client.request) || !valid(client.request, client.next) ||
+            received.count != (operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u))
+            return false;
+        client.requester_proof = received.take();
+        ++client.next; // Exhaustion closes the next request.
+        tunix_login_peer requester{};
+        const bool broker = operation == TU_USER_STORAGE_AUTHORIZE &&
+                            storage_requester(runtime, client, requester);
+        const auto rate_uid = broker ? requester.uid : client.peer.uid;
+        const bool costly = operation == TU_USER_AUTHENTICATE ||
+                            operation == TU_USER_REMOTE_SESSION ||
+                            operation == TU_USER_SSH_KEY_CHECK ||
+                            operation == TU_USER_SSH_KEY_VERIFIED ||
+                            operation == TU_USER_PASSWORD ||
+                            (operation == TU_USER_STORAGE_AUTHORIZE && rate_uid);
+        const auto time = now();
+        if (costly &&
+            !runtime.rates.admit(rate_uid, time, runtime.config.rate_window, runtime.config.attempts)) {
+            client.reply = {};
+            client.reply.version = TUNIX_USER_VERSION;
+            client.reply.size = sizeof(client.reply);
+            client.reply.sequence = client.request.sequence;
+            client.reply.error = EAGAIN;
+            client.reply_after = time + runtime.config.denied_delay;
+            if (client.requester_proof >= 0)
+                close(client.requester_proof);
+            client.requester_proof = -1;
+            explicit_bzero(&client.request, sizeof(client.request));
+            __atomic_store_n(&client.phase, Phase::replying, __ATOMIC_RELEASE);
+            return true;
+        }
+        client.deadline = time + runtime.config.conversation_timeout;
+        Lock queue(runtime.queue_lock);
+        __atomic_store_n(&client.phase, Phase::queued, __ATOMIC_RELEASE);
+        runtime.jobs.push(client);
+        pthread_cond_signal(&runtime.available);
+    } else if (phase == Phase::replying && (event & POLLOUT)) {
+        const auto sent = send(client.fd, &client.reply, sizeof(client.reply),
+                               MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent < 0 && (errno == EAGAIN || errno == EINTR))
+            return true;
+        if (sent != sizeof(client.reply))
+            return false;
+        explicit_bzero(&client.request, sizeof(client.request));
+        client.reply = {};
+        client.deadline = now() + runtime.config.conversation_timeout;
+        __atomic_store_n(&client.phase, Phase::reading, __ATOMIC_RELEASE);
+    }
+    return true;
+}
+
 void* worker(void* context) {
     auto& runtime = *static_cast<Runtime*>(context);
     Authenticator auth;
@@ -710,25 +821,15 @@ void* worker(void* context) {
     }
     for (;;) {
         pthread_mutex_lock(&runtime.queue_lock);
-        Conversation* job = nullptr;
-        while (!job && !runtime.stopping) {
-            for (unsigned step = 0; step < connections; ++step) {
-                const unsigned index = (runtime.queue_cursor + step) % connections;
-                if (__atomic_load_n(&runtime.clients[index].phase, __ATOMIC_ACQUIRE) ==
-                    Phase::queued) {
-                    job = &runtime.clients[index];
-                    runtime.queue_cursor = (index + 1) % connections;
-                    __atomic_store_n(&job->phase, Phase::executing, __ATOMIC_RELEASE);
-                    break;
-                }
-            }
-            if (!job)
-                pthread_cond_wait(&runtime.available, &runtime.queue_lock);
-        }
-        const bool stop = runtime.stopping;
-        pthread_mutex_unlock(&runtime.queue_lock);
-        if (stop)
+        while (runtime.jobs.empty() && !runtime.stopping)
+            pthread_cond_wait(&runtime.available, &runtime.queue_lock);
+        if (runtime.stopping) {
+            pthread_mutex_unlock(&runtime.queue_lock);
             break;
+        }
+        auto* job = runtime.jobs.pop();
+        __atomic_store_n(&job->phase, Phase::executing, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&runtime.queue_lock);
         execute(runtime, *job, auth, password);
         if (job->requester_proof >= 0) close(job->requester_proof);
         job->requester_proof = -1;
@@ -743,8 +844,7 @@ void* worker(void* context) {
 }
 
 int run(uint64_t incarnation) {
-
-    // Construct the large bounded state on the heap, not a kernel-sized stack.
+    // Keep the dispatcher and managed state off the thread stack.
     auto* memory = malloc(sizeof(Runtime));
     if (!memory)
         return ENOMEM;
@@ -754,8 +854,8 @@ int run(uint64_t incarnation) {
         Runtime& state;
 
         ~Cleanup() {
-            for (auto& client : state.clients)
-                explicit_bzero(&client.request, sizeof(client.request));
+            while (state.clients)
+                retire(state, state.clients);
             if (state.current) state.current->release();
             state.~Runtime();
             free(&state);
@@ -793,21 +893,22 @@ int run(uint64_t incarnation) {
         return errno;
     runtime.completion = static_cast<tunix::service::EventState*>(
         mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0));
+    const int map_error = errno;
     close(shared);
     if (runtime.completion == MAP_FAILED)
-        return errno;
+        return map_error;
     new (runtime.completion) tunix::service::EventState{};
-    const int listener = tunix_service_listen(3, "users", SOCK_SEQPACKET | SOCK_NONBLOCK, 8);
-    if (listener < 0)
-        return errno;
+    const int listener = tunix_service_listen(3, "users", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
+    if (listener < 0) {
+        const int listen_error = errno;
+        munmap(runtime.completion, 4096);
+        return listen_error;
+    }
     close(3);
-    pthread_t threads[maximum_workers]{};
-    unsigned started = 0;
-    for (; started < runtime.config.workers; ++started)
-        if ((error = pthread_create(&threads[started], nullptr, worker, &runtime)))
-            break;
+    control::Workers threads;
+    error = threads.start(runtime.config.workers, worker, &runtime);
     pthread_mutex_lock(&runtime.queue_lock);
-    while (runtime.initialized != started)
+    while (runtime.initialized != threads.started)
         pthread_cond_wait(&runtime.available, &runtime.queue_lock);
     if (!error)
         error = runtime.startup_error;
@@ -816,197 +917,87 @@ int run(uint64_t incarnation) {
         error = EIO;
     close(5);
     tunix::service::SharedEvent completed{*runtime.completion};
+    control::PollArray events;
+    uint64_t retry_admission = 0;
     while (!error) {
         const uint64_t expected = completed.observe();
         const uint64_t time = now();
+        runtime.rates.expire(time);
         uint64_t deadline = time + runtime.config.conversation_timeout;
-        pollfd events[connections + 2]{};
-        for (auto& event : events)
-            event.fd = -1;
-        events[0] = {4, POLLIN | POLLHUP, 0};
-        events[1] = {listener, POLLIN, 0};
-        for (unsigned i = 0; i < connections; ++i) {
-            auto& client = runtime.clients[i];
-            auto phase = __atomic_load_n(&client.phase, __ATOMIC_ACQUIRE);
-            if (phase == Phase::complete) {
-                if (client.fd < 0) {
-                    wipe(client);
-                    continue;
-                }
+        if (retry_admission > time && retry_admission < deadline)
+            deadline = retry_admission;
+        if (runtime.rates.deadline() < deadline)
+            deadline = runtime.rates.deadline();
+        events.data[0] = {4, POLLIN | POLLHUP, 0};
+        events.data[1] = {retry_admission > time ? -1 : listener, POLLIN, 0};
+        unsigned used = 2;
+        for (auto** link = &runtime.clients; auto* client = *link;) {
+            auto phase = __atomic_load_n(&client->phase, __ATOMIC_ACQUIRE);
+            if (phase == Phase::complete && client->fd >= 0) {
                 phase = Phase::replying;
-                __atomic_store_n(&client.phase, phase, __ATOMIC_RELEASE);
+                __atomic_store_n(&client->phase, phase, __ATOMIC_RELEASE);
             }
-            if (client.fd >= 0 && time >= client.deadline) {
-                close(client.fd);
-                client.fd = -1;
-                if (phase != Phase::queued && phase != Phase::executing) {
-                    wipe(client);
+            if (client->fd >= 0 && time >= client->deadline &&
+                !disconnect(runtime, *client)) {
+                retire(runtime, *link);
+                continue;
+            }
+            if (client->fd < 0) {
+                if (phase == Phase::complete) {
+                    retire(runtime, *link);
                     continue;
                 }
-            }
-            if (client.fd < 0)
+                link = &client->next_client;
                 continue;
+            }
             short flags = phase == Phase::reading ? POLLIN : 0;
             if (phase == Phase::replying) {
-                if (time >= client.reply_after)
+                if (time >= client->reply_after)
                     flags = POLLOUT;
-                else if (client.reply_after < deadline)
-                    deadline = client.reply_after;
+                else if (client->reply_after < deadline)
+                    deadline = client->reply_after;
             }
-            if (client.deadline < deadline)
-                deadline = client.deadline;
-            events[i + 2] = {client.fd, flags, 0};
+            if (client->fd >= 0 && client->deadline < deadline)
+                deadline = client->deadline;
+            events.data[used++] = {client->fd, flags, 0};
+            link = &client->next_client;
         }
         bool awakened = false;
-        if (completed.wait(expected, events, connections + 2, deadline, awakened) < 0 &&
-            errno != EINTR) {
+        if (completed.wait(expected, events.data, used, deadline, awakened) < 0) {
+            if (errno == EINTR)
+                continue;
             error = errno;
             break;
         }
-        if (events[0].revents)
+        if (events.data[0].revents)
             break;
-        if (events[1].revents & POLLIN) {
-            for (unsigned accepted = 0; accepted < 4; ++accepted) {
-                const int fd = tunix_service_accept(listener, SOCK_NONBLOCK | SOCK_CLOEXEC);
-                if (fd < 0)
+        unsigned i = 2;
+        for (auto** link = &runtime.clients; auto* client = *link;) {
+            if (client->fd >= 0 && !dispatch(runtime, *client, events.data[i++].revents))
+                retire(runtime, *link);
+            else
+                link = &client->next_client;
+        }
+        // Keep the readiness snapshot stable during dispatch. This batch limits
+        // work per pass while pending arrivals can use the listener backlog.
+        if (events.data[1].revents & POLLIN)
+            for (unsigned accepted = 0; accepted < accept_batch; ++accepted) {
+                const auto status = admit(runtime, listener, events);
+                if (status) {
+                    if (status != EAGAIN && status != EINTR)
+                        retry_admission = now() + control::admission_retry_ns;
                     break;
-                Conversation* client = nullptr;
-                for (auto& candidate : runtime.clients)
-                    if (__atomic_load_n(&candidate.phase, __ATOMIC_ACQUIRE) == Phase::free) {
-                        client = &candidate;
-                        break;
-                    }
-                tunix_login_peer peer{};
-                socklen_t bytes = sizeof(peer);
-                if (!client || !runtime.next_connection ||
-                    getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &bytes) ||
-                    bytes != sizeof(peer) || peer.version != TUNIX_LOGIN_VERSION ||
-                    peer.size != sizeof(peer) || !peer.process) {
-                    close(fd);
-                    continue;
                 }
-                client->fd = fd;
-                client->peer = peer;
-                socklen_t service_bytes = sizeof(client->service_peer);
-                if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &client->service_peer,
-                               &service_bytes) ||
-                    service_bytes != sizeof(client->service_peer)) {
-                    wipe(*client);
-                    continue;
-                }
-                client->context = {peer.uid,
-                                   runtime.next_connection++,
-                                   peer.terminal,
-                                   peer.generation,
-                                   peer.login.identity,
-                                   peer.uid == 0 && !peer.login.identity};
-                client->deadline = now() + runtime.config.conversation_timeout;
-                __atomic_store_n(&client->phase, Phase::reading, __ATOMIC_RELEASE);
             }
-        }
-        for (unsigned i = 0; i < connections; ++i) {
-            auto& client = runtime.clients[i];
-            if (client.fd < 0)
-                continue;
-            auto phase = __atomic_load_n(&client.phase, __ATOMIC_ACQUIRE);
-            const short event = events[i + 2].revents;
-            if (event & (POLLHUP | POLLERR | POLLNVAL)) {
-                close(client.fd);
-                client.fd = -1;
-                if (phase != Phase::queued && phase != Phase::executing)
-                    wipe(client);
-                continue;
-            }
-            if (phase == Phase::reading && (event & POLLIN)) {
-                control::Received received;
-                const auto bytes = control::receive(client.fd, &client.request, sizeof(client.request), received);
-                if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
-                    continue;
-                if (bytes != sizeof(client.request) || !valid(client.request, client.next) ||
-                    received.count != (client.request.operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u)) {
-                    wipe(client);
-                    continue;
-                }
-                client.requester_proof = received.take();
-                ++client.next; // Exhaustion closes the next request; never wrap and reuse.
-                tunix_login_peer requester{};
-                const bool broker = client.request.operation == TU_USER_STORAGE_AUTHORIZE &&
-                                    storage_requester(runtime, client, requester);
-                const auto rate_uid = broker ? requester.uid : client.peer.uid;
-                if (client.request.operation == TU_USER_AUTHENTICATE ||
-                    client.request.operation == TU_USER_REMOTE_SESSION ||
-                    client.request.operation == TU_USER_SSH_KEY_CHECK ||
-                    client.request.operation == TU_USER_SSH_KEY_VERIFIED ||
-                    client.request.operation == TU_USER_PASSWORD ||
-                    (client.request.operation == TU_USER_STORAGE_AUTHORIZE && rate_uid)) {
-                    // Rate state is dispatcher-owned. Bound costly work before
-                    // entering the shared worker queue; reconnect cannot reset it.
-                    Runtime::Rate* rate = nullptr;
-                    const auto time = now();
-                    for (auto& candidate : runtime.rates)
-                        if (candidate.uid == rate_uid) {
-                            rate = &candidate;
-                            break;
-                        }
-                    if (!rate)
-                        for (auto& candidate : runtime.rates)
-                            if (candidate.uid == UINT32_MAX ||
-                                time - candidate.since >= runtime.config.rate_window) {
-                                rate = &candidate;
-                                candidate = {rate_uid, 0, time};
-                                break;
-                            }
-                    if (rate && time - rate->since >= runtime.config.rate_window)
-                        *rate = {rate_uid, 0, time};
-                    if (!rate || rate->attempts >= runtime.config.attempts) {
-                        client.reply = {};
-                        client.reply.version = TUNIX_USER_VERSION;
-                        client.reply.size = sizeof(client.reply);
-                        client.reply.sequence = client.request.sequence;
-                        client.reply.error = EAGAIN;
-                        client.reply_after = time + runtime.config.denied_delay;
-                        if (client.requester_proof >= 0) close(client.requester_proof);
-                        client.requester_proof = -1;
-                        explicit_bzero(&client.request, sizeof(client.request));
-                        __atomic_store_n(&client.phase, Phase::replying, __ATOMIC_RELEASE);
-                        continue;
-                    }
-                    ++rate->attempts;
-                }
-                client.deadline = now() + runtime.config.conversation_timeout;
-                pthread_mutex_lock(&runtime.queue_lock);
-                __atomic_store_n(&client.phase, Phase::queued, __ATOMIC_RELEASE);
-                pthread_cond_signal(&runtime.available);
-                pthread_mutex_unlock(&runtime.queue_lock);
-            } else if (phase == Phase::replying && (event & POLLOUT)) {
-                const auto sent = send(client.fd, &client.reply, sizeof(client.reply),
-                                       MSG_DONTWAIT | MSG_NOSIGNAL);
-                if (sent < 0 && (errno == EAGAIN || errno == EINTR))
-                    continue;
-                if (sent != sizeof(client.reply)) {
-                    wipe(client);
-                    continue;
-                }
-                explicit_bzero(&client.request, sizeof(client.request));
-                client.reply = {};
-                client.deadline = now() + runtime.config.conversation_timeout;
-                __atomic_store_n(&client.phase, Phase::reading, __ATOMIC_RELEASE);
-            }
-        }
     }
     close(listener);
     pthread_mutex_lock(&runtime.queue_lock);
     runtime.stopping = true;
     pthread_cond_broadcast(&runtime.available);
     pthread_mutex_unlock(&runtime.queue_lock);
-    for (unsigned i = 0; i < started; ++i) {
-        void* result = nullptr;
-        pthread_join(threads[i], &result);
-        if (result && !error)
-            error = int(uintptr_t(result));
-    }
-    for (auto& client : runtime.clients)
-        wipe(client);
+    const int joined = threads.join();
+    if (!error)
+        error = joined;
     munmap(runtime.completion, 4096);
     return error;
 }

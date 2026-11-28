@@ -2978,9 +2978,9 @@ test-login test-login-uefi: login-test-images
 .PHONY: test-user-config
 test-user-config: $(BUILD_DIR)/tests/user_config_test
 	$<
-$(BUILD_DIR)/tests/user_config_test: tests/user_config_test.cpp userspace/services/user/config.cpp userspace/services/user/config.hpp
+$(BUILD_DIR)/tests/user_config_test: tests/user_config_test.cpp userspace/services/user/config.cpp userspace/services/user/config.hpp userspace/services/user/rate_windows.hpp userspace/services/control_runtime.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie $< userspace/services/user/config.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude $< userspace/services/user/config.cpp -o "$@"
 test: test-user-config
 
 .PHONY: test-user-home
@@ -3005,7 +3005,7 @@ $(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) tests/par
 test: test-storage-broker-policy
 test-storage-broker-policy: $(BUILD_DIR)/tests/storage_broker_policy_test
 	$(BUILD_DIR)/tests/storage_broker_policy_test
-$(BUILD_DIR)/tests/storage_broker_policy_test: tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp userspace/services/storage/policy.hpp userspace/services/storage/protocol.hpp include/tunix/storage_service.h include/tunix/storage.h
+$(BUILD_DIR)/tests/storage_broker_policy_test: tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp userspace/services/storage/policy.hpp userspace/services/storage/protocol.hpp include/tunix/storage_service.h include/tunix/storage.h userspace/services/storage/sources.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude tests/storage_broker_policy_test.cpp userspace/services/storage/policy.cpp -o "$@"
 

@@ -8,6 +8,7 @@
 int main() {
     using namespace service::users;
     auto db = std::make_unique<Database>();
+    assert(!db->account_slot() && !db->group_slot());
     db->accounts[0].used = true;
     strcpy(db->accounts[0].name, "root");
     strcpy(db->accounts[0].home, "/root");
@@ -95,6 +96,5 @@ int main() {
     account.aging[5] = 21000;
     assert(auth.authenticate(*db, login, Purpose::login, "alice", "test-alice", 1, 21000).error ==
            EACCES);
-    explicit_bzero(db.get(), sizeof(Database));
     puts("PASS: login/su/sudo policy, independent authorization, scoped cache and shadow aging");
 }

@@ -1114,7 +1114,9 @@ the `_r` interfaces use caller storage, preserve errno and publish a null result
 for absent records. Short buffers return ERANGE without publishing a record.
 Enumeration uses process-wide byte cursors and separate per-call streams, with no
 account lock across I/O or fork. Restart enumeration after replacing a database.
-Malformed records are skipped; records over 64 KiB report EOVERFLOW. `getgrouplist`
+Malformed records are skipped. Input lines and nonreentrant results grow as
+needed. Reentrant lookups return ERANGE when the caller's output buffer is too
+small. `getgrouplist`
 deduplicates IDs and reports the required count; `initgroups` rejects overflow of
 the kernel's 16-group limit before changing credentials. Authentication and account
 mutation use the separate [account service and console login](multi-user.md).

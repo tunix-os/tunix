@@ -39,17 +39,6 @@ char passwd_path[256], group_path[256];
 #define initgroups account_initgroups
 #include "../userspace/libc/account.cpp"
 
-// The host fixture uses host FILE objects; guest tests exercise native stdio.
-extern "C" ssize_t __tunix_getdelim_limit(char** p, size_t* cap, int delim, FILE* f, size_t limit) {
-    const auto n = getdelim(p, cap, delim, f);
-    if (n > ssize_t(limit)) {
-        clearerr(f); // Native bounded input stops on the excess byte, before EOF.
-        errno = EOVERFLOW;
-        return -1;
-    }
-    return n;
-}
-
 extern "C" int tunix_login_control(unsigned, tunix_login_identity*) {
     errno = ENXIO;
     return -1;
@@ -128,13 +117,18 @@ int main() {
         thread.join();
     assert(seen == 7);
     std::string long_group = "many:x:200:";
-    for (unsigned i = 0; i < 2000; ++i)
-        long_group += (i ? "," : "") + std::string("member") + std::to_string(i);
+    const std::string suffix(24, 'x');
+    constexpr unsigned members = 16000;
+    for (unsigned i = 0; i < members; ++i)
+        long_group += (i ? "," : "") + std::to_string(i) + suffix;
     write_file(group_path, long_group);
+    assert(getgrnam_r("many", &team, buffer, sizeof(buffer), &group_result) == ERANGE &&
+           !group_result);
     auto* many = getgrgid(200);
-    assert(many && !strcmp(many->gr_mem[1999], "member1999") && !many->gr_mem[2000]);
-    write_file(passwd_path, std::string(65537, 'x'));
-    assert(getpwuid_r(0, &entry, buffer, sizeof(buffer), &result) == EOVERFLOW && !result);
+    assert(many && many->gr_mem[members - 1] == std::to_string(members - 1) + suffix &&
+           !many->gr_mem[members]);
+    write_file(passwd_path, std::string(65537, 'x') + "\nroot:x:0:0::/root:/bin/sh\n");
+    assert(!getpwuid_r(0, &entry, buffer, sizeof(buffer), &result) && result == &entry);
     assert(!unlink(passwd_path));
     errno = EDOM;
     assert(getpwuid_r(0, &entry, buffer, sizeof(buffer), &result) == ENOENT && errno == EDOM);

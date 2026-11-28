@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix/user_service.h>
+#include <tunix/internal/object_index.hpp>
 
 namespace service::users {
 /** Ephemeral login roster, serialized by the account-control mutex. Identity is
@@ -9,12 +10,19 @@ namespace service::users {
  */
 class Sessions {
 public:
-    static constexpr unsigned capacity = 128;
+    Sessions() = default;
+    Sessions(const Sessions&) = delete;
+    Sessions& operator=(const Sessions&) = delete;
+    ~Sessions();
     int open(const tunix_user_session&, bool restore = false);
     int close(uint64_t identity);
     bool next(uint64_t after, tunix_user_session&) const;
 
 private:
-    tunix_user_session entries_[capacity]{}; ///< Zero identity marks a reusable storage slot.
+    struct Entry {
+        tunix::internal::ObjectNode node;
+        tunix_user_session record;
+    };
+    tunix::internal::ObjectIndex entries_;
 };
 }

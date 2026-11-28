@@ -12,31 +12,31 @@
 namespace service::users {
 namespace {
 namespace record = tunix::accounts;
-constexpr size_t line_capacity = 16384;
 
 struct Input {
     FILE* file;
-    char* line = static_cast<char*>(malloc(line_capacity));
+    Records<char> buffer;
+    char* line = nullptr;
     size_t size = 0;
 
-    ~Input() {
-        if (line) {
-            explicit_bzero(line, line_capacity);
-            free(line);
-        }
-        fclose(file);
-    }
+    explicit Input(FILE* input) : file(input) {}
+
+    ~Input() { fclose(file); }
 
     int next() {
-        if (!line)
-            return -ENOMEM;
         size = 0;
         for (;;) {
             const int c = fgetc(file);
             if (c == EOF)
                 return ferror(file) ? -(errno ? errno : EIO) : int(size != 0);
-            if (size == line_capacity)
-                return -EOVERFLOW;
+            if (size == buffer.size()) {
+                constexpr size_t initial = 256;
+                if (size > PTRDIFF_MAX / 2)
+                    return -EOVERFLOW;
+                if (!buffer.grow(size ? size * 2 : initial))
+                    return -ENOMEM;
+                line = buffer.begin();
+            }
             line[size++] = char(c);
             if (c == '\n')
                 return 1;
@@ -80,68 +80,106 @@ int aging(Account& user, const record::Text* fields) {
     return user.aging[6] == -1 ? 0 : ENOTSUP;
 }
 
-int add_account(Database& db, const record::Passwd& parsed) {
-    char name[33];
-    if (!copy(name, sizeof(name), parsed.value[0]) || db.user(name) >= 0 ||
-        db.user(parsed.uid) >= 0)
-        return EINVAL;
-    for (auto& user : db.accounts) {
-        if (user.used)
-            continue;
-        user = {};
-        user.used = true;
-        user.uid = parsed.uid;
-        user.gid = parsed.gid;
-        if (!copy(user.name, sizeof(user.name), parsed.value[0]) ||
-            !copy(user.description, sizeof(user.description), parsed.value[4]) ||
-            !copy(user.home, sizeof(user.home), parsed.value[5]) ||
-            !copy(user.shell, sizeof(user.shell), parsed.value[6]))
-            return EINVAL;
-        strcpy(user.hash, "!");
-        // Traditional unshadowed records can be imported, then redacted from the
-        // public projection. Unsupported hash algorithms still fail authentication.
-        if (!record::equal(parsed.value[1], "x") && parsed.value[1].size &&
-            !copy(user.hash, sizeof(user.hash), parsed.value[1]))
-            return EINVAL;
-        if (user.uid >= db.next_uid)
-            db.next_uid = user.uid + 1;
+// Name references are built after the final passwd row. Group and shadow
+// lookups then avoid a full account scan for each entry or membership.
+struct AccountNames {
+    struct NameSlot {
+        const char* name;
+        int slot;
+    };
+    Records<NameSlot> by_name;
+    bool built = false;
+
+    int build(const Database& db) {
+        if (built)
+            return 0;
+        if (!by_name.grow(db.accounts.size()))
+            return ENOMEM;
+        for (size_t i = 0; i < db.accounts.size(); ++i)
+            by_name[i] = {db.accounts[i].name, int(i)};
+        if (by_name.size() > 1)
+            qsort(by_name.begin(), by_name.size(), sizeof(NameSlot),
+                  [](const void* left, const void* right) {
+                      return strcmp(static_cast<const NameSlot*>(left)->name,
+                                    static_cast<const NameSlot*>(right)->name);
+                  });
+        for (size_t i = 1; i < by_name.size(); ++i)
+            if (!strcmp(by_name[i - 1].name, by_name[i].name))
+                return EINVAL;
+        built = true;
         return 0;
     }
-    return ENOSPC;
+
+    int find(const char* name) const {
+        size_t first = 0, last = by_name.size();
+        while (first < last) {
+            const auto mid = first + (last - first) / 2;
+            const auto order = strcmp(by_name[mid].name, name);
+            if (!order)
+                return by_name[mid].slot;
+            if (order < 0)
+                first = mid + 1;
+            else
+                last = mid;
+        }
+        return -1;
+    }
+};
+
+int add_account(Database& db, const record::Passwd& parsed) {
+    const int slot = db.account_slot(false);
+    if (slot < 0)
+        return -slot;
+    auto& user = db.accounts[slot];
+    user = {};
+    user.used = true;
+    user.uid = parsed.uid;
+    user.gid = parsed.gid;
+    if (!copy(user.name, sizeof(user.name), parsed.value[0]) ||
+        !copy(user.description, sizeof(user.description), parsed.value[4]) ||
+        !copy(user.home, sizeof(user.home), parsed.value[5]) ||
+        !copy(user.shell, sizeof(user.shell), parsed.value[6]))
+        return EINVAL;
+    strcpy(user.hash, "!");
+    // Import traditional unshadowed verifiers before redacting projections.
+    if (!record::equal(parsed.value[1], "x") && parsed.value[1].size &&
+        !copy(user.hash, sizeof(user.hash), parsed.value[1]))
+        return EINVAL;
+    if (user.uid >= db.next_uid)
+        db.next_uid = user.uid + 1;
+    return 0;
 }
 
-int add_group(Database& db, const record::Group& parsed) {
-    char name[33];
-    if (!copy(name, sizeof(name), parsed.value[0]) || db.group(name) >= 0 ||
-        db.group(parsed.gid) >= 0)
+int add_group(Database& db, const AccountNames& names, const record::Group& parsed) {
+    const int slot = db.group_slot(false);
+    if (slot < 0)
+        return -slot;
+    auto& group = db.groups[slot];
+    group = {};
+    group.used = true;
+    group.gid = parsed.gid;
+    if (!copy(group.name, sizeof(group.name), parsed.value[0]))
         return EINVAL;
-    for (auto& group : db.groups) {
-        if (group.used)
+    char name[33];
+    const auto members = parsed.value[3];
+    size_t start = 0;
+    for (size_t i = 0; i <= members.size; ++i) {
+        if (i != members.size && members.data[i] != ',')
             continue;
-        group = {};
-        group.used = true;
-        group.gid = parsed.gid;
-        strcpy(group.name, name);
-        auto members = parsed.value[3];
-        size_t start = 0;
-        for (size_t i = 0; i <= members.size; ++i) {
-            if (i == members.size || members.data[i] == ',') {
-                if (i > start) {
-                    if (!copy(name, sizeof(name), {members.data + start, i - start}))
-                        return EINVAL;
-                    const int user = db.user(name);
-                    if (user < 0)
-                        return EINVAL;
-                    group.members[user] = true;
-                }
-                start = i + 1;
-            }
+        if (i > start) {
+            if (!copy(name, sizeof(name), {members.data + start, i - start}))
+                return EINVAL;
+            const int user = names.find(name);
+            if (user < 0)
+                return EINVAL;
+            if (!group.set(unsigned(user), true))
+                return ENOMEM;
         }
-        if (group.gid >= db.next_gid)
-            db.next_gid = group.gid + 1;
-        return 0;
+        start = i + 1;
     }
-    return ENOSPC;
+    if (group.gid >= db.next_gid)
+        db.next_gid = group.gid + 1;
+    return 0;
 }
 
 bool emit_passwd(FILE* out, const Account& user, const char* prefix) {
@@ -153,9 +191,7 @@ bool emit_group(FILE* out, const Database& db, const Group& group, const char* p
     if (fprintf(out, "%s%s:x:%u:", prefix, group.name, group.gid) < 0)
         return false;
     bool separator = false;
-    for (unsigned i = 0; i < account_capacity; ++i) {
-        if (!group.members[i])
-            continue;
+    for (const auto i : group.members) {
         if (fprintf(out, "%s%s", separator ? "," : "", db.accounts[i].name) < 0)
             return false;
         separator = true;
@@ -233,7 +269,7 @@ int Store::source(int directory, const char* name, bool secret) {
     if (fstat(fd, &info))
         error = errno;
     else if (!S_ISREG(info.st_mode) || info.st_uid != owner_ ||
-             (info.st_mode & (secret ? 0077 : 0022)) || info.st_size > 4 * 1024 * 1024)
+             (info.st_mode & (secret ? 0077 : 0022)))
         error = EPERM;
     if (error) {
         close(fd);
@@ -263,7 +299,8 @@ int Store::canonical(Database& db) {
         !record::id(header[4], db.next_gid))
         return status < 0 ? -status : EINVAL;
     const uint32_t declared_uid = db.next_uid, declared_gid = db.next_gid;
-    bool seen_shadow[account_capacity]{};
+    Records<uint8_t> seen_shadow;
+    AccountNames names;
     unsigned phase = 0;
     while ((status = input.next()) > 0) {
         if (input.size < 3 || input.line[1] != ':')
@@ -278,20 +315,26 @@ int Store::canonical(Database& db) {
                 return error;
         } else if (kind == 'g' && phase <= 1) {
             phase = 1;
+            if (const int error = names.build(db))
+                return error;
             record::Group parsed;
             if (!record::group(input.line + 2, input.size - 2, parsed))
                 return EINVAL;
-            const int error = add_group(db, parsed);
+            const int error = add_group(db, names, parsed);
             if (error)
                 return error;
         } else if (kind == 's') {
             phase = 2;
+            if (const int error = names.build(db))
+                return error;
+            if (!seen_shadow.grow(db.accounts.size()))
+                return ENOMEM;
             record::Text fields[10];
             char name[33];
             if (!record::fields(input.line, input.size, fields, 10) ||
                 !copy(name, sizeof(name), fields[1]))
                 return EINVAL;
-            const int slot = db.user(name);
+            const int slot = names.find(name);
             if (slot < 0 || seen_shadow[slot] ||
                 !copy(db.accounts[slot].hash, sizeof(db.accounts[slot].hash), fields[2]))
                 return EINVAL;
@@ -307,8 +350,8 @@ int Store::canonical(Database& db) {
         return -status;
     if (db.next_uid != declared_uid || db.next_gid != declared_gid)
         return EINVAL;
-    for (unsigned i = 0; i < account_capacity; ++i)
-        if (db.accounts[i].used && !seen_shadow[i])
+    for (size_t i = 0; i < db.accounts.size(); ++i)
+        if (db.accounts[i].used && (i >= seen_shadow.size() || !seen_shadow[i]))
             return EINVAL;
     return db.validate();
 }
@@ -326,7 +369,10 @@ int Store::import(Database& db) {
             return EINVAL; // Never overwrite a partial existing installation.
         const char* names[]{"root",  "edu",    "nic",    "terminal",
                             "input", "compat", "stream", "network"};
-        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        constexpr auto count = sizeof(names) / sizeof(names[0]);
+        if (!db.accounts.grow(count) || !db.groups.grow(count))
+            return ENOMEM;
+        for (unsigned i = 0; i < count; ++i) {
             auto& account = db.accounts[i];
             account.used = true;
             account.uid = account.gid = i;
@@ -348,7 +394,8 @@ int Store::import(Database& db) {
     if (existing < 0)
         return -existing;
     close(existing);
-    bool shadow_seen[account_capacity]{};
+    Records<uint8_t> shadow_seen;
+    AccountNames names;
     for (unsigned kind = 0; kind < 3; ++kind) {
         const int fd = source(etc_,
                               kind == 0   ? "passwd"
@@ -366,6 +413,9 @@ int Store::import(Database& db) {
             return error;
         }
         Input input{file};
+        if (kind)
+            if (const int error = names.build(db))
+                return error;
         int status;
         while ((status = input.next()) > 0) {
             if (!input.size || input.line[0] == '#' || input.line[0] == '\n')
@@ -380,14 +430,16 @@ int Store::import(Database& db) {
                 record::Group parsed;
                 if (!record::group(input.line, input.size, parsed))
                     return EINVAL;
-                error = add_group(db, parsed);
+                error = add_group(db, names, parsed);
             } else {
+                if (!shadow_seen.grow(db.accounts.size()))
+                    return ENOMEM;
                 record::Text fields[9];
                 char name[33];
                 if (!record::fields(input.line, input.size, fields, 9) ||
                     !copy(name, sizeof(name), fields[0]))
                     return EINVAL;
-                const int slot = db.user(name);
+                const int slot = names.find(name);
                 if (slot < 0 || shadow_seen[slot] ||
                     !copy(db.accounts[slot].hash, sizeof(db.accounts[slot].hash), fields[1]))
                     return EINVAL;
@@ -465,17 +517,21 @@ Store::Commit Store::commit(const Database& db, int& error) {
 int Store::load(Database& db) {
     if (private_ < 0)
         return EBADF;
-    int error = canonical(db);
+    Database candidate;
+    int error = canonical(candidate);
     if (!error) {
-        if ((error = recover_home(db)))
+        if ((error = recover_home(candidate)) || (error = project(candidate)))
             return error;
-        return project(db);
+    } else {
+        if (error != ENOENT)
+            return error;
+        if ((error = import(candidate)))
+            return error;
+        if (commit(candidate, error) != Commit::complete)
+            return error;
     }
-    if (error != ENOENT)
-        return error;
-    if ((error = import(db)))
-        return error;
-    return commit(db, error) == Commit::complete ? 0 : error;
+    db = static_cast<Database&&>(candidate);
+    return 0;
 }
 }
 

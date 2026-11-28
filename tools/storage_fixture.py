@@ -6,7 +6,7 @@ import time
 from terminal_fixture import Keyboard, has_shell_prompt
 
 
-def exercise(qmp, serial):
+def exercise(qmp, serial, disks=2):
     start = serial.stat().st_size
     Keyboard(qmp).type_text('/usr/bin/storage-smoke\n')
     deadline = time.monotonic() + 45
@@ -15,6 +15,8 @@ def exercise(qmp, serial):
         if 'Storage failure' in observed or '[panic]' in observed:
             raise RuntimeError(observed)
         if 'Storage scoped descriptors, live probes, planning, exclusivity, commit and stale references passed' in observed and has_shell_prompt(observed):
+            assert 'Storage broker served 64 concurrent conversations passed' in observed
+            assert 'Storage broker restarted with eight configured workers passed' in observed
             print('PASS: native scoped-storage descriptor/commit fixture')
             # Both the image-file and native broker adapters execute upstream tools.
             keyboard = Keyboard(qmp)
@@ -32,6 +34,10 @@ def exercise(qmp, serial):
             observed += command('/usr/sbin/fdisk -l tunix:disk1', 'Disklabel type: gpt')
             observed += command('/usr/sbin/blkid -p -s PTTYPE -o value tunix:disk1', 'gpt')
             observed += command('/usr/sbin/blkid -p -s TYPE -o value tunix:disk0p1', 'ext2')
+            if disks > 16:
+                observed += command(f'/usr/sbin/fdisk -l tunix:disk{disks - 1} && echo native-many-disks-passed',
+                                    'native-many-disks-passed')
+                print(f'PASS: native broker granted access to disk{disks - 1} of {disks}')
             offset = serial.stat().st_size
             keyboard.type_text('/usr/sbin/cfdisk tunix:disk1\n')
             end = time.monotonic() + 20

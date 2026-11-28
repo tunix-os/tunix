@@ -1,9 +1,10 @@
 # Shared events and descriptor waiting
 
 `<tunix/event.h>` provides the native `tunix_wait_events` operation. It waits for
-shared 64-bit event words together with up to TUNIX_EVENT_MAX_FDS (1,024) ordinary poll descriptors
-and an absolute monotonic deadline. This is a combined wait primitive, not a new
-service registry, message transport, scheduling priority or revocation mechanism.
+shared 64-bit event words together with ordinary poll descriptors and an
+absolute monotonic deadline. The descriptor count follows `RLIMIT_NOFILE`,
+as it does for `poll`. The combined wait uses existing futex and
+descriptor-lifetime machinery.
 
 ## Admission and lifetime
 

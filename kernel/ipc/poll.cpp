@@ -302,12 +302,15 @@ long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
 }
 
 long event_wait(uintptr_t address) {
-    auto& space = *user::current_task()->process->space;
+    static_assert(TUNIX_EVENT_MAX_FDS == vfs::max_descriptors);
+    auto& process = *user::current_task()->process;
+    auto& space = *process.space;
     tunix_event_wait request;
     if (!user::copy_from(space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if ((request.version != 1 && request.version != 2) || request.bytes != sizeof(request) || request.flags ||
-        request.reserved || request.event_ready || request.count > TUNIX_EVENT_MAX_FDS)
+        request.reserved || request.event_ready ||
+        request.count > user::descriptor_limit(*process.files))
         return -TU_EINVAL;
 
     struct Lease {

@@ -138,8 +138,8 @@ its TCP conversation. Both behaviors follow from resource ownership. See
    Init's `Manager::retire` drops a failed connection or logs “deferred”.
    `collected` then erases the console incarnation. The manager retains no
    pending close. Restoration of a live console is also attempted once on
-   provider startup. A stale entry can appear in `who`; persistent missed
-   closes can exhaust the 128-entry roster and make session open fail.
+   provider startup. A stale entry can appear in `who`. Persistent missed
+   closes can retain obsolete entries in the demand-allocated roster.
    The roster is observational, and a stale entry alone conveys no credentials.
    Reconcile exact incarnations on the existing maintenance tick. Coalesce
    idempotent work and keep bounded state, for example by comparing the live

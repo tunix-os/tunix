@@ -10,6 +10,7 @@ int main() {
     auto value = std::make_unique<Database>();
     auto& db = *value;
     assert(db.validate() == EINVAL);
+    assert(!db.account_slot() && !db.group_slot());
     db.accounts[0].used = true;
     strcpy(db.accounts[0].name, "root");
     strcpy(db.accounts[0].home, "/root");
@@ -28,7 +29,7 @@ int main() {
     const int admin = db.add_group("admin");
     assert(!db.administrator(alice));
     assert(!db.membership("alice", "admin", true) && db.administrator(alice));
-    assert(!db.rename_user("alice", "bob") && db.groups[admin].members[alice]);
+    assert(!db.rename_user("alice", "bob") && db.groups[admin].contains(alice));
     assert(!db.rename_group("staff", "people"));
     assert(db.remove_group("people") == EBUSY);
     assert(db.remove_user("root") == EPERM && db.remove_group("root") == EPERM);
@@ -43,7 +44,7 @@ int main() {
     assert(db.credentials(alice, groups) == 16 && !db.validate());
     assert(!db.remove_user("bob"));
     const int again = db.add_user("charlie", db.groups[staff].gid, "/home/charlie", "/bin/sh");
-    assert(again == alice && db.accounts[again].uid == 1001 && !db.groups[admin].members[again]);
+    assert(again == alice && db.accounts[again].uid == 1001 && !db.groups[admin].contains(again));
     assert(!db.validate());
     db.accounts[again].uid = 0;
     assert(db.validate() == EEXIST);

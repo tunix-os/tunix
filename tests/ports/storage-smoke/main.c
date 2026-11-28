@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <signal.h>
 #include <time.h>
+#include <poll.h>
 
 #define CHECK(x) do { if (!(x)) { \
     printf("Storage failure line=%u errno=%d: %s\n", __LINE__, errno, #x); exit(74); \
@@ -236,6 +237,16 @@ static void broker_restart(void) {
     int error;
     int data = broker(TU_STORAGE_BROKER_DATA, 2, 1, TU_STORAGE_READ, &error);
     CHECK(!error);
+    const int config = open("/etc/storage-srv.conf", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    const char policy[] = "workers=8\n";
+    char comment[1024];
+    memset(comment, 'x', sizeof(comment));
+    comment[0] = '#';
+    comment[sizeof(comment) - 1] = '\n';
+    CHECK(config >= 0);
+    for (unsigned i = 0; i < 5; ++i)
+        CHECK(write(config, comment, sizeof(comment)) == sizeof(comment));
+    CHECK(write(config, policy, sizeof(policy) - 1) == sizeof(policy) - 1 && !close(config));
     struct tunix_service_endpoint old;
     CHECK(!tunix_service_query(scope, &old));
     struct tunix_service_endpoint current = restart_provider(scope, old);
@@ -271,10 +282,41 @@ static void broker_restart(void) {
     }
     CHECK(ready >= 0 && !close(ready));
     CHECK(pread(data, bytes, sizeof(bytes), 0) == sizeof(bytes) && !close(data));
+    puts("Storage broker restarted with eight configured workers passed");
     puts("Storage broker/account replacement and issued-descriptor lifetime passed");
 }
 
+static void concurrent_conversations(void) {
+    const char* scope = getenv("TUNIX_STORAGE_FD");
+    CHECK(scope && atoi(scope) >= 3);
+    int clients[64];
+    for (unsigned i = 0; i < sizeof(clients) / sizeof(clients[0]); ++i) {
+        clients[i] = tunix_service_connect(atoi(scope), "storage", SOCK_CLOEXEC);
+        CHECK(clients[i] >= 0);
+    }
+    for (uint64_t sequence = 1; sequence <= 2; ++sequence) {
+        struct tunix_storage_service_request request = {0};
+        request.version = TUNIX_STORAGE_SERVICE_VERSION;
+        request.size = sizeof(request);
+        request.operation = TU_STORAGE_BROKER_STATUS;
+        request.sequence = sequence;
+        for (unsigned i = 0; i < sizeof(clients) / sizeof(clients[0]); ++i)
+            CHECK(send(clients[i], &request, sizeof(request), 0) == sizeof(request));
+        for (unsigned i = 0; i < sizeof(clients) / sizeof(clients[0]); ++i) {
+            struct pollfd ready = {clients[i], POLLIN, 0};
+            struct tunix_storage_service_reply reply;
+            CHECK(poll(&ready, 1, 5000) == 1 && (ready.revents & POLLIN));
+            CHECK(recv(clients[i], &reply, sizeof(reply), MSG_TRUNC) == sizeof(reply) &&
+                  reply.sequence == sequence && reply.ready && !reply.error);
+        }
+    }
+    for (unsigned i = 0; i < sizeof(clients) / sizeof(clients[0]); ++i)
+        CHECK(!close(clients[i]));
+    puts("Storage broker served 64 concurrent conversations passed");
+}
+
 int main(void) {
+    concurrent_conversations();
     uint64_t sizes[2] = {0};
     struct tunix_hardware_query query = {0};
     query.version = TU_HARDWARE_VERSION;

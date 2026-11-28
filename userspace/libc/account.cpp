@@ -18,11 +18,8 @@
 #define TUNIX_GROUP_PATH "/etc/group"
 #endif
 
-extern "C" ssize_t __tunix_getdelim_limit(char**, size_t*, int, FILE*, size_t);
-
 namespace {
 namespace records = tunix::accounts;
-constexpr size_t record_limit = 65536;
 // Enumeration reserves a byte position only after successfully packing a record.
 // Each call owns its stream: no database lock spans I/O, fork or a namespace walk.
 // Replacing the database during enumeration requires a caller's set*ent restart.
@@ -37,7 +34,7 @@ struct Line {
     }
 
     int read(FILE* file) {
-        const auto count = __tunix_getdelim_limit(&text, &capacity, '\n', file, record_limit);
+        const auto count = getline(&text, &capacity, file);
         if (count < 0)
             return feof(file) && !ferror(file) ? 0 : -(errno ? errno : EIO);
         bytes = size_t(count);
@@ -77,11 +74,17 @@ int pack(const records::Group& source, group* output, char* buffer, size_t size)
     for (size_t i = 0; i < members.size; ++i)
         count += members.data[i] == ',';
     const size_t padding = (-uintptr_t(buffer)) & (alignof(char*) - 1);
+    if (count >= SIZE_MAX / sizeof(char*))
+        return EOVERFLOW;
     const size_t table = (count + 1) * sizeof(char*);
-    const size_t needed =
-        padding + table + source.value[0].size + source.value[1].size + members.size + 3;
-    if (size < needed)
+    if (size < padding || size - padding < table)
         return ERANGE;
+    size_t remaining = size - padding - table;
+    for (const auto bytes : {source.value[0].size, source.value[1].size, members.size}) {
+        if (bytes >= remaining)
+            return ERANGE;
+        remaining -= bytes + 1;
+    }
     auto** list = reinterpret_cast<char**>(buffer + padding);
     buffer += padding + table;
     group value{};
@@ -217,7 +220,7 @@ Entry* buffered(Entry& entry, char*& buffer, size_t& size, Lookup lookup) {
         const int error = lookup(&entry, buffer, size, &result);
         if (!error)
             return result;
-        if (error != ERANGE || size >= record_limit * 8) {
+        if (error != ERANGE || size > SIZE_MAX / 2) {
             errno = error;
             return nullptr;
         }

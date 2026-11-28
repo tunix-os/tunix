@@ -1,6 +1,8 @@
 #include "policy.hpp"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
@@ -40,12 +42,15 @@ int Policy::parse(const char* text, size_t bytes) {
         seen |= bit;
         unsigned value = 0;
         for (size_t i = equal + 1; i < last; ++i) {
-            if (text[i] < '0' || text[i] > '9' || value > 1000)
+            if (text[i] < '0' || text[i] > '9')
                 return EINVAL;
-            value = value * 10 + unsigned(text[i] - '0');
+            const unsigned digit = unsigned(text[i] - '0');
+            if (value > (UINT_MAX - digit) / 10)
+                return EINVAL;
+            value = value * 10 + digit;
         }
         if (bit == 1) {
-            if (!value || value > 4)
+            if (!value)
                 return EINVAL;
             candidate.workers = value;
         } else {
@@ -65,16 +70,19 @@ int Policy::load(const char* path) {
         return errno == ENOENT ? 0 : errno;
     struct stat info;
     int error = 0;
-    char text[4096];
     if (fstat(fd, &info))
         error = errno;
-    else if (!S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 022) || info.st_size < 0 ||
-             info.st_size > off_t(sizeof(text)))
+    else if (!S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 022) || info.st_size < 0)
         error = EPERM;
     else {
+        const auto size = size_t(info.st_size);
+        char initial[256];
+        auto* text = size <= sizeof(initial) ? initial : static_cast<char*>(malloc(size));
+        if (!text)
+            error = ENOMEM;
         size_t used = 0;
-        while (used < size_t(info.st_size)) {
-            const auto count = read(fd, text + used, size_t(info.st_size) - used);
+        while (!error && used < size) {
+            const auto count = read(fd, text + used, size - used);
             if (count < 0 && errno == EINTR)
                 continue;
             if (count <= 0) {
@@ -85,6 +93,8 @@ int Policy::load(const char* path) {
         }
         if (!error)
             error = parse(text, used);
+        if (text != initial)
+            free(text);
     }
     close(fd);
     return error;

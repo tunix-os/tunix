@@ -8,7 +8,9 @@
 #pragma once
 #include <stdint.h>
 
-#define TUNIX_EVENT_MAX_FDS 1024u
+/// Architectural ceiling. Admission follows the calling descriptor table's
+/// effective RLIMIT_NOFILE, as with poll.
+#define TUNIX_EVENT_MAX_FDS (1u << 20)
 
 /// Native v1 combined wait. event_address names an aligned readable shared u64;
 /// descriptors names count tunix_pollfd records. Deadline is absolute monotonic

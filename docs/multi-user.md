@@ -51,8 +51,11 @@ projections are not an online account-management interface.
 Root is UID/GID 0. Service UID/GIDs 1–8 are reserved, including 8 for the storage broker. New human IDs start
 at 1000 and advance monotonically; deletion does not automatically reuse IDs,
 remove homes, revoke existing descriptors or rewrite live process credentials.
-Limits are 256 accounts, 256 groups and 16 distinct credential groups including
-the primary group. Excess membership is rejected rather than truncated.
+Accounts, groups and membership lists grow with the stored records. The loader
+grows its line buffer as needed and indexes account names for group and shadow
+references. Edits allocate a private clone before publication. The credential
+record admits up to 16 distinct groups including the primary group. Excess
+per-account membership is rejected.
 
 ## Passwords and admission
 
@@ -70,22 +73,27 @@ unknown mutation outcomes. This does not promise cryptographic erasure of every
 CPU/cache/library-internal copy.
 
 `/etc/user-srv.conf` is optional, root-owned and not group/world-writable.
-Configuration is parsed once before readiness; malformed/duplicate/unknown keys
+The loader sizes its buffer from the checked file length. Configuration is parsed
+once before readiness; malformed/duplicate/unknown keys
 refuse startup. Restart applies changes; existing logged-in shells keep running.
 
 | Setting | Default | Accepted range |
 | --- | --- | --- |
-| `workers` | 2 | 1–4 |
+| `workers` | 2 | Positive count, subject to thread and memory admission |
 | `password_cost` | 5 | 3–7, yescrypt work parameter |
 | `attempts` | 16 | 1–64 costly requests per invoking UID/window |
 | `rate_window_ms` | 10000 | 1000–60000 |
 | `denied_delay_ms` | 1000 | 100–5000 |
 | `conversation_timeout_ms` | 60000 | 10000–300000 |
 
-The pool supports 24 live conversations and 64 UID rate buckets. A delayed or
-expensive attempt does not block the dispatcher. Reconnecting does not reset an
-active UID's bucket; a service restart does reset ephemeral rate/cache state.
-Success still requires current policy and a matching account revision.
+Conversations allocate as clients connect. Workers dequeue jobs in publication
+order, and delayed replies remain with the dispatcher. A disconnect cancels
+queued work. An executing worker retains its request and proof until it finishes.
+Rate windows allocate by the kernel-stamped invoking UID and expire in time order.
+Reconnecting does not reset an active window. A service restart resets ephemeral
+rate/cache state. Success still requires current policy and a matching account revision.
+The roster allocates one record per admitted login incarnation, with ordered
+listing and exact retirement by identity.
 
 ## Boot, logout and VTs
 
@@ -180,12 +188,15 @@ compatibility work in the same service, not parallel policy engines.
 
 ## Validation
 
-Host targets cover account parsing/packing/enumeration, database/store recovery,
-hash known answers, policy, bounded startup configuration and home preparation.
+Host targets cover account parsing, packing, enumeration, database recovery,
+hash known answers, startup configuration and home preparation. The large-store
+fixture commits and reloads 6,600 extra accounts and 320 groups. Libc coverage
+includes a group with 16,000 members and caller-buffer exhaustion.
 `test-userspace` covers kernel login identity/peer credentials, inheritance,
 credential separation and retired physical TTY descriptions. `test-user-service`
-uses a real ext2 root for auth, setup, privacy, account tools, roster and provider
-replacement. `test-login` types first-boot setup, failed/successful login,
+uses a real ext2 root for auth, setup, privacy, account tools, 64 live
+conversations, 192 roster entries and provider replacement. `test-login` types
+first-boot setup, failed/successful login,
 logout/relogin and simultaneous VTs, checking physical text cells; `-uefi`
 selects the equivalent firmware fixture. VM tests run sequentially. Emulator
 results do not by themselves qualify native N100 USB input or hashing performance.

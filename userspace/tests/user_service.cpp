@@ -63,8 +63,29 @@ void tool(int scope, const char* path, const char* first, const char* second = n
 
 extern "C" void user_service_tests() {
 #if TUNIX_USER_TEST
+    const int config = open("/etc/user-srv.conf", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    check(config >= 0, "account configuration for growable workers");
+    char comment[1024];
+    memset(comment, 'x', sizeof(comment));
+    comment[0] = '#';
+    comment[sizeof(comment) - 1] = '\n';
+    for (unsigned i = 0; i < 5; ++i)
+        check(write(config, comment, sizeof(comment)) == sizeof(comment), "large account config");
+    constexpr char worker_config[] = "workers=8\n";
+    check(write(config, worker_config, sizeof(worker_config) - 1) == sizeof(worker_config) - 1 &&
+              !close(config),
+          "eight worker settings");
     service::Supervisor users(TU_ROLE_USER);
     check(!users.start(10000), "controlled root account provider");
+    {
+        Client conversations[64];
+        for (auto& connection : conversations)
+            check(!connection.connect(users.scope()), "retain 64 account conversations");
+        for (unsigned pass = 0; pass < 2; ++pass)
+            for (auto& connection : conversations)
+                check(!call(connection, TU_USER_STATUS).error, "reuse retained account conversation");
+        puts("user-service: 64 live conversations and eight configured workers passed");
+    }
     Client client;
     check(!client.connect(users.scope()), "attested account provider");
     auto status = call(client, TU_USER_STATUS);
@@ -273,6 +294,26 @@ extern "C" void user_service_tests() {
               "restore preserved exact public record");
         retirement.session_record.identity = restore.session_record.identity;
         check(!client.call(retirement, retired) && !retired.error, "release roster capacity");
+    }
+    {
+        constexpr unsigned retained_count = 192;
+        const auto base = restore.session_record.identity;
+        for (unsigned n = retained_count; n; --n) {
+            restore.session_record.identity = base + n;
+            check(!client.call(restore, retired) && !retired.error, "grow live login roster");
+        }
+        tunix_user_request next{};
+        next.operation = TU_USER_SESSION_NEXT;
+        for (unsigned n = 1; n <= retained_count; ++n) {
+            check(!client.call(next, retired) && !retired.error &&
+                      retired.session_record.identity == base + n,
+                  "ordered login roster pagination");
+            next.session_record.identity = base + n;
+            retirement.session_record.identity = base + n;
+            check(!client.call(retirement, retired) && !retired.error, "retire grown roster entry");
+        }
+        check(!client.call(next, retired) && !retired.session_record.identity, "roster end");
+        puts("user-service: 192 live login roster entries and retirement passed");
     }
     client.close();
     {

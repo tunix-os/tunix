@@ -1,13 +1,15 @@
 #include "config.hpp"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace service::users {
 int Config::parse(const char* data, size_t bytes) {
-    if (!data || bytes > 4096)
+    if (!data)
         return EINVAL;
     Config proposed = *this;
     unsigned seen = 0;
@@ -23,8 +25,6 @@ int Config::parse(const char* data, size_t bytes) {
             --end;
         if (end == begin || data[begin] == '#')
             continue;
-        if (end - begin > 127)
-            return EINVAL;
         size_t equals = begin;
         while (equals < end && data[equals] != '=')
             ++equals;
@@ -32,9 +32,12 @@ int Config::parse(const char* data, size_t bytes) {
             return EINVAL;
         uint64_t value = 0;
         for (size_t i = equals + 1; i < end; ++i) {
-            if (data[i] < '0' || data[i] > '9' || value > 1000000)
+            if (data[i] < '0' || data[i] > '9')
                 return EINVAL;
-            value = value * 10 + unsigned(data[i] - '0');
+            const unsigned digit = unsigned(data[i] - '0');
+            if (value > (UINT_MAX - digit) / 10)
+                return EINVAL;
+            value = value * 10 + digit;
         }
 
         struct Rule {
@@ -42,7 +45,7 @@ int Config::parse(const char* data, size_t bytes) {
             unsigned minimum, maximum;
         };
 
-        static constexpr Rule rules[]{{"workers", 1, 4},
+        static constexpr Rule rules[]{{"workers", 1, UINT_MAX},
                                       {"password_cost", 3, 7},
                                       {"attempts", 1, 64},
                                       {"denied_delay_ms", 100, 5000},
@@ -88,22 +91,31 @@ int Config::load(const char* path, uint32_t owner) {
         return errno == ENOENT ? 0 : errno;
     struct stat info{};
     int error = fstat(fd, &info) ? errno : 0;
-    if (!error && (!S_ISREG(info.st_mode) || info.st_uid != owner || (info.st_mode & 0022)))
+    if (!error && (!S_ISREG(info.st_mode) || info.st_uid != owner ||
+                   (info.st_mode & 0022) || info.st_size < 0))
         error = EPERM;
-    char data[4097];
+    char initial[256];
+    const size_t size = error ? 0 : size_t(info.st_size);
+    auto* data = size <= sizeof(initial) ? initial : static_cast<char*>(malloc(size));
+    if (!data)
+        error = ENOMEM;
     size_t used = 0;
-    while (!error && used < sizeof(data)) {
-        const auto count = read(fd, data + used, sizeof(data) - used);
+    while (!error && used < size) {
+        const auto count = read(fd, data + used, size - used);
         if (count < 0 && errno == EINTR)
             continue;
         if (count < 0)
             error = errno;
         else if (!count)
-            break;
+            error = EIO;
         else
             used += size_t(count);
     }
     close(fd);
-    return error ? error : parse(data, used);
+    if (!error)
+        error = parse(data, used);
+    if (data != initial)
+        free(data);
+    return error;
 }
 }

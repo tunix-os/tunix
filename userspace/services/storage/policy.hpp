@@ -9,7 +9,7 @@ namespace service::storage {
  * current user-srv administrator/password decision for the exact requester.
  * @see storage-capabilities.md */
 struct Policy {
-    unsigned workers = 2; ///< Scheduler-managed control workers, bounded to 1..4.
+    unsigned workers = 2; ///< Scheduler-managed control workers, subject to thread admission.
     uint32_t root_rights = TU_STORAGE_RIGHTS & ~TU_STORAGE_DELEGATE;
     uint32_t admin_rights = TU_STORAGE_RIGHTS & ~TU_STORAGE_DELEGATE;
     /** Transactional strict parsing; errors leave this object unchanged. */

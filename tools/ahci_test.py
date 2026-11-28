@@ -417,7 +417,9 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
         work = Path(work)
         data = []
-        for n in range(1 if args.one_disk else 3 if args.mount_fs else 2):
+        disk_count = (18 if args.storage_tools and args.transport == 'nvme' else
+                      1 if args.one_disk else 3 if args.mount_fs else 2)
+        for n in range(disk_count):
             path = work / f'data{n}.raw'
             with path.open('wb') as f:
                 f.truncate(16 * 1024 * 1024)
@@ -432,7 +434,7 @@ def run(args):
                 path.unlink()
                 if n == 2 and args.mount_fs:
                     path.write_bytes(partition_fixture.wide_image())
-                elif n == 1 and args.storage_tools:
+                elif n and args.storage_tools:
                     with path.open('wb') as disk:
                         disk.truncate(32 << 20)
                 elif n == 0 and args.root_source:
@@ -669,7 +671,7 @@ def run(args):
                                     observed = tpkg_fixture.exercise(qmp, serial)
                                 elif args.storage_tools:
                                     import storage_fixture
-                                    observed = storage_fixture.exercise(qmp, serial)
+                                    observed = storage_fixture.exercise(qmp, serial, disk_count)
                                 elif args.htop:
                                     observed = exercise_sdk_shell(qmp, serial, htop=True)
                                     import wave10_fixture
@@ -859,7 +861,7 @@ def run(args):
                                 assert result.stdout == b'alpha\ngamma\n', repr(result.stdout)
                         continue
                     if args.profile in ('ext2-write', 'root'):
-                        if n and args.storage_tools:
+                        if n == 1 and args.storage_tools:
                             import storage_fixture
                             storage_fixture.verify(path)
                             continue

@@ -83,6 +83,16 @@ the pure layout validator. Physical N100 testing remains deferred.
 
 `/sbin/storage-srv` is signed role 10, running as the dedicated storage account
 (UID/GID 8). Init enrolls explicit kernel grants before publishing readiness.
+The registry grows with admitted disks under descriptor and memory limits.
+Once ready, workers share the immutable registry and look up device IDs in
+sorted order. The NVMe storage-tools fixture uses 18 namespaces and probes
+the last one through the broker.
+Live conversations allocate stable records as clients connect. Disconnect
+cancels queued work. An executing worker retains its request and requester proof
+until it finishes. Workers dequeue jobs in publication order. Descriptor
+admission and memory bound the number of clients,
+while worker concurrency remains a separate policy. The storage-tools fixture
+keeps 64 live conversations and exchanges two requests on each.
 The broker has no ambient device, mount, MMIO, DMA or process-launch authority.
 Clients inherit a discovery directory through `TUNIX_STORAGE_FD`; this permits
 connecting, not opening a disk without authorization.
@@ -97,12 +107,15 @@ cannot impersonate this broker protocol. Root callers use their existing account
 administration authority. Passwords never appear in argv, environment or logs;
 request buffers are wiped after use. Proofs and replies alone grant no authority.
 
-The optional root-owned `/etc/storage-srv.conf` sets decimal `workers` (1–4,
-default 2), `root_rights` and `admin_rights` (both default 47: all operations except
+The optional root-owned `/etc/storage-srv.conf` sets a positive decimal worker
+count through `workers` (default 2), along with `root_rights` and `admin_rights`
+(both default 47: all operations except
 further grant derivation). Duplicate/unknown keys and invalid masks fail startup.
+The loader sizes storage from the checked file length.
 The kernel's enrolled grants remain an independent ceiling. Changes take effect
 after restart; they do not revoke descriptors already issued. Workers are
-scheduler-managed and perform control requests only. Issued data descriptors use
+scheduler-managed and subject to ordinary thread and memory admission. They
+perform control requests only. Issued data descriptors use
 the kernel directly, without per-IO broker calls. On account-provider replacement,
 init restarts the broker with a fresh delegated dependency; old discovery
 connections cannot silently authorize through an unrelated incarnation.

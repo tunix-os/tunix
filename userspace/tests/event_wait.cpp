@@ -4,6 +4,8 @@
 #include <pthread.h>
 #include <tunix/sync.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <sys/resource.h>
 #include <new>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -278,6 +280,27 @@ extern "C" void event_wait_tests(int mode) {
           "control wins unchanged event");
     char byte;
     check(read(control[0], &byte, 1) == 1, "drain control");
+    {
+        constexpr unsigned count = 1031;
+        rlimit previous{};
+        check(!getrlimit(RLIMIT_NOFILE, &previous), "read combined wait descriptor limit");
+        const rlimit enlarged{count, previous.rlim_max < count ? count : previous.rlim_max};
+        check(!setrlimit(RLIMIT_NOFILE, &enlarged), "admit a poll set beyond 1024");
+        auto* descriptors = static_cast<pollfd*>(calloc(count + 1, sizeof(pollfd)));
+        check(descriptors, "allocate combined wait descriptor fixture");
+        for (unsigned i = 0; i < count; ++i)
+            descriptors[i].fd = -1;
+        descriptors[count - 1] = {control[0], POLLIN, 0};
+        check(write(control[1], "x", 1) == 1, "publish to wide poll set");
+        check(event.wait(1, descriptors, count, 0, changed) == 1 && !changed &&
+                  (descriptors[count - 1].revents & POLLIN),
+              "combined wait reports high-index readiness");
+        check(event.wait(1, descriptors, count + 1, 0, changed) == -1 && errno == EINVAL,
+              "combined wait enforces RLIMIT_NOFILE");
+        check(read(control[0], &byte, 1) == 1, "drain wide poll set");
+        free(descriptors);
+        check(!setrlimit(RLIMIT_NOFILE, &previous), "restore combined wait descriptor limit");
+    }
     const int limited = dup(control[0]);
     check(limited >= 0 && !tunix_fd_rights_limit(limited, TU_RIGHT_READ), "attenuate poll rights");
     fd.fd = limited;
