@@ -295,14 +295,17 @@ bool prepare_slot() {
 }
 
 Control* allocate_tls() {
-    size_t before, bytes;
-    if (!tunix::tls::aligned_size(layout->extent, page, before) ||
-        !tunix::tls::page_storage(before, sizeof(Control), bytes))
+    size_t alignment = 1;
+    for (unsigned i = 0; i < layout->count; ++i)
+        if (layout->modules[i].alignment > alignment)
+            alignment = layout->modules[i].alignment;
+    tunix::tls::Area area;
+    if (!area.prepare(layout->extent, sizeof(Control), alignment))
         return nullptr;
-    auto* storage = static_cast<uint8_t*>(mapping(bytes));
+    auto* storage = mapping(area.bytes);
     if (!storage)
         return nullptr;
-    auto* c = new (storage + before) Control{};
+    auto* c = new (reinterpret_cast<void*>(area.pointer(uintptr_t(storage)))) Control{};
     // TLS storage is zero-filled by mmap; the complete TCB owns this mapping.
     c->prefix.self = uintptr_t(c);
     c->stack_guard = __stack_chk_guard;
@@ -310,7 +313,7 @@ Control* allocate_tls() {
     c->bytes = sizeof(Control);
     c->references = 1; // Creator pin; publication can race child retirement.
     c->tls_mapping = storage;
-    c->tls_bytes = bytes;
+    c->tls_bytes = area.bytes;
     c->tls_layout = layout;
     for (unsigned i = 0; i < layout->count; ++i) {
         const auto& m = layout->modules[i];

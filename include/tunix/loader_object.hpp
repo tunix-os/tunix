@@ -73,6 +73,53 @@ inline bool valid_dynamic_table(const Header* headers, unsigned count,
     return false;
 }
 
+/** Visit only load-owned pages in an ELF RELRO range. Linker alignment can
+ * put holes between those pages. Check the complete record before callbacks. */
+template <class Header, class Visit>
+inline bool visit_relro(const Header* headers, unsigned count, const Header& relro,
+                        uintptr_t base, Visit visit) {
+    if (!relro.memory_bytes)
+        return true;
+    if (relro.address > UINTPTR_MAX - base ||
+        relro.memory_bytes > UINTPTR_MAX - base - relro.address)
+        return false;
+    const auto first = relro.address;
+    const auto last = first + relro.memory_bytes - 1;
+    const auto begin = first & ~uintptr_t(4095);
+    const auto end = (last + 1) & ~uintptr_t(4095);
+    bool first_owned = false, last_owned = false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& load = headers[i];
+        if (load.type != 1 || !load.memory_bytes)
+            continue;
+        if (load.address > UINTPTR_MAX - 4095 ||
+            load.memory_bytes > UINTPTR_MAX - 4095 - load.address)
+            return false;
+        const auto load_begin = load.address & ~uintptr_t(4095);
+        const auto load_end = (load.address + load.memory_bytes + 4095) & ~uintptr_t(4095);
+        if (load_end <= begin || load_begin > last)
+            continue;
+        if ((load.flags & 5) != 4)
+            return false;
+        first_owned |= first >= load.address && first < load_end;
+        last_owned |= last >= load.address && last < load_end;
+    }
+    if (!first_owned || !last_owned)
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& load = headers[i];
+        if (load.type != 1 || !load.memory_bytes)
+            continue;
+        const auto load_begin = load.address & ~uintptr_t(4095);
+        const auto load_end = (load.address + load.memory_bytes + 4095) & ~uintptr_t(4095);
+        const auto from = begin > load_begin ? begin : load_begin;
+        const auto to = end < load_end ? end : load_end;
+        if (from < to && !visit(base + from, to - from))
+            return false;
+    }
+    return true;
+}
+
 struct Object {
     uintptr_t base = 0;
     size_t mapped_bytes = 0;
@@ -149,7 +196,6 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
         if (p.type == 7) {
             VERIFY(!object.tls && p.address <= UINTPTR_MAX - object.base &&
                        p.file_bytes <= p.memory_bytes &&
-                       p.alignment <= 4096 &&
                        (!p.alignment ||
                         (!(p.alignment & (p.alignment - 1)) && !(p.address % p.alignment))) &&
                        range(object, (object.base + p.address), p.file_bytes),

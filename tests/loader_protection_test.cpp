@@ -84,5 +84,19 @@ int main() {
     changes.clear();
     headers[2].address = 4096; // A hole is not backing for RELRO.
     assert(!seal_relro(object, error) && error && changes.empty());
+
+    Phdr split[]{
+        {1, 6, 0, 0, 0, 256, 256, 4096},
+        {1, 6, 8192, 8192, 0, 4096, 4096, 4096},
+        {0x6474e552, 4, 0, 0, 0, 256, 12288, 1},
+    };
+    object.phdr = split;
+    assert(seal_relro(object, error) && changes.size() == 2);
+    assert(changes[0].address == reinterpret_cast<void*>(object.base) && changes[0].bytes == 4096);
+    assert(changes[1].address == reinterpret_cast<void*>(object.base + 8192) &&
+           changes[1].bytes == 4096);
+    changes.clear();
+    split[1].flags = 5;
+    assert(!seal_relro(object, error) && changes.empty());
     puts("PASS: loader RX staging, deferred RELRO, W^X and protection failures");
 }

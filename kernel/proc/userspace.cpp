@@ -657,7 +657,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             if (result.interpreter[0] != '/')
                 return false;
         } else if (segment.type == 7) {
-            if (result.tls || segment.alignment > 4096 ||
+            if (result.tls ||
                 (segment.alignment && ((segment.alignment & (segment.alignment - 1)) ||
                                        segment.address % segment.alignment)))
                 return false;
@@ -705,9 +705,10 @@ bool seal_relro(Space& space, const Loaded& object) {
             continue;
         if (p.address > top - object.bias || !valid_range(object.bias + p.address, p.memory_bytes))
             return false;
-        const auto begin = (object.bias + p.address) & ~uintptr_t(4095);
-        const auto end = (object.bias + p.address + p.memory_bytes) & ~uintptr_t(4095);
-        if (end > begin && !protect(space, begin, end - begin, read))
+        if (!tunix::loader::visit_relro(object.segments.data, object.elf->phnum, p,
+                                        object.bias, [&](uintptr_t address, size_t bytes) {
+                                            return protect(space, address, bytes, read);
+                                        }))
             return false;
     }
     return true;
@@ -903,15 +904,16 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         // Variant-II static TLS precedes the thread pointer. The existing
         // bootstrap TCB keeps self at FS:0 and errno at FS:8.
         const size_t alignment = main.tls && main.tls->alignment ? main.tls->alignment : 1;
-        size_t extent = 0, bootstrap_bytes;
+        size_t extent = 0;
+        tunix::tls::Area bootstrap;
         if ((main.tls &&
              !tunix::tls::aligned_size(main.tls->memory_bytes, alignment, extent)) ||
-            !tunix::tls::page_storage(extent, 4096, bootstrap_bytes))
+            !bootstrap.prepare(extent, 4096, alignment))
             goto fail;
-        const auto tls_base = map_anonymous(*space, 0, bootstrap_bytes, read | write);
+        const auto tls_base = map_anonymous(*space, 0, bootstrap.bytes, read | write);
         if (!tls_base)
             goto fail;
-        tls = tls_base + bootstrap_bytes - 4096;
+        tls = bootstrap.pointer(tls_base);
         if (!copy_to(*space, tls, &tls, sizeof(tls)))
             goto fail;
         tunix::tls::Layout layout{};
@@ -919,7 +921,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         layout.bytes = sizeof(layout);
         layout.extent = extent;
         layout.bootstrap = tls_base;
-        layout.bootstrap_bytes = bootstrap_bytes;
+        layout.bootstrap_bytes = bootstrap.bytes;
         const size_t template_bytes = main.tls ? main.tls->file_bytes : 0;
         size_t descriptor_bytes;
         if (!tunix::tls::page_storage(template_bytes, sizeof(layout), descriptor_bytes))

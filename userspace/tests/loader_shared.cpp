@@ -6,9 +6,13 @@ extern "C" void loader_event(int);
 extern "C" int __cxa_thread_atexit_impl(void (*)(void*), void*, void*);
 extern "C" {
 __thread int loader_tls = 11;
-static __thread volatile unsigned char loader_zero[96 * 1024];
+alignas(32768) static __thread volatile unsigned char loader_zero[96 * 1024];
 
 int loader_touch() {
+    auto address = reinterpret_cast<uintptr_t>(&loader_zero);
+    asm volatile("" : "+r"(address));
+    if (address & (32768u - 1))
+        return -1;
     auto& last = loader_zero[sizeof(loader_zero) - 1];
     if (last != (loader_tls == 11 ? 0 : loader_tls))
         return -1;

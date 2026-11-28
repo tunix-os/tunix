@@ -392,6 +392,7 @@ struct ThreadData {
         uint64_t identity;
         void* memory;
         size_t bytes;
+        void* mapping;
     } blocks[Registry::capacity]{};
 
     struct Destructor {
@@ -431,19 +432,21 @@ void* tls_address(unsigned i, size_t offset) {
     auto& block = state->blocks[i];
     const auto identity = tls_identity(i);
     if (block.identity != identity) {
-        if (block.memory)
-            munmap(block.memory, block.bytes);
+        if (block.mapping)
+            munmap(block.mapping, block.bytes);
         block = {};
-        size_t bytes;
-        if (!tunix::tls::page_storage(object.tls->memory_bytes, 0, bytes))
+        const auto alignment = object.tls->alignment ? object.tls->alignment : 1;
+        tunix::tls::Area area;
+        if (!area.prepare(0, object.tls->memory_bytes, alignment))
             return nullptr;
-        auto* memory =
-            mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (memory == MAP_FAILED)
+        auto* mapping =
+            mmap(nullptr, area.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mapping == MAP_FAILED)
             return nullptr;
+        auto* memory = reinterpret_cast<void*>(area.pointer(uintptr_t(mapping)));
         memcpy(memory, reinterpret_cast<const void*>(object.base + object.tls->address),
                object.tls->file_bytes);
-        block = {identity, memory, bytes};
+        block = {identity, memory, area.bytes, mapping};
     }
     return static_cast<char*>(block.memory) + offset;
 }
@@ -822,8 +825,8 @@ extern "C" void __tunix_loader_thread_discard(Control* c) {
             _exit(127);
     }
     for (auto& block : state->blocks)
-        if (block.memory)
-            munmap(block.memory, block.bytes);
+        if (block.mapping)
+            munmap(block.mapping, block.bytes);
     munmap(state, thread_bytes);
     c->loader_tls = nullptr;
 }

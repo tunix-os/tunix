@@ -20,6 +20,29 @@ inline bool page_storage(size_t bytes, size_t extra, size_t& result) {
     return extra <= SIZE_MAX - bytes && aligned_size(bytes + extra, 4096, result);
 }
 
+/** Reserve enough room to place an aligned thread pointer inside a page-aligned
+ * mapping. Extra space for over-alignment remains demand paged. */
+struct Area {
+    size_t before{}, bytes{}, alignment{};
+
+    bool prepare(size_t prefix, size_t suffix, size_t required_alignment) {
+        if (!required_alignment || (required_alignment & (required_alignment - 1)))
+            return false;
+        alignment = required_alignment < 4096 ? 4096 : required_alignment;
+        const auto slack = alignment - 4096;
+        if (!aligned_size(prefix, 4096, before) || !page_storage(before, suffix, bytes) ||
+            slack > SIZE_MAX - bytes)
+            return false;
+        bytes += slack;
+        return true;
+    }
+
+    uintptr_t pointer(uintptr_t base) const {
+        // The successful mapping includes alignment slack at this address.
+        return (base + before + alignment - 1) & ~(alignment - 1);
+    }
+};
+
 struct Module {
     uintptr_t initializer;
     size_t initialized, zero, alignment, offset;
@@ -42,7 +65,7 @@ inline bool valid(const Layout& l) {
     size_t previous = 0;
     for (unsigned i = 0; i < l.count; ++i) {
         const auto& m = l.modules[i];
-        if (!m.id || m.id > max_modules || m.reserved || !m.alignment || m.alignment > 4096 ||
+        if (!m.id || m.id > max_modules || m.reserved || !m.alignment ||
             (m.alignment & (m.alignment - 1)) || m.offset > l.extent || m.offset % m.alignment ||
             m.offset < previous || m.initialized > m.offset - previous ||
             m.zero > m.offset - previous - m.initialized ||

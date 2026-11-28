@@ -57,7 +57,8 @@ protection helpers. Preparation/syscall failures return errors and release
 provisional mappings. Demand I/O faults follow the VM signal policy, including
 SIGBUS on unavailable image backing; they cannot always be converted to dlerror. Constructors execute only after the whole new graph
 has relocated, passed callback checks and received final W^X/RELRO permissions.
-Valid RELRO padding within a segment's mapped final page is permitted.
+RELRO may include final-page padding and span alignment gaps between readable
+load segments. Sealing changes only the covered mapped pages.
 
 Bounds are 64 total objects (including up to 16 startup objects) and 256 live handles.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
@@ -68,8 +69,8 @@ table size up to [Linux's 64 KiB executable-loader limit](https://github.com/tor
 Each mapped ELF table must fit its readable load segment. The dynamic table
 must contain a `DT_NULL` entry within its file-backed extent. Startup callback
 arrays use their declared size, with each target checked against executable
-segments. TLS storage follows the checked segments and zero-fill sizes.
-TLS alignment is at most 4096 bytes. Module
+segments. TLS storage follows the checked segments, zero-fill sizes and
+declared power-of-two alignment. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
