@@ -406,4 +406,7 @@ scheduler. The fixture used nine xHCI controllers, with the results disk and
 eight hub-attached keyboards on one controller. Tunix saved the report, Linux
 verified it on ext2, and the refusal cases left the results filesystem intact.
 These are virtual results. A successful native write on the 9950X is still
-unverified. See [the capacity audit](capacity-audit.md) for remaining limits.
+unverified. The same 72-CPU boot and write-refusal matrix passed again after
+the AMD-Vi and xHCI ring changes. QEMU advertises one xHCI event segment.
+Host fixtures exercise two segments, including dequeue hints and cycle wrap.
+See [the capacity audit](capacity-audit.md) for remaining limits.

@@ -1,7 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <tunix/resolver.h>
+#include "resolver.h"
 
 namespace network::socket {
 constexpr uint32_t version = 1;

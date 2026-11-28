@@ -130,7 +130,8 @@ with tempfile.TemporaryDirectory() as name:
     else:
         raise AssertionError('accepted missing root artifacts')
     assert image.read_bytes() == b'old demo data'
-    for size in (0, 127, 32769):
+    beyond_mbr = ((1 << 32) * 512 - module.FIRST) // module.MIB + 1
+    for size in (0, 127, beyond_mbr):
         try:
             module.create(image, programs, 'busybox', replace=True, size_mb=size)
         except ValueError:

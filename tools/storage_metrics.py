@@ -22,8 +22,8 @@ def address(kernel):
         raise RuntimeError('unknown cache counter symbol')
     symbol, size, _, _ = matches[0]
     physical = int(symbol, 16) - 0xffffffff80000000
-    end = next(int(line.split()[0], 16) - 0xffffffff80000000
-               for line in symbols.splitlines() if line.split()[-1:] == ['kernel_end'])
+    end = next((int(line.split()[0], 16) - 0xffffffff80000000
+                for line in symbols.splitlines() if line.split()[-1:] == ['kernel_end']), 0)
     if int(size, 16) != len(FIELDS) * 8 or not 0x100000 <= physical <= end - int(size, 16):
         raise RuntimeError('unsupported cache counter layout/address')
     return physical

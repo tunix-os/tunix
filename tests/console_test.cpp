@@ -79,7 +79,9 @@ void write(const char* text, Color color) {
 }
 
 namespace kernel::logging {
-void capture(unsigned, const char*, const char* format, va_list args) {
+bool deferred;
+void capture(unsigned, const char*, const char* format, va_list args, bool defer_console) {
+    deferred = defer_console;
     // Consume the copied va_list: console output must still see the full body.
     kernel::format::write(format, args, [](char) { return true; });
 }
@@ -123,11 +125,15 @@ int main() {
         for (unsigned level = 0; level < 5; ++level) {
             reset();
             kernel::debug::log(kernel::debug::Level(level), "test", "value=%u", uint64_t(42));
+            assert(!kernel::logging::deferred);
             assert(transcript() == std::string(tags[level]) + " cpu=7 test: value=42\n");
             assert(vga_spans.front().color == expected[level]);
             for (size_t i = 1; i < vga_spans.size(); ++i)
                 assert(vga_spans[i].color == Color::light_gray);
         }
+        reset();
+        kernel::debug::log_from_interrupt(kernel::debug::Level::warning, "test", "IRQ");
+        assert(kernel::logging::deferred && transcript().empty() && pins == 0);
         assert(syscall(SYS_arch_prctl, ARCH_SET_GS, original_gs) == 0);
     }
 
