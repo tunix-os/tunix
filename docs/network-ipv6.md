@@ -111,6 +111,10 @@ Decline. IA_NA addresses undergo DAD. Omitted old addresses retain their origina
 lifetimes; an explicit zero valid lifetime withdraws an address. DHCPv6 never
 creates an on-link prefix or default router. RFC 9915 is the wire reference;
 the obsolete Server Unicast option is ignored and client exchanges use multicast.
+Binding storage follows validated IA_NA option lengths. DAD returns conflicting
+addresses, and Decline sends only those addresses. The client admits a lease
+when all retained bindings and the actual DUIDs fit its unfragmented Renew
+datagram. Renew and Rebind omit expired bindings.
 
 ## DNS and persistent configuration
 
@@ -175,6 +179,8 @@ cover `::1` UDP/TCP, failed address copyout, direct enrollment, per-link scope,
 DAD and IA_NA socket binding across service replacement. Its `.ipv6.json` evidence
 records actual DAD, RS, MLD, UDP and DHCPv6 exchanges. Hostname tests exercise
 learned RA/DHCP search scopes, IPv6 DNS UDP and truncated-to-TCP fallback.
+`NIC_TEST_DHCP6_BINDINGS=37` makes each scripted peer offer 37 addresses.
+The fixture checks the complete Request list and every DAD probe.
 `test-httpget-ipv6[-uefi]` checks IPv6 literal/hostname downloads, HTTP framing,
 file hashes and clean ext2 persistence. The Linux and FreeBSD TCP peer targets
 exercise both families with their real TCP stacks. These emulator results do

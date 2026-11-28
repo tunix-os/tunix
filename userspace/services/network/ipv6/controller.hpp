@@ -28,8 +28,8 @@ template <class Output> class Controller {
     Lease pending_;
 
     static bool contains(const Lease& lease, Address address) {
-        for (unsigned i = 0; i < lease.count; ++i)
-            if (lease.addresses[i].address == address)
+        for (const auto& entry : lease.addresses)
+            if (entry.address == address)
                 return true;
         return false;
     }
@@ -38,40 +38,44 @@ template <class Output> class Controller {
         if (!staging_)
             return;
         auto& config = configuration();
-        uint32_t duplicates = 0;
+        network::configuration::Buffer<Address> duplicates;
         bool ready = true;
         if (!refused_)
-            for (unsigned i = 0; i < pending_.count; ++i) {
-                const auto& address = pending_.addresses[i];
+            for (const auto& address : pending_.addresses) {
                 if (now_ >= address.valid_until)
                     continue;
                 const auto* local = config.find(address.address);
-                if (!local || local->state == Configuration::State::duplicate)
-                    duplicates |= 1u << i;
-                else if (!local->usable())
+                if (!local || local->state == Configuration::State::duplicate) {
+                    if (!duplicates.append(address.address)) {
+                        refused_ = true;
+                        duplicates.clear();
+                        break;
+                    }
+                } else if (!local->usable())
                     ready = false;
             }
-        if (!ready && !duplicates && !refused_)
+        if (!ready && !duplicates.count && !refused_)
             return;
-        const bool accepted = !duplicates && !refused_;
+        const bool accepted = !duplicates.count && !refused_;
         config.remove_if(Configuration::Origin::dhcp, [&](const Configuration::Local& local) {
             return accepted ? !contains(pending_, local.address)
                             : !contains(client_.lease(), local.address);
         });
         if (!accepted)
-            for (unsigned i = 0; i < client_.lease().count; ++i) {
-                const auto& old = client_.lease().addresses[i];
+            for (const auto& old : client_.lease().addresses) {
                 auto* local = config.find(old.address);
                 if (local && local->usable())
                     config.add(old.address, 128, Configuration::Origin::dhcp, old.preferred_until,
                                old.valid_until, now_);
             }
         staging_ = false;
-        if (!client_.complete(accepted, duplicates, now_))
+        if (!client_.complete(accepted,
+                static_cast<network::configuration::Buffer<Address>&&>(duplicates), now_))
             output_.fatal();
+        pending_ = {};
         changed();
         if constexpr (requires { output_.lease(client_.lease()); })
-            output_.lease(client_.mode() == Mode::addresses && !client_.lease().count
+            output_.lease(client_.mode() == Mode::addresses && !client_.lease().addresses.size()
                               ? Lease{}
                               : client_.lease());
     }
@@ -269,10 +273,19 @@ public:
         if (staging_)
             return false;
         pending_ = lease ? *lease : Lease{};
+        if (client_.withdrawal_pending()) {
+            // The lease only removes addresses. Keep the existing admitted
+            // configuration and finish withdrawal without a replacement array.
+            configuration().remove_if(Configuration::Origin::dhcp,
+                [&](const Configuration::Local& local) { return !contains(pending_, local.address); });
+            refused_ = false;
+            staging_ = true;
+            changed();
+            return true;
+        }
         Configuration candidate;
         refused_ = !candidate.copy_from(configuration());
-        for (unsigned i = 0; i < pending_.count; ++i) {
-            const auto& address = pending_.addresses[i];
+        for (const auto& address : pending_.addresses) {
             if (now_ >= address.valid_until) {
                 candidate.remove(address.address, Configuration::Origin::dhcp);
             } else if (!candidate.add(address.address, 128, Configuration::Origin::dhcp,

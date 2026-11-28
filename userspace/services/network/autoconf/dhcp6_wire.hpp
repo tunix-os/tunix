@@ -1,6 +1,7 @@
 #pragma once
 #include "../ipv6/wire.hpp"
 #include "../resolver/name_list.hpp"
+#include "../configuration/shared_array.hpp"
 
 namespace network::autoconf::dhcp6 {
 using internet::Bytes;
@@ -10,8 +11,9 @@ using internet::write16;
 using internet::write32;
 using ipv6::Address;
 inline constexpr uint16_t client_port = 546, server_port = 547;
-inline constexpr unsigned address_limit = 8, dns_limit = 8, search_limit = 6;
+inline constexpr unsigned dns_limit = 8, search_limit = 6;
 inline constexpr size_t maximum_message = 1232;
+inline constexpr size_t binding_option_bytes = 28; // TLV header + IPv6 address + two lifetimes.
 
 enum class Message : uint8_t {
     solicit = 1,
@@ -72,8 +74,8 @@ struct Reply {
     bool has_ia{}, rapid_commit{};
     uint32_t t1{}, t2{}, information_refresh = 86400;
     uint32_t solicit_max = 3600, information_max = 3600;
-    unsigned count{}, dns_count{}, search_count{};
-    Binding addresses[address_limit]{};
+    unsigned dns_count{}, search_count{};
+    configuration::SharedArray<Binding> addresses;
     Address dns[dns_limit]{};
     resolver::Name searches[search_limit];
 };
@@ -133,7 +135,7 @@ inline Decode status(Bytes value, uint16_t& out) {
     return Decode::okay;
 }
 
-inline Decode binding(Bytes value, Reply& reply) {
+inline Decode binding(Bytes value, configuration::Buffer<Binding>& addresses) {
     if (value.size < 24)
         return Decode::malformed;
     Binding out;
@@ -157,13 +159,10 @@ inline Decode binding(Bytes value, Reply& reply) {
         return Decode::malformed;
     if (code)
         return Decode::okay;
-    for (unsigned i = 0; i < reply.count; ++i)
-        if (reply.addresses[i].address == out.address)
+    for (const auto& accepted : addresses)
+        if (accepted.address == out.address)
             return Decode::malformed;
-    if (reply.count == address_limit)
-        return Decode::capacity;
-    reply.addresses[reply.count++] = out;
-    return Decode::okay;
+    return addresses.append(out) ? Decode::okay : Decode::capacity;
 }
 
 inline Decode association(Bytes value, uint32_t iaid, Reply& out) {
@@ -182,11 +181,12 @@ inline Decode association(Bytes value, uint32_t iaid, Reply& out) {
     reply.t2 = read32(value.data + 8);
     bool has_status = false;
     Options options({value.data + 12, value.size - 12});
+    configuration::Buffer<Binding> addresses;
     Option option;
     while (options.next(option)) {
         Decode result = Decode::okay;
         if (option.type == 5)
-            result = binding(option.value, reply);
+            result = binding(option.value, addresses);
         else if (option.type == 13) {
             if (has_status)
                 return Decode::malformed;
@@ -196,7 +196,10 @@ inline Decode association(Bytes value, uint32_t iaid, Reply& out) {
         if (result != Decode::okay)
             return result;
     }
-    return options.valid() ? Decode::okay : Decode::malformed;
+    if (!options.valid())
+        return Decode::malformed;
+    return reply.addresses.replace(static_cast<configuration::Buffer<Binding>&&>(addresses))
+               ? Decode::okay : Decode::capacity;
 }
 
 inline Decode search(Bytes value, Reply& out) {
@@ -314,7 +317,7 @@ inline Decode decode_reply(Bytes bytes, const Identity& identity, Reply& output)
         return Decode::malformed;
     if (!(client == identity.client))
         return Decode::unrelated;
-    output = reply;
+    output = static_cast<Reply&&>(reply);
     return Decode::okay;
 }
 
@@ -323,10 +326,17 @@ struct Request {
     Message message = Message::solicit;
     Duid server;
     uint16_t elapsed{}; ///< Hundredths of a second, saturated by the caller.
-    unsigned count{};
-    Binding addresses[address_limit]{};
+    configuration::SharedArray<Binding> addresses;
     bool rapid_commit{};
 };
+
+/// Renew must fit all still-valid bindings and both DUIDs in one datagram.
+inline size_t lease_binding_budget(const Duid& client, const Duid& server) {
+    constexpr size_t renew_options = 4 + 4 + 4 + 6 + 16 + 10;
+    if (!client.valid() || !server.valid())
+        return 0;
+    return (maximum_message - renew_options - client.size - server.size) / binding_option_bytes;
+}
 
 /** Writes one DHCPv6 client message transactionally. RFC 9915 uses multicast
  * for renew/release too. The IPv6 adapter owns that destination and its scope. */
@@ -336,23 +346,24 @@ inline size_t encode(const Request& request, uint8_t* output, size_t capacity) {
     const bool server = message == Message::request || message == Message::renew ||
                         message == Message::release || message == Message::decline;
     const bool retiring = message == Message::release || message == Message::decline;
+    const size_t count = request.addresses.size();
     if (!output || !request.identity.client.valid() || request.identity.transaction > 0xffffff ||
         (server ? !request.server.valid() : request.server.size != 0) ||
-        request.count > address_limit || (information && request.count) ||
+        (information && count) ||
         (message != Message::solicit && message != Message::request && message != Message::renew &&
          message != Message::rebind && !retiring && !information) ||
         (request.rapid_commit && message != Message::solicit))
         return 0;
-    for (unsigned i = 0; i < request.count; ++i)
-        if (!request.addresses[i].address.unicast() || request.addresses[i].address.link_local() ||
-            request.addresses[i].address.loopback() ||
-            request.addresses[i].preferred > request.addresses[i].valid)
+    for (const auto& binding : request.addresses)
+        if (!binding.address.unicast() || binding.address.link_local() ||
+            binding.address.loopback() || binding.preferred > binding.valid)
             return 0;
-    const size_t bytes =
+    const size_t fixed =
         4 + 4 + request.identity.client.size + 6 + (server ? 4 + request.server.size : 0) +
-        (information ? 0 : 16 + request.count * 28) + (retiring ? 0 : 4 + (information ? 8 : 6)) +
+        (information ? 0 : 16) + (retiring ? 0 : 4 + (information ? 8 : 6)) +
         (request.rapid_commit ? 4 : 0);
-    if (bytes > capacity || bytes > maximum_message)
+    if (count > (maximum_message - fixed) / binding_option_bytes ||
+        fixed + count * binding_option_bytes > capacity)
         return 0;
     output[0] = uint8_t(message);
     output[1] = request.identity.transaction >> 16;
@@ -372,11 +383,12 @@ inline size_t encode(const Request& request, uint8_t* output, size_t capacity) {
         memcpy(option(2, request.server.size), request.server.bytes, request.server.size);
     write16(option(8, 2), request.elapsed);
     if (!information) {
-        auto* ia = option(3, 12 + 28 * request.count);
-        memset(ia, 0, 12 + 28 * request.count);
+        const auto ia_length = 12 + binding_option_bytes * count;
+        auto* ia = option(3, ia_length);
+        memset(ia, 0, ia_length);
         write32(ia, request.identity.iaid);
-        for (unsigned i = 0; i < request.count; ++i) {
-            auto* address = ia + 12 + i * 28;
+        for (size_t i = 0; i < count; ++i) {
+            auto* address = ia + 12 + i * binding_option_bytes;
             write16(address, 5);
             write16(address + 2, 24);
             memcpy(address + 4, request.addresses[i].address.bytes, 16);

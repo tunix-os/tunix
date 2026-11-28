@@ -34,7 +34,8 @@ class Client {
     unsigned attempts_{};
     uint32_t solicit_max_ = 3600, information_max_ = 3600;
     bool sent_{}, rapid_ = true, restart_ = true, withdrawing_{};
-    uint32_t declined_{};
+    configuration::Buffer<Address> declined_;
+    uint64_t expiry_retry_ = 0;
 
     void begin(State state, uint64_t now, uint32_t random) {
         state_ = state;
@@ -55,25 +56,63 @@ class Client {
 
     uint64_t valid_deadline() const {
         uint64_t next = never;
-        for (unsigned i = 0; i < active_.count; ++i)
-            if (active_.addresses[i].valid_until < next)
-                next = active_.addresses[i].valid_until;
+        for (const auto& address : active_.addresses)
+            if (address.valid_until < next)
+                next = address.valid_until;
         return next;
     }
 
     static bool present(const Lease& lease, Address address) {
-        for (unsigned i = 0; i < lease.count; ++i)
-            if (lease.addresses[i].address == address)
+        for (const auto& entry : lease.addresses)
+            if (entry.address == address)
                 return true;
         return false;
     }
 
-    static void prune(Lease& lease, uint64_t now) {
-        for (unsigned i = 0; i < lease.count;)
-            if (now >= lease.addresses[i].valid_until)
-                lease.addresses[i] = lease.addresses[--lease.count];
-            else
-                ++i;
+    bool declined(Address address) const {
+        for (const auto& entry : declined_)
+            if (entry == address)
+                return true;
+        return false;
+    }
+
+    bool prune(Lease& lease, uint64_t now, bool omit_declined = false) const {
+        auto keep = [&](const AddressLease& address) {
+            return now < address.valid_until && !(omit_declined && declined(address.address));
+        };
+        size_t remaining = 0;
+        for (const auto& address : lease.addresses)
+            remaining += keep(address);
+        if (remaining == lease.addresses.size())
+            return true;
+        configuration::Buffer<AddressLease> retained;
+        if (!retained.reserve(remaining))
+            return false;
+        for (const auto& address : lease.addresses)
+            if (keep(address) && !retained.append(address))
+                return false;
+        return lease.addresses.replace(static_cast<configuration::Buffer<AddressLease>&&>(retained));
+    }
+
+    bool merge(Lease& lease, uint64_t now) const {
+        auto omitted = [&](const AddressLease& address) {
+            return now < address.valid_until && !present(lease, address.address);
+        };
+        size_t old = 0;
+        for (const auto& address : active_.addresses)
+            old += omitted(address);
+        if (!old)
+            return prune(lease, now);
+        configuration::Buffer<AddressLease> retained;
+        if (!retained.reserve(lease.addresses.size() + old))
+            return false;
+        for (const auto& address : lease.addresses)
+            if (now < address.valid_until && !retained.append(address))
+                return false;
+        for (const auto& address : active_.addresses)
+            if (omitted(address) && !retained.append(address))
+                return false;
+        return lease.addresses.replace(static_cast<configuration::Buffer<AddressLease>&&>(retained));
     }
 
     template <class Link> void retry(Link& link, uint64_t now, bool submitted) {
@@ -98,8 +137,7 @@ class Client {
         due_ = now + interval_;
     }
 
-    Request request(uint64_t now) const {
-        Request out;
+    bool request(uint64_t now, Request& out) const {
         out.identity = identity_;
         const auto elapsed = (now - started_) / (second / 100);
         out.elapsed = elapsed < UINT16_MAX ? elapsed : UINT16_MAX;
@@ -111,28 +149,37 @@ class Client {
                       : state_ == State::releasing  ? Message::release
                                                     : Message::decline;
         out.rapid_commit = state_ == State::soliciting && rapid_;
-        const auto& lease = state_ == State::declining ? candidate_ : active_;
-        if (state_ == State::requesting) {
-            out.server = candidate_.server;
-            out.count = candidate_.count;
-            for (unsigned i = 0; i < out.count; ++i)
-                out.addresses[i].address = candidate_.addresses[i].address;
-        } else if (state_ != State::soliciting && state_ != State::informing) {
-            if (state_ != State::rebinding)
-                out.server = lease.server;
-            for (unsigned i = 0; i < lease.count; ++i) {
-                if (state_ == State::declining && !(declined_ & (1u << i)))
-                    continue;
-                // Hints carry zero lifetimes; the server determines grants.
-                out.addresses[out.count++].address = lease.addresses[i].address;
-            }
+        if (state_ == State::soliciting || state_ == State::informing)
+            return true;
+        const auto& lease = state_ == State::requesting || state_ == State::declining
+                                ? candidate_ : active_;
+        if (state_ != State::rebinding)
+            out.server = lease.server;
+        configuration::Buffer<Binding> bindings;
+        if (!bindings.reserve(lease.addresses.size()))
+            return false;
+        for (const auto& address : lease.addresses) {
+            const bool select = state_ == State::declining ? declined(address.address)
+                                                           : now < address.valid_until;
+            // Hints carry zero lifetimes; the server determines grants.
+            if (select && !bindings.append({address.address}))
+                return false;
         }
-        return out;
+        return out.addresses.replace(static_cast<configuration::Buffer<Binding>&&>(bindings));
+    }
+
+    template <class Link> bool send(Link& link, uint64_t now) const {
+        Request outgoing;
+        return request(now, outgoing) && link.send(outgoing);
     }
 
 public:
     State state() const {
         return state_;
+    }
+
+    bool withdrawal_pending() const {
+        return state_ == State::publishing && withdrawing_;
     }
 
     const Identity& identity() const {
@@ -167,7 +214,7 @@ public:
             return false;
         restart_ = true;
         begin(mode_ == Mode::information ? State::informing
-              : active_.count            ? State::renewing
+              : active_.addresses.size() ? State::renewing
                                          : State::soliciting,
               now, random);
         return true;
@@ -186,7 +233,8 @@ public:
         if (state_ == State::disabled || state_ == State::publishing)
             return due_;
         uint64_t next = due_;
-        const auto valid = valid_deadline();
+        const auto expires = valid_deadline();
+        const auto valid = expires < expiry_retry_ ? expiry_retry_ : expires;
         if (valid < next)
             next = valid;
         if (state_ == State::renewing && active_.rebind_at < next)
@@ -202,7 +250,8 @@ public:
             return;
         if ((state_ == State::soliciting || state_ == State::selecting) &&
             reply.message == Message::advertise && !reply.ia_status && reply.has_ia &&
-            reply.count) {
+            reply.addresses.size() &&
+            reply.addresses.size() <= lease_binding_budget(identity_.client, reply.server)) {
             if (state_ == State::soliciting || reply.preference > offer_.preference)
                 offer_ = reply;
             solicit_max_ = reply.solicit_max;
@@ -223,6 +272,8 @@ public:
             return;
         if (mode_ == Mode::addresses && reply.has_ia && reply.ia_status == 3 &&
             (state_ == State::renewing || state_ == State::rebinding)) {
+            if (active_.addresses.size() > lease_binding_budget(identity_.client, reply.server))
+                return;
             candidate_ = active_;
             candidate_.server = reply.server;
             begin(State::requesting, now, random);
@@ -234,19 +285,12 @@ public:
         if (mode_ == Mode::addresses) {
             // An omitted old address keeps its original lifetime; valid=0 in
             // this reply is an explicit withdrawal, not an omission.
-            for (unsigned i = 0; i < active_.count; ++i) {
-                const auto& old = active_.addresses[i];
-                if (now < old.valid_until && !present(lease, old.address)) {
-                    if (lease.count == address_limit)
-                        return;
-                    lease.addresses[lease.count++] = old;
-                }
-            }
-            prune(lease, now);
-            if (!lease.count && !active_.count)
+            if (!merge(lease, now) ||
+                lease.addresses.size() > lease_binding_budget(identity_.client, lease.server) ||
+                (!lease.addresses.size() && !active_.addresses.size()))
                 return;
         }
-        candidate_ = lease;
+        candidate_ = static_cast<Lease&&>(lease);
         solicit_max_ = reply.solicit_max;
         information_max_ = reply.information_max;
         state_ = State::publishing;
@@ -254,45 +298,53 @@ public:
         withdrawing_ = false;
     }
 
-    /** Failed DAD identifies candidate slots with a mask. A generic admission
+    /** Failed DAD returns the conflicting addresses. A generic admission
      * failure leaves existing grants intact. Unloading never guesses completion. */
-    bool complete(bool accepted, uint32_t duplicates, uint64_t now) {
+    bool complete(bool accepted, configuration::Buffer<Address>&& duplicates, uint64_t now) {
         if (state_ != State::publishing || due_ != never ||
-            duplicates & ~((1u << candidate_.count) - 1) || (accepted && duplicates))
+            (accepted && duplicates.count))
             return false;
+        for (const auto& address : duplicates)
+            if (!present(candidate_, address))
+                return false;
         if (withdrawing_) {
             if (!accepted)
                 return false;
-            active_ = candidate_;
+            active_ = static_cast<Lease&&>(candidate_);
             if (!restart_) {
                 state_ = State::disabled;
                 due_ = never;
-            } else if (active_.count)
+            } else if (active_.addresses.size())
                 bound(now);
             else {
                 state_ = State::cooling;
                 due_ = now + second;
             }
         } else if (accepted) {
-            active_ = candidate_;
-            prune(active_, now);
-            if (active_.count || mode_ == Mode::information)
+            active_ = static_cast<Lease&&>(candidate_);
+            // A binding that expired during DAD is already unusable. If
+            // pruning cannot allocate, the expiry turn will retry retirement.
+            (void)prune(active_, now);
+            if (active_.addresses.size() || mode_ == Mode::information)
                 bound(now);
             else {
                 state_ = State::cooling;
                 due_ = now + second;
             }
-        } else if (duplicates) {
-            declined_ = duplicates;
+        } else if (duplicates.count) {
+            declined_ = static_cast<configuration::Buffer<Address>&&>(duplicates);
             state_ = State::declining;
             started_ = due_ = now;
             attempts_ = 0;
             sent_ = false;
-        } else if (active_.count || mode_ == Mode::information)
-            bound(now);
-        else {
-            state_ = State::cooling;
-            due_ = now + second;
+        } else {
+            candidate_ = {};
+            if (active_.addresses.size() || mode_ == Mode::information)
+                bound(now);
+            else {
+                state_ = State::cooling;
+                due_ = now + second;
+            }
         }
         return true;
     }
@@ -305,9 +357,13 @@ public:
                 due_ = link.change(&candidate_) ? never : now + second / 100;
             return;
         }
-        if (now >= valid_deadline()) {
+        if (now >= expiry_retry_ && now >= valid_deadline()) {
             candidate_ = active_;
-            prune(candidate_, now);
+            if (!prune(candidate_, now)) {
+                expiry_retry_ = now + second / 100;
+                return;
+            }
+            expiry_retry_ = 0;
             withdrawing_ = true;
             state_ = State::publishing;
             due_ = link.change(&candidate_) ? never : now + second / 100;
@@ -325,10 +381,11 @@ public:
             Lease lease;
             auto selected = offer_;
             selected.message = Message::reply;
-            if (!make_lease(selected, false, now, lease)) {
+            if (!make_lease(selected, false, now, lease) || !prune(lease, now) ||
+                !lease.addresses.size()) {
                 begin(State::soliciting, now, link.random());
             } else {
-                candidate_ = lease;
+                candidate_ = static_cast<Lease&&>(lease);
                 begin(State::requesting, now, link.random());
             }
         }
@@ -336,35 +393,31 @@ public:
             begin(State::soliciting, now, link.random());
         if (state_ == State::releasing || state_ == State::declining) {
             const bool decline = state_ == State::declining;
-            const bool done = !active_.count && !decline;
+            const bool done = !active_.addresses.size() && !decline;
             if (!attempts_ && !sent_ && decline) {
                 identity_.transaction = link.random() & 0xffffff;
                 sent_ = true; // Fix exchange identity even while the link is backpressured.
             }
             if (!done && attempts_ < 3 && now - started_ < 10 * second) {
-                retry(link, now, link.send(request(now)));
+                retry(link, now, send(link, now));
                 if (attempts_ < 3)
                     return;
             }
-            const auto rejected = candidate_;
-            candidate_ = active_;
-            if (!decline)
-                candidate_ = {};
             // A rejected tentative candidate was never published. A duplicate
             // renewal grant is withdrawn if it also names an existing address.
-            else
-                for (unsigned i = 0; i < candidate_.count; ++i)
-                    for (unsigned j = 0; j < rejected.count; ++j)
-                        if ((declined_ & (1u << j)) &&
-                            candidate_.addresses[i].address == rejected.addresses[j].address)
-                            candidate_.addresses[i].valid_until = now;
-            prune(candidate_, now);
+            Lease retained = decline ? active_ : Lease{};
+            if (decline && !prune(retained, now, true)) {
+                due_ = now + second / 100;
+                return;
+            }
+            candidate_ = static_cast<Lease&&>(retained);
+            declined_.clear();
             withdrawing_ = true;
             state_ = State::publishing;
             due_ = link.change(&candidate_) ? never : now + second / 100;
             return;
         }
-        retry(link, now, link.send(request(now)));
+        retry(link, now, send(link, now));
     }
 };
 }

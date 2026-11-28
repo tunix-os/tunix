@@ -14,8 +14,8 @@ struct AddressLease {
 struct Lease {
     Duid server;
     uint64_t renew_at = never, rebind_at = never, information_until = never;
-    unsigned count{}, dns_count{}, search_count{};
-    AddressLease addresses[address_limit]{};
+    unsigned dns_count{}, search_count{};
+    configuration::SharedArray<AddressLease> addresses;
     Address dns[dns_limit]{};
     resolver::Name searches[search_limit];
 
@@ -23,8 +23,7 @@ struct Lease {
         uint64_t next = renew_at < rebind_at ? renew_at : rebind_at;
         if (information_until < next)
             next = information_until;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto& address = addresses[i];
+        for (const auto& address : addresses) {
             if (address.preferred_until < next)
                 next = address.preferred_until;
             if (address.valid_until < next)
@@ -51,7 +50,7 @@ inline bool deadline(uint64_t now, uint32_t seconds, uint64_t& out) {
  * leaves the old lease intact. Timers with invalid ordering reject the IA_NA. */
 inline bool make_lease(const Reply& reply, bool information_only, uint64_t now, Lease& output) {
     if (reply.message != Message::reply || !reply.server.valid() || reply.status ||
-        reply.count > address_limit || reply.dns_count > dns_limit ||
+        reply.dns_count > dns_limit ||
         reply.search_count > search_limit || now == never ||
         (!information_only &&
          (!reply.has_ia || reply.ia_status || (reply.t1 && reply.t2 && reply.t1 > reply.t2))))
@@ -70,12 +69,13 @@ inline bool make_lease(const Reply& reply, bool information_only, uint64_t now, 
         return true;
     }
     uint32_t shortest = UINT32_MAX;
-    for (unsigned i = 0; i < reply.count; ++i) {
-        const auto& binding = reply.addresses[i];
-        auto& address = next.addresses[next.count++];
-        address.address = binding.address;
+    configuration::Buffer<AddressLease> addresses;
+    if (!addresses.reserve(reply.addresses.size()))
+        return false;
+    for (const auto& binding : reply.addresses) {
+        AddressLease address{binding.address};
         if (!deadline(now, binding.preferred, address.preferred_until) ||
-            !deadline(now, binding.valid, address.valid_until))
+            !deadline(now, binding.valid, address.valid_until) || !addresses.append(address))
             return false;
         const uint32_t basis = binding.preferred ? binding.preferred : binding.valid;
         if (binding.valid && basis < shortest)
@@ -102,7 +102,9 @@ inline bool make_lease(const Reply& reply, bool information_only, uint64_t now, 
         else if (!reply.t2)
             next.rebind_at = next.renew_at;
     }
-    output = next;
+    if (!next.addresses.replace(static_cast<configuration::Buffer<AddressLease>&&>(addresses)))
+        return false;
+    output = static_cast<Lease&&>(next);
     return true;
 }
 }

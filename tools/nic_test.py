@@ -105,11 +105,13 @@ def run(args):
         label += '-production'
     if args.check_three_bindings:
         label += '-three-bindings'
+    if args.dhcp6_bindings != 1:
+        label += f'-dhcp6-{args.dhcp6_bindings}'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
     internet = [Peer(0), Peer(1)]
-    ipv6 = [IPv6Peer(0), IPv6Peer(1)]
+    ipv6 = [IPv6Peer(i, args.dhcp6_bindings) for i in range(2)]
     udp = [UdpPeer(i) for i in range(3 if args.check_three_bindings else 2)]
     if args.tcp_peer == 'linux':
         from tcp_linux_peer import LinuxPeer
@@ -388,11 +390,16 @@ def run(args):
                             raise RuntimeError(f'expected shared traffic on both NICs, got {shared_counts}')
                         if args.multi:
                             ipv6_stats = [{key: getattr(peer, key) for key in
-                                           ('dad', 'solicitations', 'reports', 'datagrams', 'dhcp', 'dns', 'mtu_changes')}
+                                           ('dad', 'solicitations', 'reports', 'datagrams', 'dhcp',
+                                            'dns', 'mtu_changes', 'requested_bindings')}
                                           for peer in ipv6]
                             (args.output / (label + '.ipv6.json')).write_text(json.dumps(ipv6_stats, indent=2) + '\n')
                             if [peer.datagrams for peer in ipv6] != [6, 3] or any(peer.dhcp < 2 for peer in ipv6):
                                 raise RuntimeError(f'missing independent IPv6/DHCPv6 wire traffic: {ipv6_stats}')
+                            if args.dhcp6_bindings > 1 and any(
+                                    peer.requested_bindings != args.dhcp6_bindings or
+                                    not set(peer.bindings) <= peer.probed for peer in ipv6):
+                                raise RuntimeError(f'missing wide DHCPv6 Request or DAD: {ipv6_stats}')
                             if text.count('network IPv6: live UDP/TCP, scoped envelopes and failed-copy retirement passed') != 2:
                                 raise RuntimeError('missing live IPv6 descriptor qualification')
                             for marker in ('network IPv6 DNS: native UDP, TCP fallback and scoped policy passed',
@@ -464,6 +471,7 @@ if __name__ == '__main__':
     parser.add_argument('--nic-model', choices=['e1000e', 'virtio', 'mixed'], default='e1000e')
     parser.add_argument('--queues', type=int, help='real multiqueue TAP; requires unshare -Urn')
     parser.add_argument('--multi', action='store_true')
+    parser.add_argument('--dhcp6-bindings', type=int, choices=range(1, 41), default=1)
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--check-three-bindings', action='store_true',
                         help='verify enrollment and concurrent signed driver launch for three NICs')

@@ -2132,10 +2132,11 @@ test: test-e1000-queue
 
 .PHONY: nic-multi-images test-nic-multi test-nic-multi-uefi
 NIC_TEST_CPUS ?= 2
+NIC_TEST_DHCP6_BINDINGS ?= 1
 nic-multi-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/nic-multi" IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 NIC_LAB=0 NIC_BOOT_TEST=1 NIC_MULTI_TEST=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-nic-multi test-nic-multi-uefi: nic-multi-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/results"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" --dhcp6-bindings "$(NIC_TEST_DHCP6_BINDINGS)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/results"
 
 .PHONY: test-network-nic-transport
 test: test-network-nic-transport
@@ -2788,7 +2789,7 @@ test: test-network-dhcp6
 test-network-dhcp6: $(BUILD_DIR)/tests/network_dhcp6_test
 	$<
 
-$(BUILD_DIR)/tests/network_dhcp6_test: tests/network_dhcp6_test.cpp $(wildcard userspace/services/network/autoconf/dhcp6*.hpp) $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp
+$(BUILD_DIR)/tests/network_dhcp6_test: tests/network_dhcp6_test.cpp $(wildcard userspace/services/network/autoconf/dhcp6*.hpp) $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/configuration/*.hpp)
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie $< -o $@
 

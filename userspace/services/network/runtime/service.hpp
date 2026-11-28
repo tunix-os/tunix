@@ -2574,10 +2574,10 @@ class Runtime {
                 if (n >= lease.dns_count)
                     continue;
                 ipv6::Address source;
-                bool available = lease.count == 0;
-                for (unsigned a = 0; a < lease.count; ++a)
-                    if (now < lease.addresses[a].valid_until) {
-                        source = lease.addresses[a].address;
+                bool available = !lease.addresses.size();
+                for (const auto& binding : lease.addresses)
+                    if (now < binding.valid_until) {
+                        source = binding.address;
                         available = true;
                         break;
                     }

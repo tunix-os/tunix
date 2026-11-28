@@ -18,13 +18,16 @@ def pseudo(source, destination, protocol, payload):
 
 
 class IPv6Peer:
-    def __init__(self, port):
+    def __init__(self, port, dhcp_bindings=1):
         self.guest = bytes.fromhex('525400123456' if port == 0 else '525400123457')
         self.mac = bytes.fromhex('020000000002')
         self.local = address('fe80::2')
         self.prefix = address(f'fd42:{port + 1}::')
         self.server = address(f'fd42:{port + 1}::2')
         self.lease = address(f'fd42:{port + 1}::100')
+        self.bindings = [address(f'fd42:{port + 1}::{0x100 + i:x}') for i in range(dhcp_bindings)]
+        self.probed = set()
+        self.requested_bindings = 0
         self.duid = bytes.fromhex('00030001020000000002')
         self.dhcp = 0
         self.dns = 0
@@ -110,6 +113,7 @@ class IPv6Peer:
                     if len(payload) != 24 or destination != address('ff02::1:ff00:0')[:13] + target[-3:]:
                         raise RuntimeError('IPv6 peer: DAD probe')
                     self.dad += 1
+                    self.probed.add(target)
                     return []
                 if target in (self.local, self.server):
                     na = bytes([136, 0, 0, 0, 0x60, 0, 0, 0]) + target + bytes([2, 1]) + self.mac
@@ -203,8 +207,15 @@ class IPv6Peer:
         if kind != 11:
             if len(options.get(3, b'')) < 12:
                 raise RuntimeError('DHCPv6 peer: missing IA_NA')
-            binding = self.lease + struct.pack('!II', 20, 30)
-            ia = options[3][:4] + struct.pack('!II', 6, 9) + option(5, binding)
+            if kind in (3, 5):
+                tail = options[3][12:]
+                if len(tail) % 28 or any(tail[i:i+4] != bytes([0, 5, 0, 24])
+                                         for i in range(0, len(tail), 28)):
+                    raise RuntimeError('DHCPv6 peer: invalid address hints')
+                self.requested_bindings = max(self.requested_bindings, len(tail) // 28)
+            ia = options[3][:4] + struct.pack('!II', 6, 9)
+            ia += b''.join(option(5, binding + struct.pack('!II', 20, 30))
+                           for binding in self.bindings)
             reply += option(3, ia)
         reply += option(23, self.server) + option(24, b'\x03lab\x07invalid\0')
         udp = struct.pack('!HHHH', 547, 546, 8 + len(reply), 0) + reply

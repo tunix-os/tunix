@@ -32,14 +32,18 @@ struct Builder {
         memcpy(option(2, server.size), server.bytes, server.size);
     }
 
-    void association(uint32_t preferred = 100, uint32_t valid = 200) {
-        auto* ia = option(3, 40);
+    void association(uint32_t preferred = 100, uint32_t valid = 200, unsigned count = 1) {
+        auto* ia = option(3, 12 + count * binding_option_bytes);
         write32(ia, identity.iaid);
-        write16(ia + 12, 5);
-        write16(ia + 14, 24);
-        memcpy(ia + 16, address.bytes, 16);
-        write32(ia + 32, preferred);
-        write32(ia + 36, valid);
+        for (unsigned i = 0; i < count; ++i) {
+            auto* entry = ia + 12 + i * binding_option_bytes;
+            write16(entry, 5);
+            write16(entry + 2, 24);
+            memcpy(entry + 4, address.bytes, 16);
+            entry[19] += i;
+            write32(entry + 20, preferred);
+            write32(entry + 24, valid);
+        }
     }
 
     Decode decode(Reply& out) {
@@ -66,8 +70,9 @@ void messages() {
     request.rapid_commit = false;
     assert(!encode(request, bytes, sizeof(bytes))); // Renew pins the selected server.
     request.server = identity.client;
-    request.count = 1;
-    request.addresses[0] = {address, 100, 200};
+    network::configuration::Buffer<Binding> bindings;
+    assert(bindings.append({address, 100, 200}));
+    assert(request.addresses.replace(static_cast<decltype(bindings)&&>(bindings)));
     assert(encode(request, bytes, sizeof(bytes)));
     request.message = Message::rebind;
     assert(!encode(request, bytes, sizeof(bytes))); // Rebind omits server identity.
@@ -83,7 +88,7 @@ void replies() {
     const uint8_t domain[]{3, 'l', 'a', 'n', 0};
     memcpy(message.option(24, sizeof(domain)), domain, sizeof(domain));
     Reply reply;
-    assert(message.decode(reply) == Decode::okay && reply.has_ia && reply.count == 1 &&
+    assert(message.decode(reply) == Decode::okay && reply.has_ia && reply.addresses.size() == 1 &&
            reply.addresses[0].address == address && reply.dns_count == 1 &&
            reply.search_count == 1);
     for (size_t size = 0; size < message.size; ++size) {
@@ -124,19 +129,25 @@ void leases() {
     assert(message.decode(reply) == Decode::okay);
     Lease lease;
     assert(make_lease(reply, false, 10 * second, lease));
-    assert(lease.count == 1 && lease.renew_at == 60 * second && lease.rebind_at == 90 * second &&
+    assert(lease.addresses.size() == 1 && lease.renew_at == 60 * second &&
+           lease.rebind_at == 90 * second &&
            lease.addresses[0].preferred_until == 110 * second &&
            lease.addresses[0].valid_until == 210 * second);
     reply.t1 = 100;
     reply.t2 = 50;
     assert(!make_lease(reply, false, 10 * second, lease) && lease.renew_at == 60 * second);
-    reply.t1 = reply.t2 = 0;
-    reply.addresses[0].preferred = reply.addresses[0].valid = UINT32_MAX;
+    Builder infinite;
+    infinite.ids();
+    infinite.association(UINT32_MAX, UINT32_MAX);
+    assert(infinite.decode(reply) == Decode::okay);
     assert(make_lease(reply, false, 10 * second, lease) && lease.deadline() == never);
-    reply.addresses[0].preferred = reply.addresses[0].valid = 0;
+    Builder withdrawal;
+    withdrawal.ids();
+    withdrawal.association(0, 0);
+    assert(withdrawal.decode(reply) == Decode::okay);
     assert(make_lease(reply, false, 10 * second, lease) &&
            lease.addresses[0].valid_until == 10 * second);
-    assert(make_lease(reply, true, 10 * second, lease) && !lease.count &&
+    assert(make_lease(reply, true, 10 * second, lease) && !lease.addresses.size() &&
            lease.information_until == 86410 * second);
     assert(!make_lease(reply, true, never - 1, lease));
 }
@@ -183,32 +194,32 @@ void client() {
     client.receive(offer, second / 2, 0);
     client.tick(link, second / 2);
     assert(client.state() == State::requesting && link.last.message == Message::request &&
-           link.last.server == offer.server && link.last.count == 1);
+           link.last.server == offer.server && link.last.addresses.size() == 1);
     offer.message = Message::reply;
     client.receive(offer, second, 0);
     assert(client.state() == State::publishing);
     client.tick(link, second);
-    assert(link.changes == 1 && link.publication.count == 1);
-    assert(client.complete(true, 0, second) && client.state() == State::bound);
+    assert(link.changes == 1 && link.publication.addresses.size() == 1);
+    assert(client.complete(true, {}, second) && client.state() == State::bound);
     client.tick(link, 51 * second);
     assert(client.state() == State::renewing && link.last.message == Message::renew);
     client.tick(link, 81 * second);
     assert(client.state() == State::rebinding && link.last.message == Message::rebind &&
            !link.last.server.size);
     client.tick(link, 201 * second);
-    assert(client.state() == State::publishing && !link.publication.count);
-    assert(client.complete(true, 0, 201 * second));
+    assert(client.state() == State::publishing && !link.publication.addresses.size());
+    assert(client.complete(true, {}, 201 * second));
     client.tick(link, 202 * second);
     assert(client.state() == State::soliciting);
     offer.rapid_commit = true;
     client.receive(offer, 203 * second, 0);
     client.tick(link, 203 * second);
-    assert(client.complete(true, 0, 203 * second));
+    assert(client.complete(true, {}, 203 * second));
     assert(client.release(204 * second, 7));
     for (unsigned i = 0; i < 4 && client.state() != State::publishing; ++i)
         client.tick(link, client.deadline());
-    assert(client.state() == State::publishing && !link.publication.count &&
-           client.complete(true, 0, 220 * second) && client.state() == State::disabled);
+    assert(client.state() == State::publishing && !link.publication.addresses.size() &&
+           client.complete(true, {}, 220 * second) && client.state() == State::disabled);
 
     Client information;
     Link info;
@@ -216,11 +227,57 @@ void client() {
     information.tick(info, 0);
     assert(info.last.message == Message::information);
     offer.has_ia = false;
-    offer.count = 0;
+    offer.addresses.reset();
     information.receive(offer, second, 0);
     information.tick(info, second);
-    assert(information.complete(true, 0, second));
+    assert(information.complete(true, {}, second));
     assert(information.deadline() == 86401 * second);
+}
+
+void wide_association() {
+    constexpr unsigned count = 37;
+    Builder message;
+    message.ids();
+    message.association(100, 200, count);
+    Reply reply;
+    assert(message.decode(reply) == Decode::okay && reply.addresses.size() == count);
+    reply.rapid_commit = true;
+    {
+        Client client;
+        Link link;
+        client.configure(Mode::addresses, identity.client, identity.iaid, 0, 0);
+        client.tick(link, 0);
+        client.receive(reply, second, 0);
+        client.tick(link, second);
+        assert(link.publication.addresses.size() == count);
+        network::configuration::Buffer<Address> duplicate;
+        const auto conflict = reply.addresses[count - 1].address;
+        assert(duplicate.append(conflict));
+        assert(client.complete(false, static_cast<decltype(duplicate)&&>(duplicate), second));
+        client.tick(link, second);
+        assert(link.last.message == Message::decline && link.last.addresses.size() == 1 &&
+               link.last.addresses[0].address == conflict);
+    }
+    Client client;
+    Link link;
+    client.configure(Mode::addresses, identity.client, identity.iaid, 0, 0);
+    client.tick(link, 0);
+    client.receive(reply, second, 0);
+    client.tick(link, second);
+    assert(client.complete(true, {}, second));
+    assert(client.renew(2 * second, 1));
+    client.tick(link, 2 * second);
+    assert(link.last.message == Message::renew && link.last.addresses.size() == count);
+    Builder withdrawal;
+    withdrawal.ids();
+    withdrawal.association(0, 0);
+    assert(withdrawal.decode(reply) == Decode::okay);
+    client.receive(reply, 3 * second, 0);
+    client.tick(link, 3 * second);
+    assert(link.publication.addresses.size() == count - 1 &&
+           !(link.publication.addresses[0].address == address));
+    assert(client.complete(true, {}, 3 * second));
+    assert(client.lease().addresses.size() == count - 1);
 }
 
 }
@@ -231,6 +288,7 @@ extern "C" int tunix_network_dhcp6_test() {
     replies();
     leases();
     client();
+    wide_association();
     puts("network DHCPv6: message framing, identity, IA_NA, DNS and lease timers passed");
     return 0;
 }

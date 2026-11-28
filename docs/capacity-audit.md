@@ -121,6 +121,10 @@ failure as well as successful growth, including removal while DMA is outstanding
   immutable lease vector survives owner handoff and is retired at lease expiry.
   The current resolver and DHCP status ABI still bound the DNS server list.
   [dhcpcd's DHCPv4 option and route handling](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp.c)
+- DHCPv6 IA_NA bindings and DAD conflicts allocate from the validated address
+  records. Leases share immutable vectors, and outbound admission follows the
+  actual exchange bytes. DHCPv6 DNS and search-list limits still follow the
+  current resolver policy. [dhcpcd's DHCPv6 client](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp6.c)
 - USB HID sizes report buffers from the validated descriptor under Linux's
   16 KiB report limit. The signed input service uses a negotiated capacity
   for reads and variable-sized copied output tickets. xHCI allocates DMA
