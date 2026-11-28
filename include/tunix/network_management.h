@@ -30,7 +30,10 @@ enum tunix_net_operation {
     TU_NET_CONFIG_DUMP = 11 ///< Paginated static policy for sealed-vector edits.
 };
 
-enum tunix_net_dhcp4_operation { TU_NET_DHCP4_SHOW, TU_NET_DHCP4_RENEW, TU_NET_DHCP4_RELEASE };
+enum tunix_net_dhcp4_operation {
+    TU_NET_DHCP4_SHOW, TU_NET_DHCP4_RENEW, TU_NET_DHCP4_RELEASE,
+    TU_NET_DHCP4_SHOW_DNS ///< Read a DNS page at the exact configuration generation.
+};
 enum tunix_net_dhcp4_state {
     TU_NET_DHCP4_DISABLED, TU_NET_DHCP4_DISCOVERING, TU_NET_DHCP4_REQUESTING,
     TU_NET_DHCP4_PROBING, TU_NET_DHCP4_PUBLISHING, TU_NET_DHCP4_BOUND,
@@ -39,7 +42,9 @@ enum tunix_net_dhcp4_state {
 };
 
 /** An exact admitted interface. SHOW returns current state and an optional
- * active lease. Renew/release are asynchronous and require configure authority. */
+ * active lease, including the first DNS page. SHOW_DNS uses the outer cursor
+ * as a DNS index with zero on the last response; dns_count counts this page.
+ * Renew/release are asynchronous and require configure authority. */
 struct tunix_net_dhcp4 {
     uint64_t interface_id, attachment;
     uint32_t operation, state;

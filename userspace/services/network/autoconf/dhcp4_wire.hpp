@@ -1,7 +1,7 @@
 #pragma once
 #include "../internet/routes.hpp"
 #include "../internet/wire.hpp"
-#include "../configuration/buffer.hpp"
+#include "../configuration/shared_array.hpp"
 
 namespace network::autoconf::dhcp4 {
 using internet::Bytes;
@@ -14,9 +14,9 @@ using internet::write32;
 
 inline constexpr uint16_t client_port = 68, server_port = 67;
 inline constexpr size_t bootp_size = 236, options_offset = bootp_size + 4;
-inline constexpr size_t client_size = 300, maximum_reply_size = 1472;
+inline constexpr size_t client_size = 300;
+inline constexpr size_t maximum_reply_size = UINT16_MAX - 20 - 8; // IPv4 and UDP headers.
 inline constexpr uint32_t cookie = 0x63825363;
-inline constexpr unsigned dns_limit = 8;
 
 enum class Message : uint8_t { discover = 1, offer, request, decline, ack, nak, release };
 enum class Exchange { discover, select, renew, rebind, decline, release };
@@ -52,8 +52,7 @@ struct Reply {
     uint32_t lifetime{}, t1{}, t2{}; ///< Seconds. Zero T1/T2 use the defaults.
     uint16_t mtu{};                 ///< Zero means no MTU option.
     bool has_mask{}, classless{};
-    unsigned dns_count{};
-    uint32_t dns[dns_limit]{};
+    configuration::SharedArray<uint32_t> dns;
     configuration::Buffer<uint32_t> routers;
     configuration::Buffer<Route> routes;
 };
@@ -158,7 +157,6 @@ struct Options {
     Option<4> server, mask, lifetime, t1, t2;
     Option<2> mtu;
     Option<255> client_id;
-    Option<4 * dns_limit> dns;
     struct Variable {
         configuration::Buffer<uint8_t> bytes;
 
@@ -173,7 +171,7 @@ struct Options {
         }
 
         Bytes span() const { return {bytes.entries, bytes.count}; }
-    } routers, routes;
+    } routers, dns, routes;
     unsigned overload{};
 
     Decode option(unsigned code, Bytes value, bool main) {
@@ -253,7 +251,7 @@ inline Decode classless_routes(Bytes bytes, Reply& out) {
 }
 
 /** Parse a correlated BOOTREPLY atomically. Unknown options are framing-checked
- * and skipped. Router and classless route storage follows the option bytes. */
+ * and skipped. Router, DNS and classless route storage follows the option bytes. */
 inline Decode decode_reply(Bytes packet, const Identity& expected, Reply& output) {
     if (!packet.data || packet.size <= options_offset)
         return Decode::malformed;
@@ -304,15 +302,17 @@ inline Decode decode_reply(Bytes packet, const Identity& expected, Reply& output
     if (options.mtu.present && reply.mtu < 68)
         return Decode::malformed;
     reply.classless = options.routes.bytes.count != 0;
-    status = detail::addresses({options.dns.data, options.dns.size}, [&](uint32_t address) {
-        for (unsigned i = 0; i < reply.dns_count; ++i)
-            if (reply.dns[i] == address)
+    configuration::Buffer<uint32_t> dns;
+    status = detail::addresses(options.dns.span(), [&](uint32_t address) {
+        for (auto previous : dns)
+            if (previous == address)
                 return true;
-        reply.dns[reply.dns_count++] = address;
-        return true; // The validated option buffer fits this legacy DNS envelope.
+        return dns.append(address);
     });
     if (status != Decode::okay)
         return status;
+    if (!reply.dns.replace(static_cast<configuration::Buffer<uint32_t>&&>(dns)))
+        return Decode::capacity;
     if (reply.classless)
         status = detail::classless_routes(options.routes.span(), reply);
     else

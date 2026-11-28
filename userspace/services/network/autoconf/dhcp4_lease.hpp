@@ -1,6 +1,5 @@
 #pragma once
 #include "dhcp4_wire.hpp"
-#include "../configuration/shared_array.hpp"
 
 namespace network::autoconf::dhcp4 {
 enum class LeasePhase { bound, renewing, rebinding, expired };
@@ -12,8 +11,7 @@ struct Lease {
     uint8_t prefix{};
     uint16_t mtu{};
     uint64_t renew_at{}, rebind_at{}, expires_at{}; ///< Absolute monotonic nanoseconds.
-    unsigned dns_count{};
-    uint32_t dns[dns_limit]{};
+    configuration::SharedArray<uint32_t> dns;
     configuration::SharedArray<Route> routes;
 
     LeasePhase phase(uint64_t now) const {
@@ -38,7 +36,7 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
     if (reply.message != Message::ack || !physical_unicast(reply.server) ||
         !physical_unicast(expected_address) || !reply.lifetime || !reply.has_mask ||
         (reply.address != expected_address && !(renewal && !reply.address)) ||
-        request_sent > now || now == UINT64_MAX || reply.dns_count > dns_limit)
+        request_sent > now || now == UINT64_MAX)
         return false;
 
     const unsigned prefix = __builtin_popcount(reply.mask);
@@ -53,8 +51,7 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
     lease.server = reply.server;
     lease.prefix = prefix;
     lease.mtu = reply.mtu;
-    lease.dns_count = reply.dns_count;
-    memcpy(lease.dns, reply.dns, sizeof(lease.dns));
+    lease.dns = reply.dns;
     if (reply.lifetime == UINT32_MAX) {
         lease.renew_at = lease.rebind_at = lease.expires_at = UINT64_MAX;
     } else {

@@ -51,6 +51,10 @@ fresh discovery. `ip dhcp release INTERFACE` sends a best-effort unicast RELEASE
 and withdraws the lease. Discovery stays disabled after release until a renew
 command or administrative down/up. Mutating commands require configure rights.
 An interfaces-file DHCP stanza takes no address or gateway directives.
+DNS storage follows the reassembled DHCP option bytes. The legacy native status
+returns its first page. `TU_NET_DHCP4_SHOW_DNS` reads additional pages using the
+same interface, attachment and exact configuration generation. `ip dhcp show`
+collects all pages before printing, so it cannot mix old and new leases.
 
 NIC queue group zero runs each link's client. Bootstrap broadcasts, renewals
 and releases use its protected NIC TX slots and retain ordinary completion

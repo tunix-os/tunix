@@ -11,6 +11,7 @@ SERVER = bytes.fromhex('020000000002')
 BROADCAST = b'\xff' * 6
 ADDRESS = 0x0A00020F
 PEER = 0x0A000202
+DNS_EXTRA = tuple(0xC6336401 + i for i in range(20))
 
 
 def options(data):
@@ -46,7 +47,6 @@ class Peer:
         self.events = []
         self.error = None
         self.offered = False
-        self.leased = False
 
     def reply(self, kind, xid):
         header = bytearray(240)
@@ -56,9 +56,15 @@ class Peer:
         header[28:34] = CLIENT
         header[236:240] = b'\x63\x82\x53\x63'
         tlv = bytearray([53, 1, kind])
-        for tag, address in ((54, PEER), (1, 0xffffff00), (3, PEER), (6, PEER),
+        for tag, address in ((54, PEER), (1, 0xffffff00), (3, PEER),
                              (51, 42), (58, 16), (59, 28)):
             tlv += bytes([tag, 4]) + struct.pack('!I', address)
+        dns = b''.join(struct.pack('!I', address) for address in (PEER, *DNS_EXTRA))
+        # Keep the IP datagram inside the client's advertised 576 bytes.
+        # RFC 3396 concatenates the main fragment with the overloaded file area.
+        main, file = dns[:23], dns[23:]
+        tlv += bytes([52, 1, 1, 6, len(main)]) + main
+        header[108:172] = bytes([6, len(file)]) + file + bytes([255])
         routes = bytes([0]) + struct.pack('!I', PEER)
         routes += b''.join(struct.pack('!BII', 32, 0xcb007100 + i, PEER) for i in range(24))
         # Split inside a route record to exercise concatenation as well as growth.
@@ -130,9 +136,7 @@ class Peer:
             assert not source and destination == 0xffffffff
             assert opt[54] == struct.pack('!I', PEER) and opt[50] == struct.pack('!I', ADDRESS)
             self.events.append('request')
-            if not self.leased:
-                self.leased = True
-                return [self.reply(5, xid)]
+            return [self.reply(5, xid)]
         elif kind == 3:
             assert source == ADDRESS and 50 not in opt and 54 not in opt
             assert data[12:16] == struct.pack('!I', ADDRESS)

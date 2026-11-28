@@ -165,8 +165,13 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
                 return text
         raise RuntimeError(f'DHCP never reached {state}: {text}')
     if lease_peer:
-        first = wait_dhcp('bound', '10.0.2.15/24')
+        try:
+            first = wait_dhcp('bound', '10.0.2.15/24')
+        except RuntimeError as error:
+            raise RuntimeError(f'{error}; DHCP peer events={lease_peer.events}, error={lease_peer.error}') from error
         assert 'mtu 1400' in first and 'dns 10.0.2.2' in first, first
+        for i in range(1, 21):
+            assert f'dns 198.51.100.{i}\n' in first.replace('\r', ''), first
         routes = command('ip route show')
         for i in range(24):
             assert f'203.0.113.{i}/32 via 10.0.2.2 dev en525400123456' in routes, routes
@@ -183,7 +188,7 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
         assert events.count('probe') == 3 and events.count('announcement') == 2, events
         for expected in ('discover', 'request', 'dns', 'syn', 'renew', 'rebind'):
             assert expected in events, events
-        print('PASS: DHCP short lease, 24 classless routes, learned DNS, renew/rebind and TCP expiry', flush=True)
+        print('PASS: DHCP short lease, 24 classless routes, 21 learned DNS servers, renew/rebind and TCP expiry', flush=True)
         return
     if dhcp:
         command('ifquery en525400123456', 'inet dhcp')

@@ -160,18 +160,58 @@ int dhcp_command(int argc, char** argv) {
     message.dhcp4.operation = op;
     message.dhcp4.interface_id = id;
     message.dhcp4.attachment = attachment;
-    const int result = tunix_network_management(fd, &message);
-    close(fd);
-    if (result) {
+    if (tunix_network_management(fd, &message)) {
         perror("ip dhcp");
+        close(fd);
         return 1;
     }
     const auto& d = message.dhcp4;
     constexpr const char* states[]{"disabled",   "discovering", "requesting",  "probing",
                                    "publishing", "bound",       "renewing",    "rebinding",
                                    "declining",  "releasing",   "withdrawing", "cooling"};
-    if (d.state >= sizeof(states) / sizeof(states[0]) || d.dns_count > 8)
+    constexpr size_t page_size = sizeof(d.dns) / sizeof(d.dns[0]);
+    if (d.state >= sizeof(states) / sizeof(states[0]) || d.dns_count > page_size) {
+        close(fd);
         return 1;
+    }
+    Buffer<uint32_t> dns;
+    for (unsigned i = 0; i < d.dns_count; ++i)
+        if (!dns.append(d.dns[i])) {
+            close(fd);
+            return 1;
+        }
+    if (op == TU_NET_DHCP4_SHOW && d.dns_count == page_size) {
+        uint64_t cursor = page_size;
+        while (cursor) {
+            tunix_net_message next{};
+            next.version = TUNIX_NET_VERSION;
+            next.size = sizeof(next);
+            next.operation = TU_NET_DHCP4;
+            next.generation = message.generation;
+            next.cursor = cursor;
+            next.dhcp4.interface_id = id;
+            next.dhcp4.attachment = attachment;
+            next.dhcp4.operation = TU_NET_DHCP4_SHOW_DNS;
+            if (tunix_network_management(fd, &next)) {
+                perror("ip dhcp: DNS page");
+                close(fd);
+                return 1;
+            }
+            if (next.dhcp4.dns_count > page_size ||
+                (next.cursor && (next.dhcp4.dns_count != page_size ||
+                                 next.cursor != cursor + page_size))) {
+                close(fd);
+                return 1;
+            }
+            for (unsigned i = 0; i < next.dhcp4.dns_count; ++i)
+                if (!dns.append(next.dhcp4.dns[i])) {
+                    close(fd);
+                    return 1;
+                }
+            cursor = next.cursor;
+        }
+    }
+    close(fd);
     printf("%s: %s", argv[1], states[d.state]);
     if (d.address) {
         printf(" address ");
@@ -181,9 +221,9 @@ int dhcp_command(int argc, char** argv) {
         printf(" mtu %u expires_ns %llu", d.mtu, (unsigned long long)d.expires_at);
     }
     putchar('\n');
-    for (unsigned i = 0; i < d.dns_count; ++i) {
+    for (auto address : dns) {
         printf("dns ");
-        print_ip(d.dns[i]);
+        print_ip(address);
         putchar('\n');
     }
     return 0;

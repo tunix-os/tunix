@@ -120,9 +120,9 @@ failure as well as successful growth, including removal while DMA is outstanding
 - Linux tracks metadata writeback dependencies on each inode's mapping. Tunix
   tracks coalesced physical ranges with demand-allocated index nodes. A wide
   dependency set can stay inode-scoped. [Linux buffer dependencies](https://github.com/torvalds/linux/blob/v6.12/fs/buffer.c)
-- DHCPv4 router and classless route lists follow validated option bytes. One
-  immutable lease vector survives owner handoff and is retired at lease expiry.
-  The DHCP parser and status ABI still bound each lease's DNS server list.
+- DHCPv4 router, classless route and DNS lists follow validated option bytes.
+  Immutable lease vectors survive owner handoff and retire at lease expiry.
+  DNS observation pages through the entire list at an exact generation.
   [dhcpcd's DHCPv4 option and route handling](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp.c)
 - DHCPv6 IA_NA bindings and DAD conflicts allocate from the validated address
   records. Leases share immutable vectors, and outbound admission follows the

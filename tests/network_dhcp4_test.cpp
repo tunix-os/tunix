@@ -116,7 +116,7 @@ void overloaded_reply() {
     assert(packet.decode(reply) == Decode::okay);
     assert(reply.message == Message::ack && reply.server == server && reply.address == address);
     assert(reply.lifetime == 80 && reply.has_mask && reply.mask == 0xffffff00);
-    assert(reply.dns_count == 2 && reply.dns[0] == 0xc0000235 && reply.dns[1] == 0xc6336435);
+    assert(reply.dns.size() == 2 && reply.dns[0] == 0xc0000235 && reply.dns[1] == 0xc6336435);
     assert(reply.classless && !reply.routers.count && reply.routes.count == 2);
     assert(reply.routes[0].prefix == 0 && reply.routes[0].gateway == server);
     assert(reply.routes[1].prefix == 25 && reply.routes[1].network == 0xcb007180 &&
@@ -168,11 +168,31 @@ void rejected_replies() {
     assert(p.decode(reply) == Decode::malformed);
 
     p = ack_header();
-    uint8_t oversized_dns[39]{6, 36};
-    oversized_dns[38] = 255;
-    p.append(oversized_dns);
-    assert(p.decode(reply) == Decode::capacity);
+    const uint8_t invalid_dns_address[]{6, 4, 224, 0, 0, 53, 255};
+    p.append(invalid_dns_address);
+    assert(p.decode(reply) == Decode::malformed);
     assert(reply.message == Message::nak);
+}
+
+void wide_dns_options() {
+    auto packet = ack_header();
+    constexpr unsigned count = 23;
+    uint8_t encoded[count * 4]{};
+    for (unsigned i = 0; i < count; ++i)
+        write32(encoded + i * 4, 0xc6336401 + i);
+    uint8_t first[23]{6, 21}, second[sizeof(encoded) - 21 + 3]{6, sizeof(encoded) - 21};
+    memcpy(first + 2, encoded, 21);
+    memcpy(second + 2, encoded + 21, sizeof(encoded) - 21);
+    second[sizeof(second) - 1] = 255;
+    packet.append(first);
+    packet.append(second);
+    Lease lease;
+    {
+        Reply reply;
+        assert(packet.decode(reply) == Decode::okay && reply.dns.size() == count);
+        assert(make_lease(reply, address, false, 0, 0, lease));
+    }
+    assert(lease.dns.size() == count && lease.dns[count - 1] == 0xc6336401 + count - 1);
 }
 
 void wide_route_options() {
@@ -397,6 +417,7 @@ void client_lifecycle(bool conflict) {
 extern "C" int tunix_network_dhcp4_test() {
     request_fields();
     overloaded_reply();
+    wide_dns_options();
     rejected_replies();
     wide_route_options();
     leases();

@@ -1113,7 +1113,8 @@ long management_request(int descriptor, uintptr_t address) {
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
         (input->operation == TU_NET_TUNING && input->tuning.operation == TU_SYSCTL_WRITE) ||
         (input->operation == TU_NET_RESOLVER && input->resolver.operation != 0) ||
-        (input->operation == TU_NET_DHCP4 && input->dhcp4.operation != TU_NET_DHCP4_SHOW) ||
+        (input->operation == TU_NET_DHCP4 && input->dhcp4.operation != TU_NET_DHCP4_SHOW &&
+         input->dhcp4.operation != TU_NET_DHCP4_SHOW_DNS) ||
         (input->operation == TU_NET_IPV6 && input->ipv6.operation != TU_NET_IPV6_SHOW) ||
         (input->operation == TU_NET_RESOLVER6 && input->resolver6.policy.operation != 0);
     vfs::File* file = nullptr;

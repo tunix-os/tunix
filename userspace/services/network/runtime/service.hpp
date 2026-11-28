@@ -783,8 +783,8 @@ class Runtime {
                     const auto& lease = runtime.leases_[attachment.interface - 2];
                     bool allowed = lease.address == server.learned_source;
                     bool listed = false;
-                    for (unsigned i = 0; i < lease.dns_count; ++i)
-                        listed |= lease.dns[i] == server.address;
+                    for (auto address : lease.dns)
+                        listed |= address == server.address;
                     if (!allowed || !listed ||
                         lease.phase(nic::Client::now()) == dhcp4::LeasePhase::expired)
                         return false;
@@ -2466,13 +2466,13 @@ class Runtime {
             configuration::Buffer<resolver::Server> learned;
             size_t preference_count = 0;
             for (unsigned i = 0; i < count_; ++i)
-                if (leases[i].dns_count > preference_count)
-                    preference_count = leases[i].dns_count;
+                if (leases[i].dns.size() > preference_count)
+                    preference_count = leases[i].dns.size();
             // Interleave links while retaining each server's preference order.
             for (size_t n = 0; n < preference_count && okay; ++n)
                 for (unsigned i = 0; i < count_; ++i) {
                     const auto& lease = leases[i];
-                    if (!lease.address || lease.expires_at <= now || n >= lease.dns_count)
+                    if (!lease.address || lease.expires_at <= now || n >= lease.dns.size())
                         continue;
                     const auto* link = base.link(i + 2);
                     if (!learned.append({lease.dns[n], 53, link->interface_id,
@@ -2703,22 +2703,40 @@ class Runtime {
 
     int manage_dhcp(tunix_net_message& m, bool configure) {
         auto& d = m.dhcp4;
-        if (m.count || m.cursor || m.quiet_remaining_ns || d.operation > TU_NET_DHCP4_RELEASE ||
+        const bool dns_page = d.operation == TU_NET_DHCP4_SHOW_DNS;
+        if (m.count || (!dns_page && m.cursor) || m.quiet_remaining_ns ||
+            d.operation > TU_NET_DHCP4_SHOW_DNS ||
             d.state || d.address || d.server || d.prefix || d.mtu || d.renew_at || d.rebind_at ||
             d.expires_at || d.dns_count || d.reserved)
             return EINVAL;
         for (auto address : d.dns)
             if (address)
                 return EINVAL;
-        if (d.operation != TU_NET_DHCP4_SHOW && !configure)
+        if (d.operation != TU_NET_DHCP4_SHOW && !dns_page && !configure)
             return EPERM;
         if (d.interface_id < 2 || d.interface_id > count_ + 1)
             return ENODEV;
-        if (m.generation && m.generation != configuration_generation_)
+        if ((dns_page || m.generation) && m.generation != configuration_generation_)
             return EAGAIN;
         const unsigned i = d.interface_id - 2;
         if (d.attachment != attachments_[i].generation)
             return EAGAIN;
+        // Leases are published by this management owner. Pages and their
+        // generation cannot change between validation and copyout.
+        const auto& lease = leases_[i];
+        const auto offset = m.cursor;
+        if (offset > lease.dns.size())
+            return EINVAL;
+        constexpr unsigned dns_entries = sizeof(d.dns) / sizeof(d.dns[0]);
+        const auto remaining = lease.dns.size() - offset;
+        d.dns_count = remaining < dns_entries ? remaining : dns_entries;
+        for (unsigned n = 0; n < d.dns_count; ++n)
+            d.dns[n] = lease.dns[offset + n];
+        m.generation = configuration_generation_;
+        if (dns_page) {
+            m.cursor = remaining > dns_entries ? offset + dns_entries : 0;
+            return 0;
+        }
         configuration_phase(1);
         auto& client = workers_[0]->links[i].dhcp;
         int error = 0;
@@ -2730,7 +2748,6 @@ class Runtime {
                 error = EBUSY;
         }
         d.state = unsigned(client.state());
-        const auto& lease = leases_[i];
         d.address = lease.address;
         d.server = lease.server;
         d.prefix = lease.prefix;
@@ -2738,9 +2755,6 @@ class Runtime {
         d.renew_at = lease.renew_at;
         d.rebind_at = lease.rebind_at;
         d.expires_at = lease.expires_at;
-        d.dns_count = lease.dns_count;
-        memcpy(d.dns, lease.dns, sizeof(d.dns));
-        m.generation = configuration_generation_;
         configuration_phase(0);
         return error;
     }
