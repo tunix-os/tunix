@@ -485,7 +485,7 @@ $(BUILD_DIR)/userspace/tests/network_internet.o: tests/network_internet_test.cpp
 
 $(BUILD_DIR)/userspace/tests/network_udp.o: tests/network_udp_test.cpp $(wildcard userspace/services/network/udp/*.hpp) $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(USER_FLAGS) -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/tests/network_udp.d
 
 $(BUILD_DIR)/userspace/tests/network_tcp.o: tests/network_tcp_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) $(BUILD_DIR)/userspace/flags

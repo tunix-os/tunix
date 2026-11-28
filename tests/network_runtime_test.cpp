@@ -1,6 +1,7 @@
 #include "userspace/services/network/owner_lane.hpp"
 #include "userspace/services/network/owner_timers.hpp"
 #include "userspace/services/network/packet_pool.hpp"
+#include "userspace/services/network/packet_storage.hpp"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -11,6 +12,83 @@ using Lane = network::runtime::OwnerLane<Pool::Pin, 8>;
 using Timers = network::runtime::OwnerTimers<Lane::Record, 8>;
 
 namespace {
+void adaptive_packets() {
+    using Storage = network::runtime::PacketStorage;
+    network::ByteBudget budget(1024 * 1024);
+    unsigned wakes = 0;
+    Storage storage(budget, [](void* context) {
+        __atomic_add_fetch(static_cast<unsigned*>(context), 1, __ATOMIC_RELAXED);
+    }, &wakes);
+    assert(!budget.used());
+    Storage::Pin small[320];
+    for (unsigned i = 0; i < sizeof(small) / sizeof(*small); ++i) {
+        const auto byte = uint8_t(i);
+        small[i] = storage.create(&byte, 1);
+        assert(small[i]);
+    }
+    auto jumbo = storage.build(UINT16_MAX + 40, [](uint8_t* bytes, unsigned size) {
+        memset(bytes, 0xa5, size);
+        return true;
+    });
+    assert(jumbo && jumbo.size() == UINT16_MAX + 40 && jumbo.data()[UINT16_MAX + 39] == 0xa5);
+    assert(!storage.build(UINT16_MAX + 41, [](uint8_t*, unsigned) { return true; }));
+    const auto charged = budget.used();
+    budget.limit(charged);
+    assert(!storage.create("x", 1) && budget.used() == charged);
+
+    pthread_t remote;
+    const auto retire = [](void* value) -> void* {
+        auto* pins = static_cast<Storage::Pin*>(value);
+        for (unsigned i = 0; i < 320; i += 2) {
+            assert(pins[i].size() == 1 && pins[i].data()[0] == uint8_t(i));
+            pins[i].reset();
+        }
+        return nullptr;
+    };
+    assert(!pthread_create(&remote, nullptr, retire, small));
+    for (unsigned i = 1; i < 320; i += 2)
+        small[i].reset();
+    assert(!pthread_join(remote, nullptr) && wakes == 1 && storage.live() == 1);
+    storage.collect();
+    const auto retained = budget.used();
+    auto reused = storage.create("y", 1);
+    assert(reused && reused.data()[0] == 'y' && budget.used() == retained);
+
+    struct Drain {
+        Storage::Pin* pins;
+        unsigned complete{};
+    } drain{small};
+    budget.limit(1024 * 1024);
+    for (auto& pin : small) {
+        pin = storage.create("x", 1);
+        assert(pin);
+    }
+    const auto remote_drain = [](void* context) -> void* {
+        auto& drain = *static_cast<Drain*>(context);
+        for (unsigned i = 0; i < 320; ++i) {
+            assert(drain.pins[i].data()[0] == 'x');
+            drain.pins[i].reset();
+        }
+        __atomic_store_n(&drain.complete, 1u, __ATOMIC_RELEASE);
+        return nullptr;
+    };
+    assert(!pthread_create(&remote, nullptr, remote_drain, &drain));
+    do {
+        storage.collect();
+    } while (!__atomic_load_n(&drain.complete, __ATOMIC_ACQUIRE));
+    assert(!pthread_join(remote, nullptr) && storage.live() == 2);
+
+    budget.limit(0);
+    storage.collect();
+    assert(!storage.available() && !storage.create("z", 1));
+    assert(jumbo.data()[0] == 0xa5 && reused.data()[0] == 'y');
+    storage.close();
+    jumbo.reset();
+    reused.reset();
+    storage.collect();
+    assert(!storage.live() && !budget.used());
+}
+
 void queues() {
     network::runtime::OwnerQueue<unsigned, 4> queue(UINT64_MAX - 1);
     for (unsigned i = 0; i < 4; ++i) {
@@ -412,6 +490,7 @@ void concurrent() {
 extern "C" int tunix_network_runtime_test() {
     queues();
     packets();
+    adaptive_packets();
     returned_credit_notification();
     batched_credit_return();
     timers();

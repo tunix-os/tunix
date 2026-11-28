@@ -24,11 +24,11 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
     using Table = Bindings<16, 64, Family>;
     struct Socket {
         Binding binding{};
-        Endpoint<Pool, 16, Address> queue;
+        Endpoint<Pool, Address> queue;
         uint64_t cookie{}, sequence{}, offer{}, request{}, last_offer{}, last_request{};
         socket::Operation offered{}, last_finish{};
         uint64_t error_generation{}, offered_error_generation{};
-        unsigned last_ready{}, error{}, receive_buffer = 65536, send_buffer = 65536;
+        unsigned last_ready{}, error{}, receive_buffer = default_receive_buffer, send_buffer = 65536;
         bool published{}, internal{}; // Trusted owner-local endpoint realm.
         bool withdrawn{};
         Socket *next{}, *previous{}, *hash_next{};

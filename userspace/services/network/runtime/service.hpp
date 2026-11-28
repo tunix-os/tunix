@@ -9,6 +9,7 @@
 #include "../autoconf/dhcp4_client.hpp"
 #include "../autoconf/dhcp4_link.hpp"
 #include "../owner_matrix.hpp"
+#include "../packet_storage.hpp"
 #include "../tcp/server.hpp"
 #include "../direct/owner.hpp"
 #include "../resolver/service.hpp"
@@ -149,7 +150,8 @@ class Runtime {
     static_assert(unsigned(autoconf::dhcp6::State::disabled) == TU_NET_DHCP6_STATE_DISABLED &&
                   unsigned(autoconf::dhcp6::State::bound) == TU_NET_DHCP6_BOUND &&
                   unsigned(autoconf::dhcp6::State::cooling) == TU_NET_DHCP6_COOLING);
-    using Pool = runtime::PacketPool<128, 8192>;
+    using Pool = runtime::PacketStorage;
+    static constexpr unsigned tcp_batch_bytes = 8192;
 
     struct Output {
         uint32_t source{}, destination{};
@@ -220,6 +222,9 @@ class Runtime {
         Runtime& runtime;
         unsigned index;
         tunix::service::CompletionNotification event;
+        // Fund packet backing per worker so available bytes and wakeups are
+        // local to the same allocator. Reuse is independent of this limit.
+        ByteBudget packet_budget{internet::Frames::default_limit * 2048ull};
         Pool pool;
         PendingOutput pending[16]{};
         internet::Owner::Routes routes; // Owner-private immutable configuration snapshot.
@@ -238,7 +243,7 @@ class Runtime {
         // A NIC drain builds one same-flow handoff at a time. On the other side,
         // each segment still consumes one unit of the fair cross-owner budget.
         TcpInput incoming_tcp[16]{}, building_tcp{};
-        uint8_t building_bytes[8192];
+        uint8_t building_bytes[tcp_batch_bytes];
         unsigned building_owner{};
         tcp::HandoffBacklog<TcpInput> backlog[16];
         unsigned retained_batches{};
@@ -435,7 +440,7 @@ class Runtime {
         Worker(Runtime& r, unsigned i)
             : runtime(r), index(i),
               pool(
-                  i + 1, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
+                  packet_budget, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
               routes(r.configuration_.routes), loopback(r.configuration_.loopback),
               server(i, r.bindings_, *this, r.tokens_),
               receive_pool(
@@ -601,12 +606,12 @@ class Runtime {
 
         int send(unsigned route, Scoped6 source, Scoped6 destination, uint16_t source_port,
                  uint16_t destination_port, internet::Bytes bytes) {
-            uint8_t packet[8192];
-            const auto size = ipv6::encode_udp(source.address, destination.address, source_port,
-                                               destination_port, bytes, packet, sizeof(packet));
-            if (!size)
+            if (bytes.size > UINT16_MAX - 8 || !destination_port)
                 return EMSGSIZE;
-            auto pin = pool.create(packet, size);
+            auto pin = pool.build(bytes.size + 8, [&](uint8_t* packet, unsigned capacity) {
+                return ipv6::encode_udp(source.address, destination.address, source_port,
+                                        destination_port, bytes, packet, capacity);
+            });
             if (!pin)
                 return EAGAIN;
             Output out{};
@@ -822,12 +827,12 @@ class Runtime {
 
         int send(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
                  uint16_t destination_port, internet::Bytes bytes, bool atomic = false) {
-            uint8_t packet[8192];
-            const auto size = udp::encode(source, destination, source_port, destination_port, bytes,
-                                          packet, sizeof(packet));
-            if (!size)
+            if (bytes.size > UINT16_MAX - 20 - 8 || !destination_port)
                 return EMSGSIZE;
-            auto pin = pool.create(packet, size);
+            auto pin = pool.build(bytes.size + 8, [&](uint8_t* packet, unsigned capacity) {
+                return udp::encode(source, destination, source_port, destination_port, bytes,
+                                   packet, capacity);
+            });
             if (!pin)
                 return EAGAIN;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin), 17, route, atomic};
@@ -855,7 +860,7 @@ class Runtime {
             if (!__atomic_load_n(&runtime.tso_[route].tso[owner], __ATOMIC_ACQUIRE)) return nullptr;
             if (owner != index) {
                 // Leave room in one immutable handoff pin for all TCP options.
-                capacity = Pool::payload_capacity - 60;
+                capacity = tcp_batch_bytes - 60;
                 return runtime.stream_output_[index][owner].available() ? train_scratch : nullptr;
             }
             if (pending[index].stream.packet || !runtime.stream_output_[index][index].empty()) return nullptr;
@@ -885,7 +890,7 @@ class Runtime {
             if (!select(destination, source, selected, route) || local(destination)) return false;
             const unsigned owner = index % runtime.groups_[route];
             if (owner != index) {
-                uint8_t packet[Pool::payload_capacity];
+                uint8_t packet[tcp_batch_bytes];
                 const auto size = tcp::encode(source, destination, header, options, bytes, packet,
                                               sizeof(packet), true);
                 if (!size) return false;

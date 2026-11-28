@@ -61,6 +61,8 @@ public:
             return pool_ ? pool_->slots_[key_.slot].length : 0;
         }
 
+        size_t allocation_bytes() const { return pool_ ? sizeof(Slot) : 0; }
+
         void reset() {
             if (pool_) {
                 auto* pool = pool_;

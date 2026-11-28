@@ -3,6 +3,7 @@
 #include "userspace/services/network/udp/endpoint.hpp"
 #include "userspace/services/network/udp/delivery.hpp"
 #include "userspace/services/network/owner_queue.hpp"
+#include "userspace/services/network/packet_storage.hpp"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -96,7 +97,7 @@ using Pool = runtime::PacketPool<8, 128>;
 
 void offer_tests() {
     Pool pool(99);
-    udp::Endpoint<Pool, 2> socket(64);
+    udp::Endpoint<Pool> socket(256);
     uint8_t input[40];
     memset(input, 0x5a, sizeof(input));
     auto first = pool.create(input, sizeof(input));
@@ -105,7 +106,7 @@ void offer_tests() {
     auto second = pool.create(input, sizeof(input));
     assert(second);
     assert(!socket.receive(second, 0x0a000002, 456) && second);
-    assert(socket.resize(20) == EBUSY);
+    assert(!socket.resize(20));
     udp::Offer offer;
     assert(!socket.offer(1, 5, false, false, offer) && offer.truncated && offer.result == 5 &&
            offer.original == 40);
@@ -119,6 +120,7 @@ void offer_tests() {
     assert(!socket.offer(4, 128, false, false, offer) && offer.result == 40 && !offer.truncated);
     assert(socket.finish(4, true) && !socket.records() && !socket.bytes());
     assert(!socket.finish(4, true));
+    assert(!socket.resize(256));
     auto empty = pool.create(nullptr, 0);
     assert(empty && socket.receive(empty, 0x0a000001, 123));
     assert(socket.readable() && !socket.offer(5, 0, false, false, offer) && offer.token == 5 &&
@@ -134,6 +136,30 @@ void offer_tests() {
     socket.close();
     pool.collect();
     assert(!pool.live() && pool.available() == 8);
+}
+
+void growing_receive_queue() {
+    ByteBudget budget(1024 * 1024);
+    runtime::PacketStorage pool(budget);
+    udp::Endpoint<runtime::PacketStorage> socket;
+    for (unsigned i = 1; i <= 96; ++i) {
+        auto pin = pool.create(nullptr, 0);
+        assert(pin && socket.receive(pin, 0x7f000001, i) && !pin);
+    }
+    assert(socket.records() == 96 && !socket.bytes());
+    assert(!socket.resize(1));
+    auto empty = pool.create(nullptr, 0);
+    assert(empty && !socket.receive(empty, 0x7f000001, 97) && empty);
+    for (unsigned i = 1; i <= 96; ++i) {
+        udp::Offer offer;
+        assert(!socket.offer(i, 0, false, false, offer) && offer.port == i && !offer.original);
+        assert(socket.finish(i, true));
+    }
+    assert(!socket.records() && !socket.readable());
+    empty.reset();
+    pool.close();
+    pool.collect();
+    assert(!budget.used());
 }
 
 void routed_delivery() {
@@ -230,6 +256,7 @@ extern "C" int tunix_network_udp_test() {
     binding_tests();
     routed_delivery();
     offer_tests();
+    growing_receive_queue();
     concurrent_bind();
     puts("network UDP: wire, bind shards and receive offers passed");
     return 0;

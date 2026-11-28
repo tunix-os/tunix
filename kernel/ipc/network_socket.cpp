@@ -1375,9 +1375,18 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     if (!storage.message)
         return -TU_ENOMEM;
     auto& m = *storage.message;
-    if (command != unsigned(wire::Control::next) &&
-        !user::copy_from(*process.space, &m, address, sizeof(m)))
-        return -TU_EFAULT;
+    constexpr auto header_bytes = offsetof(wire::Message, data);
+    if (command != unsigned(wire::Control::next)) {
+        // The header is the authority for the used prefix. Keep it in this
+        // snapshot while copying payload from the provider outside the lock.
+        if (address > UINTPTR_MAX - header_bytes ||
+            !user::copy_from(*process.space, &m, address, header_bytes))
+            return -TU_EFAULT;
+        const auto bytes = m.reply.payload_bytes;
+        if (bytes && bytes <= wire::maximum_payload &&
+            !user::copy_from(*process.space, m.data, address + header_bytes, bytes))
+            return -TU_EFAULT;
+    }
     if (command == unsigned(wire::Control::next)) {
         bool have_message = false;
         {
@@ -1407,7 +1416,10 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 }
             }
             if (!have_message && found) {
-                m = found->message;
+                const auto bytes = found->message.request.payload_bytes;
+                if (bytes > wire::maximum_payload)
+                    debug::panic("network", "copied RPC request exceeds message backing");
+                x86::copy_ram(&m, &found->message, header_bytes + bytes);
                 found->fetched = true;
                 current->rpc_head = found->queue_next;
                 if (!current->rpc_head)
@@ -1420,7 +1432,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         }
         if (!have_message)
             return -TU_EAGAIN;
-        if (!user::copy_to(*process.space, address, &m, sizeof(m))) {
+        if (!user::copy_to(*process.space, address, &m, header_bytes + m.request.payload_bytes)) {
             disconnect_provider(process.incarnation);
             return -TU_EFAULT;
         }

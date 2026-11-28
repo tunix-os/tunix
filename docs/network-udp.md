@@ -110,12 +110,19 @@ Private N1 packet pins cross those lanes; mutable endpoint pointers do not. Each
 NIC's Internet owner and transport remain single-threaded. Close/reconnect races
 therefore invalidate value hints rather than leaving dangling socket pointers.
 
-The initial profile limits UDP payloads to 8164 bytes, each receive queue to 16
-records and configurable bytes (default 64 KiB, maximum 1 MiB), and each owner
-pool to 128 packets of 8192 bytes. Output acceptance means a complete datagram
-was retained, not that it reached the wire. Queue/pool pressure removes writable
-readiness and is retried without transmitting a partial datagram. IP fragmentation
-and protected NIC completion retain their existing ownership rules.
+The copied broker currently bounds application payloads to 8,164 bytes for
+IPv4 and 8,160 for IPv6. It copies only the declared payload prefix.
+UDP receive queues allocate record blocks with demand and charge packet backing
+and record bytes, including for empty datagrams. The receive buffer defaults to
+212,992 bytes. Reducing it preserves queued data and applies the new budget to
+later arrivals. Owner packet allocators fund size classes independently of the
+socket budget and reclaim backing after remote pins retire.
+[Linux UDP queue accounting](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c#L1412-L1480)
+
+Output acceptance means the service retained a complete datagram for transmission.
+Queue and packet pressure can remove writable readiness. A retry submits the
+entire datagram. IP fragmentation and protected NIC completion preserve ownership
+after admission.
 
 Read shutdown releases queued input after any outstanding offer resolves and
 remains readable for EOF. Write shutdown removes writability. Shutdown joins all
@@ -130,7 +137,7 @@ interface and DNS policy. The controlled multi-NIC fixture configures
 10.0.11.1/24 and 10.0.12.1/24, plus local 127/8 delivery, with no default route.
 See [normal deployment and configuration](network-configuration.md). Multicast/broadcast, UDP-Lite,
 checksum offload, ancillary IP controls and receive error queues are not provided.
-Pool/record bounds are profile limits rather than Internet ABI constants.
+Explicit UDP send and receive buffer settings currently accept up to 1 MiB.
 
 An uncertain transport or retirement failure stops this initial network provider,
 so all descriptions in its context fail rather than pretending unaffected socket

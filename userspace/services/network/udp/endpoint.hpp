@@ -2,6 +2,8 @@
 #include "wire.hpp"
 #include "../packet_pool.hpp"
 #include <errno.h>
+#include <new>
+#include <stdlib.h>
 
 namespace network::udp {
 /** A borrowed receive view remains valid only until ACK/cancel/release. The
@@ -16,33 +18,47 @@ template <class Address = uint32_t> struct BasicOffer {
     bool truncated{};
 };
 
-/** Owner-confined UDP receive queue. Pins use the existing N1 packet pool;
- * remote final releases defer recycling to the allocating owner. Socket buffers
- * bound both bytes and records, including zero-byte messages. An outstanding
- * offer reserves the head; failed copies cancel without consuming it. */
 using Offer = BasicOffer<>;
+inline constexpr size_t default_receive_buffer = 212992;
 
-template <class Pool, unsigned Records = 16, class Address = uint32_t> class Endpoint {
+/** Owner-confined FIFO. Socket admission accounts packet backing and queue
+ * records, including empty packets. An outstanding offer reserves the first
+ * pin; a failed copy can cancel without consuming it. */
+template <class Pool, class Address = uint32_t> class Endpoint {
     using Offer = BasicOffer<Address>;
-    static_assert(Records);
+    static constexpr unsigned block_records = 16;
 
     struct Message {
         typename Pool::Pin pin;
         Address address{};
         uint16_t port{};
-    } queue_[Records];
+    };
 
-    unsigned head_{}, count_{};
-    size_t bytes_{}, limit_{};
+    struct Block {
+        Block* next{};
+        Message records[block_records];
+    };
+
+    Block *head_{}, *tail_{};
+    unsigned read_{}, write_{};
+    size_t count_{}, bytes_{}, charged_{}, limit_{};
     uint64_t token_{};
     bool peek_{}, read_closed_{}, write_closed_{};
 
     void consume() {
-        auto& message = queue_[head_];
+        auto& message = head_->records[read_++];
         bytes_ -= message.pin.size();
+        charged_ -= message.pin.allocation_bytes() + sizeof(Message);
         message.pin.reset();
-        head_ = (head_ + 1) % Records;
-        --count_;
+        if (!--count_) {
+            read_ = write_ = 0; // Keep one warm block until close.
+        } else if (read_ == block_records) {
+            auto* drained = head_;
+            head_ = drained->next;
+            read_ = 0;
+            drained->~Block();
+            free(drained);
+        }
     }
 
     void discard_unoffered() {
@@ -53,7 +69,7 @@ template <class Pool, unsigned Records = 16, class Address = uint32_t> class End
     }
 
 public:
-    explicit Endpoint(size_t limit = 65536) : limit_(limit) {}
+    explicit Endpoint(size_t limit = default_receive_buffer) : limit_(limit) {}
 
     Endpoint(const Endpoint&) = delete;
     Endpoint& operator=(const Endpoint&) = delete;
@@ -62,14 +78,26 @@ public:
         close();
     }
 
-    /** Failure retains caller ownership. No allocation or synchronization. */
+    /** Append only after admission and storage succeed. Failure leaves the pin
+     * with the caller. The owner serializes this with offers and retirement. */
     bool receive(typename Pool::Pin& pin, Address address, uint16_t port) {
-        if (!pin || read_closed_ || count_ == Records || pin.size() > limit_ - bytes_)
+        const auto charge = pin.allocation_bytes() + sizeof(Message);
+        if (!pin || read_closed_ || charged_ > limit_ || charge > limit_ - charged_)
             return false;
-        auto& message = queue_[(head_ + count_) % Records];
+        if (!tail_ || write_ == block_records) {
+            auto* memory = malloc(sizeof(Block));
+            if (!memory)
+                return false;
+            auto* block = new (memory) Block{};
+            (tail_ ? tail_->next : head_) = block;
+            tail_ = block;
+            write_ = 0;
+        }
+        auto& message = tail_->records[write_++];
         message.address = address;
         message.port = port;
         bytes_ += pin.size();
+        charged_ += charge;
         message.pin = static_cast<typename Pool::Pin&&>(pin);
         ++count_;
         return true;
@@ -87,7 +115,7 @@ public:
             }
             return EAGAIN;
         }
-        const auto& message = queue_[head_];
+        const auto& message = head_->records[read_];
         const auto original = message.pin.size();
         const auto copied = original < capacity ? original : capacity;
         token_ = token;
@@ -116,8 +144,6 @@ public:
     }
 
     int resize(size_t bytes) {
-        if (bytes < bytes_)
-            return EBUSY;
         if (!bytes || bytes > 1024 * 1024)
             return EINVAL;
         limit_ = bytes;
@@ -137,6 +163,11 @@ public:
         token_ = 0;
         read_closed_ = write_closed_ = true;
         discard_unoffered();
+        if (head_) {
+            head_->~Block();
+            free(head_);
+            head_ = tail_ = nullptr;
+        }
     }
 
     bool readable() const {
@@ -151,7 +182,7 @@ public:
         return token_ != 0;
     }
 
-    unsigned records() const {
+    size_t records() const {
         return count_;
     }
 

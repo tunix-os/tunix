@@ -153,6 +153,6 @@ struct Message {
     uint64_t state_endpoint{}; ///< Nonrecycled provider endpoint for independent state updates.
     uint64_t state_sequence{}; ///< Owner-monotonic order across replies and state updates.
     uint64_t reserved{};       ///< Must be zero; changes require an ABI review.
-    uint8_t data[maximum_payload]{};
+    uint8_t data[maximum_payload]{}; ///< Only the declared request or reply prefix is transferred.
 };
 }
