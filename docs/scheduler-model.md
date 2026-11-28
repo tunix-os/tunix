@@ -475,8 +475,12 @@ reuses that storage under the domain lock. Singleton domains use the disjoint
 closed form and need no flow workspace.
 
 An intrusive list tracks task membership and a rotating list tracks migratable
-tasks. The experimental policy still represents CPU membership with 64 bits. CPU-local scheduling uses the machine-wide, runtime-sized
-affinity bitmap described in [thread affinity](thread-affinity.md).
+tasks. Each domain assigns dense local CPU ordinals from discovered LLC
+membership. Selection and rate workspaces follow the domain width and affinity
+masks can span multiple words. An iterative augmenting-path search uses one
+queue entry per CPU and stops when every dispatch slot is filled. Thread
+affinity and reschedule notifications still use machine-wide identities at
+the adapter boundary. See [thread affinity](thread-affinity.md).
 
 ### Coherent service and asynchronous ownership
 

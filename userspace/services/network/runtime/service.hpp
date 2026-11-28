@@ -1,6 +1,9 @@
 #pragma once
 #include "../tcp/handoff.hpp"
 #include "../../benchmark_wait.hpp"
+#if TUNIX_NETWORK_BENCHMARK
+#include "../../benchmark_cpu.hpp"
+#endif
 #include "../udp/server.hpp"
 #include "work_schedule.hpp"
 #include "../management/configuration.hpp"
@@ -1760,34 +1763,16 @@ class Runtime {
         }
 
         void run() {
-            unsigned low, high, cpu;
+            unsigned cpu;
 #if TUNIX_NETWORK_BENCHMARK
             // Logical socket ownership is independent of CPU identity. Only
             // controlled benchmarks narrow affinity; normal workers migrate.
-            unsigned ordinal = index % unsigned(CPU_COUNT(&runtime.allowed_));
-            unsigned selected = 0;
-            for (; selected < CPU_SETSIZE; ++selected) {
-                if (!CPU_ISSET(selected, &runtime.allowed_))
-                    continue;
-                if (!ordinal)
-                    break;
-                --ordinal;
-            }
-            cpu_set_t mask{};
-            CPU_SET(selected, &mask);
-            if (pthread_setaffinity_np(pthread_self(), sizeof(mask), &mask))
+            if (!service_benchmark::pin_worker(index, cpu))
                 fatal();
-            for (unsigned attempt = 0;; ++attempt) {
-                asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
-                if (cpu == selected)
-                    break;
-                if (attempt == 1000)
-                    fatal();
-                sched_yield();
-            }
             const char* placement = "placement verified";
 #else
             // Snapshot for startup diagnostics; subsequent migration is normal.
+            unsigned low, high;
             asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(cpu) : : "memory");
             const char* placement = "scheduler-managed";
 #endif
@@ -2266,7 +2251,6 @@ class Runtime {
     const socket::OwnerLayout layout_;
     const unsigned count_;
     unsigned worker_count_;
-    cpu_set_t allowed_{};
     StartupArray<unsigned> groups_;
     struct QueueFeatures { StartupArray<bool> tso; };
     StartupArray<QueueFeatures> tso_; // Negotiated per NIC queue and published to packet owners.
@@ -3434,8 +3418,7 @@ public:
             !attachments_.initialize(count_) || !macs_.initialize(count_) ||
             !configuration6_.initialize(count_) || !leases_.initialize(count_) ||
             !proposed_leases_.initialize(count_) || !leases6_.initialize(count_) ||
-            !dhcp_epochs_.initialize(count_) ||
-            pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) || !CPU_COUNT(&allowed_))
+            !dhcp_epochs_.initialize(count_))
             _exit(1);
         // Snapshot real negotiated hardware groups before workers become visible.
         // This temporary connection is retired completely before group zero is

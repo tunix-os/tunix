@@ -7,7 +7,7 @@ using namespace kernel::sched;
 
 void ownership() {
     auto p = std::make_unique<SharedPolicy>();
-    assert(p->configure(3));
+    assert(p->configure(2));
     SharedTask a, b, c;
     assert(a.initialize(1, 1, 1000) && b.initialize(2, 1, 1000) && c.initialize(3, 1, 1000));
     assert(p->admit(a, 0, 3) && p->admit(b, 0, 1) && p->admit(c, 0, 3));
@@ -37,9 +37,9 @@ void ownership() {
     assert(second->lag() == debt && second->remaining() == remaining && debt <= 0);
     assert(p->publish(*second, 100000, second->allowed()));
     auto destination = std::make_unique<SharedPolicy>();
-    assert(destination->configure(4));
+    assert(destination->configure(1));
     assert(p->extract(*second, 100000));
-    assert(destination->admit(*second, 100000, 4));
+    assert(destination->admit(*second, 100000, 1));
     assert(second->lag() == debt && second->remaining() == remaining);
     assert(!p->observe(0, 99999, decision, 50));
 }
@@ -61,7 +61,7 @@ void sole_runner() {
 
 void weighted_service() {
     auto p = std::make_unique<SharedPolicy>();
-    assert(p->configure(3));
+    assert(p->configure(2));
     SharedTask tasks[3];
     const unsigned weights[] = {1, 2, 5};
     for (unsigned i = 0; i < 3; ++i)
@@ -111,7 +111,7 @@ void event_selection() {
 
 void interleaved_slots() {
     auto p = std::make_unique<SharedPolicy>();
-    assert(p->configure(15));
+    assert(p->configure(4));
     SharedTask tasks[16];
     for (unsigned i = 0; i < 16; ++i)
         assert(tasks[i].initialize(i + 1, i + 1, 1000) && p->admit(tasks[i], 0, 15));
@@ -148,7 +148,7 @@ void interleaved_slots() {
 
 void affinity_notifications() {
     auto p = std::make_unique<SharedPolicy>();
-    assert(p->configure(3));
+    assert(p->configure(2));
     SharedTask tasks[3];
     for (unsigned i = 0; i < 3; ++i)
         assert(tasks[i].initialize(i + 1, 1024, 5000000) && p->admit(tasks[i], 0, 3));
@@ -167,7 +167,7 @@ void affinity_notifications() {
 
 void dispatch_commitment() {
     auto p = std::make_unique<SharedPolicy>();
-    assert(p->configure(3));
+    assert(p->configure(2));
     SharedTask a, b, waiter, arrival;
     assert(a.initialize(1, 1024, 5000000) && p->admit(a, 0, 1));
     assert(b.initialize(2, 1024, 5000000) && p->admit(b, 0, 2));
@@ -202,7 +202,7 @@ void full_admission() {
     SharedRates::Workspace scratch;
     assert(scratch.prepare(32, capacity));
     p->provide(scratch);
-    assert(p->configure(UINT32_MAX));
+    assert(p->configure(32));
     SharedTask tasks[capacity], overflow;
     for (unsigned i = 0; i < capacity; ++i)
         assert(tasks[i].initialize(i + 1, 1024, 5000000) && p->admit(tasks[i], 0, UINT32_MAX));
@@ -221,6 +221,37 @@ void full_admission() {
     assert(!p->owned());
 }
 
+void wide_domain() {
+    constexpr unsigned cpus = 72;
+    auto policy = std::make_unique<SharedPolicy>();
+    SharedRates::Workspace workspace;
+    assert(workspace.prepare(cpus, cpus));
+    policy->provide(workspace);
+    assert(policy->configure(cpus));
+    SharedTask flex, restricted;
+    const uint64_t both[] = {1, uint64_t(1) << (70 - 64)};
+    const uint64_t low[] = {1, 0};
+    assert(flex.initialize(1, 1024, 1000, cpus));
+    assert(restricted.initialize(2, 1024, 1000, cpus));
+    assert(policy->admit(flex, 0, {both, 2}));
+    assert(policy->admit(restricted, 0, {low, 2}));
+    assert(policy->claimable(70) && policy->take_notification(70));
+    SharedTask* selected;
+    assert(policy->begin(70, 0, 0, selected) && selected == &flex);
+    assert(policy->begin(0, 0, 0, selected) && selected == &restricted);
+    assert(!policy->begin(72, 0, 0, selected));
+    SharedDecision event;
+    const uint64_t high[] = {0, uint64_t(1) << (71 - 64)};
+    assert(policy->affinity(flex, 100, {high, 2}));
+    assert(policy->observe(70, 100, event, 50) && event.preempt);
+    assert(policy->stop(70, 100, SharedStop::ready));
+    assert(policy->publish(flex, 100, {high, 2}));
+    assert(policy->begin(71, 100, 0, selected) && selected == &flex);
+    assert(policy->stop(71, 100, SharedStop::retired));
+    assert(policy->stop(0, 100, SharedStop::retired));
+    assert(!policy->owned());
+}
+
 int main() {
     ownership();
     sole_runner();
@@ -230,6 +261,7 @@ int main() {
     full_admission();
     affinity_notifications();
     dispatch_commitment();
+    wide_domain();
     puts(
         "Shared policy: coherent charging, exclusive/off-stack claims, debt, migration, weighted service and interleavings passed");
 }

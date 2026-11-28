@@ -28,9 +28,10 @@ bool SharedRates::Workspace::prepare(unsigned cpus, unsigned tasks) {
         if (sets < rows)
             rows = sets;
     }
+    const size_t words = 1 + (size_t(cpus) - 1) / 64;
     Workspace prepared;
     if (rows + cpus + 2 > INT32_MAX || !prepared.members.allocate(tasks) ||
-        !prepared.weights.allocate(tasks) || !prepared.masks.allocate(tasks) ||
+        !prepared.weights.allocate(tasks) || !prepared.masks.allocate(size_t(tasks) * words) ||
         !prepared.rates.allocate(tasks) || !prepared.order.allocate(tasks) ||
         !prepared.groups.allocate(rows) || !prepared.processors.allocate(cpus) ||
         !prepared.vertices.allocate(rows + cpus + 2) || !prepared.flow.allocate(rows * cpus))

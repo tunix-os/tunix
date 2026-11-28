@@ -241,10 +241,6 @@ private:
 #endif
 };
 
-[[maybe_unused]] uint64_t online_mask() {
-    return x86::cpu_bits(smp::online_count());
-}
-
 // Coalesce remote reschedule IPIs until the target handles one. Queue
 // publication precedes the kick, so a waking CPU can observe runnable work.
 void kick(x86::CpuId cpu) {
@@ -960,8 +956,11 @@ Thread* create(Function function, void* context, x86::CpuId cpu) {
 
 size_t admission_cost() {
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
-    return sizeof(Thread) + secondary_schedulers.size / 64 * (2 * sizeof(uint64_t)) +
-           (24 + state_pages + 3) * 4096;
+    size_t affinity_bytes = secondary_schedulers.size / 64 * (2 * sizeof(uint64_t));
+#if TUNIX_SCHED_SHARED
+    affinity_bytes += (largest_shared_domain - 1) / 64 * sizeof(uint64_t);
+#endif
+    return sizeof(Thread) + affinity_bytes + (24 + state_pages + 3) * 4096;
 }
 
 // Reserve admission before preparing object storage, stacks and state.
@@ -999,13 +998,14 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     auto& t = *result;
     t.state = State::constructing;
     t.identity = {charge.identity()};
+    bool scheduling_ready = true;
 #if TUNIX_SCHED_EEVDF
     fair_check(t.fair.initialize(t.identity.value, 1024, tuning::get(tuning::scheduler_request)));
 #elif TUNIX_SCHED_SHARED
     t.shared.thread = &t;
-    shared_check(t.shared.initialize(t.identity.value, 1024, 5000000));
+    scheduling_ready = t.shared.initialize(t.identity.value, 1024, 5000000, largest_shared_domain);
 #endif
-    if (t.affinity.configure(secondary_schedulers.size + 1) &&
+    if (scheduling_ready && t.affinity.configure(secondary_schedulers.size + 1) &&
         t.affinity_restore.configure(secondary_schedulers.size + 1) && !fail(2))
         t.allocation = memory::allocate_pages(16, true);
     if (t.allocation.base && !fail(3))
@@ -1940,44 +1940,51 @@ void diagnose_scheduler() {
     struct Sample {
         uint64_t id, state, cpu, allowed, rate, remaining, debt, lag;
     };
+    struct Slot {
+        uint64_t cpu, running, selected;
+    };
     OwnedArray<Sample> samples;
-    if (!samples.allocate(task_resource::limits().threads)) {
-        KLOG(error, "sched-dump", "unable to allocate task snapshot");
+    OwnedArray<Slot> slots;
+    if (!samples.allocate(task_resource::limits().threads) || !slots.allocate(smp::online_count())) {
+        KLOG(error, "sched-dump", "unable to allocate scheduler snapshot");
         return;
     }
 
-    uint64_t running[x86::max_cpus], selected[x86::max_cpus];
     for (unsigned leader = 0; leader < smp::online_count(); ++leader) {
         if (shared_index(leader) != leader)
             continue;
-        unsigned count = 0;
-        uint64_t cpus;
+        unsigned count = 0, cpus;
         {
-            SharedGuard guard(shared_domains[leader]);
-            const auto& policy = shared_domains[leader].policy;
+            auto& domain = shared_domains[leader];
+            SharedGuard guard(domain);
+            const auto& policy = domain.policy;
             cpus = policy.cpus();
-            for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu) {
-                const auto* r = policy.running(cpu);
-                const auto* s = policy.selected(cpu);
-                running[cpu] = r ? r->identity() : 0;
-                selected[cpu] = s ? s->identity() : 0;
+            const auto words = 1 + (cpus - 1) / 64;
+            for (unsigned slot = 0; slot < cpus; ++slot) {
+                const auto* running = policy.running(slot);
+                const auto* selected = policy.selected(slot);
+                slots[slot] = {domain.global(slot), running ? running->identity() : 0,
+                               selected ? selected->identity() : 0};
             }
             for (auto* t = policy.first_member(); t; t = t->next_member()) {
                 const auto lag = t->lag() / sched::SharedPolicy::scale;
+                unsigned allowed = 0;
+                for (unsigned word = 0; word < words; ++word)
+                    allowed += __builtin_popcountll(t->allowed(word));
+                const auto cpu = t->cpu() < cpus ? domain.global(t->cpu()) : UINT32_MAX;
                 samples[count++] = {
-                    t->identity(), uint64_t(t->state()), t->cpu(), t->allowed(),
-                    t->rate(),     t->remaining(),       lag < 0,  uint64_t(lag < 0 ? -lag : lag)};
+                    t->identity(), uint64_t(t->state()), cpu, allowed,
+                    t->rate(),     t->remaining(),       lag < 0, uint64_t(lag < 0 ? -lag : lag)};
             }
         }
-        for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu)
-            if (cpus & (1ull << cpu))
-                KLOG(error, "sched-dump", "CPU=%u running=%u selected=%u", uint64_t(cpu),
-                     running[cpu], selected[cpu]);
+        for (unsigned i = 0; i < cpus; ++i)
+            KLOG(error, "sched-dump", "CPU=%u running=%u selected=%u", slots[i].cpu,
+                 slots[i].running, slots[i].selected);
         for (unsigned i = 0; i < count; ++i) {
             const auto& t = samples[i];
             KLOG(error, "sched-dump",
-                 "id=%u state=%u cpu=%u allowed=%x rate=%u remaining=%u debt=%u lag-ns=%u", t.id,
-                 t.state, t.cpu, t.allowed, t.rate, t.remaining, t.debt, t.lag);
+                 "id=%u state=%u cpu=%u allowed-cpus=%u rate=%u remaining=%u debt=%u lag-ns=%u",
+                 t.id, t.state, t.cpu, t.allowed, t.rate, t.remaining, t.debt, t.lag);
         }
     }
 #endif

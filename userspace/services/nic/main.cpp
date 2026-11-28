@@ -21,6 +21,10 @@
 #include <string.h>
 #include <time.h>
 
+#if TUNIX_NETWORK_BENCHMARK
+#include "../benchmark_cpu.hpp"
+#endif
+
 namespace {
 using namespace raw_nic;
 using tunix::service::EventState;
@@ -394,27 +398,15 @@ void Worker::run() {
         ~Report() { network_benchmark::counters("nic", index); }
     } report{index};
 #endif
-    unsigned low, high, actual;
+    unsigned actual;
 #if TUNIX_NETWORK_BENCHMARK
     // Fixed placement belongs only to the explicit comparison fixture. Queue
     // ownership follows this thread, so ordinary workers may migrate freely.
-    cpu_set_t allowed{}, selected{};
-    check(!pthread_getaffinity_np(pthread_self(), sizeof(allowed), &allowed), "worker CPU ceiling");
-    const unsigned count = CPU_COUNT(&allowed);
-    check(count != 0, "nonempty NIC CPU ceiling");
-    unsigned ordinal = index % count, cpu = 0;
-    for (; cpu < CPU_SETSIZE; ++cpu) if (CPU_ISSET(cpu, &allowed) && !ordinal--) break;
-    CPU_SET(cpu, &selected);
-    check(!pthread_setaffinity_np(pthread_self(), sizeof(selected), &selected), "NIC worker placement");
-    for (unsigned attempt = 0;; ++attempt) {
-        asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(actual) : : "memory");
-        if (actual == cpu) break;
-        check(attempt < 1000, "NIC actual worker placement");
-        sched_yield();
-    }
+    check(service_benchmark::pin_worker(index, actual), "NIC worker placement");
     const char* placement = "placement verified";
 #else
     // This CPU is a startup observation, not an affinity restriction.
+    unsigned low, high;
     asm volatile("rdtscp; lfence" : "=a"(low), "=d"(high), "=c"(actual) : : "memory");
     const char* placement = "scheduler-managed";
 #endif

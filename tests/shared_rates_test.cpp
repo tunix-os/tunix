@@ -8,13 +8,13 @@ using kernel::sched::SharedRates;
 
 int main(int argc, char** argv) {
     auto solver = std::make_unique<SharedRates>();
-    uint32_t weights[SharedRates::max_tasks]{};
-    uint64_t masks[SharedRates::max_tasks]{}, rates[SharedRates::max_tasks]{};
+    uint32_t weights[SharedRates::fixture_tasks]{};
+    uint64_t masks[SharedRates::fixture_tasks]{}, rates[SharedRates::fixture_tasks]{};
     if (argc == 2 && !strcmp(argv[1], "--oracle")) {
         unsigned count;
         unsigned long long cpus;
         while (scanf("%u %llu", &count, &cpus) == 2) {
-            assert(count <= SharedRates::max_tasks);
+            assert(count <= SharedRates::fixture_tasks);
             for (unsigned i = 0; i < count; ++i) {
                 unsigned long long mask;
                 assert(scanf("%u %llu", &weights[i], &mask) == 2);
@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    assert(!solver->solve(weights, masks, SharedRates::max_tasks + 1, 1, rates));
+    assert(!solver->solve(weights, masks, SharedRates::fixture_tasks + 1, 1, rates));
     assert(!solver->solve(weights, masks, 1, 1, rates));
     assert(solver->solve(weights, masks, 0, 1, rates));
     // Physical IDs can be sparse. A two-CPU LLC needs all three possible
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
     {
         SharedRates narrow;
         SharedRates::Workspace scratch;
-        assert(scratch.prepare(2));
+        assert(scratch.prepare(2, SharedRates::fixture_tasks));
         assert(scratch.groups.size == 3 && scratch.flow.size == 6 && scratch.vertices.size == 7);
         narrow.provide(scratch);
         const uint64_t hi = uint64_t(1) << 63;
@@ -89,17 +89,17 @@ int main(int argc, char** argv) {
     printf(
         "Shared rates: admission, 64-task/16-CPU capacity passed; mean host solve ns=%lld flows=%llu\n",
         (long long)(ns / 100), (unsigned long long)solver->flows());
-    for (unsigned i = 0; i < SharedRates::max_tasks; ++i) {
+    for (unsigned i = 0; i < SharedRates::fixture_tasks; ++i) {
         weights[i] = 1024;
         masks[i] = UINT32_MAX;
     }
-    assert(solver->solve(weights, masks, SharedRates::max_tasks, UINT32_MAX, rates));
+    assert(solver->solve(weights, masks, SharedRates::fixture_tasks, UINT32_MAX, rates));
     for (auto rate : rates)
         assert(rate == SharedRates::scale / 4);
     // Highest admitted CPU and both halves of the task bitmap are exercised.
-    for (unsigned i = 0; i < SharedRates::max_tasks; ++i)
+    for (unsigned i = 0; i < SharedRates::fixture_tasks; ++i)
         masks[i] = 1ull << (i % 32);
-    assert(solver->solve(weights, masks, SharedRates::max_tasks, UINT32_MAX, rates));
+    assert(solver->solve(weights, masks, SharedRates::fixture_tasks, UINT32_MAX, rates));
     for (auto rate : rates)
         assert(rate == SharedRates::scale / 4);
 }

@@ -579,7 +579,7 @@ $(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/sh
 	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp tests/hardware_heap.cpp -o "$@"
 
 
-$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/owned_array.hpp tests/hardware_heap.cpp
+$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/cpu_bitmap.hpp kernel/include/kernel/owned_array.hpp tests/hardware_heap.cpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp tests/hardware_heap.cpp -o "$@"

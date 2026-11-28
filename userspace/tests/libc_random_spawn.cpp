@@ -217,6 +217,11 @@ extern "C" void libc_random_spawn_tests() {
               !posix_spawnattr_setschedparam(&attr, &priority) &&
               !posix_spawnattr_getschedparam(&attr, &priority) && priority.sched_priority == 1,
           "spawn scheduling attributes");
+    // The next case tests descriptor inheritance and the private error pipe.
+    // Its child can run under a scheduler that does not implement SCHED_FIFO.
+    check(!posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF |
+                                               POSIX_SPAWN_SETPGROUP),
+          "spawn descriptor fixture attributes");
     check(!posix_spawn_file_actions_destroy(&actions) && !posix_spawn_file_actions_init(&actions),
           "spawn action reset");
     const int directory = open("/dev", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

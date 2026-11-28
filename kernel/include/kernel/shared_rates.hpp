@@ -2,7 +2,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <kernel/owned_array.hpp>
-#include <kernel/cpu_affinity_mask.hpp>
 
 namespace kernel::sched {
 struct SharedTask;
@@ -10,7 +9,6 @@ struct SharedTask;
 // to the domain. No allocation, recursion, floating point or CPU-subset scan.
 class SharedRates {
 public:
-    static constexpr unsigned max_tasks = 128, max_cpus = thread::affinity_bits;
     static constexpr uint64_t scale = 1ull << 32;
 
     struct Workspace {
@@ -43,11 +41,12 @@ public:
 
         // Prepare outside the domain lock. Two CPUs admit only three distinct
         // nonempty affinity sets, even when hundreds of tasks share the LLC.
-        bool prepare(unsigned cpus, unsigned tasks = max_tasks);
+        bool prepare(unsigned cpus, unsigned tasks);
     };
 #if __STDC_HOSTED__
+    static constexpr unsigned fixture_tasks = 128;
     SharedRates() {
-        if (host_workspace_.prepare(max_cpus))
+        if (host_workspace_.prepare(64, fixture_tasks))
             provide(host_workspace_);
     }
 #endif

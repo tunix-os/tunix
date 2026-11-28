@@ -187,13 +187,6 @@ bool initialize() {
     // Dense CpuId and online_count reserve UINT32_MAX for automatic placement.
     if (aps >= UINT32_MAX - 1)
         return false;
-#if TUNIX_SCHED_SHARED
-    if (aps >= x86::max_cpus) {
-        KLOG(warning, "smp", "experimental shared scheduler supports %u of %u enabled CPUs",
-             uint64_t(x86::max_cpus), uint64_t(aps + 1));
-        aps = x86::max_cpus - 1;
-    }
-#endif
     if ((aps && !secondaries.allocate(aps)) ||
         !memory::prepare_heap_pools(aps) || !memory::prepare_scratch_shards(aps) ||
         !memory::prepare_frame_caches(aps) || !thread::prepare_secondary_schedulers(aps) || !process::prepare_ap_accounting(aps) ||
