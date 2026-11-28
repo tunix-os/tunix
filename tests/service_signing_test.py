@@ -75,6 +75,15 @@ def main():
         assert (output / 'trust.bin').read_bytes() == before[2][0]
         assert (output / 'init.record').read_bytes() != before[3][0]
         subprocess.run([args.verifier, image, output / 'init.record', output / 'trust.bin'], check=True)
+        # Match the signer and verifier across the former whole-image ceiling.
+        wide = work / 'wide.elf'
+        with wide.open('wb') as stream:
+            stream.write(b'\x7fELF')
+            stream.seek(64 * 1024 * 1024 + 7)
+            stream.write(b'end')
+        wide_record = work / 'wide.record'
+        wide_record.write_bytes(sign_services.record(wide, 1, trust, private, work))
+        subprocess.run([args.verifier, wide, wide_record, output / 'trust.bin'], check=True)
         build_id = output / 'keys/build-id'
         original_id = build_id.read_bytes()
         build_id.write_bytes(original_id[:-1])

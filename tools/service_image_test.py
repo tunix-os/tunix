@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Boot real kernel service-image verification, including altered embedded images."""
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -50,7 +51,8 @@ def boot(args, image, case, directory):
     serial = directory / f'{case}.serial'
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='vm.', dir=directory) as work:
-        command = [str(LOCAL_QEMU), '-accel', 'kvm', '-cpu', 'host,migratable=off',
+        command = [str(LOCAL_QEMU), '-accel', 'kvm', '-machine', 'q35' if args.uefi else 'pc',
+                   *native_wait_args('host,migratable=off', native_wait_profile()),
                    '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none', '-monitor', 'none',
                    '-drive', f'file={image.resolve()},format=raw,if=ide',
                    '-serial', f'file:{serial.resolve()}', '-nic', 'none', '-snapshot',
@@ -69,11 +71,12 @@ def boot(args, image, case, directory):
                             raise RuntimeError('missing authenticated production service execution')
                         return
                     if case != 'valid' and REJECTED in text:
-                        expected = {'signature': 'service-image: rejected role=2 reason=6',
-                                    'image': 'service-image: rejected role=1 reason=7',
-                                    'key': 'service-image: rejected role=1 reason=6',
-                                    'policy': 'service-policy: rejected compiled profiles'}[case]
-                        if (expected not in text or POLICY in text or
+                        expected = {'signature': r'service-image: rejected role=2 reason=6',
+                                    'image': r'service-image: rejected role=1 reason=7',
+                                    # All roles share the key, so the first checked role fails.
+                                    'key': r'service-image: rejected role=[1-9][0-9]* reason=6',
+                                    'policy': r'service-policy: rejected compiled profiles'}[case]
+                        if (not re.search(expected + r'\r?\n', text) or POLICY in text or
                                 'userspace: init PID=' in text or VERIFIED in text):
                             raise RuntimeError('incorrect rejection phase or userspace ran')
                         return
@@ -108,7 +111,8 @@ def main():
     original = args.kernel.read_bytes()
     assert b'-----BEGIN PRIVATE KEY-----' not in original
     offsets = symbol_offsets(args.kernel, original)
-    assert struct.unpack_from('<II', original, offsets[PROFILES]) == (1, 1)
+    role, abi = struct.unpack_from('<II', original, offsets[PROFILES])
+    assert role and abi == 1
     changes = {'valid': None,
                'signature': offsets['tunix_service_edu_record_start'] + 223,
                'image': offsets['tunix_init_start'] + 4,

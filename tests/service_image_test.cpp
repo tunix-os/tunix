@@ -120,8 +120,6 @@ int main(int argc, char** argv) {
            Error::bounds);
     assert(verify(image.data(), 0, record.data(), record.size(), trust.data(), trust.size(),
                   expected) == Error::bounds);
-    assert(verify(image.data(), kernel::service_image::max_image_size + 1, record.data(),
-                  record.size(), trust.data(), trust.size(), expected) == Error::bounds);
     assert(verify(image.data(), image.size(), nullptr, record.size(), trust.data(), trust.size(),
                   expected) == Error::bounds);
     assert(verify(image.data(), image.size(), record.data(), record.size(), nullptr, trust.size(),

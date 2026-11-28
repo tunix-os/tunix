@@ -12,11 +12,11 @@ enum class Role : uint32_t {
 constexpr unsigned role_count = 10; // Dense nonzero authenticated role identifiers.
 constexpr size_t payload_size = 160, record_size = 224, trust_size = 64;
 constexpr uint32_t image_abi = 1, policy_abi = 1;
-constexpr size_t max_image_size = 64 * 1024 * 1024;
 enum class Error { none, bounds, format, role, abi, build, signature, digest };
 
 // All spans are kernel-owned stable bytes. No allocation, user pointers, native
-// struct decoding or hardware access. Failure never publishes an identity.
+// struct decoding or hardware access. The authenticated byte count must
+// match the complete supplied image span. Failure never publishes an identity.
 Error verify(const uint8_t* image, size_t image_bytes, const uint8_t* record, size_t record_bytes,
              const uint8_t* trust, size_t trust_bytes, Role expected);
 

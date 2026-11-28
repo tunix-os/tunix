@@ -25,7 +25,7 @@ bool same(const uint8_t* a, const uint8_t* b, size_t bytes) {
 
 Error verify(const uint8_t* image, size_t bytes, const uint8_t* record, size_t length,
              const uint8_t* trust, size_t trust_bytes, Role expected) {
-    if (!image || !bytes || bytes > max_image_size || !record || length != record_size || !trust ||
+    if (!image || !bytes || !record || length != record_size || !trust ||
         trust_bytes != trust_size) {
         return Error::bounds;
     }

@@ -119,7 +119,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service, 10 = storage broker |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
-| 40 | 8 | Exact ELF byte length, nonzero and at most 64 MiB |
+| 40 | 8 | Exact nonzero ELF byte length across the embedded linker extent |
 | 48 | 32 | Build identity |
 | 80 | 64 | SHA-512 of the ELF |
 | 144 | 16 | Reserved, must be zero |

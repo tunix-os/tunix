@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 
 DOMAIN = b'TUNIX-SERVICE\0\0\0'
-MAX_IMAGE = 64 * 1024 * 1024
 SPKI_PREFIX = bytes.fromhex('302a300506032b6570032100')
 
 
@@ -69,12 +68,18 @@ def key_material(output):
 
 
 def record(image, role, trust, private, work):
+    digest = hashlib.sha512()
     with image.open('rb') as stream:
-        data = stream.read(MAX_IMAGE + 1)
-    if not data.startswith(b'\x7fELF') or not 0 < len(data) <= MAX_IMAGE:
-        raise ValueError('service image must be a bounded ELF file')
-    payload = (DOMAIN + struct.pack('<IIIIIIQ', 1, 160, 1, role, 1, 1, len(data)) +
-               trust[32:] + hashlib.sha512(data).digest() + bytes(16))
+        magic = stream.read(4)
+        if magic != b'\x7fELF':
+            raise ValueError('service image must be an ELF file')
+        digest.update(magic)
+        length = len(magic)
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            length += len(chunk)
+    payload = (DOMAIN + struct.pack('<IIIIIIQ', 1, 160, 1, role, 1, 1, length) +
+               trust[32:] + digest.digest() + bytes(16))
     assert len(payload) == 160
     message = work / 'payload'
     message.write_bytes(payload)
