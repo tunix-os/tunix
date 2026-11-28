@@ -90,7 +90,7 @@ test-userspace test-user-irqs:
 	  --require 'network DNS sockets: native UDP/TCP, scoped endpoints, offers, backpressure and framing passed' \
 	  --require 'network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed' \
 	  --require 'network DNS service: descriptor offers, policy and native transport passed' \
-	  --require 'network DNS domains: label-aware routes and bounded immutable search candidates passed' \
+	  --require 'network DNS domains: label-aware routes and immutable search candidate growth passed' \
 	  --require 'network DHCPv4: wire framing, identity, route options and lease deadlines passed' \
 	  --require 'network IPv6: addresses, extension bounds, fragments and transport checksums passed' \
 	  --require 'network DHCPv6: message framing, identity, IA_NA, DNS and lease timers passed' \
@@ -138,6 +138,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: hardware IRQ driver/wait/ack/exit passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: independent directional events and multi-word waits passed' \
+	  --require 'userspace: 128-predicate event vectors and high-slot wake passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: shared rings passed' \
 	  --require 'userspace: SysV semaphore sets passed' \
@@ -665,6 +666,7 @@ test-service-launch-uefi: check-qemu
 	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: combined event/FD wait, aliases and retirement passed' \
 	  --require 'userspace: independent directional events and multi-word waits passed' \
+	  --require 'userspace: 128-predicate event vectors and high-slot wake passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service wait profile $(SERVICE_TEST_WAIT) passed' \
 	  --require 'userspace: bounded service execution passed' \
@@ -695,6 +697,7 @@ test-service-execution: check-qemu
 	  --require 'userspace: independent directional events and multi-word waits passed' \
 	  --require 'userspace: asynchronous service dependencies, cancellation and loss passed' \
 	  --require 'userspace: service binding allocation/rollback matrix passed' \
+	  --require 'userspace: 128-predicate event vectors and high-slot wake passed' \
 	  --require 'service-launch: controlled context, fork/exec denial, limits and restart passed' \
 	  --require 'userspace: process timers, signals, waits, threads and fork/exec retirement passed' \
 	  --require 'userspace: service client tokens/timeout/EINTR passed' \
@@ -2251,7 +2254,7 @@ test-network-placement-runner:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/network_placement_runner_test.py
 test-network-owner-ids: $(BUILD_DIR)/tests/network_owner_ids_test
 	$<
-$(BUILD_DIR)/tests/network_owner_ids_test: tests/network_owner_ids_test.cpp userspace/services/network/socket_ids.hpp userspace/services/network/owner_matrix.hpp userspace/services/network/owner_queue.hpp
+$(BUILD_DIR)/tests/network_owner_ids_test: tests/network_owner_ids_test.cpp userspace/services/network/socket_ids.hpp userspace/services/network/owner_matrix.hpp userspace/services/network/owner_queue.hpp userspace/services/network/growing_owner_queue.hpp userspace/services/network/byte_budget.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 

@@ -11,9 +11,10 @@
 // Each row and column has one owner, including the self-directed lanes.
 static void matrices(unsigned count) {
     using Value = std::unique_ptr<uint64_t>;
+    network::ByteBudget budget(UINT64_MAX);
     network::runtime::OwnerMatrix<Value, 8> lanes;
-    assert(!lanes.initialize(0) && !lanes.initialize(65537));
-    assert(lanes.initialize(count) && !lanes.initialize(count));
+    assert(!lanes.initialize(0, budget) && !lanes.initialize(65537, budget));
+    assert(lanes.initialize(count, budget) && !lanes.initialize(count, budget));
     std::vector<std::thread> workers;
     constexpr unsigned rounds = 256;
     for (unsigned producer = 0; producer < count; ++producer)
@@ -45,7 +46,43 @@ static void matrices(unsigned count) {
             assert(lanes[from][to].drained());
 }
 
+static void burst_and_pressure() {
+    using Value = std::unique_ptr<unsigned>;
+    network::ByteBudget budget(0);
+    {
+        network::runtime::GrowingOwnerQueue<Value, 4> lane(budget);
+        auto next = std::make_unique<unsigned>();
+        for (unsigned i = 0; i < 4; ++i) {
+            *next = i;
+            assert(lane.push(next) && !next);
+            next = std::make_unique<unsigned>();
+        }
+        *next = 4;
+        assert(!lane.available() && !lane.push(next) && next && *next == 4);
+        budget.limit(1u << 20);
+        for (unsigned i = 4; i < 257; ++i) {
+            *next = i;
+            assert(lane.push(next) && !next);
+            next = std::make_unique<unsigned>();
+        }
+        assert(lane.occupancy() == 257);
+        const auto peak = budget.used();
+        for (unsigned i = 0; i < 257; ++i)
+            assert(lane.pop(next) && *next == i);
+        assert(lane.empty() && budget.used() < peak);
+        budget.limit(0); // Prevent new allocations without dropping accepted work.
+        for (unsigned i = 0; i < 64; ++i) {
+            *next = i;
+            assert(lane.available() && lane.push(next) && lane.pop(next) && *next == i);
+        }
+        lane.close();
+        assert(lane.drained() && !lane.push(next));
+    }
+    assert(!budget.used());
+}
+
 int main() {
+    burst_and_pressure();
     using namespace network::socket;
     for (unsigned count : {0, 3, 5, 17, 131072}) {
         OwnerLayout bad(count);

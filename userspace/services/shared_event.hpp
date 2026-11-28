@@ -46,11 +46,16 @@ struct SharedEvent {
     int wait_many(uint64_t expected, DirectionalEvent** peers, unsigned peers_count,
                   pollfd* fds, unsigned count, uint64_t deadline, bool& event_ready,
                   bool fast_rescan = false) {
-        if (peers_count >= TUNIX_EVENT_MAX_WORDS) {
+        if (peers_count >= TUNIX_EVENT_VECTOR_MAX_WORDS) {
             errno = EINVAL;
             return -1;
         }
-        tunix_event_spec specs[TUNIX_EVENT_MAX_WORDS]{{uintptr_t(&state.sequence), expected}};
+        tunix_event_spec local[TUNIX_EVENT_MAX_WORDS];
+        const auto words = peers_count + 1;
+        const bool wide = words > TUNIX_EVENT_MAX_WORDS;
+        auto* specs = wide ? static_cast<tunix_event_spec*>(__builtin_alloca(words * sizeof(*local)))
+                           : local;
+        specs[0] = {uintptr_t(&state.sequence), expected};
         for (unsigned i = 0; i < peers_count; ++i)
             specs[i + 1] = peers[i]->predicate();
         bool changed = false;
@@ -82,12 +87,23 @@ struct SharedEvent {
                 errno = error;
                 return -1;
             }
-        tunix_event_wait_many request{2, sizeof(request), uintptr_t(specs), peers_count + 1,
-                                      uintptr_t(fds), count, 0, deadline, 0, 0};
-        const int result = tunix_wait_events_many(&request);
+        int result;
+        if (wide) {
+            uint64_t ready[(TUNIX_EVENT_VECTOR_MAX_WORDS + 63) / 64]{};
+            tunix_event_wait_vector request{3, sizeof(request), uintptr_t(specs), words,
+                                            uintptr_t(fds), count, 0, deadline, uintptr_t(ready)};
+            result = tunix_wait_events_vector(&request);
+            event_ready = false;
+            for (unsigned i = 0; i < (words + 63) / 64; ++i)
+                event_ready |= ready[i] != 0;
+        } else {
+            tunix_event_wait_many request{2, sizeof(request), uintptr_t(specs), words,
+                                          uintptr_t(fds), count, 0, deadline, 0, 0};
+            result = tunix_wait_events_many(&request);
+            event_ready = request.event_ready;
+        }
         while (armed) peers[--armed]->disarm();
         __atomic_exchange_n(&state.armed, 0u, __ATOMIC_SEQ_CST);
-        event_ready = request.event_ready;
         return result;
     }
 

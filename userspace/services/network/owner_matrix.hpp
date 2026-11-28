@@ -1,5 +1,5 @@
 #pragma once
-#include "owner_queue.hpp"
+#include "growing_owner_queue.hpp"
 #include <new>
 #include <stdlib.h>
 
@@ -9,7 +9,7 @@ namespace network::runtime {
  * and queues. Consumers acquire published addresses and never allocate.
  * Joined peers are required before destroying any part of the matrix. */
 template <class T, size_t Capacity> class OwnerMatrix {
-    using Queue = OwnerQueue<T, Capacity>;
+    using Queue = GrowingOwnerQueue<T, Capacity>;
     static constexpr unsigned radix = 64;
     struct Leaf { Queue* peers[radix]; };
     struct Branch { Leaf* leaves[radix]; };
@@ -17,8 +17,10 @@ template <class T, size_t Capacity> class OwnerMatrix {
     struct Row { Branch* branches[16]; };
 
     Row* rows_ = nullptr;
+    ByteBudget* budget_ = nullptr;
 
-    template<class Node> static Node* find(Node*& address, bool create) {
+    template<class Node, class... Args> static Node* find(Node*& address, bool create,
+                                                         Args&&... args) {
         auto* node = __atomic_load_n(&address, __ATOMIC_ACQUIRE);
         if (node || !create)
             return node;
@@ -27,7 +29,7 @@ template <class T, size_t Capacity> class OwnerMatrix {
         constexpr auto alignment = alignof(Node) < sizeof(void*) ? sizeof(void*) : alignof(Node);
         if (posix_memalign(&storage, alignment, sizeof(Node)))
             return nullptr;
-        node = new (storage) Node{};
+        node = new (storage) Node{static_cast<Args&&>(args)...};
         __atomic_store_n(&address, node, __ATOMIC_RELEASE);
         return node;
     }
@@ -37,7 +39,7 @@ template <class T, size_t Capacity> class OwnerMatrix {
         if (!branch)
             return nullptr;
         auto* leaf = find(branch->leaves[(to >> 6) & (radix - 1)], create);
-        return leaf ? find(leaf->peers[to & (radix - 1)], create) : nullptr;
+        return leaf ? find(leaf->peers[to & (radix - 1)], create, *budget_) : nullptr;
     }
 
 public:
@@ -47,11 +49,12 @@ public:
     OwnerMatrix(const OwnerMatrix&) = delete;
     OwnerMatrix& operator=(const OwnerMatrix&) = delete;
 
-    bool initialize(unsigned count) {
+    bool initialize(unsigned count, ByteBudget& budget) {
         if (rows_ || !count || count > maximum_owners)
             return false;
         rows_ = static_cast<Row*>(calloc(count, sizeof(Row)));
         count_ = rows_ ? count : 0;
+        budget_ = &budget;
         return rows_;
     }
 

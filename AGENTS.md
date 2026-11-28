@@ -332,7 +332,8 @@ Follow `docs/service-notifications-plan.md` for approved notification, dependenc
 and optional adapter-lifetime work. Preserve separate trust boundaries and keep
 hardware acceleration capability-gated. No networking or service-injected code.
 Read `docs/service-events.md` before changing combined event waits. V1 keeps
-one shared predicate; V2 pins up to eight independent words and returns a bitmask. They share
+one shared predicate; V2 pins up to eight independent words. V3 pins up to 128
+with request-sized backing and a separate ready-word bitmap. They share
 the ordinary futex FIFO/count semantics and poll readiness, pin shared backing
 by object/offset, and release subscriptions before stack/key/FD reclamation.
 The internal SharedEvent helper requires one consumer and cooperating producers;

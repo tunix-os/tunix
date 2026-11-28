@@ -289,6 +289,20 @@ and classification always available. Hardware hash/checksum metadata is usable
 only from a reviewed driver with its exact semantics validated. RSS and hardware
 queues should align with owner shards; software handoff covers mismatches.
 
+Private owner-to-owner packet lanes serve steady traffic from an inline ring.
+Bursts grow ordered overflow in chunks. Payload retains its existing owner/socket
+charge, while the spill backing uses the separate, tunable
+`net.service.packet_handoff_bytes` allowance. It defaults to storage for approximately
+1,000 handoff records per logical worker, based on Linux's per-CPU input backlog
+default. Aggregate byte funding is separate from each lane or its drain quota.
+A reduction prevents new funding without dropping accepted records. A lane that
+has spilled can retain its final chunk for future traffic. TCP retains a rejected
+handoff in its existing retry backlog when funding fails. UDP and lossy hints keep
+their existing refusal semantics. Copied commands and NIC SQ/CQ retain their own
+backpressure contracts.
+[Linux backlog default](https://github.com/torvalds/linux/blob/v6.12/net/core/hotdata.c)
+
+
 Existing e1000e validates the single-queue fallback. The same signed `nic-drv`
 now selects the reviewed modern virtio backend from its kernel grant, with
 protected multiqueue DMA/MSI-X setup and isolation/retirement tests. The pinned

@@ -147,7 +147,9 @@ class Runtime {
     static constexpr unsigned slaac_limit_key = quote_bytes_key + 1;
     static constexpr unsigned ipv6_tx_key = slaac_limit_key + 1;
     static constexpr unsigned ipv6_unresolved_key = ipv6_tx_key + 1;
-    static constexpr unsigned tuning_keys = ipv6_unresolved_key + 1;
+    static constexpr unsigned handoff_bytes_key = ipv6_unresolved_key + 1;
+    static constexpr unsigned tuning_keys = handoff_bytes_key + 1;
+    static constexpr const char* handoff_bytes_name = "net.service.packet_handoff_bytes";
     static constexpr const char* ipv6_tx_name = "net.ipv6.tx_queue_bytes";
     static constexpr const char* ipv6_unresolved_name = "net.ipv6.neigh.unres_qlen_bytes";
     static constexpr const char* slaac_limit_name = "net.ipv6.slaac_max_addresses";
@@ -462,6 +464,7 @@ class Runtime {
         };
         StartupArray<Link> links;
         StartupArray<pollfd> control_descriptors;
+        StartupArray<tunix::service::DirectionalEvent*> wait_peers;
 
         uint64_t frame_handoffs{}, frame_drops{};
         profile::Counters profile_local, profile_published;
@@ -483,7 +486,10 @@ class Runtime {
               server6(i, r.bindings6_, *this, r.tokens_),
               streams6(i, r.tcp_directory6_, *this, r.tokens_, &receive_pool),
               resolver(*this, r.resolver_policy_) {
+            const auto event_peers = r.count_ < TUNIX_EVENT_VECTOR_MAX_WORDS
+                                         ? r.count_ : TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
             if (!links.initialize(r.count_) || !configuration6.initialize(r.count_) ||
+                !wait_peers.initialize(event_peers) ||
                 !control_descriptors.initialize(r.count_) || !pending.initialize(r.worker_count_) ||
                 !input6_turn.initialize(r.worker_count_) || !incoming_tcp.initialize(r.worker_count_) ||
                 !backlog.initialize(r.worker_count_) || !awaiting_space.initialize(r.worker_count_) ||
@@ -1000,18 +1006,22 @@ class Runtime {
             if (!lane)
                 return false;
             const auto occupied = lane->occupancy();
-            if (occupied >= lane->capacity / 2) {
+            if (occupied >= lane->inline_records / 2) {
                 // Fund one observed flight ahead while the lane still has room.
                 // This is a refill watermark, not a limit on retained traffic.
                 const auto demand = unsigned(occupied) + retained_batches / 2;
                 if (receive_pool.cached() < demand / 2)
                     receive_pool.request(demand - receive_pool.cached());
             }
-            if (occupied >= lane->capacity) return false;
+            if (!lane->available()) return false;
             batch.packet = pool.create(data, size);
             if (!batch.packet) return false;
-            // Only this producer advances tail. Available space cannot disappear.
-            if (!lane->push(batch)) fatal();
+            // Overflow backing can lose its funding race to another owner.
+            // Release the packet pin and let the existing retry path retain bytes.
+            if (!lane->push(batch)) {
+                batch.packet.reset();
+                return false;
+            }
             hint(owner);
             return true;
         }
@@ -1777,6 +1787,7 @@ class Runtime {
 #endif
             dprintf(2, "network-srv: worker=%u cpu=%u socket-owners=%u NICs=%u %s\n", index, cpu,
                     runtime.layout_.count(), runtime.count_, placement);
+            unsigned notifications = 0;
             for (unsigned device = 0; device < runtime.count_; ++device) {
                 if (index >= runtime.groups_[device])
                     continue;
@@ -1785,9 +1796,12 @@ class Runtime {
                 link.interface = device;
                 // Reserve one wait word for cross-owner work. Further interfaces
                 // use their existing copied readiness hints on the control FD.
-                const bool shared = TUNIX_NIC_SHARED_EVENTS && device < TUNIX_EVENT_MAX_WORDS - 1;
+                const bool shared = TUNIX_NIC_SHARED_EVENTS &&
+                                    notifications < TUNIX_EVENT_VECTOR_MAX_WORDS - 1;
                 if (!link.client.open(6 + device, nullptr, 0, index, 0, true, shared))
                     fatal();
+                if (link.client.notification().active())
+                    wait_peers[notifications++] = &link.client.notification();
                 __atomic_store_n(&runtime.tso_[device].tso[index], link.client.tso, __ATOMIC_RELEASE);
                 const auto interface = runtime.configuration_.primary(device);
                 internet::Mac mac;
@@ -1840,9 +1854,8 @@ class Runtime {
                 // Capture before ALL work predicates, including administrative
                 // phases. Capturing after a phase check can absorb its wake and
                 // park an idle owner while the manager waits for its phase ACK.
-                for (auto& link : links)
-                    if (link.internet && link.client.notification().active())
-                        link.client.notification().capture();
+                for (unsigned i = 0; i < notifications; ++i)
+                    wait_peers[i]->capture();
                 if (event.prepare_scan())
                     fatal();
                 const auto fence = __atomic_load_n(&runtime.recovery_fence_, __ATOMIC_ACQUIRE);
@@ -2186,12 +2199,8 @@ class Runtime {
                     measurement.phase(profile::wait_ticks);
                     if (profile::active)
                         ++profile_local.values[profile::waits];
-                    tunix::service::DirectionalEvent* peers[TUNIX_EVENT_MAX_WORDS - 1];
-                    unsigned peer_count = 0;
-                    for (auto& link : links)
-                        if (link.internet && link.client.notification().active())
-                            peers[peer_count++] = &link.client.notification();
-                    if (event.wait_many(peers, peer_count, descriptors, runtime.count_, deadline, ready, true) <
+                    if (event.wait_many(wait_peers.begin(), notifications, descriptors,
+                                        runtime.count_, deadline, ready, true) <
                             0 &&
                         errno != EINTR)
                         fatal();
@@ -2277,6 +2286,8 @@ class Runtime {
     StartupArray<uint64_t> configuration_ack_;
     StartupArray<uint64_t> macs_;
     StartupArray<runtime::OwnerQueue<socket::Message*, 32>> commands_;
+    uint64_t default_handoff_bytes_{};
+    ByteBudget handoff_budget_{0}; // Outlives the queue matrices using it.
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
@@ -2951,6 +2962,8 @@ class Runtime {
                 key = ipv6_tx_key;
             else if (!strcmp(t.name, ipv6_unresolved_name))
                 key = ipv6_unresolved_key;
+            else if (!strcmp(t.name, handoff_bytes_name))
+                key = handoff_bytes_key;
             else if (strcmp(t.name, "net.worker_batch")) {
                 for (unsigned i = 0; i < tx_frames_key - arp_key; ++i)
                     if (!strcmp(t.name, arp_controls[i].name))
@@ -3013,7 +3026,9 @@ class Runtime {
                     return;
                 }
                 configuration_phase(1);
-                if (key == ipv6_tx_key)
+                if (key == handoff_bytes_key)
+                    handoff_budget_.limit(t.value);
+                else if (key == ipv6_tx_key)
                     ipv6_egress_.queue_bytes = t.value;
                 else if (key == ipv6_unresolved_key)
                     ipv6_egress_.unresolved_bytes = t.value;
@@ -3160,7 +3175,15 @@ class Runtime {
                     configuration_phase(0);
                 }
             }
-            if (key == ipv6_tx_key || key == ipv6_unresolved_key) {
+            if (key == handoff_bytes_key) {
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = handoff_budget_.limit();
+                t.initial = default_handoff_bytes_;
+                t.minimum = 0;
+                t.maximum = SIZE_MAX;
+                strcpy(t.name, handoff_bytes_name);
+                strcpy(t.unit, "bytes");
+            } else if (key == ipv6_tx_key || key == ipv6_unresolved_key) {
                 const auto member = key == ipv6_tx_key ? &ipv6::EgressSettings::queue_bytes
                                                        : &ipv6::EgressSettings::unresolved_bytes;
                 t.flags = TU_SYSCTL_WRITABLE;
@@ -3445,12 +3468,22 @@ public:
         constexpr uint64_t quote_bytes_per_family = 212992;
         default_quote_bytes_ = link_groups * 2 * quote_bytes_per_family;
         quote_budget_.limit(default_quote_bytes_);
+        // Translate Linux's 1,000-packet backlog per CPU into a metadata
+        // allowance per logical worker. Packet backing has separate budgets.
+        constexpr unsigned normal_backlog = 1000;
+        constexpr size_t record_bytes = sizeof(TcpInput) > sizeof(Output)
+                                            ? sizeof(TcpInput) : sizeof(Output);
+        default_handoff_bytes_ = uint64_t(worker_count_) * normal_backlog * record_bytes;
+        handoff_budget_.limit(default_handoff_bytes_);
         if (!workers_.initialize(worker_count_) || !commands_.initialize(worker_count_) ||
-            !configuration_ack_.initialize(worker_count_) || !input_.initialize(worker_count_) ||
-            !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
-            !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||
-            !errors_.initialize(worker_count_) ||
-            !frames_.initialize(worker_count_) || dispatcher_event_.initialize(true) ||
+            !configuration_ack_.initialize(worker_count_) ||
+            !input_.initialize(worker_count_, handoff_budget_) ||
+            !input6_.initialize(worker_count_, handoff_budget_) ||
+            !tcp_input_.initialize(worker_count_, handoff_budget_) ||
+            !output_.initialize(worker_count_, handoff_budget_) ||
+            !stream_output_.initialize(worker_count_, handoff_budget_) ||
+            !errors_.initialize(worker_count_, handoff_budget_) ||
+            !frames_.initialize(worker_count_, handoff_budget_) || dispatcher_event_.initialize(true) ||
             refiller_event_.initialize(true))
             _exit(1);
         // Stable MAC-derived labels survive driver/process restart. Duplicate

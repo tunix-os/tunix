@@ -50,7 +50,9 @@ busy checks below. Ordinary combined-wait callers always inspect FDs.
 The helper briefly monitors an independent peer using the existing qualified
 WAITPKG/MWAITX helper, then combines all predicates, control FDs and absolute
 deadlines in [multi-event waiting](service-events.md). Private IRQ/worker events
-retain separate writable state. No bridge thread, service CPU pin, periodic idle
+retain separate writable state. A worker can monitor up to 127 directional NIC
+events alongside its private predicate. Additional NICs use copied control
+readiness. No bridge thread, service CPU pin, periodic idle
 poll or new hardware-qualification policy is introduced.
 
 ## Control, shutdown and failure

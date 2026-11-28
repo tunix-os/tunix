@@ -41,6 +41,18 @@ struct tunix_event_wait_many {
     uint32_t event_ready, reserved; ///< Ready-word bitmask; zero on input.
 };
 
+/** V3 extends predicate admission to Linux FUTEX_WAITV_MAX. ready_words names
+ * a writable bitmap of ceil(event_count / 64) uint64_t words. Predicate i
+ * sets bit i % 64 in word i / 64. Inputs and FD results otherwise follow V2.
+ */
+#define TUNIX_EVENT_VECTOR_MAX_WORDS 128u
+struct tunix_event_wait_vector {
+    uint32_t version, bytes; ///< Set version=3 and bytes=sizeof this record.
+    uint64_t events, event_count, descriptors;
+    uint32_t count, flags;
+    uint64_t deadline_ns, ready_words;
+};
+
 /// Persistent level-triggered descriptor subscriptions. The token is opaque to
 /// the kernel. Registration requires POLL rights on the exact descriptor slot.
 struct tunix_ready_event {
@@ -53,6 +65,7 @@ enum { TUNIX_EVENT_ADD = 1, TUNIX_EVENT_MODIFY = 2, TUNIX_EVENT_DELETE = 3 };
 
 #ifdef __cplusplus
 static_assert(sizeof(tunix_event_wait_many) == 56);
+static_assert(sizeof(tunix_event_wait_vector) == 56);
 static_assert(sizeof(tunix_event_wait) == 56);
 extern "C" {
 #endif
@@ -60,6 +73,8 @@ extern "C" {
 int tunix_wait_events(struct tunix_event_wait* request);
 /// V2 multi-predicate counterpart; preserves independent backing and FD lifetime.
 int tunix_wait_events_many(struct tunix_event_wait_many* request);
+/// V3 wait with an independently sized readiness bitmap.
+int tunix_wait_events_vector(struct tunix_event_wait_vector* request);
 int tunix_event_set_create(unsigned flags);
 int tunix_event_set_control(int, unsigned, int, const struct tunix_ready_event*);
 int tunix_event_set_wait(int, struct tunix_ready_event*, int, int, const uint64_t*);

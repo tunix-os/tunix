@@ -37,6 +37,22 @@ static void network_management_live(int scope) {
           "stale service tuning generation");
     tune.tuning.generation = 0;
     check(!tunix_network_management(writer, &tune), "restore service owner budget");
+    const char handoff[] = "net.service.packet_handoff_bytes";
+    prepare_tune(TU_SYSCTL_READ);
+    strcpy(tune.tuning.name, handoff);
+    check(!tunix_network_management(reader, &tune) && tune.tuning.value &&
+              tune.tuning.value == tune.tuning.initial && !tune.tuning.minimum,
+          "packet handoff budget metadata");
+    const auto handoff_initial = tune.tuning.value;
+    prepare_tune(TU_SYSCTL_WRITE);
+    strcpy(tune.tuning.name, handoff);
+    check(tunix_network_management(reader, &tune) == -1 && errno == EPERM,
+          "inspection cannot tune packet handoffs");
+    check(!tunix_network_management(writer, &tune) && !tune.tuning.value,
+          "disable packet handoff overflow funding");
+    prepare_tune(TU_SYSCTL_WRITE, handoff_initial);
+    strcpy(tune.tuning.name, handoff);
+    check(!tunix_network_management(writer, &tune), "restore packet handoff budget");
     // Profiling shares ordinary provider authority; counters stay read-only.
     prepare_tune(TU_SYSCTL_READ);
     strcpy(tune.tuning.name, "net.profile");

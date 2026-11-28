@@ -2,6 +2,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/futex_wait.hpp>
+#include <kernel/owned_array.hpp>
 #include <tunix/event.h>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -65,10 +66,17 @@ struct PollBuffer {
     }
 };
 
+struct EventSubscription {
+    user::FutexKey key{};
+    user::FutexWaiter waiter{};
+
+    ~EventSubscription() { user::release_futex_key(key); }
+};
+
 long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadline,
-                      bool selection = false, const user::FutexKey* keys = nullptr,
-                      const uint64_t* expected = nullptr, unsigned event_count = 0,
-                      uint32_t* event_ready = nullptr, uintptr_t mask = 0) {
+                      bool selection = false, EventSubscription* subscriptions = nullptr,
+                      unsigned event_count = 0, uint64_t* event_ready = nullptr,
+                      uintptr_t mask = 0) {
     if (count > vfs::max_descriptors)
         return -TU_EINVAL;
     long result = 0;
@@ -96,7 +104,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
 
     // An explicit immediate descriptor poll cannot sleep. Sample each pinned
     // file directly; no registration, waiter teardown or entry array is needed.
-    if (!deadline && !selection && !keys) {
+    if (!deadline && !selection && !subscriptions) {
         for (unsigned i = 0; i < count; ++i) {
             auto& item = descriptors[i];
             item.revents = 0;
@@ -125,14 +133,12 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
     for (unsigned i = 0; i < count; ++i)
         new (entries + i) Entry{};
     PollWait event;
-    // Bounded stack storage; ordinary poll constructs no futex subscriptions.
-    alignas(user::FutexWaiter) uint8_t event_storage[TUNIX_EVENT_MAX_WORDS * sizeof(user::FutexWaiter)];
-    auto* subscriptions = reinterpret_cast<user::FutexWaiter*>(event_storage);
     for (unsigned i = 0; i < event_count; ++i) {
-        new (subscriptions + i) user::FutexWaiter{
-            keys + i, expected[i], false, false, nullptr, nullptr,
-            user::current_task()->thread, {}, &event};
-        user::futex_subscribe(subscriptions[i]);
+        auto& subscription = subscriptions[i];
+        subscription.waiter.key = &subscription.key;
+        subscription.waiter.owner = user::current_task()->thread;
+        subscription.waiter.poll = &event;
+        user::futex_subscribe(subscription.waiter);
     }
     for (unsigned i = 0; i < count; ++i) {
         auto& entry = entries[i];
@@ -178,23 +184,27 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                 }
                 result += (entry.descriptor.revents & relevant) != 0;
             }
-            if (event_ready)
-                *event_ready = 0;
+            for (unsigned i = 0; i < (event_count + 63) / 64; ++i)
+                event_ready[i] = 0;
+            bool changed = false;
             for (unsigned i = 0; i < event_count; ++i) {
+                const auto& subscription = subscriptions[i];
                 uint64_t observed;
-                if (!user::load_futex_word(keys[i], observed)) {
+                if (!user::load_futex_word(subscription.key, observed)) {
                     result = -TU_EFAULT;
                     break;
                 }
-                if (observed != expected[i] ||
-                    __atomic_load_n(&subscriptions[i].notified, __ATOMIC_ACQUIRE))
-                    *event_ready |= 1u << i;
+                if (observed != subscription.waiter.expected ||
+                    __atomic_load_n(&subscription.waiter.notified, __ATOMIC_ACQUIRE)) {
+                    event_ready[i / 64] |= uint64_t(1) << (i % 64);
+                    changed = true;
+                }
             }
-            if (result || (event_ready && *event_ready) || deadline <= clock::now())
+            if (result || changed || deadline <= clock::now())
                 break;
             struct Condition {
                 PollWait& event;
-                user::FutexWaiter* subscriptions;
+                EventSubscription* subscriptions;
                 unsigned count;
             } condition{event, subscriptions, event_count};
             const auto waited = event.queue.wait(
@@ -205,7 +215,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                     // Every key remains pinned. Recheck each predicate at the
                     // final park boundary without a VM lookup or peer callback.
                     for (unsigned i = 0; i < c.count; ++i) {
-                        const auto& subscription = c.subscriptions[i];
+                        const auto& subscription = c.subscriptions[i].waiter;
                         uint64_t observed;
                         if (__atomic_load_n(&subscription.notified, __ATOMIC_ACQUIRE) ||
                             !user::load_futex_word(*subscription.key, observed) ||
@@ -228,13 +238,12 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
         }
     }
     for (unsigned i = 0; i < event_count; ++i) {
-        auto& subscription = subscriptions[i];
+        auto& subscription = subscriptions[i].waiter;
         user::futex_unsubscribe(subscription);
         if (subscription.invalid && !subscription.notified)
             result = -TU_EFAULT;
         if (result >= 0 && subscription.notified)
-            *event_ready |= 1u << i;
-        subscription.~FutexWaiter();
+            event_ready[i / 64] |= uint64_t(1) << (i % 64);
     }
     if (result >= 0)
         for (unsigned i = 0; i < count; ++i)
@@ -267,7 +276,7 @@ static long poll_until(uintptr_t address, uint64_t count, uint64_t deadline, uin
     if (count && !user::copy_from(space, descriptors, address, count * sizeof(tunix_pollfd)))
         return -TU_EFAULT;
     const auto result =
-        wait_descriptors(descriptors, unsigned(count), deadline, false, nullptr, nullptr, 0, nullptr, mask);
+        wait_descriptors(descriptors, unsigned(count), deadline, false, nullptr, 0, nullptr, mask);
     if (result >= 0)
         for (unsigned i = 0; i < count; ++i) {
             const auto offset = i * sizeof(tunix_pollfd) + offsetof(tunix_pollfd, revents);
@@ -303,46 +312,58 @@ long ppoll(uintptr_t address, uint64_t count, uintptr_t time, uintptr_t mask) {
 
 long event_wait(uintptr_t address) {
     static_assert(TUNIX_EVENT_MAX_FDS == vfs::max_descriptors);
+    static_assert(offsetof(tunix_event_wait_vector, ready_words) ==
+                  offsetof(tunix_event_wait, event_ready));
     auto& process = *user::current_task()->process;
     auto& space = *process.space;
     tunix_event_wait request;
     if (!user::copy_from(space, &request, address, sizeof(request)))
         return -TU_EFAULT;
-    if ((request.version != 1 && request.version != 2) || request.bytes != sizeof(request) || request.flags ||
-        request.reserved || request.event_ready ||
+    const bool vector = request.version == 3;
+    const auto readiness = uint64_t(request.reserved) << 32 | request.event_ready;
+    if ((!vector && request.version != 1 && request.version != 2) ||
+        request.bytes != sizeof(request) || request.flags ||
+        (vector ? !readiness : readiness != 0) ||
         request.count > user::descriptor_limit(*process.files))
         return -TU_EINVAL;
 
-    struct Lease {
-        user::FutexKey keys[TUNIX_EVENT_MAX_WORDS]{};
-        ~Lease() {
-            for (auto& key : keys)
-                user::release_futex_key(key);
-        }
-    } lease;
-    tunix_event_spec specs[TUNIX_EVENT_MAX_WORDS]{};
-    uint64_t expected[TUNIX_EVENT_MAX_WORDS]{};
     unsigned words = 1;
+    tunix_event_spec local_specs[TUNIX_EVENT_MAX_WORDS];
+    OwnedArray<tunix_event_spec> expanded_specs;
+    auto* specs = local_specs;
     if (request.version == 1) {
         specs[0] = {request.event_address, request.expected};
     } else {
-        // V2 keeps the v1 envelope layout; these two slots name a spec array
-        // and its count instead of one address/value pair.
-        if (!request.expected || request.expected > TUNIX_EVENT_MAX_WORDS)
+        const auto maximum = vector ? TUNIX_EVENT_VECTOR_MAX_WORDS : TUNIX_EVENT_MAX_WORDS;
+        if (!request.expected || request.expected > maximum)
             return -TU_EINVAL;
         words = unsigned(request.expected);
+        if (words > TUNIX_EVENT_MAX_WORDS) {
+            if (!expanded_specs.allocate(words))
+                return -TU_ENOMEM;
+            specs = expanded_specs.data;
+        }
         if (!user::copy_from(space, specs, request.event_address, words * sizeof(specs[0])))
             return -TU_EFAULT;
+    }
+    EventSubscription local[TUNIX_EVENT_MAX_WORDS];
+    OwnedArray<EventSubscription> expanded;
+    auto* subscriptions = local;
+    if (words > TUNIX_EVENT_MAX_WORDS) {
+        if (!expanded.allocate(words))
+            return -TU_ENOMEM;
+        subscriptions = expanded.data;
     }
     for (unsigned i = 0; i < words; ++i) {
         if (specs[i].address & 7)
             return -TU_EINVAL;
+        auto& subscription = subscriptions[i];
         uint64_t observed;
-        if (!user::acquire_futex_key(space, specs[i].address, false, lease.keys[i], observed, true))
+        if (!user::acquire_futex_key(space, specs[i].address, false, subscription.key, observed, true))
             return -TU_EFAULT;
-        if (!lease.keys[i].object)
+        if (!subscription.key.object)
             return -TU_EINVAL; // Private memory is not a retained shared predicate.
-        expected[i] = specs[i].expected;
+        subscription.waiter.expected = specs[i].expected;
     }
     PollBuffer storage(request.count);
     auto* descriptors = storage.data;
@@ -351,9 +372,9 @@ long event_wait(uintptr_t address) {
     if (request.count && !user::copy_from(space, descriptors, request.descriptors,
                                           request.count * sizeof(tunix_pollfd)))
         return -TU_EFAULT;
-    uint32_t changed = 0;
+    uint64_t changed[(TUNIX_EVENT_VECTOR_MAX_WORDS + 63) / 64]{};
     const auto result = wait_descriptors(descriptors, request.count, request.deadline_ns, false,
-                                         lease.keys, expected, words, &changed);
+                                         subscriptions, words, changed);
     if (result < 0)
         return result;
     for (unsigned i = 0; i < request.count; ++i) {
@@ -363,7 +384,10 @@ long event_wait(uintptr_t address) {
                            sizeof(descriptors[i].revents)))
             return -TU_EFAULT;
     }
-    request.event_ready = changed;
+    if (vector)
+        return user::copy_to(space, readiness, changed, ((words + 63) / 64) * sizeof(uint64_t))
+                   ? result : -TU_EFAULT;
+    request.event_ready = uint32_t(changed[0]);
     return user::copy_to(space, address + offsetof(tunix_event_wait, event_ready),
                          &request.event_ready, sizeof(request.event_ready))
                ? result
@@ -415,7 +439,7 @@ long select(int count, uintptr_t reads, uintptr_t writes, uintptr_t exceptions, 
             descriptors[used++] = {fd, int16_t(events), 0};
     }
     const auto result =
-        wait_descriptors(descriptors, used, deadline, true, nullptr, nullptr, 0, nullptr, mask);
+        wait_descriptors(descriptors, used, deadline, true, nullptr, 0, nullptr, mask);
     if (result < 0)
         return result;
     long ready = 0;

@@ -16,6 +16,12 @@ public:
     void limit(uint64_t bytes) { __atomic_store_n(&limit_, bytes, __ATOMIC_RELEASE); }
     uint64_t used() const { return __atomic_load_n(&used_, __ATOMIC_RELAXED); }
 
+    /// Admission hint only. A charge still arbitrates with other producers.
+    bool available(size_t bytes) const {
+        const auto current = used(), maximum = limit();
+        return current <= maximum && bytes <= maximum - current;
+    }
+
     bool charge(size_t bytes) {
         auto current = used();
         do {

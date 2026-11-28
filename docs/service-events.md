@@ -55,6 +55,14 @@ Each bit reports changed state or a possibly spurious wake for that subscription
 The return value still counts ready FDs. The final park condition rechecks every
 retained predicate; all subscriptions are removed before any backing or stack
 storage is reclaimed. Ordinary poll/select construct no event subscriptions.
+
+`tunix_wait_events_vector` extends this to 128 predicates in the version-3
+envelope. Its `ready_words` pointer names `ceil(event_count / 64)` writable
+64-bit bitmap words. Predicate indices are stable from input through copyout.
+The kernel allocates request-sized storage beyond the eight inline slots.
+Version 1/2 callers retain their result layouts and ordinary allocation-free
+predicate storage. [Linux futex_waitv admission and allocation](https://github.com/torvalds/linux/blob/v6.12/kernel/futex/syscalls.c#L272-L300)
+
 The internal NIC helper additionally offers an opt-in fast rescan when a
 predicate already changed. That userspace return does not sample FDs and requires
 bounded busy-loop FD checks; the public kernel operations and ordinary helper
@@ -101,7 +109,8 @@ inert on fork. Protocol ownership and explicit handles remain necessary.
 
 The live userspace fixture exercises prechanged/full-width events, poll deadlines,
 invalid requests/private backing, attenuated FD rights, retained-writer closure,
-read-only result copyout failure, signal interruption, and a forked producer
+read-only result copyout failure, signal interruption, exact vector bits across
+the 64-bit boundary, a parked wake at predicate 127, and a forked producer
 publishing 256 times through a separately mapped alias. Service-execution runs
 require its marker and measure its own hardware attempts in the selected profile.
 Ordinary futex and poll regression tests run alongside it. The kernel mapping

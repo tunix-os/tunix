@@ -213,6 +213,62 @@ void independent_events(tunix::service::EventState* aggregate) {
     puts("userspace: independent directional events and multi-word waits passed");
 }
 
+void wide_event_vector() {
+    constexpr unsigned count = TUNIX_EVENT_VECTOR_MAX_WORDS;
+    const int object = tunix_shm_create(4096, O_CLOEXEC);
+    check(object >= 0, "wide vector backing");
+    auto* owner = static_cast<uint64_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                                              MAP_SHARED, object, 0));
+    auto* alias = static_cast<const uint64_t*>(mmap(nullptr, 4096, PROT_READ,
+                                                    MAP_SHARED, object, 0));
+    check(owner != MAP_FAILED && alias != MAP_FAILED, "wide vector aliases");
+    tunix_event_spec specs[count];
+    for (unsigned i = 0; i < count; ++i)
+        specs[i] = {uintptr_t(&alias[i]), 0};
+    uint64_t bits[2]{};
+    tunix_event_wait_vector request{3, sizeof(request), uintptr_t(specs), count, 0, 0, 0, 0,
+                                     uintptr_t(bits)};
+    __atomic_store_n(&owner[8], uint64_t(1), __ATOMIC_RELEASE);
+    __atomic_store_n(&owner[64], uint64_t(2), __ATOMIC_RELEASE);
+    __atomic_store_n(&owner[127], uint64_t(3), __ATOMIC_RELEASE);
+    check(!tunix_wait_events_vector(&request) && bits[0] == (1ull << 8) &&
+              bits[1] == (1ull | 1ull << 63), "wide vector exact bitmap");
+    request.event_count = count + 1;
+    check(tunix_wait_events_vector(&request) == -1 && errno == EINVAL, "wide vector count bound");
+    request.event_count = count;
+    request.ready_words = uintptr_t(alias);
+    check(tunix_wait_events_vector(&request) == -1 && errno == EFAULT,
+          "wide vector readonly copyout");
+    request.ready_words = uintptr_t(bits);
+    const auto last = specs[count - 1];
+    uint64_t private_word = 0;
+    specs[count - 1].address = uintptr_t(&private_word);
+    check(tunix_wait_events_vector(&request) == -1 && errno == EINVAL,
+          "wide vector late invalid admission");
+    specs[count - 1] = last;
+    specs[8].expected = 1;
+    specs[64].expected = 2;
+    specs[count - 1].expected = 3;
+    pthread_t producer;
+    check(!pthread_create(&producer, nullptr, [](void* context) -> void* {
+        auto& word = *static_cast<uint64_t*>(context);
+        const timespec delay{0, 10000000};
+        nanosleep(&delay, nullptr);
+        __atomic_store_n(&word, uint64_t(4), __ATOMIC_RELEASE);
+        check(futex(reinterpret_cast<uint32_t*>(&word), TU_FUTEX_WAKE, 1, nullptr) >= 0,
+              "wide vector shared wake");
+        return nullptr;
+    }, &owner[count - 1]), "wide vector producer");
+    request.deadline_ns = deadline();
+    check(!tunix_wait_events_vector(&request) && !bits[0] && bits[1] == (1ull << 63) &&
+              monotonic_ns() < request.deadline_ns, "wide vector high-slot wake");
+    check(!pthread_join(producer, nullptr), "wide vector producer join");
+    munmap(const_cast<uint64_t*>(alias), 4096);
+    munmap(owner, 4096);
+    close(object);
+    puts("userspace: 128-predicate event vectors and high-slot wake passed");
+}
+
 void handler(int) {}
 void* interrupt(void* pointer) {
     const timespec delay{0, 10000000};
@@ -362,6 +418,7 @@ extern "C" void event_wait_tests(int mode) {
               (fd.revents & POLLHUP), "idle control closure");
     close(control[0]);
     independent_events(state);
+    wide_event_vector();
     fanout(state);
     munmap(state, 4096);
     close(object);

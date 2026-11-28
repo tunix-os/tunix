@@ -1665,6 +1665,9 @@ extern "C" int tunix_wait_events(struct tunix_event_wait* request) {
 extern "C" int tunix_wait_events_many(struct tunix_event_wait_many* request) {
     return call(TU_EVENT_WAIT, pointer(request));
 }
+extern "C" int tunix_wait_events_vector(struct tunix_event_wait_vector* request) {
+    return call(TU_EVENT_WAIT, pointer(request));
+}
 
 extern "C" int tunix_event_set_create(unsigned flags) {
     return call(TU_EVENT_SET_CREATE, flags);
