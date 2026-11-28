@@ -150,8 +150,24 @@ void* concurrent_traffic(void* scope) {
     return nullptr;
 }
 
+void handshake_growth(int scope) {
+    int stalled[48];
+    for (auto& fd : stalled) {
+        fd = tunix_service_connect(scope, "ethernet", SOCK_NONBLOCK);
+        check(fd >= 0, "open stalled NIC control peer");
+    }
+    Client healthy(scope);
+    check(healthy.exchange(statistics) == 48, "healthy NIC control peer bypasses stalls");
+    for (auto fd : stalled) {
+        pollfd event{fd, POLLIN, 0};
+        check(!poll(&event, 1, 0) && !close(fd), "stalled peers remain admitted until close");
+    }
+    puts("nic-test: 48 stalled control peers and healthy statistics passed");
+}
+
 void delegation_tests(service::Supervisor& first_driver, service::Supervisor& second_driver) {
     const int first = first_driver.scope(), second = second_driver.scope();
+    handshake_growth(first);
     const auto child = fork();
     check(child >= 0, "UID forgery child");
     if (!child) {

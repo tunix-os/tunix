@@ -329,6 +329,7 @@ def run(args):
                                          'network-srv: 2 delegated NIC probes passed; starting protocol owners',
                                          'network-srv: 1 delegated NIC probes passed; starting protocol owners',
                                          'nic-test: process-bound delegation, UID forgery and launch rollback passed',
+                                         'nic-test: 48 stalled control peers and healthy statistics passed',
                                          'network-srv: foreign NIC queue enrollment refused',
                                          'network-srv: 144 live bundles and stale identity recovery passed',
                                          'network-srv: v1 NIC depth range and wide packet backing passed',

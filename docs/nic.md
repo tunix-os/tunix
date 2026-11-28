@@ -339,6 +339,12 @@ RX queues and tests every negotiated pair; it is functional evidence. The separa
 
 ## Scoped diagnostics
 
+The driver allocates one pending control record per accepted peer and sizes
+its readiness snapshot from those records. Linux-style `net.core.somaxconn`
+limits the kernel listener backlog. Accepted peers remain subject to descriptor
+admission and a five-second first-message deadline. Queue workers and their
+private notification backing follow the negotiated pair count.
+
 `nic-info --stats` performs a one-shot optional raw-protocol query without taking
 an active data worker. Counters are advisory worker publications, not an atomic
 whole-driver snapshot. Realtek reports physical carrier/speed/duplex; other

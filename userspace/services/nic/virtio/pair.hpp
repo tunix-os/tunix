@@ -50,7 +50,7 @@ public:
     bool initialize(void* arena, size_t bytes, uint64_t iova, unsigned pair,
                     volatile uint16_t* rx_notify, volatile uint16_t* tx_notify) {
         if (arena_ || !arena || (uintptr_t(arena) & 4095) || bytes < arena_bytes ||
-            iova > UINT64_MAX - arena_bytes || (iova & 4095) || pair >= 16 || !rx_notify ||
+            iova > UINT64_MAX - arena_bytes || (iova & 4095) || !rx_notify ||
             !tx_notify || (uintptr_t(rx_notify) & 1) || (uintptr_t(tx_notify) & 1))
             return false;
         arena_ = static_cast<uint8_t*>(arena);

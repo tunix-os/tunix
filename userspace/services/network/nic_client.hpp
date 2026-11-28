@@ -173,7 +173,7 @@ public:
               (raw_nic::get(wire + raw_nic::header_size + 16, 8) & tcp4_segmentation);
         mac = raw_nic::get(wire + raw_nic::header_size, 6);
         groups = raw_nic::get(wire + raw_nic::header_size + 8, 2);
-        if (!groups || groups > 16 || group >= groups ||
+        if (!groups || group >= groups ||
             raw_nic::get(wire + raw_nic::header_size + 10, 2) != group ||
             (entries && raw_nic::get(wire + raw_nic::header_size + 12, 4)))
             return false;

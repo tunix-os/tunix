@@ -4,6 +4,7 @@
 #include "hardware_queue.hpp"
 #include "shared.hpp"
 #include "../shared_event.hpp"
+#include "../control_runtime.hpp"
 #include <tunix.h>
 #include <tunix/capability.h>
 #include <tunix/device.h>
@@ -155,12 +156,12 @@ struct Driver {
     int irq = -1;
     bool stop{}, failed{};
     EventState* events{};
-    Worker* workers[16]{};
+    Worker** workers{};
 
     void publish(unsigned index) { check(!SharedEvent{events[index]}.publish(), "worker event"); }
     void fail() {
         __atomic_store_n(&failed, true, __ATOMIC_RELEASE);
-        publish(16);
+        publish(pairs);
     }
 
     void initialize(uint64_t identity) {
@@ -180,16 +181,19 @@ struct Driver {
         check(call(0, r), "NIC activation");
         r = request(TUNIX_DEVICE_NIC_INFO);
         check(call(0, r) && r.bytes == max_frame && r.argument && !(r.argument & 1) &&
-                  r.sequence && r.sequence <= 16, "NIC identity and queue capacity");
+                  r.sequence && r.sequence <= UINT16_MAX, "NIC identity and queue capacity");
         mac = r.argument; pairs = r.sequence;
-        const int object = tunix_shm_create(4096, O_CLOEXEC);
+        workers = static_cast<Worker**>(calloc(pairs, sizeof(*workers)));
+        check(workers, "NIC worker index");
+        const auto event_count = size_t(pairs) + 1;
+        const auto event_bytes = (event_count * sizeof(EventState) + 4095) & ~size_t(4095);
+        const int object = tunix_shm_create(event_bytes, O_CLOEXEC);
         check(object >= 0, "private worker event backing");
-        events = static_cast<EventState*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+        events = static_cast<EventState*>(mmap(nullptr, event_bytes, PROT_READ | PROT_WRITE,
                                                MAP_SHARED, object, 0));
         close(object);
         check(events != MAP_FAILED, "private worker events");
-        static_assert(17 * sizeof(EventState) <= 4096);
-        for (unsigned i = 0; i < 17; ++i) new (&events[i]) EventState{};
+        for (size_t i = 0; i < event_count; ++i) new (&events[i]) EventState{};
         for (unsigned i = 0; i < pairs; ++i) {
             auto* storage = malloc(sizeof(Worker));
             check(storage != nullptr, "queue worker storage");
@@ -425,7 +429,153 @@ void Worker::run() {
 // Pending clients have not acquired a queue. Only a bounded first-message parse
 // occurs in the dispatcher; it never runs a hardware packet operation or waits
 // for peer input. A stalled/malformed connection cannot monopolize the listener.
-struct Pending { int fd = -1; bool delegated{}; uint64_t deadline{}; };
+struct Pending {
+    Pending* next;
+    int fd;
+    bool delegated;
+    uint64_t deadline;
+};
+
+class Handshakes {
+public:
+    Pending* first = nullptr;
+    unsigned count = 0;
+
+    ~Handshakes() {
+        while (first)
+            remove(&first);
+    }
+
+    bool add(int fd, bool delegated, uint64_t deadline) {
+        auto* storage = malloc(sizeof(Pending));
+        if (!storage)
+            return false;
+        first = new (storage) Pending{first, fd, delegated, deadline};
+        ++count;
+        return true;
+    }
+
+    void remove(Pending** link) {
+        auto* peer = *link;
+        *link = peer->next;
+        if (peer->fd >= 0)
+            close(peer->fd);
+        free(peer);
+        --count;
+    }
+};
+
+bool accept_peer(int listener, Driver& driver, Handshakes& pending, uint64_t now) {
+    const int fd = tunix_service_accept(listener, SOCK_NONBLOCK);
+    if (fd < 0)
+        return errno != EMFILE && errno != ENFILE && errno != ENOMEM && errno != ENOBUFS;
+    ucred peer{};
+    socklen_t bytes = sizeof(peer);
+    tunix_service_peer delegation{};
+    socklen_t size = sizeof(delegation);
+    const bool delegated = !getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &delegation, &size) &&
+        size == sizeof(delegation) && delegation.role == TU_ROLE_NETWORK &&
+        delegation.flags == TUNIX_SERVICE_PEER_DELEGATED && delegation.incarnation &&
+        delegation.image && delegation.provider == driver.instance;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes) || bytes != sizeof(peer) ||
+        (peer.uid != 0 && !delegated)) {
+        close(fd);
+        return true;
+    }
+    if (pending.add(fd, delegated, now + 5000000000))
+        return true;
+    close(fd);
+    return false;
+}
+
+// Returns true once the message has transferred or retired the peer.
+bool handle_peer(Pending& p, Driver& driver) {
+    uint8_t wire[header_size + 4];
+    iovec vector{wire, sizeof(wire)};
+    msghdr message{}; message.msg_iov = &vector; message.msg_iovlen = 1;
+    // No ancillary buffer: transferred FDs are discarded by recvmsg and
+    // MSG_CTRUNC rejects the first message before any queue publication.
+    const auto bytes = recvmsg(p.fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+    if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) return false;
+    Header h{};
+    unsigned group = 0;
+    bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
+        h.instance == driver.instance &&
+        (h.operation == info || h.operation == queue_open || h.operation == queue_geometry ||
+         h.operation == queue_capabilities || h.operation == statistics || h.operation == counters ||
+         h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
+    if (okay && h.operation == moderation) {
+        uint8_t response[header_size + 2]{};
+        h.operation |= reply;
+        if (p.delegated || !driver.realtek_registers) {
+            h.error = p.delegated ? uint32_t(EACCES) : uint32_t(ENOTSUP);
+            h.bytes = 0;
+        } else {
+            auto* reg = reinterpret_cast<volatile uint16_t*>(driver.realtek_registers + 0xe2);
+            if (h.bytes == 2) *reg = uint16_t(get(wire + header_size, 2));
+            const uint16_t value = *reg;
+            put(response + header_size, value, 2);
+            h.bytes = 2;
+        }
+        encode(response, h);
+        (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+        return true;
+    }
+    if (okay && (h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency)) {
+        const unsigned payload = h.operation == rx_latency ? 72 : 24;
+        uint8_t response[header_size + 72]{};
+        if (p.delegated || !driver.realtek_registers) {
+            h.error = p.delegated ? EACCES : ENOTSUP;
+        } else if (h.operation == counters) {
+            h.error = driver.counters(response + header_size);
+        } else if (h.operation == rx_latency) {
+            auto& s = driver.workers[0]->shared;
+            auto* out = response + header_size;
+            for (unsigned i = 0; i < 8; ++i)
+                put(out + i * 8, __atomic_load_n(&s.latency_bins[i], __ATOMIC_RELAXED), 8);
+            put(out + 64, __atomic_load_n(&s.max_blocked_ns, __ATOMIC_RELAXED), 8);
+        } else if (h.bytes && wire[header_size] > 1) {
+            h.error = EINVAL;
+        } else {
+            auto& s = driver.workers[0]->shared;
+            if (h.bytes && (__atomic_load_n(&s.measure_rx, __ATOMIC_RELAXED) & 1) != wire[header_size])
+                __atomic_fetch_add(&s.measure_rx, 1ull, __ATOMIC_RELAXED);
+            auto* out = response + header_size;
+            put(out, __atomic_load_n(&s.rx_blocked, __ATOMIC_RELAXED), 8);
+            put(out + 8, __atomic_load_n(&s.full_blocked, __ATOMIC_RELAXED), 8);
+            put(out + 16, __atomic_load_n(&s.full_funded, __ATOMIC_RELAXED), 8);
+        }
+        h.operation |= reply;
+        h.bytes = h.error ? 0 : payload;
+        encode(response, h);
+        (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+        return true;
+    }
+    if (okay && h.operation == statistics) {
+        uint8_t response[header_size + 48]{};
+        driver.statistics(response + header_size);
+        h.operation |= reply; h.bytes = 48;
+        encode(response, h);
+        (void)send(p.fd, response, sizeof(response), MSG_DONTWAIT | MSG_NOSIGNAL);
+        return true;
+    }
+    if (okay && (h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities)) {
+        group = get(wire + header_size, 4);
+        okay = p.delegated && group < driver.pairs;
+    }
+    if (okay) {
+        auto& w = *driver.workers[group];
+        okay = __atomic_load_n(&w.client, __ATOMIC_ACQUIRE) < 0;
+        if (okay) {
+            w.first = h; w.delegated = p.delegated;
+            __atomic_store_n(&w.client, p.fd, __ATOMIC_RELEASE);
+            driver.publish(group);
+            p.fd = -1;
+        }
+    }
+    return true;
+}
+
 }
 
 extern "C" int main(int argc, char** argv, char** env) {
@@ -443,7 +593,7 @@ extern "C" int main(int argc, char** argv, char** env) {
     const auto instance = strtoull(argv[2], nullptr, 10);
     check(instance != 0, "NIC instance");
     driver.initialize(instance);
-    const int listener = tunix_service_listen(3, "ethernet", SOCK_SEQPACKET | SOCK_NONBLOCK, 16);
+    const int listener = tunix_service_listen(3, "ethernet", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
     check(listener >= 0, "private NIC listener");
     close(3);
     check(!tunix_cap_enter(), "NIC confinement");
@@ -460,25 +610,43 @@ extern "C" int main(int argc, char** argv, char** env) {
     const char ready = 1;
     check(write(5, &ready, 1) == 1, "NIC readiness"); close(5);
     driver.report_link();
-    Pending pending[16];
+    Handshakes pending;
+    service::control::PollArray poll_storage;
+    uint64_t retry_admission = 0;
     for (;;) {
-        const auto observed = SharedEvent{driver.events[16]}.observe();
-        if (__atomic_load_n(&driver.failed, __ATOMIC_ACQUIRE)) break;
-        pollfd fds[19]{{4, POLLIN, 0}, {listener, POLLIN, 0}, {driver.pairs > 1 ? driver.irq : -1, POLLIN, 0}};
+        const auto observed = SharedEvent{driver.events[driver.pairs]}.observe();
+        if (__atomic_load_n(&driver.failed, __ATOMIC_ACQUIRE))
+            break;
         driver.report_link();
+        const auto stamp = now();
+        const bool accepting = stamp >= retry_admission;
         uint64_t deadline = driver.realtek_registers ? driver.next_link_sample : UINT64_MAX;
-        for (unsigned i = 0; i < 16; ++i) {
-            if (pending[i].fd >= 0 && now() >= pending[i].deadline) {
-                close(pending[i].fd); pending[i] = {};
+        if (!accepting && retry_admission < deadline)
+            deadline = retry_admission;
+        check(poll_storage.reserve(size_t(pending.count) + 3), "NIC dispatcher poll storage");
+        auto* fds = poll_storage.data;
+        fds[0] = {4, POLLIN, 0};
+        fds[1] = {accepting ? listener : -1, POLLIN, 0};
+        fds[2] = {driver.pairs > 1 ? driver.irq : -1, POLLIN, 0};
+        unsigned n = 3;
+        for (auto** link = &pending.first; auto* peer = *link;) {
+            if (stamp >= peer->deadline) {
+                pending.remove(link);
+                continue;
             }
-            fds[3 + i] = {pending[i].fd, POLLIN, 0};
-            if (pending[i].fd >= 0 && pending[i].deadline < deadline) deadline = pending[i].deadline;
+            fds[n++] = {peer->fd, POLLIN, 0};
+            if (peer->deadline < deadline)
+                deadline = peer->deadline;
+            link = &peer->next;
         }
         bool event_ready;
-        const auto count = SharedEvent{driver.events[16]}.wait(observed, fds, 19, deadline, event_ready);
-        if (count < 0 && errno == EINTR) continue;
+        const auto count = SharedEvent{driver.events[driver.pairs]}.wait(observed, fds, n, deadline,
+                                                                        event_ready);
+        if (count < 0 && errno == EINTR)
+            continue;
         check(count >= 0, "NIC dispatcher wait");
-        if (fds[0].revents) break;
+        if (fds[0].revents)
+            break;
         if (fds[2].revents) {
             auto r = request(TUNIX_DEVICE_STATUS);
             if (!call(driver.irq, r) || r.state != TUNIX_DEVICE_ACTIVE || !r.sequence) break;
@@ -488,111 +656,23 @@ extern "C" int main(int argc, char** argv, char** env) {
             __atomic_fetch_add(&driver.interrupts, uint64_t(1), __ATOMIC_RELAXED);
             for (unsigned i = 0; i < driver.pairs; ++i) driver.publish(i);
         }
-        if (fds[1].revents & POLLIN) {
-            const int fd = tunix_service_accept(listener, SOCK_NONBLOCK);
-            if (fd >= 0) {
-                ucred peer{}; socklen_t bytes = sizeof(peer);
-                tunix_service_peer delegation{}; socklen_t size = sizeof(delegation);
-                const bool delegated = !getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &delegation, &size) &&
-                    size == sizeof(delegation) && delegation.role == TU_ROLE_NETWORK &&
-                    delegation.flags == TUNIX_SERVICE_PEER_DELEGATED && delegation.incarnation &&
-                    delegation.image && delegation.provider == instance;
-                unsigned slot = 0;
-                while (slot < 16 && pending[slot].fd >= 0) ++slot;
-                if (slot == 16 || getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes) ||
-                    bytes != sizeof(peer) || (peer.uid != 0 && !delegated)) close(fd);
-                else pending[slot] = {fd, delegated, now() + 5000000000};
-            }
+        unsigned i = 3;
+        for (auto** link = &pending.first; auto* peer = *link;) {
+            if (fds[i++].revents && handle_peer(*peer, driver))
+                pending.remove(link);
+            else
+                link = &peer->next;
         }
-        for (unsigned i = 0; i < 16; ++i) {
-            if (fds[3 + i].fd < 0 || !fds[3 + i].revents) continue;
-            auto& p = pending[i];
-            uint8_t wire[header_size + 4];
-            iovec vector{wire, sizeof(wire)};
-            msghdr message{}; message.msg_iov = &vector; message.msg_iovlen = 1;
-            // No ancillary buffer: transferred FDs are discarded by recvmsg and
-            // MSG_CTRUNC rejects the first message before any queue publication.
-            const auto bytes = recvmsg(p.fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-            if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-            Header h{};
-            unsigned group = 0;
-            bool okay = bytes > 0 && !message.msg_flags && decode(wire, bytes, h) &&
-                h.instance == instance && (h.operation == info || h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities || h.operation == statistics || h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency || h.operation == moderation);
-            if (okay && h.operation == moderation) {
-                uint8_t response[header_size + 2]{};
-                h.operation |= reply;
-                if (p.delegated || !driver.realtek_registers) {
-                    h.error = p.delegated ? uint32_t(EACCES) : uint32_t(ENOTSUP);
-                    h.bytes = 0;
-                } else {
-                    auto* reg = reinterpret_cast<volatile uint16_t*>(driver.realtek_registers + 0xe2);
-                    if (h.bytes == 2) *reg = uint16_t(get(wire + header_size, 2));
-                    const uint16_t value = *reg;
-                    put(response + header_size, value, 2);
-                    h.bytes = 2;
-                }
-                encode(response, h);
-                (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
-                close(p.fd); p = {};
-                continue;
-            }
-            if (okay && (h.operation == counters || h.operation == rx_pressure || h.operation == rx_latency)) {
-                const unsigned payload = h.operation == rx_latency ? 72 : 24;
-                uint8_t response[header_size + 72]{};
-                if (p.delegated || !driver.realtek_registers) {
-                    h.error = p.delegated ? EACCES : ENOTSUP;
-                } else if (h.operation == counters) {
-                    h.error = driver.counters(response + header_size);
-                } else if (h.operation == rx_latency) {
-                    auto& s = driver.workers[0]->shared;
-                    auto* out = response + header_size;
-                    for (unsigned i = 0; i < 8; ++i)
-                        put(out + i * 8, __atomic_load_n(&s.latency_bins[i], __ATOMIC_RELAXED), 8);
-                    put(out + 64, __atomic_load_n(&s.max_blocked_ns, __ATOMIC_RELAXED), 8);
-                } else if (h.bytes && wire[header_size] > 1) {
-                    h.error = EINVAL;
-                } else {
-                    auto& s = driver.workers[0]->shared;
-                    if (h.bytes && (__atomic_load_n(&s.measure_rx, __ATOMIC_RELAXED) & 1) != wire[header_size])
-                        __atomic_fetch_add(&s.measure_rx, 1ull, __ATOMIC_RELAXED);
-                    auto* out = response + header_size;
-                    put(out, __atomic_load_n(&s.rx_blocked, __ATOMIC_RELAXED), 8);
-                    put(out + 8, __atomic_load_n(&s.full_blocked, __ATOMIC_RELAXED), 8);
-                    put(out + 16, __atomic_load_n(&s.full_funded, __ATOMIC_RELAXED), 8);
-                }
-                h.operation |= reply;
-                h.bytes = h.error ? 0 : payload;
-                encode(response, h);
-                (void)send(p.fd, response, header_size + h.bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
-                close(p.fd); p = {};
-                continue;
-            }
-            if (okay && h.operation == statistics) {
-                uint8_t response[header_size + 48]{};
-                driver.statistics(response + header_size);
-                h.operation |= reply; h.bytes = 48;
-                encode(response, h);
-                (void)send(p.fd, response, sizeof(response), MSG_DONTWAIT | MSG_NOSIGNAL);
-                close(p.fd); p = {};
-                continue;
-            }
-            if (okay && (h.operation == queue_open || h.operation == queue_geometry || h.operation == queue_capabilities)) {
-                group = get(wire + header_size, 4);
-                okay = p.delegated && group < driver.pairs;
-            }
-            if (okay) {
-                auto& w = *driver.workers[group];
-                okay = __atomic_load_n(&w.client, __ATOMIC_ACQUIRE) < 0;
-                if (okay) {
-                    w.first = h; w.delegated = p.delegated;
-                    __atomic_store_n(&w.client, p.fd, __ATOMIC_RELEASE);
-                    driver.publish(group);
-                }
-            }
-            if (!okay) close(p.fd);
-            p = {};
+        // The poll snapshot belongs to the old peers. Admit new connections
+        // afterward so their readiness always comes from a fresh snapshot.
+        if (fds[1].revents & POLLIN) {
+            const auto accepted_at = now();
+            if (!accept_peer(listener, driver, pending, accepted_at))
+                retry_admission = accepted_at + service::control::admission_retry_ns;
         }
     }
+    while (pending.first)
+        pending.remove(&pending.first);
     __atomic_store_n(&driver.stop, true, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < driver.pairs; ++i) driver.publish(i);
     for (unsigned i = 0; i < driver.pairs; ++i)

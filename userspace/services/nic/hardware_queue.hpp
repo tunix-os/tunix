@@ -3,6 +3,7 @@
 #include "rtl8169/queue.hpp"
 #include "rtl8169/device.hpp"
 #include "virtio/pair.hpp"
+#include <tunix/virtio_net_layout.hpp>
 #ifndef TUNIX_NIC_BATCH
 #define TUNIX_NIC_BATCH 0
 #endif
@@ -39,10 +40,12 @@ public:
                               static_cast<uint8_t*>(arena));
             return true;
         }
-        if (policy != 3 || pair >= 16 || bytes < (pair + 1) * virtio::Pair::arena_bytes)
+        if (policy != 3 || pair >= tunix::virtio_net::maximum_pairs ||
+            pair >= bytes / virtio::Pair::arena_bytes)
             return false;
         modern_ = true;
         using Memory = virtio::Pair::Queue::Memory;
+        static_assert(virtio::Pair::arena_bytes == tunix::virtio_net::pair_bytes);
         static_assert(offsetof(Memory, available_flags) == 256);
         static_assert(offsetof(Memory, used_flags) == 296);
         auto* notify = static_cast<volatile uint16_t*>(registers);
