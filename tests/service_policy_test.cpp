@@ -144,7 +144,7 @@ int main() {
     const auto valid = [&] { return valid_registry(entries, 2); };
     assert(valid());
     assert(!valid_registry(nullptr, 2) && !valid_registry(entries, 0));
-    assert(!valid_registry(entries, max_rules + 1));
+    assert(!valid_registry(entries, kernel::service_image::role_count + 1));
     assert(!valid_registry(entries, 1)); // Init's target must exist.
     const auto bad_profile = [&](auto change) {
         entries[1] = edu;
@@ -159,7 +159,6 @@ int main() {
     bad_profile([](auto& p) { p.instances = 0; });
     bad_profile([](auto& p) { p.devices = nullptr; });
     bad_profile([](auto& p) { p.device_count = 0; });
-    bad_profile([](auto& p) { p.device_count = max_rules + 1; });
     bad_profile([](auto& p) {
         --p.total.dma_bytes;
         p.total.dma_bytes /= 2;
@@ -245,6 +244,19 @@ int main() {
     entries[0].per_instance.publications = entries[0].total.publications = 1;
     assert(!valid()); // Conflicting publishers.
     entries[0] = init;
+    EndpointRule services[24]{};
+    for (unsigned i = 0; i < sizeof(services) / sizeof(services[0]); ++i) {
+        services[i] = publisher;
+        services[i].name[0] = char('a' + i);
+    }
+    entries[1].endpoints = services;
+    entries[1].endpoint_count = sizeof(services) / sizeof(services[0]);
+    entries[1].per_instance.publications = entries[1].total.publications = entries[1].endpoint_count;
+    assert(valid());
+    assert(may_use_endpoint(entries[1], services[23]));
+    services[23] = services[0];
+    assert(!valid());
+    entries[1].per_instance.publications = entries[1].total.publications = 1;
     EndpointRule duplicate[]{publisher, publisher};
     entries[1].endpoints = duplicate;
     entries[1].endpoint_count = 2;

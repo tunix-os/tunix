@@ -9,8 +9,6 @@ using service_image::Role;
 // grant. ABI 1 adds only scoped service launch, device eligibility and exact
 // protected endpoint permissions. No delegation or arbitrary privileged syscall
 // bitmap. Ordinary private scopes retain their existing descriptor authority.
-constexpr size_t max_rules = 16;
-
 enum EndpointRight : uint8_t { publish = 1, connect = 2 };
 
 struct EndpointRule {

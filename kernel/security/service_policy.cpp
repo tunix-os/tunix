@@ -87,7 +87,7 @@ bool known(Role role) {
 }
 
 template <class T> bool span(const T* data, size_t count) {
-    return count <= max_rules && (count ? data != nullptr : data == nullptr);
+    return bool(count) == bool(data);
 }
 
 bool name_valid(const char (&name)[64]) {
@@ -205,7 +205,8 @@ bool instance_fits(uint32_t retained, const Profile& profile) {
 }
 
 bool valid_registry(const Profile* entries, size_t count) {
-    if (!entries || !count || count > max_rules) {
+    // Each entry describes one distinct authenticated role.
+    if (!entries || !count || count > service_image::role_count) {
         return false;
     }
     // Complete local validation precedes cross-table pointer traversal.
