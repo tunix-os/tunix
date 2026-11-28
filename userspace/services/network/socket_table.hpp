@@ -7,10 +7,17 @@ namespace network::socket {
 
 /** Owner-local endpoint index. Grow only on socket admission. Rehashing
  * relocates bucket heads, while live socket state and offers stay in place. */
-template <class Socket> class SocketTable {
+template <class Socket, uint64_t Socket::* Identity = nullptr> class SocketTable {
     Socket** buckets_{};
     size_t bucket_count_{}, count_{};
     Socket* first_{};
+
+    static uint64_t& identity(Socket& socket) {
+        if constexpr (Identity != nullptr)
+            return socket.*Identity;
+        else
+            return socket.binding.endpoint;
+    }
 
     static size_t bucket(uint64_t id, size_t count) {
         // Endpoint IDs encode the owner in their low bits.
@@ -28,7 +35,7 @@ template <class Socket> class SocketTable {
         if (!buckets)
             return false;
         for (auto* socket = first_; socket; socket = socket->next) {
-            auto*& head = buckets[bucket(socket->binding.endpoint, count)];
+            auto*& head = buckets[bucket(identity(*socket), count)];
             socket->hash_next = head;
             head = socket;
         }
@@ -60,7 +67,7 @@ public:
         if (!id || !bucket_count_)
             return nullptr;
         for (auto* socket = buckets_[bucket(id, bucket_count_)]; socket; socket = socket->hash_next)
-            if (socket->binding.endpoint == id)
+            if (identity(*socket) == id)
                 return socket;
         return nullptr;
     }
@@ -72,7 +79,7 @@ public:
         if (!backing)
             return nullptr;
         auto* socket = new (backing) Socket{};
-        socket->binding.endpoint = id;
+        identity(*socket) = id;
         auto*& head = buckets_[bucket(id, bucket_count_)];
         socket->hash_next = head;
         head = socket;
@@ -85,7 +92,7 @@ public:
     }
 
     void remove(Socket& socket) {
-        auto** link = &buckets_[bucket(socket.binding.endpoint, bucket_count_)];
+        auto** link = &buckets_[bucket(identity(socket), bucket_count_)];
         while (*link != &socket)
             link = &(*link)->hash_next;
         *link = socket.hash_next;

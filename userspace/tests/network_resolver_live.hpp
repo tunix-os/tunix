@@ -265,6 +265,22 @@ static int network_resolver_live() {
           "DNS v1 rejects oversized results without truncation");
     close(legacy);
     puts("network DNS pages: 165 addresses, failed-copy replay and EOF passed");
+    int held[144];
+    for (auto& descriptor : held) {
+        descriptor = tunix_resolve_start(&q);
+        pollfd event{descriptor, POLLIN, 0};
+        check(descriptor >= 0 && poll(&event, 1, 10000) == 1 && (event.revents & POLLIN),
+              "DNS hold completed descriptor beyond the former owner limit");
+    }
+    // All handles have the same name and therefore the same logical owner.
+    for (unsigned i = 0; i < sizeof(held) / sizeof(*held); ++i) {
+        const auto descriptor = held[(i * 29) % (sizeof(held) / sizeof(*held))];
+        check(read(descriptor, &result, sizeof(result)) == sizeof(result) &&
+                  result.status == TU_RESOLVE_SUCCESS && result.addresses_count == 1 &&
+                  !close(descriptor),
+              "DNS retained descriptors read and retire independently");
+    }
+    puts("network DNS handles: 144 live descriptors on one owner passed");
     auto domain_rule = [&](unsigned index, const char* name, uint64_t mask, bool search) {
         auto& d = policy.resolver.domains[index];
         d = {};

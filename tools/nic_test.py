@@ -381,6 +381,8 @@ def run(args):
                                 raise RuntimeError('missing live resolver descriptor qualification')
                             if text.count('network DNS pages: 165 addresses, failed-copy replay and EOF passed') != 2:
                                 raise RuntimeError('missing paged resolver qualification')
+                            if text.count('network DNS handles: 144 live descriptors on one owner passed') != 2:
+                                raise RuntimeError('missing resolver descriptor growth qualification')
                             if [peer.datagrams for peer in udp] != [6, 3]:
                                 raise RuntimeError('missing independent UDP traffic on both NICs')
                             if text.count('nic-test: UDP lifecycle, timeouts, rights, quota and exec passed') != 2:

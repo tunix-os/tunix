@@ -3,7 +3,7 @@
 
 namespace {
 using namespace dns_test;
-using Adapter = Service<Fixture, 4>;
+using Adapter = Service<Fixture>;
 
 struct Setup {
     Fixture* f = fixture();
@@ -99,6 +99,33 @@ struct Setup {
         assert(policy.replace(c) == EINVAL);
     }
 };
+
+void descriptor_growth() {
+    Setup s;
+    struct Handle { uint64_t cookie, id; } held[192]{};
+    for (auto& h : held) {
+        auto c = s.create();
+        assert(!c.reply.error && c.reply.result && s.service->contains(c.reply.result));
+        h = {c.request.cookie, c.reply.result};
+        assert(!s.finish(c, c).reply.error);
+    }
+    // Retire out of insertion order across hash-table resize boundaries.
+    for (unsigned turn = 0; turn < sizeof(held) / sizeof(*held); ++turn) {
+        const auto& h = held[(turn * 29) % (sizeof(held) / sizeof(*held))];
+        socket::Message c;
+        c.request.cookie = h.cookie;
+        c.reply.result = h.id;
+        auto r = s.operation(c, socket::Operation::receive, sizeof(tunix_resolve_result), 1);
+        assert(!r.reply.error && r.reply.outcome == socket::Outcome::offered);
+        assert(!s.operation(c, socket::Operation::release).reply.error &&
+               !s.service->contains(h.id));
+        assert(s.finish(c, r).reply.error == EBADF);
+    }
+    const auto replacement = s.create();
+    assert(!replacement.reply.error && replacement.reply.result != held[0].id);
+    assert(!s.finish(replacement, replacement, false).reply.error);
+    assert(s.service->drained());
+}
 
 void lifecycle() {
     Setup s;
@@ -622,6 +649,7 @@ void dual_policy() {
 }
 
 extern "C" int tunix_network_dns_service_test() {
+    descriptor_growth();
     lifecycle();
     answer_and_cancel();
     admission_and_deadline();

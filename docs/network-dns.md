@@ -381,8 +381,9 @@ an optional absolute monotonic deadline, NONBLOCK and explicit SEARCH. Without
 SEARCH the native question remains absolute. The label representation
 preserves opaque dots/NULs and rejects compression. AAAA lookup over an IPv4 DNS
 transport does not imply IPv6 connectivity. The returned read-only FD is always
-CLOEXEC and uses ordinary FD transfer/rights and endpoint quotas. Each owner has
-64 prepaid handles; upstream jobs/cache/waiters retain their separate bounds.
+CLOEXEC and uses ordinary FD transfer, rights and endpoint quotas. The owner
+allocates each session on admission and indexes it by provider endpoint.
+Upstream jobs, cache entries and waiters have separate limits.
 
 CREATE reserves a handle; only the kernel's publication ACK starts the lookup.
 Lack of configured upstreams completes with UNAVAILABLE, not a hardcoded public
@@ -453,8 +454,9 @@ TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
 jobs. Each descriptor supplies one pending-client identity and at most two
 simultaneous questions. Active handles use the common broker memory budget and
-descriptor limits in addition to owner capacity. There is no redundant
-per-client tuning field.
+descriptor limits. Allocation failure before publication returns `ENOBUFS`.
+An owner processes queued continuations and readiness publications under its
+completion budget, independently of how many completed descriptors remain open.
 
 Cold policy publication uses a short mutex only to copy values and a nonrecycled
 revision. Active owners refresh at turn boundaries; idle owners refresh on new

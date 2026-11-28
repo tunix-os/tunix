@@ -1,17 +1,19 @@
 #pragma once
 #include "policy.hpp"
+#include "../socket_table.hpp"
 #include <poll.h>
 
 namespace network::resolver {
-/** Descriptor adapter on an existing socket owner. CREATE only reserves prepaid
+/** Descriptor adapter on an existing socket owner. CREATE reserves private
  * state; its ACK begins lookup after kernel FD publication. Result offers retain
  * their bytes across failed copyout. Final RELEASE detaches a value identity;
  * pending jobs and protocol orphans retain their own retirement accounting.
  */
-template <class Backend, unsigned Capacity = 64> class Service {
+template <class Backend> class Service {
     struct Session {
-        bool used{}, published{}, complete{}, consumed{}, dirty{};
+        bool published{}, complete{}, consumed{}, dirty{};
         uint64_t endpoint{}, cookie{}, provider{}, sequence{}, completed_at{};
+        Session *next{}, *previous{}, *hash_next{}, *work_next{}, *work_previous{};
         uint64_t offer{}, request{}, last_offer{}, last_request{};
         socket::Operation offered{}, last_finish{};
         tunix_resolve_query query{};
@@ -34,7 +36,9 @@ template <class Backend, unsigned Capacity = 64> class Service {
         bool scoped[7]{}, used_scope{};
         bool advance{};
         Lookup frozen;
-    } sessions_[Capacity];
+    };
+    socket::SocketTable<Session, &Session::endpoint> sessions_;
+    Session *work_head_{}, *work_tail_{};
 
     Backend& backend_;
     Policy& policy_;
@@ -45,11 +49,36 @@ template <class Backend, unsigned Capacity = 64> class Service {
     bool stopped_{};
     uint64_t now_{}, route_epoch_ = 1;
 
-    Session* find(uint64_t id) {
-        for (auto& s : sessions_)
-            if (s.used && s.endpoint == id)
-                return &s;
-        return nullptr;
+    bool queued(const Session& s) const {
+        return s.work_previous || work_head_ == &s;
+    }
+
+    void queue(Session& s) {
+        if (queued(s))
+            return;
+        s.work_previous = work_tail_;
+        (work_tail_ ? work_tail_->work_next : work_head_) = &s;
+        work_tail_ = &s;
+    }
+
+    void unlink(Session& s) {
+        if (!queued(s))
+            return;
+        (s.work_previous ? s.work_previous->work_next : work_head_) = s.work_next;
+        (s.work_next ? s.work_next->work_previous : work_tail_) = s.work_previous;
+        s.work_previous = s.work_next = nullptr;
+    }
+
+    void retire(Session& s) {
+        unlink(s);
+        owner_.detach(s.endpoint);
+        sessions_.remove(s);
+    }
+
+    void complete(Session& s) {
+        s.completed_at = now_;
+        s.complete = s.dirty = true;
+        queue(s);
     }
 
     static bool paged(const Session& s) { return s.query.flags & TUNIX_RESOLVE_PAGED; }
@@ -114,8 +143,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
             } else
                 for (auto& leg : s.legs)
                     leg.bytes.clear();
-            s.completed_at = now_;
-            s.complete = s.dirty = true;
+            complete(s);
             return;
         }
         auto& r = s.result;
@@ -148,8 +176,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
                 }
             }
         }
-        s.completed_at = now_;
-        s.complete = s.dirty = true;
+        complete(s);
     }
 
     void submit(Session& s, uint64_t now) {
@@ -241,6 +268,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
             return false;
         s.next_candidate = next;
         s.advance = true;
+        queue(s);
         return true;
     }
 
@@ -301,8 +329,7 @@ template <class Backend, unsigned Capacity = 64> class Service {
                     memcpy(r.addresses[r.count++], leg.bytes[i], 16);
                 }
             }
-        s.completed_at = now_;
-        s.complete = s.dirty = true;
+        complete(s);
     }
 
     static unsigned page_count(const Session& s) {
@@ -343,6 +370,8 @@ template <class Backend, unsigned Capacity = 64> class Service {
         if (s.sequence == UINT64_MAX)
             backend_.fatal();
         s.dirty = false;
+        if (!s.advance)
+            unlink(s);
         m.state_endpoint = s.endpoint;
         m.state_sequence = ++s.sequence;
         m.readiness = s.published && s.complete ? POLLIN : 0;
@@ -367,8 +396,14 @@ public:
         refresh();
     }
 
+    ~Service() {
+        // The enclosing worker drains jobs and protocol orphans first.
+        while (auto* s = sessions_.first())
+            sessions_.remove(*s);
+    }
+
     bool contains(uint64_t id) {
-        return find(id);
+        return sessions_.find(id);
     }
 
     bool observe(const socket::Message& m) {
@@ -392,7 +427,7 @@ public:
                    0,
                    0};
         m.readiness = m.state_endpoint = m.state_sequence = 0;
-        Session* s = find(r.endpoint);
+        Session* s = sessions_.find(r.endpoint);
         int error = 0;
         if (r.abi_version != socket::version || r.flags || r.reserved || !r.request || !r.cookie ||
             !r.incarnation)
@@ -409,26 +444,21 @@ public:
                                 : query.type == TU_RESOLVE_ADDRESSES ? 4u : 3u;
                 if (!name(query, parsed) || r.argument[0] != kind)
                     error = EINVAL;
-                for (const auto& old : sessions_)
-                    if (old.used && old.cookie == r.cookie && old.provider == r.incarnation)
-                        error = EINVAL;
             }
             if (!error) {
-                for (auto& slot : sessions_)
-                    if (!slot.used) {
-                        s = &slot;
-                        break;
-                    }
-                if (!s)
+                // CREATE is fetched once for a nonrecycled kernel cookie.
+                // Provider endpoint identity remains independent of that cookie.
+                const auto id = backend_.endpoint();
+                if (!id)
+                    error = EOVERFLOW;
+                else if (!(s = sessions_.create(id)))
                     error = ENOBUFS;
                 else {
-                    s->used = true;
                     s->query = query;
                     s->cookie = r.cookie;
                     s->provider = r.incarnation;
-                    s->endpoint = backend_.endpoint();
-                    if (!s->endpoint || !offer(*s, m, Op::create)) {
-                        *s = {};
+                    if (!offer(*s, m, Op::create)) {
+                        retire(*s);
                         s = nullptr;
                         error = EOVERFLOW;
                     } else
@@ -441,8 +471,7 @@ public:
             if (r.argument[0] || r.argument[1] || r.payload_bytes)
                 error = EINVAL;
             else {
-                owner_.detach(s->endpoint);
-                *s = {};
+                retire(*s);
                 s = nullptr;
             }
         } else if (r.operation == Op::acknowledge || r.operation == Op::cancel) {
@@ -464,7 +493,7 @@ public:
                         s->published = true;
                         begin(*s, now);
                     } else {
-                        *s = {};
+                        retire(*s);
                         s = nullptr;
                     }
                 } else if (commit) {
@@ -520,7 +549,7 @@ public:
     }
 
     void reply(uint64_t client, uint64_t request, Resolution reason, const Answer* answer) {
-        auto* s = find(client);
+        auto* s = sessions_.find(client);
         if (!s)
             return;
         if (s->query.type == TU_RESOLVE_ADDRESSES) {
@@ -567,31 +596,28 @@ public:
     template <class Publish> bool turn(uint64_t now, Publish publish) {
         now_ = now;
         refresh();
-        // Inactive resolver modules must not scan waiters/sessions on every
-        // ordinary UDP/TCP packet turn. Immediate admission failures publish
-        // readiness in their command reply, so no completion can be hidden here.
-        if (owner_.drained())
-            return false;
-        const auto p = owner_.turn(now, *this);
-        // Completion publication is bounded by prepaid session capacity. No
-        // result payload is copied here; only the kernel's readiness changes.
-        for (auto& s : sessions_)
-            if (s.used && s.advance) {
+        const bool runnable = !owner_.drained() && owner_.turn(now, *this).runnable;
+        // Visit callbacks with work, regardless of how many completed or idle
+        // descriptors remain open. Policy bounds work per turn independently.
+        for (unsigned i = 0; i < config_.completions && work_head_; ++i) {
+            auto& s = *work_head_;
+            unlink(s);
+            if (s.advance) {
                 s.advance = false;
                 s.candidate = s.next_candidate;
                 submit(s, now);
             }
-        for (auto& s : sessions_)
-            if (s.used && s.published && s.dirty) {
+            if (s.published && s.dirty) {
                 socket::Message m;
                 state(s, m);
                 publish(m);
             }
-        return p.runnable || (!owner_.drained() && owner_.next_deadline() == 0);
+        }
+        return runnable || next_deadline() == 0;
     }
 
     uint64_t next_deadline() const {
-        return owner_.drained() ? UINT64_MAX : owner_.next_deadline();
+        return work_head_ ? 0 : owner_.drained() ? UINT64_MAX : owner_.next_deadline();
     }
 
     void shutdown(uint64_t now) {
@@ -612,7 +638,7 @@ public:
     }
 
     bool drained() const {
-        return owner_.drained();
+        return !work_head_ && owner_.drained();
     }
 };
 }
