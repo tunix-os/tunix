@@ -1,4 +1,7 @@
 #include <kernel/interactive_profile.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/preempt.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/terminal.hpp>
@@ -16,29 +19,38 @@
 
 namespace kernel::terminal::service {
 namespace {
-constexpr unsigned slots = 32, input_capacity = 4096;
+constexpr unsigned input_capacity = 4096;
+constexpr unsigned lanes = TU_TERMINAL_PTY_LANES + 1;
 
-struct Slot {
-    tunix_terminal_message message{};
-    bool used = false, fetched = false, complete = false;
+// The caller's kernel frame owns the request and wire envelope through reply
+// or retirement. The terminal service sees only a copied message.
+struct Request {
+    tunix_terminal_message& message;
+    ObjectNode index{};
+    thread::WaitQueue completion{};
+    Request *queue_next{}, *previous{}, *next{};
+    uint64_t generation{};
+    bool fetched{}, done{};
 };
 
-constinit Slot requests[slots];
 // Short broker lock -> role ledger lookup. Revocation releases the ledger lock
 // before entering here. Never hold this lock across user copy, output or signals.
 SpinLock lock;
-thread::WaitQueue events[TU_TERMINAL_PTY_LANES + 1], completions;
+ObjectIndex requests;
+Request* active_requests = nullptr;
+Request *first_pending[lanes]{}, *last_pending[lanes]{};
+thread::WaitQueue events[lanes], completions;
 ipc::PollSource polls[TU_TERMINAL_VT_COUNT];
 void notify() { for (auto& poll : polls) poll.notify(); }
 user::Process* owner = nullptr;
 uint64_t next_id = 1;
-unsigned pending[TU_TERMINAL_PTY_LANES + 1]{}, cursor[TU_TERMINAL_PTY_LANES + 1]{}, used_count = 0;
+bool pending[lanes]{};
 uint64_t incarnation = 0;
 uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{1, 1, 1, 1};
 unsigned active_vt = 0, visited_vts = 1;
 uint8_t input_bytes[input_capacity];
 unsigned input_head = 0, input_size = 0;
-bool direct_kicked[TU_TERMINAL_PTY_LANES + 1]{};
+bool direct_kicked[lanes]{};
 bool lost = false, connected = false;
 bool ready[TU_TERMINAL_VT_COUNT]{}, tostop[TU_TERMINAL_VT_COUNT]{};
 
@@ -52,27 +64,67 @@ bool work(void* pointer) {
 }
 
 bool completed(void* context) {
-    return __atomic_load_n(&static_cast<Slot*>(context)->complete, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&static_cast<Request*>(context)->done, __ATOMIC_ACQUIRE);
 }
 
-void disconnect_locked() {
+void enqueue(Request& request, unsigned lane) {
+    if (!requests.insert(request.index, request.message.id, &request))
+        debug::panic("terminal", "duplicate copied request identity");
+    request.next = active_requests;
+    if (active_requests)
+        active_requests->previous = &request;
+    active_requests = &request;
+    if (last_pending[lane])
+        last_pending[lane]->queue_next = &request;
+    else
+        first_pending[lane] = &request;
+    last_pending[lane] = &request;
+    __atomic_store_n(&pending[lane], true, __ATOMIC_RELEASE);
+}
+
+void finish(Request& request) {
+    // The caller reacquires the broker lock before freeing its kernel frame.
+    if (!requests.remove(request.index))
+        debug::panic("terminal", "lost copied request identity");
+    __atomic_store_n(&request.done, true, __ATOMIC_RELEASE);
+    request.completion.wake_one();
+}
+
+Request* disconnect_locked() {
     direct::disconnected();
     owner = nullptr;
     __atomic_store_n(&connected, false, __ATOMIC_RELEASE);
     for (auto& value : ready)
         __atomic_store_n(&value, false, __ATOMIC_RELEASE);
-    for (auto& count : pending)
-        __atomic_store_n(&count, 0u, __ATOMIC_RELEASE);
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+        first_pending[lane] = last_pending[lane] = nullptr;
+        __atomic_store_n(&pending[lane], false, __ATOMIC_RELEASE);
+    }
     input_head = 0;
     __atomic_store_n(&input_size, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
-    for (auto& slot : requests) {
-        if (!slot.used)
-            continue;
-        slot.message.result = -TU_EIO;
-        __atomic_store_n(&slot.complete, true, __ATOMIC_RELEASE);
-    }
+    auto* retired = active_requests;
+    active_requests = nullptr;
+    return retired;
 }
+
+void retire_requests(Request* retired, uint64_t generation) {
+    // Detached requests can never receive another userspace reply. Retire
+    // individually so a large burst does not hold interrupts off for the list.
+    while (auto* request = retired) {
+        retired = request->next;
+        LockedIrq guard(lock);
+        request->message.result = -TU_EIO;
+        finish(*request);
+    }
+    pty::provider_lost(generation);
+    for (auto& event : events)
+        event.wake_all();
+    completions.wake_all();
+    direct::wake();
+    notify();
+}
+
 }
 
 bool online() {
@@ -213,83 +265,55 @@ void kick_direct_for(uint64_t terminal) {
 }
 
 long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
-    message.lane =
-        !tunix_terminal_is_vt(message.terminal) ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES) : 0;
-    Slot* slot = nullptr;
-    uint64_t admitted_incarnation = 0;
-    const auto deadline = clock::now() + 5000000000ull;
-    for (;;) {
-        {
-            LockedIrq guard(lock);
-            if (!connected || !next_id ||
-                (expected_incarnation && expected_incarnation != incarnation) ||
-                (admitted_incarnation && admitted_incarnation != incarnation))
-                return -TU_EIO;
-            admitted_incarnation = incarnation;
-            for (auto& candidate : requests)
-                if (!candidate.used) {
-                    slot = &candidate;
-                    break;
-                }
-            if (slot) {
-                slot->message = message;
-                slot->message.id = next_id++;
-                slot->used = true;
-                __atomic_add_fetch(&used_count, 1u, __ATOMIC_RELEASE);
-                __atomic_add_fetch(&pending[message.lane], 1u, __ATOMIC_RELEASE);
-                break;
-            }
-        }
-        const auto available = [](void*) {
-            return !online() || __atomic_load_n(&used_count, __ATOMIC_ACQUIRE) < slots;
-        };
-        if (completions.wait(available, nullptr, deadline) != thread::WaitResult::ready)
-            return -TU_EAGAIN;
-    }
-    events[message.lane].wake_one();
-    // The slot owns every byte. A timed-out caller never leaves user pointers or
-    // stack storage behind. Disconnect rejects late replies before any slot can
-    // be reused by another incarnation.
-    const auto result = completions.wait(completed, slot, deadline);
-    long status;
+    if (!preempt::can_block())
+        return -TU_EINVAL;
+    const auto lane = !tunix_terminal_is_vt(message.terminal)
+                          ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES)
+                          : 0;
+    Request request{message};
     {
         LockedIrq guard(lock);
-        if (slot->complete) {
-            message = slot->message;
-            status = message.result;
-            *slot = {};
-            __atomic_sub_fetch(&used_count, 1u, __ATOMIC_RELEASE);
-        } else {
-            *slot = {};
-            __atomic_sub_fetch(&used_count, 1u, __ATOMIC_RELEASE);
-            status = result == thread::WaitResult::timed_out ? -TU_EIO : -TU_EINTR;
-            // An unresponsive owner cannot leave the terminal apparently ready.
-            disconnect_locked();
-        }
+        if (!connected || !next_id ||
+            (expected_incarnation && expected_incarnation != incarnation))
+            return -TU_EIO;
+        request.generation = incarnation;
+        message.lane = lane;
+        message.id = next_id++;
+        enqueue(request, lane);
     }
-    completions.wake_all();
-    direct::wake();
-    notify();
-    if (!online())
-        pty::provider_lost(admitted_incarnation);
-    return status;
+    events[lane].wake_one();
+    request.completion.wait(completed, &request, clock::now() + 5000000000ull);
+    Request* retired = nullptr;
+    {
+        LockedIrq guard(lock);
+        if (request.done)
+            return message.result;
+        if (connected && incarnation == request.generation)
+            retired = disconnect_locked();
+    }
+    if (retired)
+        retire_requests(retired, request.generation);
+
+    // Another thread may already own retirement. The borrowed frame cannot
+    // disappear until the last kernel reference has been withdrawn.
+    request.completion.wait(completed, &request, UINT64_MAX);
+    LockedIrq guard(lock);
+    if (!request.done)
+        debug::panic("terminal", "copied request escaped retirement");
+    return message.result;
 }
 
 void retire(user::Process& process) {
     uint64_t generation;
+    Request* retired;
     {
         LockedIrq guard(lock);
         if (owner != &process)
             return;
         generation = incarnation;
-        disconnect_locked();
+        retired = disconnect_locked();
     }
-    pty::provider_lost(generation);
-    for (auto& event : events)
-        event.wake_all();
-    completions.wake_all();
-    direct::wake();
-    notify();
+    retire_requests(retired, generation);
 }
 
 long control(uint64_t operation, uintptr_t buffer) {
@@ -387,16 +411,21 @@ long control(uint64_t operation, uintptr_t buffer) {
                 operation == TU_TERMINAL_SIGNAL) {
                 found = true;
             } else if (operation == TU_TERMINAL_REPLY) {
-                for (auto& slot : requests) {
-                    if (!slot.used || !slot.fetched || slot.complete ||
-                        slot.message.id != message.id ||
-                        slot.message.terminal != message.terminal ||
-                        slot.message.peer != message.peer)
-                        continue;
-                    slot.message = message;
-                    __atomic_store_n(&slot.complete, true, __ATOMIC_RELEASE);
-                    found = true;
-                    break;
+                if (auto* node = requests.find(message.id)) {
+                    auto& request = *static_cast<Request*>(node->object);
+                    if (request.generation == incarnation && request.fetched &&
+                        request.message.terminal == message.terminal &&
+                        request.message.peer == message.peer) {
+                        if (request.previous)
+                            request.previous->next = request.next;
+                        else
+                            active_requests = request.next;
+                        if (request.next)
+                            request.next->previous = request.previous;
+                        request.message = message;
+                        finish(request);
+                        found = true;
+                    }
                 }
                 // ID zero acknowledges an input batch, not a client request.
                 if (!message.id)
@@ -410,16 +439,15 @@ long control(uint64_t operation, uintptr_t buffer) {
                                      __ATOMIC_RELEASE);
                 }
             } else {
-                for (unsigned n = 0; n < slots; ++n) {
-                    auto& slot = requests[(cursor[lane] + n) % slots];
-                    if (!slot.used || slot.fetched || slot.complete || slot.message.lane != lane)
-                        continue;
-                    message = slot.message;
-                    slot.fetched = true;
-                    cursor[lane] = (cursor[lane] + n + 1) % slots;
-                    __atomic_sub_fetch(&pending[lane], 1u, __ATOMIC_RELEASE);
+                if (auto* request = first_pending[lane]) {
+                    message = request->message;
+                    request->fetched = true;
+                    first_pending[lane] = request->queue_next;
+                    if (!first_pending[lane]) {
+                        last_pending[lane] = nullptr;
+                        __atomic_store_n(&pending[lane], false, __ATOMIC_RELEASE);
+                    }
                     found = true;
-                    break;
                 }
                 if (!found && !lane && lost) {
                     message.terminal = tunix_terminal_vt_wire(active_vt);
@@ -483,6 +511,8 @@ long control(uint64_t operation, uintptr_t buffer) {
 #endif
             } else {
                 completions.wake_all();
+                if (message.id)
+                    direct::wake();
                 notify();
             }
             return 0;
