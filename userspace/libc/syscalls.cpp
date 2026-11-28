@@ -169,11 +169,10 @@ struct ForkHandler {
     void (*prepare)();
     void (*parent)();
     void (*child)();
+    ForkHandler *previous, *next;
 };
 
-constexpr unsigned fork_capacity = 128;
-ForkHandler fork_handlers[fork_capacity];
-unsigned fork_count;
+ForkHandler *first_fork_handler, *last_fork_handler;
 bool fork_lock;
 
 void lock_fork() {
@@ -239,27 +238,35 @@ bool run_callback(void* dso, bool cxx_only) {
 
 extern "C" {
 int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
+    const int saved_errno = errno;
+    auto* handler = static_cast<ForkHandler*>(malloc(sizeof(ForkHandler)));
+    if (!handler) {
+        errno = saved_errno;
+        return ENOMEM;
+    }
     lock_fork();
-    const int result = fork_count == fork_capacity ? ENOMEM : 0;
-    if (!result)
-        fork_handlers[fork_count++] = {prepare, parent, child};
+    *handler = {prepare, parent, child, last_fork_handler, nullptr};
+    if (last_fork_handler)
+        last_fork_handler->next = handler;
+    else
+        first_fork_handler = handler;
+    last_fork_handler = handler;
     unlock_fork();
-    return result;
+    errno = saved_errno;
+    return 0;
 }
 
 static pid_t fork_impl(bool close_pipe_streams, unsigned handoff = 0) {
     tunix::thread::DeferCancellation cancel_guard;
-    // Snapshot registrations before callbacks; callbacks may register handlers
-    // for subsequent forks. No libc lock spans application code.
-    ForkHandler handlers[fork_capacity];
+    // The list is append-only. Capture the last visible handler before
+    // invoking callbacks, and stop before reading that node's mutable next link.
     lock_fork();
-    const auto count = fork_count;
-    for (unsigned i = 0; i < count; ++i)
-        handlers[i] = fork_handlers[i];
+    const auto* first = first_fork_handler;
+    const auto* last = last_fork_handler;
     unlock_fork();
-    for (unsigned i = count; i; --i)
-        if (handlers[i - 1].prepare)
-            handlers[i - 1].prepare();
+    for (auto* handler = last; handler; handler = handler->previous)
+        if (handler->prepare)
+            handler->prepare();
 
     sigset_t all, previous = 0;
     sigfillset(&all);
@@ -327,10 +334,12 @@ static pid_t fork_impl(bool close_pipe_streams, unsigned handoff = 0) {
             __tunix_service_reset(-1);
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
     }
-    for (unsigned i = 0; i < count; ++i) {
-        auto callback = result == 0 ? handlers[i].child : handlers[i].parent;
+    for (auto* handler = first; handler; handler = handler->next) {
+        auto callback = result == 0 ? handler->child : handler->parent;
         if (callback)
             callback();
+        if (handler == last)
+            break;
     }
     if (result < 0) {
         errno = int(-result);

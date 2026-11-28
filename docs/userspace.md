@@ -773,8 +773,8 @@ fork/reap stress, and real PIT IRQ notification/ack/exit/rebinding.
 
 ## Atfork and libc lifecycle
 
-`pthread_atfork` supports 128 ordered registrations, returning ENOMEM when full
-without changing errno. Prepare handlers run in reverse registration order;
+`pthread_atfork` allocates registrations on demand and returns ENOMEM on
+allocation failure without changing errno. Prepare handlers run in reverse registration order;
 parent/child handlers run in registration order. Parent handlers also run when
 fork fails, and fork returns the original syscall error after callbacks. A fork
 snapshots registrations before invoking callbacks; registration from a callback

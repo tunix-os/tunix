@@ -285,10 +285,16 @@ extern "C" void atfork_tests() {
           after.parks > before.parks && after.migrations >= before.migrations &&
           after.preemptions >= before.preemptions);
     check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_THREAD_STATS, 1, 0, 0, 0, 0) == -EFAULT);
-    unsigned registrations = 0;
-    while (!pthread_atfork(nullptr, nullptr, nullptr))
-        ++registrations;
-    check(registrations && pthread_atfork(nullptr, nullptr, nullptr) == ENOMEM);
+    static unsigned grown_calls;
+    auto count_call = +[] { ++grown_calls; };
+    constexpr unsigned registrations = 192;
+    for (unsigned i = 0; i < registrations; ++i)
+        check(!pthread_atfork(count_call, count_call, count_call));
+    const auto growing = fork();
+    check(growing >= 0 && grown_calls == 2 * registrations);
+    if (!growing)
+        _exit(0);
+    reap(growing);
     _exit(0);
 }
 #endif
