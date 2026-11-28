@@ -29,6 +29,8 @@ def verify_placement(text, owners, cpus):
     groups = {1: {}, 2: {}}
     for worker, cpu, count, nics in records:
         worker, cpu, count, nics = map(int, (worker, cpu, count, nics))
+        if nics == 0:
+            groups.setdefault(0, {})
         if count != owners or nics not in groups or worker >= max(owners, nics) or cpu >= cpus:
             raise RuntimeError('invalid network worker placement evidence')
         if worker in groups[nics]:
@@ -79,12 +81,16 @@ def verify_nic_groups(text, cpus, expected):
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + ('-multi' if args.multi else '') + ('-engines' if args.multi_unit else '')
+    if args.interactive:
+        label += '-production'
+    if args.check_three_bindings:
+        label += '-three-bindings'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     frames = []
     internet = [Peer(0), Peer(1)]
     ipv6 = [IPv6Peer(0), IPv6Peer(1)]
-    udp = [UdpPeer(0), UdpPeer(1)]
+    udp = [UdpPeer(i) for i in range(3 if args.check_three_bindings else 2)]
     if args.tcp_peer == 'linux':
         from tcp_linux_peer import LinuxPeer
         tcp = [LinuxPeer(0), LinuxPeer(1)]
@@ -102,7 +108,7 @@ def run(args):
             pairs = [create(port, args.queues if args.nic_model == 'virtio' or port else 1)
                      for port in range(2 if args.multi else 1)]
         else:
-            pairs = [socket.socketpair() for _ in range(2 if args.multi else 1)]
+            pairs = [socket.socketpair() for _ in range(3 if args.check_three_bindings else 2 if args.multi else 1)]
         hosts = [pair[0] for pair in pairs]
         host, guest = pairs[0]
         qmp, qtest = Path(work) / 'qmp', Path(work) / 'qtest'
@@ -128,6 +134,10 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=rp3,bus=pcie.0,addr=4,chassis=3',
                         '-device', 'e1000e,id=nic1,bus=rp3,addr=0,romfile=,mac=52:54:00:12:34:57,netdev=wire1',
                         '-netdev', f'socket,id=wire1,fd={pairs[1][1].fileno()}']
+        if args.check_three_bindings:
+            command += ['-device', 'pcie-root-port,id=rp4,bus=pcie.0,addr=5,chassis=4',
+                        '-device', 'e1000e,id=nic2,bus=rp4,addr=0,romfile=,mac=52:54:00:12:34:58,netdev=wire2',
+                        '-netdev', f'socket,id=wire2,fd={pairs[2][1].fileno()}']
         if args.queues:
             for index, part in enumerate(command):
                 if part.startswith('socket,id=wire'):
@@ -151,7 +161,10 @@ def run(args):
             for _, peer in pairs:
                 peer.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, True, ports=(3, 4) if args.multi else (3,) if args.normal else (2, 3))
+                ports = (3, 4) if args.multi else (3,) if args.normal else (2, 3)
+                if args.check_three_bindings:
+                    ports += (5,)
+                evidence = pci_group_fixture.configure(qtest, True, ports=ports)
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2) + '\n')
                 qmp_commands(qmp, [('cont', {})])
                 pending_by_port = [bytearray() for _ in hosts]
@@ -186,6 +199,11 @@ def run(args):
                                 frames.append({'port': port, 'firmware': True, 'tx': frame.hex()})
                                 continue
                             mac = bytes.fromhex('525400123456' if port == 0 else '525400123457')
+                            if port == 2:
+                                if udp[port].handles(frame):
+                                    for response in udp[port].handle(frame):
+                                        host.sendall(struct.pack('!I', len(response)) + response)
+                                continue
                             if args.multi and frame[12:14] == b'\x86\xdd':
                                 selected = tcp[port] if args.tcp_peer != 'scripted' and len(frame) >= 54 and frame[20] == 6 else ipv6[port]
                                 for response in selected.handle(frame):
@@ -256,17 +274,36 @@ def run(args):
                                 hosts[port].sendall(struct.pack('!I', len(response)) + response)
                                 frames.append({'port': port, 'tcp_linux': True, 'rx': response.hex()})
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.check_three_bindings and all(marker in text for marker in (
+                            'normal runtime ready units=1 DMA=default-deny IRQ=remapped grants=0 bindings=3',
+                            'nic-test: third signed driver started and retired',
+                            'nic-test: three-scope vector validation and rollback passed',
+                            'nic-test: third NIC UDP round trip passed')) and udp[2].datagrams:
+                        print(f'PASS {label}: three concurrent signed NIC drivers and third-link UDP')
+                        return
                     if 'FAILED' in text or 'PANIC' in text or '[panic]' in text:
                         raise RuntimeError('guest failure; see serial')
                     if args.interactive:
                         if not info_sent and 'tunix$ ' in text:
+                            keys = ('i p spc l i n k ret' if args.check_three_bindings
+                                    else 'n i c minus i n f o ret')
                             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})
-                                               for key in ['n', 'i', 'c', 'minus', 'i', 'n', 'f', 'o', 'ret']])
+                                               for key in keys.split()])
                             info_sent = True
-                        if 'ethernet: 52:54:00:12:34:56 max-frame=1514' in text:
-                            if frames or 'init: signed NIC service ready' not in text or 'bindings=1' not in text:
-                                raise RuntimeError('unexpected production traffic or missing startup evidence')
-                            print(f'nic: {label} production Bash capability client passed')
+                        observed = (all(f'en5254001234{mac}' in text for mac in (56, 57, 58))
+                                    if args.check_three_bindings
+                                    else 'ethernet: 52:54:00:12:34:56 max-frame=1514' in text)
+                        if observed:
+                            expected = 3 if args.check_three_bindings else 1
+                            required = (f'init: signed NIC service ready; drivers={expected}',
+                                        f'IRQ=remapped grants=0 bindings={expected}',
+                                        f'network-srv: {expected} delegated NIC probes passed',
+                                        'init: network context ready')
+                            if any(marker not in text for marker in required):
+                                raise RuntimeError('missing production NIC enrollment, delegation or context')
+                            if not args.check_three_bindings and frames:
+                                raise RuntimeError('unexpected production traffic')
+                            print(f'nic: {label} production init delegated {expected} NIC(s); shell query passed')
                             return
                         continue
                     marker = ('nic-test: two drivers, concurrent traffic, exact-device restart and independent loss passed'
@@ -293,7 +330,14 @@ def run(args):
                                          'network-srv: 1 delegated NIC probes passed; starting protocol owners',
                                          'nic-test: process-bound delegation, UID forgery and launch rollback passed',
                                          'network-srv: foreign NIC queue enrollment refused',
-                                         'network-srv: 64-lane admission, refusal and recovery passed',
+                                         'network-srv: 144 live bundles and stale identity recovery passed',
+                                         'network-srv: v1 NIC depth range and wide packet backing passed',
+                                         'network TCP: 80 queued loopback connections passed',
+                                         'nic-test: 2304 simultaneous UDP endpoints passed',
+                                         'nic-test: 288 pending copied RPCs completed and drained',
+                                         'nic-test: 288 pending copied RPCs retired on provider loss',
+                                         'network direct: 36 tenants and 2112 simultaneous memberships passed',
+                                         'network-srv: copied transport growth and reuse passed',
                                          'network-srv: peer loss retained backing without fabricated completion',
                                          'nic-test: stale scope refused and fresh live-process delegation passed',
                                          'nic-test: UDP lifecycle, timeouts, rights, quota and exec passed']
@@ -389,6 +433,8 @@ if __name__ == '__main__':
     parser.add_argument('--queues', type=int, choices=[1, 2, 4, 8, 16], help='real multiqueue TAP; requires unshare -Urn')
     parser.add_argument('--multi', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
+    parser.add_argument('--check-three-bindings', action='store_true',
+                        help='verify enrollment and concurrent signed driver launch for three NICs')
     parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
     parser.add_argument('--owners', type=int, choices=[1, 2, 4, 8, 16])
     parser.add_argument('--expected-groups', type=int, choices=[1, 2, 4, 8, 16], default=1)
@@ -398,8 +444,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.interactive and not args.normal:
         parser.error('--interactive requires --normal')
-    if args.multi and (not args.normal or args.interactive):
+    if args.multi and (not args.normal or (args.interactive and not args.check_three_bindings)):
         parser.error('--multi requires noninteractive --normal')
+    if args.check_three_bindings and (not args.multi or args.multi_unit or args.queues or args.nic_model != 'e1000e'):
+        parser.error('--check-three-bindings requires --multi with e1000e peers and one remapper')
     if args.multi_unit and not args.multi:
         parser.error('--multi-unit requires --multi')
     if args.owners and not args.multi:

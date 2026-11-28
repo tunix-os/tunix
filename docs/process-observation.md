@@ -82,7 +82,15 @@ combine the free bitmap, allocator's per-CPU free reserve and file-cache
 backing, clamped to managed RAM. Cache pages may need writeback or a pin to
 retire before reclaim. The cache sample uses an existing O(1) physical-frame
 counter, so aliases and file mappings do not multiply it. The older system
-query layouts retain their original meanings.
+query layouts retain their original meanings. Versions 1–3 return EOVERFLOW
+when their fixed arrays cannot represent every online CPU.
+
+`tunix_system_query_v4` accepts a caller-sized CPU range. Initialize version
+and bytes, leaving capacity zero to read memory totals and the online count.
+For CPU samples, set rows to a writable array of `tunix_cpu_sample`, capacity
+to its length and first_cpu to the starting index. The returned count is the
+number written. The caller can request all CPUs at once or visit successive
+ranges. htop keeps two CPU samples sized from this interface.
 
 Scheduler accounting has one cache-line-aligned shard per CPU per kernel process
 owner, plus CPU totals. Only the owning CPU writes its shard with interrupts

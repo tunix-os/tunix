@@ -36,7 +36,7 @@ constexpr Launch launches[]{
      "terminal", 0},
     {Role::edu_driver, 1, 1, 0077, "/usr/libexec/drivers/edu-drv", "--service-bootstrap", "--service-device",
      "edu", device::edu::policy.id},
-#if TUNIX_N100_NIC
+#if TUNIX_RTL8169_DRIVER
     {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/rtl8169-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::rtl8169_policy.id},
 #else
@@ -71,9 +71,9 @@ constexpr Profile profiles[]{
      0},
     {Role::nic_driver,
      service_image::policy_abi,
-     4, // Two reviewed NICs, each with retained-instance/replacement headroom.
+     1, // The live ledger derives the NIC instance count and total at boot.
      nic_budget,
-     {4, 4 * nic_dma_max, 4, 4, 0},
+     nic_budget,
      nullptr,
      0,
      nic_devices,

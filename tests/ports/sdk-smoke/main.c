@@ -131,6 +131,9 @@ static int named_fifo(void) {
     CHECK(!poll(&poller, 1, 0));
     int writer = open(name, O_WRONLY);
     CHECK(writer >= 0 && read(reader, data, sizeof(data)) < 0 && errno == EAGAIN);
+    CHECK(fcntl(reader, F_GETPIPE_SZ) == 65536);
+    CHECK(fcntl(writer, F_SETPIPE_SZ, 8192) == 8192);
+    CHECK(fcntl(reader, F_GETPIPE_SZ) == 8192);
     CHECK(!unlink(name) && write(writer, "fifo", 4) == 4 && !close(writer));
     CHECK(poll(&poller, 1, 0) == 1 && (poller.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP));
     CHECK(lseek(reader, 0, SEEK_SET) < 0 && errno == ESPIPE);

@@ -1,4 +1,7 @@
 #include <kernel/tuning.hpp>
+#include <kernel/pty.hpp>
+#include <kernel/mount_namespace.hpp>
+#include <kernel/storage_profile.hpp>
 #include <kernel/pager.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/clock.hpp>
@@ -8,6 +11,8 @@
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/vfs.hpp>
+#include <kernel/ipc_queue_limits.hpp>
+#include <kernel/network_socket.hpp>
 #include <tunix/abi.h>
 
 namespace kernel::tuning {
@@ -18,6 +23,11 @@ struct Setting {
     uint64_t minimum, maximum, initial, value;
     bool writable = true;
 };
+
+namespace mq = ipc::queue_limits;
+namespace sysv_msg = ipc::sysv_message_limits;
+namespace sem = ipc::sysv_semaphore_limits;
+namespace shm = ipc::sysv_shared_limits;
 
 Setting settings[] = {
     {"vm.file_cache_pages", "pages", 0, cache::maximum_capacity, 0, 0},
@@ -115,6 +125,40 @@ Setting settings[] = {
     {"vm.cache_writes", "requests", 0, UINT64_MAX, 0, 0, false},
     {"fs.nr_open", "descriptors", 64, vfs::max_descriptors, vfs::max_descriptors,
      vfs::max_descriptors},
+    {"fs.mqueue.queues_max", "queues", 0, INT32_MAX, mq::queues, mq::queues},
+    {"fs.mqueue.msg_max", "messages", 1, mq::hard_messages, mq::messages, mq::messages},
+    {"fs.mqueue.msgsize_max", "bytes", 128, mq::hard_payload, mq::payload, mq::payload},
+    {"fs.mqueue.msg_default", "messages", 1, mq::hard_messages, mq::messages, mq::messages},
+    {"fs.mqueue.msgsize_default", "bytes", 128, mq::hard_payload, mq::payload, mq::payload},
+    {"kern.sysv.msgmni", "queues", 0, sysv_msg::queue_ceiling, sysv_msg::queues, sysv_msg::queues},
+    {"kern.sysv.msgmax", "bytes", 0, INT32_MAX, sysv_msg::payload, sysv_msg::payload},
+    {"kern.sysv.msgmnb", "bytes", 0, INT32_MAX, sysv_msg::queue_bytes, sysv_msg::queue_bytes},
+    {"kern.sysv.semmni", "sets", 0, ipc::sysv_id_ceiling, sem::sets, sem::sets},
+    {"kern.sysv.semmsl", "semaphores", 0, uint64_t(UINT16_MAX) + 1, sem::per_set, sem::per_set},
+    {"kern.sysv.semmns", "semaphores", 0, INT32_MAX, sem::total, sem::total},
+    {"kern.sysv.semopm", "operations", 0, INT32_MAX, sem::operations, sem::operations},
+    {"kern.sysv.shmmni", "segments", 0, ipc::sysv_id_ceiling, shm::segments, shm::segments},
+    {"kern.sysv.shmmax", "bytes", 0, UINT64_MAX, shm::size, shm::size},
+    {"kern.sysv.shmall", "pages", 0, UINT64_MAX, shm::pages, shm::pages},
+    {"fs.pipe-max-size", "bytes", 4096, uint64_t(1) << 30, 1 << 20, 1 << 20},
+    {"fs.pipe-user-pages-soft", "pages", 0, UINT64_MAX, 16384, 16384},
+    {"fs.pipe-user-pages-hard", "pages", 0, UINT64_MAX, 0, 0},
+    {"net.core.somaxconn", "connections", 0, INT32_MAX, 4096, 4096},
+    {"net.broker_rpc_pending", "requests", 0, UINT64_MAX, 0, 0, false},
+    {"net.core.optmem_max", "bytes", 0, INT32_MAX, 128 * 1024, 128 * 1024},
+    {"net.core.wmem_default", "bytes", 4608, INT32_MAX, 212992, 212992},
+    {"net.core.wmem_max", "bytes", 0, INT32_MAX, 212992, 212992},
+    {"vm.wired_shm_system_limit", "pages", 0, UINT64_MAX, 0, 0},
+    {"vm.wired_shm_uid_limit", "pages", 0, UINT64_MAX, 0, 0},
+    {"vm.wired_shm_pages_used", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"vm.wired_shm_objects", "objects", 0, UINT64_MAX, 0, 0, false},
+    {"vm.service_mapping_system_limit", "pages", 0, UINT64_MAX, 0, 0},
+    {"vm.service_mapping_space_limit", "pages", 0, UINT64_MAX, 0, 0},
+    {"vm.service_mapping_pages_used", "pages", 0, UINT64_MAX, 0, 0, false},
+    {"kernel.pty.max", "pairs", 0, INT32_MAX, 4096, 4096},
+    {"kernel.pty.nr", "pairs", 0, INT32_MAX, 0, 0, false},
+    {"user.max_mnt_namespaces", "namespaces", 0, INT32_MAX, UINT64_MAX, UINT64_MAX},
+    {"fs.mount-max", "mounts", 1, INT32_MAX, 100000, 100000},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
@@ -140,6 +184,14 @@ uint64_t get(Key key) {
         return memory::pages.managed_pages();
     if (key == free_pages)
         return memory::pages.free_pages();
+    if (key == network_broker_rpc_pending)
+        return network_socket::pending_requests();
+    if (key == wired_shm_pages_used || key == wired_shm_objects)
+        return user::wired_shared_usage(key == wired_shm_objects);
+    if (key == service_mapping_pages_used)
+        return user::service_mapping_pages();
+    if (key == pty_pairs)
+        return terminal::pty::retained_pairs();
     if (key == compression_pool_bytes)
         return vm::compressed::limit();
     if (key == compression_pool_used)
@@ -182,7 +234,10 @@ uint64_t get(Key key) {
         return cache::metric(4 + key - cache_frames);
     if (key >= cache_refaults && key <= cache_descriptors)
         return cache::metric(key - cache_refaults);
-    return __atomic_load_n(&settings[key].value, __ATOMIC_RELAXED);
+    const auto value = __atomic_load_n(&settings[key].value, __ATOMIC_ACQUIRE);
+    if (key == mount_namespace_uid_max && value == UINT64_MAX)
+        return vfs::mount_namespace_uid_default();
+    return value;
 }
 
 void compression_defaults(uint64_t bytes, unsigned workers) {
@@ -285,6 +340,10 @@ long control(tunix_sysctl_request& request) {
             return -TU_ERANGE;
         if (generation == UINT64_MAX)
             return -TU_EOVERFLOW;
+        if (index == storage_profile && request.value && !kernel::storage_profile::prepare())
+            return -TU_ENOMEM;
+        if (index == pipe_max_size && (request.value & (request.value - 1)))
+            request.value = uint64_t(1) << (64 - __builtin_clzll(request.value));
         __atomic_store_n(&setting.value, request.value, __ATOMIC_RELEASE);
         if (index == fast_clock)
             clock::configure_userspace(request.value != 0);
@@ -302,7 +361,8 @@ long control(tunix_sysctl_request& request) {
     request.value = get(Key(index));
     request.minimum = setting.minimum;
     request.maximum = setting.maximum;
-    request.initial = setting.initial;
+    request.initial = index == mount_namespace_uid_max ? vfs::mount_namespace_uid_default()
+                                                      : setting.initial;
     text(request.name, setting.name);
     text(request.unit, setting.unit);
     if (operation == TU_SYSCTL_WRITE &&

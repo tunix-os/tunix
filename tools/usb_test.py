@@ -30,14 +30,21 @@ def main():
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-usb-') as directory:
         work = Path(directory)
+        # Exercise the last encodable route tier with a real interrupt pipe.
+        hub_args = []
+        keyboard_port = '1'
+        if args.hub:
+            for depth in range(5):
+                hub_args += ['-device', f'usb-hub,id=hub{depth},bus=usb.0,port={keyboard_port},ports=2']
+                keyboard_port += '.1'
         command = [str(args.qemu), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
                    '-cpu', args.cpu, '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-display', 'none', '-monitor', 'none', '-nic', 'none',
                    '-serial', f'file:{serial}', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-device', 'qemu-xhci,id=usb,msi=on,msix=off',
-                   *(['-device', 'usb-hub,id=hub,bus=usb.0,port=1,ports=4'] if args.hub else []),
-                   '-device', 'usb-kbd,bus=usb.0,port=' + ('1.1' if args.hub else '1'),
+                   *hub_args,
+                   '-device', 'usb-kbd,bus=usb.0,port=' + keyboard_port,
                    '-device', 'usb-mouse,bus=usb.0,port=2', *iommu_flags(args.vendor),
                    *uefi.flags(args, work)]
         if args.cpu_pm:
@@ -57,8 +64,8 @@ def main():
                     if 'tunix$ ' in text:
                         for marker in ('xhci: controller=0 command completion and remapped IRQ passed',
                                        'DMA=active (default-deny) interrupt-remapping=active',
-                                       'vendor=0x627 product=0x1 config-bytes=34',
-                                       f'root descriptor probe complete devices={3 if args.hub else 2}',
+                                       'vendor=0x627 product=0x1 config-bytes=34 route=' + ('0x11111' if args.hub else '0x0'),
+                                       f'root descriptor probe complete devices={7 if args.hub else 2}',
                                        'keyboard interrupt report received port=5 interface=0 bytes=8',
                                        'submitted interrupt retired by Disable Slot port=5'):
                             if marker not in text:

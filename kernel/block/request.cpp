@@ -6,7 +6,7 @@ Error validate(const Geometry& geometry, const Request& request) {
         (request.service == Service::writeback && request.bytes > Queue::reserve_bytes))
         return Error::invalid;
     if (!geometry.sectors || !geometry.max_sectors ||
-        (geometry.sector_bytes != 512 && geometry.sector_bytes != 4096))
+        !block::supported_sector_bytes(geometry.sector_bytes))
         return Error::invalid;
     // Flush has no payload or sector range; FIFO ordering supplies its fence.
     if (request.operation == Operation::flush) {

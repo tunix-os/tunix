@@ -26,8 +26,8 @@ namespace network::resolver {
 /** Canonical uncompressed DNS name, including the final root octet.
  * Label boundaries are retained: a literal dot/NUL inside a wire label cannot
  * become a separator/terminator. Fold ASCII only; IDNA presentation is separate.
- * Adapted from FreeBSD ns_name_unpack2/ns_name_ntol, with value publication on
- * success and an explicit compression-hop bound. See DNS-PORT.md for provenance.
+     * Adapted from FreeBSD ns_name_unpack2/ns_name_ntol, with value publication on
+     * success and packet-length-based loop detection. See DNS-PORT.md for provenance.
  */
 class Name {
     uint8_t bytes_[255]{};
@@ -116,8 +116,8 @@ public:
     }
 
     /** Unpack at offset and advance only over the original encoded extent.
-     * Pointers may refer anywhere within the packet; checked traversal and a
-     * 128-hop ceiling reject cycles/pathological chains. Never retain pointers
+     * Pointers may refer anywhere within the packet. Traversing a packet's worth
+     * of bytes before reaching a root label indicates a loop. Never retain pointers
      * into the input in the resulting name. Extended label types are unsupported.
      */
     static bool decode(const uint8_t* packet, size_t length, size_t& offset, Name& result) {
@@ -125,14 +125,14 @@ public:
             return false;
         Name prepared;
         size_t at = offset, consumed = 0, checked = 0;
-        unsigned out = 0, hops = 0;
+        unsigned out = 0;
         bool jumped = false;
         for (;;) {
             if (at >= length)
                 return false;
             const auto count = packet[at++];
             if ((count & 0xc0) == 0xc0) {
-                if (at >= length || ++hops > 128)
+                if (at >= length)
                     return false;
                 if (!jumped)
                     consumed = at + 1 - offset;

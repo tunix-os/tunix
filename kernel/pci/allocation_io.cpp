@@ -4,7 +4,7 @@ namespace kernel::pci {
 bool program_allocation(ConfigWriter io, const AllocationNode* nodes, const AllocationIdentity* ids,
                         const AllocationPlan& plan, AllocationState& state) {
     if (state != AllocationState::untouched || !nodes || !ids || !plan.count ||
-        plan.count > AllocationPlan::capacity || !io.config.read || !io.write)
+        plan.count > plan.nodes.size || !io.config.read || !io.write)
         return false;
     // The plan is a kernel-owned planner result, but check every index and
     // encoding before the first access. Bad callers must not cause truncation
@@ -15,7 +15,7 @@ bool program_allocation(ConfigWriter io, const AllocationNode* nodes, const Allo
         if (n.count > 6 || (n.bridge && n.count) || p.address.device > 31 ||
             p.address.function > 7 || p.address.device != n.device ||
             p.address.function != n.function ||
-            (n.parent != UINT16_MAX && (n.parent >= i || !nodes[n.parent].bridge ||
+            (n.parent != SIZE_MAX && (n.parent >= i || !nodes[n.parent].bridge ||
                                         p.address.bus != plan.nodes[n.parent].secondary ||
                                         p.address.segment != plan.nodes[n.parent].address.segment)))
             return false;
@@ -33,7 +33,7 @@ bool program_allocation(ConfigWriter io, const AllocationNode* nodes, const Allo
                 range.end - range.begin != bar.bytes || (range.begin & (bar.bytes - 1)) ||
                 (!bar.wide && range.end > 0x100000000ull) ||
                 (bar.space == AllocationSpace::io && range.end > 0x10000) ||
-                (n.parent != UINT16_MAX &&
+                (n.parent != SIZE_MAX &&
                  !plan.nodes[n.parent].windows[unsigned(bar.space)].contains(range)))
                 return false;
             occupied |= mask;
@@ -46,7 +46,7 @@ bool program_allocation(ConfigWriter io, const AllocationNode* nodes, const Allo
             if (!n.bridge || range.end <= range.begin || (range.begin & mask) ||
                 (range.end & mask) || (space == 0 && range.end > 0x10000) ||
                 (space == 1 && range.end > 0x100000000ull) ||
-                (n.parent != UINT16_MAX && !plan.nodes[n.parent].windows[space].contains(range)))
+                (n.parent != SIZE_MAX && !plan.nodes[n.parent].windows[space].contains(range)))
                 return false;
         }
     }

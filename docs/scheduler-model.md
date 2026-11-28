@@ -445,8 +445,7 @@ existing context, CET, KPTI and eager xstate switch paths.
 ### Integer affinity allocation
 
 Rates use unsigned Q32 units of one CPU. Weights are 1..65536, requests are
-1..1,000,000,000 ns, and a domain admits at most 128 tasks over at most 32 dense
-CPU indexes. The allocator has preallocated residual-graph storage. It uses
+1..1,000,000,000 ns, and task admission uses the configured thread budget. The allocator has preallocated residual-graph storage. It uses
 weighted progressive filling with 16 extra fractional bits in each trial level;
 per-task increments and cut-derived levels round downward. It freezes the
 limiting cap/cut when the rounded allocation becomes feasible. Rounding can
@@ -468,16 +467,16 @@ small affinity cuts and sample large ones for capacity violations. The largest o
 was `2.02587181994e-9` CPU; this is a finite-test observation, not a universal
 bound. Sanitizers cover admission and full-capacity cases.
 
-Residual storage is a compact 128-task by 32-CPU flow array (32 KiB), plus
-source/sink capacities and traversal vectors (38.8125 KiB total workspace).
-Structural edges are computed on demand. Traversal scratch stays off boot/idle
-and IRQ stacks.
-The adapter allocates it once, outside locks, only for actual multi-CPU LLC
-leaders. Singleton bootstrap/unknown domains use the disjoint closed form and
-need no scratch. Scratch is permanent after topology publication. Task membership
-uses a 128-bit bitmap; CPU masks remain bounded to 32 bits by TLB/user-space
-membership contracts. Matching and scratch allocation do not enter IRQ allocation
-paths. H1 retains no unused H2 domain storage after linker garbage collection.
+Each multi-CPU LLC leader prepares its residual flow matrix and traversal
+scratch before publishing the domain. Columns correspond to the CPUs in that
+LLC. The row count is the smaller of the task budget and the number of possible
+nonempty affinity sets. A two-CPU LLC needs six 64-bit flow cells. The solver
+reuses that storage under the domain lock. Singleton domains use the disjoint
+closed form and need no flow workspace.
+
+An intrusive list tracks task membership and a rotating list tracks migratable
+tasks. The experimental policy still represents CPU membership with 64 bits. CPU-local scheduling uses the machine-wide, runtime-sized
+affinity bitmap described in [thread affinity](thread-affinity.md).
 
 ### Coherent service and asynchronous ownership
 

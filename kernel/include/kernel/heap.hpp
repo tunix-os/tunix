@@ -13,4 +13,5 @@ bool deallocate(void* pointer);
 // Reclaim idle scratch and bounded empty slab caches; returns backing pages freed.
 size_t trim_heap();
 bool heap_self_test();
+bool prepare_heap_pools(size_t aps);
 }

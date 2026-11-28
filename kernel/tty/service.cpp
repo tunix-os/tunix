@@ -298,7 +298,7 @@ long control(uint64_t operation, uintptr_t buffer) {
         return -TU_EPERM;
     auto& process = *task->process;
     if (operation == TU_TERMINAL_STATUS)
-        return buffer ? -TU_EINVAL : long(online() && pty::plane_ready());
+        return buffer ? -TU_EINVAL : long(online() && pty::provider_ready());
     if (operation == TU_TERMINAL_VT_VISITED) {
         if (buffer || user::active_service_role(process) != service_image::Role::init)
             return -TU_EPERM;
@@ -330,8 +330,8 @@ long control(uint64_t operation, uintptr_t buffer) {
         __atomic_fetch_or(&visited_vts, 1u << active_vt, __ATOMIC_RELEASE);
         return 0;
     }
-    if (operation == TU_TERMINAL_PTY_STATE)
-        return pty::enroll_plane(process, buffer);
+    if (operation == TU_TERMINAL_PTY_REGISTER)
+        return buffer ? -TU_EINVAL : pty::register_provider(process);
     if (operation == TU_TERMINAL_BIND) {
         if (buffer)
             return -TU_EINVAL;

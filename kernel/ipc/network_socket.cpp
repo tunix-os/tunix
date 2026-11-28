@@ -6,7 +6,8 @@
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
-#include <kernel/segmented_slots.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/preempt.hpp>
 #include <kernel/ram_copy.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/network_management.h>
@@ -18,8 +19,6 @@
 namespace kernel::network_socket {
 namespace {
 namespace wire = ::network::socket;
-constexpr unsigned providers_count = 4, endpoints_count = 2048, slots_count = 256;
-constexpr unsigned endpoints_per_uid = 512;
 SpinLock lock;
 thread::WaitQueue events;
 uint64_t next_endpoint = 1, next_request = 1;
@@ -78,59 +77,211 @@ bool load_address(unsigned kind, const void* bytes, AddressValue& address) {
     return !address.reserved[0] && !address.reserved[1];
 }
 
+struct Endpoint;
+struct Rpc;
+
 struct Provider {
+    ObjectNode index;
     user::Process* process = nullptr;
     uint64_t incarnation = 0;
     bool active = false;
     unsigned owners = 2;
-    unsigned rpc_cursor = 0, release_cursor = 0;
+    Rpc *rpc_head{}, *rpc_tail{}, *rpc_pending{};
+    Endpoint *release_head{}, *release_tail{}, *release_unfetched{};
     bool prefer_release = false; // Bounded alternation against continuous RPC admission.
     unsigned families = 0;
-    unsigned direct_lanes = 0, queued_commands = 0;
+    unsigned direct_lanes = 0;
+    size_t queued_commands = 0;
     bool takes_work = false;
-} providers[providers_count];
+};
+
+ObjectIndex providers;
 
 struct Endpoint {
     service_binding::FlagMirror* mirrors = nullptr; // Protected by binding_authority.
     thread::Mutex operation;
     ipc::PollSource poll;
     thread::WaitQueue changes; // Mediated readiness and read-lease sequence waiters.
+    ObjectNode identity_node, remote_node;
+    Endpoint *release_previous{}, *release_next{};
     uint64_t provider = 0, number = 0, remote = 0, ready_sequence = 0, release_request = 0;
-    uint32_t uid = 0, ready = 0, type = 2;
+    uint32_t ready = 0, type = 2;
     uint64_t receive_timeout = 0, send_timeout = 0;
-    bool used = false, alive = false, closing = false, releasing = false;
+    unsigned references = 1; // Registry owner and transient wake pins.
+    bool alive = false, closing = false;
 };
 
-SegmentedSlots<Endpoint, 32, endpoints_count> endpoints;
+ObjectIndex endpoints, remote_endpoints; // Both protected by the broker lock.
+ipc::SocketMemoryBudget endpoint_memory;
+constexpr size_t endpoint_charge = sizeof(Endpoint) + sizeof(vfs::File);
+using EndpointKey = unsigned __int128;
 
-struct Slot {
+EndpointKey endpoint_key(uint64_t provider, uint64_t number) {
+    return (EndpointKey{provider} << 64) | number;
+}
+
+Endpoint* lookup_endpoint(const ObjectIndex& index, uint64_t provider, uint64_t number) {
+    auto* node = index.find(endpoint_key(provider, number));
+    return node ? static_cast<Endpoint*>(node->object) : nullptr;
+}
+
+bool publish_remote(Endpoint& e, uint64_t remote) {
+    if (!remote_endpoints.insert(e.remote_node, endpoint_key(e.provider, remote), &e))
+        return false;
+    e.remote = remote;
+    return true;
+}
+
+void forget_remote(Endpoint& e) {
+    if (e.remote) {
+        if (!remote_endpoints.remove(e.remote_node))
+            debug::panic("network", "lost socket remote index");
+        e.remote = 0;
+    }
+}
+
+void retain_endpoint(Endpoint& e) {
+    __atomic_add_fetch(&e.references, 1u, __ATOMIC_RELAXED);
+}
+
+void put_endpoint(Endpoint& e) {
+    if (__atomic_sub_fetch(&e.references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    e.~Endpoint();
+    memory::deallocate(&e);
+    endpoint_memory.uncharge(endpoint_charge);
+}
+
+// Under the broker lock, drop index ownership. Free after unlocking, including
+// disconnects that retire many prepaid RELEASE records at once.
+struct RetiredEndpoints {
+    Endpoint* head{};
+    Endpoint* disconnected{};
+
+    void add(Endpoint& e) {
+        forget_remote(e);
+        if (!endpoints.remove(e.identity_node))
+            debug::panic("network", "lost socket identity");
+        e.release_next = head;
+        head = &e;
+    }
+
+    void detach_releases(Provider& p) {
+        disconnected = p.release_head;
+        p.release_head = p.release_tail = p.release_unfetched = nullptr;
+    }
+
+    ~RetiredEndpoints() {
+        // The provider is already inactive. Unlink one record at a time so a
+        // large disconnect does not hold IRQ exclusion across the entire FIFO.
+        while (disconnected) {
+            auto* e = disconnected;
+            disconnected = e->release_next;
+            LockedIrq guard(lock);
+            add(*e);
+        }
+        while (head) {
+            auto* e = head;
+            head = e->release_next;
+            put_endpoint(*e);
+        }
+    }
+};
+
+void queue_release(Provider& p, Endpoint& e) {
+    // Keep fetched entries in the same list until their exact replies arrive.
+    // Only NEXT advances the first-unfetched cursor in the normal path.
+    e.release_previous = p.release_tail;
+    if (p.release_tail)
+        p.release_tail->release_next = &e;
+    else
+        p.release_head = &e;
+    p.release_tail = &e;
+    if (!p.release_unfetched)
+        p.release_unfetched = &e;
+    ++p.queued_commands;
+}
+
+void remove_release(Provider& p, Endpoint& e) {
+    if (e.release_previous)
+        e.release_previous->release_next = e.release_next;
+    else
+        p.release_head = e.release_next;
+    if (e.release_next)
+        e.release_next->release_previous = e.release_previous;
+    else
+        p.release_tail = e.release_previous;
+    if (p.release_unfetched == &e)
+        p.release_unfetched = e.release_next;
+    e.release_previous = e.release_next = nullptr;
+}
+
+struct Rpc {
+    // One record lives on each sleeping caller's kernel stack. The caller
+    // owns its existing wire envelope until reply or retirement wakes it.
+    wire::Message& message;
+    ObjectNode index;
     thread::WaitQueue completion;
-    bool used = false, fetched = false, done = false;
-    wire::Message message;
+    Rpc *queue_next{}, *pending_previous{}, *pending_next{};
+    bool fetched{}, done{};
+
+    explicit Rpc(wire::Message& input) : message(input) {}
 };
 
-SegmentedSlots<Slot, 4, slots_count> slots;
+ObjectIndex requests;
 
-/** One unpublished segment, discarded if a concurrent release/grower wins. */
-template <class Storage> struct Growth {
-    using Record = decltype(Storage::prepare());
-    Record segment = nullptr;
+// Broker lock held. The wait predicate takes no locks, and the caller
+// reacquires the broker lock before its stack record can go out of scope.
+void complete_rpc(Rpc& rpc) {
+    __atomic_store_n(&rpc.done, true, __ATOMIC_RELEASE);
+    rpc.completion.wake_one();
+}
 
-    ~Growth() {
-        Storage::discard(segment);
+void queue_rpc(Provider& p, Rpc& rpc) {
+    const auto id = rpc.message.request.request;
+    if (!requests.insert(rpc.index, endpoint_key(p.incarnation, id), &rpc))
+        debug::panic("network", "duplicate copied RPC identity");
+    rpc.pending_next = p.rpc_pending;
+    if (p.rpc_pending)
+        p.rpc_pending->pending_previous = &rpc;
+    p.rpc_pending = &rpc;
+    if (p.rpc_tail)
+        p.rpc_tail->queue_next = &rpc;
+    else
+        p.rpc_head = &rpc;
+    p.rpc_tail = &rpc;
+    ++p.queued_commands;
+}
+
+void unlink_rpc(Provider& p, Rpc& rpc) {
+    if (rpc.pending_previous)
+        rpc.pending_previous->pending_next = rpc.pending_next;
+    else
+        p.rpc_pending = rpc.pending_next;
+    if (rpc.pending_next)
+        rpc.pending_next->pending_previous = rpc.pending_previous;
+    if (!requests.remove(rpc.index))
+        debug::panic("network", "lost copied RPC identity");
+}
+
+struct ProviderRetirement {
+    RetiredEndpoints endpoints;
+    Rpc* requests_to_fail{};
+
+    void fail_requests() {
+        while (auto* rpc = requests_to_fail) {
+            requests_to_fail = rpc->pending_next;
+            LockedIrq guard(lock);
+            if (!requests.remove(rpc->index))
+                debug::panic("network", "lost retiring RPC identity");
+            rpc->message.reply = {};
+            rpc->message.reply.error = TU_EIO;
+            rpc->message.reply.outcome = wire::Outcome::unknown;
+            complete_rpc(*rpc);
+        }
     }
 
-    bool prepare() {
-        segment = Storage::prepare();
-        return segment != nullptr;
-    }
-
-    bool publish(Storage& storage) {
-        if (!storage.publish(segment))
-            return false;
-        segment = nullptr;
-        return true;
-    }
+    ~ProviderRetirement() { fail_requests(); }
 };
 
 struct Buffer {
@@ -144,111 +295,142 @@ struct Buffer {
     }
 };
 
-Provider* provider(uint64_t identity) {
-    for (auto& p : providers)
-        if (p.active && p.incarnation == identity)
-            return &p;
-    return nullptr;
+Provider* registered_provider(uint64_t identity) {
+    auto* node = providers.find(identity);
+    return node ? static_cast<Provider*>(node->object) : nullptr;
 }
 
-void notify() {
+Provider* provider(uint64_t identity) {
+    auto* p = registered_provider(identity);
+    return p && p->active ? p : nullptr;
+}
+
+// Readiness waiters can reenter the broker. Hold each endpoint alive across
+// its wake, and walk only the affected provider's live identities.
+void wake_endpoint(Endpoint* e) {
+    if (!e)
+        return;
+    e->changes.wake_all();
+    e->poll.notify();
+    put_endpoint(*e);
+}
+
+void notify(uint64_t identity) {
     events.wake_all();
     bindings.wake();
-    for (auto& slot : slots)
-        slot.completion.wake_all();
-    for (auto& e : endpoints) {
-        e.changes.wake_all();
-        e.poll.notify();
+    uint64_t next = 1, last;
+    {
+        LockedIrq guard(lock);
+        last = next_endpoint - 1;
+    }
+    for (;;) {
+        Endpoint* e;
+        {
+            LockedIrq guard(lock);
+            const auto* node = endpoints.lower_bound(endpoint_key(identity, next));
+            if (!node || uint64_t(node->key >> 64) != identity || uint64_t(node->key) > last)
+                return;
+            e = static_cast<Endpoint*>(node->object);
+            next = e->number + 1;
+            if (e->alive)
+                retain_endpoint(*e);
+            else
+                e = nullptr;
+        }
+        wake_endpoint(e);
+        if (!next)
+            return;
     }
 }
 
-void disconnect(uint64_t identity) {
+void disconnect(uint64_t identity, ProviderRetirement& retired) {
+    auto* p = provider(identity);
+    if (!p)
+        return;
     bindings.disconnected(identity);
-    if (auto* p = provider(identity)) {
-        p->active = false;
-        // Keep the one-shot claim until role retirement. Otherwise another
-        // provider could reuse this slot and let the old incarnation bind again.
+    p->active = false;
+    // Keep the one-shot claim until role retirement. Exact replies already
+    // published win over a later disconnect. Fail the detached pending RPCs
+    // individually after dropping the broker lock.
+    retired.requests_to_fail = p->rpc_pending;
+    p->rpc_pending = p->rpc_head = p->rpc_tail = nullptr;
+    retired.endpoints.detach_releases(*p);
+    p->queued_commands = 0;
+}
+
+void disconnect_provider(uint64_t identity) {
+    ProviderRetirement retired;
+    {
+        LockedIrq guard(lock);
+        disconnect(identity, retired);
     }
-    for (auto& slot : slots)
-        if (slot.used && slot.message.request.incarnation == identity) {
-            slot.message.reply.error = TU_EIO;
-            slot.message.reply.outcome = wire::Outcome::unknown;
-            slot.done = true;
-        }
-    for (auto& e : endpoints)
-        if (e.used && e.provider == identity && !e.alive)
-            e.used = false;
+    retired.fail_requests();
+    notify(identity);
+}
+
+Endpoint* publish_readiness(Endpoint& e, uint64_t sequence, uint64_t ready) {
+    if (sequence <= e.ready_sequence)
+        return nullptr;
+    e.ready = ready;
+    e.ready_sequence = sequence;
+    retain_endpoint(e);
+    return &e;
 }
 
 bool completed(void* p) {
-    LockedIrq guard(lock);
-    return static_cast<Slot*>(p)->done;
+    return __atomic_load_n(&static_cast<Rpc*>(p)->done, __ATOMIC_ACQUIRE);
 }
 
 long call_once(Endpoint& endpoint, wire::Message& message) {
-    Slot* slot = nullptr;
-    Growth<decltype(slots)> growth;
-    for (;;) {
-        {
-            LockedIrq guard(lock);
-            auto* current = provider(endpoint.provider);
-            if (!current)
-                return -TU_EIO;
-            for (auto& candidate : slots)
-                if (!candidate.used) {
-                    slot = &candidate;
-                    break;
-                }
-            if (!slot && growth.segment) {
-                const auto index = slots.size();
-                if (growth.publish(slots))
-                    slot = &slots[index];
-            }
-            if (slot) {
-                if (!next_request || next_request >= (uint64_t(1) << 63))
-                    return -TU_EOVERFLOW;
-                message.request.abi_version = wire::version;
-                message.request.request = next_request++;
-                message.request.endpoint =
-                    message.request.operation == wire::Operation::create ? 0 : endpoint.remote;
-                message.request.incarnation = endpoint.provider;
-                message.request.cookie = endpoint.number;
-                message.reply = {};
-                slot->message = message;
-                ++current->queued_commands;
-                slot->used = true;
-                slot->done = slot->fetched = false;
-                break;
-            }
-            if (slots.size() == slots_count)
-                return -TU_ENOBUFS; // No request was published.
-        }
-        if (!growth.prepare())
-            return -TU_ENOMEM;
-    }
-    signal_provider();
-    const auto waited = slot->completion.wait(completed, slot, clock::now() + 5000000000ull);
-    long result;
-    bool lost = false;
+    if (!preempt::can_block())
+        return -TU_EINVAL;
+    Rpc rpc(message);
     {
         LockedIrq guard(lock);
-        if (waited != thread::WaitResult::ready || !slot->done) {
-#if TUNIX_PERF_TESTS
-            KLOG(warning, "network", "RPC timeout op=%u request=%u endpoint=%u cookie=%u fetched=%u done=%u",
-                 uint64_t(message.request.operation), message.request.request,
-                 message.request.endpoint, message.request.cookie, uint64_t(slot->fetched), uint64_t(slot->done));
-#endif
-            disconnect(endpoint.provider);
-            lost = true;
-        }
-        message = slot->message;
-        result = message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
+        auto* current = provider(endpoint.provider);
+        if (!current)
+            return -TU_EIO;
+        if (!next_request || next_request >= (uint64_t(1) << 63))
+            return -TU_EOVERFLOW;
+        message.request.abi_version = wire::version;
+        message.request.request = next_request++;
+        message.request.endpoint =
+            message.request.operation == wire::Operation::create ? 0 : endpoint.remote;
+        message.request.incarnation = endpoint.provider;
+        message.request.cookie = endpoint.number;
+        message.reply = {};
+        queue_rpc(*current, rpc);
+    }
+    signal_provider();
+    rpc.completion.wait(completed, &rpc, clock::now() + 5000000000ull);
+    ProviderRetirement retired;
+    {
+        LockedIrq guard(lock);
+        if (rpc.done) {
+            return message.reply.outcome == wire::Outcome::unknown ? -TU_EIO
                  : message.reply.error                           ? -long(message.reply.error)
                                                                  : 0;
-        slot->used = false;
+        }
+#if TUNIX_PERF_TESTS
+        KLOG(warning, "network", "RPC timeout op=%u request=%u endpoint=%u cookie=%u fetched=%u",
+             uint64_t(message.request.operation), message.request.request,
+             message.request.endpoint, message.request.cookie, uint64_t(rpc.fetched));
+#endif
+        disconnect(endpoint.provider, retired);
     }
-    if (lost) notify();
-    return result;
+    retired.fail_requests();
+    notify(endpoint.provider);
+
+    // A concurrent retirement can already own this request. After disconnect
+    // no progress from userspace is needed, but the stack must stay live until
+    // the kernel unlinks and completes it.
+    rpc.completion.wait(completed, &rpc, UINT64_MAX);
+    {
+        LockedIrq guard(lock);
+        if (!rpc.done)
+            debug::panic("network", "copied RPC escaped retirement");
+    }
+    return -TU_EIO;
 }
 
 // Direct receive leases live outside the mediated operation mutex. A copied
@@ -298,11 +480,7 @@ long finish(Endpoint& endpoint, wire::Message& message, bool success) {
                     message.reply.payload_bytes || message.reply.token || message.reply.result))
         result = -TU_EIO;
     if (result) {
-        {
-            LockedIrq guard(lock);
-            disconnect(endpoint.provider);
-        }
-        notify();
+        disconnect_provider(endpoint.provider);
     }
     return result;
 }
@@ -356,17 +534,22 @@ void close_last(vfs::File& file) {
 
 void release(vfs::File& file) {
     auto& e = *static_cast<Endpoint*>(file.context);
+    RetiredEndpoints retired;
+    bool queued = false;
     {
         LockedIrq guard(lock);
         e.alive = false;
         e.closing = true;
         auto* current = provider(e.provider);
         if (!e.remote || !current)
-            e.used = false;
-        else
-            ++current->queued_commands;
+            retired.add(e);
+        else {
+            queue_release(*current, e);
+            queued = true;
+        }
     }
-    signal_provider(); // Prepaid final RELEASE is new provider work.
+    if (queued)
+        signal_provider(); // Final RELEASE storage was funded by endpoint admission.
 }
 
 long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned flags, bool send,
@@ -472,11 +655,7 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
                 received_flags == unsigned(count < original) &&
                 m.reply.result == ((flags & TU_MSG_TRUNC) ? original : count);
         if (!valid) {
-            {
-                LockedIrq guard(lock);
-                disconnect(e.provider);
-            }
-            notify();
+            disconnect_provider(e.provider);
             e.operation.unlock();
             return -TU_EIO;
         }
@@ -611,48 +790,43 @@ bool copy_address(uintptr_t address, uintptr_t length, const AddressValue& value
            user::copy_to(*p.space, length, &actual, 4);
 }
 
-long allocate_endpoint(uint64_t context, uint32_t uid, unsigned kind, Endpoint*& e) {
-    Growth<decltype(endpoints)> growth;
-    for (;;) {
-        {
-            LockedIrq guard(lock);
-            if (!context || !provider(context))
-                return -TU_ENETUNREACH;
-            unsigned charged = 0;
-            for (auto& item : endpoints) {
-                if (item.used && item.uid == uid)
-                    ++charged;
-                if (!item.used && !e)
-                    e = &item;
-            }
-            if (charged >= endpoints_per_uid)
-                return -TU_ENOBUFS;
+long allocate_endpoint(uint64_t context, unsigned kind, Endpoint*& result) {
+    if (!context)
+        return -TU_ENETUNREACH;
+    if (!endpoint_memory.charge(endpoint_charge))
+        return -TU_ENOBUFS;
+    auto* storage = memory::allocate(sizeof(Endpoint), alignof(Endpoint));
+    if (!storage) {
+        endpoint_memory.uncharge(endpoint_charge);
+        return -TU_ENOMEM;
+    }
+    auto& e = *new (storage) Endpoint{};
+    long error = -TU_ENETUNREACH;
+    {
+        LockedIrq guard(lock);
+        if (provider(context)) {
             if (!next_endpoint)
-                return -TU_EOVERFLOW;
-            if (!e && growth.segment) {
-                const auto index = endpoints.size();
-                if (growth.publish(endpoints))
-                    e = &endpoints[index];
-            }
-            if (e) {
-                e->used = e->alive = true;
-                e->closing = e->releasing = false;
-                e->provider = context;
-                e->number = next_endpoint++;
-                e->remote = 0;
-                e->uid = uid;
-                e->type = kind;
-                e->ready = 0;
-                e->receive_timeout = e->send_timeout = 0;
-                e->ready_sequence = e->release_request = 0;
+                error = -TU_EOVERFLOW;
+            else {
+                e.alive = true;
+                e.provider = context;
+                e.number = next_endpoint++;
+                e.type = kind;
+                if (!endpoints.insert(e.identity_node, endpoint_key(context, e.number), &e))
+                    debug::panic("network", "duplicate socket identity");
+                result = &e;
                 return 0;
             }
-            if (endpoints.size() == endpoints_count)
-                return -TU_ENOBUFS;
         }
-        if (!growth.prepare())
-            return -TU_ENOMEM;
     }
+    put_endpoint(e);
+    return error;
+}
+
+void abort_endpoint(Endpoint& e) {
+    RetiredEndpoints retired;
+    LockedIrq guard(lock);
+    retired.add(e);
 }
 
 // Only lifecycle RPC uses this prepaid envelope, under the backend authority
@@ -740,7 +914,7 @@ const service_binding::Backend binding_backend{
         lane = unsigned(e.remote & (p->owners - 1));
         return p->owners;
     },
-    nullptr, false, nullptr, nullptr,
+    nullptr, nullptr, nullptr,
     [](uint64_t incarnation, unsigned lane) {
         {
             LockedIrq guard(lock);
@@ -828,7 +1002,7 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_RESOLVER6)
+        input->operation > TU_NET_CONFIG_DUMP)
         return -TU_EINVAL;
     const bool mutation =
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
@@ -885,6 +1059,81 @@ long management_request(int descriptor, uintptr_t address) {
     return result;
 }
 
+long management_vector(int descriptor, uintptr_t address) {
+    auto& process = *user::current_task()->process;
+    tunix_net_vector input{};
+    if (!user::copy_from(*process.space, &input, address, sizeof(input)))
+        return -TU_EFAULT;
+    const bool ipv4 = input.kind == TU_NET_VECTOR_IPV4;
+    if (input.version != TUNIX_NET_VERSION || input.size != sizeof(input) || input.reserved ||
+        !input.generation ||
+        (ipv4 ? (!input.count || input.interface_id || input.attachment || input.mode)
+              : (input.kind != TU_NET_VECTOR_IPV6 || input.interface_id <= 1 ||
+                 !input.attachment || input.mode > TU_NET_DHCP6_ADDRESSES)) ||
+        (input.count ? input.records_fd < 0 : input.records_fd != -1))
+        return -TU_EINVAL;
+    const auto record_bytes = ipv4 ? sizeof(tunix_net_record) : sizeof(tunix_net_ipv6_record);
+    constexpr size_t page_mask = 4095;
+    if (input.count > (SIZE_MAX - page_mask) / record_bytes)
+        return -TU_EOVERFLOW;
+    const size_t bytes = (input.count * record_bytes + page_mask) & ~page_mask;
+
+    vfs::File* file = nullptr;
+    auto result = vfs::get(*process.files, descriptor, TU_RIGHT_READ | TU_RIGHT_WRITE, file);
+    if (result)
+        return result;
+    if (file->operations != &management_operations) {
+        vfs::put(file);
+        return -TU_EBADF;
+    }
+    const auto capability = *static_cast<Management*>(file->context);
+    vfs::put(file);
+    if (!(capability.rights & TUNIX_NET_CONFIGURE))
+        return -TU_EPERM;
+    if (input.provider && input.provider != capability.provider)
+        return -TU_EAGAIN;
+
+    Buffer storage;
+    if (!storage.message)
+        return -TU_ENOMEM;
+    Endpoint endpoint;
+    endpoint.provider = capability.provider;
+    user::Space* target = nullptr;
+    {
+        LockedIrq guard(lock);
+        auto* current = provider(endpoint.provider);
+        if (!current)
+            return -TU_EIO;
+        if (!next_endpoint)
+            return -TU_EOVERFLOW;
+        endpoint.number = next_endpoint++;
+        target = current->process->space;
+        user::retain_space(*target);
+    }
+    uint64_t identity = 0;
+    const long mapped = bytes ? ipc::map_sealed_shared(input.records_fd, *target, bytes, identity) : 0;
+    if (mapped < 0) {
+        user::release_space(*target);
+        return mapped;
+    }
+    auto& envelope = *storage.message;
+    envelope.request.operation = wire::Operation::management_vector;
+    envelope.request.payload_bytes = sizeof(wire::ManagementVector);
+    const wire::ManagementVector command{uint64_t(mapped), input.generation, input.interface_id,
+                                         input.attachment, input.count, input.kind, input.mode};
+    x86::copy_ram(envelope.data, &command, sizeof(command));
+    result = call_once(endpoint, envelope);
+    // An uncertain reply retires the provider. It might still hold the pointer
+    // on its stack, so leave the mapping pinned until that address space exits.
+    if (bytes && envelope.reply.outcome != wire::Outcome::unknown)
+        user::unmap_shared_if(*target, mapped, bytes, identity);
+    user::release_space(*target);
+    if (!result && (envelope.reply.outcome != wire::Outcome::completed ||
+                    envelope.reply.payload_bytes || envelope.reply.result || envelope.reply.token))
+        return -TU_EIO;
+    return result;
+}
+
 struct Pinned {
     vfs::File* file = nullptr;
     long error;
@@ -908,15 +1157,26 @@ bool matches(const vfs::File& file) {
 }
 
 void retire(user::Process& process) {
+    ProviderRetirement retired;
+    const auto identity = process.incarnation;
+    Provider* record;
     {
         LockedIrq guard(lock);
-        for (auto& p : providers)
-            if (p.process == &process) {
-                disconnect(p.incarnation);
-                p.process = nullptr; // Role loss precedes Process destruction.
-            }
+        record = registered_provider(identity);
+        if (!record || record->process != &process)
+            return;
+        disconnect(identity, retired);
+        providers.remove(record->index); // Role loss precedes Process destruction.
     }
-    notify();
+    retired.fail_requests();
+    record->~Provider();
+    memory::deallocate(record);
+    notify(identity);
+}
+
+uint64_t pending_requests() {
+    LockedIrq guard(lock);
+    return requests.count();
 }
 
 long control(unsigned command, uintptr_t address, uint64_t scope) {
@@ -959,6 +1219,11 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     if (command == unsigned(wire::Control::management_request)) {
         if (scope >= vfs::max_descriptors) return -TU_EBADF;
         return management_request(int(scope), address);
+    }
+    if (command == unsigned(wire::Control::management_vector)) {
+        if (scope >= vfs::max_descriptors)
+            return -TU_EBADF;
+        return management_vector(int(scope), address);
     }
     if (command == unsigned(wire::Control::families)) {
         if (address || scope)
@@ -1038,25 +1303,27 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         const unsigned owners = scope ? unsigned(scope) : 2;
         if (address || scope > 16 || !owners || (owners & (owners - 1)))
             return -TU_EINVAL;
-        LockedIrq guard(lock);
-        for (auto& p : providers)
-            if (p.incarnation == process.incarnation)
-                return -TU_EBUSY;
-        for (auto& p : providers)
-            if (!p.process) {
-                p = {&process, process.incarnation, true, owners};
+        auto* storage = memory::allocate(sizeof(Provider), alignof(Provider));
+        if (!storage)
+            return -TU_ENOMEM;
+        auto& record = *new (storage) Provider{};
+        record.process = &process;
+        record.incarnation = process.incarnation;
+        record.active = true;
+        record.owners = owners;
+        {
+            LockedIrq guard(lock);
+            if (providers.insert(record.index, record.incarnation, &record))
                 return 0;
-            }
-        return -TU_ENOSPC;
+        }
+        record.~Provider();
+        memory::deallocate(&record);
+        return -TU_EBUSY;
     }
     if (command == unsigned(wire::Control::unbind_provider)) {
         if (address)
             return -TU_EINVAL;
-        {
-            LockedIrq guard(lock);
-            disconnect(process.incarnation);
-        }
-        notify();
+        disconnect_provider(process.incarnation);
         return 0;
     }
     if (command == unsigned(wire::Control::take_work)) {
@@ -1071,7 +1338,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
     }
     if (command == unsigned(wire::Control::wake)) {
         signal_provider();
-        notify();
+        notify(process.incarnation);
         return 0;
     }
     if (command == unsigned(wire::Control::direct_complete)) {
@@ -1094,19 +1361,12 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         {
             LockedIrq guard(lock);
             if (!provider(process.incarnation)) return -TU_EIO;
-            for (auto& e : endpoints) {
-                if (!e.used || e.provider != process.incarnation || e.remote != state.endpoint)
-                    continue;
-                if (state.sequence <= e.ready_sequence) return 0;
-                e.ready = state.ready;
-                e.ready_sequence = state.sequence;
-                changed = &e; // Published segments live for the kernel lifetime.
-                break;
-            }
+            auto* e = lookup_endpoint(remote_endpoints, process.incarnation, state.endpoint);
+            if (!e)
+                return -TU_ENOENT;
+            changed = publish_readiness(*e, state.sequence, state.ready);
         }
-        if (!changed) return -TU_ENOENT;
-        changed->changes.wake_all();
-        changed->poll.notify();
+        wake_endpoint(changed);
         return 0;
     }
     if (command > unsigned(wire::Control::readiness))
@@ -1119,53 +1379,39 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         !user::copy_from(*process.space, &m, address, sizeof(m)))
         return -TU_EFAULT;
     if (command == unsigned(wire::Control::next)) {
-        Slot* found = nullptr;
         bool have_message = false;
         {
             LockedIrq guard(lock);
-            if (!provider(process.incarnation))
-                return -TU_EIO;
             auto* current = provider(process.incarnation);
-            for (unsigned n = 0; n < slots.size(); ++n) {
-                const auto index = (current->rpc_cursor + n) % slots.size();
-                auto& slot = slots[index];
-                if (slot.used && !slot.fetched && !slot.done &&
-                    slot.message.request.incarnation == process.incarnation) {
-                    found = &slot;
-                    break;
-                }
-            }
+            if (!current)
+                return -TU_EIO;
+            auto* found = current->rpc_head;
             // Final descriptor releases have prepaid storage. Continuous RPCs
             // must not starve them and exhaust otherwise reusable socket slots.
             // Alternate when both classes are ready; neither class waits for
             // the other to become empty.
             if (!found || current->prefer_release) {
-                for (unsigned n = 0; n < endpoints.size(); ++n) {
-                    const auto index = (current->release_cursor + n) % endpoints.size();
-                    auto& e = endpoints[index];
-                    if (e.used && !e.alive && !e.releasing && e.provider == process.incarnation) {
-                        current->release_cursor = (index + 1) % endpoints.size();
-                        m.request.abi_version = wire::version;
-                        m.request.operation = wire::Operation::release;
-                        m.request.incarnation = e.provider;
-                        m.request.endpoint = e.remote;
-                        m.request.cookie = e.number;
-                        if (!next_request || next_request >= (uint64_t(1) << 63))
-                            return -TU_EOVERFLOW;
-                        m.request.request = next_request++;
-                        e.releasing = true;
-                        e.release_request = m.request.request;
-                        have_message = true;
-                        current->prefer_release = false;
-                        break;
-                    }
+                if (auto* e = current->release_unfetched) {
+                    if (!next_request || next_request >= (uint64_t(1) << 63))
+                        return -TU_EOVERFLOW;
+                    current->release_unfetched = e->release_next;
+                    m.request.abi_version = wire::version;
+                    m.request.operation = wire::Operation::release;
+                    m.request.incarnation = e->provider;
+                    m.request.endpoint = e->remote;
+                    m.request.cookie = e->number;
+                    m.request.request = next_request++;
+                    e->release_request = m.request.request;
+                    have_message = true;
+                    current->prefer_release = false;
                 }
             }
             if (!have_message && found) {
                 m = found->message;
                 found->fetched = true;
-                for (unsigned n = 0; n < slots.size(); ++n)
-                    if (&slots[n] == found) { current->rpc_cursor = (n + 1) % slots.size(); break; }
+                current->rpc_head = found->queue_next;
+                if (!current->rpc_head)
+                    current->rpc_tail = nullptr;
                 have_message = true;
                 current->prefer_release = true;
             }
@@ -1175,45 +1421,36 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         if (!have_message)
             return -TU_EAGAIN;
         if (!user::copy_to(*process.space, address, &m, sizeof(m))) {
-            retire(process);
+            disconnect_provider(process.incarnation);
             return -TU_EFAULT;
         }
         return 0;
     }
     long result = 0;
-    Slot* completed_slot = nullptr;
     Endpoint* changed = nullptr;
+    ProviderRetirement retired;
     {
         LockedIrq guard(lock);
-        if (!provider(process.incarnation))
+        auto* current = provider(process.incarnation);
+        if (!current)
             return -TU_EIO;
         if (m.reserved || m.readiness & ~uint64_t(TU_POLLIN | TU_POLLOUT | TU_POLLERR | TU_POLLHUP))
             return -TU_EINVAL;
-        Slot* found = nullptr;
-        for (auto& slot : slots)
-            if (slot.used && slot.fetched && !slot.done &&
-                slot.message.request.request == m.reply.request &&
-                slot.message.request.incarnation == process.incarnation) {
-                found = &slot;
-                break;
-            }
-        if (!found) {
-            bool released = false;
-            if (m.reply.operation == wire::Operation::release && !m.reply.error &&
-                m.reply.abi_version == wire::version &&
+        auto* node = requests.find(endpoint_key(process.incarnation, m.reply.request));
+        auto* found = node ? static_cast<Rpc*>(node->object) : nullptr;
+        if (!found || !found->fetched) {
+            auto* e = lookup_endpoint(endpoints, process.incarnation, m.reply.cookie);
+            if (e && !e->alive && e->release_request && e->release_request == m.reply.request &&
+                e->remote == m.reply.endpoint && m.reply.operation == wire::Operation::release &&
+                !m.reply.error && m.reply.abi_version == wire::version &&
                 m.reply.incarnation == process.incarnation &&
                 m.reply.outcome == wire::Outcome::completed && !m.reply.token &&
-                !m.reply.result && !m.reply.payload_bytes)
-                for (auto& e : endpoints)
-                    if (e.used && e.releasing && !e.alive &&
-                        e.provider == process.incarnation && e.remote == m.reply.endpoint &&
-                        e.number == m.reply.cookie && e.release_request == m.reply.request) {
-                        e.used = false;
-                        released = true;
-                        break;
-                    }
-            if (!released)
+                !m.reply.result && !m.reply.payload_bytes) {
+                remove_release(*current, *e);
+                retired.endpoints.add(*e);
+            } else {
                 result = -TU_EINVAL;
+            }
         } else {
             const auto& r = found->message.request;
             if (m.reply.abi_version != wire::version || m.reply.operation != r.operation ||
@@ -1221,32 +1458,23 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
                 m.reply.incarnation != r.incarnation || m.reply.cookie != r.cookie ||
                 m.reply.error > 4095 || m.reply.payload_bytes > wire::maximum_payload ||
                 unsigned(m.reply.outcome) < 1 || unsigned(m.reply.outcome) > 4) {
-                disconnect(process.incarnation);
+                disconnect(process.incarnation, retired);
                 result = -TU_EIO;
             } else {
                 found->message.reply = m.reply;
                 found->message.state_sequence = m.state_sequence;
                 x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
-                found->done = true;
-                completed_slot = found;
-                for (auto& e : endpoints)
-                    if (e.used && e.provider == process.incarnation && e.number == r.cookie) {
-                        if (m.state_sequence > e.ready_sequence) {
-                            e.ready = m.readiness;
-                            e.ready_sequence = m.state_sequence;
-                            changed = &e;
-                        }
-                        break;
-                    }
+                unlink_rpc(*current, *found);
+                complete_rpc(*found);
+                if (auto* e = lookup_endpoint(endpoints, process.incarnation, r.cookie))
+                    changed = publish_readiness(*e, m.state_sequence, m.readiness);
             }
         }
     }
-    if (completed_slot) completed_slot->completion.wake_all();
-    if (changed) {
-        changed->changes.wake_all();
-        changed->poll.notify();
-    }
-    if (result == -TU_EIO) notify();
+    retired.fail_requests();
+    wake_endpoint(changed);
+    if (result == -TU_EIO)
+        notify(process.incarnation);
     return result;
 }
 
@@ -1263,17 +1491,15 @@ namespace {
 long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* query) {
     auto& p = *user::current_task()->process;
     const auto context = __atomic_load_n(&p.network_context, __ATOMIC_ACQUIRE);
-    const auto uid = user::credentials(p).user.real;
     Endpoint* e = nullptr;
-    const auto allocation = allocate_endpoint(context, uid, kind, e);
+    const auto allocation = allocate_endpoint(context, kind, e);
     if (allocation)
         return allocation;
     Buffer storage;
     auto* memory_file = memory::allocate(sizeof(vfs::File));
     if (!storage.message || !memory_file) {
         memory::deallocate(memory_file);
-        LockedIrq guard(lock);
-        e->used = false;
+        abort_endpoint(*e);
         return -TU_ENOMEM;
     }
     auto* file = new (memory_file) vfs::File;
@@ -1297,12 +1523,8 @@ long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* q
     if (!result) {
         {
             LockedIrq guard(lock);
-            for (auto& old : endpoints)
-                if (&old != e && old.used && old.provider == context &&
-                    old.remote == m.reply.result)
-                    result = -TU_EIO;
-            if (!result)
-                e->remote = m.reply.result;
+            if (!publish_remote(*e, m.reply.result))
+                result = -TU_EIO;
         }
         if (!result)
             result = vfs::install_reference(*p.files, *file, flags & TU_O_CLOEXEC);
@@ -1312,16 +1534,12 @@ long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* q
                 result = -TU_EIO;
             else {
                 LockedIrq guard(lock);
-                e->remote = 0;
+                forget_remote(*e);
             }
         }
     }
     if (result == -TU_EIO) {
-        {
-            LockedIrq guard(lock);
-            disconnect(e->provider);
-        }
-        notify();
+        disconnect_provider(e->provider);
     }
     e->operation.unlock();
     vfs::put(file);
@@ -1341,7 +1559,7 @@ long listen(int descriptor, int backlog) {
         return -TU_ENOMEM;
     auto& m = *storage.message;
     m.request.operation = wire::Operation::listen;
-    m.request.argument[0] = backlog > 0 ? unsigned(backlog) : 1;
+    m.request.argument[0] = ipc::listen_backlog(unsigned(backlog));
     e.operation.lock();
     const auto result = call(e, m);
     e.operation.unlock();
@@ -1360,15 +1578,14 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
     auto& process = *user::current_task()->process;
     Endpoint* child = nullptr;
     auto result =
-        allocate_endpoint(listener.provider, user::credentials(process).user.real, listener.type, child);
+        allocate_endpoint(listener.provider, listener.type, child);
     if (result)
         return result;
     Buffer storage;
     auto* memory_file = memory::allocate(sizeof(vfs::File));
     if (!storage.message || !memory_file) {
         memory::deallocate(memory_file);
-        LockedIrq guard(lock);
-        child->used = false;
+        abort_endpoint(*child);
         return -TU_ENOMEM;
     }
     auto* file = new (memory_file) vfs::File;
@@ -1406,12 +1623,8 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
                 result = -TU_EIO;
             else {
                 LockedIrq guard(lock);
-                for (const auto& old : endpoints)
-                    if (&old != child && old.used && old.provider == child->provider &&
-                        old.remote == m.reply.result)
-                        result = -TU_EIO;
-                if (!result)
-                    child->remote = m.reply.result;
+                if (!publish_remote(*child, m.reply.result))
+                    result = -TU_EIO;
             }
         }
         if (!result) {
@@ -1428,18 +1641,14 @@ long accept(int descriptor, uintptr_t address, uintptr_t length, unsigned flags)
                     result = -TU_EIO;
                 else {
                     LockedIrq guard(lock);
-                    child->remote = 0;
+                    forget_remote(*child);
                 }
             }
             child->operation.unlock();
         }
     }
     if (result == -TU_EIO) {
-        {
-            LockedIrq guard(lock);
-            disconnect(listener.provider);
-        }
-        notify();
+        disconnect_provider(listener.provider);
     }
     listener.operation.unlock();
     vfs::put(file);

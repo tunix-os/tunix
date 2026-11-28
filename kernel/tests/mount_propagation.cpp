@@ -2,9 +2,12 @@
 #include <kernel/debug.hpp>
 #include <kernel/console.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/tuning.hpp>
+#include <kernel/owned_array.hpp>
 
 #if TUNIX_SELF_TESTS
 namespace kernel::vfs {
+namespace mount_detail { void group_test_budget(size_t); }
 namespace {
 void require(bool okay, unsigned line = __builtin_LINE()) {
     if (!okay) {
@@ -134,6 +137,14 @@ void direction_test() {
         require(namespace_propagation(*source.owner, source.root, MountPropagation::slave,
                                       slave.root) == -TU_ELOOP);
         Path published;
+        const auto initial = mount_namespace_usage();
+        const auto groups = mount_propagation_groups();
+        mount_detail::group_test_budget(1);
+        const auto refused = namespace_attach(*source.owner, source.find("slot"), b, published);
+        mount_detail::group_test_budget(SIZE_MAX);
+        require(refused == -TU_ENOMEM && !published &&
+                source.find("slot").get() == slot.get() && slave.find("slot").get() == slot.get() &&
+                mount_propagation_groups() == groups && mount_namespace_usage().views == initial.views);
         require(!namespace_attach(*source.owner, source.find("slot"), b, published));
         auto slave_mount = slave.find("slot");
         auto old_slave = slave_mount;
@@ -193,14 +204,16 @@ void capacity_test() {
     auto slot = directory_at(a, a, "slot", 2);
     auto extra = directory_at(a, a, "extra", 3);
     auto leaf = directory_at(c, c, "leaf", 2);
-    constexpr unsigned children = MountTopology::capacity - 2;
+    constexpr unsigned children = 96;
     char names[children][16]{};
     Path directories[children];
+    Path backings[children];
     for (unsigned i = 0; i < children; ++i) {
         names[i][0] = 'x';
         names[i][1] = char('A' + i / 26);
         names[i][2] = char('a' + i % 26);
         directories[i] = directory_at(b, b, names[i], i + 2);
+        backings[i] = namespace_root(1000 + i);
     }
     {
         Space source(a);
@@ -212,8 +225,38 @@ void capacity_test() {
         require(!namespace_propagation(*peer.owner, private_base, MountPropagation::private_mount));
         Path retained[children];
         for (unsigned i = 0; i < children; ++i)
-            require(!namespace_attach(*peer.owner, private_base.within(directories[i].get()), c,
+            require(!namespace_attach(*peer.owner, private_base.within(directories[i].get()),
+                                      backings[i],
                                       retained[i]));
+        {
+            Space large_clone(peer);
+            auto base = large_clone.find("extra");
+            Path last;
+            require(!namespace_resolve(*large_clone.owner, base, names[children - 1], last) &&
+                    last.get() == backings[children - 1].get());
+            unsigned count;
+            require(!namespace_snapshot(*large_clone.owner, nullptr, 0, count) &&
+                    count == children + 2);
+            OwnedArray<tunix_mount_record> rows;
+            require(rows.allocate(count));
+            unsigned required = 0;
+            require(namespace_snapshot(*large_clone.owner, rows.data, 64, required) == -TU_EAGAIN &&
+                    required == children + 2);
+            require(!namespace_snapshot(*large_clone.owner, rows.data, count, count) &&
+                    count == children + 2);
+        }
+        auto set_limit = [](uint64_t value) {
+            tunix_sysctl_request request{};
+            request.version = TUNIX_SYSCTL_VERSION;
+            request.bytes = sizeof(request);
+            request.operation = TU_SYSCTL_WRITE;
+            request.value = value;
+            constexpr char name[] = "fs.mount-max";
+            __builtin_memcpy(request.name, name, sizeof(name));
+            require(!tuning::control(request));
+        };
+        const auto prior = tuning::get(tuning::mount_max);
+        set_limit(children + 2);
         auto usage = mount_namespace_usage();
         const auto groups = mount_propagation_groups();
         Path refused;
@@ -226,6 +269,7 @@ void capacity_test() {
         require(source.find("slot/leaf").get() == leaf.get() &&
                 peer.find("slot/leaf").get() == leaf.get());
         require(!namespace_detach(*source.owner, refused));
+        set_limit(prior);
     }
     require(!mount_propagation_groups());
     require(!namespace_unlink(a, "slot", true));
@@ -233,6 +277,83 @@ void capacity_test() {
     for (unsigned i = 0; i < children; ++i)
         require(!namespace_unlink(b, names[i], true));
     require(!namespace_unlink(c, "leaf", true));
+    console::write("vfs: cloned and listed 98 attachments with atomic mount quota rollback\n");
+}
+
+void many_namespace_fanout_test() {
+    auto backing = namespace_root(99), mounted = namespace_root(100);
+    auto cover = directory_at(backing, backing, "fanout", 2);
+    {
+        Space source(backing);
+        require(!namespace_propagation(*source.owner, source.root, MountPropagation::shared));
+        MountNamespace* peers[95]{};
+        for (auto& peer : peers) {
+            Path root, cwd;
+            require(!clone_mount_namespace(*source.owner, source.root, source.root, peer, root, cwd));
+        }
+        Path attachment;
+        require(!namespace_attach(*source.owner, source.find("fanout"), mounted, attachment));
+        require(mount_namespace_usage().namespaces == 96 && mount_namespace_usage().views == 192);
+        for (auto* peer : peers) {
+            Path replica;
+            require(!namespace_resolve(*peer, namespace_root(*peer), "fanout", replica) &&
+                    replica.get() == mounted.get());
+        }
+        require(!namespace_detach(*source.owner, attachment));
+        attachment.reset();
+        for (auto* peer : peers) {
+            Path visible;
+            require(!namespace_resolve(*peer, namespace_root(*peer), "fanout", visible) &&
+                    visible.get() == cover.get());
+            release(peer);
+        }
+    }
+    require(!namespace_unlink(backing, "fanout", true));
+    console::write("vfs: attach and detach propagated across 96 namespaces\n");
+}
+
+void many_groups_test() {
+    auto backing = namespace_root(101), mounted = namespace_root(102), leaf = namespace_root(103);
+    auto target = directory_at(mounted, mounted, "target", 2);
+    constexpr unsigned population = 2100;
+    auto name_at = [](unsigned ordinal, char (&name)[5]) {
+        for (unsigned i = 0; i < 4; ++i) {
+            name[3 - i] = char('a' + ordinal % 26);
+            ordinal /= 26;
+        }
+    };
+    {
+        Space source(backing);
+        Path last;
+        for (unsigned i = 0; i < population; ++i) {
+            char name[5]{};
+            name_at(i, name);
+            auto directory = directory_at(backing, backing, name, i + 2);
+            last.reset();
+            require(!namespace_attach(*source.owner, source.root.within(directory.get()),
+                                      mounted, last));
+            require(!namespace_propagation(*source.owner, last, MountPropagation::shared));
+        }
+        require(mount_propagation_groups() == population);
+        Space peer(source);
+        Path extra;
+        require(!namespace_attach(*source.owner, last.within(target.get()), leaf, extra));
+        require(mount_propagation_groups() == population + 1);
+        char path[] = "aaaa/target";
+        char last_name[5]{};
+        name_at(population - 1, last_name);
+        __builtin_memcpy(path, last_name, 4);
+        require(peer.find(path).get() == leaf.get());
+        require(!namespace_detach(*source.owner, extra) && peer.find(path).get() == target.get());
+    }
+    require(!mount_propagation_groups());
+    for (unsigned i = 0; i < population; ++i) {
+        char name[5]{};
+        name_at(i, name);
+        require(!namespace_unlink(backing, name, true));
+    }
+    require(!namespace_unlink(mounted, "target", true));
+    console::write("vfs: 2100 live propagation groups, clone and retirement passed\n");
 }
 }
 
@@ -248,6 +369,8 @@ void mount_propagation_test() {
     const auto before = namespace_statistics();
     direction_test();
     capacity_test();
+    many_namespace_fanout_test();
+    many_groups_test();
     race_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views &&
             !mount_propagation_groups());

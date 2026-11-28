@@ -1,3 +1,4 @@
+#include <kernel/block_growing_queue.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/pci_transport.hpp>
@@ -18,18 +19,18 @@
 namespace kernel::ahci {
 // Only the registered block backend can reach these transport entrypoints.
 // Exposing them to callers would bypass the common media read-lease gate.
-struct Handle {
-    unsigned disk = 0;
-    block::Ticket ticket{};
-};
-
-static block::Error submit(unsigned, const block::Request&, const void*, Handle&);
-static bool cancel(Handle);
-static block::Error wait(Handle, void*, size_t);
-static bool release(Handle);
+namespace {
+struct Port;
+struct Controller;
+}
+static void contain_controller(Controller&);
+static block::Error submit(Port&, const block::Request&, const void*, block::Ticket&);
+static bool cancel(Port&, block::Ticket);
+static block::Error wait(Port&, block::Ticket, void*, size_t);
+static bool release(Port&, block::Ticket);
 
 namespace {
-constexpr size_t port_limit = 6, dma_pages = 17, data_bytes = 65536;
+constexpr size_t dma_pages = 17, data_bytes = 65536;
 constexpr uint64_t timeout_ns = 2000000000ull;
 constexpr device::RegisterRegion regions[]{{0, 4096, 5, true}};
 constexpr device::DevicePolicy policy{
@@ -42,7 +43,7 @@ constexpr device::DevicePolicy policy{
     regions,
     1,
     "kernel SATA DMA, persistent disk writes and cache flush; isolated Q35 HBA only",
-    {port_limit * dma_pages * 4096, {4096, (1ull << 21)}, port_limit, 1, 3}};
+    {32 * dma_pages * 4096, {4096, 4096 + 32 * dma_pages * 4096}, 32, 1, 3}};
 
 struct Pending {
     memory::ScratchAllocation staging{};
@@ -51,18 +52,18 @@ struct Pending {
 };
 
 struct Port {
-    unsigned number = 0, disk_id = 0;
+    Controller* owner = nullptr;
+    unsigned number = 0;
     volatile uint32_t* regs = nullptr;
     uint64_t iova = 0;
     memory::PageAllocation dma{};
     Identity identity{};
     device::Pending command_work;
-    block::Queue* queue = nullptr;
+    block::GrowingQueue<Pending>* queue = nullptr;
     thread::Mutex mutex;
     thread::WaitQueue changed;
     thread::Completion interrupt;
     uint64_t wake_sequence = 0, progress = 0, irqs = 0, issued = 0;
-    Pending pending[block::Queue::capacity]{};
     // Private staging, not DMA-mapped. Bound permanently to reserved slot IDs.
     memory::PageAllocation reserve[block::Queue::reserve]{};
 #if TUNIX_AHCI_TEST
@@ -71,24 +72,31 @@ struct Port {
 };
 
 struct Controller {
+    Controller* next = nullptr;
+    device::RegisterRegion region = regions[0];
+    device::DevicePolicy profile = policy;
+    explicit Controller(size_t index) : index(index), lifetime({index + 1, 1}) {}
     size_t index;
+    uint32_t implemented = 0;
     uint64_t physical;
     memory::DeviceMapping mmio{}, config{};
-    device::ResourceToken resource;
+    size_t register_bytes = 0;
     device::GroupLease group;
-    device::Lifecycle lifetime{{0x41484349, 1}};
+    device::Lifecycle lifetime;
     device::Pending publication;
     SpinLock state_lock;
     iommu::Engine* engine = nullptr;
     iommu::Domain domain;
     irq::SharedToken irq;
-    Port ports[port_limit];
-    Port* disks[port_limit]{};
+    OwnedArray<Port> ports;
+    OwnedArray<Port*> disks;
     size_t disk_count = 0;
     bool failed = false, live = false, address64 = false;
 };
 
-Controller* controller;
+// Published in discovery order before remapper activation; never unlinked.
+Controller* controllers;
+Controller** next_controller = &controllers;
 
 struct Lock {
     thread::Mutex& mutex;
@@ -103,16 +111,16 @@ struct Lock {
     }
 };
 
-volatile uint32_t* registers() {
-    return static_cast<volatile uint32_t*>(controller->mmio.base);
+volatile uint32_t* registers(const Controller& c) {
+    return static_cast<volatile uint32_t*>(c.mmio.base);
 }
 
-volatile uint16_t* command() {
-    return reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(controller->config.base) + 4);
+volatile uint16_t* command(const Controller& c) {
+    return reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(c.config.base) + 4);
 }
 
-bool failed() {
-    return __atomic_load_n(&controller->failed, __ATOMIC_ACQUIRE);
+bool failed(const Controller& c) {
+    return __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE);
 }
 
 void copy(void* out, const void* in, size_t count) {
@@ -122,23 +130,24 @@ void copy(void* out, const void* in, size_t count) {
     x86::copy_ram(out, in, count);
 }
 
-bool wait_clear(volatile uint32_t* reg, uint32_t mask) {
+bool wait_clear(const Controller& c, volatile uint32_t* reg, uint32_t mask) {
     const auto end = clock::now() + timeout_ns;
     while (*reg & mask) {
-        if (clock::now() >= end || failed())
+        if (clock::now() >= end || failed(c))
             return false;
         thread::sleep_until(clock::now() + 1000000);
     }
     return true;
 }
 
-bool irq_handler(void*) {
-    auto* r = registers();
+bool irq_handler(void* context) {
+    auto& c = *static_cast<Controller*>(context);
+    auto* r = registers(c);
     const auto status = r[2];
     if (!status)
         return false;
     uint32_t ready = 0;
-    for (auto& port : controller->ports) {
+    for (auto& port : c.ports) {
         if (port.regs && (status & (1u << port.number))) {
             const auto events = port.regs[0x10 / 4];
             port.regs[0x10 / 4] = events;
@@ -147,7 +156,7 @@ bool irq_handler(void*) {
     }
     r[2] = status;
     (void)r[2]; // Flush W1C before an awakened remote worker issues another command.
-    for (auto& port : controller->ports)
+    for (auto& port : c.ports)
         if (port.regs && (ready & (1u << port.number))) {
             __atomic_add_fetch(&port.irqs, uint64_t(1), __ATOMIC_RELAXED);
             port.interrupt.signal();
@@ -158,31 +167,34 @@ bool irq_handler(void*) {
 // Single command per port. DMA arena is boot-owned and never handed to clients.
 // Only this worker/control thread writes command structures; IRQ only acks/wakes.
 bool issue(Port& port, const Command& packet, size_t bytes) {
-    if (failed() || port.regs[0x38 / 4] || port.regs[0x34 / 4])
+    auto& c = *port.owner;
+    if (packet.entries > max_segments || (packet.entries && !packet.prdt) ||
+        failed(c) || port.regs[0x38 / 4] || port.regs[0x34 / 4])
         return false;
     auto* base = static_cast<uint8_t*>(port.dma.base);
     auto* header = reinterpret_cast<uint32_t*>(base);
     for (unsigned i = 0; i < 32; ++i)
         base[i] = 0;
     // Table: CFIS at 0, ACMD at 64, reserved to 128, then PRDT entries.
-    auto* table = base + 2048;
-    for (size_t i = 0; i < 128 + max_segments * sizeof(Prdt); ++i)
+    auto* table = base + table_offset;
+    for (size_t i = 0; i < 128; ++i)
         table[i] = 0;
     copy(table, packet.fis, sizeof(packet.fis));
-    copy(table + 128, packet.prdt, packet.entries * sizeof(Prdt));
+    if (packet.entries)
+        copy(table + 128, packet.prdt, packet.entries * sizeof(Prdt));
     header[0] = packet.flags | uint32_t(packet.entries) << 16;
-    header[2] = uint32_t(port.iova + 2048);
-    header[3] = uint32_t((port.iova + 2048) >> 32);
+    header[2] = uint32_t(port.iova + table_offset);
+    header[3] = uint32_t((port.iova + table_offset) >> 32);
     port.interrupt.reset();
     port.regs[0x10 / 4] = UINT32_MAX;
     asm volatile("sfence" ::: "memory");
     {
-        LockedIrq guard(controller->state_lock);
-        if (failed())
+        LockedIrq guard(c.state_lock);
+        if (failed(c))
             return false;
-        if (controller->live &&
-            (!controller->lifetime.enroll(port.command_work, device::Work::active) ||
-             !controller->lifetime.publish_hardware(port.command_work)))
+        if (c.live &&
+            (!c.lifetime.enroll(port.command_work, device::Work::active) ||
+             !c.lifetime.publish_hardware(port.command_work)))
             return false;
         port.regs[0x38 / 4] = 1;
     }
@@ -191,7 +203,7 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
     // Commands that complete before wait are observed via sticky completion.
     // On failure the command arena remains reachable until independent containment.
     while (port.regs[0x38 / 4] & 1) {
-        if (failed())
+        if (failed(c))
             return false;
         const auto wake = port.interrupt.wait(end);
         port.interrupt.reset();
@@ -205,33 +217,31 @@ bool issue(Port& port, const Command& packet, size_t bytes) {
     // A device can report completion even when the remapper rejected DMA.
     // Let the single unit fault consumer attribute queued records before this
     // worker publishes success. Unrelated, fully drained faults can then proceed.
-    while (!failed() &&
-           (controller->engine->fault_pending() || controller->engine->fault_intake_active())) {
+    while (!failed(c) &&
+           (c.engine->fault_pending() || c.engine->fault_intake_active())) {
         if (clock::now() >= end)
             return false;
         thread::sleep_until(clock::now() + 1000000);
     }
     asm volatile("lfence" ::: "memory");
     const bool okay =
-        !failed() && !(port.regs[0x20 / 4] & (1 | 0x20 | 0x80 | 8)) && header[1] == bytes;
-    if (okay && controller->live) {
-        LockedIrq guard(controller->state_lock);
-        if (!controller->lifetime.finish(port.command_work))
+        !failed(c) && !(port.regs[0x20 / 4] & (1 | 0x20 | 0x80 | 8)) && header[1] == bytes;
+    if (okay && c.live) {
+        LockedIrq guard(c.state_lock);
+        if (!c.lifetime.finish(port.command_work))
             return false;
     }
     return okay;
 }
 
-bool review(void*, uint64_t record, const pci::Function& f, const pci::CatalogRecord& entry,
+bool review(void* context, uint64_t record, const pci::Function& f, const pci::CatalogRecord& entry,
             const device::GroupAuthority&, const device::DeviceLimits&, bool exposed,
             device::UnitIdentity& unit) {
-    const auto& c = *controller;
-    device::Resource resource;
-    if (!exposed || record != c.index + 1 || !device::matches(policy, f) ||
+    const auto& c = *static_cast<Controller*>(context);
+    if (!exposed || record != c.index + 1 || !device::matches(c.profile, f) ||
         !c.engine->covers(pci::platform_catalog().epoch, f.address.segment, entry.requester) ||
-        c.domain.attached || (*command() & 4) ||
-        !pci::platform_resources().inspect(c.resource, resource) || resource.owner != c.index + 2 ||
-        resource.range.begin != c.physical || resource.range.end != c.physical + 4096)
+        c.domain.attached || (*command(c) & 4) ||
+        !pci::platform_resources().owns_memory(c.index + 2, {c.physical, c.physical + c.register_bytes}))
         return false;
     // GroupClaims invokes this for every member: blocked or firmware-owned peers
     // are not silently delegated to this controller. Only a singleton is admitted.
@@ -242,24 +252,28 @@ bool review(void*, uint64_t record, const pci::Function& f, const pci::CatalogRe
 void worker(void* context) {
     thread::verify_migratable_worker("ahci");
     auto& port = *static_cast<Port*>(context);
+    auto& c = *port.owner;
     for (;;) {
         block::Ticket ticket;
         block::Request request;
         uint64_t sequence;
         bool have;
+        void* staging = nullptr;
         {
             Lock lock(port.mutex);
             sequence = __atomic_load_n(&port.wake_sequence, __ATOMIC_ACQUIRE);
-            if (failed()) {
+            if (failed(c)) {
                 // No command is active between worker iterations. Cancel queued
                 // work before start() can classify it as hardware-published.
-                for (unsigned i = 0; i < block::Queue::capacity; ++i)
-                    port.queue->cancel({i, port.pending[i].generation});
+                for (unsigned i = 0; i < port.queue->slots(); ++i)
+                    port.queue->cancel({i, (*port.queue)[i].generation});
                 __atomic_add_fetch(&port.progress, uint64_t(1), __ATOMIC_RELEASE);
                 port.changed.wake_all();
                 return;
             }
             have = port.queue->start(ticket, request);
+            if (have)
+                staging = (*port.queue)[ticket.slot].staging.base;
         }
         if (!have) {
             struct Wait {
@@ -270,29 +284,29 @@ void worker(void* context) {
             port.changed.wait(
                 [](void* p) {
                     auto& w = *static_cast<Wait*>(p);
-                    return failed() ||
+                    return failed(*w.port->owner) ||
                            __atomic_load_n(&w.port->wake_sequence, __ATOMIC_ACQUIRE) != w.sequence;
                 },
                 &wait);
             continue;
         }
         storage_profile::Scope profile(storage_profile::Phase::ahci_worker, request.bytes);
-        auto& pending = port.pending[ticket.slot];
         auto* data = static_cast<uint8_t*>(port.dma.base) + 4096;
         if (request.operation == block::Operation::write)
-            copy(data, pending.staging.base, request.bytes);
+            copy(data, staging, request.bytes);
         Command packet;
+        Prdt descriptor;
         const Segment segment{port.iova + 4096, uint32_t(request.bytes)};
         bool okay = encode(port.identity, request, request.bytes ? &segment : nullptr,
-                           request.bytes ? 1 : 0, controller->address64, packet) &&
+                           request.bytes ? 1 : 0, c.address64, packet, &descriptor, 1) &&
                     issue(port, packet, request.bytes);
         if (!okay)
-            contain(controller->engine);
+            contain_controller(c);
         {
             Lock lock(port.mutex);
-            if (okay && !failed()) {
+            if (okay && !failed(c)) {
                 if (request.operation == block::Operation::read)
-                    copy(pending.staging.base, data, request.bytes);
+                    copy(staging, data, request.bytes);
                 port.queue->finish(ticket, block::Error::none);
             } else {
                 port.queue->quarantine(ticket);
@@ -304,35 +318,39 @@ void worker(void* context) {
 }
 }
 
-bool claim(size_t index, uint64_t physical) {
-    if (controller || index >= pci::platform_inventory().count)
+bool claim(size_t index, uint64_t physical, size_t bytes) {
+    if (index >= pci::platform_inventory().count || !bytes || (bytes & 4095) ||
+        physical > UINT64_MAX - bytes ||
+        !pci::platform_resources().owns_memory(index + 2, {physical, physical + bytes}))
         return false;
     const auto& f = pci::platform_inventory().functions[index];
-    if (!device::matches(policy, f) || f.parent == UINT16_MAX || f.address.segment ||
+    if (!device::matches(policy, f) || f.parent == SIZE_MAX ||
         f.ambiguous_capabilities || f.capabilities[pci::msix])
         return false;
+    for (auto* c = controllers; c; c = c->next)
+        if (c->index == index || c->physical == physical)
+            return false;
     auto* storage = memory::allocate(sizeof(Controller), alignof(Controller));
     if (!storage)
         return false;
-    controller = new (storage) Controller{};
-    controller->index = index;
-    controller->physical = physical;
-    return pci::reserve_platform_resource(index, device::SpaceKind::memory,
-                                          {physical, physical + 4096}, index + 2,
-                                          controller->resource);
+    auto& c = *new (storage) Controller(index);
+    c.physical = physical;
+    c.register_bytes = bytes;
+    c.region.bytes = bytes;
+    c.profile.regions = &c.region;
+    *next_controller = &c;
+    next_controller = &c.next;
+    return true;
 }
 
-bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& plan,
-            pci::Config config) {
-    if (!controller)
-        return true;
-    auto& c = *controller;
+static bool enroll_controller(Controller& c, iommu::Engine* engines, size_t count,
+                              const iommu::TakeoverPlan& plan, pci::Config config) {
     const auto& inv = pci::platform_inventory();
     const auto& f = inv.functions[c.index];
     iommu::Scope scope;
     if (!pci::verify_catalog_path(pci::platform_catalog(), inv, config,
                                   pci::platform_catalog().epoch, c.index + 1) ||
-        iommu::resolve(acpi::platform().io, inv, config, c.index, scope) != iommu::ScopeError::none)
+        iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index, scope) != iommu::ScopeError::none)
         return false;
     for (size_t u = 0; u < count; ++u) {
         const auto& s = plan.unit(u)->scope;
@@ -343,7 +361,7 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
             c.engine = engines + u;
         }
     }
-    if (!c.engine || !c.engine->attach(c.domain, scope) || !c.engine->block(c.domain))
+    if (!c.engine)
         return false;
     const auto& io = acpi::platform().io;
     const auto* ecam = pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
@@ -351,106 +369,129 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
     if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, address))
         return false;
     c.config = memory::map_device({address}, 1);
-    c.mmio = memory::map_device({c.physical}, 1);
-    return c.config.base && c.mmio.base;
+    c.mmio = memory::map_device({c.physical}, c.register_bytes / memory::page_size);
+    if (!c.config.base || !c.mmio.base)
+        return false;
+    c.implemented = registers(c)[3];
+    const unsigned count_ports = __builtin_popcount(c.implemented);
+    // The page-zero guard precedes the packed per-port DMA windows. A fully
+    // populated HBA can span more than one second-level translation page.
+    auto& limits = c.profile.limits;
+    limits.dma_objects = count_ports;
+    limits.dma_bytes = count_ports * dma_pages * memory::page_size;
+    limits.iova.end = limits.iova.begin + limits.dma_bytes;
+    const unsigned leaves = (limits.iova.end + (1u << 21) - 1) >> 21;
+    return port_span(c.implemented, c.register_bytes) && c.ports.allocate(count_ports) &&
+           c.disks.allocate(count_ports) && c.engine->attach(c.domain, scope, leaves) &&
+           c.engine->block(c.domain);
 }
 
-static bool startup_failed(unsigned line) {
+bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& plan,
+            pci::Config config) {
+    for (auto* c = controllers; c; c = c->next)
+        if (!enroll_controller(*c, engines, count, plan, config))
+            return false;
+    return true;
+}
+
+static bool startup_failed(Controller& c, unsigned line) {
     KLOG(error, "ahci", "initialization refused line=%u", uint64_t(line));
-    if (controller && controller->mmio.base) {
-        for (auto& p : controller->ports) {
+    if (c.mmio.base) {
+        for (auto& p : c.ports) {
             if (p.regs)
                 KLOG(error, "ahci", "port=%u sig=%x ssts=%x tfd=%x ci=%x", uint64_t(p.number),
                      uint64_t(p.regs[0x24 / 4]), uint64_t(p.regs[0x28 / 4]),
                      uint64_t(p.regs[0x20 / 4]), uint64_t(p.regs[0x38 / 4]));
         }
     }
-    contain();
+    contain(c.engine);
     return false;
 }
 
-bool start() {
-    if (!controller)
-        return true;
-    auto& c = *controller;
+static bool start_controller(Controller& c) {
     const auto& catalog = pci::platform_catalog();
     const auto& f = pci::platform_inventory().functions[c.index];
+    auto* r = registers(c);
+    const uint32_t implemented = r[3];
+    const auto span = port_span(implemented, c.mmio.count * memory::page_size);
+    if (!span || implemented != c.implemented || (r[1] & 1))
+        return startup_failed(c, __LINE__);
+    const auto& limits = c.profile.limits;
     device::GroupAuthority authority{catalog.epoch, 0x41484349, catalog.records[c.index].group,
-                                     &policy, policy.limits};
+                                     &c.profile, limits};
     if (!device::initialize_platform_group_claims() ||
-        device::platform_group_claims().acquire(authority, c.index + 1, policy.limits,
-                                                {nullptr, review}, c.lifetime,
+        device::platform_group_claims().acquire(authority, c.index + 1, limits,
+                                                {&c, review}, c.lifetime,
                                                 c.group) != device::AdmissionError::none)
-        return startup_failed(__LINE__);
+        return startup_failed(c, __LINE__);
     // Source remains quiet throughout initialization. Existing MSI is explicitly disabled.
     if (f.capabilities[pci::msi]) {
         auto* msi = reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(c.config.base) +
                                                          f.capabilities[pci::msi] + 2);
         *msi = *msi & ~1u;
         if (*msi & 1)
-            return startup_failed(__LINE__);
+            return startup_failed(c, __LINE__);
     }
-    auto* r = registers();
-    if ((r[3] & ~63u) || !r[3] || (r[1] & 1))
-        return startup_failed(__LINE__);
     c.address64 = r[0] & (1u << 31);
     if (!c.lifetime.enroll(c.publication, device::Work::setup) ||
         !c.lifetime.publish_hardware(c.publication))
-        return startup_failed(__LINE__);
+        return startup_failed(c, __LINE__);
     r[1] = (1u << 31); // AE, IE disabled.
-    for (unsigned p = 0; p < port_limit; ++p) {
-        if (!(r[3] & (1u << p)))
+    unsigned used = 0;
+    for (unsigned p = 0; p < span; ++p) {
+        if (!(implemented & (1u << p)))
             continue;
-        auto& port = c.ports[p];
+        auto& port = c.ports[used++];
+        port.iova = limits.iova.begin + (used - 1) * dma_pages * memory::page_size;
+        port.owner = &c;
         port.number = p;
         port.regs = r + (0x100 + p * 0x80) / 4;
         port.regs[0x14 / 4] = 0;
         port.regs[0x18 / 4] = port.regs[0x18 / 4] & ~1u;
-        if (!wait_clear(port.regs + 0x18 / 4, 1u << 15))
-            return startup_failed(__LINE__);
+        if (!wait_clear(c, port.regs + 0x18 / 4, 1u << 15))
+            return startup_failed(c, __LINE__);
         port.regs[0x18 / 4] = port.regs[0x18 / 4] & ~(1u << 4);
-        if (!wait_clear(port.regs + 0x18 / 4, 1u << 14))
-            return startup_failed(__LINE__);
+        if (!wait_clear(c, port.regs + 0x18 / 4, 1u << 14))
+            return startup_failed(c, __LINE__);
     }
     // The isolated HBA owns its complete reset scope; no chipset/boot disk reset.
     r[1] = (1u << 31) | 1;
-    if (!wait_clear(r + 1, 1))
-        return startup_failed(__LINE__);
+    if (!wait_clear(c, r + 1, 1))
+        return startup_failed(c, __LINE__);
     r[1] = 1u << 31;
     {
         iommu::Engine::Completion prepared;
         {
             Lock lock(c.engine->submission_mutex());
             if (!c.engine->prepare(c.domain, &prepared))
-                return startup_failed(__LINE__);
+                return startup_failed(c, __LINE__);
         }
         if (!c.engine->wait(prepared))
-            return startup_failed(__LINE__);
+            return startup_failed(c, __LINE__);
         for (auto& port : c.ports) {
             if (!port.regs || (port.regs[0x28 / 4] & 0xf) != 3)
                 continue;
             port.dma = memory::allocate_pages(dma_pages);
             if (!port.dma.base)
-                return startup_failed(__LINE__);
-            port.iova = 4096 + port.number * dma_pages * 4096;
+                return startup_failed(c, __LINE__);
             for (size_t page = 0; page < dma_pages; ++page) {
                 memory::Mapping mapping;
                 if (!memory::query({uintptr_t(port.dma.base) + page * 4096}, mapping))
-                    return startup_failed(__LINE__);
+                    return startup_failed(c, __LINE__);
                 iommu::Engine::Completion mapped;
                 {
                     Lock lock(c.engine->submission_mutex());
                     if (!c.engine->map(c.domain, port.iova + page * 4096,
                                        mapping.physical.value & ~4095ull, true, true, &mapped))
-                        return startup_failed(__LINE__);
+                        return startup_failed(c, __LINE__);
                 }
                 if (!c.engine->wait(mapped))
-                    return startup_failed(__LINE__);
+                    return startup_failed(c, __LINE__);
             }
             for (auto& staging : port.reserve) {
                 staging = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
                 if (!staging.base)
-                    return startup_failed(__LINE__);
+                    return startup_failed(c, __LINE__);
             }
             port.regs[0] = port.iova;
             port.regs[1] = 0;
@@ -466,42 +507,47 @@ bool start() {
     pci::IntxRoute route;
     const bool routed = pci::resolve_intx(pci::platform_inventory(), config, c.index, route);
     if (!transport.release() || !routed ||
-        !irq::subscribe(route.gsi, route.low, irq_handler, nullptr, c.irq) ||
+        !irq::subscribe(route.gsi, route.low, irq_handler, &c, c.irq) ||
         !irq::enable_shared(c.irq, true))
-        return startup_failed(__LINE__);
+        return startup_failed(c, __LINE__);
+    bool enabled = false;
     {
-        x86::IrqGuard guard;
-        if (failed())
-            return startup_failed(__LINE__);
-        *command() = (*command() | 6u) & ~0x400u;
-        if ((*command() & 0x406) != 6)
-            return startup_failed(__LINE__);
-        r[2] = UINT32_MAX;
-        r[1] = (1u << 31) | 2;
+        LockedIrq guard(c.state_lock);
+        if (!failed(c)) {
+            *command(c) = (*command(c) | 6u) & ~0x400u;
+            if ((*command(c) & 0x406) == 6) {
+                r[2] = UINT32_MAX;
+                r[1] = (1u << 31) | 2;
+                enabled = true;
+            }
+        }
     }
+    if (!enabled)
+        return startup_failed(c, __LINE__);
     for (size_t i = 0; i < c.disk_count; ++i) {
         auto& port = *c.disks[i];
         port.regs[0x14 / 4] = 0x40000001; // Task-file errors and device-to-host FIS.
         port.regs[0x18 / 4] = (1u << 4) | 1;
-        if (!wait_clear(port.regs + 0x20 / 4, 0x88) || port.regs[0x24 / 4] != 0x101)
-            return startup_failed(__LINE__); // Signature is valid only after initial FIS reception.
+        if (!wait_clear(c, port.regs + 0x20 / 4, 0x88) || port.regs[0x24 / 4] != 0x101)
+            return startup_failed(c, __LINE__); // Signature is valid only after initial FIS reception.
         Command identify_packet{};
         identify_packet.flags = 5;
         identify_packet.entries = 1;
         identify_packet.fis[0] = 0x27;
         identify_packet.fis[1] = 0x80;
         identify_packet.fis[2] = 0xec;
-        identify_packet.prdt[0] = {uint32_t(port.iova + 4096), 0, 0, 511};
+        const Prdt identify_data{uint32_t(port.iova + 4096), uint32_t((port.iova + 4096) >> 32), 0, 511};
+        identify_packet.prdt = &identify_data;
         if (!issue(port, identify_packet, 512) ||
             !identify(static_cast<uint8_t*>(port.dma.base) + 4096, 512, port.identity))
-            return startup_failed(__LINE__);
+            return startup_failed(c, __LINE__);
         port.identity.geometry.max_sectors = data_bytes / port.identity.geometry.sector_bytes;
-        void* storage = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
+        void* storage = memory::allocate(sizeof(block::GrowingQueue<Pending>), alignof(block::GrowingQueue<Pending>));
         if (!storage)
-            return startup_failed(__LINE__);
-        port.queue = new (storage) block::Queue(port.identity.geometry);
+            return startup_failed(c, __LINE__);
+        port.queue = new (storage) block::GrowingQueue<Pending>(port.identity.geometry);
         if (!thread::create(worker, &port))
-            return startup_failed(__LINE__);
+            return startup_failed(c, __LINE__);
         KLOG(info, "ahci", "disk=%u sectors=%u sector-bytes=%u flush=%u", uint64_t(i),
              port.identity.geometry.sectors, uint64_t(port.identity.geometry.sector_bytes),
              uint64_t(port.identity.geometry.flush));
@@ -509,7 +555,7 @@ bool start() {
     {
         LockedIrq guard(c.state_lock);
         device::Stamp transaction;
-        if (failed() || !c.lifetime.finish(c.publication) ||
+        if (failed(c) || !c.lifetime.finish(c.publication) ||
             !c.lifetime.begin_activation(transaction) ||
             !c.lifetime.activate(transaction, device::activation_required))
             return false; // Caller retains everything on boot activation failure.
@@ -517,20 +563,16 @@ bool start() {
     }
     const block::Operations operations{
         [](void* context, const block::Request& request, const void* data, block::Ticket& ticket) {
-            Handle handle;
-            const auto result = submit(static_cast<Port*>(context)->disk_id, request, data, handle);
-            if (result == block::Error::none)
-                ticket = handle.ticket;
-            return result;
+            return submit(*static_cast<Port*>(context), request, data, ticket);
         },
         [](void* context, block::Ticket ticket) {
-            return cancel({static_cast<Port*>(context)->disk_id, ticket});
+            return cancel(*static_cast<Port*>(context), ticket);
         },
         [](void* context, block::Ticket ticket, void* data, size_t capacity) {
-            return wait({static_cast<Port*>(context)->disk_id, ticket}, data, capacity);
+            return wait(*static_cast<Port*>(context), ticket, data, capacity);
         },
         [](void* context, block::Ticket ticket) {
-            return release({static_cast<Port*>(context)->disk_id, ticket});
+            return release(*static_cast<Port*>(context), ticket);
         },
         [](void* context, block::Ticket ticket, block::Lifecycle::State& state,
            block::Error& result) {
@@ -558,7 +600,6 @@ bool start() {
                        &watch, deadline) == thread::WaitResult::ready;
         }};
     for (size_t i = 0; i < c.disk_count; ++i) {
-        c.disks[i]->disk_id = i;
         const auto& address = pci::platform_inventory().functions[c.index].address;
         block::Metadata metadata{};
         metadata.transport = block::Transport::ahci;
@@ -574,17 +615,21 @@ bool start() {
             metadata.serial[n] = c.disks[i]->identity.serial[n];
         if (!block::register_device(c.disks[i]->identity.geometry, c.disks[i], operations,
                                     metadata))
-            return startup_failed(__LINE__);
+            return startup_failed(c, __LINE__);
     }
     KLOG(info, "ahci", "kernel controller ready disks=%u group=%u DMA=isolated IRQ=remapped",
          uint64_t(c.disk_count), uint64_t(authority.group));
     return true;
 }
 
-void contain(iommu::Engine* engine) {
-    if (!controller || (engine && controller->engine != engine))
-        return;
-    auto& c = *controller;
+bool start() {
+    for (auto* c = controllers; c; c = c->next)
+        if (!start_controller(*c))
+            return false;
+    return true;
+}
+
+static void contain_controller(Controller& c) {
     {
         LockedIrq guard(c.state_lock);
         __atomic_store_n(&c.failed, true, __ATOMIC_RELEASE);
@@ -592,12 +637,12 @@ void contain(iommu::Engine* engine) {
         c.lifetime.revoke(transaction); // Pending DMA stays enrolled; no reclamation proof.
     }
     if (c.mmio.base) {
-        registers()[1] = registers()[1] & ~2u;
-        (void)registers()[1];
+        registers(c)[1] = registers(c)[1] & ~2u;
+        (void)registers(c)[1];
     }
     if (c.config.base) {
-        *command() = *command() & ~4u;
-        if (*command() & 4)
+        *command(c) = *command(c) & ~4u;
+        if (*command(c) & 4)
             debug::panic("ahci", "bus master containment failed");
     }
     for (auto& port : c.ports) {
@@ -606,33 +651,58 @@ void contain(iommu::Engine* engine) {
     }
 }
 
+void contain(iommu::Engine* engine) {
+    for (auto* c = controllers; c; c = c->next)
+        if (!engine || c->engine == engine)
+            contain_controller(*c);
+}
+
 bool owns_engine(const iommu::Engine& engine) {
-    return controller && controller->engine == &engine;
+    for (auto* c = controllers; c; c = c->next)
+        if (c->engine == &engine)
+            return true;
+    return false;
 }
 
 bool fault(iommu::Engine& engine, uint16_t requester) {
-    if (!controller || controller->engine != &engine || controller->domain.requester != requester)
-        return false;
-    contain(&engine);
-    return true;
+    for (auto* c = controllers; c; c = c->next)
+        if (c->engine == &engine && c->domain.requester == requester) {
+            contain(&engine);
+            return true;
+        }
+    return false;
 }
 
 size_t disks() {
-    return controller && controller->live ? controller->disk_count : 0;
+    size_t count = 0;
+    for (auto* c = controllers; c; c = c->next)
+        if (c->live)
+            count += c->disk_count;
+    return count;
+}
+
+// Diagnostic enumeration only. Ordinary I/O uses its registered port directly.
+static Port* disk_port(size_t index) {
+    for (auto* c = controllers; c; c = c->next) {
+        if (!c->live)
+            continue;
+        if (index < c->disk_count)
+            return c->disks[index];
+        index -= c->disk_count;
+    }
+    return nullptr;
 }
 
 bool geometry(unsigned disk, block::Geometry& out) {
-    if (disk >= disks())
-        return false;
-    out = controller->disks[disk]->identity.geometry;
-    return true;
+    auto* port = disk_port(disk);
+    if (port)
+        out = port->identity.geometry;
+    return port != nullptr;
 }
 
-block::Error submit(unsigned disk, const block::Request& request, const void* source,
-                    Handle& output) {
-    if (disk >= disks())
-        return block::Error::invalid;
-    auto& port = *controller->disks[disk];
+block::Error submit(Port& port, const block::Request& request, const void* source,
+                    block::Ticket& output) {
+    auto& c = *port.owner;
     auto error = block::validate(port.identity.geometry, request);
     if (error != block::Error::none)
         return error;
@@ -641,15 +711,15 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
     if (request.service == block::Service::writeback) {
         Lock lock(port.mutex);
         block::Ticket ticket;
-        if (failed())
+        if (failed(c))
             return block::Error::uncertain;
         if (!port.queue->submit(request, ticket))
             return block::Error::busy;
-        auto staging = port.reserve[ticket.slot - block::Queue::ordinary_capacity];
+        auto staging = port.reserve[port.queue->reserve_index(ticket.slot)];
         if (request.operation == block::Operation::write)
             copy(staging.base, source, request.bytes);
-        port.pending[ticket.slot] = {staging, request, ticket.generation};
-        output = {disk, ticket};
+        (*port.queue)[ticket.slot] = {staging, request, ticket.generation};
+        output = ticket;
         __atomic_add_fetch(&port.wake_sequence, uint64_t(1), __ATOMIC_RELEASE);
         port.changed.wake_all();
         return block::Error::none;
@@ -664,12 +734,15 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
         return block::Error::no_memory;
     if (request.operation == block::Operation::write)
         copy(staging.base, source, request.bytes);
+    bool funded = true;
     {
         Lock lock(port.mutex);
         block::Ticket ticket;
-        if (!failed() && port.queue->submit(request, ticket)) {
-            port.pending[ticket.slot] = {staging, request, ticket.generation};
-            output = {disk, ticket};
+        if (!failed(c) && port.queue->needs_ordinary_slot())
+            funded = port.queue->grow_ordinary();
+        if (funded && !failed(c) && port.queue->submit(request, ticket)) {
+            (*port.queue)[ticket.slot] = {staging, request, ticket.generation};
+            output = ticket;
             __atomic_add_fetch(&port.wake_sequence, uint64_t(1), __ATOMIC_RELEASE);
             port.changed.wake_all();
             return block::Error::none;
@@ -677,35 +750,31 @@ block::Error submit(unsigned disk, const block::Request& request, const void* so
     }
     if (staging.base)
         memory::release_scratch(staging);
-    return failed() ? block::Error::uncertain : block::Error::busy;
+    if (!funded)
+        return block::Error::no_memory;
+    return failed(c) ? block::Error::uncertain : block::Error::busy;
 }
 
-bool cancel(Handle handle) {
-    if (handle.disk >= disks())
-        return false;
-    auto& port = *controller->disks[handle.disk];
+bool cancel(Port& port, block::Ticket ticket) {
     Lock lock(port.mutex);
-    const bool result = port.queue->cancel(handle.ticket);
+    const bool result = port.queue->cancel(ticket);
     __atomic_add_fetch(&port.progress, uint64_t(1), __ATOMIC_RELEASE);
     port.changed.wake_all();
     return result;
 }
 
-block::Error wait(Handle handle, void* output, size_t capacity) {
-    if (handle.disk >= disks())
-        return block::Error::invalid;
-    auto& port = *controller->disks[handle.disk];
+block::Error wait(Port& port, block::Ticket ticket, void* output, size_t capacity) {
     for (;;) {
         const auto epoch = __atomic_load_n(&port.progress, __ATOMIC_ACQUIRE);
         {
             Lock lock(port.mutex);
             block::Lifecycle::State state;
             block::Error error;
-            if (!port.queue->inspect(handle.ticket, state, error))
+            if (!port.queue->inspect(ticket, state, error))
                 return block::Error::invalid;
             if (state == block::Lifecycle::State::complete ||
                 state == block::Lifecycle::State::quarantined) {
-                const auto& p = port.pending[handle.ticket.slot];
+                const auto& p = (*port.queue)[ticket.slot];
                 if (error == block::Error::none && p.request.operation == block::Operation::read) {
                     if (!output || capacity < p.request.bytes)
                         return block::Error::invalid;
@@ -729,48 +798,48 @@ block::Error wait(Handle handle, void* output, size_t capacity) {
     }
 }
 
-bool release(Handle handle) {
-    if (handle.disk >= disks())
-        return false;
-    auto& port = *controller->disks[handle.disk];
+bool release(Port& port, block::Ticket ticket) {
     memory::ScratchAllocation staging;
     {
         Lock lock(port.mutex);
-        if (!port.queue->release(handle.ticket))
+        if (!port.queue->release(ticket))
             return false;
-        staging = port.pending[handle.ticket.slot].staging;
-        port.pending[handle.ticket.slot] = {};
+        staging = (*port.queue)[ticket.slot].staging;
+        (*port.queue)[ticket.slot] = {};
     }
-    return handle.ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
+    return port.queue->reserved(ticket.slot) || !staging.base ||
            memory::release_scratch(staging);
 }
 
 bool statistics(unsigned disk, Statistics& out) {
-    if (disk >= disks())
+    auto* port = disk_port(disk);
+    if (!port)
         return false;
-    auto& p = *controller->disks[disk];
+    auto& p = *port;
+    auto& c = *p.owner;
     out = {__atomic_load_n(&p.irqs, __ATOMIC_RELAXED),
            __atomic_load_n(&p.issued, __ATOMIC_RELAXED),
            p.dma.count,
            p.regs[0x38 / 4],
-           failed(),
-           bool(*command() & 4)};
+           failed(c),
+           bool(*command(c) & 4)};
     return true;
 }
 #if TUNIX_AHCI_TEST
 void deny_staging(unsigned disk, bool deny) {
-    if (disk < disks())
-        __atomic_store_n(&controller->disks[disk]->deny_staging, deny, __ATOMIC_RELEASE);
+    if (auto* port = disk_port(disk))
+        __atomic_store_n(&port->deny_staging, deny, __ATOMIC_RELEASE);
 }
 
 bool inject_unmapped(unsigned disk, bool data) {
-    if (disk >= disks())
+    auto* port = disk_port(disk);
+    if (!port)
         return false;
-    auto& c = *controller;
+    auto& c = *port->owner;
     iommu::Engine::Completion completion;
     {
         Lock lock(c.engine->submission_mutex());
-        if (!c.engine->unmap(c.domain, c.disks[disk]->iova + (data ? 4096 : 0), &completion))
+        if (!c.engine->unmap(c.domain, port->iova + (data ? 4096 : 0), &completion))
             return false;
     }
     return c.engine->wait(completion);

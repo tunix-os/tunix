@@ -1,22 +1,23 @@
 #pragma once
 #include "identification.hpp"
+#include "../configuration/buffer.hpp"
 #include <stddef.h>
 
 namespace network::internet {
 /** Owner-local source-address history, independent of interface/Owner objects.
  * One logical worker owns this table for its entire provider lifetime. All
  * protocol objects borrowing a record must retire before the table is destroyed.
- * No allocation or eviction occurs on the packet path. A full table refuses
- * admission rather than forgetting possibly outstanding fragment identities.
+ * Configuration preparation funds stable slots. No allocation or eviction
+ * occurs on the packet path or after a configuration becomes visible.
  */
-template <size_t Capacity> class IdHistory {
-    static_assert(Capacity);
+class IdHistory {
 
     struct Record {
         uint64_t domain{};
         uint32_t source{};
         DatagramIds ids;
-    } records_[Capacity]{};
+    };
+    configuration::Buffer<Record*> records_;
 
     unsigned owner_{}, owners_{};
     uint64_t recovery_fence_{}, recovery_delay_ = DatagramIds::lifetime;
@@ -24,6 +25,10 @@ template <size_t Capacity> class IdHistory {
 
 public:
     IdHistory() = default;
+    ~IdHistory() {
+        for (auto* record : records_)
+            free(record);
+    }
     IdHistory(const IdHistory&) = delete;
     IdHistory& operator=(const IdHistory&) = delete;
 
@@ -60,41 +65,57 @@ public:
     }
 
     DatagramIds* find(uint64_t domain, uint32_t source) {
-        for (auto& record : records_)
-            if (record.domain == domain && record.source == source)
-                return &record.ids;
+        for (auto* record : records_)
+            if (record->domain == domain && record->source == source)
+                return &record->ids;
         return nullptr;
     }
 
     size_t available() const {
         size_t result = 0;
-        for (const auto& record : records_)
-            result += !record.domain;
+        for (const auto* record : records_)
+            result += !record->domain;
         return result;
+    }
+
+    /** Called before commit with the owner stopped. Every successful allocation
+     * is useful backing even if another preflight check rejects the edit. */
+    bool reserve_available(size_t required) {
+        for (auto spare = available(); spare < required; ++spare) {
+            auto* memory = malloc(sizeof(Record));
+            if (!memory)
+                return false;
+            auto* record = new (memory) Record{};
+            if (!records_.append(record)) {
+                free(record);
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Paused configuration boundary. Keep all published sources and any
      * withdrawn source whose last proved TX fence is still within the lifetime. */
     template <class Published> void reclaim(uint64_t now, Published published) {
-        for (auto& record : records_)
-            if (record.domain && !published(record.domain, record.source) &&
-                record.ids.forgettable(now))
-                record = {};
+        for (auto* record : records_)
+            if (record->domain && !published(record->domain, record->source) &&
+                record->ids.forgettable(now))
+                *record = {};
     }
 
     /// Avoid a clock syscall when every allocated ID already has a TX fence.
     bool needs_quiescence() const {
-        for (const auto& record : records_)
-            if (record.domain && record.ids.needs_quiescence())
+        for (const auto* record : records_)
+            if (record->domain && record->ids.needs_quiescence())
                 return true;
         return false;
     }
 
     /** One worker has fenced ALL attached egress, not only a single NIC. */
     void quiescent(uint64_t now) {
-        for (auto& record : records_)
-            if (record.domain)
-                record.ids.quiescent(now);
+        for (auto* record : records_)
+            if (record->domain)
+                record->ids.quiescent(now);
     }
 
     /** Pending non-atomic output must arm this deadline, even when there are no
@@ -118,11 +139,11 @@ public:
         if (!initialized_ || !domain || !source)
             return nullptr;
         Record* free = nullptr;
-        for (auto& record : records_) {
-            if (record.domain == domain && record.source == source)
-                return &record.ids;
-            if (!record.domain && !free)
-                free = &record;
+        for (auto* record : records_) {
+            if (record->domain == domain && record->source == source)
+                return &record->ids;
+            if (!record->domain && !free)
+                free = record;
         }
         if (!free || !free->ids.partition(owner_, owners_))
             return nullptr;
@@ -138,8 +159,8 @@ public:
     bool acquire(DatagramIds& ids, uint64_t now, uint16_t& result) {
         if (!fenced_ || quiet_remaining(now))
             return false;
-        for (auto& record : records_)
-            if (record.domain && &record.ids == &ids)
+        for (auto* record : records_)
+            if (record->domain && &record->ids == &ids)
                 return ids.acquire(now, result);
         return false;
     }

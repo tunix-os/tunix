@@ -116,15 +116,17 @@ payload after final close triggers a reset because no reader can receive it.
 
 ## Listener and socket admission
 
-Each owner allocates stable socket objects on admission and indexes live
-endpoints by ID. Each owner has 64 small SYN-cache entries. Receive backing
-is borrowed as connections need it. SYN-cache
-entries reserve their advertised initial credit before emitting a SYN-ACK and
-transfer that reservation to the full connection on promotion. A listener
-has a bounded backlog (1–32); half-open and completed children share that budget.
-Full cache/backlog drops SYNs rather than allocating unbounded connection state.
-Duplicate SYNs retain the original ISS/options/expiry. Only a checked final ACK
-can expand a cache entry; failed preparation preserves the entry for retry.
+Each owner allocates stable sockets and half-open entries on admission. A
+tuple hash locates pending handshakes, and a deadline heap indexes their
+retry and expiry timers. SYN-cache entries reserve their advertised initial
+receive credit before emitting a SYN-ACK and transfer it to the full connection
+on promotion. `listen()` clamps the requested backlog via
+`net.core.somaxconn`, which defaults to 4,096. Half-open and completed
+children have separate occupancy counts under that backlog, following the
+[Linux admission model](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_input.c#L6749-L6766).
+New SYNs are dropped when admission is full. Duplicate SYNs retain the
+original ISS, options and expiry. A valid final ACK can promote the entry as
+soon as accept capacity and child backing are available.
 
 Accept reserves a completed child until checked address copyout and FD publication.
 Cancellation returns it to the queue; successful commit binds its fresh kernel
@@ -208,15 +210,12 @@ commit pinned for the Tunix adaptation.
 The directory keeps port reservations/listeners separate from seeded four-tuple
 lookup shards. Established traffic takes only its tuple shard's short metadata
 lock. Bind/connect/child publication takes the port lock first, then the tuple
-lock; removal withdraws the tuple before releasing the port reservation. Both
-indexes start with 64 records per shard and grow in stable 64-record segments,
-up to 1024 per shard. Allocation occurs before either metadata lock, followed
-by locked capacity revalidation. Segments remain until service shutdown. The tuple
-index grows independently of the endpoint and listener quotas. OOM, exhausted capacity
-or an admission race returns ENOBUFS without partial publication. A full tuple
-shard rejects publication without
-changing the existing bind. Connected endpoints cannot change their four-tuple
-in place.
+lock. Each binding allocates one stable record before taking either lock.
+Intrusive indexes link the record by port and endpoint, and by listener or
+seeded tuple hash. Exact tuple comparisons resolve hash collisions. Closing
+a socket unlinks its record under the locks and releases the allocation
+afterward. An allocation failure leaves the bind and routing views intact.
+Connected endpoints cannot change their four-tuple in place.
 
 A tuple miss drops its lock before taking the port lock, then rechecks the tuple
 index in writer order before selecting a listener. This closes the race where a
@@ -226,34 +225,38 @@ the receiving owner validates the endpoint and tuple before processing packets.
 The seeded hash distributes load; it is not an authentication primitive or a
 claim of cryptographic collision-flood resistance.
 
-`test-network-tcp-directory` covers concurrent publication/lookup/withdrawal,
-retarget/duplicate refusal, child survival after listener close, and tuple-shard
-exhaustion rollback under ASan/UBSan, including concurrent 512-child admission
-on one listener followed by listener withdrawal and individual child retirement.
+`test-network-tcp-directory` covers concurrent publication, lookup and
+withdrawal, retarget and duplicate refusal, and child survival after listener
+close. Its growth fixture admits 4,096 children sharing one listener and one
+tuple shard under ASan/UBSan, then retires the listener and each child.
 
 ## Distributed listeners
 
 A seeded full-tuple hash selects the SYN-cache/connection owner independently of
 the listener owner. That owner keeps the connection after accept; accepting never
-moves mutable TCP state. A reference-counted listener ledger supplies at most 32
-shared backlog tickets across all workers. Tickets stay charged through half-open
-state, queued children and offered accepts. Only the listener owner selects and
-commits/cancels offers; producers publish immutable child identity and addressing.
+moves mutable TCP state. Flow owners allocate reference-counted listener
+tickets on demand. A listener-local lock serializes admission and the
+publication-order accept FIFO. Only the listener owner offers or commits the
+head. Cancellation leaves it queued, and commit immediately releases the slot
+even if the flow owner has yet to collect the cookie.
 
 Successful accept commits the child's broker cookie before returning it. Its flow
 owner adopts that cookie before checking listener closure, so closing a listener
 immediately after accept cannot destroy the accepted child. Uncommitted tickets
 observe closure and retire on their owner. The ledger outlives its publication
-until every cache/child reference has gone. No listener mutex serializes packet
-processing; atomic admission is confined to new connections and accept lifecycle.
+until every cache/child reference has gone. An epoch alerts owners with pending
+handshakes to prune closed listeners. Established packet processing takes no
+listener mutex.
 
 Queued listener hints are revalidated against exact tuple and nonrecycled listener
 origin after child publication. This prevents a late ACK from generating a reset
 simply because expansion completed while that packet was queued. Established
 packets still use the tuple shard directly.
 
-`test-network-listener` exercises concurrent producers, bounded global backlog,
-oldest-ready selection, cancel/retry and commit-after-close lifetime. The server
+`test-network-listener` exercises concurrent producers, 256-entry backlog
+growth, independent admission counts, FIFO order, cancel/retry and
+commit-before-close lifetime. The live fixture queues 80 loopback connections
+before accepting any of them. The server
 suite runs local and remote-owner accepts, including listener closure during SYN,
 before accept and immediately after commit. Live worker counters distinguish
 expanded connections from those expanded away from their listener owner.

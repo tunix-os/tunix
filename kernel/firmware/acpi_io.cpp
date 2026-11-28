@@ -1,8 +1,9 @@
 #include <kernel/acpi_runtime.hpp>
+#include <kernel/device_ownership.hpp>
+#include <kernel/pci.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/acpi.hpp>
 #include <kernel/device_contract.hpp>
-#include <kernel/device_ownership.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/x86_io.hpp>
@@ -69,29 +70,43 @@ struct LiveMap {
     size_t bytes = 0;
     uint64_t physical = 0;
     bool registers = false;
+    LiveMap* next = nullptr;
 };
 
-LiveMap maps[256];
+LiveMap* maps;
 SpinLock access_lock;
 
-void* publish_mapping(memory::DeviceMapping mapping, uint64_t physical, size_t bytes,
-                      bool registers) {
-    auto* pointer = static_cast<uint8_t*>(mapping.base) + (physical & 4095);
+// Allocate and retire nodes outside the IRQ lock. Readers hold it through a
+// single bus transaction, so unlinking completes before its mapping is retired.
+bool publish_mapping(LiveMap value) {
+    auto* storage = memory::allocate(sizeof(LiveMap), alignof(LiveMap));
+    if (!storage)
+        return false;
+    auto* node = new (storage) LiveMap(value);
     LockedIrq guard(access_lock);
-    for (auto& entry : maps) {
-        if (!entry.pointer) {
-            entry = {mapping, pointer, bytes, physical, registers};
-            return pointer;
+    node->next = maps;
+    maps = node;
+    return true;
+}
+
+LiveMap* detach_mapping(void* pointer, size_t bytes, bool mapped) {
+    LockedIrq guard(access_lock);
+    for (LiveMap** link = &maps; *link; link = &(*link)->next) {
+        auto* node = *link;
+        if (node->pointer == pointer && node->bytes == bytes && bool(node->mapping.base) == mapped) {
+            *link = node->next;
+            return node;
         }
     }
-    return UACPI_MAP_FAILED;
+    return nullptr;
 }
 
 // Called with access_lock held. Pin metadata and mapping through one bus
 // transaction; allocation and page-table retirement run outside this lock.
 void check_mmio(void* pointer, unsigned width, bool write) {
     const auto address = reinterpret_cast<uintptr_t>(pointer);
-    for (const auto& map : maps) {
+    for (auto* node = maps; node; node = node->next) {
+        const auto& map = *node;
         const auto base = reinterpret_cast<uintptr_t>(map.pointer);
         if (!base || address < base || address - base >= map.bytes ||
             width > map.bytes - (address - base)) {
@@ -179,6 +194,14 @@ bool io_access(const IoHandle* handle, size_t offset, unsigned width, bool write
            !overlaps({handle->base + offset, handle->base + offset + width}, timer.address, 4);
 }
 
+// One firmware PCI transaction or one ownership change at a time. The
+// ledger and MMIO/CF8 locks nest inside this gate and never acquire it.
+SpinLock pci_access_lock;
+
+uint16_t requester_id(pci::Address address) {
+    return (uint16_t(address.bus) << 8) | (address.device << 3) | address.function;
+}
+
 struct PciHandle {
     pci::Address address;
     memory::DeviceMapping mapping;
@@ -186,37 +209,39 @@ struct PciHandle {
 };
 
 bool pci_access(PciHandle* handle, size_t offset, unsigned width, bool write) {
-    return handle && offset <= UINT16_MAX && (!write || offset >= 0x40) &&
-           pci::valid_access(handle->address, uint16_t(offset), width, handle->bytes);
+    if (!handle || offset > UINT16_MAX || (write && offset < 0x40) ||
+        !pci::valid_access(handle->address, uint16_t(offset), width, handle->bytes))
+        return false;
+    const uint64_t requester = requester_id(handle->address);
+    return device::owns_resource({device::SpaceKind::configuration, handle->address.segment},
+                                 {requester, requester + 1}, 0);
 }
 }
 
 namespace kernel::acpi {
+bool handoff_pci_configuration(pci::Address address, uint64_t owner, bool& from_firmware) {
+    from_firmware = false;
+    if (!pci::valid_access(address, 0, 4, 4096))
+        return false;
+
+    return device::take_firmware_configuration(address.segment, requester_id(address), owner,
+                                               from_firmware, pci_access_lock);
+}
+
 bool track_firmware_view(void* pointer, uint64_t physical, size_t bytes) {
     device::Range range;
     if (!device::Range::from_size(physical, bytes, range) ||
         !device::reserve_ownership({device::SpaceKind::memory, 0}, range, 0)) {
         return false;
     }
-    LockedIrq guard(access_lock);
-    for (auto& entry : maps) {
-        if (!entry.pointer) {
-            entry = {{}, pointer, bytes, physical, false};
-            return true;
-        }
-    }
-    return false;
+    return publish_mapping({{}, pointer, bytes, physical, false});
 }
 
 void untrack_firmware_view(void* pointer, size_t bytes) {
-    LockedIrq guard(access_lock);
-    for (auto& entry : maps) {
-        if (entry.pointer == pointer && entry.bytes == bytes && !entry.mapping.base) {
-            entry = {};
-            return;
-        }
-    }
-    debug::panic("acpi", "unmatched live firmware view release");
+    auto* node = detach_mapping(pointer, bytes, false);
+    if (!node)
+        debug::panic("acpi", "unmatched live firmware view release");
+    memory::deallocate(node);
 }
 }
 
@@ -232,7 +257,7 @@ void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
         return UACPI_MAP_FAILED;
     };
     device::Range range;
-    if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > 1024 * 1024 ||
+    if (!TUNIX_ACPI_HARDWARE || !bytes || bytes > SIZE_MAX - (address & 4095) - 4095 ||
         !device::Range::from_size(address, bytes, range)) {
         return reject("profile-or-range");
     }
@@ -245,9 +270,11 @@ void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
     void* pointer = UACPI_MAP_FAILED;
     const size_t offset = address & 4095;
     auto mapping = memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096,
-                                       memory::FirmwareAccess::preserve_permissions);
+                                        memory::FirmwareAccess::preserve_permissions);
     if (mapping.base) {
-        pointer = publish_mapping(mapping, address, bytes, true);
+        auto* view = static_cast<uint8_t*>(mapping.base) + offset;
+        if (publish_mapping({mapping, view, bytes, address, true}))
+            pointer = view;
         if (pointer == UACPI_MAP_FAILED && !memory::unmap_device(mapping)) {
             debug::panic("acpi", "register mapping rollback failed");
         }
@@ -261,7 +288,8 @@ void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
             for (size_t i = 0; i < pages; ++i) {
                 const uint64_t page = address - offset + i * 4096;
                 memory::FirmwareMemory policy;
-                const bool valid = page <= UINT64_MAX - 4096 &&
+                const bool valid =
+                    page <= UINT64_MAX - 4096 &&
                     memory::boot_information().firmware_memory({page, page + 4096}, policy);
                 if (!valid) {
                     KLOG(error, "acpi", "firmware page=%x admitted=%u writable=%u WB=%u NVS=%u",
@@ -271,26 +299,16 @@ void* tunix_acpi_map_registers(uacpi_phys_addr address, uacpi_size bytes) {
                 }
             }
         }
-        return reject(mapping.base ? "live-map-slots" : "virtual-mapping");
+        return reject(mapping.base ? "mapping-record-allocation" : "virtual-mapping");
     }
     return pointer;
 }
 
 void tunix_acpi_unmap_registers(void* pointer, uacpi_size bytes) {
-    memory::DeviceMapping mapping;
-    {
-        LockedIrq guard(access_lock);
-        for (auto& map : maps) {
-            if (map.pointer == pointer && map.bytes == bytes) {
-                mapping = map.mapping;
-                map = {};
-                break;
-            }
-        }
-    }
-    if (!mapping.base || !memory::unmap_device(mapping)) {
+    auto* node = detach_mapping(pointer, bytes, true);
+    if (!node || !memory::unmap_device(node->mapping))
         debug::panic("acpi", "unmatched or failed register mapping release");
-    }
+    memory::deallocate(node);
 }
 
 uacpi_status uacpi_kernel_io_map(uacpi_io_addr address, uacpi_size bytes, uacpi_handle* out) {
@@ -313,7 +331,7 @@ uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address a, uacpi_handle* out
         !pci::configuration_routes_valid()) {
         return denied();
     }
-    const uint64_t requester = (uint64_t(a.bus) << 8) | (a.device << 3) | a.function;
+    const uint64_t requester = requester_id(address);
     if (!device::reserve_ownership({device::SpaceKind::configuration, a.segment},
                                    {requester, requester + 1}, 0)) {
         return denied();
@@ -330,7 +348,7 @@ uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address a, uacpi_handle* out
         if (!mapping.base) {
             return UACPI_STATUS_MAPPING_FAILED;
         }
-        if (publish_mapping(mapping, physical, 4096, false) == UACPI_MAP_FAILED) {
+        if (!publish_mapping({mapping, mapping.base, 4096, physical, false})) {
             if (!memory::unmap_device(mapping)) {
                 debug::panic("acpi", "PCI mapping publication rollback failed");
             }
@@ -410,6 +428,7 @@ MMIO(64, "q", "q")
     uacpi_status uacpi_kernel_pci_read##bits(uacpi_handle pointer, uacpi_size offset,              \
                                              uacpi_u##bits* value) {                               \
         auto* handle = static_cast<PciHandle*>(pointer);                                           \
+        LockedIrq guard(pci_access_lock);                                                          \
         if (!value || !pci_access(handle, offset, bits / 8, false)) {                              \
             return denied();                                                                       \
         }                                                                                          \
@@ -428,6 +447,7 @@ MMIO(64, "q", "q")
     uacpi_status uacpi_kernel_pci_write##bits(uacpi_handle pointer, uacpi_size offset,             \
                                               uacpi_u##bits value) {                               \
         auto* handle = static_cast<PciHandle*>(pointer);                                           \
+        LockedIrq guard(pci_access_lock);                                                          \
         if (!pci_access(handle, offset, bits / 8, true)) {                                         \
             return denied();                                                                       \
         }                                                                                          \
@@ -443,5 +463,16 @@ IO(8, "b")
 IO(16, "w")
 IO(32, "l")
 #undef IO
+}
+#else
+bool kernel::acpi::handoff_pci_configuration(pci::Address address, uint64_t owner,
+                                             bool& from_firmware) {
+    from_firmware = false;
+    if (!pci::valid_access(address, 0, 4, 4096))
+        return false;
+    const uint64_t requester =
+        (uint16_t(address.bus) << 8) | (address.device << 3) | address.function;
+    return owner && device::reserve_ownership({device::SpaceKind::configuration, address.segment},
+                                              {requester, requester + 1}, owner);
 }
 #endif

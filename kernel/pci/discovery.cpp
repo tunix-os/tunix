@@ -1,6 +1,107 @@
 #include <kernel/pci.hpp>
 
 namespace kernel::pci {
+bool assigned_memory_bar(const Function& function, unsigned index, uint64_t& address) {
+    const auto type = function.header & 0x7f;
+    const unsigned bars = type == 0 ? 6 : type == 1 ? 2 : 0;
+    if (index >= bars)
+        return false;
+    for (unsigned i = 0; i <= index; ++i) {
+        const uint32_t low = function.bars[i];
+        const bool wide = (low & 7) == 4;
+        if (i == index) {
+            if ((low & 7) != 0 && !wide)
+                return false;
+            if (wide && i + 1 == bars)
+                return false;
+            uint64_t base = low & ~15u;
+            if (wide)
+                base |= uint64_t(function.bars[i + 1]) << 32;
+            if (!base)
+                return false;
+            address = base;
+            return true;
+        }
+        if (wide)
+            ++i;
+    }
+    return false;
+}
+
+bool exclusive_bar_start(const Inventory& inventory, size_t index, unsigned bar, uint64_t base,
+                         uint64_t bytes) {
+    uint64_t assigned;
+    if (inventory.count > inventory.functions.size || index >= inventory.count || !bytes ||
+        !assigned_memory_bar(inventory.functions[index], bar, assigned) || assigned != base ||
+        bytes > (base & -base) || base > UINT64_MAX - bytes)
+        return false;
+    for (size_t i = 0; i < inventory.count; ++i)
+        for (unsigned b = 0; b < 6; ++b) {
+            if (i == index && b == bar)
+                continue;
+            if (assigned_memory_bar(inventory.functions[i], b, assigned) &&
+                assigned >= base && assigned - base < bytes)
+                return false;
+        }
+    return true;
+}
+
+bool firmware_display_aperture(const Inventory& inventory, size_t index, uint64_t address,
+                               uint64_t bytes) {
+    if (inventory.count > inventory.functions.size || index >= inventory.count || !address || !bytes)
+        return false;
+    const auto& f = inventory.functions[index];
+    if ((f.class_revision >> 8) != 0x030000 || (f.header & 0x7f) || !(f.command & 2))
+        return false;
+    for (unsigned bar = 0; bar < 6; ++bar) {
+        if ((f.bars[bar] & 8) && exclusive_bar_start(inventory, index, bar, address, bytes))
+            return true;
+    }
+    return false;
+}
+
+bool bootstrap_bar_span(Config config, const Function& f, unsigned index, uint64_t mandatory,
+                        uint64_t& bytes) {
+    uint64_t base;
+    if (!mandatory || !assigned_memory_bar(f, index, base) || f.ambiguous_capabilities)
+        return false;
+    uint64_t required = mandatory;
+    if (const auto cap = f.capabilities[msix]) {
+        uint32_t header, table, pba;
+        auto read = [&](unsigned offset, uint32_t& value) {
+            return config.read && config.read(config.context, f.address, cap + offset, 4, value) &&
+                   value != UINT32_MAX;
+        };
+        if (cap < 0x40 || (cap & 3) || cap > 0xf4 || !read(0, header) || (header & 255) != 0x11 ||
+            !read(4, table) || !read(8, pba))
+            return false;
+        const unsigned entries = ((header >> 16) & 2047) + 1;
+        const uint64_t table_start = table & ~7u, pba_start = pba & ~7u;
+        const uint64_t table_end = table_start + 16 * entries;
+        const uint64_t pba_end = pba_start + 8 * ((entries + 63) / 64);
+        uint64_t address;
+        if (!assigned_memory_bar(f, table & 7, address) ||
+            !assigned_memory_bar(f, pba & 7, address) ||
+            ((table & 7) == (pba & 7) && table_start < pba_end && pba_start < table_end))
+            return false;
+        if ((table & 7) == index && table_end > required)
+            required = table_end;
+        if ((pba & 7) == index && pba_end > required)
+            required = pba_end;
+    }
+    // PCI memory BARs have power-of-two size and natural base alignment.
+    // An advertised structure cannot extend past that alignment boundary.
+    if (required > (base & -base))
+        return false;
+    uint64_t span = 1;
+    while (span < required)
+        span <<= 1;
+    if (base > UINT64_MAX - span)
+        return false;
+    bytes = span;
+    return true;
+}
+
 bool valid_access(Address a, uint16_t offset, unsigned width, unsigned limit) {
     return a.device < 32 && a.function < 8 && (width == 1 || width == 2 || width == 4) &&
            offset % width == 0 && offset < limit && width <= limit - offset;
@@ -50,7 +151,7 @@ const acpi::Ecam* ecam_for_bus(const acpi::Ecam* entries, size_t count, uint16_t
 }
 
 bool valid_ecam_layout(const acpi::Ecam* entries, size_t count) {
-    if (count > acpi::IoFirmware::max_ecam || (count && !entries)) {
+    if (count && !entries) {
         return false;
     }
     for (size_t i = 0; i < count; ++i) {
@@ -100,6 +201,51 @@ EcamRegion decode_ecam_region(const acpi::Ecam* entries, size_t count, uint64_t 
 }
 
 namespace {
+// Check disjoint bus ranges before touching any function. Keep the caller's
+// firmware order for enumeration and stable parent/publication indices.
+Error validate_roots(const Root* roots, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (roots[i].bus > roots[i].last_bus)
+            return Error::topology;
+    if (count < 2)
+        return Error::none;
+
+    OwnedArray<uint32_t> ranges;
+    if (!ranges.allocate(count))
+        return Error::limit;
+    for (size_t i = 0; i < count; ++i)
+        ranges[i] = (uint32_t(roots[i].segment) << 16) | (unsigned(roots[i].bus) << 8) |
+                    roots[i].last_bus;
+
+    // Heap-sort the packed (segment, first bus, last bus) records in place.
+    auto sift = [&](size_t parent, size_t end) {
+        const auto value = ranges[parent];
+        while (parent < end / 2) {
+            size_t child = parent * 2 + 1;
+            if (child + 1 < end && ranges[child] < ranges[child + 1])
+                ++child;
+            if (value >= ranges[child])
+                break;
+            ranges[parent] = ranges[child];
+            parent = child;
+        }
+        ranges[parent] = value;
+    };
+    for (size_t i = count / 2; i; --i)
+        sift(i - 1, count);
+    for (size_t end = count - 1; end; --end) {
+        const auto max = ranges[0];
+        ranges[0] = ranges[end];
+        ranges[end] = max;
+        sift(0, end);
+    }
+    for (size_t i = 1; i < count; ++i)
+        if ((ranges[i] >> 16) == (ranges[i - 1] >> 16) &&
+            uint8_t(ranges[i] >> 8) <= uint8_t(ranges[i - 1]))
+            return Error::topology;
+    return Error::none;
+}
+
 struct Scan {
     Config config;
     Inventory& out;
@@ -113,7 +259,16 @@ struct Scan {
     }
 
     Error capabilities(Function& f, uint16_t status) {
-        bool visited[1024]{};
+        // One bit for each possible DWORD offset in PCIe configuration space.
+        uint64_t visited[4096 / 4 / 64]{};
+        auto revisit = [&](unsigned offset) {
+            const unsigned index = offset / 4;
+            const uint64_t bit = uint64_t(1) << (index % 64);
+            auto& word = visited[index / 64];
+            const bool duplicate = word & bit;
+            word |= bit;
+            return duplicate;
+        };
         uint32_t next = 0;
         if (status & (1u << 4)) {
             if (!read(f.address, 0x34, 1, next)) {
@@ -121,10 +276,9 @@ struct Scan {
             }
         }
         while (next) {
-            if (next < 0x40 || next > 0xfc || next % 4 || visited[next / 4]) {
+            if (next < 0x40 || next > 0xfc || next % 4 || revisit(next)) {
                 return Error::malformed;
             }
-            visited[next / 4] = true;
             uint32_t header;
             if (!read(f.address, next, 2, header)) {
                 return Error::inaccessible;
@@ -175,10 +329,9 @@ struct Scan {
         }
         next = 0x100;
         while (next) {
-            if (next < 0x100 || next > 0xffc || next % 4 || visited[next / 4]) {
+            if (next < 0x100 || next > 0xffc || next % 4 || revisit(next)) {
                 return Error::malformed;
             }
-            visited[next / 4] = true;
             uint32_t header;
             if (!read(f.address, next, 4, header)) {
                 return Error::inaccessible;
@@ -246,13 +399,14 @@ struct Scan {
     Error root(Root root) {
         struct Bus {
             uint8_t number, last;
-            uint16_t parent;
+            size_t parent;
         };
 
-        Bus buses[256]{{root.bus, root.last_bus, UINT16_MAX}};
-        size_t tail = 1;
-        for (size_t head = 0; head < tail; ++head) {
-            const Bus bus = buses[head];
+        OwnedArray<Bus> children;
+        size_t child_count = 0;
+        for (size_t head = 0; head <= child_count; ++head) {
+            const Bus bus = head ? children[head - 1] : Bus{root.bus, root.last_bus, SIZE_MAX};
+            const size_t first_child = child_count;
             for (unsigned device = 0; device < 32; ++device) {
                 unsigned functions = 1;
                 for (unsigned fn = 0; fn < functions; ++fn) {
@@ -261,13 +415,17 @@ struct Scan {
                     if (!read(a, 0, 4, id)) {
                         return Error::inaccessible;
                     }
-                    if ((id & 0xffff) == 0xffff) {
+                    // Linux starts at 1 ms and doubles while the delay fits
+                    // its 60-second probe timeout. An unresolved requester
+                    // prevents whole-root DMA admission on Tunix.
+                    for (unsigned delay = 1; (id & 0xffff) == 1; delay *= 2) {
+                        if (delay > 60000 || !config.retry_delay_ms ||
+                            !config.retry_delay_ms(config.context, delay) || !read(a, 0, 4, id))
+                            return Error::inaccessible;
+                    }
+                    if ((id & 0xffff) == 0xffff)
                         continue;
-                    }
-                    if ((id & 0xffff) == 1) { // CRS requires a later bounded retry policy.
-                        return Error::inaccessible;
-                    }
-                    if (out.count == Inventory::capacity) {
+                    if (out.count == SIZE_MAX || !out.functions.ensure(out.count + 1)) {
                         return Error::limit;
                     }
                     const size_t index = out.count++;
@@ -322,19 +480,17 @@ struct Scan {
                         f.secondary > f.subordinate || f.subordinate > bus.last) {
                         return Error::topology;
                     }
-                    for (size_t prior = 0; prior < tail; ++prior) {
-                        const auto& q = buses[prior];
-                        if (q.number == f.secondary ||
-                            (q.parent != UINT16_MAX &&
-                             out.functions[q.parent].parent == bus.parent &&
-                             q.number <= f.subordinate && f.secondary <= q.last)) {
+                    // Each child range lies strictly below this bridge in the
+                    // tree and within its parent's range. Disjoint siblings
+                    // therefore establish unique bus numbers for the whole root.
+                    for (size_t prior = first_child; prior < child_count; ++prior) {
+                        const auto& sibling = children[prior];
+                        if (sibling.number <= f.subordinate && f.secondary <= sibling.last)
                             return Error::topology;
-                        }
                     }
-                    if (tail == 256) {
+                    if (!children.ensure(child_count + 1))
                         return Error::limit;
-                    }
-                    buses[tail++] = {f.secondary, f.subordinate, uint16_t(index)};
+                    children[child_count++] = {f.secondary, f.subordinate, index};
                 }
             }
         }
@@ -347,23 +503,15 @@ Error discover(Config config, const Root* roots, size_t count, Inventory& output
     output.count = 0;
     output.stopped_at = {};
     output.last_offset = 0;
-    if (!roots || !count || count > 32 || !config.read ||
+    if (!roots || !count || !config.read ||
         (config.bytes != 256 && config.bytes != 4096)) {
         return Error::malformed;
     }
+    const auto topology = validate_roots(roots, count);
+    if (topology != Error::none)
+        return topology;
     Scan scan{config, output};
     for (size_t i = 0; i < count; ++i) {
-        if (roots[i].bus > roots[i].last_bus) {
-            output.count = 0;
-            return Error::topology;
-        }
-        for (size_t j = 0; j < i; ++j) {
-            if (roots[i].segment == roots[j].segment && roots[i].bus <= roots[j].last_bus &&
-                roots[j].bus <= roots[i].last_bus) {
-                output.count = 0;
-                return Error::topology;
-            }
-        }
         const auto error = scan.root(roots[i]);
         if (error != Error::none) {
             output.count = 0;
@@ -400,22 +548,12 @@ void discover_roots(Config config, const Root* roots, size_t count, Discovery& o
         return;
     }
     out.state = DiscoveryState::failed;
-    if (!roots || count > Discovery::max_roots || !config.read ||
+    if (!roots || !config.read ||
         (config.bytes != 256 && config.bytes != 4096) || &scratch == &out.inventory) {
         return;
     }
-    // Validate global root topology before issuing any configuration transaction.
-    for (size_t i = 0; i < count; ++i) {
-        if (roots[i].bus > roots[i].last_bus) {
-            return;
-        }
-        for (size_t j = 0; j < i; ++j) {
-            if (roots[i].segment == roots[j].segment && roots[i].bus <= roots[j].last_bus &&
-                roots[j].bus <= roots[i].last_bus) {
-                return;
-            }
-        }
-    }
+    if (validate_roots(roots, count) != Error::none || !out.roots.ensure(count))
+        return;
     out.count = count;
     size_t complete = 0;
     bool failed = false;
@@ -439,7 +577,8 @@ void discover_roots(Config config, const Root* roots, size_t count, Discovery& o
         result.stopped_at = scratch.stopped_at;
         result.last_offset = scratch.last_offset;
         if (result.error == Error::none &&
-            scratch.count > Inventory::capacity - out.inventory.count) {
+            (scratch.count > SIZE_MAX - out.inventory.count ||
+             !out.inventory.functions.ensure(out.inventory.count + scratch.count))) {
             result.error = Error::limit;
         }
         if (result.error != Error::none) {
@@ -449,7 +588,7 @@ void discover_roots(Config config, const Root* roots, size_t count, Discovery& o
         }
         for (size_t j = 0; j < scratch.count; ++j) {
             auto function = scratch.functions[j];
-            if (function.parent != UINT16_MAX) {
+            if (function.parent != SIZE_MAX) {
                 function.parent += result.first;
             }
             out.inventory.functions[out.inventory.count++] = function;

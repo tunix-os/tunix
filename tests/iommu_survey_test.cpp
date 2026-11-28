@@ -1,6 +1,6 @@
 #include <kernel/iommu_survey.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
-using namespace kernel::platform::azw_n100;
+using namespace kernel::device::intel_gop;
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>

@@ -4,7 +4,7 @@
 using namespace kernel::block;
 
 struct Backend {
-    Queue queue{{8, 512, 2, true, true}};
+    InlineQueue queue{{8, 512, 2, true, true}};
     unsigned calls = 0;
     uint64_t progress = 0;
     const Device* disk = nullptr;
@@ -98,7 +98,7 @@ int main() {
     assert(release(io) && acquire_read(*disk) && release_read(*disk));
 
     // Backend exhaustion must roll back every unpublished mutation charge.
-    Io held[Queue::ordinary_capacity];
+    Io held[InlineQueue::ordinary_capacity];
     for (auto& pending : held)
         assert(submit(*disk, {Operation::read, 0, 1, 512}, nullptr, pending) == Error::none);
     assert(submit(*disk, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::busy);
@@ -164,8 +164,8 @@ int main() {
     assert(submit(forged, {Operation::flush, 0, 0, 0}, nullptr, io) == Error::invalid);
     assert(register_device(disk->geometry, &backend, operations, disk->metadata));
     assert(!select({Transport::ahci, 5})); // Duplicate matches cannot silently retarget.
-    for (unsigned i = 2; i < 16; ++i)
+    for (unsigned i = 2; i < 65; ++i)
         assert(register_device(disk->geometry, &backend, operations));
-    assert(!register_device(disk->geometry, &backend, operations));
+    assert(device(0) == disk && device(64)->index == 64 && !device(65));
     puts("PASS: block backend admission, error propagation, cancellation and stale handles");
 }

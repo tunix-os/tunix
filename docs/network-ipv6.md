@@ -162,6 +162,15 @@ for the separately qualified IPv4/IPv6 comparison.
 
 ## Deliberate limits
 
+Manual addresses, routes, and solicited-node memberships allocate as needed.
+Router advertisements can supply any number of Prefix Information Options within
+the packet. Learned prefixes and default routers reuse expired entries. New SLAAC
+addresses follow Linux's default limit of 16 total active records on a link when
+evaluating an automatic add. The default is fixed in Tunix for now. Manual edits
+and DHCPv6 use separate admission rules. A sealed management vector carries
+whole-link replacements within the shared-memory budget. The original 48-record
+inline replacement remains available. Inspection is paginated.
+
 This is an IPv6 endpoint stack, not a full IPv6 router or complete socket-option
 implementation. Mapped IPv4 endpoints, application multicast subscriptions,
 redirect route caches, AH/ESP, jumbograms and privacy identifiers are unsupported.

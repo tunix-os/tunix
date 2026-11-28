@@ -71,7 +71,7 @@ bool TransferRing::initialize(Trb* ring, uint64_t base, unsigned count) {
 
 bool TransferRing::submit(const Trb* values, unsigned count, uint64_t& terminal) {
     terminal = 0;
-    if (!ring_ || pending_ || !values || !count || count > max_td || count > entries_ - 2)
+    if (!ring_ || pending_ || !values || !count || count > entries_ - 2)
         return false;
     for (unsigned i = 0; i < count; ++i) {
         const unsigned type = (values[i].control >> 10) & 63;

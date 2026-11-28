@@ -95,9 +95,9 @@ selected formats.
 Scoped servicefs publication now forces readonly/nosuid/noexec/nodev and disallows
 submounts into the immutable provider tree. Retirement closes request admission,
 wakes pending opens and removes that backing's nonroot attachments from every
-live namespace, including independently cloned private copies. Retirement scratch
-is prepaid at instance creation; final detach can run at saturated topology
-revisions and cannot fail allocation. All local topology writers are ordered by
+live namespace, including independently cloned private copies. Detached records
+carry the batch of transferred pins. Final detach can run at saturated topology
+revisions and allocates nothing. All local topology writers are ordered by
 namespace identity; transferred pins are released after exclusion. Completed
 snapshots and retained directory handles preserve their original backing and
 never reconnect to a replacement. A trusted namespace rooted directly at the

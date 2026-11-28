@@ -1,6 +1,7 @@
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <pthread.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -164,14 +165,26 @@ extern "C" void shared_memory_tests() {
     check(passed[0] == 0xabcdef && read_view[1024] == 0xabcdef, "mappings outlive descriptors");
     check(!munmap(passed, 4096) && !munmap(sealed, 4096) && !munmap(read_view, 8192),
           "shared reclamation");
-    int quota[16];
-    for (auto& fd : quota) {
+    rlimit prior{};
+    const rlimit expanded{2048, 2048};
+    check(!getrlimit(RLIMIT_NOFILE, &prior) && !setrlimit(RLIMIT_NOFILE, &expanded),
+          "expand descriptor admission for shared object stress");
+    int many[1056];
+    for (auto& fd : many) {
         fd = tunix_shm_create(4096, 0);
-        check(fd >= 0, "shared quota recovery");
+        check(fd >= 0, "wired objects follow backing credit and descriptor admission");
     }
-    check(tunix_shm_create(4096, 0) == -1 && errno == ENFILE, "shared object quota");
-    for (auto fd : quota)
+    for (auto fd : many)
         close(fd);
+    check(!setrlimit(RLIMIT_NOFILE, &prior), "restore descriptor ceiling");
+    constexpr size_t large_bytes = 32 * 1024 * 1024;
+    const int large = tunix_shm_create(large_bytes, O_CLOEXEC);
+    check(large >= 0, "wired object exceeds the old 16-MiB limit");
+    auto* tail = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                           large, large_bytes - 4096));
+    check(tail != MAP_FAILED && !*tail, "sparse high wired offset");
+    *tail = 7;
+    check(!close(large) && *tail == 7 && !munmap(tail, 4096), "last wired mapping retires");
     const char done[] = "userspace: shared memory/futex/seals passed\n";
     write(1, done, sizeof(done) - 1);
 }

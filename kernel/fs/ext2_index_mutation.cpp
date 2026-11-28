@@ -65,7 +65,7 @@ void insert(htree::Index& index, unsigned after, uint32_t hash, uint32_t block) 
 }
 
 long Mutator::append_directory(Inode& directory, uint32_t& logical, uint32_t& physical) {
-    if (directory.size >= directory_limit)
+    if (directory.size >= volume_.max_directory_size())
         return -TU_ENOSPC;
     logical = uint32_t(directory.size / volume_.block_bytes_);
     if (auto e = ensure(directory, logical, physical, true))

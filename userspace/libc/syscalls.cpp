@@ -10,6 +10,7 @@
 #include <tunix/network_context.h>
 #include <tunix/resolver.h>
 #include <tunix/network_management.h>
+#include <tunix/network_socket.hpp>
 #include <tunix/event.h>
 #include <tunix/network_service.h>
 #include <tunix/service_io.h>
@@ -815,6 +816,12 @@ int tunix_network_management(int descriptor, tunix_net_message* message) {
     return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 10, pointer(message), descriptor);
 }
 
+int tunix_network_replace_vector(int descriptor, const tunix_net_vector* request) {
+    return call(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET,
+                unsigned(network::socket::Control::management_vector), pointer(request),
+                descriptor);
+}
+
 // Inspect the caller's selected provider on each lookup. Interface IDs from
 // a previous provider incarnation must never become a process-global cache.
 static int interface_record(const char* name, unsigned index, tunix_net_record* result) {
@@ -825,9 +832,12 @@ static int interface_record(const char* name, unsigned index, tunix_net_record* 
     int fd = tunix_network_management_open(TUNIX_NET_INSPECT);
     if (fd < 0)
         return -1;
-    const int status = tunix_network_management(fd, &query);
-    int error = status ? errno : ENXIO;
-    if (!status) {
+    int error = ENXIO;
+    do {
+        if (tunix_network_management(fd, &query)) {
+            error = errno;
+            break;
+        }
         for (unsigned i = 0; i < query.count && i < sizeof(query.records) / sizeof(query.records[0]); ++i) {
             const auto& record = query.records[i];
             if (record.kind != TU_NET_LINK || !memchr(record.name, 0, sizeof(record.name)))
@@ -840,9 +850,10 @@ static int interface_record(const char* name, unsigned index, tunix_net_record* 
                 *result = record;
                 error = 0;
             }
+            query.cursor = 0;
             break;
         }
-    }
+    } while (query.cursor);
     close(fd);
     if (error)
         errno = error;
@@ -1049,7 +1060,7 @@ int fcntl(int fd, int op, ...) {
                              : call(TU_FCNTL, fd, op, pointer(lock));
     }
     unsigned arg = 0;
-    if (op == F_SETFD || op == F_SETFL || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
+    if (op == F_SETFD || op == F_SETFL || op == F_SETPIPE_SZ || op == F_DUPFD || op == F_DUPFD_CLOEXEC) {
         va_list ap;
         va_start(ap, op);
         arg = unsigned(va_arg(ap, int));
@@ -1786,6 +1797,10 @@ extern "C" int tunix_service_start(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START, role));
 }
 
+extern "C" int tunix_service_device_count(uint32_t role) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DEVICE_COUNT, role, 0, 0));
+}
+
 extern "C" int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DEVICE, role, pointer(result)));
 }
@@ -1840,6 +1855,10 @@ extern "C" int tunix_system_query_v2(struct tunix_system_info_v2* query) {
 }
 
 extern "C" int tunix_system_query_v3(struct tunix_system_info_v3* query) {
+    return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
+}
+
+extern "C" int tunix_system_query_v4(struct tunix_system_info_v4* query) {
     return call(TU_SYSTEM_QUERY, reinterpret_cast<long>(query));
 }
 
@@ -1917,6 +1936,12 @@ extern "C" int tunix_nic_queue_control(unsigned operation, struct tunix_nic_queu
 
 int tunix_service_start_network(const struct tunix_network_launch* input,
                                            struct tunix_service_launch* output) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
+                    pointer(output), pointer(input)));
+}
+
+int tunix_service_start_network_vector(const struct tunix_network_launch_vector* input,
+                                        struct tunix_service_launch* output) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_NETWORK, TU_ROLE_NETWORK,
                     pointer(output), pointer(input)));
 }

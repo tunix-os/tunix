@@ -13,6 +13,8 @@ struct UserAccount {
     unsigned references = 1; // Protected by accounts_lock, never resurrected.
     ResourceCounters usage;
     uint64_t queued_signals = 0;
+    uint64_t message_queue_bytes = 0;
+    uint64_t pipe_pages = 0;
     task_resource::Ticket charge;
 };
 
@@ -116,6 +118,8 @@ tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
         return &limits.uid_bytes;
     case TU_RLIMIT_SIGPENDING:
         return &limits.sigpending;
+    case TU_RLIMIT_MSGQUEUE:
+        return &limits.msgqueue;
     default:
         return nullptr;
     }
@@ -291,6 +295,87 @@ void release_signal(UserAccount* account) {
         --account->queued_signals;
     }
     put_account(account);
+}
+
+long reserve_message_queue(Process& process, size_t bytes, UserAccount*& reservation) {
+    for (;;) {
+        auto uid = credentials(process).user.real;
+        auto* account = get_account(uid);
+        if (!account)
+            return -TU_ENOMEM;
+        bool retry;
+        {
+            LockedIrq process_guard(process.authority_lock);
+            retry = process.credentials.user.real != uid;
+            if (!retry) {
+                LockedIrq account_guard(account->lock);
+                const auto limit = process.resource_limits.msgqueue.current;
+                if (account->message_queue_bytes <= limit &&
+                    bytes <= limit - account->message_queue_bytes) {
+                    account->message_queue_bytes += bytes;
+                    reservation = account;
+                    return 0;
+                }
+            }
+        }
+        put_account(account);
+        if (!retry)
+            return -TU_EMFILE;
+    }
+}
+
+void release_message_queue(UserAccount& account, size_t bytes) {
+    {
+        LockedIrq guard(account.lock);
+        if (bytes > account.message_queue_bytes)
+            debug::panic("resource", "message queue charge underflow");
+        account.message_queue_bytes -= bytes;
+    }
+    put_account(&account);
+}
+
+long reserve_pipe_pages(uint32_t uid, bool privileged, unsigned& pages, UserAccount*& owner) {
+    auto* account = get_account(uid);
+    if (!account)
+        return -TU_ENOMEM;
+    {
+        LockedIrq guard(account->lock);
+        const auto max = tuning::get(tuning::pipe_max_size) / memory::page_size;
+        if (!privileged && pages > max)
+            pages = max;
+        const auto soft = tuning::get(tuning::pipe_user_pages_soft);
+        if (!privileged && soft && account->pipe_pages + pages > soft)
+            pages = 2; // Linux PIPE_MIN_DEF_BUFFERS.
+        const auto hard = tuning::get(tuning::pipe_user_pages_hard);
+        if (privileged || !hard || account->pipe_pages + pages <= hard) {
+            account->pipe_pages += pages;
+            owner = account;
+            return 0;
+        }
+    }
+    put_account(account);
+    return -TU_ENFILE;
+}
+
+bool resize_pipe_pages(UserAccount& account, unsigned old_pages, unsigned new_pages,
+                       bool privileged) {
+    LockedIrq guard(account.lock);
+    if (old_pages > account.pipe_pages)
+        debug::panic("pipe", "page reservation underflow");
+    const auto total = account.pipe_pages - old_pages + new_pages;
+    if (!privileged && new_pages > old_pages) {
+        const auto soft = tuning::get(tuning::pipe_user_pages_soft);
+        const auto hard = tuning::get(tuning::pipe_user_pages_hard);
+        if ((soft && total > soft) || (hard && total > hard))
+            return false;
+    }
+    account.pipe_pages = total;
+    return true;
+}
+
+void release_pipe_pages(UserAccount& account, unsigned pages) {
+    (void)resize_pipe_pages(account, pages, 0, true);
+    put_account(&account);
 }
 
 unsigned descriptor_limit(const vfs::Files& files) {

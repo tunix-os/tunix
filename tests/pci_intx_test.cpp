@@ -48,6 +48,13 @@ int main() {
     assert(!pci::decode_intx_resource(resource, route));
     size_t index = 99;
     pci::PrtEntry entries[]{{0x4ffff, 20, 0, 0}, {0x80000, 21, 1, 1}};
+    pci::PrtEntry full_bus[32 * 8 * 4]{};
+    for (unsigned n = 0; n < 32 * 8 * 4; ++n) {
+        full_bus[n].address = (n / 32 << 16) | ((n / 4) % 8);
+        full_bus[n].pin = n % 4;
+    }
+    assert(pci::match_prt(full_bus, 1024, {0, 0, 31, 7}, 3, index) == pci::PrtResult::found &&
+           index == 1023);
     assert(pci::match_prt(entries, 2, {0, 0, 4, 7}, 0, index) == pci::PrtResult::found &&
            index == 0);
     assert(pci::match_prt(entries, 2, {0, 0, 8, 1}, 1, index) == pci::PrtResult::absent);
@@ -59,25 +66,24 @@ int main() {
     assert(pci::match_prt(entries, 2, {0, 0, 4, 7}, 0, index) == pci::PrtResult::invalid);
     assert(pci::swizzle_intx(pci::swizzle_intx(0, 3), 2) == 1);
     irq::SharedHandlers handlers;
-    Source sources[9];
-    irq::SharedMember members[9];
-    for (unsigned i = 0; i < 8; ++i)
-        assert(handlers.bind(handle, &sources[i], members[i]));
-    assert(!handlers.bind(handle, &sources[8], members[8]));
+    Source sources[65];
+    irq::SharedMember members[65];
+    for (unsigned i = 0; i < 64; ++i)
+        assert(handlers.prepare() && handlers.bind(handle, &sources[i], members[i]));
     assert(handlers.dispatch() == 0 && sources[0].calls == 0);
-    for (unsigned i = 0; i < 8; ++i)
+    for (unsigned i = 0; i < 64; ++i)
         assert(handlers.enable(members[i], true));
     sources[0].pending = sources[5].pending = true;
     assert(handlers.dispatch() == 2 && !sources[0].pending && !sources[5].pending);
     assert(handlers.remove(members[0]));
     assert(!handlers.enable(members[0], true));
-    assert(handlers.bind(handle, &sources[8], members[8]));
-    assert(members[8].generation != members[0].generation);
+    assert(handlers.prepare() && handlers.bind(handle, &sources[64], members[64]));
+    assert(members[64].generation != members[0].generation);
     assert(!handlers.remove(members[0]));
     sources[5].pending = true;
-    assert(handlers.dispatch() == 1 && sources[8].calls == 0);
-    assert(handlers.enable(members[8], true));
-    assert(handlers.dispatch() == 0 && sources[8].calls == 1);
-    assert(handlers.members() == 8 && handlers.enabled() == 8);
+    assert(handlers.dispatch() == 1 && sources[64].calls == 0);
+    assert(handlers.enable(members[64], true));
+    assert(handlers.dispatch() == 0 && sources[64].calls == 1);
+    assert(handlers.members() == 64 && handlers.enabled() == 64);
     puts("PCI INTx routing and shared-handler lifecycle passed");
 }

@@ -29,8 +29,13 @@ uint8_t sum(const uint8_t* p, size_t n) {
 }
 
 void clear(Platform& p) {
-    auto* bytes = reinterpret_cast<volatile uint8_t*>(&p);
-    for (size_t i = 0; i < sizeof(p); ++i)
+    p.io.reset();
+    p.processors.reset();
+    p.io_apics.reset();
+    p.nmis.reset();
+    p.hpets.reset();
+    auto* bytes = reinterpret_cast<volatile uint8_t*>(static_cast<PlatformData*>(&p));
+    for (size_t i = 0; i < sizeof(PlatformData); ++i)
         bytes[i] = 0;
 }
 
@@ -71,10 +76,6 @@ struct Parser {
             error = Error::malformed;
             return false;
         }
-        if (length > 256 * 1024) {
-            error = Error::limit;
-            return false;
-        }
         uint8_t bytes[256], checksum = 0;
         for (uint32_t offset = 0; offset < length;) {
             const size_t count = length - offset < sizeof(bytes) ? length - offset : sizeof(bytes);
@@ -94,9 +95,8 @@ struct Parser {
         for (size_t i = 0; i < out.processor_count; ++i)
             if (out.processors[i].apic_id == id || out.processors[i].uid == uid)
                 return Error::duplicate;
-        if (out.processor_count == Platform::max_processors)
+        if (!out.processors.append(out.processor_count, {uid, id, bool(flags & 1), bool(flags & 2)}))
             return Error::limit;
-        out.processors[out.processor_count++] = {uid, id, bool(flags & 1), bool(flags & 2)};
         return Error::none;
     }
 
@@ -173,9 +173,8 @@ struct Parser {
                     if (out.io_apics[i].id == bytes[2] || out.io_apics[i].base.value == base ||
                         out.io_apics[i].address == mmio)
                         return Error::duplicate;
-                if (out.io_apic_count == Platform::max_io_apics)
+                if (!out.io_apics.append(out.io_apic_count, {mmio, {base}, bytes[2]}))
                     return Error::limit;
-                out.io_apics[out.io_apic_count++] = {mmio, {base}, bytes[2]};
             } else if (type == 2) {
                 const auto flags = u16(bytes + 8);
                 if (bytes[2] != 0 || bytes[3] >= 16 || !flags_valid(flags))
@@ -204,9 +203,8 @@ struct Parser {
                     if (n.lint > 1)
                         return Error::malformed;
                 }
-                if (out.nmi_count == Platform::max_nmis)
+                if (!out.nmis.append(out.nmi_count, n))
                     return Error::limit;
-                out.nmis[out.nmi_count++] = n;
             }
             offset += size;
         }
@@ -274,10 +272,9 @@ struct Parser {
             if (out.hpets[i].number == bytes[16] ||
                 out.hpets[i].registers.address == registers.address)
                 return Error::duplicate;
-        if (out.hpet_count == Platform::max_hpets)
+        if (!out.hpets.append(out.hpet_count, {registers, u32(bytes), u16(bytes + 17),
+                                               bytes[16], bytes[19]}))
             return Error::limit;
-        out.hpets[out.hpet_count++] = {registers, u32(bytes), u16(bytes + 17), bytes[16],
-                                       bytes[19]};
         return Error::none;
     }
 
@@ -297,8 +294,6 @@ struct Parser {
             const auto length = u32(rsdp.data + 20);
             if (length < 36 || length > rsdp.size)
                 return Error::malformed;
-            if (length > 4096)
-                return Error::limit;
             if (sum(rsdp.data, length))
                 return Error::checksum;
             if (u64(rsdp.data + 24)) {
@@ -325,8 +320,6 @@ struct Parser {
         if ((length - 36) % stride)
             return Error::malformed;
         const auto count = (length - 36) / stride;
-        if (count > 256)
-            return Error::limit;
         bool have_madt = false;
         for (size_t i = 0; i < count; ++i) {
             uint8_t pointer[8];
@@ -356,7 +349,13 @@ struct Parser {
                 }
                 result = read_io_table(reader, address, IoKind::mcfg, out.io.mcfg);
                 if (result == Error::none) {
-                    result = decode_ecam(out.io.mcfg, out.io.ecam, IoFirmware::max_ecam,
+                    const auto entries = out.io.mcfg.count;
+                    if (entries) {
+                        out.io.ecam = static_cast<Ecam*>(memory::allocate_zeroed(entries, sizeof(Ecam)));
+                        if (!out.io.ecam)
+                            return Error::limit;
+                    }
+                    result = decode_ecam(out.io.mcfg, out.io.ecam, entries,
                                          out.io.ecam_count);
                 }
             } else if (signature(header, "DMAR", 4)) {

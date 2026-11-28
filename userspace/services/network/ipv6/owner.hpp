@@ -298,12 +298,12 @@ public:
         transport_error(packet, now);
     }
 
-    void initialize(internet::Mac mac, uint64_t now) {
+    bool initialize(internet::Mac mac, uint64_t now) {
         reset();
         mac_ = mac;
         fragment_id_ = output_.random() % (UINT32_MAX / fragment_lanes_);
         fragment_wait_ = 0;
-        configuration_.initialize(mac, now, output_.random());
+        return configuration_.initialize(mac, now, output_.random());
     }
 
     void reset() {
@@ -487,7 +487,8 @@ public:
 
     void tick(uint64_t now) {
         timers_changed_ = false;
-        if (control_owner_)
+        if (control_owner_) {
+            bool changed = false;
             configuration_.tick(
                 now,
                 [&](Address address) {
@@ -499,7 +500,10 @@ public:
                     return discovery_output(source, all_routers, 133, {}, false,
                                             all_routers.ethernet_multicast(), now);
                 },
-                [&] { output_.changed(); });
+                [&] { changed = true; });
+            if (changed)
+                output_.changed();
+        }
         neighbors_.tick(
             now,
             [&](Address address, bool unicast, internet::Mac mac) {

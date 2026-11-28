@@ -1,6 +1,6 @@
 #include <kernel/drivers/intel_stolen.hpp>
 
-namespace kernel::platform::azw_n100 {
+namespace kernel::device::intel_gop {
 bool survey_n100_graphics(RegisterReader reader, GraphicsSnapshot& output) {
     if (!reader.read)
         return false;

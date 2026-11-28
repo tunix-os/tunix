@@ -267,7 +267,12 @@ def run(args, vendor):
                         return
                     if 'keytest: ready>' in text:
                         break
-                    if process.poll() is not None or '[panic]' in text or 'laboratory isolation failed; hardware/backing retained' in text:
+                    # The serial file can end halfway through the expected panic.
+                    # Wait for its newline before classifying an overflow-profile failure.
+                    panic = '[panic]' in text
+                    if args.fault_overflow and panic:
+                        panic = '\n' in text.split('[panic]', 1)[1]
+                    if process.poll() is not None or panic or 'laboratory isolation failed; hardware/backing retained' in text:
                         raise RuntimeError(f'{label}: failed, see {serial}')
                     time.sleep(.1)
                 else:

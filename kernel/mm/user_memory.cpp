@@ -12,7 +12,6 @@
 #include <kernel/vfs.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/preempt.hpp>
-#include <kernel/shared_limits.hpp>
 #include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/abi.h>
@@ -32,13 +31,35 @@ extern "C" char user_robust_unlock[], user_robust_cas_done[], user_robust_clear[
 extern "C" char entry_text_start[], entry_text_end[], entry_data_start[], entry_data_end[];
 
 namespace kernel::user {
-static_assert(x86::max_cpus <= 32, "address-space active-CPU masks require expansion");
+
+
+struct SharedSpace {
+    ObjectNode index;
+    Space* space;
+    SharedObject* object;
+    size_t regions;
+};
+
+namespace {
+struct SharedCharge {
+    ObjectNode node;
+    size_t objects = 0;
+    size_t pages = 0;
+};
+}
+
+namespace {
+struct SharedPage {
+    ObjectNode node;
+    owned::Page* page;
+    SharedPage* retired_next;
+};
+}
 
 struct SharedObject {
     unsigned references = 1;
-    uint32_t uid;
+    SharedCharge* charge; ///< A wired reservation pins its real-UID account.
     size_t bytes;
-    owned::Page** frames;           ///< Object references, independent of resident PFNs.
     uint64_t extent_generation = 1; ///< Resize ABA protection for unlocked shared faults.
     bool pageable = false;          ///< Explicitly opted-in POSIX/SysV; transport remains wired.
     SpinLock seal_lock;
@@ -50,14 +71,46 @@ struct SharedObject {
     thread::WaitQueue resize_queue;
     bool resizing = false;
     FutexKey* keys = nullptr;
-    Region* mappings = nullptr;
-    unsigned mapping_records = 0;
-    static constexpr unsigned max_mapping_records = 65536;
+    ObjectIndex spaces; ///< One weak membership per mapping address space, keyed by address.
+    size_t mapping_records = 0;
 
     struct alignas(64) Domain {
         thread::Mutex lock;
+        ObjectIndex pages; ///< Populated slots only, keyed by the full page index.
+
+        SharedPage* find(size_t index) const {
+            auto* node = pages.find(index);
+            return node ? static_cast<SharedPage*>(node->object) : nullptr;
+        }
+        void insert(SharedPage& slot, size_t index, owned::Page& page) {
+            slot.page = &page;
+            owned::retain(page);
+            if (!pages.insert(slot.node, index, &slot))
+                debug::panic("shared-vm", "duplicate page slot");
+        }
+        void detach_from(size_t first, SharedPage*& retired) {
+            while (auto* node = pages.lower_bound(first)) {
+                auto* slot = static_cast<SharedPage*>(node->object);
+                pages.remove(*node);
+                slot->retired_next = retired;
+                retired = slot;
+            }
+        }
     } domains[32];
+
+    Domain& domain(size_t page) { return domains[page % (sizeof(domains) / sizeof(*domains))]; }
 };
+
+namespace {
+void release_shared_pages(SharedPage* pages) {
+    while (pages) {
+        auto* next = pages->retired_next;
+        owned::release(*pages->page);
+        memory::deallocate(pages);
+        pages = next;
+    }
+}
+}
 
 // Zero-fill or owned immutable image origin, shared by slices and fork.
 // Resident frame ownership is independent and remains in reference-counted PTEs.
@@ -103,6 +156,49 @@ constexpr uint64_t borrowed = 1ull << 11; // Trusted adapter owns backing indepe
 constexpr uint64_t image_evicted = 1ull << 52; // Nonpresent marker; owns no physical frame.
 constexpr uint64_t accessed = 1ull << 5;
 constexpr uint64_t nx = 1ull << 63, address_mask = 0x000ffffffffff000ull;
+
+size_t charged_service_pages;
+
+size_t service_limit(tuning::Key key) {
+    const auto configured = tuning::get(key);
+    if (configured)
+        return configured;
+    // A service alias may need one inert physical frame for every mapped page.
+    // Use the same proportions as the VM's wired shared-memory budgets.
+    return memory::pages.managed_pages() /
+           (key == tuning::service_mapping_system_limit ? 16 : 64);
+}
+
+bool service_charge(Space& space, size_t bytes, bool inherited = false) {
+    if (!bytes)
+        return true;
+    const auto pages = bytes / memory::page_size;
+    const auto local = space.service_bytes / memory::page_size;
+    const auto local_limit = service_limit(tuning::service_mapping_space_limit);
+    // A lower limit blocks new enrollment. Fork may inherit the parent's
+    // existing address geometry, but must fund its own inert backing.
+    if (!inherited && (local > local_limit || pages > local_limit - local))
+        return false;
+    const auto limit = service_limit(tuning::service_mapping_system_limit);
+    auto used = __atomic_load_n(&charged_service_pages, __ATOMIC_RELAXED);
+    do {
+        if (used > limit || pages > limit - used)
+            return false;
+    } while (!__atomic_compare_exchange_n(&charged_service_pages, &used, used + pages, true,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    space.service_bytes += bytes;
+    return true;
+}
+
+void service_uncharge(Space& space, size_t bytes) {
+    if (!bytes)
+        return;
+    const auto pages = bytes / memory::page_size;
+    if (bytes > space.service_bytes ||
+        __atomic_fetch_sub(&charged_service_pages, pages, __ATOMIC_RELAXED) < pages)
+        debug::panic("user-vm", "service mapping charge underflow");
+    space.service_bytes -= bytes;
+}
 
 uint64_t image_metrics[9]{};
 #if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
@@ -203,7 +299,7 @@ public:
     PageGuard& operator=(const PageGuard&) = delete;
 };
 
-void* metadata(size_t bytes) {
+void* metadata(size_t bytes, size_t align = 16) {
 #if TUNIX_SELF_TESTS || TUNIX_EXT2_TEST
     if (!metadata_budget) {
         return nullptr;
@@ -212,7 +308,7 @@ void* metadata(size_t bytes) {
         --metadata_budget;
     }
 #endif
-    return memory::allocate(bytes);
+    return memory::allocate(bytes, align);
 }
 
 void retain_backing(Backing& backing) {
@@ -310,30 +406,40 @@ Region* new_region(uintptr_t begin, uintptr_t end, unsigned permissions) {
 
 // Reserve a reverse-map slot before publishing any shared topology change.
 // The existing backing/transaction pins the object until the region owns it.
-bool prepare_mapping(Region& region, SharedObject* object, Space* new_space = nullptr,
-                     bool* retry = nullptr) {
+bool prepare_mapping(Region& region, SharedObject* object, Space& space, bool* retry = nullptr) {
     if (!object)
         return true;
-    LockedIrq guard(object->seal_lock);
-    if (new_space && object->resizing) {
-        if (retry)
-            *retry = true;
-        return false;
+    SharedSpace* prepared = nullptr;
+    for (;;) {
+        {
+            LockedIrq guard(object->seal_lock);
+            // New maps and fork retry across resize. A split already holds the
+            // parent region's space membership and may finish under its writer.
+            if (retry && object->resizing) {
+                *retry = true;
+                break;
+            }
+            auto* node = object->spaces.find(uintptr_t(&space));
+            auto* membership = node ? static_cast<SharedSpace*>(node->object) : nullptr;
+            if (!membership && prepared) {
+                membership = prepared;
+                prepared = nullptr;
+                object->spaces.insert(membership->index, uintptr_t(&space), membership);
+            }
+            if (membership) {
+                ++membership->regions;
+                ++object->mapping_records;
+                region.shared_mapping = membership;
+                break;
+            }
+        }
+        auto* storage = metadata(sizeof(SharedSpace));
+        if (!storage)
+            break;
+        prepared = new (storage) SharedSpace{{}, &space, object, 0};
     }
-    if (object->mapping_records == SharedObject::max_mapping_records)
-        return false;
-    ++object->mapping_records;
-    region.mapping_object = object;
-    // New-space admission and membership are one publication: a resizer cannot
-    // snapshot between reserving capacity and discovering the new space.
-    if (new_space) {
-        region.mapping_space = new_space;
-        region.mapping_next = object->mappings;
-        if (object->mappings)
-            object->mappings->mapping_previous = &region;
-        object->mappings = &region;
-    }
-    return true;
+    memory::deallocate(prepared);
+    return region.shared_mapping != nullptr;
 }
 
 // The per-space index avoids a full mapping-list scan and repeated allocation
@@ -418,22 +524,21 @@ void retire_mapping(Region& region) {
         }
         return;
     }
-    auto* object = region.mapping_object;
-    if (!object)
+    auto* membership = region.shared_mapping;
+    if (!membership)
         return;
-    LockedIrq guard(object->seal_lock);
-    if (region.mapping_space) {
-        if (region.mapping_previous)
-            region.mapping_previous->mapping_next = region.mapping_next;
-        else
-            object->mappings = region.mapping_next;
-        if (region.mapping_next)
-            region.mapping_next->mapping_previous = region.mapping_previous;
+    bool last;
+    {
+        auto& object = *membership->object;
+        LockedIrq guard(object.seal_lock);
+        --object.mapping_records;
+        last = !--membership->regions;
+        if (last)
+            object.spaces.remove(membership->index);
+        region.shared_mapping = nullptr;
     }
-    --object->mapping_records;
-    region.mapping_object = nullptr;
-    region.mapping_space = nullptr;
-    region.mapping_previous = region.mapping_next = nullptr;
+    if (last)
+        memory::deallocate(membership);
 }
 
 // Called under the object's membership lock, which excludes removal of the
@@ -472,65 +577,31 @@ public:
     bool capture(SharedObject& object) {
         if (spaces_)
             return false;
+        // The resize gate excludes new spaces. Existing members may split,
+        // unmap or exit; never retain a tree node across lock releases.
+        size_t capacity;
+        {
+            LockedIrq guard(object.seal_lock);
+            capacity = object.spaces.count();
+        }
+        if (capacity > SIZE_MAX / sizeof(Space*))
+            return false;
+        spaces_ = static_cast<Space**>(metadata((capacity ? capacity : 1) * sizeof(Space*)));
+        if (!spaces_)
+            return false;
+        unsigned __int128 cursor = 0;
         for (;;) {
-            unsigned capacity;
-            {
-                LockedIrq guard(object.seal_lock);
-                capacity = object.mapping_records;
-                if (capacity <= SharedObject::max_mapping_records - 32)
-                    capacity += 32;
-            }
-            spaces_ = static_cast<Space**>(metadata((capacity ? capacity : 1) * sizeof(Space*)));
-            if (!spaces_)
-                return false;
-            bool retry;
-            {
-                LockedIrq guard(object.seal_lock);
-                retry = object.mapping_records > capacity;
-                if (!retry) {
-                    for (auto* region = object.mappings; region; region = region->mapping_next) {
-                        auto* space = region->mapping_space;
-                        if (try_retain_mapped_space(*space))
-                            spaces_[count_++] = space;
-                    }
-                }
-            }
-            if (!retry)
+            LockedIrq guard(object.seal_lock);
+            auto* node = object.spaces.lower_bound(cursor);
+            if (!node)
                 break;
-            memory::deallocate(spaces_);
-            spaces_ = nullptr;
+            cursor = node->key + 1;
+            auto* space = static_cast<SharedSpace*>(node->object)->space;
+            if (count_ >= capacity)
+                return false;
+            if (try_retain_mapped_space(*space))
+                spaces_[count_++] = space;
         }
-        // Sort and deduplicate outside IRQ exclusion. Split mappings must not
-        // turn one space's topology walk into quadratic resize work.
-        auto sift = [&](size_t root, size_t end) {
-            while (root < end / 2) {
-                size_t child = root * 2 + 1;
-                if (child + 1 < end && uintptr_t(spaces_[child]) < uintptr_t(spaces_[child + 1]))
-                    ++child;
-                if (uintptr_t(spaces_[root]) >= uintptr_t(spaces_[child]))
-                    break;
-                auto* swap = spaces_[root];
-                spaces_[root] = spaces_[child];
-                spaces_[child] = swap;
-                root = child;
-            }
-        };
-        for (size_t i = count_ / 2; i; --i)
-            sift(i - 1, count_);
-        for (size_t end = count_; end > 1; --end) {
-            auto* swap = spaces_[0];
-            spaces_[0] = spaces_[end - 1];
-            spaces_[end - 1] = swap;
-            sift(0, end - 1);
-        }
-        size_t unique = 0;
-        for (size_t i = 0; i < count_; ++i) {
-            if (unique && spaces_[unique - 1] == spaces_[i])
-                release_space(*spaces_[i]);
-            else
-                spaces_[unique++] = spaces_[i];
-        }
-        count_ = unique;
         return true;
     }
 
@@ -560,15 +631,6 @@ void insert_region(Space& space, Region& region) {
         if (membership.regions)
             membership.regions->mapping_previous = &region;
         membership.regions = &region;
-    }
-    if (region.mapping_object && !region.mapping_space) {
-        auto& object = *region.mapping_object;
-        LockedIrq guard(object.seal_lock);
-        region.mapping_space = &space;
-        region.mapping_next = object.mappings;
-        if (object.mappings)
-            object.mappings->mapping_previous = &region;
-        object.mappings = &region;
     }
     if (!space.regions.insert(region)) {
         debug::panic("user-vm", "overlapping region publication");
@@ -604,7 +666,7 @@ public:
                     return false;
                 }
                 spare_[i] = new (storage) Region;
-                if (!prepare_mapping(*spare_[i], region->backing->shared) ||
+                if (!prepare_mapping(*spare_[i], region->backing->shared, space_) ||
                     !prepare_cache_mapping(*spare_[i], region->backing->page_cache, space_))
                     return false;
             }
@@ -619,7 +681,7 @@ public:
                 continue;
             }
             auto* region = space_.regions.find(boundaries_[i]);
-            auto* mapping_object = tail->mapping_object;
+            auto* shared_mapping = tail->shared_mapping;
             auto* cache_mapping = tail->cache_mapping;
             *tail = {boundaries_[i],
                      region->end,
@@ -627,7 +689,7 @@ public:
                      region->permissions,
                      region->backing,
                      region->protection_key};
-            tail->mapping_object = mapping_object;
+            tail->shared_mapping = shared_mapping;
             tail->cache_mapping = cache_mapping;
             tail->memory_lock = region->memory_lock;
             retain_backing(*tail->backing);
@@ -686,7 +748,6 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             closed->backing->service_retired = true;
             insert_region(child, *closed);
             ++child.service_reservations;
-            child.service_bytes += region->end - region->begin;
             continue;
         }
         auto* storage = metadata(sizeof(Region));
@@ -698,7 +759,7 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
                                  region->permissions, region->backing, region->protection_key,
                                  region->kind};
         bool closing = false;
-        if (!prepare_mapping(*copy, copy->backing->shared, &child, &closing)) {
+        if (!prepare_mapping(*copy, copy->backing->shared, child, &closing)) {
             if (closing) {
                 retry = copy->backing->shared;
                 retain_shared(*retry);
@@ -933,7 +994,7 @@ bool populate_zero_locked(Space& space, Region& region) {
                 __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
         }
         smp::shootdown(addresses, count, false,
-                       __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                       &space.active_cpus);
         for (size_t i = 0; i < count; ++i)
             unmap_frame(frames[i], space, addresses[i]);
         space.page_count -= count;
@@ -965,7 +1026,7 @@ bool cow_locked(Space& space, uintptr_t address) {
     if (exclusive_frame(old & address_mask)) {
         __atomic_store_n(entry, (old & ~cow) | writable, __ATOMIC_RELEASE);
         address &= ~uintptr_t(4095);
-        smp::shootdown(&address, 1, false, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+        smp::shootdown(&address, 1, false, &space.active_cpus);
         return true;
     }
     return false; // Shared COW preparation must run outside VM locks.
@@ -1062,7 +1123,7 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         auto& domain = *source.domain;
         const bool writer = output && b->file_shared;
         vm::pager::prepare_allocation();
-        unsigned source_token = 0;
+        uint64_t source_token = 0;
         if (source.enter ? source.enter(source.context, writer, source_token) != 0
                          : writer && !domain.mutations->lock()) {
             release_backing(*b);
@@ -1127,7 +1188,7 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
                     } else if (writer) {
                         *e |= writable;
                         smp::shootdown(nullptr, 0, true,
-                                       __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                                       &space.active_cpus);
                     }
                     result = locked_fault_result(space, address, output, instruction);
                 }
@@ -1182,21 +1243,24 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
                 return FaultResult::retry;
             if (entry && (*entry & present))
                 return FaultResult::resolved;
-            auto& domain = object.domains[index % 32].lock;
-            if (!domain.lock())
+            auto& domain = object.domain(index);
+            if (!domain.lock.lock())
                 debug::panic("shared-vm", "fault without thread");
-            if (auto* existing = object.frames[index]) {
-                owned::retain(*existing);
-                source = owned::Ref(existing);
+            if (auto* slot = domain.find(index)) {
+                owned::retain(*slot->page);
+                source = owned::Ref(slot->page);
             }
-            domain.unlock();
+            domain.lock.unlock();
             backing = region->backing;
             retain_backing(*backing);
             generation = space.generation;
             extent_generation = __atomic_load_n(&object.extent_generation, __ATOMIC_ACQUIRE);
         }
+        SharedPage* candidate = nullptr;
         if (!source) {
-            const auto physical = fault_frame();
+            if (auto* storage = metadata(sizeof(SharedPage)))
+                candidate = new (storage) SharedPage{};
+            const auto physical = candidate ? fault_frame() : 0;
             if (physical) {
                 source = owned::reference(physical);
                 release_frame(physical); // Transfer initial ownership into the Ref.
@@ -1206,12 +1270,14 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
         if (!source || !vm::pager::restore(*source)) {
             KLOG(error, "pager", "shared restore/fill failed index=%u free-pages=%u", index,
                  uint64_t(memory::pages.free_pages()));
+            memory::deallocate(candidate);
             release_backing(*backing);
             return FaultResult::backing_allocation;
         }
         owned::Pin pin(*source);
         if (!pin) {
             owned::wait(*source);
+            memory::deallocate(candidate);
             release_backing(*backing);
             continue;
         }
@@ -1227,16 +1293,17 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
                 index >= (shared_size(object) + 4095) / 4096)
                 retry = true;
             else {
-                auto& domain = object.domains[index % 32].lock;
-                if (!domain.lock())
+                auto& domain = object.domain(index);
+                if (!domain.lock.lock())
                     debug::panic("shared-vm", "slot publication without thread");
                 resizing = __atomic_load_n(&object.resizing, __ATOMIC_ACQUIRE);
-                if (resizing || (object.frames[index] && object.frames[index] != source.get()))
+                auto* slot = domain.find(index);
+                if (resizing || (slot ? slot->page != source.get() : !candidate))
                     retry = true;
                 else {
-                    if (!object.frames[index]) {
-                        owned::retain(*source);
-                        object.frames[index] = source.get();
+                    if (!slot) {
+                        domain.insert(*candidate, index, *source);
+                        candidate = nullptr;
                     }
                     auto* entry = leaf(space, address, true);
                     if (entry && *entry)
@@ -1250,10 +1317,11 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
                         result = FaultResult::resolved;
                     }
                 }
-                domain.unlock();
+                domain.lock.unlock();
             }
         }
         pin = {};
+        memory::deallocate(candidate);
         if (resizing)
             wait_resize(*backing->shared);
         release_backing(*backing);
@@ -1504,7 +1572,7 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
                 physical = 0;
                 auto aligned = address & ~uintptr_t(4095);
                 smp::shootdown(&aligned, 1, false,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                               &space.active_cpus);
                 unmap_frame(original & address_mask, space, address);
                 if (backing->image.size())
                     __atomic_add_fetch(&image_metrics[3], uint64_t(1), __ATOMIC_RELAXED);
@@ -1871,7 +1939,7 @@ void prepare_entry(Space& space) {
     auto& cpu = x86::current_cpu();
     if (cpu.user_space)
         debug::panic("user-vm", "nested space entry");
-    __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
+    space.active_cpus.set(cpu.id.value);
     cpu.user_space = &space;
     x86::recycle_user_tag();
     cpu.user_cr3 = space.user_root | (cpu.pcid_mode ? (1ull << 63) | 1 : 0);
@@ -1883,21 +1951,21 @@ void finish_leave() {
     auto& cpu = x86::current_cpu();
     if (auto* space = cpu.user_space) {
         cpu.user_space = nullptr;
-        __atomic_fetch_and(&space->active_cpus, ~(1u << cpu.id.value), __ATOMIC_RELEASE);
+        space->active_cpus.clear(cpu.id.value);
     }
 }
 
 void replace_current(Space& space) {
     auto& cpu = x86::current_cpu();
     auto* previous = cpu.user_space;
-    __atomic_fetch_or(&space.active_cpus, uint32_t(1u << cpu.id.value), __ATOMIC_ACQ_REL);
+    space.active_cpus.set(cpu.id.value);
     cpu.kernel_cr3 = space.root;
     x86::recycle_user_tag();
     cpu.user_cr3 = space.user_root | (cpu.pcid_mode ? (1ull << 63) | 1 : 0);
     asm volatile("mov %0, %%cr3" : : "r"(space.root) : "memory");
     cpu.user_space = &space;
     if (previous)
-        __atomic_fetch_and(&previous->active_cpus, ~(1u << cpu.id.value), __ATOMIC_RELEASE);
+        previous->active_cpus.clear(cpu.id.value);
 }
 
 namespace {
@@ -1930,6 +1998,10 @@ bool build_entry_root(Space& space) {
                        true) ||
         !entry_mapping(space, uintptr_t(entry_data_start), uintptr_t(entry_data_end), true, false))
         return false;
+    size_t directory_bytes;
+    const auto directory = x86::cpu_directory(directory_bytes);
+    if (directory_bytes && !entry_mapping(space, directory, directory + directory_bytes, false, false))
+        return false;
     for (unsigned i = 0; i < smp::online_count(); ++i) {
         auto& cpu = x86::cpu_at({i});
         const auto base = reinterpret_cast<uintptr_t>(&cpu);
@@ -1946,7 +2018,7 @@ bool build_entry_root(Space& space) {
                                          &cpu.emergency[2]};
         for (auto* stack : stacks) {
             const auto start = reinterpret_cast<uintptr_t>(stack->storage);
-            if (!entry_mapping(space, start, start + sizeof(stack->storage), true, false))
+            if (!entry_mapping(space, start, start + x86::EmergencyStack::bytes, true, false))
                 return false;
         }
     }
@@ -1971,9 +2043,15 @@ Space* create_space() {
     if (!storage)
         return nullptr;
     auto* space = new (storage) Space;
+    if (!space->active_cpus.configure(smp::online_count())) {
+        space->~Space();
+        memory::deallocate(space);
+        return nullptr;
+    }
     space->hint = 0x1000000000ull + ((layout_random() & 0xffff) << 12);
     space->root = new_table();
     if (!space->root) {
+        space->~Space();
         memory::deallocate(space);
         return nullptr;
     }
@@ -1982,6 +2060,7 @@ Space* create_space() {
         if (space->user_root)
             destroy_entry_tables(space->user_root, 39);
         memory::pages.release(space->root);
+        space->~Space();
         memory::deallocate(space);
         return nullptr;
     }
@@ -1990,6 +2069,53 @@ Space* create_space() {
     for (unsigned i = 256; i < 512; ++i)
         destination[i] = source[i];
     return space;
+}
+
+namespace {
+struct AttachedShared {
+    ObjectNode index;
+    SharedAttachment value;
+};
+
+void publish_attachment(Space& space, AttachedShared& entry) {
+    const auto& value = entry.value;
+    if (!space.attachments.insert(entry.index, value.address + value.bytes, &entry))
+        debug::panic("shared-vm", "duplicate shared attachment extent");
+    value.retain(value.context);
+}
+
+void retire_attachment(Space& space, AttachedShared& entry) {
+    if (!space.attachments.remove(entry.index))
+        debug::panic("shared-vm", "missing shared attachment extent");
+    entry.value.release(entry.value.context);
+    memory::deallocate(&entry);
+}
+
+bool clone_attachments(Space& child, const Space& parent) {
+    for (auto* node = parent.attachments.lower_bound(0); node;
+         node = parent.attachments.lower_bound(node->key + 1)) {
+        auto* storage = metadata(sizeof(AttachedShared));
+        if (!storage)
+            return false;
+        const auto& original = *static_cast<AttachedShared*>(node->object);
+        auto& copy = *new (storage) AttachedShared{{}, original.value};
+        publish_attachment(child, copy);
+    }
+    return true;
+}
+
+/** Indexed by end so this scan starts at the first possible overlap. */
+bool splits_attachment(const Space& space, uintptr_t begin, uintptr_t end) {
+    for (auto* node = space.attachments.lower_bound(begin + 1); node;
+         node = space.attachments.lower_bound(node->key + 1)) {
+        const auto& value = static_cast<AttachedShared*>(node->object)->value;
+        if (value.address >= end)
+            break;
+        if (value.address < begin || node->key > end)
+            return true;
+    }
+    return false;
+}
 }
 
 static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, SharedObject*& retry,
@@ -2003,22 +2129,19 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         // Reverse-map records expose the child to snapshot readers before it
         // can run. Keep its topology closed until its tables are complete.
         Guard child_guard(*child, false, true);
-        ok = clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
+        ok = service_charge(*child, parent.service_bytes, true) &&
+             clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
              clone_table(*child, parent, parent.root, 39, 0, waiting);
         // This also completes partial write-protection when preparation fails.
         // The child cannot run before the parent's writable TLB entries drain.
-        smp::shootdown(nullptr, 0, true, __atomic_load_n(&parent.active_cpus, __ATOMIC_ACQUIRE));
+        smp::shootdown(nullptr, 0, true, &parent.active_cpus);
         child->hint = parent.hint;
         child->checked_copy = parent.checked_copy;
         child->clock_page = parent.clock_page;
         child->main_stack_top = parent.main_stack_top;
         child->main_stack_low = parent.main_stack_low;
         if (ok)
-            for (unsigned i = 0; i < 32; ++i)
-                if (parent.attachments[i].context) {
-                    child->attachments[i] = parent.attachments[i];
-                    child->attachments[i].retain(child->attachments[i].context);
-                }
+            ok = clone_attachments(*child, parent);
     }
     if (!ok) {
         release_space(*child);
@@ -2078,7 +2201,7 @@ bool share_process_space(Space& space) {
 void release_space(Space& space) {
     if (__atomic_sub_fetch(&space.references, 1u, __ATOMIC_ACQ_REL))
         return;
-    if (__atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE))
+    if (space.active_cpus.any())
         debug::panic("user-vm", "reclaiming active root");
     // The final decrement forbids new snapshot pins. Unlink while the space
     // storage still exists; readers holding the object lock can safely fail CAS.
@@ -2091,9 +2214,9 @@ void release_space(Space& space) {
         space.regions.remove(region->begin);
         release_region(region);
     }
-    for (auto& attachment : space.attachments)
-        if (attachment.context)
-            attachment.release(attachment.context);
+    service_uncharge(space, space.service_bytes);
+    while (auto* node = space.attachments.lower_bound(0))
+        retire_attachment(space, *static_cast<AttachedShared*>(node->object));
     cap_profile::release_remote(space.remote_session);
     cap_profile::release(space.cap_generation);
     space.~Space();
@@ -2104,14 +2227,11 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
                                   memory::Cache cache, void* owner, RegionKind kind,
                                   bool resident_ram = true) {
     if (!owner || !physical || (physical & 4095) || !bytes || (bytes & 4095) ||
-        bytes > 2 * 1024 * 1024 || physical > address_mask - bytes ||
+        physical > address_mask || bytes - memory::page_size > address_mask - physical ||
         (cache != memory::Cache::write_back && cache != memory::Cache::uncached)) {
         return 0;
     }
     Guard guard(space);
-    if (kind == RegionKind::service && (space.service_reservations >= service_region_limit ||
-                                        bytes > service_byte_limit - space.service_bytes))
-        return 0;
     const auto address = space.regions.find_gap(bottom, top, bytes);
     if (!address) {
         return 0;
@@ -2120,10 +2240,17 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     if (!region) {
         return 0;
     }
+    const bool service = kind == RegionKind::service;
+    if (service && !service_charge(space, bytes)) {
+        release_region(region);
+        return 0;
+    }
     for (size_t offset = 0; offset < bytes; offset += 4096) {
         auto* entry = leaf(space, address + offset, true);
         if (!entry || *entry) {
             release_region(region);
+            if (service)
+                service_uncharge(space, bytes);
             return 0; // Prepared empty ancestors stay owned by the address space.
         }
     }
@@ -2133,10 +2260,8 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->backing->device_cache = cache;
     region->backing->device_ram = resident_ram;
     insert_region(space, *region);
-    if (kind == RegionKind::service) {
+    if (service)
         ++space.service_reservations;
-        space.service_bytes += bytes;
-    }
     ++space.generation;
     return address;
 }
@@ -2186,33 +2311,36 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
     if (kind == RegionKind::service && region->permissions && !region->backing->service_retired)
         --space.live_service_mappings;
     region->permissions = 0;
-    for (auto cursor = address; cursor < region->end;) {
-        uintptr_t addresses[32];
-        unsigned count = 0;
-        for (; cursor < region->end && count < 32; cursor += 4096) {
-            auto* entry = leaf(space, cursor);
-            const auto old = __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL);
-            if (old) {
-                if (!(old & borrowed)) {
-                    debug::panic("user-vm", "unowned leaf in borrowed reservation");
-                }
-                addresses[count++] = cursor;
-                --space.page_count;
-                if (!region->backing->device_ram)
-                    --space.mmio_pages;
-            }
-        }
-        if (count) {
-            smp::shootdown(addresses, count, false,
-                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
-        }
+    constexpr size_t individual = 32; // Switch to one whole-space invalidation above this.
+    uintptr_t addresses[individual];
+    size_t count = 0;
+    for (auto cursor = address; cursor < region->end; cursor += memory::page_size) {
+        auto* entry = leaf(space, cursor);
+        const auto old = __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL);
+        if (!old)
+            continue;
+        if (!(old & borrowed))
+            debug::panic("user-vm", "unowned leaf in borrowed reservation");
+        if (count < individual)
+            addresses[count] = cursor;
+        ++count;
+        --space.page_count;
+        if (!region->backing->device_ram)
+            --space.mmio_pages;
     }
+    // The backing owner cannot release frames until this call returns, so all
+    // leaves can be unpublished before issuing one synchronous shootdown.
+    if (count > individual)
+        smp::shootdown(nullptr, 0, true, &space.active_cpus);
+    else if (count)
+        smp::shootdown(addresses, count, false, &space.active_cpus);
     space.regions.remove(address);
+    const auto bytes = region->end - region->begin;
+    release_region(region);
     if (kind == RegionKind::service) {
         --space.service_reservations;
-        space.service_bytes -= region->end - region->begin;
+        service_uncharge(space, bytes);
     }
-    release_region(region);
     ++space.generation;
     return true;
 }
@@ -2235,6 +2363,10 @@ uintptr_t reserve_service_mapping(Space& space, uint64_t physical, size_t bytes,
                             RegionKind::service);
 }
 
+size_t service_mapping_pages() {
+    return __atomic_load_n(&charged_service_pages, __ATOMIC_RELAXED);
+}
+
 bool activate_service_mapping(Space& space, uintptr_t address, void* owner, unsigned permissions) {
     return activate_borrowed(space, address, owner, RegionKind::service, permissions);
 }
@@ -2249,7 +2381,7 @@ bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64
 
     const auto bytes = region->end - address;
     const auto old_physical = region->backing->device_physical;
-    if (inert_physical > address_mask - bytes ||
+    if (inert_physical > address_mask || bytes - memory::page_size > address_mask - inert_physical ||
         (inert_physical < old_physical + bytes && old_physical < inert_physical + bytes))
         return false;
 
@@ -2269,17 +2401,11 @@ bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64
     region->backing->service_retired = true;
     --space.live_service_mappings;
     ++space.generation;
-    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    smp::shootdown(nullptr, 0, true, &space.active_cpus);
     return true;
 }
 
-bool prepare_service_mapping_close(Space& space, uintptr_t address, void* owner) {
-    Guard guard(space);
-    auto* region = space.regions.find(address);
-    if (!owner || !region || region->begin != address || region->kind != RegionKind::service ||
-        region->backing->device_owner != owner || region->backing->service_retired)
-        return false;
-    auto& backing = *region->backing;
+static bool prepare_closed_pages(Backing& backing) {
     if (backing.service_closed)
         return true;
     const auto count = backing.bytes / 4096;
@@ -2299,6 +2425,14 @@ bool prepare_service_mapping_close(Space& space, uintptr_t address, void* owner)
     return true;
 }
 
+bool prepare_service_mapping_close(Space& space, uintptr_t address, void* owner) {
+    Guard guard(space);
+    auto* region = space.regions.find(address);
+    return owner && region && region->begin == address && region->kind == RegionKind::service &&
+           region->backing->device_owner == owner && !region->backing->service_retired &&
+           prepare_closed_pages(*region->backing);
+}
+
 bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
     Guard guard(space);
     auto* region = space.regions.find(address);
@@ -2307,22 +2441,12 @@ bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
         region->backing->service_retired)
         return false;
 
-    // Preparation has no externally visible effects. The bounded reservation
-    // size makes this stack array independent of client-supplied request lengths.
-    uint64_t temporary[512];
+    // Private callers may prepare here. Exposed aliases prepay before
+    // publication, so coordinated withdrawal never needs to allocate.
+    if (!prepare_closed_pages(*region->backing))
+        return false;
     auto* closed = region->backing->service_closed;
-    const bool prepared = closed != nullptr;
-    if (!closed)
-        closed = temporary;
     const auto pages = (region->end - address) / 4096;
-    for (size_t i = 0; !prepared && i < pages; ++i) {
-        closed[i] = new_frame();
-        if (!closed[i]) {
-            while (i)
-                release_frame(closed[--i]);
-            return false;
-        }
-    }
     for (size_t i = 0; i < pages; ++i) {
         auto* entry = leaf(space, address + i * 4096);
         if (!entry || !(*entry & borrowed))
@@ -2334,16 +2458,14 @@ bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
     }
     // Prepared frame ownership has transferred to the PTEs. The metadata array
     // can disappear now; the pages remain until this VM's final destruction.
-    if (prepared) {
-        region->backing->service_closed = nullptr;
-        memory::deallocate(closed);
-    }
+    region->backing->service_closed = nullptr;
+    memory::deallocate(closed);
     region->backing->device_owner = nullptr;
     region->backing->device_physical = 0;
     region->backing->service_retired = true;
     --space.live_service_mappings;
     ++space.generation;
-    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    smp::shootdown(nullptr, 0, true, &space.active_cpus);
     return true;
 }
 
@@ -2577,83 +2699,120 @@ bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
 }
 
 namespace {
-struct SharedCharge {
-    uint32_t uid = 0;
-    unsigned objects = 0;
-    size_t pages = 0;
-} shared_charges[64];
-
 SpinLock shared_budget_lock;
-unsigned shared_objects;
+ObjectIndex shared_charges;
+size_t shared_objects;
 size_t shared_pages;
 
-bool charge_shared(uint32_t uid, size_t pages, unsigned object_limit) {
-    LockedIrq guard(shared_budget_lock);
-    if (shared_objects >= shared_limits::system_objects || pages > 16384 - shared_pages)
-        return false;
-    SharedCharge* empty = nullptr;
-    for (auto& charge : shared_charges) {
-        if (charge.objects && charge.uid == uid) {
-            if (charge.objects >= object_limit || pages > 4096 - charge.pages)
-                return false;
-            ++charge.objects;
-            charge.pages += pages;
-            ++shared_objects;
-            shared_pages += pages;
-            return true;
+// Reserve logical wired extents before publication. Account object storage too
+// so zero-length internal objects and tiny public objects still consume credit.
+constexpr size_t wired_object_pages =
+    (sizeof(SharedObject) + memory::page_size - 1) / memory::page_size;
+
+size_t wired_limit(tuning::Key key) {
+    const auto configured = tuning::get(key);
+    if (configured)
+        return configured;
+    // Keep most RAM available for the VM pager, cache and applications.
+    // Ordinary and signed callers share the same policy and per-UID budget.
+    const auto managed = memory::pages.managed_pages();
+    return managed / (key == tuning::wired_shm_system_limit ? 16 : 64);
+}
+
+bool wired_room(size_t pages, size_t used, tuning::Key key) {
+    const auto maximum = wired_limit(key);
+    return used <= maximum && pages <= maximum - used;
+}
+
+SharedCharge* charge_shared(uint32_t uid, size_t pages, long& error) {
+    SharedCharge* candidate = nullptr;
+    SharedCharge* result = nullptr;
+    for (;;) {
+        {
+            LockedIrq guard(shared_budget_lock);
+            error = -TU_ENFILE;
+            if (!wired_room(pages, shared_pages, tuning::wired_shm_system_limit) ||
+                !wired_room(pages, size_t(0), tuning::wired_shm_uid_limit))
+                break;
+            auto* node = shared_charges.find(uid);
+            auto* charge = node ? static_cast<SharedCharge*>(node->object) : candidate;
+            if (charge) {
+                if (!wired_room(pages, charge->pages, tuning::wired_shm_uid_limit))
+                    break;
+                if (!node) {
+                    if (!shared_charges.insert(charge->node, uid, charge))
+                        debug::panic("shared-vm", "duplicate UID charge");
+                    candidate = nullptr;
+                }
+                ++charge->objects;
+                charge->pages += pages;
+                ++shared_objects;
+                shared_pages += pages;
+                result = charge;
+                break;
+            }
         }
-        if (!charge.objects)
-            empty = &charge;
+        // Recheck after fallible allocation. Another creator may have
+        // installed the same UID while the accounting lock was released.
+        if (auto* storage = metadata(sizeof(SharedCharge)))
+            candidate = new (storage) SharedCharge{};
+        else {
+            error = -TU_ENOMEM;
+            break;
+        }
     }
-    if (!empty)
-        return false;
-    *empty = {uid, 1, pages};
-    ++shared_objects;
-    shared_pages += pages;
-    return true;
+    memory::deallocate(candidate);
+    return result;
 }
 
-void uncharge_shared(uint32_t uid, size_t pages) {
+void uncharge_shared(SharedCharge& charge, size_t pages) {
+    bool last;
+    {
+        LockedIrq guard(shared_budget_lock);
+        if (!charge.objects || !shared_objects || pages > charge.pages || pages > shared_pages)
+            debug::panic("shared-vm", "invalid wired reservation release");
+        last = !--charge.objects;
+        charge.pages -= pages;
+        --shared_objects;
+        shared_pages -= pages;
+        if (last && !shared_charges.remove(charge.node))
+            debug::panic("shared-vm", "missing UID charge");
+    }
+    if (last)
+        memory::deallocate(&charge);
+}
+
+}
+
+uint64_t wired_shared_usage(bool objects) {
     LockedIrq guard(shared_budget_lock);
-    for (auto& charge : shared_charges)
-        if (charge.objects && charge.uid == uid) {
-            --charge.objects;
-            charge.pages -= pages;
-            --shared_objects;
-            shared_pages -= pages;
-            return;
-        }
-    debug::panic("shared-vm", "missing object charge");
-}
+    return objects ? shared_objects : shared_pages;
 }
 
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit,
-                            bool pageable) {
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable) {
     error = -TU_EINVAL;
-    if (bytes > 4096 * 4096)
+    if (bytes > INT64_MAX)
         return nullptr;
-    const size_t pages = (bytes + 4095) / 4096;
-    error = -TU_ENFILE;
-    if (!charge_shared(uid, pages, object_limit))
-        return nullptr;
+    const size_t pages = (bytes + 4095) / 4096 + wired_object_pages;
+    SharedCharge* charge = nullptr;
+    if (!pageable) {
+        charge = charge_shared(uid, pages, error);
+        if (!charge)
+            return nullptr;
+    }
     error = -TU_ENOMEM;
-    auto* storage = memory::allocate(sizeof(SharedObject), alignof(SharedObject));
-    auto* frames = static_cast<owned::Page**>(metadata((pages ? pages : 1) * sizeof(owned::Page*)));
-    if (!storage || !frames) {
-        memory::deallocate(storage);
-        memory::deallocate(frames);
-        uncharge_shared(uid, pages);
+    auto* storage = metadata(sizeof(SharedObject), alignof(SharedObject));
+    if (!storage) {
+        if (charge)
+            uncharge_shared(*charge, pages);
         return nullptr;
     }
     auto& object = *new (storage) SharedObject{};
     static uint64_t next_identity;
     object.identity = __atomic_add_fetch(&next_identity, 1, __ATOMIC_RELAXED);
-    object.uid = uid;
+    object.charge = charge;
     object.bytes = bytes;
-    object.frames = frames;
     object.pageable = pageable;
-    for (size_t i = 0; i < pages; ++i)
-        frames[i] = 0;
     error = 0;
     return &object;
 }
@@ -2665,11 +2824,12 @@ void retain_shared(SharedObject& object) {
 void release_shared(SharedObject& object) {
     if (__atomic_sub_fetch(&object.references, 1u, __ATOMIC_ACQ_REL))
         return;
-    for (size_t i = 0; i < (object.bytes + 4095) / 4096; ++i)
-        if (object.frames[i])
-            owned::release(*object.frames[i]);
-    uncharge_shared(object.uid, (object.bytes + 4095) / 4096);
-    memory::deallocate(object.frames);
+    SharedPage* retired = nullptr;
+    for (auto& domain : object.domains)
+        domain.detach_from(0, retired);
+    release_shared_pages(retired);
+    if (object.charge)
+        uncharge_shared(*object.charge, (object.bytes + 4095) / 4096 + wired_object_pages);
     object.~SharedObject();
     memory::deallocate(&object);
 }
@@ -2684,17 +2844,23 @@ uint64_t shared_identity(const SharedObject& object) {
 
 bool initialize_shared(SharedObject& object, const void* source, size_t bytes) {
     // Only before publication: no file, mapping or futex can reach this object.
-    if (bytes > object.bytes || bytes > 4096 || object.frames[0])
+    auto& domain = object.domain(0);
+    if (!object.bytes || bytes > object.bytes || bytes > 4096 || domain.find(0))
+        return false;
+    auto* storage = metadata(sizeof(SharedPage));
+    if (!storage)
         return false;
     const auto frame = new_frame();
-    if (!frame)
+    if (!frame) {
+        memory::deallocate(storage);
         return false;
+    }
     copy(table(frame), source, bytes);
     auto descriptor = owned::reference(frame);
     owned::shared(*descriptor, object.pageable);
-    owned::retain(*descriptor);
-    object.frames[0] = descriptor.get();
-    owned::release(*descriptor); // Drop creation ref; shared classification permits PFN retirement.
+    auto* slot = new (storage) SharedPage{};
+    domain.insert(*slot, 0, *descriptor);
+    release_frame(frame); // Drop creation ref; shared classification permits PFN retirement.
     return true;
 }
 
@@ -2785,7 +2951,7 @@ void invalidate_shared_extent(Space& space, SharedObject& object, size_t first, 
             }
             if (count) {
                 smp::shootdown(addresses, count, false,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                               &space.active_cpus);
 #if TUNIX_SELF_TESTS
                 __atomic_add_fetch(&resize_shootdowns, uint64_t(1), __ATOMIC_RELAXED);
                 __atomic_add_fetch(&resize_leaf_removals, uint64_t(count), __ATOMIC_RELAXED);
@@ -2809,7 +2975,7 @@ void invalidate_shared_extent(Space& space, SharedObject& object, size_t first, 
 }
 
 long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit) {
-    if (bytes > 4096 * 4096)
+    if (bytes > INT64_MAX)
         return -TU_EFBIG;
     ObjectTransaction transaction(object);
     if (shared_seals(object) & TU_SHM_SEAL_WRITE)
@@ -2823,61 +2989,50 @@ long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit
         return -TU_EOVERFLOW;
     const size_t pages = (bytes + 4095) / 4096;
     const size_t previous_pages = (previous + 4095) / 4096;
-    auto* frames = static_cast<owned::Page**>(metadata((pages ? pages : 1) * sizeof(owned::Page*)));
-    if (!frames)
-        return -TU_ENOMEM;
     ExtentClosure closure(object); // Close new slot publication before boundary capture.
     const size_t boundary = bytes < previous ? bytes : previous;
     owned::Ref boundary_page;
     owned::Pin boundary_pin;
     if ((boundary & 4095) && boundary / 4096 < previous_pages) {
-        auto& domain = object.domains[(boundary / 4096) % 32].lock;
-        if (!domain.lock())
+        const auto index = boundary / 4096;
+        auto& domain = object.domain(index);
+        if (!domain.lock.lock())
             debug::panic("shared-vm", "resize without thread");
-        if (auto* page = object.frames[boundary / 4096]) {
-            owned::retain(*page);
-            boundary_page = owned::Ref(page);
+        if (auto* slot = domain.find(index)) {
+            owned::retain(*slot->page);
+            boundary_page = owned::Ref(slot->page);
         }
-        domain.unlock();
+        domain.lock.unlock();
         while (boundary_page && !boundary_pin) {
-            if (!vm::pager::restore(*boundary_page)) {
-                memory::deallocate(frames);
+            if (!vm::pager::restore(*boundary_page))
                 return -TU_ENOMEM;
-            }
             boundary_pin = owned::Pin(*boundary_page);
             if (!boundary_pin)
                 owned::wait(*boundary_page);
         }
     }
-    if (!closure.prepare()) {
-        memory::deallocate(frames);
+    if (!closure.prepare())
         return -TU_ENOMEM;
-    }
     // Growth reserves quota before the first destructive operation; shrink
     // returns quota only after the old extent has lost all accessible aliases.
-    if (pages > previous_pages) {
+    if (object.charge && pages > previous_pages) {
         bool charged = false;
         {
             LockedIrq budget(shared_budget_lock);
-            for (auto& charge : shared_charges) {
-                if (!charge.objects || charge.uid != object.uid)
-                    continue;
-                const auto growth = pages - previous_pages;
-                if (growth <= 4096 - charge.pages && growth <= 16384 - shared_pages) {
-                    charge.pages += growth;
-                    shared_pages += growth;
-                    charged = true;
-                }
-                break;
+            auto& charge = *object.charge;
+            const auto growth = pages - previous_pages;
+            if (wired_room(growth, charge.pages, tuning::wired_shm_uid_limit) &&
+                wired_room(growth, shared_pages, tuning::wired_shm_system_limit)) {
+                charge.pages += growth;
+                shared_pages += growth;
+                charged = true;
             }
         }
-        if (!charged) {
-            memory::deallocate(frames);
+        if (!charged)
             return -TU_ENOSPC;
-        }
     }
     // No fallible operation follows. Drain every captured space, even on aligned
-    // growth with no resident pages to remove, before touching the frame array.
+    // growth with no resident pages to remove, before publishing the extent.
     const size_t first = boundary & ~size_t(4095);
     const size_t end = bytes < previous    ? previous_pages * 4096
                        : (previous & 4095) ? previous_pages * 4096
@@ -2896,31 +3051,27 @@ long resize_shared(SharedObject& object, size_t bytes, vfs::FileSizeLimit* limit
         if (invalidated)
             futex_wake_invalidated();
     }
-    for (size_t i = 0; i < pages; ++i)
-        frames[i] = i < previous_pages ? object.frames[i] : 0;
-    if ((boundary & 4095) && frames[boundary / 4096]) {
+    if (boundary_pin) {
         auto* tail = reinterpret_cast<uint8_t*>(table(boundary_pin.physical()));
         for (size_t i = boundary & 4095; i < 4096; ++i)
             tail[i] = 0;
     }
-    auto* retired = object.frames;
-    object.frames = frames;
+    SharedPage* retired = nullptr;
+    if (pages < previous_pages) {
+        // Closing publication and draining each enrolled topology excludes
+        // lookups/installs here, including operation retries after DMA/copy.
+        for (auto& domain : object.domains)
+            domain.detach_from(pages, retired);
+    }
     // Extent publication is the successful resize linearization point. Barriers
     // reopen only after retired ownership and accounting have been reconciled.
     __atomic_add_fetch(&object.extent_generation, uint64_t(1), __ATOMIC_RELEASE);
     __atomic_store_n(&object.bytes, bytes, __ATOMIC_RELEASE);
-    for (size_t i = pages; i < previous_pages; ++i)
-        if (retired[i])
-            owned::release(*retired[i]);
-    memory::deallocate(retired);
-    if (pages < previous_pages) {
+    release_shared_pages(retired);
+    if (object.charge && pages < previous_pages) {
         LockedIrq budget(shared_budget_lock);
-        for (auto& charge : shared_charges)
-            if (charge.objects && charge.uid == object.uid) {
-                charge.pages -= previous_pages - pages;
-                shared_pages -= previous_pages - pages;
-                break;
-            }
+        object.charge->pages -= previous_pages - pages;
+        shared_pages -= previous_pages - pages;
     }
     return 0;
 }
@@ -3118,7 +3269,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
             }
             if (changed)
                 smp::shootdown(nullptr, 0, true,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                               &space.active_cpus);
             return result;
         });
         if (error)
@@ -3159,7 +3310,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                 // Removed frames stay pinned until every CPU acknowledges the PTE
                 // batch. Shared-write protection retains its ordinary mapping pins.
                 smp::shootdown(nullptr, 0, true,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                               &space.active_cpus);
                 unsigned resident_count = 0;
                 for (unsigned j = 0; j < retained; ++j) {
                     if (auto* page = owned::entry_page(retired[j])) {
@@ -3233,7 +3384,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                                     *entry = replacement | (*entry & ~address_mask);
                                     smp::shootdown(
                                         nullptr, 0, true,
-                                        __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                                        &space.active_cpus);
                                     unmap_frame(old, space, at);
                                 }
                                 auto* data =
@@ -3363,13 +3514,13 @@ long compress_owned_page(owned::Page& page, vm::compressed::Scratch& scratch, bo
                             owned::young(page, clock::now());
                             *entry &= ~accessed;
                             smp::shootdown(&address, 1, false,
-                                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                                           &space.active_cpus);
                             error = -TU_EAGAIN;
                         } else if (withdraw && resident) {
                             *entry = token;
                             __atomic_add_fetch(&space.paged_count, size_t(1), __ATOMIC_RELAXED);
                             smp::shootdown(&address, 1, false,
-                                           __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                                           &space.active_cpus);
                             __atomic_sub_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                         }
                     }
@@ -3748,16 +3899,6 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (permissions & ~allowed)
         return -TU_EACCES;
     Guard guard(space, false, false, SpaceWait::lock_policy);
-    SharedAttachment* slot = nullptr;
-    if (attachment) {
-        for (auto& entry : space.attachments)
-            if (!entry.context) {
-                slot = &entry;
-                break;
-            }
-        if (!slot)
-            return -TU_ENOMEM;
-    }
     auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
     if (!valid_range(address, bytes))
         address = space.hint;
@@ -3772,7 +3913,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
     if (!region)
         return -TU_ENOMEM;
     bool retry = false;
-    if (!prepare_mapping(*region, &object, &space, &retry)) {
+    if (!prepare_mapping(*region, &object, space, &retry)) {
         release_region(region);
         resizing = retry;
         return retry ? -TU_EAGAIN : -TU_ENOMEM;
@@ -3784,8 +3925,8 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
         if (shared_seals(object) & TU_SHM_SEAL_WRITE)
             allowed &= ~write;
         const auto extent = (object.bytes + 4095) & ~size_t(4095);
-        const bool in_range = beyond_eof ? offset <= 4096 * 4096 && bytes <= 4096 * 4096 - offset
-                                         : offset <= extent && bytes <= extent - offset;
+        const size_t maximum = beyond_eof ? size_t(INT64_MAX) + 1 : extent;
+        const bool in_range = offset <= maximum && bytes <= maximum - offset;
         if (!in_range)
             mapping_error = -TU_EINVAL;
         permitted = !(permissions & ~allowed) && in_range;
@@ -3802,18 +3943,26 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
         release_region(region);
         return mapping_error;
     }
+    AttachedShared* entry = nullptr;
+    if (attachment) {
+        auto* storage = metadata(sizeof(AttachedShared));
+        if (!storage) {
+            release_region(region);
+            return -TU_ENOMEM;
+        }
+        entry = new (storage) AttachedShared{{}, *attachment};
+        entry->value.address = chosen;
+        entry->value.bytes = bytes;
+    }
     region->offset = offset;
     if (!publication.reserve(*region)) {
+        memory::deallocate(entry);
         release_region(region);
         return -TU_EAGAIN;
     }
     insert_region(space, *region);
-    if (attachment) {
-        *slot = *attachment;
-        slot->address = chosen;
-        slot->bytes = bytes;
-        slot->retain(slot->context);
-    }
+    if (entry)
+        publish_attachment(space, *entry);
     ++space.generation;
     space.hint = chosen + bytes < top ? chosen + bytes : bottom;
     return long(chosen);
@@ -3962,12 +4111,8 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
 static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool shadow) {
     // SysV attachment metadata owns a complete reserved extent. Reject partial
     // removal rather than later detaching unrelated mappings placed in holes.
-    for (const auto& attachment : space.attachments)
-        if (attachment.context && address < attachment.address + attachment.bytes &&
-            attachment.address < address + bytes &&
-            (address > attachment.address ||
-             address + bytes < attachment.address + attachment.bytes))
-            return false;
+    if (splits_attachment(space, address, address + bytes))
+        return false;
     for (auto* region = space.regions.first_overlap(address, address + bytes);
          region && region->begin < address + bytes;
          region = space.regions.lower_bound(region->end)) {
@@ -4017,7 +4162,7 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
             }
             if (count) {
                 smp::shootdown(addresses, count, false,
-                               __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+                               &space.active_cpus);
             }
             for (size_t i = 0; i < count; ++i) {
                 unmap_frame(frames[i], space, addresses[i]);
@@ -4036,13 +4181,11 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
             space.locked_bytes -= region->end - region->begin;
         release_region(region);
     }
-    for (auto& attachment : space.attachments)
-        if (attachment.context && address <= attachment.address &&
-            address + bytes >= attachment.address + attachment.bytes) {
-            const auto removed = attachment;
-            attachment = {};
-            removed.release(removed.context);
-        }
+    while (auto* node = space.attachments.lower_bound(address + 1)) {
+        if (node->key > address + bytes)
+            break;
+        retire_attachment(space, *static_cast<AttachedShared*>(node->object));
+    }
 
     ++space.generation;
     return true;
@@ -4113,12 +4256,8 @@ long unmap_checked(Space& space, uintptr_t address, size_t bytes) {
     if (!page_range(address, bytes))
         return -TU_EINVAL;
     Guard guard(space, false, false, SpaceWait::publication);
-    for (const auto& attachment : space.attachments)
-        if (attachment.context && address < attachment.address + attachment.bytes &&
-            attachment.address < address + bytes &&
-            (address > attachment.address ||
-             address + bytes < attachment.address + attachment.bytes))
-            return -TU_EINVAL;
+    if (splits_attachment(space, address, address + bytes))
+        return -TU_EINVAL;
     return unmap_locked(space, address, bytes, false) ? 0 : -TU_ENOMEM;
 }
 
@@ -4138,9 +4277,12 @@ bool unmap_shared_if(Space& space, uintptr_t address, size_t bytes, uint64_t ide
 
 long detach_shared(Space& space, uintptr_t address) {
     Guard guard(space);
-    for (const auto& attachment : space.attachments)
-        if (attachment.context && attachment.address == address)
-            return unmap_locked(space, address, attachment.bytes, false) ? 0 : -TU_ENOMEM;
+    auto* node = space.attachments.lower_bound(static_cast<unsigned __int128>(address) + 1);
+    if (node) {
+        const auto& value = static_cast<AttachedShared*>(node->object)->value;
+        if (value.address == address)
+            return unmap_locked(space, address, value.bytes, false) ? 0 : -TU_ENOMEM;
+    }
     return -TU_EINVAL;
 }
 
@@ -4273,7 +4415,7 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
             value &= ~(writable | cow);
         __atomic_store_n(entry, value, __ATOMIC_RELEASE);
     }
-    smp::shootdown(nullptr, 0, true, __atomic_load_n(&space.active_cpus, __ATOMIC_ACQUIRE));
+    smp::shootdown(nullptr, 0, true, &space.active_cpus);
     coalesce(space, address, address + bytes);
     ++space.generation;
     return 0;
@@ -4299,21 +4441,30 @@ bool install_clock_page(Space& space) {
     Guard guard(space);
     if (space.clock_page)
         return false;
-    const auto address = space.regions.find_gap(space.hint, top, 4096);
+    const size_t bytes = 4096 + clock::user_page().extra_floor_bytes;
+    const auto address = space.regions.find_gap(space.hint, top, bytes);
     if (!address)
         return false;
-    auto* region = new_region(address, address + 4096, read);
+    auto* region = new_region(address, address + bytes, read);
     if (!region)
         return false;
-    auto* entry = leaf(space, address, true);
-    if (!entry || *entry) {
-        release_region(region);
-        return false;
+    // Prepare all page tables before publishing any borrowed frame. Fork and
+    // teardown retain their ordinary protected kernel-page region semantics.
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        auto* entry = leaf(space, address + offset, true);
+        if (!entry || *entry) {
+            release_region(region);
+            return false;
+        }
     }
     region->kind = RegionKind::kernel_page;
-    *entry = mapping.physical.value | present | user | borrowed | nx;
+    for (size_t offset = 0; offset < bytes; offset += 4096) {
+        const auto physical = offset ? clock::extra_floors_physical() + offset - 4096
+                                     : mapping.physical.value;
+        *leaf(space, address + offset, false) = physical | present | user | borrowed | nx;
+    }
     insert_region(space, *region);
-    ++space.page_count;
+    space.page_count += bytes / 4096;
     space.clock_page = address;
     ++space.generation;
     return true;
@@ -4810,6 +4961,7 @@ bool service_mapping_self_test() {
     }
     if (writable_child)
         release_space(*writable_child);
+    const auto fork_charge = service_mapping_pages();
     for (size_t budget = 0; budget < 8; ++budget) {
         frame_budget = budget;
         auto* attempt = fork_space(*space);
@@ -4817,7 +4969,7 @@ bool service_mapping_self_test() {
         if (attempt)
             release_space(*attempt);
         ok = ok && root_mapping(space->root, shared) && space->live_service_mappings == 1 &&
-             table(physical)[0] == 0x12345678;
+             table(physical)[0] == 0x12345678 && service_mapping_pages() == fork_charge;
     }
     frame_budget = 0;
     const bool failed_close = close_service_mapping(*space, shared, &owner);
@@ -4844,27 +4996,106 @@ bool service_mapping_self_test() {
     frame_budget = metadata_budget = SIZE_MAX;
     ok = ok && prepared_close && !space->live_service_mappings;
 
-    // Exercise production quota admission without allocating thousands of inert
-    // pages just to reach each boundary. This space has no published CPU owner.
-    const auto saved_regions = space->service_reservations;
-    const auto saved_bytes = space->service_bytes;
-    space->service_reservations = service_region_limit;
-    ok = ok && !reserve_service_mapping(*space, physical, 4096, &owner);
-    space->service_reservations = saved_regions;
-    space->service_bytes = service_byte_limit;
-    ok = ok && !reserve_service_mapping(*space, physical, 4096, &owner);
-    space->service_bytes = service_byte_limit - 4096;
-    const auto boundary = reserve_service_mapping(*space, physical, 4096, &owner);
-    ok = ok && boundary && space->service_bytes == service_byte_limit &&
-         !reserve_service_mapping(*space, physical, 4096, &owner) &&
-         revoke_service_mapping(*space, boundary, &owner) &&
-         space->service_bytes == service_byte_limit - 4096 &&
-         space->service_reservations == saved_regions;
-    space->service_bytes = saved_bytes;
-
     release_space(*space);
     release_frame(physical);
     release_frame(inert);
+    return ok;
+}
+
+bool service_mapping_capacity_self_test() {
+    constexpr size_t page = memory::page_size;
+    constexpr size_t large_pages = 513;
+    constexpr size_t reservations = 8200;
+    const auto initial = service_mapping_pages();
+    const auto system_limit = service_limit(tuning::service_mapping_system_limit);
+    const auto space_limit = service_limit(tuning::service_mapping_space_limit);
+    const auto available = initial <= system_limit ? system_limit - initial : 0;
+    const bool large_test = large_pages <= available && large_pages <= space_limit;
+    const size_t backing_pages = large_test ? large_pages : 2;
+    auto* space = create_space();
+    const auto physical = memory::pages.allocate(backing_pages);
+    if (!space || !physical) {
+        if (space)
+            release_space(*space);
+        if (physical)
+            memory::pages.release(physical, backing_pages);
+        return false;
+    }
+
+    auto set_limit = [](const char* name, size_t value) {
+        tunix_sysctl_request request{};
+        request.operation = TU_SYSCTL_WRITE;
+        request.version = TUNIX_SYSCTL_VERSION;
+        request.bytes = sizeof(request);
+        request.value = value;
+        for (size_t i = 0; name[i]; ++i)
+            request.name[i] = name[i];
+        return !tuning::control(request);
+    };
+    constexpr auto local = "vm.service_mapping_space_limit";
+    constexpr auto global = "vm.service_mapping_system_limit";
+    const auto saved_local = tuning::get(tuning::service_mapping_space_limit);
+    const auto saved_global = tuning::get(tuning::service_mapping_system_limit);
+    int owner = 0;
+    const auto limit_test = set_limit(local, 2) && set_limit(global, initial + 2);
+    frame_budget = 1; // Fail after the charge and part of the page-table preparation.
+    const auto allocation_failure = reserve_service_mapping(*space, physical, 2 * page, &owner);
+    frame_budget = SIZE_MAX;
+    const bool rolled_back = !allocation_failure && service_mapping_pages() == initial &&
+                             !space->service_reservations && !space->service_bytes;
+    const auto address = reserve_service_mapping(*space, physical, 2 * page, &owner);
+    bool ok = limit_test && rolled_back && address && service_mapping_pages() == initial + 2 &&
+              !reserve_service_mapping(*space, physical, page, &owner) &&
+              activate_service_mapping(*space, address, &owner, read);
+    auto* refused = fork_space(*space);
+    ok = ok && !refused && service_mapping_pages() == initial + 2;
+    if (refused)
+        release_space(*refused);
+    const bool tuned_global = set_limit(global, initial + 4);
+    const bool tuned_local = set_limit(local, 1);
+    auto* child = fork_space(*space);
+    ok = ok && tuned_global && tuned_local && child && child->service_bytes == 2 * page &&
+         service_mapping_pages() == initial + 4 &&
+         !reserve_service_mapping(*child, physical, page, &owner);
+    if (child)
+        release_space(*child);
+    ok = ok && service_mapping_pages() == initial + 2 &&
+         revoke_service_mapping(*space, address, &owner) && service_mapping_pages() == initial;
+    const bool restored_local = set_limit(local, saved_local);
+    const bool restored_global = set_limit(global, saved_global);
+    ok = ok && restored_local && restored_global;
+
+    if (ok && large_test) {
+        const auto large = reserve_service_mapping(*space, physical, large_pages * page, &owner);
+        ok = large && activate_service_mapping(*space, large, &owner, read) &&
+             close_service_mapping(*space, large, &owner) &&
+             service_mapping_pages() == initial + large_pages;
+        const auto last = large ? root_mapping(space->root, large + (large_pages - 1) * page) : 0;
+        ok = ok && (last & present) && !(last & borrowed) && !table(last & address_mask)[0];
+        const auto device = reserve_device(*space, physical, large_pages * page,
+                                           memory::Cache::write_back, &owner, true);
+        ok = ok && device && activate_device(*space, device, &owner) &&
+             revoke_device(*space, device, &owner) &&
+             service_mapping_pages() == initial + large_pages;
+    }
+
+    // Reserve aliases of the same trusted backing to test topology growth
+    // without allocating nearly 100 MiB of unused live data in every boot.
+    const auto sample_pages = large_pages + 3 * reservations;
+    const bool room = sample_pages <= available && sample_pages <= space_limit;
+    if (ok && room) {
+        size_t count = 0;
+        while (count < reservations && reserve_service_mapping(*space, physical, 3 * page, &owner))
+            ++count;
+        ok = count == reservations && space->service_reservations == reservations + 1 &&
+             space->service_bytes == sample_pages * page &&
+             service_mapping_pages() == initial + sample_pages;
+    }
+    release_space(*space);
+    memory::pages.release(physical, backing_pages);
+    ok = ok && service_mapping_pages() == initial;
+    if (ok && room)
+        console::printf("user-vm: service mappings exceeded 8192 regions and 64 MiB; charge reclaimed\n");
     return ok;
 }
 
@@ -4885,8 +5116,8 @@ bool isolation_self_test() {
     for (unsigned i = 0; i < smp::online_count(); ++i) {
         auto& cpu = x86::cpu_at({i});
         ok = ok && !root_mapping(space->user_root, uintptr_t(&cpu.user_space)) &&
-             !root_mapping(space->user_root, uintptr_t(cpu.entry.guard)) &&
-             !root_mapping(space->user_root, uintptr_t(cpu.emergency[0].guard));
+             !root_mapping(space->user_root, cpu.entry.guard()) &&
+             !root_mapping(space->user_root, cpu.emergency[0].guard());
     }
     release_space(*space);
     return ok;
@@ -4995,6 +5226,52 @@ bool demand_self_test() {
     return true;
 }
 
+bool shared_uid_accounting_self_test() {
+    constexpr uint32_t first_uid = 10000;
+    SharedObject* objects[96]{};
+    long error = 0;
+    size_t before_accounts, before_pages;
+    size_t before_objects;
+    {
+        LockedIrq guard(shared_budget_lock);
+        before_accounts = shared_charges.count();
+        before_pages = shared_pages;
+        before_objects = shared_objects;
+    }
+    // Fail both before an account exists and after its reservation is made.
+    bool ok = true;
+    for (size_t budget = 0; budget < 2; ++budget) {
+        metadata_budget = budget;
+        auto* failed = create_shared(4096, first_uid, error);
+        metadata_budget = SIZE_MAX;
+        ok &= !failed && error == -TU_ENOMEM;
+        if (failed)
+            release_shared(*failed);
+    }
+    for (uint32_t i = 0; ok && i < sizeof(objects) / sizeof(objects[0]); ++i) {
+        objects[i] = create_shared(4096, first_uid + i, error);
+        ok = objects[i] && !error;
+    }
+    // A second reservation shares the account and keeps it alive on release
+    // of the first object. Growth and shrink update that same account.
+    auto* second = create_shared(4096, first_uid, error);
+    ok &= second && objects[0] && second->charge == objects[0]->charge;
+    if (second) {
+        if (objects[0]) {
+            release_shared(*objects[0]);
+            objects[0] = nullptr;
+        }
+        ok &= !resize_shared(*second, 8192) && !resize_shared(*second, 0);
+        release_shared(*second);
+    }
+    for (auto* object : objects)
+        if (object)
+            release_shared(*object);
+    LockedIrq guard(shared_budget_lock);
+    return ok && shared_charges.count() == before_accounts && shared_pages == before_pages &&
+           shared_objects == before_objects;
+}
+
 bool shared_resize_transaction_self_test() {
     long error;
     auto* object = create_shared(12288, 0, error);
@@ -5010,8 +5287,8 @@ bool shared_resize_transaction_self_test() {
         map_shared(*space, 0, 32768, read | write, *object, 0, read | write, nullptr, true);
     uint64_t value = 0xfeed1234;
     bool ok = address > 0 && copy_to(*space, uintptr_t(address) + 8192, &value, sizeof(value));
-    for (size_t budget = 0; ok && budget < 2; ++budget) {
-        metadata_budget = budget;
+    if (ok) {
+        metadata_budget = 0;
         const auto result = resize_shared(*object, 4096);
         metadata_budget = SIZE_MAX;
         uint64_t observed = 0;
@@ -5020,7 +5297,8 @@ bool shared_resize_transaction_self_test() {
              copy_from(*space, &observed, uintptr_t(address) + 8192, sizeof(observed)) &&
              observed == value;
     }
-    auto* quota = create_shared(4096 * 4096 - 12288, 0, error);
+    const auto available = wired_limit(tuning::wired_shm_uid_limit) - object->charge->pages;
+    auto* quota = create_shared((available - wired_object_pages) * 4096, 0, error);
     ok = ok && quota && resize_shared(*object, 16384) == -TU_ENOSPC &&
          shared_size(*object) == 12288 && !object->resizing && !space->resize_blocks;
     if (quota)
@@ -5094,13 +5372,13 @@ bool shared_mapping_index_self_test() {
         return false;
     }
     const auto address = map_shared(*space, 0, 3 * 4096, read | write, *object, 0, read | write);
-    bool ok = address > 0 && object->mapping_records == 1 && object->mappings &&
-              object->mappings->mapping_space == space;
+    bool ok = address > 0 && object->mapping_records == 1 &&
+              object->spaces.find(uintptr_t(space));
     if (ok) {
         bool pinned;
         {
             LockedIrq guard(object->seal_lock);
-            pinned = try_retain_mapped_space(*object->mappings->mapping_space);
+            pinned = try_retain_mapped_space(*space);
         }
         ok = pinned && space->references == 2;
         if (pinned)
@@ -5134,7 +5412,7 @@ bool shared_mapping_index_self_test() {
              object->mapping_records == 1;
     }
     release_space(*space);
-    ok = ok && !object->mapping_records && !object->mappings;
+    ok = ok && !object->mapping_records && !object->spaces.count();
     release_shared(*object);
     return ok;
 }
@@ -5164,9 +5442,9 @@ bool shared_alias_pin_self_test() {
     if (ok) {
         ok = unmap(*space, uintptr_t(address), 4096);
         if (ok) {
-            const auto retired = object->frames[0];
-            object->frames[0] = 0;
-            owned::release(*retired);
+            SharedPage* retired = nullptr;
+            object->domain(0).detach_from(0, retired);
+            release_shared_pages(retired);
             ok = load_futex_word(narrow, observed) && observed == uint32_t(expected) &&
                  load_futex_word(wide, observed) && observed == expected && object->futex_pins == 2;
             // Reuse the object offset with a new zero-filled frame, while the
@@ -5589,10 +5867,12 @@ bool memory_self_test() {
         {"source_fault_revalidation_self_test", source_fault_revalidation_self_test},
         {"isolation_self_test", isolation_self_test},
         {"service_mapping_self_test", service_mapping_self_test},
+        {"service_mapping_capacity_self_test", service_mapping_capacity_self_test},
         {"resident_mapping_self_test", resident_mapping_self_test},
         {"shared_alias_pin_self_test", shared_alias_pin_self_test},
         {"shared_mapping_index_self_test", shared_mapping_index_self_test},
         {"shared_fault_result_self_test", shared_fault_result_self_test},
+        {"shared_uid_accounting_self_test", shared_uid_accounting_self_test},
         {"shared_resize_transaction_self_test", shared_resize_transaction_self_test},
     };
 

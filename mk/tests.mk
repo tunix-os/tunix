@@ -32,6 +32,8 @@ test-userspace test-user-irqs:
 	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: pthread mutex ceilings and robust owner recovery passed') \
 	  $(if $(filter eevdf,$(SCHED_POLICY)),--require 'userspace: transitive pthread priority inheritance and withdrawal passed') \
 	  $(if $(and $(filter eevdf,$(SCHED_POLICY)),$(filter-out 1,$(USER_TEST_CPUS))),--require 'scheduler: realtime affinity queue handoff passed') \
+	  --require 'vfs: variable descriptor reservation, rollback and commit passed' \
+	  --require 'user-vm: service mappings exceeded 8192 regions and 64 MiB; charge reclaimed' \
 	  --require 'tunix: userspace process and IRQ tests passed' \
 	  --require 'userspace: waitid selectors, job events and transactional WNOWAIT passed' \
 	  --require 'userspace: deferred cancellation, cleanup, join, mask and pipe I/O passed' \
@@ -51,8 +53,11 @@ test-userspace test-user-irqs:
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
-	  --require 'vfs: namespace cloning, identity remap, retained quotas and rollback passed' \
+	  --require 'vfs: namespace cloning, identity remap, retained growth and rollback passed' \
 	  --require 'vfs: shared/slave direction, atomic fanout, quotas and master retirement passed' \
+	  --require 'vfs: attach and detach propagated across 96 namespaces' \
+	  --require 'vfs: 2100 live propagation groups, clone and retirement passed' \
+	  --require 'vfs: cloned and listed 98 attachments with atomic mount quota rollback' \
 	  --require 'vfs: local walk leases permit peer publication and exclude backing rename passed' \
 	  --require 'servicefs: scoped private clones, provider retirement and stale replacement passed' \
 	  --require 'vfs: cache identity, dirty versions, metadata reserve and failed-flush retention passed' \
@@ -61,10 +66,12 @@ test-userspace test-user-irqs:
 	  --require 'vfs: detached write snapshots, redirty versions and refused admission passed' \
 	  --require 'vfs: bounded reclaim lookahead preserves aging and groups cold neighbors passed' \
 	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \
+	  --require 'pty: 320 live pairs, status page growth, tunable admission and retirement passed' \
 	  --require 'userspace: controlling terminal/foreground authority/lifetime passed' \
 	  --require 'userspace: thread affinity identity, authority, inheritance and placement passed' \
 	  --require 'userspace: filesystem context thread/fork/exec ownership passed' \
 	  --require 'userspace: mount namespace handles, switching, inheritance and helper retirement passed' \
+	  --require 'userspace: mount namespace effective-UID quotas passed' \
 	  --require 'userspace: checked copies/boundaries/COW/fork/exec/signals/protection passed' \
 	  --require 'userspace: terminal service authority/hangup/restart passed' \
 	  --require 'userspace: direct terminal writes/fork/rights/foreground/CLONE_VM passed' \
@@ -264,11 +271,11 @@ test-platform: disk
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --machine pc,hpet=off --cpus 4 --cpu "$(KVM_TEST_CPU)" --memory 5G
 	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(DISK_IMAGE)" --topology 6,sockets=2,cores=3,threads=1
 
-$(BUILD_DIR)/tests/acpi_test: tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/acpi.hpp kernel/include/kernel/memory.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_contract.hpp
+$(BUILD_DIR)/tests/acpi_test: tests/acpi_test.cpp tests/hardware_heap.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/acpi.hpp kernel/include/kernel/memory.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/acpi_test.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
+	  tests/acpi_test.cpp tests/hardware_heap.cpp kernel/firmware/acpi.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
 
 $(BUILD_DIR)/tests/deferred_test: tests/deferred_test.cpp kernel/irq/deferred.cpp kernel/include/kernel/deferred.hpp
 	@mkdir -p "$(@D)"
@@ -564,16 +571,16 @@ test-shared-scheduler: $(BUILD_DIR)/tests/shared_rates_test $(BUILD_DIR)/tests/s
 	$(BUILD_DIR)/tests/shared_rates_test
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/shared_rates_oracle_test.py "$(BUILD_DIR)/tests/shared_rates_test"
 
-$(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/task_mask.hpp
+$(BUILD_DIR)/tests/shared_rates_test: tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/owned_array.hpp tests/hardware_heap.cpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
-	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp -o "$@"
+	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_rates_test.cpp kernel/proc/shared_rates.cpp tests/hardware_heap.cpp -o "$@"
 
 
-$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/task_mask.hpp
+$(BUILD_DIR)/tests/shared_policy_test: tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp kernel/include/kernel/shared_policy.hpp kernel/include/kernel/shared_rates.hpp kernel/include/kernel/owned_array.hpp tests/hardware_heap.cpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
-	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp -o "$@"
+	  -fsanitize=address,undefined -fno-sanitize-recover=all tests/shared_policy_test.cpp kernel/proc/shared_policy.cpp kernel/proc/shared_rates.cpp tests/hardware_heap.cpp -o "$@"
 
 .PHONY: test-scheduler-placement
 test: test-scheduler-placement
@@ -632,7 +639,7 @@ $(BUILD_DIR)/tests/device_contract_test: tests/device_contract_test.cpp kernel/d
 
 .PHONY: test-device-admission
 test: test-device-admission
-DEVICE_ADMISSION_SOURCES := tests/device_admission_test.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+DEVICE_ADMISSION_SOURCES := tests/device_admission_test.cpp tests/hardware_heap.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
 test-device-admission: $(BUILD_DIR)/tests/device_admission_test $(BUILD_DIR)/kernel/device/admission.o
 	$(BUILD_DIR)/tests/device_admission_test
 
@@ -722,7 +729,7 @@ test: test-object-index
 test-object-index: $(BUILD_DIR)/tests/object_index_test
 	$(BUILD_DIR)/tests/object_index_test
 
-$(BUILD_DIR)/tests/object_index_test: tests/object_index_test.cpp kernel/include/kernel/object_index.hpp
+$(BUILD_DIR)/tests/object_index_test: tests/object_index_test.cpp kernel/include/kernel/object_index.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all "$<" -o "$@"
@@ -833,11 +840,11 @@ test-service-benchmark-runner:
 test: test-pci
 test-pci: $(BUILD_DIR)/tests/pci_test
 	$(BUILD_DIR)/tests/pci_test
-$(BUILD_DIR)/tests/pci_test: tests/pci_test.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/acpi.hpp kernel/include/kernel/device_contract.hpp
+$(BUILD_DIR)/tests/pci_test: tests/pci_test.cpp tests/hardware_heap.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/acpi.hpp kernel/include/kernel/device_contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/pci_test.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
+	  tests/pci_test.cpp tests/hardware_heap.cpp kernel/pci/discovery.cpp kernel/firmware/io_tables.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-pci-discovery test-pci-discovery-uefi test-pci-legacy
 test-pci-discovery: check-qemu
@@ -863,11 +870,11 @@ test-pci-pc-uefi: check-qemu
 test: test-acpi-resources
 test-acpi-resources: $(BUILD_DIR)/tests/acpi_resources_test
 	$(BUILD_DIR)/tests/acpi_resources_test
-$(BUILD_DIR)/tests/acpi_resources_test: tests/acpi_resources_test.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp kernel/include/kernel/acpi_namespace.hpp kernel/include/kernel/acpi_resources.hpp kernel/include/kernel/device_contract.hpp third_party/uacpi/include/uacpi/resources.h
+$(BUILD_DIR)/tests/acpi_resources_test: tests/acpi_resources_test.cpp tests/hardware_heap.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp kernel/include/kernel/acpi_namespace.hpp kernel/include/kernel/acpi_resources.hpp kernel/include/kernel/device_contract.hpp third_party/uacpi/include/uacpi/resources.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/uacpi/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/acpi_resources_test.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp -o "$@"
+	  tests/acpi_resources_test.cpp tests/hardware_heap.cpp kernel/firmware/root_resources.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-acpi-namespace test-acpi-namespace-uefi
 test-acpi-namespace: check-qemu
@@ -883,21 +890,21 @@ test-acpi-namespace-uefi: check-qemu
 test: test-device-resources
 test-device-resources: $(BUILD_DIR)/tests/device_resources_test
 	$(BUILD_DIR)/tests/device_resources_test
-$(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp kernel/include/kernel/acpi_event_budget.hpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/device_resources.hpp kernel/include/kernel/device_ownership.hpp kernel/include/kernel/device_contract.hpp
+$(BUILD_DIR)/tests/device_resources_test: tests/device_resources_test.cpp tests/hardware_heap.cpp kernel/include/kernel/acpi_event_budget.hpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/device_resources.hpp kernel/include/kernel/device_ownership.hpp kernel/include/kernel/device_contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/device_resources_test.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
+	  tests/device_resources_test.cpp tests/hardware_heap.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-pci-resources
 test: test-pci-resources
 test-pci-resources: $(BUILD_DIR)/tests/pci_resources_test
 	$(BUILD_DIR)/tests/pci_resources_test
-$(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resources.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/pci_acquisition.hpp kernel/include/kernel/pci_catalog.hpp
+$(BUILD_DIR)/tests/pci_resources_test: tests/pci_resources_test.cpp tests/hardware_heap.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resources.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/pci_acquisition.hpp kernel/include/kernel/pci_catalog.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/pci_resources_test.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp -o "$@"
+	  tests/pci_resources_test.cpp tests/hardware_heap.cpp kernel/pci/acquisition.cpp kernel/pci/catalog.cpp kernel/pci/resources.cpp kernel/pci/discovery.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-pci-acquisition test-pci-acquisition-uefi
 test-pci-acquisition: check-qemu
@@ -913,11 +920,11 @@ IOMMU_TEST_INTEL_AW_BITS ?= 39
 test: test-iommu-scope
 test-iommu-scope: $(BUILD_DIR)/tests/iommu_scope_test
 	$(BUILD_DIR)/tests/iommu_scope_test
-$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_event.hpp kernel/include/kernel/iommu_queue.hpp
+$(BUILD_DIR)/tests/iommu_scope_test: tests/iommu_scope_test.cpp tests/hardware_heap.cpp kernel/iommu/scope.cpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci.hpp kernel/include/kernel/io_firmware.hpp kernel/include/kernel/device_event.hpp kernel/include/kernel/iommu_queue.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/iommu_scope_test.cpp kernel/iommu/scope.cpp -o "$@"
+	  tests/iommu_scope_test.cpp tests/hardware_heap.cpp kernel/iommu/scope.cpp -o "$@"
 test-iommu: check-qemu
 	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/iommu" ACPI_NAMESPACE=1 PCI_DISCOVERY=ecam PCI_RESOURCES=1 IOMMU_LAB=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/iommu_test.py --intel-aw-bits "$(IOMMU_TEST_INTEL_AW_BITS)" $(if $(filter 1,$(ACPI_HARDWARE)),--require-acpi-runtime) --vendor "$(IOMMU_TEST_VENDOR)" --disk "$(BUILD_DIR)/iommu/images/tunix.img" --output "$(BUILD_DIR)/iommu/results"
@@ -1047,25 +1054,25 @@ test-acpi-storm-uefi: check-qemu
 test: test-pci-catalog
 test-pci-catalog: $(BUILD_DIR)/tests/pci_catalog_test
 	$<
-$(BUILD_DIR)/tests/pci_catalog_test: tests/pci_catalog_test.cpp kernel/pci/catalog.cpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/pci_catalog_test: tests/pci_catalog_test.cpp tests/hardware_heap.cpp kernel/pci/catalog.cpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_catalog_test.cpp kernel/pci/catalog.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_catalog_test.cpp tests/hardware_heap.cpp kernel/pci/catalog.cpp -o "$@"
 
 .PHONY: test-pci-resource-plan
 test: test-pci-resource-plan
 test-pci-resource-plan: $(BUILD_DIR)/tests/pci_resource_plan_test
 	$<
-$(BUILD_DIR)/tests/pci_resource_plan_test: tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resource_plan.hpp kernel/include/kernel/device_resources.hpp
+$(BUILD_DIR)/tests/pci_resource_plan_test: tests/pci_resource_plan_test.cpp tests/hardware_heap.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp kernel/include/kernel/pci_resource_plan.hpp kernel/include/kernel/device_resources.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_resource_plan_test.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/pci_resource_plan_test.cpp tests/hardware_heap.cpp kernel/pci/resource_plan.cpp kernel/device/resources.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-iommu-takeover
 test: test-iommu-takeover
 test-iommu-takeover: $(BUILD_DIR)/tests/iommu_takeover_test
 	$<
-$(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp kernel/include/kernel/amd_iommu_control.hpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
+$(BUILD_DIR)/tests/iommu_takeover_test: tests/iommu_takeover_test.cpp tests/hardware_heap.cpp kernel/include/kernel/amd_iommu_control.hpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp kernel/include/kernel/iommu_takeover.hpp kernel/include/kernel/iommu_scope.hpp kernel/include/kernel/pci_catalog.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/iommu_takeover_test.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -fsanitize=address,undefined -fno-sanitize-recover=all tests/iommu_takeover_test.cpp tests/hardware_heap.cpp kernel/iommu/takeover.cpp kernel/iommu/scope.cpp kernel/pci/catalog.cpp -o "$@"
 
 .PHONY: test-device-multi-unit test-device-multi-unit-uefi test-device-multi-queue test-device-multi-queue-uefi test-device-multi-overflow test-device-multi-overflow-uefi
 test-device-multi-unit: test-device-userspace
@@ -1093,7 +1100,7 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_signing_test.py --verifier "$(BUILD_DIR)/tests/service_image_test" --work "$(BUILD_DIR)/tests/service-signing"
 test: test-service-signing
 
-SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp tests/hardware_heap.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
 $(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
@@ -1103,7 +1110,7 @@ test-service-policy: $(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/kernel/
 	$(BUILD_DIR)/tests/service_policy_test
 test: test-service-policy
 
-SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
+SERVICE_INSTANCE_SOURCES := tests/service_instance_test.cpp tests/hardware_heap.cpp kernel/security/service_instance.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
 $(BUILD_DIR)/tests/service_instance_test: $(SERVICE_INSTANCE_SOURCES) kernel/include/kernel/service_instance.hpp kernel/include/kernel/service_device_identity.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
@@ -1194,9 +1201,9 @@ $(BUILD_DIR)/tests/acpi_ec_test: tests/acpi_ec_test.cpp kernel/firmware/ec_proto
 test: test-pci-intx-policy
 test-pci-intx-policy: $(BUILD_DIR)/tests/pci_intx_test
 	$<
-$(BUILD_DIR)/tests/pci_intx_test: tests/pci_intx_test.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp kernel/include/kernel/pci_intx.hpp kernel/include/kernel/irq_shared.hpp
+$(BUILD_DIR)/tests/pci_intx_test: tests/pci_intx_test.cpp tests/hardware_heap.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp kernel/include/kernel/pci_intx.hpp kernel/include/kernel/irq_shared.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include -Ithird_party/uacpi/include tests/pci_intx_test.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include -Ithird_party/uacpi/include tests/pci_intx_test.cpp tests/hardware_heap.cpp kernel/pci/intx_policy.cpp kernel/irq/shared_handlers.cpp kernel/firmware/pci_intx_resources.cpp -o "$@"
 acpi-ec-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ec" BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=3
 test-acpi-ec test-acpi-ec-uefi: acpi-ec-images
@@ -1212,17 +1219,17 @@ test-pci-intx test-pci-intx-uefi: pci-intx-images
 test: test-pci-allocation
 test-pci-allocation: $(BUILD_DIR)/tests/pci_allocation_test $(BUILD_DIR)/kernel/pci/allocation.o
 	"$(BUILD_DIR)/tests/pci_allocation_test"
-$(BUILD_DIR)/tests/pci_allocation_test: tests/pci_allocation_test.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp
+$(BUILD_DIR)/tests/pci_allocation_test: tests/pci_allocation_test.cpp tests/hardware_heap.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_test.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_test.cpp tests/hardware_heap.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
 
 .PHONY: test-pci-allocation-io pci-allocation-images test-pci-boot-allocation test-pci-boot-allocation-uefi
 test: test-pci-allocation-io
 test-pci-allocation-io: $(BUILD_DIR)/tests/pci_allocation_io_test $(BUILD_DIR)/kernel/pci/allocation_io.o
 	"$(BUILD_DIR)/tests/pci_allocation_io_test"
-$(BUILD_DIR)/tests/pci_allocation_io_test: tests/pci_allocation_io_test.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp kernel/include/kernel/pci_allocation_io.hpp
+$(BUILD_DIR)/tests/pci_allocation_io_test: tests/pci_allocation_io_test.cpp tests/hardware_heap.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp kernel/include/kernel/pci_allocation.hpp kernel/include/kernel/pci_allocation_io.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_io_test.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/pci_allocation_io_test.cpp tests/hardware_heap.cpp kernel/pci/allocation_io.cpp kernel/pci/allocation.cpp kernel/device/contract.cpp -o "$@"
 pci-allocation-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/pci-allocation" PCI_BOOT_ALLOCATE=1 IOMMU_BOOT=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LOG_LEVEL=3
 test-pci-boot-allocation test-pci-boot-allocation-uefi: pci-allocation-images
@@ -1250,9 +1257,9 @@ $(BUILD_DIR)/tests/ahci_protocol_test: tests/ahci_protocol_test.cpp kernel/drive
 test: test-block-device
 test-block-device: $(BUILD_DIR)/tests/block_device_test $(BUILD_DIR)/kernel/block/device.o
 	$(BUILD_DIR)/tests/block_device_test
-$(BUILD_DIR)/tests/block_device_test: tests/block_device_test.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp kernel/include/kernel/block.hpp kernel/include/kernel/block_device.hpp
+$(BUILD_DIR)/tests/block_device_test: tests/block_device_test.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp kernel/include/kernel/block.hpp kernel/include/kernel/block_device.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_device_test.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude -Ikernel/include tests/block_device_test.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/block/queue.cpp -o "$@"
 
 ahci-images: check-qemu
 	$(MAKE) disk disk-uefi check-gpr BUILD_DIR="$(BUILD_DIR)/ahci" AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
@@ -1283,9 +1290,9 @@ test: test-partition
 test-partition: $(BUILD_DIR)/tests/partition_test $(BUILD_DIR)/kernel/block/partition.o $(BUILD_DIR)/kernel/fs/partition_view.o
 	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/partitions"
 	"$(BUILD_DIR)/tests/partition_test" "$(BUILD_DIR)/tests/partitions"
-$(BUILD_DIR)/tests/partition_test: tests/partition_test.cpp tests/partition_fixture.hpp kernel/block/partition.cpp kernel/include/kernel/partition.hpp
+$(BUILD_DIR)/tests/partition_test: tests/partition_test.cpp tests/hardware_heap.cpp tests/partition_fixture.hpp kernel/block/partition.cpp kernel/include/kernel/partition.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/partition_test.cpp kernel/block/partition.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/partition_test.cpp tests/hardware_heap.cpp kernel/block/partition.cpp -o "$@"
 
 .PHONY: test-partition-io test-partition-io-uefi
 test-partition-io test-partition-io-uefi: ahci-images
@@ -1507,11 +1514,11 @@ test-busybox-recovery: busybox-root-images
 test: test-acpi-memory-region
 test-acpi-memory-region: $(BUILD_DIR)/tests/acpi_memory_region_test
 	$<
-$(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp kernel/include/kernel/pci.hpp
+$(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp tests/hardware_heap.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Ithird_party/uacpi/include \
 	  -DTUNIX_ACPI_NAMESPACE=1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/acpi_memory_region_test.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp -o "$@"
+	  tests/acpi_memory_region_test.cpp tests/hardware_heap.cpp kernel/firmware/acpi_memory_region.cpp kernel/pci/discovery.cpp -o "$@"
 
 .PHONY: test-iommu-survey
 test: test-iommu-survey
@@ -1527,31 +1534,31 @@ $(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/s
 test: test-controller-handoff
 test-controller-handoff: $(BUILD_DIR)/tests/controller_handoff_test
 	$<
-$(BUILD_DIR)/tests/controller_handoff_test: tests/controller_handoff_test.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp kernel/include/kernel/drivers/handoff.hpp kernel/drivers/handoff/internal.hpp
+$(BUILD_DIR)/tests/controller_handoff_test: tests/controller_handoff_test.cpp kernel/drivers/storage/ahci_handoff.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp kernel/include/kernel/drivers/handoff.hpp kernel/drivers/handoff/internal.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/controller_handoff_test.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp -o "$@"
+	  tests/controller_handoff_test.cpp kernel/drivers/storage/ahci_handoff.cpp kernel/drivers/storage/nvme_handoff.cpp kernel/drivers/usb/xhci_handoff.cpp kernel/drivers/timer/hpet_handoff.cpp -o "$@"
 
 .PHONY: test-iommu-reserved-tables
 test: test-iommu-reserved-tables
 test-iommu-reserved-tables: $(BUILD_DIR)/tests/iommu_reserved_tables_test
 	$<
-$(BUILD_DIR)/tests/iommu_reserved_tables_test: tests/iommu_reserved_tables_test.cpp kernel/iommu/reserved_tables.cpp kernel/include/kernel/iommu_reserved_tables.hpp
+$(BUILD_DIR)/tests/iommu_reserved_tables_test: tests/iommu_reserved_tables_test.cpp tests/hardware_heap.cpp kernel/iommu/reserved_tables.cpp kernel/include/kernel/iommu_reserved_tables.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/iommu_reserved_tables_test.cpp kernel/iommu/reserved_tables.cpp -o "$@"
+	  tests/iommu_reserved_tables_test.cpp tests/hardware_heap.cpp kernel/iommu/reserved_tables.cpp -o "$@"
 
 .PHONY: test-n100-profile
 test: test-n100-profile
 test-n100-profile: $(BUILD_DIR)/tests/n100_profile_test
 	$<
-$(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp kernel/firmware/pci_inventory.cpp kernel/firmware/pci_inventory.hpp kernel/include/kernel/dmar_handoff.hpp
+$(BUILD_DIR)/tests/n100_profile_test: tests/n100_profile_test.cpp tests/hardware_heap.cpp kernel/firmware/pci_inventory.cpp kernel/firmware/pci_inventory.hpp kernel/include/kernel/dmar_handoff.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/n100_profile_test.cpp kernel/firmware/pci_inventory.cpp -o "$@"
+	  tests/n100_profile_test.cpp tests/hardware_heap.cpp kernel/firmware/pci_inventory.cpp -o "$@"
 
 .PHONY: test-usb-descriptors
 test: test-usb-descriptors
@@ -1596,11 +1603,11 @@ $(BUILD_DIR)/tests/xhci_start_test: tests/xhci_start_test.cpp kernel/drivers/usb
 test: test-xhci-protocols
 test-xhci-protocols: $(BUILD_DIR)/tests/xhci_protocol_test
 	$<
-$(BUILD_DIR)/tests/xhci_protocol_test: tests/xhci_protocol_test.cpp kernel/drivers/usb/xhci/protocol.cpp kernel/include/kernel/usb/xhci_protocol.hpp kernel/drivers/handoff/internal.hpp
+$(BUILD_DIR)/tests/xhci_protocol_test: tests/xhci_protocol_test.cpp tests/hardware_heap.cpp kernel/drivers/usb/xhci/protocol.cpp kernel/include/kernel/usb/xhci_protocol.hpp kernel/include/kernel/owned_array.hpp kernel/drivers/handoff/internal.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/xhci_protocol_test.cpp kernel/drivers/usb/xhci/protocol.cpp -o "$@"
+	  tests/xhci_protocol_test.cpp tests/hardware_heap.cpp kernel/drivers/usb/xhci/protocol.cpp -o "$@"
 
 .PHONY: test-usb-xhci test-usb-xhci-uefi
 test-usb-xhci test-usb-xhci-uefi: check-qemu
@@ -1627,7 +1634,7 @@ $(BUILD_DIR)/tests/xhci_context_test: tests/xhci_context_test.cpp kernel/drivers
 test: test-usb-configurations test-xhci-ports
 test-usb-configurations: $(BUILD_DIR)/tests/usb_configuration_test
 	$<
-$(BUILD_DIR)/tests/usb_configuration_test: tests/usb_configuration_test.cpp kernel/drivers/usb/core/configuration.cpp kernel/include/kernel/usb/configuration.hpp kernel/include/kernel/usb/descriptor.hpp
+$(BUILD_DIR)/tests/usb_configuration_test: tests/usb_configuration_test.cpp kernel/drivers/usb/core/configuration.cpp kernel/include/kernel/usb/configuration.hpp kernel/include/kernel/usb/descriptor.hpp kernel/include/kernel/owned_array.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1738,6 +1745,15 @@ test-process-info test-process-info-uefi: check-qemu
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
 	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed'
 
+# Oversubscribed guests exercise membership across bit 63. This is a
+# functional check; elapsed time depends heavily on host scheduling.
+.PHONY: test-wide-smp
+test-wide-smp: check-qemu
+	$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" --disk "$(BUILD_DIR)/process-info/images/tunix.img" \
+	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 65 --memory "$(QEMU_MEMORY)" --timeout 240 \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) --expect 'userspace: execution on CPU 64 verified'
+
 .PHONY: test-terminal-screen test-top test-top-uefi
 test: test-terminal-screen
 test-terminal-screen: $(BUILD_DIR)/tests/terminal_screen_test
@@ -1801,9 +1817,9 @@ $(BUILD_DIR)/tests/usb_inventory_test: tests/usb_inventory_test.cpp kernel/inclu
 test: test-block-observation
 test-block-observation: $(BUILD_DIR)/tests/block_observation_test
 	"$<"
-$(BUILD_DIR)/tests/block_observation_test: tests/block_observation_test.cpp kernel/include/kernel/block_observation.hpp include/tunix/hardware_info.h
+$(BUILD_DIR)/tests/block_observation_test: tests/block_observation_test.cpp tests/hardware_heap.cpp kernel/include/kernel/block_observation.hpp include/tunix/hardware_info.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -Ikernel/include "$<" tests/hardware_heap.cpp -o "$@"
 
 .PHONY: test-log-ring
 test: test-log-ring
@@ -1937,9 +1953,9 @@ test: test-nvme-protocol
 test-nvme-protocol: $(BUILD_DIR)/tests/nvme_protocol_test $(BUILD_DIR)/kernel/drivers/storage/nvme/protocol.o
 	$(BUILD_DIR)/tests/nvme_protocol_test
 
-$(BUILD_DIR)/tests/nvme_protocol_test: tests/nvme_protocol_test.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp kernel/include/kernel/nvme_protocol.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/nvme_protocol_test: tests/nvme_protocol_test.cpp tests/hardware_heap.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp kernel/include/kernel/nvme_protocol.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/nvme_protocol_test.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/nvme_protocol_test.cpp tests/hardware_heap.cpp kernel/drivers/storage/nvme/protocol.cpp kernel/block/request.cpp -o "$@"
 
 .PHONY: nvme-images test-nvme test-nvme-uefi
 nvme-images: check-qemu
@@ -1949,10 +1965,17 @@ NVME_TEST_PROFILE ?= normal
 NVME_TEST_CONTROLLERS ?= 1
 NVME_TEST_CPUS ?= 2
 NVME_TEST_QUEUES ?= 4
+NVME_TEST_NAMESPACES ?= 2
 test-nvme test-nvme-uefi: nvme-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nvme_test.py --intel-aw-bits "$(IOMMU_TEST_INTEL_AW_BITS)" --vendor "$(IOMMU_TEST_VENDOR)" --profile "$(NVME_TEST_PROFILE)" --controllers "$(NVME_TEST_CONTROLLERS)" --cpus "$(NVME_TEST_CPUS)" --queues "$(NVME_TEST_QUEUES)" \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nvme_test.py --intel-aw-bits "$(IOMMU_TEST_INTEL_AW_BITS)" --vendor "$(IOMMU_TEST_VENDOR)" --profile "$(NVME_TEST_PROFILE)" --controllers "$(NVME_TEST_CONTROLLERS)" --cpus "$(NVME_TEST_CPUS)" --queues "$(NVME_TEST_QUEUES)" --namespaces "$(NVME_TEST_NAMESPACES)" \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --disk "$(BUILD_DIR)/nvme/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nvme/results"
+
+.PHONY: test-ahci-multi test-ahci-multi-uefi test-ahci-multi-error
+test-ahci-multi test-ahci-multi-uefi test-ahci-multi-error: ahci-images
+	$(PYTHON) tools/ahci_test.py --multi-controller $(if $(filter %-error,$@),--profile io-error) --vendor "$(IOMMU_TEST_VENDOR)" \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
+	  --disk "$(BUILD_DIR)/ahci/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ahci/results"
 
 # Reuse filesystem policy/persistence fixtures with a different block transport.
 .PHONY: test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi
@@ -2074,12 +2097,12 @@ test-network-runtime: $(BUILD_DIR)/tests/network_runtime_test
 	$<
 $(BUILD_DIR)/tests/network_runtime_test: tests/network_runtime_test.cpp $(wildcard userspace/services/network/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-runtime-tsan
 test-network-runtime-tsan:
 	@mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_runtime_test.cpp -o "$(BUILD_DIR)/tests/network_runtime_tsan"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_runtime_test.cpp -o "$(BUILD_DIR)/tests/network_runtime_tsan"
 	"$(BUILD_DIR)/tests/network_runtime_tsan"
 test: test-network-runtime
 
@@ -2125,9 +2148,9 @@ $(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.
 test: test-network-internet
 test-network-internet: $(BUILD_DIR)/tests/network_internet_test
 	$<
-$(BUILD_DIR)/tests/network_internet_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp)
+$(BUILD_DIR)/tests/network_internet_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-internet-live test-network-internet-live-uefi
 test-network-internet-live: test-nic-multi
@@ -2144,10 +2167,10 @@ test-network-udp: $(BUILD_DIR)/tests/network_udp_test
 	$<
 $(BUILD_DIR)/tests/network_udp_test: tests/network_udp_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/packet_pool.hpp userspace/services/network/internet/wire.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 test-network-udp-tsan:
 	@mkdir -p "$(BUILD_DIR)/tests"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_udp_test.cpp -o "$(BUILD_DIR)/tests/network_udp_tsan"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=thread -fno-pie -no-pie tests/network_udp_test.cpp -o "$(BUILD_DIR)/tests/network_udp_tsan"
 	"$(BUILD_DIR)/tests/network_udp_tsan"
 
 .PHONY: test-network-udp-server
@@ -2169,7 +2192,7 @@ test-network-tcp: $(BUILD_DIR)/tests/network_tcp_test
 	$<
 $(BUILD_DIR)/tests/network_tcp_test: tests/network_tcp_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/internet/wire.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-tcp-connection
 test: test-network-tcp-connection
@@ -2202,7 +2225,7 @@ test-network-tcp-freebsd: nic-multi-images prepare-network-freebsd-peer
 test: test-network-direct
 test-network-direct: $(BUILD_DIR)/tests/network_direct_test
 	$<
-$(BUILD_DIR)/tests/network_direct_test: tests/network_direct_test.cpp userspace/services/network/direct/owner.hpp userspace/services/owner_storage.hpp include/tunix/network_direct.hpp include/tunix/network_socket.hpp include/tunix/service_io.h
+$(BUILD_DIR)/tests/network_direct_test: tests/network_direct_test.cpp userspace/services/network/direct/owner.hpp include/tunix/internal/object_index.hpp include/tunix/network_direct.hpp include/tunix/network_socket.hpp include/tunix/service_io.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2217,9 +2240,9 @@ $(BUILD_DIR)/tests/network_listener_test: tests/network_listener_test.cpp usersp
 .PHONY: test-network-tcp-directory
 test-network-tcp-directory: $(BUILD_DIR)/tests/network_tcp_directory_test
 	$<
-$(BUILD_DIR)/tests/network_tcp_directory_test: tests/network_tcp_directory_test.cpp $(wildcard userspace/services/network/tcp/*.hpp)
+$(BUILD_DIR)/tests/network_tcp_directory_test: tests/network_tcp_directory_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 .PHONY: test-network-placement-runner
 test-network-placement-runner:
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/network_placement_runner_test.py
@@ -2249,7 +2272,7 @@ $(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/ker
 test: test-nic-queue-layout
 test-nic-queue-layout: $(BUILD_DIR)/tests/nic_queue_layout_test
 	$<
-$(BUILD_DIR)/tests/nic_queue_layout_test: tests/nic_queue_layout_test.cpp kernel/include/kernel/nic_queue_layout.hpp
+$(BUILD_DIR)/tests/nic_queue_layout_test: tests/nic_queue_layout_test.cpp kernel/include/kernel/nic_queue_layout.hpp include/tunix/nic_queue.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2322,9 +2345,9 @@ $(BUILD_DIR)/network-benchmark-peer: tools/network_benchmark_peer.c
 test: test-network-checksum-avx2
 test-network-checksum-avx2: $(BUILD_DIR)/tests/network_internet_avx2_test
 	$<
-$(BUILD_DIR)/tests/network_internet_avx2_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp)
+$(BUILD_DIR)/tests/network_internet_avx2_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -DTUNIX_NETWORK_CHECKSUM_AVX2=1 -mavx2 -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -DTUNIX_NETWORK_CHECKSUM_AVX2=1 -mavx2 -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 NETWORK_CHECKSUM_CPU ?= 1
 .PHONY: benchmark-network-checksum
@@ -2341,7 +2364,7 @@ $(BUILD_DIR)/network-checksum-reference $(BUILD_DIR)/network-checksum-avx2: tool
 test: test-network-id-history
 test-network-id-history: $(BUILD_DIR)/tests/network_id_history_test
 	$<
-$(BUILD_DIR)/tests/network_id_history_test: tests/network_id_history_test.cpp userspace/services/network/internet/id_history.hpp userspace/services/network/internet/identification.hpp
+$(BUILD_DIR)/tests/network_id_history_test: tests/network_id_history_test.cpp userspace/services/network/internet/id_history.hpp userspace/services/network/internet/identification.hpp userspace/services/network/configuration/buffer.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2349,7 +2372,7 @@ $(BUILD_DIR)/tests/network_id_history_test: tests/network_id_history_test.cpp us
 test: test-network-interfaces
 test-network-interfaces: $(BUILD_DIR)/tests/network_interfaces_test
 	$<
-$(BUILD_DIR)/tests/network_interfaces_test: tests/network_interfaces_test.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/internet/routes.hpp
+$(BUILD_DIR)/tests/network_interfaces_test: tests/network_interfaces_test.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/configuration/buffer.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2357,7 +2380,7 @@ $(BUILD_DIR)/tests/network_interfaces_test: tests/network_interfaces_test.cpp us
 test: test-network-ifquery
 test-network-ifquery: $(BUILD_DIR)/tests/network_ifquery
 	$(PYTHON) tests/network_ifquery_test.py "$<"
-$(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/internet/routes.hpp
+$(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace/services/network/configuration/interfaces.hpp userspace/services/network/configuration/buffer.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -DNETWORK_CONFIG_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2365,7 +2388,7 @@ $(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace
 test: test-network-configuration
 test-network-configuration: $(BUILD_DIR)/tests/network_configuration_test
 	$<
-$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
+$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2459,13 +2482,29 @@ test-ext2-reclaim-fragmented: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
 	timeout 600 "$<" "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw" fragmented
 	e2fsck -fn "$(BUILD_DIR)/tests/ext2-reclaim-fragmented.raw"
 
+.PHONY: test-ext2-large-geometry test-ext2-large-directory
+test-ext2-large-geometry: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
+	@set -eu; image=$$(mktemp "$(BUILD_DIR)/tests/ext2-geometry.XXXXXX"); \
+	  trap 'rm -f "$$image"' EXIT; \
+	  truncate -s 9G "$$image"; \
+	  mke2fs -q -F -t ext2 -b 1024 -N 45000 -O none,filetype,ext_attr,sparse_super,large_file "$$image"; \
+	  "$<" "$$image" geometry; \
+	  e2fsck -fn "$$image"
+
+test-ext2-large-directory: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
+	@set -eu; work=$$(mktemp -d "$(BUILD_DIR)/tests/ext2-directory.XXXXXX"); \
+	  trap 'rm -rf "$$work"' EXIT; \
+	  PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext2_fixture.py --large-directory "$$work"; \
+	  "$<" "$$work/large.raw" large-htree; \
+	  e2fsck -fn "$$work/large.raw"
+
 .PHONY: test-block-read
 test: test-block-read
 test-block-read: $(BUILD_DIR)/tests/block_read_test
 	"$<"
-$(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_read_test: tests/block_read_test.cpp kernel/block/read.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_read_test.cpp kernel/block/read.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude -Ikernel/include tests/block_read_test.cpp kernel/block/read.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
 .PHONY: test-cache-policy
 test: test-cache-policy
@@ -2485,9 +2524,9 @@ benchmark-storage-freebsd: check-qemu
 test: test-block-write
 test-block-write: $(BUILD_DIR)/tests/block_write_test
 	$<
-$(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_write_test.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude -Ikernel/include tests/block_write_test.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
 .PHONY: test-writeback-state
 test: test-writeback-state
@@ -2502,9 +2541,9 @@ $(BUILD_DIR)/tests/writeback_state_test: tests/writeback_state_test.cpp kernel/i
 test: test-block-pipeline
 test-block-pipeline: $(BUILD_DIR)/tests/block_pipeline_test
 	$(BUILD_DIR)/tests/block_pipeline_test
-$(BUILD_DIR)/tests/block_pipeline_test: tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_pipeline_test: tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude -Ikernel/include tests/block_pipeline_test.cpp kernel/block/read.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
 .PHONY: test-block-order
 test: test-block-order
@@ -2520,9 +2559,9 @@ test: test-block-large
 test-block-large: $(BUILD_DIR)/tests/block_large_test
 	"$<"
 
-$(BUILD_DIR)/tests/block_large_test: tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
+$(BUILD_DIR)/tests/block_large_test: tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp kernel/include/kernel/block_range.hpp kernel/include/kernel/block_device.hpp kernel/include/kernel/block.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude -Ikernel/include tests/block_large_test.cpp kernel/block/read.cpp kernel/block/write.cpp tests/hardware_heap.cpp kernel/block/device.cpp kernel/block/request.cpp -o "$@"
 
 .PHONY: test-rtl8169-control
 test: test-rtl8169-control
@@ -2549,7 +2588,7 @@ test-rtl8169-service-policy: $(BUILD_DIR)/tests/rtl8169_service_policy_test
 	$(BUILD_DIR)/tests/rtl8169_service_policy_test
 $(BUILD_DIR)/tests/rtl8169_service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/service_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -DTUNIX_N100_NIC=1 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude -DTUNIX_RTL8169_DRIVER=1 	  -fsanitize=address,undefined -fno-sanitize-recover=all $(SERVICE_POLICY_SOURCES) -o "$@"
 
 .PHONY: test-iommu-fault-intake
 test: test-iommu-fault-intake
@@ -2627,7 +2666,7 @@ test-network-dns-wire: $(BUILD_DIR)/tests/network_dns_wire_test
 	$<
 $(BUILD_DIR)/tests/network_dns_wire_test: tests/network_dns_wire_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-transactions
 test: test-network-dns-transactions
@@ -2635,7 +2674,7 @@ test-network-dns-transactions: $(BUILD_DIR)/tests/network_dns_transaction_test
 	$<
 $(BUILD_DIR)/tests/network_dns_transaction_test: tests/network_dns_transaction_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-peer
 test: test-network-dns-peer
@@ -2651,7 +2690,7 @@ test-network-dns-answers: $(BUILD_DIR)/tests/network_dns_answer_test
 	$<
 $(BUILD_DIR)/tests/network_dns_answer_test: tests/network_dns_answer_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-pending
 test: test-network-dns-pending
@@ -2659,7 +2698,7 @@ test-network-dns-pending: $(BUILD_DIR)/tests/network_dns_pending_test
 	$<
 $(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-sockets
 test: test-network-dns-sockets
@@ -2701,7 +2740,7 @@ test-netdb-lookup:
 test: test-network-dns-tool
 test-network-dns-tool: $(BUILD_DIR)/tests/network_dns_tool_test
 	$<
-$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp include/tunix/resolver.h include/tunix/dns_text.hpp
+$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp userspace/tools/network_inventory.hpp userspace/services/network/configuration/buffer.hpp include/tunix/resolver.h include/tunix/dns_text.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2711,7 +2750,7 @@ test-network-dns-domains: $(BUILD_DIR)/tests/network_dns_domains_test
 	$<
 $(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp userspace/services/network/resolver/domains.hpp userspace/services/network/resolver/name.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dhcp4
 test: test-network-dhcp4
@@ -2719,7 +2758,7 @@ test-network-dhcp4: $(BUILD_DIR)/tests/network_dhcp4_test
 	$<
 $(BUILD_DIR)/tests/network_dhcp4_test: tests/network_dhcp4_test.cpp $(wildcard userspace/services/network/autoconf/dhcp4_*.hpp) userspace/services/network/internet/wire.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dhcp4-live test-network-dhcp4-live-uefi
 test-network-dhcp4-live test-network-dhcp4-live-uefi: busybox-root-images
@@ -2736,25 +2775,25 @@ test-network-dhcp4-expiry: busybox-root-images
 test: test-network-ipv6
 test-network-ipv6: $(BUILD_DIR)/tests/network_ipv6_test
 	$<
-$(BUILD_DIR)/tests/network_ipv6_test: tests/network_ipv6_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/internet/wire.hpp
+$(BUILD_DIR)/tests/network_ipv6_test: tests/network_ipv6_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/internet/wire.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dhcp6
 test: test-network-dhcp6
 test-network-dhcp6: $(BUILD_DIR)/tests/network_dhcp6_test
 	$<
 
-$(BUILD_DIR)/tests/network_dhcp6_test: tests/network_dhcp6_test.cpp $(wildcard userspace/services/network/autoconf/dhcp6*.hpp) $(wildcard userspace/services/network/ipv6/*.hpp)
+$(BUILD_DIR)/tests/network_dhcp6_test: tests/network_dhcp6_test.cpp $(wildcard userspace/services/network/autoconf/dhcp6*.hpp) $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp
 	@mkdir -p $(@D)
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie $< -o $@
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie $< -o $@
 
 .PHONY: test-network-ipv6-sockets
 test: test-network-ipv6-sockets
 test-network-ipv6-sockets: $(BUILD_DIR)/tests/network_ipv6_socket_test
 	$<
 
-$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
+$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie $< -pthread -o $@
 
@@ -2844,6 +2883,7 @@ test-pty-uefi: check-qemu
 	  $(if $(filter 1,$(USER_TEST_CPU_PM)),--cpu-pm) \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" --expect 'keytest: ready>' \
 	  --require 'pty: allocation, line discipline, raw I/O, rights and forkpty passed' \
+	  --require 'pty: 320 live pairs, status page growth, tunable admission and retirement passed' \
 	  --require 'tunix: userspace process and IRQ tests passed'
 
 .PHONY: test-fstab test-mount-fs test-mount-fs-uefi
@@ -2956,7 +2996,7 @@ test: test-storage-layout
 test-storage-layout: $(BUILD_DIR)/tests/storage_layout_test
 	$(PYTHON) tools/partition_fixture.py "$(BUILD_DIR)/tests/storage-layout-fixtures"
 	$(BUILD_DIR)/tests/storage_layout_test "$(BUILD_DIR)/tests/storage-layout-fixtures"
-STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
+STORAGE_LAYOUT_TEST_SOURCES := tests/storage_layout_test.cpp tests/hardware_heap.cpp kernel/block/storage_layout.cpp kernel/block/partition.cpp kernel/crypto/sha256.cpp kernel/crypto/fortuna.cpp kernel/crypto/chacha.cpp
 $(BUILD_DIR)/tests/storage_layout_test: $(STORAGE_LAYOUT_TEST_SOURCES) tests/partition_fixture.hpp kernel/include/kernel/storage_layout.hpp include/tunix/storage.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(STORAGE_LAYOUT_TEST_SOURCES) -o "$@"
@@ -3011,8 +3051,25 @@ test-usb-storage-uefi: check-qemu
 	  ROOT_DISK=1 ROOT_TRANSPORT=usb ROOT_PARTITION=2 \
 	  UEFI_ROOT_SOURCE=PARTUUID=40bf87b9-746d-46e7-896a-3cd9e1cbaa29 \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-	$(PYTHON) tools/usb_storage_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	$(PYTHON) tools/usb_storage_test.py $(if $(USB_TEST_ROOT_SECTOR),--root-sector "$(USB_TEST_ROOT_SECTOR)") $(if $(USB_TEST_PEER_SECTOR),--peer-sector "$(USB_TEST_PEER_SECTOR)") --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(USB_TEST_HIGH_SPEED)),--high-speed) \
 	  $(if $(USB_TEST_VCPU_PINS),--vcpu-pins "$(USB_TEST_VCPU_PINS)" --helper-cpus "$(USB_TEST_HELPER_CPUS)") \
 	  --disk "$(BUILD_DIR)/usb-storage/images/tunix-uefi.img" --programs "$(BUILD_DIR)/usb-storage/userspace" \
-	  --output "$(BUILD_DIR)/usb-storage/results-$(IOMMU_TEST_VENDOR)-$(if $(filter 1,$(USB_TEST_HIGH_SPEED)),high,super)"
+	  --output "$(BUILD_DIR)/usb-storage/results-$(IOMMU_TEST_VENDOR)-$(if $(filter 1,$(USB_TEST_HIGH_SPEED)),high,super)$(if $(USB_TEST_PEER_SECTOR),-$(USB_TEST_PEER_SECTOR))$(if $(USB_TEST_ROOT_SECTOR),-root$(USB_TEST_ROOT_SECTOR))"
+
+.PHONY: test-cpu-bitmap
+test: test-cpu-bitmap
+test-cpu-bitmap: $(BUILD_DIR)/tests/cpu_bitmap_test
+	"$<"
+$(BUILD_DIR)/tests/cpu_bitmap_test: tests/cpu_bitmap_test.cpp tests/hardware_heap.cpp kernel/include/kernel/cpu_bitmap.hpp kernel/include/kernel/owned_array.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Ikernel/include $(filter %.cpp,$^) -o "$@"
+
+.PHONY: test-usb-bot-lun
+test: test-usb-bot-lun
+test-usb-bot-lun: $(BUILD_DIR)/tests/usb_bot_lun_test
+	$<
+$(BUILD_DIR)/tests/usb_bot_lun_test: tests/usb_bot_lun_test.cpp kernel/drivers/usb/core/mass_storage.cpp kernel/include/kernel/usb/mass_storage.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined,address \
+	  $(filter -DTUNIX_TASK_%,$(CPPFLAGS)) -ffunction-sections -Wl,--gc-sections -Iinclude -Ikernel/include $(filter %.cpp,$^) -o "$@"

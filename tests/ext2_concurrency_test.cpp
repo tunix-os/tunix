@@ -14,7 +14,8 @@ using namespace kernel;
 
 struct Disk {
     std::vector<uint8_t> data;
-    std::mutex bytes, accounting, groups[ext2::group_limit];
+    std::mutex bytes, accounting;
+    std::unique_ptr<std::mutex[]> groups;
     std::barrier<> fence{2};
     bool overlap = false, fail = false, poisoned = false, defer = false, metadata = false;
     std::atomic_uint syncs{0};
@@ -78,7 +79,7 @@ struct Operation {
 
     Operation(Disk& d, ext2::Mutator& parent)
         : disk(d),
-          leases({this,
+          leases(parent.groups(), {this,
                   [](void* p, unsigned g) {
                       auto& op = *static_cast<Operation*>(p);
                       if (op.before_lock)
@@ -115,7 +116,7 @@ struct Operation {
     }
 
     long truncate(ext2::Inode& inode, uint64_t size) {
-        for (unsigned attempt = 0; attempt <= ext2::group_limit; ++attempt) {
+        for (;;) {
             assert(!leases.begin());
             const auto result = mutator.truncate(inode, size, 1234567891);
             const bool retry = leases.restart();
@@ -123,13 +124,11 @@ struct Operation {
             if (!retry)
                 return result;
         }
-        assert(false);
-        return -TU_EIO;
     }
 
     long write(ext2::Inode& inode, uint64_t offset, const void* data, size_t bytes,
                bool synchronous = false) {
-        for (unsigned attempt = 0; attempt <= ext2::group_limit; ++attempt) {
+        for (;;) {
             assert(!leases.begin());
             const auto result =
                 mutator.write(inode, offset, data, bytes, 1234567890, false, synchronous);
@@ -138,8 +137,6 @@ struct Operation {
             if (!retry)
                 return result;
         }
-        assert(false);
-        return -TU_EIO;
     }
 };
 
@@ -153,6 +150,36 @@ int main(int argc, char** argv) {
     auto workspace = std::make_unique<ext2::MutationWorkspace>();
     ext2::Mutator parent;
     assert(!parent.open(disk.writer(), *geometry, *workspace));
+    disk.groups = std::make_unique<std::mutex[]>(parent.groups());
+    {
+        std::vector<unsigned> held;
+        ext2::GroupLeases leases(1200, {
+            &held,
+            [](void* p, unsigned group) {
+                auto& held = *static_cast<std::vector<unsigned>*>(p);
+                assert(held.empty() || held.back() < group);
+                held.push_back(group);
+                return true;
+            },
+            [](void* p, unsigned group) {
+                auto& held = *static_cast<std::vector<unsigned>*>(p);
+                assert(!held.empty() && held.back() == group);
+                held.pop_back();
+            }});
+        assert(!leases.begin());
+        for (unsigned group = 1100; group < 1124; ++group) {
+            if (leases.require(group)) {
+                assert(leases.restart());
+                assert(!leases.begin() && !leases.require(group));
+            }
+        }
+        assert(leases.require(1110) == 0 && held.size() == 24);
+        assert(leases.require(1024) == -TU_EAGAIN && leases.restart());
+        assert(!leases.begin() && held.front() == 1024 && held.size() == 25);
+        assert(leases.require(1200) == -TU_EIO);
+        leases.reset();
+        assert(held.empty() && !leases.restart());
+    }
     assert(parent.volume().block_bytes() == 1024 && parent.groups() > 1);
     ext2::Inode root, a, b, crossing;
     assert(!parent.volume().inode(2, root));

@@ -54,17 +54,10 @@ template <class Output> class Controller {
         if (!ready && !duplicates && !refused_)
             return;
         const bool accepted = !duplicates && !refused_;
-        Address remove[16];
-        unsigned count = 0;
-        config.visit([&](const Configuration::Local& local) {
-            if (local.origin != Configuration::Origin::dhcp)
-                return;
-            if (accepted ? !contains(pending_, local.address)
-                         : !contains(client_.lease(), local.address))
-                remove[count++] = local.address;
+        config.remove_if(Configuration::Origin::dhcp, [&](const Configuration::Local& local) {
+            return accepted ? !contains(pending_, local.address)
+                            : !contains(client_.lease(), local.address);
         });
-        for (unsigned i = 0; i < count; ++i)
-            config.remove(remove[i], Configuration::Origin::dhcp);
         if (!accepted)
             for (unsigned i = 0; i < client_.lease().count; ++i) {
                 const auto& old = client_.lease().addresses[i];
@@ -92,7 +85,8 @@ public:
     void snapshot(const Configuration& configuration) {
         if (control_owner_)
             return;
-        engine_.configuration() = configuration;
+        if (!engine_.configuration().copy_from(configuration))
+            output_.fatal();
         dirty_ = true;
     }
 
@@ -126,7 +120,8 @@ public:
         mac_ = mac;
         iaid_ = iaid;
         duid_ = duid;
-        engine_.initialize(mac, now);
+        if (!engine_.initialize(mac, now))
+            output_.fatal();
     }
 
     void set_enabled(bool enabled, uint64_t now) {
@@ -140,7 +135,8 @@ public:
         staging_ = false;
         now_ = now;
         if (enabled) {
-            engine_.initialize(mac_, now);
+            if (!engine_.initialize(mac_, now))
+                output_.fatal();
             const auto selected = policy_ == 2   ? Mode::information
                                   : policy_ == 3 ? Mode::addresses
                                                  : Mode::disabled;
@@ -154,10 +150,10 @@ public:
         engine_.discard_output();
     }
 
-    bool replace_manual(const Configuration& candidate, unsigned mode, uint64_t now) {
+    bool replace_manual(Configuration&& candidate, unsigned mode, uint64_t now) {
         if (staging_ || mode > 3)
             return false;
-        configuration() = candidate;
+        configuration() = static_cast<Configuration&&>(candidate);
         if (policy_ != mode)
             return set_mode(mode, now);
         changed();
@@ -171,14 +167,8 @@ public:
     bool set_mode(unsigned mode, uint64_t now) {
         if (mode > 3 || staging_)
             return false;
-        Address remove[16];
-        unsigned count = 0;
-        configuration().visit([&](const Configuration::Local& local) {
-            if (local.origin == Configuration::Origin::dhcp)
-                remove[count++] = local.address;
-        });
-        for (unsigned i = 0; i < count; ++i)
-            configuration().remove(remove[i], Configuration::Origin::dhcp);
+        configuration().remove_if(Configuration::Origin::dhcp,
+                                  [](const Configuration::Local&) { return true; });
         client_ = {};
         if constexpr (requires { output_.lease(Lease{}); })
             output_.lease(Lease{});
@@ -275,8 +265,8 @@ public:
         if (staging_)
             return false;
         pending_ = lease ? *lease : Lease{};
-        auto candidate = configuration();
-        refused_ = false;
+        Configuration candidate;
+        refused_ = !candidate.copy_from(configuration());
         for (unsigned i = 0; i < pending_.count; ++i) {
             const auto& address = pending_.addresses[i];
             if (now_ >= address.valid_until) {
@@ -287,7 +277,7 @@ public:
         }
         staging_ = true;
         if (!refused_)
-            configuration() = candidate;
+            configuration() = static_cast<Configuration&&>(candidate);
         changed();
         return true;
     }

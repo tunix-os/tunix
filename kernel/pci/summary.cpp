@@ -99,7 +99,7 @@ void print_platform_summary() {
         const auto& r = d.roots[i];
         access |= r.access;
         KLOG(info, "pci", "root %s segment=%u buses=%u..%u access=%s discovery=%s",
-             roots.roots[i].path, uint64_t(r.root.segment), uint64_t(r.root.bus),
+             roots.roots[i].path.data, uint64_t(r.root.segment), uint64_t(r.root.bus),
              uint64_t(r.root.last_bus), access_name(r.access), discovery_state_string(r.state));
         if (r.state == DiscoveryState::failed) {
             KLOG(warning, "pci", "root failure: %s at %x:%x:%x.%x offset=%x", error_string(r.error),

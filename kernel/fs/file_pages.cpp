@@ -774,7 +774,7 @@ void Source::collect_reads(uint64_t page, bool discard, bool wait) {
 void Source::request_prefetch(uint64_t offset, uint64_t length) {
     if (enter && !try_enter_read)
         return;
-    unsigned token = 0;
+    uint64_t token = 0;
     if (try_enter_read && try_enter_read(context, token))
         return;
     if (domain->gate.try_lock()) {
@@ -1369,7 +1369,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
     cache.max_write_pages = cache::write_io_pages;
     cache.collect_async_io = [](void* p) {
         auto& s = *static_cast<Source*>(p);
-        unsigned token = 0;
+        uint64_t token = 0;
         if (s.enter && !s.try_enter_read)
             return false;
         if (s.try_enter_read && s.try_enter_read(s.context, token))
@@ -1427,7 +1427,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         return true;
     };
     cache.enter_read_ahead = [](void* p, uint64_t generation, uint64_t first, unsigned count,
-                                unsigned& token) -> long {
+                                uint64_t& token) -> long {
         auto& s = *static_cast<Source*>(p);
         // Ext2 has independent preparation outside the domain, so its inode lease
         // is mandatory. Legacy FAT32 mutations retain the domain for the edit.
@@ -1452,7 +1452,7 @@ void Source::initialize(Domain& d, vfs::Node& n, void* c, uint64_t length,
         }
         return 0;
     };
-    cache.leave_read_ahead = [](void* p, unsigned token) {
+    cache.leave_read_ahead = [](void* p, uint64_t token) {
         auto& s = *static_cast<Source*>(p);
         s.domain->unlock();
         if (s.try_enter_read)

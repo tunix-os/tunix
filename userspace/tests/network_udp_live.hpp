@@ -1,8 +1,70 @@
 #pragma once
 #include <tunix/network_context.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/uio.h>
+
+static void copied_broker_burst(pid_t provider, bool retire = false) {
+    constexpr unsigned count = 288;
+    struct Client {
+        int fd;
+        int result{};
+        pthread_t thread{};
+    } clients[count];
+    for (auto& client : clients) {
+        client.fd = socket(AF_INET, SOCK_DGRAM, 0);
+        check(client.fd >= 0, "prepare burst socket");
+    }
+    const int closing = socket(AF_INET, SOCK_DGRAM, 0);
+    check(closing >= 0, "prepare prepaid release during copied burst");
+
+    auto pending = [] {
+        tunix_sysctl_request request{};
+        request.version = TUNIX_SYSCTL_VERSION;
+        request.bytes = sizeof(request);
+        request.operation = TU_SYSCTL_READ;
+        strcpy(request.name, "net.broker_rpc_pending");
+        check(!tunix_sysctl(&request), "read copied RPC occupancy");
+        return request.value;
+    };
+
+    check(!kill(provider, SIGSTOP), "stop provider before concurrent copied RPCs");
+    int status;
+    check(waitpid(provider, &status, WUNTRACED) == provider && WIFSTOPPED(status),
+          "copied RPC provider parked");
+    for (auto& client : clients)
+        check(!pthread_create(&client.thread, nullptr, [](void* argument) -> void* {
+            auto& state = *static_cast<Client*>(argument);
+            sockaddr_in address{};
+            socklen_t bytes = sizeof(address);
+            state.result = getsockname(state.fd, reinterpret_cast<sockaddr*>(&address), &bytes)
+                               ? errno : 0;
+            return nullptr;
+        }, &client), "start copied RPC caller");
+    check(!close(closing), "enqueue prepaid release during copied burst");
+    timespec start{};
+    check(!clock_gettime(CLOCK_MONOTONIC, &start), "copied admission deadline");
+    while (pending() < count) {
+        timespec now{};
+        check(!clock_gettime(CLOCK_MONOTONIC, &now) &&
+                  (now.tv_sec - start.tv_sec) * 1000000000ll + now.tv_nsec - start.tv_nsec <
+                      2000000000ll, "288 copied requests admitted while provider is parked");
+        const timespec pause{0, 1000000};
+        nanosleep(&pause, nullptr);
+    }
+    check(!kill(provider, retire ? SIGKILL : SIGCONT),
+          retire ? "force provider loss with queued RPCs" : "resume copied RPC provider");
+    for (auto& client : clients) {
+        check(!pthread_join(client.thread, nullptr) && client.result == (retire ? EIO : 0),
+              "expected copied RPC result on its original caller");
+        close(client.fd);
+    }
+    check(!pending(), "copied RPC request index drained");
+    puts(retire ? "nic-test: 288 pending copied RPCs retired on provider loss"
+                : "nic-test: 288 pending copied RPCs completed and drained");
+}
 
 /** Called by the isolated NIC fixture after authenticated network publication.
  * Uses the public libc/FD path, not provider-private control operations. */
@@ -231,23 +293,27 @@ static int udp_live(int scope, unsigned interfaces) {
     // deliberately stops NIC owners and proceeds to driver-loss qualification.
     const timespec delay{0, 20000000};
     nanosleep(&delay, nullptr);
-    constexpr unsigned quota_limit = 512; // Retained endpoint quota for this UID.
-    int quota[quota_limit];
-    unsigned made = 0;
-    for (; made < quota_limit; ++made) {
-        quota[made] = socket(AF_INET, SOCK_DGRAM, 0);
-        if (quota[made] < 0)
-            break;
+    constexpr unsigned depth = 2304;
+    rlimit saved;
+    check(!getrlimit(RLIMIT_NOFILE, &saved), "UDP endpoint fixture file limits");
+    const rlimit expanded{4096, saved.rlim_max < 4096 ? 4096 : saved.rlim_max};
+    check(!setrlimit(RLIMIT_NOFILE, &expanded), "raise descriptor limit for endpoint growth");
+    int bulk[depth];
+    for (auto& fd : bulk) {
+        fd = socket(AF_INET, SOCK_DGRAM, 0);
+        check(fd >= 0, "UDP endpoint beyond former UID and global ceilings");
     }
-    // The live fixture can retain other descriptions for this UID, so the
-    // test does not own all 512 charges. Require growth past the former owner
-    // limits in the two-owner profile and admission refusal at the UID budget.
-    if (made == quota_limit)
-        check(socket(AF_INET, SOCK_DGRAM, 0) == -1, "UDP UID budget refusal");
-    check(made > quota_limit / 2 && errno == ENOBUFS,
-          "UDP demand growth through the UID endpoint quota");
-    for (unsigned i = 0; i < made; ++i)
-        close(quota[i]);
+    sockaddr_in large{};
+    large.sin_family = AF_INET;
+    large.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t large_bytes = sizeof(large);
+    check(!bind(bulk[depth - 1], reinterpret_cast<sockaddr*>(&large), large_bytes) &&
+              !getsockname(bulk[depth - 1], reinterpret_cast<sockaddr*>(&large), &large_bytes) &&
+              large.sin_port, "high endpoint identity reaches its provider");
+    for (auto fd : bulk)
+        close(fd);
+    check(!setrlimit(RLIMIT_NOFILE, &saved), "restore descriptor limit");
+    puts("nic-test: 2304 simultaneous UDP endpoints passed");
     nanosleep(&delay, nullptr);
     // Exhaust publication slots, then verify CREATE cancellation returns its
     // provisional service endpoint instead of charging a permanently hidden FD.

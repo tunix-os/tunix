@@ -60,7 +60,25 @@ int main() {
     f.files[0][0] = 0xff;
     assert(!f.accepted() && f.reads == 1);
     f = valid();
-    f.files[0x19][2] = 2; // 513 entries exceeds the bounded scan.
+    auto& large = f.files[0x19];
+    Bytes target(large.begin() + 4, large.end());
+    target[4] = 2; // The 513th file has selector 0x220.
+    target[5] = 0x20;
+    large.clear();
+    big(large, 513, 4);
+    for (unsigned i = 0; i < 512; ++i) {
+        big(large, 0, 4);
+        big(large, 0x20 + i, 2);
+        big(large, 0, 2);
+        char name[56]{};
+        std::snprintf(name, sizeof(name), "opt/test/%u", i);
+        large.insert(large.end(), name, name + sizeof(name));
+    }
+    large.insert(large.end(), target.begin(), target.end());
+    f.files[0x220] = f.files[0x31];
+    assert(f.accepted() && f.selected == 0x220);
+    f = valid();
+    f.files[0x19][1] = 1; // More files than encodable selectors.
     assert(!f.accepted() && f.reads == 8);
     for (unsigned byte : {7u, 8u, 10u, 12u, 26u}) {
         f = valid();

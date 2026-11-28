@@ -1,4 +1,6 @@
+#include <kernel/block.hpp>
 #include <kernel/partition.hpp>
+#include <kernel/object_index.hpp>
 
 namespace kernel::partition {
 namespace {
@@ -40,7 +42,7 @@ uint32_t crc(uint32_t state, const uint8_t* data, size_t bytes) {
 
 bool geometry(const Reader& reader) {
     return reader.read && reader.sectors &&
-           (reader.sector_bytes == 512 || reader.sector_bytes == 4096) &&
+           block::supported_sector_bytes(reader.sector_bytes) &&
            reader.sectors <= UINT64_MAX / reader.sector_bytes;
 }
 
@@ -50,17 +52,40 @@ bool read(const Reader& reader, uint64_t lba, uint8_t* output) {
 }
 
 Error append(Catalog& catalog, const Entry& entry) {
-    if (catalog.count == capacity)
-        return Error::unsupported;
+    if (!catalog.entries.ensure(size_t(catalog.count) + 1))
+        return Error::no_memory;
+    catalog.entries[catalog.count++] = entry;
+    return Error::none;
+}
+
+// Preserve slot order in the published catalog. Index only occupied entries,
+// validating large GPTs in O(n log n) time after both copies have checked out.
+Error validate_entries(Catalog& catalog) {
+    if (catalog.count < 2)
+        return Error::none;
+    OwnedArray<ObjectNode> nodes;
+    if (!nodes.allocate(catalog.count))
+        return Error::no_memory;
+    ObjectIndex extents;
     for (unsigned i = 0; i < catalog.count; ++i) {
-        const auto& old = catalog.entries[i];
-        // Extents have already been checked against disk/usable limits.
-        if (entry.first < old.first + old.sectors && old.first < entry.first + entry.sectors)
-            return Error::corrupt;
-        if (catalog.format == Format::gpt && equal(entry.unique_guid, old.unique_guid, 16))
+        auto& entry = catalog.entries[i];
+        const uint64_t end = entry.first + entry.sectors;
+        // Accepted ranges are disjoint. Only the first range ending after
+        // this start can overlap. The reader has already bounded both ends.
+        auto* next = extents.lower_bound(entry.first + 1);
+        if ((next && static_cast<const Entry*>(next->object)->first < end) ||
+            !extents.insert(nodes[i], end, &entry))
             return Error::corrupt;
     }
-    catalog.entries[catalog.count++] = entry;
+    if (catalog.format == Format::gpt) {
+        ObjectIndex unique;
+        for (unsigned i = 0; i < catalog.count; ++i) {
+            unsigned __int128 guid;
+            __builtin_memcpy(&guid, catalog.entries[i].unique_guid, sizeof(guid));
+            if (!unique.insert(nodes[i], guid, &catalog.entries[i]))
+                return Error::corrupt;
+        }
+    }
     return Error::none;
 }
 
@@ -69,6 +94,12 @@ struct Header {
     uint32_t count, checksum;
     uint8_t guid[16];
 };
+
+uint64_t gpt_table_blocks(unsigned count, unsigned sector_bytes) {
+    const uint64_t bytes = uint64_t(count) * 128;
+    // GPT reserves at least 16 KiB even when fewer entries are declared.
+    return ((bytes < 16384 ? 16384 : bytes) + sector_bytes - 1) / sector_bytes;
+}
 
 Error header(const Reader& reader, uint8_t* bytes, uint64_t self, uint64_t other, Header& out) {
     if (!read(reader, self, bytes))
@@ -88,10 +119,9 @@ Error header(const Reader& reader, uint8_t* bytes, uint64_t self, uint64_t other
         return Error::corrupt;
     out = {u64(bytes + 40), u64(bytes + 48), u64(bytes + 72), u32(bytes + 80), u32(bytes + 88), {}};
     copy(out.guid, bytes + 56, 16);
-    if (!out.count || out.count > capacity || u32(bytes + 84) != 128)
+    if (!out.count || u32(bytes + 84) != 128)
         return Error::unsupported;
-    // Reserve at least 16 KiB even when a producer advertises fewer entries.
-    const uint64_t blocks = 16384 / reader.sector_bytes;
+    const auto blocks = gpt_table_blocks(out.count, reader.sector_bytes);
     if (out.first > out.last || out.first < 2 + blocks || out.last >= reader.sectors - 1 ||
         out.table < 2 || out.table >= reader.sectors - 1 || blocks > reader.sectors - 1 - out.table)
         return Error::corrupt;
@@ -115,6 +145,10 @@ Error gpt(const Reader& reader, Workspace& work) {
     auto& catalog = work.candidate;
     catalog.format = Format::gpt;
     copy(catalog.disk_guid, primary.guid, 16);
+    const auto table_sectors = gpt_table_blocks(primary.count, reader.sector_bytes);
+    catalog.first_data = primary.table + table_sectors;
+    catalog.end_data = backup.table;
+    catalog.gpt_checksum = primary.checksum;
     uint32_t checksum = UINT32_MAX;
     const auto per_sector = reader.sector_bytes / 128;
     for (unsigned i = 0; i < primary.count; ++i) {
@@ -147,7 +181,7 @@ Error gpt(const Reader& reader, Workspace& work) {
 }
 }
 
-Error discover(const Reader& reader, Workspace& work, Catalog& output) {
+Error discover(const Reader& reader, Workspace& work, Catalog& output, GeometryPolicy policy) {
     if (!geometry(reader) || &output == &work.candidate)
         return Error::invalid;
     work.candidate = {};
@@ -168,14 +202,20 @@ Error discover(const Reader& reader, Workspace& work, Catalog& output) {
     if (protective) {
         if (protective != 1 || occupied != 1)
             return Error::unsupported; // Hybrid tables confer ambiguous ownership.
+        Reader bounded = reader;
         for (unsigned i = 0; i < 4; ++i) {
             const auto* p = work.primary + 446 + i * 16;
-            if (p[4] == 0xee && (u32(p + 8) != 1 || u32(p + 12) != (reader.sectors - 1 > UINT32_MAX
-                                                                        ? UINT32_MAX
-                                                                        : reader.sectors - 1)))
+            if (p[4] != 0xee)
+                continue;
+            const uint64_t sectors = u32(p + 12);
+            if (u32(p + 8) != 1 || !sectors || sectors > reader.sectors - 1)
+                return Error::corrupt;
+            if (policy == GeometryPolicy::raw_image && sectors != UINT32_MAX)
+                bounded.sectors = sectors + 1;
+            else if (sectors != (reader.sectors - 1 > UINT32_MAX ? UINT32_MAX : reader.sectors - 1))
                 return Error::corrupt;
         }
-        error = gpt(reader, work);
+        error = gpt(bounded, work);
     } else {
         work.candidate.format = Format::mbr;
         for (unsigned i = 0; i < 4; ++i) {
@@ -194,7 +234,9 @@ Error discover(const Reader& reader, Workspace& work, Catalog& output) {
         }
     }
     if (error == Error::none)
-        output = work.candidate;
+        error = validate_entries(work.candidate);
+    if (error == Error::none)
+        output = static_cast<Catalog&&>(work.candidate);
     return error;
 }
 

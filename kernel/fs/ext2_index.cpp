@@ -26,7 +26,7 @@ void Volume::invalidate_directory(uint32_t inode) {
 
 long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
     if ((directory.mode & TU_S_IFMT) != TU_S_IFDIR || !(compat_ & 0x20) || !directory.size ||
-        directory.size > directory_limit || directory.size % block_bytes_)
+        directory.size > max_directory_size() || directory.size % block_bytes_)
         return -TU_EIO;
 
     struct Context {
@@ -61,12 +61,29 @@ long Volume::index_cursor(const Inode& directory, htree::Cursor& tree) const {
 
 long Volume::validate_index(const Inode&, htree::Cursor& tree) const {
     using namespace htree;
-    uint8_t seen[directory_limit / 1024 / 8]{};
+    // The bitmap is charged to the checked tree extent. Small directories use a
+    // stack word, while a large tree allocates one bit per logical block.
+    struct Seen {
+        uint8_t local[8]{};
+        uint8_t* bytes = local;
+
+        ~Seen() {
+            if (bytes != local)
+                detail::deallocate(bytes);
+        }
+    } seen;
+    const size_t bytes = (size_t(tree.blocks) + 7) / 8;
+    if (bytes > sizeof(seen.local)) {
+        seen.bytes = static_cast<uint8_t*>(detail::allocate(bytes, alignof(uint8_t)));
+        if (!seen.bytes)
+            return -TU_ENOMEM;
+        __builtin_memset(seen.bytes, 0, bytes);
+    }
     unsigned visited = 0;
     auto mark = [&](uint32_t block) {
-        if (block >= tree.blocks || (seen[block / 8] & (1u << (block % 8))))
+        if (block >= tree.blocks || (seen.bytes[block / 8] & (1u << (block % 8))))
             return false;
-        seen[block / 8] |= 1u << (block % 8);
+        seen.bytes[block / 8] |= 1u << (block % 8);
         ++visited;
         return true;
     };

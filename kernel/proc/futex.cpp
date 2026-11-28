@@ -18,7 +18,8 @@ Bucket buckets[64];
 #if TUNIX_PERF_TESTS
 struct alignas(64) Counters {
     tunix_futex_stats values;
-} counters[x86::max_cpus];
+};
+OwnedArray<Counters> counters;
 
 // All updates occur with local IRQs masked under a bucket lock. Remote snapshot
 // loads are atomic; counters never add a shared cache line to the normal path.
@@ -103,6 +104,12 @@ void futex_unsubscribe(FutexWaiter& waiter) {
             b.tail = waiter.previous;
     }
 }
+
+#if TUNIX_PERF_TESTS
+bool prepare_futex_statistics(size_t cpus) {
+    return counters.allocate(cpus);
+}
+#endif
 
 bool futex_statistics(tunix_futex_stats& out) {
 #if TUNIX_PERF_TESTS

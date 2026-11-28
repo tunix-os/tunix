@@ -11,8 +11,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/** Native bidirectional record transport. Records are 1..4096 bytes; short
- * receive buffers return EMSGSIZE without consuming the record. */
+/** Native bidirectional record transport. Record size follows the send
+ * budget, including framing. A short receive does not consume the record. */
 int tunix_channel_pair(int descriptors[2], int flags);
 /** Fixed-size, page-aligned shared storage. No executable mappings. */
 int tunix_shm_create(size_t bytes, int flags);
@@ -20,7 +20,9 @@ int tunix_shm_add_seals(int descriptor, unsigned seals);
 int tunix_shm_get_seals(int descriptor);
 /** Create a private discovery scope; explicitly delegate handles to participants. */
 int tunix_service_scope(int flags);
-/** Publish a bounded listener using authority in the supplied scope. */
+/** Publish a listener using authority in the supplied scope. Names have 1 to
+ * NAME_MAX bytes and contain no slash. A positive backlog is clamped by
+ * net.core.somaxconn and its entries allocate on connection. */
 int tunix_service_listen(int scope, const char* name, int type, unsigned backlog);
 /** Connect through this exact scope; a same-named endpoint elsewhere is unrelated. */
 int tunix_service_connect(int scope, const char* name, int flags);

@@ -134,11 +134,10 @@ bool run(Work& work) {
         }
     }
     engine_count = takeover.count();
+    if (!Engine::initialize_all(engines, takeover))
+        return false;
     for (size_t u = 0; u < engine_count; ++u) {
         const auto& unit = *takeover.unit(u);
-        if (!engines[u].initialize(takeover, u)) {
-            return false;
-        }
         console::printf("iommu: whole-unit handoff epoch=%u functions=%u requesters=%u units=%u\n",
                         takeover.epoch(), uint64_t(unit.members), uint64_t(unit.requesters),
                         uint64_t(engine_count));

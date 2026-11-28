@@ -1,5 +1,6 @@
 #include <semaphore.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include "wait_internal.hpp"
 #include "thread_internal.hpp"
 
@@ -7,10 +8,12 @@ namespace {
 tunix::sync::Lock registry_lock;
 
 struct Entry {
+    Entry* next;
     uint64_t identity;
     sem_t* semaphore;
     unsigned references;
-} entries[64];
+};
+Entry* entries;
 
 struct Guard {
     Guard() {
@@ -64,44 +67,48 @@ extern "C" sem_t* sem_open(const char* name, int flags, ...) {
         close(int(fd));
         return failure(error);
     }
-    Entry* empty = nullptr;
-    for (auto& entry : entries) {
-        if (entry.references && entry.identity == status.st_ino) {
+    for (auto* entry = entries; entry; entry = entry->next) {
+        if (entry->identity == status.st_ino) {
             close(int(fd));
-            if (entry.references == UINT32_MAX)
+            if (entry->references == UINT32_MAX)
                 return failure(EMFILE);
-            ++entry.references;
-            return entry.semaphore;
+            ++entry->references;
+            return entry->semaphore;
         }
-        if (!entry.references)
-            empty = &entry;
     }
-    if (!empty) {
+    auto* entry = static_cast<Entry*>(malloc(sizeof(Entry)));
+    if (!entry) {
         close(int(fd));
-        return failure(EMFILE);
+        return failure(ENOMEM);
     }
     auto* mapping = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, int(fd), 0);
     const int error = errno;
     close(int(fd));
-    if (mapping == MAP_FAILED)
+    if (mapping == MAP_FAILED) {
+        free(entry);
         return failure(error);
-    *empty = {status.st_ino, static_cast<sem_t*>(mapping), 1};
-    return empty->semaphore;
+    }
+    *entry = {entries, status.st_ino, static_cast<sem_t*>(mapping), 1};
+    entries = entry;
+    return entry->semaphore;
 }
 
 extern "C" int sem_close(sem_t* semaphore) {
     Guard guard;
-    for (auto& entry : entries)
-        if (entry.references && entry.semaphore == semaphore) {
-            if (entry.references > 1) {
-                --entry.references;
-                return 0;
-            }
-            if (munmap(semaphore, 4096))
-                return -1;
-            entry = {};
+    for (auto** link = &entries; *link; link = &(*link)->next) {
+        auto& entry = **link;
+        if (entry.semaphore != semaphore)
+            continue;
+        if (entry.references > 1) {
+            --entry.references;
             return 0;
         }
+        if (munmap(semaphore, 4096))
+            return -1;
+        *link = entry.next;
+        free(&entry);
+        return 0;
+    }
     errno = EINVAL;
     return -1;
 }

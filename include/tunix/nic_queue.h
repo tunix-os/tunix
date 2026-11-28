@@ -5,10 +5,12 @@
 #pragma once
 #include <stdint.h>
 #define TUNIX_NIC_QUEUE_VERSION 1u
-/* Admitted v1 geometry; packet backing is charged independently per object. */
-#define TU_NIC_QUEUE_MIN_ENTRIES 16u
-#define TU_NIC_QUEUE_MAX_ENTRIES 4096u
-#define TU_NIC_BUFFER_MAX_BYTES 65536u
+/* Two 2-KiB packet slots fit a native backing page. The largest power of
+ * two representable by v1's 16-bit advertised depth is 2^15. */
+#define TU_NIC_QUEUE_MIN_ENTRIES 2u
+#define TU_NIC_QUEUE_MAX_ENTRIES (1u << 15)
+/* BUFFER_MAP returns its byte extent in the 32-bit entries field. */
+#define TU_NIC_BUFFER_MAX_BYTES UINT32_MAX
 #define TU_NIC_QUEUE_CREATE 1u
 #define TU_NIC_QUEUE_ATTACH 2u
 #define TU_NIC_QUEUE_RELEASE 3u

@@ -3,6 +3,11 @@
 #include <stdint.h>
 
 namespace kernel::block {
+/// Cache and partition I/O require whole logical sectors within a 4-KiB page.
+constexpr bool supported_sector_bytes(uint64_t bytes) {
+    return bytes >= 512 && bytes <= 4096 && !(bytes & (bytes - 1));
+}
+
 enum class Operation : uint8_t { read, write, flush };
 /**
  * Kernel-only progress class; no priority reordering or userspace authority.
@@ -24,7 +29,7 @@ enum class Error : uint8_t {
 /** Device-published bounds used before any request reaches DMA preparation. */
 struct Geometry {
     uint64_t sectors;      ///< Addressable logical sectors, not bytes.
-    uint32_t sector_bytes; ///< Supported logical block size: 512 or 4096 bytes.
+    uint32_t sector_bytes; ///< Supported logical block size: power of two from 512 through 4096 bytes.
     uint32_t max_sectors;  ///< Maximum sectors in one admitted request.
     bool writable;         ///< Whether mutation is admitted for this device.
     bool flush;            ///< Whether the transport implements an explicit flush.
@@ -114,6 +119,14 @@ public:
     }
 
 private:
+    friend class Queue;
+    // Only the ledger may relocate this state while excluding ticket operations.
+    void relocate_to(Lifecycle& other) {
+        other.state_ = state_;
+        other.generation_ = generation_;
+        other.result_ = result_;
+        state_ = State::idle;
+    }
     bool live(uint64_t generation) const;
     uint64_t generation_ = 0;
     State state_ = State::idle;
@@ -140,13 +153,35 @@ struct Ticket {
  */
 class Queue {
 public:
-    static constexpr unsigned ordinary_capacity = 32, reserve = 2;
-    static constexpr unsigned capacity = ordinary_capacity + reserve;
+    static constexpr unsigned reserve = 2;
     static constexpr size_t reserve_bytes = 64 * 1024;
 
-    /// Invalid depths refuse admission rather than silently selecting a policy.
-    explicit constexpr Queue(Geometry geometry, unsigned depth = 1)
-        : geometry_(geometry), depth_(depth) {}
+    struct Slot {
+        Lifecycle life;
+        Request request{};
+        uint64_t generation = 0;
+        unsigned previous = UINT32_MAX, next = UINT32_MAX;
+    };
+
+    /// Slot storage belongs to the transport and outlives all its tickets.
+    constexpr Queue(Geometry geometry, unsigned depth, Slot* slots, unsigned count)
+        : geometry_(geometry), depth_(depth), slots_(slots), count_(count), reserved_base_(count >= reserve ? count - reserve : 0) {}
+    unsigned slots() const { return count_; }
+    unsigned ordinary_slots() const { return count_ >= reserve ? count_ - reserve : 0; }
+
+    unsigned reserve_index(unsigned slot) const { return slot - reserved_base_; }
+    bool reserved(unsigned slot) const { return reserve_index(slot) < reserve; }
+    /// Caller serializes relocation. Existing slot numbers, generations and FIFO links survive.
+    bool grow(Slot* replacement, unsigned count);
+    /// Called by a retired transport after the final ticket release.
+    void detach_storage() {
+        stopped_ = true;
+        slots_ = nullptr;
+        count_ = 0;
+    }
+    bool needs_ordinary_slot() const {
+        return !stopped_ && recycled_[0] == UINT32_MAX && fresh_[0] == ordinary_slots();
+    }
 
     Queue(const Queue&) = delete;
     Queue& operator=(const Queue&) = delete;
@@ -164,17 +199,26 @@ public:
     bool inspect(Ticket, Lifecycle::State&, Error&) const;
 
 private:
-    struct Slot {
-        Lifecycle life;
-        Request request{};
-        uint64_t generation = 0, order = 0;
-    };
-
     Slot* get(Ticket);
     Geometry geometry_;
     unsigned depth_;
-    Slot slots_[capacity]{};
-    uint64_t order_ = 0;
+    Slot* slots_;
+    unsigned count_, reserved_base_;
+    void unlink(unsigned index);
+    unsigned head_ = UINT32_MAX, tail_ = UINT32_MAX, active_ = 0;
+    // Free lists are separate so ordinary requests cannot spend writeback credit.
+    unsigned recycled_[2]{UINT32_MAX, UINT32_MAX}, fresh_[2]{};
+    bool flush_active_ = false;
     bool stopped_ = false;
+};
+
+/// Embedded storage for serial transports and freestanding queue fixtures.
+class InlineQueue : public Queue {
+public:
+    static constexpr unsigned ordinary_capacity = 32, capacity = ordinary_capacity + reserve;
+    explicit constexpr InlineQueue(Geometry geometry, unsigned depth = 1)
+        : Queue(geometry, depth, storage_, capacity) {}
+private:
+    Slot storage_[capacity]{};
 };
 }

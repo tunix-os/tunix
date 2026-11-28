@@ -170,25 +170,25 @@ static void monitor(int htop, pid_t sample) {
            interact ? "interactive" : "five refreshes", milliseconds()-start, child_us()-before);
 }
 
-static struct tunix_system_info_v3 memory_sample(void) {
-    struct tunix_system_info_v3 sample = {.v2.base = {.version = 3, .bytes = sizeof(sample)}};
-    check(tunix_system_query_v3(&sample) == 0, "system memory sample");
-    check(sample.v2.base.page_bytes && sample.managed_pages, "memory accounting");
+static struct tunix_system_info_v4 memory_sample(void) {
+    struct tunix_system_info_v4 sample = {.version = 4, .bytes = sizeof(sample)};
+    check(tunix_system_query_v4(&sample) == 0, "system memory sample");
+    check(sample.page_bytes && sample.managed_pages, "memory accounting");
     return sample;
 }
 
 static void cache_meter(void) {
     enum { blocks = 512, block_bytes = 65536 };
     static char data[block_bytes];
-    struct tunix_system_info_v3 before = memory_sample();
+    struct tunix_system_info_v4 before = memory_sample();
     char name[] = "/tmp/htop-cache.XXXXXX";
     int fd = mkstemp(name);
     check(fd >= 0, "cache fixture");
     for (unsigned i = 0; i < blocks; ++i)
         check(write(fd, data, sizeof(data)) == sizeof(data), "populate file cache");
-    struct tunix_system_info_v3 after = memory_sample();
+    struct tunix_system_info_v4 after = memory_sample();
     check(after.file_cache_pages >= before.file_cache_pages +
-          blocks * block_bytes / (2 * after.v2.base.page_bytes), "file cache accounted separately");
+          blocks * block_bytes / (2 * after.page_bytes), "file cache accounted separately");
     check(after.available_pages <= after.managed_pages &&
           after.available_pages >= after.file_cache_pages, "cache contributes to available pages");
     check(close(fd) == 0 && unlink(name) == 0, "remove cache fixture");

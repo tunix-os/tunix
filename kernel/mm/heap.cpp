@@ -3,6 +3,7 @@
 #include <kernel/virtual_memory.hpp>
 #if !__STDC_HOSTED__
 #include <kernel/frame_cache.hpp>
+#include <kernel/boot_cpu_array.hpp>
 #include <kernel/memory_lock.hpp>
 #include <kernel/scratch.hpp>
 #endif
@@ -10,7 +11,7 @@
 namespace kernel::memory {
 namespace {
 #if !__STDC_HOSTED__
-constexpr size_t pool_count = x86::max_cpus;
+size_t pool_count() { return smp::online_count(); }
 using Pin = MemoryPin;
 
 bool writable_context() {
@@ -21,7 +22,7 @@ size_t local_pool() {
     return x86::current_cpu().id.value;
 }
 #else
-constexpr size_t pool_count = 1;
+constexpr size_t pool_count() { return 1; }
 
 struct Pin {};
 
@@ -72,7 +73,11 @@ struct alignas(64) Pool {
     Large* large = nullptr;
 };
 
-Pool pools[pool_count];
+#if !__STDC_HOSTED__
+BootCpuArray<Pool> pools;
+#else
+Pool pools[1];
+#endif
 
 class Guard {
 #if !__STDC_HOSTED__
@@ -141,7 +146,7 @@ size_t index_owner(uintptr_t key) {
     auto& bucket = bucket_for(key);
     IndexGuard guard(bucket);
     const auto* node = bucket.index.find(key);
-    return node ? static_cast<Record*>(node->object)->owner : pool_count;
+    return node ? static_cast<Record*>(node->object)->owner : SIZE_MAX;
 }
 
 Record* index_find(uintptr_t key, size_t owner) {
@@ -345,7 +350,7 @@ bool deallocate(void* pointer) {
     const auto address = reinterpret_cast<uintptr_t>(pointer);
     const auto key = page_key(pointer);
     const auto owner = index_owner(key);
-    if (owner == pool_count)
+    if (owner == SIZE_MAX)
         return false;
     auto& pool = pools[owner];
 
@@ -395,6 +400,12 @@ bool deallocate(void* pointer) {
     return !reclaim.base || release_heap_pages(reclaim);
 }
 
+#if !__STDC_HOSTED__
+bool prepare_heap_pools(size_t aps) {
+    return pools.prepare(aps);
+}
+#endif
+
 // Retire idle operation scratch, then detach retained empty slabs under their
 // pool locks. Free pages outside locks so VM work never nests beneath locking.
 size_t trim_heap() {
@@ -404,7 +415,8 @@ size_t trim_heap() {
 #if !__STDC_HOSTED__
     reclaimed += trim_scratch();
 #endif
-    for (auto& pool : pools)
+    for (size_t cpu = 0, online = pool_count(); cpu < online; ++cpu) {
+        auto& pool = pools[cpu];
         for (size_t index = 0; index < 8; ++index) {
             Slab* slab;
             {
@@ -416,6 +428,7 @@ size_t trim_heap() {
             if (slab && release_heap_pages({slab, 1, false}))
                 ++reclaimed;
         }
+    }
     return reclaimed;
 }
 }

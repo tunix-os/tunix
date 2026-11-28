@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/statvfs.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <tunix/power.h>
 
@@ -578,20 +579,35 @@ int df_main(int argc, char** argv) {
         perror("df snapshot");
         return 1;
     }
-    auto* rows = static_cast<tunix_mount_record*>(calloc(64, sizeof(tunix_mount_record)));
+    struct stat extent{};
+    if (fstat(fd, &extent)) {
+        perror("df snapshot");
+        close(fd);
+        return 1;
+    }
+    if (extent.st_size <= 0 || size_t(extent.st_size) % sizeof(tunix_mount_record)) {
+        fprintf(stderr, "df: invalid mount snapshot size\n");
+        close(fd);
+        return 1;
+    }
+    const auto count = size_t(extent.st_size) / sizeof(tunix_mount_record);
+    auto* rows = static_cast<tunix_mount_record*>(malloc(size_t(extent.st_size)));
     if (!rows) {
         close(fd);
         perror("df allocation");
         return 1;
     }
-    unsigned count = 0;
-    int status;
-    while (count < 64 && (status = next(fd, rows[count])) > 0)
-        ++count;
+    size_t read_count = 0;
+    int status = 0;
+    while (read_count < count && (status = next(fd, rows[read_count])) > 0)
+        ++read_count;
     close(fd);
-    if (count < 64 && status < 0) {
+    if (read_count != count) {
         free(rows);
-        perror("df snapshot read");
+        if (status < 0)
+            perror("df snapshot read");
+        else
+            fprintf(stderr, "df: incomplete mount snapshot\n");
         return 1;
     }
     printf("Filesystem      %s %s        Used   Available Use%% Mounted on\n",
@@ -602,7 +618,7 @@ int df_main(int argc, char** argv) {
                           : "  1K-blocks");
     int failed = 0;
     if (first == argc) {
-        for (unsigned i = 0; i < count; ++i) {
+        for (size_t i = 0; i < count; ++i) {
             struct statvfs stats;
             if (!statvfs(rows[i].target, &stats)) {
                 if (stats.f_fsid != rows[i].filesystem) {
@@ -628,7 +644,7 @@ int df_main(int argc, char** argv) {
             char* path = realpath(argv[i], nullptr);
             const tunix_mount_record* selected = nullptr;
             size_t longest = 0;
-            for (unsigned j = 0; j < count; ++j) {
+            for (size_t j = 0; j < count; ++j) {
                 if (rows[j].filesystem != stats.f_fsid)
                     continue;
                 const auto length = strlen(rows[j].target);

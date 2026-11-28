@@ -1,8 +1,11 @@
 #include <kernel/smp.hpp>
+#include <kernel/frame_cache.hpp>
+#include <kernel/scratch.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/process.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/x86_memory.hpp>
 #include <kernel/x86_io.hpp>
@@ -31,22 +34,32 @@ struct alignas(64) Mailbox {
     uint32_t request = 0, done = 0;
 };
 
-Mailbox mailboxes[x86::max_cpus];
-
 // One outstanding request per pinned sender. Recipients never take a lock;
-// fields stay immutable until every target clears its acknowledgment bit.
+// fields stay immutable until every target acknowledges invalidation.
 struct alignas(64) TlbRequest {
     uintptr_t addresses[32]{};
     size_t length = 0;
     bool full = false;
-    uint64_t sequence = 0;
-    uint64_t announced[x86::max_cpus]{};
+    x86::CpuBitmap targets_snapshot;
     uint32_t remaining = 0;
     uint64_t transactions = 0, targets = 0;
 };
 
-TlbRequest tlb_requests[x86::max_cpus];
-alignas(64) uint64_t tlb_seen[x86::max_cpus][x86::max_cpus]{};
+struct CpuState {
+    Mailbox mailbox;
+    TlbRequest shootdown;
+    alignas(64) x86::CpuBitmap senders;
+    uintptr_t boot_stack = 0;
+    thread::Thread* worker = nullptr;
+    uint32_t worker_steps = 0;
+    bool worker_ok = false;
+};
+
+// The BSP invalidates translations before the heap or MADT exists. Its record
+// never moves. Allocate only the discovered APs before starting any of them.
+constinit CpuState bootstrap{};
+constinit OwnedArray<CpuState> secondaries{};
+CpuState& state(uint32_t cpu) { return cpu ? secondaries[cpu - 1] : bootstrap; }
 
 void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
     if (full) {
@@ -56,13 +69,8 @@ void invalidate_local(const uintptr_t* addresses, size_t length, bool full) {
             x86::invalidate_page(addresses[i]);
 }
 
-uintptr_t boot_stacks[x86::max_cpus];
-thread::Thread* workers[x86::max_cpus];
-uint32_t worker_steps[x86::max_cpus];
-bool worker_ok[x86::max_cpus];
-
 void mailbox_interrupt(x86::InterruptFrame&) {
-    auto& mailbox = mailboxes[x86::current_cpu().id.value];
+    auto& mailbox = state(x86::current_cpu().id.value).mailbox;
     const auto sequence = __atomic_load_n(&mailbox.request, __ATOMIC_ACQUIRE);
     if (sequence == __atomic_load_n(&mailbox.done, __ATOMIC_RELAXED))
         return;
@@ -74,14 +82,17 @@ void mailbox_interrupt(x86::InterruptFrame&) {
 // Clear its acknowledgment only after the local invalidation is complete.
 void tlb_interrupt(x86::InterruptFrame&) {
     const auto self = x86::current_cpu().id.value;
-    for (unsigned sender = 0; sender < x86::max_cpus; ++sender) {
-        auto& request = tlb_requests[sender];
-        const auto sequence = __atomic_load_n(&request.announced[self], __ATOMIC_ACQUIRE);
-        if (sequence == tlb_seen[self][sender])
+    auto& pending = state(self).senders;
+    for (size_t w = 0; w < pending.words(); ++w) {
+        if (!pending.load(w))
             continue;
-        invalidate_local(request.addresses, request.length, request.full);
-        tlb_seen[self][sender] = sequence;
-        __atomic_fetch_and(&request.remaining, ~(1u << self), __ATOMIC_RELEASE);
+        auto senders = pending.drain(w);
+        while (senders) {
+            auto& request = state(64 * w + __builtin_ctzll(senders)).shootdown;
+            senders &= senders - 1;
+            invalidate_local(request.addresses, request.length, request.full);
+            __atomic_fetch_sub(&request.remaining, 1u, __ATOMIC_ACQ_REL);
+        }
     }
 }
 
@@ -97,9 +108,9 @@ void worker(void*) {
         thread::yield();
         const auto deadline = clock::now() + 2000000;
         ok &= thread::sleep_until(deadline) && clock::now() >= deadline;
-        __atomic_add_fetch(&worker_steps[id], 1u, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&state(id).worker_steps, 1u, __ATOMIC_RELEASE);
     }
-    __atomic_store_n(&worker_ok[id], ok, __ATOMIC_RELEASE);
+    __atomic_store_n(&state(id).worker_ok, ok, __ATOMIC_RELEASE);
 }
 
 // Only one AP starts at a time. Publish progress without taking the console
@@ -137,7 +148,7 @@ void mark_startup(const char* stage) {
 // is ready. The BSP then admits this CPU to placement and shootdown masks.
 extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
     mark_startup("CPU-local state/IDT");
-    x86::initialize_secondary_interrupts(*cpu, boot_stacks[cpu->id.value]);
+    x86::initialize_secondary_interrupts(*cpu, state(cpu->id.value).boot_stack);
     mark_startup("PCID");
     x86::initialize_pcid();
     mark_startup("local APIC");
@@ -166,13 +177,34 @@ bool initialize() {
     auto& bsp = x86::current_cpu();
     bsp.online = true;
     install_handlers();
-    uint32_t expected = 1;
     const auto& platform = acpi::platform();
+    size_t aps = 0;
     for (size_t i = 0; i < platform.processor_count; ++i) {
+        const auto& processor = platform.processors[i];
+        if (processor.enabled && processor.apic_id != bsp.apic_id.value)
+            ++aps;
+    }
+    // Dense CpuId and online_count reserve UINT32_MAX for automatic placement.
+    if (aps >= UINT32_MAX - 1)
+        return false;
+#if TUNIX_SCHED_SHARED
+    if (aps >= x86::max_cpus) {
+        KLOG(warning, "smp", "experimental shared scheduler supports %u of %u enabled CPUs",
+             uint64_t(x86::max_cpus), uint64_t(aps + 1));
+        aps = x86::max_cpus - 1;
+    }
+#endif
+    if ((aps && !secondaries.allocate(aps)) ||
+        !memory::prepare_heap_pools(aps) || !memory::prepare_scratch_shards(aps) ||
+        !memory::prepare_frame_caches(aps) || !thread::prepare_secondary_schedulers(aps) || !process::prepare_ap_accounting(aps) ||
+        !x86::prepare_cpu_locals(aps) || !clock::prepare_cpu_floors(aps + 1))
+        return false;
+    uint32_t expected = 1;
+    for (size_t i = 0; expected <= aps && i < platform.processor_count; ++i) {
         const auto& processor = platform.processors[i];
         if (!processor.enabled || processor.apic_id == bsp.apic_id.value)
             continue;
-        if (expected == x86::max_cpus || (!bsp.x2apic_mode && processor.apic_id > 255))
+        if (!bsp.x2apic_mode && processor.apic_id > 255)
             return false;
         auto& cpu = x86::cpu_at({expected});
         cpu.id = {expected};
@@ -181,14 +213,18 @@ bool initialize() {
         const auto stack = memory::allocate_pages(4, true);
         if (!stack.base)
             return false;
-        boot_stacks[expected] = reinterpret_cast<uintptr_t>(stack.base) + stack.count * 4096;
+        state(expected).boot_stack = reinterpret_cast<uintptr_t>(stack.base) + stack.count * 4096;
         if (TUNIX_SELF_TESTS) {
-            workers[expected] = thread::create(worker, nullptr, {expected});
-            if (!workers[expected])
+            state(expected).worker = thread::create(worker, nullptr, {expected});
+            if (!state(expected).worker)
                 return false;
         }
         ++expected;
     }
+
+    for (unsigned i = 0; i < expected; ++i)
+        if (!state(i).senders.configure(expected) || !state(i).shootdown.targets_snapshot.configure(expected))
+            return false;
 
     if (expected == 1)
         return true;
@@ -208,7 +244,7 @@ bool initialize() {
         auto& cpu = x86::cpu_at({i});
         const auto target = cpu.apic_id; // Retain the firmware destination across AP discovery.
         mark_startup("trampoline");
-        parameters[2] = boot_stacks[i] - 8;
+        parameters[2] = state(i).boot_stack - 8;
         parameters[3] = reinterpret_cast<uintptr_t>(&cpu);
         if (!apic::send(target, 0xc500))
             return false; // INIT assert, level trigger.
@@ -251,19 +287,19 @@ static bool mailbox_call(x86::CpuId target, Function function, void* context, Fu
         x86::current_cpu().draining_work || preempt::depth())
         return false;
     preempt::Guard pin; // The RPC enables IF but must keep its caller CPU-affine.
-    const auto state = x86::irq_save();
+    const auto saved_irq = x86::irq_save();
     if (target.value == x86::current_cpu().id.value) {
         ++x86::current_cpu().interrupt_depth;
         function(context);
         if (preempt::depth() != 1)
             debug::panic("smp", "local callback leaked preemption exclusion");
         --x86::current_cpu().interrupt_depth;
-        x86::irq_restore(state);
+        x86::irq_restore(saved_irq);
         return true;
     }
     // Permit incoming IPIs while waiting on another CPU or another producer.
     x86::enable_interrupts();
-    auto& mailbox = mailboxes[target.value];
+    auto& mailbox = state(target.value).mailbox;
     mailbox.producers.lock();
     mailbox.function = function;
     mailbox.context = context;
@@ -279,7 +315,7 @@ static bool mailbox_call(x86::CpuId target, Function function, void* context, Fu
         x86::pause();
     }
     mailbox.producers.unlock();
-    x86::irq_restore(state);
+    x86::irq_restore(saved_irq);
     return true;
 }
 
@@ -330,15 +366,15 @@ bool sample_tsc(x86::CpuId target, uint64_t limit, uint64_t& before, uint64_t& r
     return ok;
 }
 
-// The sender owns a request slot until every target clears its bit.
+// The sender owns a request slot until every target acknowledges.
 // Published translations cannot be reclaimed before this function completes.
-void shootdown(const uintptr_t* addresses, size_t length, bool full, uint32_t cpu_mask) {
+void shootdown(const uintptr_t* addresses, size_t length, bool full, const x86::CpuBitmap* active) {
     if (x86::current_cpu().interrupt_depth || length > 32 || (length && !addresses))
         debug::panic("mm", "invalid shootdown context/request");
     const auto flags = x86::irq_save();
     preempt::disable(); // The sender owns its slot until every receiver finishes.
     const auto self = x86::current_cpu().id.value;
-    auto& request = tlb_requests[self];
+    auto& request = state(self).shootdown;
     if (__atomic_load_n(&request.remaining, __ATOMIC_ACQUIRE))
         debug::panic("mm", "nested shootdown");
     request.length = length;
@@ -347,20 +383,32 @@ void shootdown(const uintptr_t* addresses, size_t length, bool full, uint32_t cp
         request.addresses[i] = addresses[i];
     invalidate_local(addresses, length, full);
     const auto cpus = online_count();
-    static_assert(x86::max_cpus <= 32, "TLB acknowledgment bitmap requires expansion");
-    const uint32_t targets = uint32_t(x86::cpu_bits(cpus)) & cpu_mask & ~(1u << self);
+    const size_t words = (size_t(cpus) + 63) / 64;
+    unsigned targets = 0;
+    for (size_t w = 0; w < words; ++w) {
+        auto bits = x86::cpu_bits(cpus - 64 * w);
+        if (active)
+            bits &= active->load(w);
+        if (w == self / 64)
+            bits &= ~(uint64_t(1) << (self % 64));
+        request.targets_snapshot.store(w, bits);
+        targets += __builtin_popcountll(bits);
+    }
     __atomic_store_n(&request.remaining, targets, __ATOMIC_RELAXED);
-    const auto sequence = ++request.sequence;
-    for (uint32_t i = 0; i < cpus; ++i)
-        if (targets & (1u << i))
-            __atomic_store_n(&request.announced[i], sequence, __ATOMIC_RELEASE);
     __atomic_add_fetch(&request.transactions, uint64_t(1), __ATOMIC_RELAXED);
-    __atomic_add_fetch(&request.targets, uint64_t(__builtin_popcount(targets)), __ATOMIC_RELAXED);
+    __atomic_add_fetch(&request.targets, uint64_t(targets), __ATOMIC_RELAXED);
     if (targets) {
         x86::enable_interrupts(); // Concurrent senders must acknowledge each other.
-        for (uint32_t i = 0; i < cpus; ++i)
-            if ((targets & (1u << i)) && !apic::send(x86::cpu_at({i}).apic_id, apic::tlb_vector))
-                debug::panic("mm", "TLB IPI send failed");
+        for (size_t w = 0; w < words; ++w) {
+            auto bits = request.targets_snapshot.load(w);
+            while (bits) {
+                const uint32_t target = w * 64 + __builtin_ctzll(bits);
+                bits &= bits - 1;
+                state(target).senders.set(self);
+                if (!apic::send(x86::cpu_at({target}).apic_id, apic::tlb_vector))
+                    debug::panic("mm", "TLB IPI send failed");
+            }
+        }
         const auto limit = clock::reference_now() + 1000000000;
         while (__atomic_load_n(&request.remaining, __ATOMIC_ACQUIRE)) {
             if (clock::reference_now() >= limit)
@@ -375,8 +423,8 @@ void shootdown(const uintptr_t* addresses, size_t length, bool full, uint32_t cp
 
 uint64_t shootdown_count() {
     uint64_t total = 0;
-    for (auto& request : tlb_requests)
-        total += __atomic_load_n(&request.transactions, __ATOMIC_RELAXED);
+    for (uint32_t i = 0, online = online_count(); i < online; ++i)
+        total += __atomic_load_n(&state(i).shootdown.transactions, __ATOMIC_RELAXED);
     return total;
 }
 
@@ -385,14 +433,14 @@ bool self_test() {
     for (uint32_t i = 1; i < cpus; ++i) {
         const auto limit = clock::now() + 200000000;
         x86::enable_interrupts();
-        const auto* worker = workers[i];
+        const auto* worker = state(i).worker;
         if (!worker)
             return false; // Production profiles do not create the self-test workers.
         while (!thread::finished(*worker) && clock::now() < limit)
             x86::pause();
         x86::disable_interrupts();
-        if (!thread::finished(*worker) || !worker_ok[i] || worker_steps[i] != 4 ||
-            !thread::reap(*workers[i]))
+        if (!thread::finished(*worker) || !state(i).worker_ok || state(i).worker_steps != 4 ||
+            !thread::reap(*state(i).worker))
             return false;
         uint32_t id = UINT32_MAX;
         if (!call(

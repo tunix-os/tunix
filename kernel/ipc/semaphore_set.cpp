@@ -1,120 +1,189 @@
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/ipc_queue_limits.hpp>
+#include <kernel/tuning.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/sysv.h>
 #include <new>
 
 namespace kernel::ipc {
-namespace {
-constexpr unsigned maximum_sets = 64, maximum_sems = 32, maximum_ops = 64;
-constexpr int maximum_value = 32767;
-
 struct Semaphore {
     int value = 0, pid = 0;
     unsigned waiting = 0, zero = 0;
 };
 
-struct Undo {
+struct SemaphoreSet;
+
+struct SemaphoreUndo {
     task_resource::Ticket charge;
     ObjectNode node;
+    ObjectIndex entries;
     user::Process* process = nullptr;
-    int adjustment[maximum_sems]{};
+    SemaphoreSet* set = nullptr;
+    SemaphoreUndo** previous = nullptr;
+    SemaphoreUndo* next = nullptr;
 };
 
-struct Set {
+struct SemaphoreSet {
+    ObjectNode id_index, key_index;
     unsigned references = 1;
     int id, key;
-    uint32_t charge;
     unsigned count;
     tunix_ipc_perm permission;
     SpinLock lock;
     bool removed = false;
     uint64_t sequence = 0;
     thread::WaitQueue changed;
-    Semaphore semaphores[maximum_sems];
     ObjectIndex undo;
+
+    Semaphore* semaphores() { return reinterpret_cast<Semaphore*>(this + 1); }
+};
+
+namespace {
+using Undo = SemaphoreUndo;
+using Set = SemaphoreSet;
+constexpr auto maximum_value = sysv_semaphore_limits::value;
+
+struct UndoEntry {
+    task_resource::Ticket charge;
+    ObjectNode node;
+    UndoEntry* spare_next = nullptr;
+    int adjustment = 0;
 };
 
 SpinLock registry_lock;
-Set* sets[maximum_sets];
-unsigned allocated;
-
-struct Charge {
-    uint32_t uid;
-    unsigned count;
-} charges[maximum_sets];
-
+SpinLock undo_membership; // Set lock first whenever both are needed.
+ObjectIndex by_id, by_key;
+size_t registered_semaphores;
 int next_id = 1;
+
+template <class T> T* allocate_undo(long& error) {
+    error = -TU_ENOSPC;
+    task_resource::Ticket charge;
+    if (task_resource::reserve(charge, task_resource::Kind::metadata,
+                               task_resource::Origin::user,
+                               sizeof(T)) != task_resource::Error::none)
+        return nullptr;
+    error = -TU_ENOMEM;
+    auto* storage = memory::allocate(sizeof(T), alignof(T));
+    if (!storage)
+        return nullptr;
+    auto* entry = new (storage) T;
+    entry->charge = static_cast<task_resource::Ticket&&>(charge);
+    entry->charge.commit();
+    return entry;
+}
+
+template <class T> void free_undo(T& entry) {
+    auto charge = static_cast<task_resource::Ticket&&>(entry.charge);
+    entry.~T();
+    if (!memory::deallocate(&entry))
+        debug::panic("sem", "undo reclamation failed");
+}
 
 void destroy_undo(Undo* row) {
     if (!row)
         return;
-    auto* owner = row->process;
-    auto charge = static_cast<task_resource::Ticket&&>(row->charge);
-    row->~Undo();
-    if (!memory::deallocate(row))
-        debug::panic("sem", "undo reclamation failed");
-    if (owner)
-        user::put(*owner);
+    while (auto* node = row->entries.lower_bound(0)) {
+        auto* entry = static_cast<UndoEntry*>(node->object);
+        row->entries.remove(*node);
+        free_undo(*entry);
+    }
+    auto* process = row->process;
+    free_undo(*row);
+    if (process)
+        user::put(*process);
 }
 
 struct PreparedUndo {
     Undo* row = nullptr;
+    UndoEntry* spare = nullptr;
+    size_t funded = 0;
 
     ~PreparedUndo() {
         destroy_undo(row);
+        while (auto* entry = take())
+            free_undo(*entry);
     }
 
-    long prepare() {
-        if (row)
-            return 0;
-        task_resource::Ticket charge;
-        if (task_resource::reserve(charge, task_resource::Kind::metadata,
-                                   task_resource::Origin::user,
-                                   sizeof(Undo)) != task_resource::Error::none)
-            return -TU_ENOSPC;
-        auto* storage = memory::allocate(sizeof(Undo), alignof(Undo));
-        if (!storage)
-            return -TU_ENOMEM;
-        row = new (storage) Undo;
-        row->charge = static_cast<task_resource::Ticket&&>(charge);
-        row->charge.commit();
+    UndoEntry* take() {
+        auto* entry = spare;
+        if (entry)
+            spare = entry->spare_next;
+        return entry;
+    }
+
+    void give(UndoEntry& entry) {
+        entry.adjustment = 0;
+        entry.spare_next = spare;
+        spare = &entry;
+    }
+
+    long grow(size_t maximum) {
+        if (funded >= maximum)
+            debug::panic("sem", "undo work exceeded operation count");
+        const auto target = !funded ? 1 : funded <= maximum / 2 ? funded * 2 : maximum;
+        for (; funded < target; ++funded) {
+            long error;
+            auto* entry = allocate_undo<UndoEntry>(error);
+            if (!entry)
+                return error;
+            give(*entry);
+        }
         return 0;
     }
 };
 
+template <class T> struct Scratch {
+    T small[8];
+    T* data = small;
+
+    ~Scratch() {
+        if (data != small)
+            memory::deallocate(data);
+    }
+
+    bool reserve(size_t count) {
+        if (count <= sizeof(small) / sizeof(small[0]))
+            return true;
+        data = static_cast<T*>(memory::allocate(count * sizeof(T), alignof(T)));
+        return data != nullptr;
+    }
+};
+
+void retain(Set& set) {
+    __atomic_add_fetch(&set.references, 1u, __ATOMIC_RELAXED);
+}
+
 void put(Set* set) {
     if (__atomic_sub_fetch(&set->references, 1u, __ATOMIC_ACQ_REL))
         return;
-    {
-        LockedIrq guard(registry_lock);
-        --allocated;
-        for (auto& charge : charges)
-            if (charge.count && charge.uid == set->charge) {
-                --charge.count;
-                break;
-            }
-    }
-    while (auto* node = set->undo.lower_bound(0)) {
-        auto* row = static_cast<Undo*>(node->object);
-        set->undo.remove(*node);
-        destroy_undo(row);
-    }
+    if (set->undo.count())
+        debug::panic("sem", "retired set retains undo rows");
     set->~Set();
     memory::deallocate(set);
+}
+
+Set* pin(ObjectNode* node) {
+    if (!node)
+        return nullptr;
+    auto* set = static_cast<Set*>(node->object);
+    retain(*set);
+    return set;
+}
+
+Set* find_key(int key) {
+    return key == TU_IPC_PRIVATE ? nullptr : pin(by_key.find(uint32_t(key)));
 }
 
 struct Lease {
     Set* set = nullptr;
 
     explicit Lease(int id) {
-        LockedIrq guard(registry_lock);
-        for (auto* entry : sets)
-            if (entry && entry->id == id) {
-                set = entry;
-                __atomic_add_fetch(&set->references, 1u, __ATOMIC_RELAXED);
-                break;
-            }
+        if (id > 0) {
+            LockedIrq guard(registry_lock);
+            set = pin(by_id.find(unsigned(id)));
+        }
     }
 
     ~Lease() {
@@ -122,6 +191,44 @@ struct Lease {
             put(set);
     }
 };
+
+void link_undo(Set& set, user::Process& process, Undo& row) {
+    user::retain(process);
+    row.process = &process;
+    row.set = &set;
+    if (!set.undo.insert(row.node, process.incarnation, &row))
+        debug::panic("sem", "duplicate undo owner");
+    LockedIrq membership(undo_membership);
+    row.previous = &process.semaphore_undo;
+    row.next = process.semaphore_undo;
+    if (row.next)
+        row.next->previous = &row.next;
+    process.semaphore_undo = &row;
+}
+
+void unlink_undo(Set& set, Undo& row) {
+    if (!set.undo.remove(row.node))
+        debug::panic("sem", "missing undo owner");
+    LockedIrq membership(undo_membership);
+    *row.previous = row.next;
+    if (row.next)
+        row.next->previous = row.previous;
+}
+
+void retire_undo(Set& set) {
+    for (;;) {
+        Undo* row;
+        {
+            LockedIrq guard(set.lock);
+            auto* node = set.undo.lower_bound(0);
+            if (!node)
+                return;
+            row = static_cast<Undo*>(node->object);
+            unlink_undo(set, *row);
+        }
+        destroy_undo(row);
+    }
+}
 
 bool owner(const Set& set, const security::Credentials& credentials) {
     return !credentials.user.effective || credentials.user.effective == set.permission.uid ||
@@ -137,78 +244,62 @@ void publish(Set& set) {
 }
 
 void reset_undo(Set& set, unsigned first, unsigned count) {
-    for (auto* node = set.undo.lower_bound(0); node; node = set.undo.lower_bound(node->key + 1))
-        for (unsigned i = first; i < first + count; ++i)
-            static_cast<Undo*>(node->object)->adjustment[i] = 0;
+    for (auto* node = set.undo.lower_bound(0); node; node = set.undo.lower_bound(node->key + 1)) {
+        auto& row = *static_cast<Undo*>(node->object);
+        for (auto* entry = row.entries.lower_bound(first); entry && entry->key < first + count;
+             entry = row.entries.lower_bound(entry->key + 1))
+            static_cast<UndoEntry*>(entry->object)->adjustment = 0;
+    }
 }
+
 }
 
 long semaphore_get(int key, int count, unsigned flags) {
     auto& process = *user::current_task()->process;
     if (user::capability_mode(process))
         return -TU_EPERM;
-    if (count < 0 || count > int(maximum_sems) || (flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL)))
+    if (count < 0 || uint64_t(count) > tuning::get(tuning::sysv_semmsl) || (flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL)))
         return -TU_EINVAL;
     const auto credentials = user::credentials(process);
-    // Allocate before the registry lock; a concurrent creator is resolved below.
-    Set* candidate = nullptr;
-    if ((flags & TU_IPC_CREAT) || key == TU_IPC_PRIVATE) {
-        auto* storage = memory::allocate(sizeof(Set), alignof(Set));
-        if (!storage)
-            return -TU_ENOMEM;
-        candidate = new (storage) Set{};
-    }
-    Set* existing = nullptr;
-    long result = -TU_ENOENT;
+    Set* existing;
     {
         LockedIrq guard(registry_lock);
-        unsigned empty = maximum_sets;
-        for (unsigned i = 0; i < maximum_sets; ++i) {
-            if (!sets[i])
-                empty = i;
-            else if (key != TU_IPC_PRIVATE && sets[i]->key == key) {
-                existing = sets[i];
-                __atomic_add_fetch(&existing->references, 1u, __ATOMIC_RELAXED);
-                break;
-            }
-        }
-        if (!existing && candidate) {
-            Charge* charge = nullptr;
-            Charge* free_charge = nullptr;
-            for (auto& entry : charges) {
-                if (entry.count && entry.uid == credentials.user.real)
-                    charge = &entry;
-                if (!entry.count)
-                    free_charge = &entry;
-            }
-            if (!count)
-                result = -TU_EINVAL;
-            else if (allocated == maximum_sets || empty == maximum_sets || next_id == INT32_MAX ||
-                     (charge && charge->count == 16))
-                result = -TU_ENOSPC;
-            else {
-                if (!charge) {
-                    charge = free_charge;
-                    *charge = {credentials.user.real, 0};
-                }
-                ++charge->count;
-                ++allocated;
+        existing = find_key(key);
+    }
+    long result = -TU_ENOENT;
+    if (!existing && ((flags & TU_IPC_CREAT) || key == TU_IPC_PRIVATE)) {
+        if (!count)
+            return -TU_EINVAL;
+        auto* storage = memory::allocate(sizeof(Set) + size_t(count) * sizeof(Semaphore),
+                                         alignof(Set));
+        auto* candidate = storage ? new (storage) Set{} : nullptr;
+        if (candidate)
+            for (int i = 0; i < count; ++i)
+                new (&candidate->semaphores()[i]) Semaphore{};
+        result = candidate ? -TU_ENOSPC : -TU_ENOMEM;
+        {
+            LockedIrq guard(registry_lock);
+            existing = find_key(key);
+            const auto total = tuning::get(tuning::sysv_semmns);
+            if (!existing && candidate && next_id != INT32_MAX &&
+                by_id.count() < tuning::get(tuning::sysv_semmni) &&
+                registered_semaphores <= total && unsigned(count) <= total - registered_semaphores) {
                 candidate->id = next_id++;
                 candidate->key = key;
-                candidate->charge = credentials.user.real;
-                candidate->count = unsigned(count);
+                candidate->count = count;
                 candidate->permission = {credentials.user.effective, credentials.group.effective,
                                          credentials.user.effective, credentials.group.effective,
                                          flags & 0777};
-                sets[empty] = candidate;
-                result = candidate->id;
-                candidate = nullptr;
+                if (!by_id.insert(candidate->id_index, unsigned(candidate->id), candidate) ||
+                    (key != TU_IPC_PRIVATE &&
+                     !by_key.insert(candidate->key_index, uint32_t(key), candidate)))
+                    debug::panic("sem", "duplicate set registration");
+                registered_semaphores += count;
+                return candidate->id;
             }
         }
-    }
-    if (candidate) {
-        candidate->~Set();
-        memory::deallocate(candidate);
+        if (candidate)
+            put(candidate);
     }
     if (existing) {
         {
@@ -239,7 +330,10 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
     auto& set = *lease.set;
     const auto credentials = user::credentials(process);
     tunix_semid_ds status{};
-    uint16_t values[maximum_sems]{};
+    Scratch<uint16_t> storage;
+    if ((command == TU_GETALL || command == TU_SETALL) && !storage.reserve(set.count))
+        return -TU_ENOMEM;
+    auto* values = storage.data;
     if (command == TU_IPC_SET &&
         !user::copy_from(*process.space, &status, argument, sizeof(status)))
         return -TU_EFAULT;
@@ -277,34 +371,35 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
             break;
         case TU_IPC_RMID: {
             LockedIrq registry(registry_lock);
-            for (auto& entry : sets)
-                if (entry == &set)
-                    entry = nullptr;
+            if (!by_id.remove(set.id_index) ||
+                (set.key != TU_IPC_PRIVATE && !by_key.remove(set.key_index)))
+                debug::panic("sem", "missing set registration");
+            registered_semaphores -= set.count;
             set.removed = true;
             removed = changed = true;
             break;
         }
         case TU_SEM_GETPID:
-            result = set.semaphores[number].pid;
+            result = set.semaphores()[number].pid;
             break;
         case TU_GETVAL:
-            result = set.semaphores[number].value;
+            result = set.semaphores()[number].value;
             break;
         case TU_GETNCNT:
-            result = set.semaphores[number].waiting;
+            result = set.semaphores()[number].waiting;
             break;
         case TU_GETZCNT:
-            result = set.semaphores[number].zero;
+            result = set.semaphores()[number].zero;
             break;
         case TU_GETALL:
             for (unsigned i = 0; i < set.count; ++i)
-                values[i] = uint16_t(set.semaphores[i].value);
+                values[i] = uint16_t(set.semaphores()[i].value);
             break;
         case TU_SETVAL:
             if (argument > maximum_value)
                 return -TU_ERANGE;
-            set.semaphores[number].value = int(argument);
-            set.semaphores[number].pid = process.pid;
+            set.semaphores()[number].value = int(argument);
+            set.semaphores()[number].pid = process.pid;
             reset_undo(set, number, 1);
             changed = true;
             break;
@@ -313,8 +408,8 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
                 if (values[i] > maximum_value)
                     return -TU_ERANGE;
             for (unsigned i = 0; i < set.count; ++i) {
-                set.semaphores[i].value = values[i];
-                set.semaphores[i].pid = process.pid;
+                set.semaphores()[i].value = values[i];
+                set.semaphores()[i].pid = process.pid;
             }
             reset_undo(set, 0, set.count);
             changed = true;
@@ -327,8 +422,10 @@ long semaphore_control(int id, unsigned number, int command, uintptr_t argument)
     }
     if (changed)
         set.changed.wake_all();
-    if (removed)
+    if (removed) {
+        retire_undo(set);
         put(&set); // Namespace reference; the lease still pins blocked operations.
+    }
     if ((command == TU_IPC_STAT &&
          !user::copy_to(*process.space, argument, &status, sizeof(status))) ||
         (command == TU_GETALL &&
@@ -343,111 +440,147 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
         return -TU_EPERM;
     if (!count)
         return -TU_EINVAL;
-    if (count > maximum_ops)
+    if (count > tuning::get(tuning::sysv_semopm))
         return -TU_E2BIG;
-    tunix_sembuf operations[maximum_ops];
-    if (!user::copy_from(*process.space, operations, address, count * sizeof(operations[0])))
+    struct Change {
+        int value, adjustment;
+        UndoEntry* entry;
+        bool inserted;
+    };
+    Scratch<tunix_sembuf> input;
+    if (!input.reserve(count))
+        return -TU_ENOMEM;
+    const auto* operations = input.data;
+    if (!user::copy_from(*process.space, input.data, address, count * sizeof(*operations)))
         return -TU_EFAULT;
     Lease lease(id);
     if (!lease.set)
         return -TU_EINVAL;
     auto& set = *lease.set;
     unsigned access = 0;
-    bool undo = false;
+    size_t undo_operations = 0;
     for (size_t i = 0; i < count; ++i) {
         if (operations[i].sem_num >= set.count)
             return -TU_EFBIG;
         if (operations[i].sem_flg & ~(TU_IPC_NOWAIT | TU_SEM_UNDO))
             return -TU_EINVAL;
         access |= operations[i].sem_op ? 2u : 4u;
-        undo |= (operations[i].sem_flg & TU_SEM_UNDO) && operations[i].sem_op;
+        undo_operations += (operations[i].sem_flg & TU_SEM_UNDO) && operations[i].sem_op;
     }
-    // A candidate is prepared without the set lock. Competing callers may
-    // publish a row first; the unused candidate is reclaimed outside all locks.
+    Scratch<Change> journal;
+    if (!journal.reserve(count))
+        return -TU_ENOMEM;
     const auto credentials = user::credentials(process);
     PreparedUndo candidate;
-    if (undo) {
-        bool missing = true;
-        {
-            LockedIrq guard(set.lock);
-            if (set.removed)
-                return -TU_EIDRM;
-            if (!allowed(set, credentials, access))
-                return -TU_EACCES;
-            missing = !set.undo.find(process.incarnation);
-        }
-        if (missing) {
-            const auto error = candidate.prepare();
-            if (error)
-                return error;
-        }
-    }
     for (;;) {
-        uint64_t sequence;
+        uint64_t sequence = 0;
         unsigned blocked = 0;
-        bool zero = false, complete = false;
+        bool zero = false, complete = false, need_row = false, need_entry = false;
         {
             LockedIrq guard(set.lock);
             if (set.removed)
                 return -TU_EIDRM;
             if (!allowed(set, credentials, access))
                 return -TU_EACCES;
-            int values[maximum_sems], adjustments[maximum_sems]{};
             auto* node = set.undo.find(process.incarnation);
-            auto* row = node ? static_cast<Undo*>(node->object) : nullptr;
-            for (unsigned i = 0; i < set.count; ++i) {
-                values[i] = set.semaphores[i].value;
-                if (row)
-                    adjustments[i] = row->adjustment[i];
-            }
-            complete = true;
-            for (size_t i = 0; i < count; ++i) {
-                const auto& operation = operations[i];
-                auto& value = values[operation.sem_num];
-                if ((!operation.sem_op && value) ||
-                    (operation.sem_op < 0 && value < -operation.sem_op)) {
+            auto* published = node ? static_cast<Undo*>(node->object) : nullptr;
+            auto* row = published ? published : candidate.row;
+            need_row = undo_operations && !row;
+            size_t applied = 0;
+            int failure = 0;
+            for (; !need_row && applied < count; ++applied) {
+                const auto& operation = operations[applied];
+                auto& semaphore = set.semaphores()[operation.sem_num];
+                const int change = operation.sem_op;
+                const int value = semaphore.value;
+                if ((!change && value) || (change < 0 && value < -change)) {
                     if (operation.sem_flg & TU_IPC_NOWAIT)
-                        return -TU_EAGAIN;
+                        failure = -TU_EAGAIN;
                     blocked = operation.sem_num;
-                    zero = !operation.sem_op;
-                    complete = false;
+                    zero = !change;
                     break;
                 }
-                if (value + operation.sem_op > maximum_value)
-                    return -TU_ERANGE;
-                value += operation.sem_op;
-                if (operation.sem_flg & TU_SEM_UNDO) {
-                    adjustments[operation.sem_num] -= operation.sem_op;
-                    if (adjustments[operation.sem_num] < -maximum_value ||
-                        adjustments[operation.sem_num] > maximum_value)
-                        return -TU_ERANGE;
+                if (value + change > maximum_value) {
+                    failure = -TU_ERANGE;
+                    break;
                 }
+                UndoEntry* entry = nullptr;
+                bool inserted = false;
+                int previous = 0;
+                if ((operation.sem_flg & TU_SEM_UNDO) && change) {
+                    auto* old = row->entries.find(operation.sem_num);
+                    if (old) {
+                        entry = static_cast<UndoEntry*>(old->object);
+                        previous = entry->adjustment;
+                    }
+                    const int next = previous - change;
+                    if (next < -maximum_value - 1 || next > maximum_value) {
+                        failure = -TU_ERANGE;
+                        break;
+                    }
+                    if (!entry) {
+                        entry = candidate.take();
+                        if (!entry) {
+                            need_entry = true;
+                            break;
+                        }
+                        if (!row->entries.insert(entry->node, operation.sem_num, entry))
+                            debug::panic("sem", "duplicate undo entry");
+                        inserted = true;
+                    }
+                    entry->adjustment = next;
+                }
+                journal.data[applied] = {value, previous, entry, inserted};
+                semaphore.value += change;
             }
+            complete = applied == count;
             if (complete) {
-                if (undo && !row) {
-                    row = candidate.row;
+                if (undo_operations && !published) {
                     candidate.row = nullptr;
-                    user::retain(process);
-                    row->process = &process;
-                    if (!set.undo.insert(row->node, process.incarnation, row))
-                        debug::panic("sem", "duplicate undo owner");
-                }
-                for (unsigned i = 0; i < set.count; ++i) {
-                    set.semaphores[i].value = values[i];
-                    if (row)
-                        row->adjustment[i] = adjustments[i];
+                    link_undo(set, process, *row);
                 }
                 for (size_t i = 0; i < count; ++i)
-                    set.semaphores[operations[i].sem_num].pid = process.pid;
+                    set.semaphores()[operations[i].sem_num].pid = process.pid;
                 publish(set);
             } else {
-                ++(zero ? set.semaphores[blocked].zero : set.semaphores[blocked].waiting);
-                sequence = __atomic_load_n(&set.sequence, __ATOMIC_RELAXED);
+                // Only the set lock observes tentative writes. Undo each
+                // operation in reverse order, including repeated sem_num.
+                while (applied) {
+                    --applied;
+                    const auto& record = journal.data[applied];
+                    set.semaphores()[operations[applied].sem_num].value = record.value;
+                    if (record.entry) {
+                        if (record.inserted) {
+                            if (!row->entries.remove(record.entry->node))
+                                debug::panic("sem", "missing tentative undo entry");
+                            candidate.give(*record.entry);
+                        } else
+                            record.entry->adjustment = record.adjustment;
+                    }
+                }
+                if (failure)
+                    return failure;
+                if (!need_row && !need_entry) {
+                    ++(zero ? set.semaphores()[blocked].zero : set.semaphores()[blocked].waiting);
+                    sequence = __atomic_load_n(&set.sequence, __ATOMIC_RELAXED);
+                }
             }
         }
         if (complete) {
             set.changed.wake_all();
             return 0;
+        }
+        if (need_row) {
+            long error;
+            candidate.row = allocate_undo<Undo>(error);
+            if (!candidate.row)
+                return error;
+            continue;
+        }
+        if (need_entry) {
+            if (const auto error = candidate.grow(undo_operations))
+                return error;
+            continue;
         }
 
         struct Context {
@@ -468,7 +601,7 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
         }
         {
             LockedIrq guard(set.lock);
-            --(zero ? set.semaphores[blocked].zero : set.semaphores[blocked].waiting);
+            --(zero ? set.semaphores()[blocked].zero : set.semaphores()[blocked].waiting);
             if (set.removed)
                 return -TU_EIDRM;
         }
@@ -478,38 +611,43 @@ long semaphore_operate(int id, uintptr_t address, size_t count) {
 }
 
 void semaphore_exit(user::Process& process) {
-    // Last-thread retirement, before zombie publication. Fork does not copy undo;
-    // exec keeps the Process and therefore its adjustments. No process pointer
-    // remains in a live set after this hook completes.
-    for (unsigned slot = 0; slot < maximum_sets; ++slot) {
+    // Exit takes a set pin while holding the membership lock, then drops
+    // that lock before acquiring the set lock. IPC_RMID can safely win.
+    for (;;) {
         Set* set;
         {
-            LockedIrq guard(registry_lock);
-            set = sets[slot];
-            if (set)
-                __atomic_add_fetch(&set->references, 1u, __ATOMIC_RELAXED);
+            LockedIrq membership(undo_membership);
+            auto* row = process.semaphore_undo;
+            if (!row)
+                return;
+            set = row->set;
+            retain(*set);
         }
-        if (!set)
-            continue;
         Undo* retired = nullptr;
+        bool changed = false;
         {
             LockedIrq guard(set->lock);
             if (auto* node = set->undo.find(process.incarnation)) {
                 retired = static_cast<Undo*>(node->object);
-                set->undo.remove(*node);
-                for (unsigned i = 0; i < set->count; ++i) {
-                    int value = set->semaphores[i].value + retired->adjustment[i];
-                    // Linux-compatible bounded recovery after intervening operations.
-                    set->semaphores[i].value = value < 0               ? 0
-                                               : value > maximum_value ? maximum_value
-                                                                       : value;
-                    if (retired->adjustment[i])
-                        set->semaphores[i].pid = process.pid;
+                unlink_undo(*set, *retired);
+                if (!set->removed) {
+                    for (auto* entry = retired->entries.lower_bound(0); entry;
+                         entry = retired->entries.lower_bound(entry->key + 1)) {
+                        const auto adjustment = static_cast<UndoEntry*>(entry->object)->adjustment;
+                        if (!adjustment)
+                            continue;
+                        auto& semaphore = set->semaphores()[size_t(entry->key)];
+                        const int value = semaphore.value + adjustment;
+                        semaphore.value =
+                            value < 0 ? 0 : value > maximum_value ? maximum_value : value;
+                        semaphore.pid = process.pid;
+                        changed = true;
+                    }
+                    if (changed)
+                        publish(*set);
                 }
-                publish(*set);
             }
         }
-        const bool changed = retired != nullptr;
         destroy_undo(retired);
         if (changed)
             set->changed.wake_all();

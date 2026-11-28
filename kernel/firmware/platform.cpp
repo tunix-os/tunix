@@ -1,13 +1,18 @@
 #include <kernel/acpi.hpp>
 #include <kernel/virtual_memory.hpp>
-#include <kernel/frame_cache.hpp>
+#include <new>
 #include <kernel/console.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/debug.hpp>
 
 namespace kernel::acpi {
 namespace {
-Platform discovered;
+alignas(Platform) unsigned char storage[sizeof(Platform)];
+// This boot-lifetime object also provides the empty view before ACPI discovery.
+Platform& boot_platform() {
+    static Platform* value = new (storage) Platform{};
+    return *value;
+}
 bool ready;
 
 bool copy(void*, uint64_t address, void* output, size_t bytes) {
@@ -20,11 +25,11 @@ bool copy(void*, uint64_t address, void* output, size_t bytes) {
 }
 
 const Platform& platform() {
-    return discovered;
+    return boot_platform();
 }
 
 // Publish platform state only after discovery and BSP membership checks.
-// Firmware scratch mappings must leave no physical-frame ownership behind.
+// Parsed topology owns its heap records for the lifetime of the boot.
 bool initialize() {
     if (ready)
         return true;
@@ -33,15 +38,14 @@ bool initialize() {
     KLOG(info, "boot", "firmware=%s framebuffer=%x bytes=%u size=%ux%u pitch=%u bpp=%u",
          boot.efi() ? "UEFI" : "BIOS", fb.address, fb.bytes, uint64_t(fb.width),
          uint64_t(fb.height), uint64_t(fb.pitch), uint64_t(fb.bpp));
-    const auto before = (memory::pages.free_pages() + memory::cached_frames());
+    auto& discovered = boot_platform();
     const auto error =
         discover(memory::boot_information().acpi_rsdp(), {nullptr, copy}, discovered);
     if (error != Error::none) {
         KLOG(error, "acpi", "discovery failed: %s", error_string(error));
         return false;
     }
-    if ((memory::pages.free_pages() + memory::cached_frames()) != before)
-        return false;
+
     const auto& cpu = x86::current_cpu();
     bool found_bsp = false;
     for (size_t i = 0; i < discovered.processor_count; ++i)

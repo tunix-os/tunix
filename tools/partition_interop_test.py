@@ -22,7 +22,7 @@ def main():
     evidence = []
     with tempfile.TemporaryDirectory(prefix='interop-', dir=args.output) as temporary:
         work = Path(temporary)
-        for sector in (512, 4096):
+        for sector in (512, 1024, 2048, 4096):
             first, second = (fixture.FIRST, fixture.SECOND) if sector == 512 else (65, 128)
             for gpt in (False, True):
                 name = f'{"gpt" if gpt else "mbr"}-{sector}'
@@ -48,7 +48,7 @@ def main():
                                '--wipe-partitions', 'never', str(path)], input=text)
         print(run([str(args.test.resolve()), str(work)]).strip())
     (args.output / 'interop.json').write_text(json.dumps(evidence, indent=2))
-    print('PASS: util-linux verifies fixtures; production parser accepts util-linux MBR/GPT at 512/4096 bytes')
+    print('PASS: util-linux verifies fixtures; production parser accepts util-linux MBR/GPT at 512/1024/2048/4096 bytes')
 
 
 if __name__ == '__main__':

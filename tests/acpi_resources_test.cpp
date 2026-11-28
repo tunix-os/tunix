@@ -23,11 +23,12 @@ uacpi_resource descriptor(unsigned type, uint64_t begin, uint64_t size) {
 
 void rejected(const uacpi_resource& resource) {
     NamespaceRoot root{};
+    assert(root.windows.ensure(1));
     root.window_count = 1;
     root.windows[0].range = {123, 456};
-    const auto before = root;
     assert(!append_root_resource(root, resource));
-    assert(!std::memcmp(&before, &root, sizeof(root)));
+    assert(root.window_count == 1 && root.windows[0].range.begin == 123 &&
+           root.windows[0].range.end == 456);
 }
 }
 
@@ -42,7 +43,11 @@ int main() {
     assert(root.windows[1].writable && root.windows[1].caching == UACPI_PREFETCHABLE);
     assert(finish_root(root, 7, 32, previous));
     assert(root.first_bus == 32 && root.last_bus == 63 && root.segment == 7);
-    previous.roots[previous.count++] = root;
+    assert(previous.roots.ensure(1));
+    previous.count = 1;
+    previous.roots[0].segment = root.segment;
+    previous.roots[0].first_bus = root.first_bus;
+    previous.roots[0].last_bus = root.last_bus;
     assert(!finish_root(root, 7, 32, previous));
     assert(finish_root(root, 8, 32, previous));
     assert(!finish_root(root, 8, 0, previous));
@@ -113,12 +118,10 @@ int main() {
     assert(append_root_resource(root, bus));
     assert(!finish_root(root, 8, 32, previous));
     root = {};
-    for (size_t i = 0; i < NamespaceRoot::max_windows; ++i) {
+    for (size_t i = 0; i < 128; ++i) {
         assert(append_root_resource(root, high));
     }
-    const auto before = root;
-    assert(!append_root_resource(root, high));
-    assert(!std::memcmp(&before, &root, sizeof(root)));
+    assert(root.window_count == 128);
     // Narrow descriptors must widen before arithmetic; 0..65535 is 65536 ports.
     uacpi_resource narrow{};
     narrow.type = UACPI_RESOURCE_TYPE_ADDRESS32;

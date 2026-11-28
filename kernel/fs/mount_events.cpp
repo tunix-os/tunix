@@ -1,6 +1,7 @@
 #include "mount_namespace_internal.hpp"
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/tuning.hpp>
 #include <new>
 
 #if TUNIX_SELF_TESTS
@@ -12,7 +13,69 @@ void mount_event_checkpoint(MountNamespace&);
 namespace kernel::vfs::mount_detail {
 PropagationGraph graph;
 uint64_t epoch = 1;
-MountNamespace* spaces[max_mount_namespaces]{};
+MountNamespace* first_space;
+static MountNamespace* last_space;
+
+namespace {
+struct OwnedGroup : PropagationGraph::State {
+    task_resource::Ticket memory;
+};
+#if TUNIX_SELF_TESTS
+size_t group_allocation_budget = SIZE_MAX;
+#endif
+}
+
+#if TUNIX_SELF_TESTS
+void group_test_budget(size_t count) {
+    group_allocation_budget = count;
+}
+#endif
+
+void release_groups(PropagationGraph::State* group) {
+    while (group) {
+        auto* owned = static_cast<OwnedGroup*>(group);
+        group = group->retired_next;
+        owned->~OwnedGroup();
+        memory::deallocate(owned);
+    }
+}
+
+PreparedGroup::~PreparedGroup() {
+    release_groups(state_);
+}
+
+bool PreparedGroup::prepare() {
+    if (state_)
+        return true;
+#if TUNIX_SELF_TESTS
+    if (!group_allocation_budget)
+        return false;
+    if (group_allocation_budget != SIZE_MAX)
+        --group_allocation_budget;
+#endif
+    task_resource::Ticket reservation;
+    if (task_resource::reserve(reservation, task_resource::Kind::metadata,
+                               task_resource::Origin::user, sizeof(OwnedGroup)) !=
+        task_resource::Error::none)
+        return false;
+    auto* storage = memory::allocate(sizeof(OwnedGroup), alignof(OwnedGroup));
+    if (!storage)
+        return false;
+    auto* owned = new (storage) OwnedGroup{};
+    owned->memory = static_cast<task_resource::Ticket&&>(reservation);
+    owned->memory.commit();
+    state_ = owned;
+    return true;
+}
+
+long PreparedGroup::publish(bool shared, uint64_t master, uint64_t& result) {
+    if (!state_)
+        return -TU_ENOMEM;
+    const auto error = graph.create(*state_, shared, master, result);
+    if (!error)
+        state_ = nullptr;
+    return error;
+}
 
 void changed() {
     if (epoch != UINT64_MAX)
@@ -34,34 +97,41 @@ bool try_retain(MountNamespace& space) {
 void register_space(MountNamespace& space) {
     if (space.registered)
         debug::panic("mount-events", "duplicate namespace publication");
-    for (auto& slot : spaces) {
-        if (slot)
-            continue;
-        slot = &space;
-        space.registered = true;
-        changed();
-        return;
-    }
-    debug::panic("mount-events", "reserved namespace slot lost");
+    // IDs are reserved during preparation, so concurrent publishers can
+    // finish out of order. Appending is the common case.
+    auto* previous = last_space;
+    while (previous && previous->identity > space.identity)
+        previous = previous->previous;
+    space.previous = previous;
+    auto*& link = previous ? previous->next : first_space;
+    space.next = link;
+    if (link)
+        link->previous = &space;
+    else
+        last_space = &space;
+    link = &space;
+    space.registered = true;
+    changed();
 }
 
 void unregister_space(MountNamespace& space) {
     if (!space.registered)
         return;
-    for (auto& slot : spaces) {
-        if (slot != &space)
-            continue;
-        slot = nullptr;
-        space.registered = false;
-        changed();
-        return;
-    }
-    debug::panic("mount-events", "namespace registry lost owner");
+    auto*& link = space.previous ? space.previous->next : first_space;
+    if (link != &space)
+        debug::panic("mount-events", "namespace registry lost owner");
+    link = space.next;
+    if (space.next)
+        space.next->previous = space.previous;
+    else
+        last_space = space.previous;
+    space.previous = space.next = nullptr;
+    space.registered = false;
+    changed();
 }
 
 void drop_groups(MountNamespace& space) {
-    for (unsigned i = 0; i < MountTopology::capacity; ++i) {
-        auto* view = space.topology.borrow(i);
+    for (auto* view = space.topology.first(); view; view = view->published_next) {
         if (!view || !view->propagation)
             continue;
         graph.leave(view->propagation);
@@ -85,19 +155,24 @@ struct Domain {
 };
 
 struct GroupPlan {
-    uint64_t parent = 0, master_parent = 0, created = 0;
+    ObjectNode index;
+    PreparedGroup storage;
+    GroupPlan* master = nullptr;
+    uint64_t created = 0;
     bool shared = false;
 };
 
 struct Plan {
     Member* members = nullptr;
     GroupPlan* groups = nullptr;
-    Domain domains[max_mount_namespaces]{};
+    ObjectIndex group_index;
+    Domain* domains = nullptr;
     unsigned capacity = 0, count = 0, domain_count = 0, group_count = 0;
     unsigned origin = UINT32_MAX;
     uint64_t captured_epoch = 0;
 
     explicit Plan(unsigned limit, bool attach) : capacity(limit) {
+        domains = static_cast<Domain*>(memory::allocate(sizeof(Domain) * limit, alignof(Domain)));
         members = static_cast<Member*>(memory::allocate(sizeof(Member) * limit, alignof(Member)));
         if (members)
             for (unsigned i = 0; i < limit; ++i)
@@ -105,9 +180,6 @@ struct Plan {
         if (attach) {
             groups = static_cast<GroupPlan*>(
                 memory::allocate(sizeof(GroupPlan) * limit, alignof(GroupPlan)));
-            if (groups)
-                for (unsigned i = 0; i < limit; ++i)
-                    new (&groups[i]) GroupPlan{};
         }
     }
 
@@ -120,23 +192,25 @@ struct Plan {
             }
             memory::deallocate(members);
         }
+        for (unsigned i = 0; i < group_count; ++i)
+            groups[i].~GroupPlan();
         memory::deallocate(groups);
         for (unsigned i = 0; i < domain_count; ++i)
             release(domains[i].space);
+        memory::deallocate(domains);
     }
 
     long add(MountNamespace& space, const Path& location, uint64_t parent_group) {
         if (count == capacity)
             return -TU_EAGAIN;
-        unsigned domain = 0;
-        while (domain < domain_count && domains[domain].space != &space)
-            ++domain;
-        if (domain == domain_count) {
-            if (domain_count == max_mount_namespaces || !try_retain(space))
+        // Capture visits the registry in identity order, so all members of
+        // one namespace are contiguous and the lock list is already ordered.
+        if (!domain_count || domains[domain_count - 1].space != &space) {
+            if (!try_retain(space))
                 return -TU_EAGAIN;
-            domains[domain_count++] = {&space, space.topology.revision(), 0};
+            new (&domains[domain_count++]) Domain{&space, space.topology.revision(), 0};
         }
-        ++domains[domain].changes;
+        ++domains[domain_count - 1].changes;
         members[count].space = &space;
         members[count].location = location;
         members[count++].parent_group = parent_group;
@@ -144,30 +218,16 @@ struct Plan {
     }
 
     GroupPlan* group(uint64_t id) {
-        for (unsigned i = 0; i < group_count; ++i)
-            if (groups[i].parent == id)
-                return &groups[i];
-        return nullptr;
+        auto* node = group_index.find(id);
+        return node ? static_cast<GroupPlan*>(node->object) : nullptr;
     }
 
-    void sort_domains() {
-        for (unsigned i = 1; i < domain_count; ++i) {
-            auto current = domains[i];
-            unsigned j = i;
-            while (j && domains[j - 1].space->identity > current.space->identity) {
-                domains[j] = domains[j - 1];
-                --j;
-            }
-            domains[j] = current;
-        }
-    }
 };
 
 struct Locks {
     Plan& plan;
 
     explicit Locks(Plan& p) : plan(p) {
-        plan.sort_domains();
         for (unsigned i = 0; i < plan.domain_count; ++i)
             if (!plan.domains[i].space->lock.lock())
                 debug::panic("mount-events", "invalid transaction context");
@@ -179,35 +239,49 @@ struct Locks {
     }
 };
 
-long capture(Plan& plan, MountNamespace& source, const Path& path, bool attaching) {
+template <class Visit>
+long visit_receivers(MountNamespace& source, const Path& path, Visit visit) {
+    const auto origin_group = path.view()->propagation;
+    if (!origin_group)
+        return visit(source, *path.view());
+    for (auto* space = first_space; space; space = space->next) {
+        for (auto* view = space->topology.first(); view; view = view->published_next) {
+            if (!view || !graph.receives(view->propagation, origin_group))
+                continue;
+            if (view->backing != path.view()->backing || view->root != path.view()->root)
+                return -TU_EXDEV;
+            if (auto error = visit(*space, *view))
+                return error;
+        }
+    }
+    return 0;
+}
+
+long measure_plan(MountNamespace& source, const Path& path, unsigned& count, uint64_t& revision) {
     NamespaceRead ancestry;
     if (!source.registered || !path.view() || !source.topology.contains(path.view()))
         return -TU_EXDEV;
     if (epoch == UINT64_MAX)
         return -TU_ENOSPC;
+    revision = epoch;
+    return visit_receivers(source, path, [&](MountNamespace&, MountView&) {
+        ++count;
+        return 0;
+    });
+}
+
+long capture(Plan& plan, MountNamespace& source, const Path& path, bool attaching,
+             uint64_t revision) {
+    NamespaceRead ancestry;
+    if (epoch != revision)
+        return -TU_EAGAIN;
     const auto origin_group = path.view()->propagation;
-    if (!origin_group) {
-        if (auto error = plan.add(source, path, 0))
-            return error;
-        plan.origin = 0;
-    } else {
-        for (auto* space : spaces) {
-            if (!space)
-                continue;
-            for (unsigned i = 0; i < MountTopology::capacity; ++i) {
-                auto* view = space->topology.borrow(i);
-                if (!view || !graph.receives(view->propagation, origin_group))
-                    continue;
-                if (view->backing != path.view()->backing || view->root != path.view()->root)
-                    return -TU_EXDEV;
-                auto location = Path(*view, attaching ? path.get() : view->root);
-                if (space == &source && view == path.view())
-                    plan.origin = plan.count;
-                if (auto error = plan.add(*space, location, view->propagation))
-                    return error;
-            }
-        }
-    }
+    if (auto error = visit_receivers(source, path, [&](MountNamespace& space, MountView& view) {
+            if (&space == &source && &view == path.view())
+                plan.origin = plan.count;
+            return plan.add(space, Path(view, attaching ? path.get() : view.root), view.propagation);
+        }))
+        return error;
     if (plan.origin == UINT32_MAX)
         return -TU_EIO;
     if (attaching && origin_group) {
@@ -218,20 +292,23 @@ long capture(Plan& plan, MountNamespace& source, const Path& path, bool attachin
             const auto* state = graph.get(id);
             if (!state)
                 return -TU_EAGAIN;
-            plan.groups[plan.group_count++] = {id, 0, 0, state->shared};
+            auto* group = new (&plan.groups[plan.group_count++]) GroupPlan{};
+            group->shared = state->shared;
+            if (!plan.group_index.insert(group->index, id, group))
+                debug::panic("mount-events", "duplicate planned group");
         }
         // An orphan intermediate master has no receiving attachment. Connect
         // the new child to the nearest receiving ancestor, preserving direction.
         for (unsigned i = 0; i < plan.group_count; ++i) {
             auto& target = plan.groups[i];
-            if (target.parent == origin_group)
+            const auto parent = uint64_t(target.index.key);
+            if (parent == origin_group)
                 continue;
-            auto master = graph.get(target.parent)->master;
-            while (master && !plan.group(master))
+            auto master = graph.get(parent)->master;
+            while (master && !(target.master = plan.group(master)))
                 master = graph.get(master)->master;
             if (!master)
                 return -TU_EIO;
-            target.master_parent = master;
         }
         if (!graph.can_create(plan.group_count))
             return -TU_ENOSPC;
@@ -240,34 +317,18 @@ long capture(Plan& plan, MountNamespace& source, const Path& path, bool attachin
     return 0;
 }
 
-bool beneath(const MountTopology& table, const Path& boundary, const Path& target) {
-    if (!boundary)
-        return true; // Trusted callers retain their existing API.
-    if (!table.contains(boundary.view()) || !table.contains(target.view()))
-        return false;
-    auto at = target;
-    for (unsigned depth = 0; at && depth < TU_PATH_MAX; ++depth) {
-        if (at.same_location(boundary))
-            return true;
-        auto parent = table.parent(at);
-        if (at.same_location(parent))
-            break;
-        at = static_cast<Path&&>(parent);
-    }
-    return false;
-}
-
 long validate(Plan& plan, bool attaching) {
     if (epoch != plan.captured_epoch)
         return -TU_EAGAIN;
     if (!graph.can_create(plan.group_count))
         return -TU_ENOSPC;
+    const auto mount_limit = tuning::get(tuning::mount_max);
     for (unsigned i = 0; i < plan.domain_count; ++i) {
         auto& domain = plan.domains[i];
         if (!domain.space->registered || domain.space->topology.revision() != domain.revision)
             return -TU_EAGAIN;
         if (!domain.space->topology.can_advance(domain.changes) ||
-            (attaching && domain.changes > MountTopology::capacity - domain.space->topology.size()))
+            (attaching && uint64_t(domain.changes) + domain.space->topology.size() > mount_limit))
             return -TU_ENOSPC;
     }
     for (unsigned i = 0; i < plan.count; ++i) {
@@ -297,17 +358,14 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
         return -TU_EINVAL;
     if (!root->node->mount->filesystem->mountable || !covered->node->mount->filesystem->mountpoints)
         return -TU_ENOTSUP;
-    unsigned capacity;
-    {
-        NamespaceRead ancestry;
-        if (!covered.view() || !source.topology.contains(covered.view()))
-            return -TU_EXDEV;
-        capacity = covered.view()->propagation ? max_retained_mount_views : 1;
-    }
+    unsigned capacity = 0;
+    uint64_t revision;
+    if (auto error = measure_plan(source, covered, capacity, revision))
+        return error;
     Plan plan(capacity, true);
-    if (!plan.members || !plan.groups)
+    if (!plan.members || !plan.groups || !plan.domains)
         return -TU_ENOMEM;
-    if (auto error = capture(plan, source, covered, true))
+    if (auto error = capture(plan, source, covered, true, revision))
         return error;
     for (unsigned i = 0; i < plan.count; ++i) {
         plan.members[i].prepared = make_view(root, plan.members[i].location,
@@ -316,6 +374,9 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
         if (!plan.members[i].prepared)
             return -TU_ENOMEM;
     }
+    for (unsigned i = 0; i < plan.group_count; ++i)
+        if (!plan.groups[i].storage.prepare())
+            return -TU_ENOMEM;
 #if TUNIX_SELF_TESTS
     mount_event_checkpoint(source);
 #endif
@@ -324,26 +385,18 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
         Locks locks(plan);
         if (auto error = validate(plan, true))
             return error;
-        if (!beneath(source.topology, boundary, covered))
+        if (boundary && !source.topology.beneath(boundary, covered))
             return -TU_EPERM;
-        unsigned built = 0;
-        while (built < plan.group_count) {
-            const auto before = built;
-            for (unsigned i = 0; i < plan.group_count; ++i) {
-                auto& group = plan.groups[i];
-                if (group.created)
-                    continue;
-                auto* master = plan.group(group.master_parent);
-                if (master && !master->created)
-                    continue;
-                if (graph.create(group.shared, master ? master->created : 0, group.created))
-                    debug::panic("mount-events", "reserved group creation failed");
-                ++built;
-            }
-            if (before == built)
-                debug::panic("mount-events", "cyclic propagation plan");
+        // Master IDs precede their slave IDs, so indexed order is commit order.
+        for (auto* node = plan.group_index.lower_bound(0); node;
+             node = plan.group_index.lower_bound(node->key + 1)) {
+            auto& group = *static_cast<GroupPlan*>(node->object);
+            const auto master = group.master ? group.master->created : 0;
+            if ((group.master && !master) ||
+                group.storage.publish(group.shared, master, group.created))
+                debug::panic("mount-events", "reserved group creation failed");
         }
-        // All destinations and static graph capacity were checked above. Commit
+        // All destinations and group reservations were checked above. Commit
         // has no allocation, callbacks or recoverable partial-publication path.
         for (unsigned i = 0; i < plan.count; ++i) {
             auto& member = plan.members[i];
@@ -367,17 +420,14 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
 long detach(MountNamespace& source, const Path& attachment, bool busy, const Path& boundary) {
     if (!attachment || !attachment.view() || attachment.get() != attachment.view()->root)
         return -TU_EINVAL;
-    unsigned capacity;
-    {
-        NamespaceRead ancestry;
-        if (!source.topology.contains(attachment.view()))
-            return -TU_EXDEV;
-        capacity = attachment.view()->propagation ? max_retained_mount_views : 1;
-    }
+    unsigned capacity = 0;
+    uint64_t revision;
+    if (auto error = measure_plan(source, attachment, capacity, revision))
+        return error;
     Plan plan(capacity, false);
-    if (!plan.members)
+    if (!plan.members || !plan.domains)
         return -TU_ENOMEM;
-    if (auto error = capture(plan, source, attachment, false))
+    if (auto error = capture(plan, source, attachment, false, revision))
         return error;
 #if TUNIX_SELF_TESTS
     mount_event_checkpoint(source);
@@ -387,7 +437,7 @@ long detach(MountNamespace& source, const Path& attachment, bool busy, const Pat
         Locks locks(plan);
         if (auto error = validate(plan, false))
             return error;
-        if (!beneath(source.topology, boundary, attachment))
+        if (boundary && !source.topology.beneath(boundary, attachment))
             return -TU_EPERM;
         if (busy) {
             for (unsigned i = 0; i < plan.count; ++i) {
@@ -402,12 +452,10 @@ long detach(MountNamespace& source, const Path& attachment, bool busy, const Pat
         if (busy) {
             auto* backing = attachment.view()->backing;
             unsigned live = 0;
-            for (auto* space : spaces)
-                if (space)
-                    for (unsigned i = 0; i < MountTopology::capacity; ++i)
-                        if (auto* view = space->topology.borrow(i);
-                            view && view->backing == backing)
-                            ++live;
+            for (auto* space = first_space; space; space = space->next)
+                for (auto* view = space->topology.first(); view; view = view->published_next)
+                    if (view->backing == backing)
+                        ++live;
             if (live == plan.count &&
                 __atomic_load_n(&backing->retained_views, __ATOMIC_ACQUIRE) == plan.count &&
                 backing->filesystem->can_unmount)
@@ -431,7 +479,7 @@ long detach(MountNamespace& source, const Path& attachment, bool busy, const Pat
 }
 
 namespace kernel::vfs {
-unsigned mount_propagation_groups() {
+size_t mount_propagation_groups() {
     NamespaceRead ancestry;
     return mount_detail::graph.size();
 }
@@ -446,6 +494,9 @@ long namespace_propagation(MountNamespace& space, const Path& path, MountPropaga
         return -TU_EINVAL;
     if (!slave && master)
         return -TU_EINVAL;
+    PreparedGroup prepared;
+    if (mode != MountPropagation::private_mount)
+        prepared.prepare();
     NamespaceWrite ancestry;
     if (!space.lock.lock())
         debug::panic("mount-events", "invalid policy context");
@@ -487,7 +538,7 @@ long namespace_propagation(MountNamespace& space, const Path& path, MountPropaga
                 return -TU_ELOOP;
         }
         uint64_t fresh = 0;
-        if (auto error = graph.create(mode != MountPropagation::slave, upstream, fresh))
+        if (auto error = prepared.publish(mode != MountPropagation::slave, upstream, fresh))
             return error;
         if (graph.join(fresh))
             debug::panic("mount-events", "fresh policy group failed");
@@ -524,54 +575,45 @@ long namespace_isolate(MountNamespace& space) {
 }
 
 namespace kernel::vfs {
-void namespace_retire_backing(Mount& backing, MountView** retired) {
-    if (!retired || backing.filesystem->mountpoints)
+void namespace_retire_backing(Mount& backing) {
+    if (backing.filesystem->mountpoints)
         debug::panic("mount-retire", "invalid provider retirement contract");
-    unsigned count = 0;
+    MountView* retired = nullptr;
     {
         NamespaceWrite admission;
-        MountNamespace* spaces[max_mount_namespaces];
-        unsigned used = 0;
-        for (auto* space : mount_detail::spaces) {
-            if (!space)
-                continue;
-            unsigned at = used;
-            while (at && spaces[at - 1]->identity > space->identity) {
-                spaces[at] = spaces[at - 1];
-                --at;
-            }
-            spaces[at] = space;
-            ++used;
-        }
-        // Admission keeps borrowed owners alive, including zero-reference owners
-        // awaiting drain. Pin reclamation and backend callbacks stay outside it.
-        for (unsigned i = 0; i < used; ++i)
-            if (!spaces[i]->lock.lock())
+        // The registry is already ordered by identity. Global exclusion keeps
+        // even zero-reference owners alive until their final drain can run.
+        for (auto* space = mount_detail::first_space; space; space = space->next)
+            if (!space->lock.lock())
                 debug::panic("mount-retire", "invalid context");
-        for (unsigned i = 0; i < used; ++i) {
-            auto& table = spaces[i]->topology;
-            for (unsigned slot = 0; slot < MountTopology::capacity; ++slot) {
-                auto* view = table.borrow(slot);
-                if (!view || view->backing != &backing || !view->covered)
+        for (auto* space = mount_detail::first_space; space; space = space->next) {
+            auto& table = space->topology;
+            for (auto* next = table.first(); next;) {
+                auto* view = next;
+                next = view->published_next;
+                if (view->backing != &backing || !view->covered)
                     continue;
                 if (view->propagation) {
                     mount_detail::graph.leave(view->propagation);
                     view->propagation = 0;
                 }
-                retired[count] = nullptr;
-                if (table.remove(*view, retired[count], true))
+                MountView* removed = nullptr;
+                if (table.remove(*view, removed, true))
                     debug::panic("mount-retire", "nonleaf restricted provider view");
-                ++count;
+                removed->retirement_next = retired;
+                retired = removed; // Use the detached record as scratch.
             }
         }
-        if (count)
+        if (retired)
             mount_detail::changed();
-        while (used)
-            spaces[--used]->lock.unlock();
+        for (auto* space = mount_detail::last_space; space; space = space->previous)
+            space->lock.unlock();
     }
-    for (unsigned i = 0; i < count; ++i) {
-        release(retired[i]);
-        retired[i] = nullptr;
+    while (retired) {
+        auto* removed = retired;
+        retired = removed->retirement_next;
+        removed->retirement_next = nullptr;
+        release(removed);
     }
 }
 }
@@ -579,11 +621,10 @@ void namespace_retire_backing(Mount& backing, MountView** retired) {
 namespace kernel::vfs {
 bool namespace_has_backing(Mount& backing) {
     NamespaceRead admission;
-    for (auto* space : mount_detail::spaces)
-        if (space)
-            for (unsigned i = 0; i < MountTopology::capacity; ++i)
-                if (auto* view = space->topology.borrow(i); view && view->backing == &backing)
-                    return true;
+    for (auto* space = mount_detail::first_space; space; space = space->next)
+        for (auto* view = space->topology.first(); view; view = view->published_next)
+            if (view->backing == &backing)
+                return true;
     return false;
 }
 }
@@ -591,11 +632,10 @@ bool namespace_has_backing(Mount& backing) {
 namespace kernel::vfs {
 Path namespace_backing(uint64_t device) {
     NamespaceRead admission;
-    for (auto* space : mount_detail::spaces)
-        if (space)
-            for (unsigned i = 0; i < MountTopology::capacity; ++i)
-                if (auto* view = space->topology.borrow(i); view && view->backing->device == device)
-                    return Path(view->root);
+    for (auto* space = mount_detail::first_space; space; space = space->next)
+        for (auto* view = space->topology.first(); view; view = view->published_next)
+            if (view->backing->device == device)
+                return Path(view->root);
     return {};
 }
 }

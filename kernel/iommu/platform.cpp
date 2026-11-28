@@ -2,6 +2,8 @@
 #include <kernel/iommu_survey.hpp>
 #include <kernel/dmar_handoff.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/device_ownership.hpp>
 #include <kernel/ahci.hpp>
 #include <kernel/storage_faults.hpp>
@@ -21,24 +23,30 @@
 
 namespace kernel::iommu {
 namespace {
-constexpr size_t max_units = 2;
-constinit Engine engines[max_units];
+// A 512-page arena starting at IOVA 4096 needs a second translation leaf.
+static_assert(Domain::leaves_for_end(0) == 0);
+static_assert(Domain::leaves_for_end(512 * 4096) == 1);
+static_assert(Domain::leaves_for_end(513 * 4096) == 2);
+static_assert(Domain::leaves_for_end(UINT64_MAX) == (1ull << 43));
+
+Engine* engines;
 constinit TakeoverPlan takeover;
-constinit Domain domains[2];
-constinit memory::DeviceMapping device_mmio[2];
+constinit OwnedArray<Domain> domains;
+constinit OwnedArray<memory::DeviceMapping> device_mmio;
 size_t bindings;
 constinit pci::EcamTransport transport{nullptr, 0};
 size_t count;
 bool success;
-bool physical_n100;
+bool native_dmar, physical_amd;
 
 struct FaultConsumer {
+    OwnedArray<Fault> records;
     Engine* engine;
     irq::Message message;
     thread::Completion event;
 };
 
-constinit FaultConsumer intake[max_units]{};
+FaultConsumer* intake;
 
 void fault_irq(void* p) {
     auto& state = *static_cast<FaultConsumer*>(p);
@@ -54,10 +62,10 @@ void fault_worker(void* p) {
         state.event.wait();
         state.event.reset();
         const auto intake = state.engine->begin_fault_intake();
-        Fault records[16];
+        auto& records = state.records;
         size_t count = 0;
         bool overflow = false;
-        const bool valid = state.engine->faults(records, 16, count, &overflow);
+        const bool valid = state.engine->faults(records.data, records.size, count, &overflow);
         KLOG(error, "iommu", "normal runtime fault valid=%u count=%u overflow=%u", uint64_t(valid),
              uint64_t(count), uint64_t(overflow));
         bool owned = valid;
@@ -87,13 +95,67 @@ void fault_worker(void* p) {
     }
 }
 
+// Called only after USB enrollment, default-deny DMA and interrupt remapping.
+bool enable_usb_path(Engine& engine, pci::Config config, size_t index) {
+    const auto& inventory = pci::platform_inventory();
+    const auto& catalog = pci::platform_catalog();
+    if (index >= inventory.count || !pci::verify_catalog_path(catalog, inventory, config,
+                                                               catalog.epoch, index + 1))
+        return false;
+    const auto& endpoint = inventory.functions[index];
+    const auto* record = catalog.lookup(catalog.epoch, index + 1);
+    if (!record || !engine.covers(catalog.epoch, endpoint.address.segment, record->requester))
+        return false;
+    const auto& fw = acpi::platform().io;
+    for (size_t child = index; inventory.functions[child].parent != SIZE_MAX;) {
+        const size_t i = inventory.functions[child].parent;
+        if (i >= child)
+            return false;
+        const auto& bridge = inventory.functions[i];
+        const auto* port = catalog.lookup(catalog.epoch, i + 1);
+        uint64_t address;
+        auto* ecam = pci::ecam_for_bus(fw.ecam, fw.ecam_count, bridge.address.segment, bridge.address.bus);
+        if (!port || (port->pcie_type != 4 && port->pcie_type != 5 && port->pcie_type != 6) ||
+            (bridge.header & 0x7f) != 1 || (bridge.class_revision >> 8) != 0x060400 ||
+            !device::owns_resource({device::SpaceKind::configuration, bridge.address.segment},
+                                   {port->requester, uint64_t(port->requester) + 1}, i + 2) ||
+            !ecam || !pci::ecam_address(*ecam, bridge.address, 0, 4, address))
+            return false;
+        auto map = memory::map_device({address}, 1);
+        if (!map.base)
+            return false;
+        auto& command = *reinterpret_cast<volatile uint16_t*>(uintptr_t(map.base) + 4);
+        const uint16_t old = command;
+        if (old != UINT16_MAX && (old & 6) == 2)
+            command = old | 4;
+        const bool forwards = old != UINT16_MAX && (old & 2) && command == (old | 4);
+        if (!memory::unmap_device(map) || !forwards)
+            return false;
+        child = i;
+    }
+    return true;
+}
+
 void initialize(void*) {
     const auto& io = acpi::platform().io;
     transport = {io.ecam, io.ecam_count};
     const pci::Config config{&transport, pci::EcamTransport::read, 4096};
     const auto& inventory = pci::platform_inventory();
-    if (physical_n100) {
-        if (!platform::azw_n100::prepare_handoff(takeover, config))
+    if (native_dmar) {
+        if (!iommu::dmar::plan_handoff(takeover, config)) {
+            KLOG(warning, "iommu", "VT-d handoff unavailable; firmware retains ownership");
+            success = transport.release();
+            return;
+        }
+        if (!iommu::dmar::retire_handoff(takeover, config))
+            return;
+    } else if (physical_amd) {
+        if (!plan_amd_usb(takeover, config)) {
+            KLOG(warning, "iommu", "AMD USB handoff unavailable; firmware retains ownership");
+            success = transport.release();
+            return;
+        }
+        if (!retire_amd_usb(takeover, config))
             return;
     } else {
         // Admission above proves the bounded virtual platform. Claim complete
@@ -103,7 +165,7 @@ void initialize(void*) {
         }
         Q35Handoff handoff{config, &inventory, &io, &takeover, false};
         if (!takeover.prepare(io, pci::platform_discovery(), pci::platform_catalog(), config) ||
-            !takeover.count() || takeover.count() > max_units) {
+            !takeover.count()) {
             KLOG(error, "iommu", "takeover planning refused");
             return;
         }
@@ -123,28 +185,63 @@ void initialize(void*) {
             }
         }
     }
-    for (size_t i = 0; i < takeover.count(); ++i) {
-        if (!engines[i].initialize(takeover, i)) {
-            return;
-        }
+    // Size boot-long state from resolved remapping units. IRQ callbacks retain
+    // pointers into these arrays, so finish allocation before starting any unit.
+    const auto units = takeover.count();
+    auto* engine_storage = memory::allocate_zeroed(units, sizeof(Engine), alignof(Engine));
+    auto* fault_storage = memory::allocate_zeroed(units, sizeof(FaultConsumer), alignof(FaultConsumer));
+    if (!engine_storage || !fault_storage) {
+        memory::deallocate(engine_storage);
+        memory::deallocate(fault_storage);
+        KLOG(error, "iommu", "cannot allocate state for %u units", uint64_t(units));
+        return;
     }
+    engines = new (engine_storage) Engine[units]{};
+    intake = new (fault_storage) FaultConsumer[units]{};
+    if (!Engine::initialize_all(engines, takeover))
+        return;
     count = takeover.count();
-    Engine* owners[2]{};
-    const pci::Function* functions[2]{};
+    struct Candidate {
+        size_t index;
+        uint64_t physical;
+        const device::Provider* provider;
+    };
+    OwnedArray<Candidate> candidates;
+    size_t eligible = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (physical_n100 ? (!TUNIX_N100_NIC || !device::matches(device::nic::rtl8169_policy, f))
-                          : !device::nic::reviewed(f)) {
+        if (f.class_revision >> 8 != 0x020000)
             continue;
-        }
-        Scope source;
         const auto* provider = device::reviewed_provider(f);
-        ReservedMemory reserved[8];
-        size_t reserved_count = 0;
-        const auto route = physical_n100 ? inspect_intel_route(io, inventory, config, i, source,
-                                                               reserved, 8, reserved_count)
-                                         : resolve(io, inventory, config, i, source);
-        if (bindings == 2 || !provider || route != ScopeError::none || reserved_count) {
+        if (!provider)
+            continue;
+        // A provider match describes registers; only a retained handoff
+        // permits enrollment. A contained NIC stays unavailable to userspace.
+        uint64_t physical;
+        if (!provider->register_address(f, physical))
+            continue;
+        const auto epoch = pci::platform_catalog().epoch;
+        const bool retained = provider->policy == &device::nic::rtl8169_policy
+            ? iommu::dmar::retained_nic(i, physical, provider->register_bytes)
+            : pci::fixture_acquisition(epoch, i + 1) != nullptr;
+        if (!retained)
+            continue;
+        if (!candidates.ensure(eligible + 1))
+            return;
+        candidates[eligible++] = {i, physical, provider};
+    }
+    // Domains and mappings must remain stable after enrollment. Size their
+    // backing before attaching the first eligible requester.
+    OwnedArray<Engine*> owners;
+    OwnedArray<const pci::Function*> functions;
+    if (eligible && (!domains.allocate(eligible) || !device_mmio.allocate(eligible) ||
+                     !owners.allocate(eligible) || !functions.allocate(eligible)))
+        return;
+    for (size_t n = 0; n < eligible; ++n) {
+        const auto [i, physical, provider] = candidates[n];
+        Scope source;
+        const auto route = resolve_unreserved(io, inventory, config, i, source);
+        if (route != ScopeError::none) {
             return;
         }
         for (size_t u = 0; u < count; ++u) {
@@ -158,18 +255,18 @@ void initialize(void*) {
             }
         }
         auto* engine = owners[bindings];
-        if (!engine || !engine->attach(domains[bindings], source) ||
+        const auto& limits = provider->policy->limits;
+        const auto leaves = Domain::leaves_for_end(limits.iova.end);
+        if (!engine || !device::valid_policy(*provider->policy) || leaves > UINT32_MAX ||
+            !engine->attach(domains[bindings], source, unsigned(leaves)) ||
             !engine->block(domains[bindings])) {
             return;
         }
-        uint64_t physical;
-        if (!provider->register_address(f, physical))
-            return;
         device_mmio[bindings] = memory::map_device({physical}, provider->kernel_pages);
         if (!device_mmio[bindings].base) {
             return;
         }
-        functions[bindings++] = &f;
+        functions[bindings++] = &inventory.functions[i];
     }
     if (TUNIX_NVME_BOOT && !nvme::enroll(engines, count, takeover, config)) {
         KLOG(error, "iommu", "NVMe enrollment refused");
@@ -178,16 +275,19 @@ void initialize(void*) {
     if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
         return;
     }
+    bool (*open_usb_path)(Engine&, pci::Config, size_t) = nullptr;
+    if (physical_amd || native_dmar)
+        open_usb_path = enable_usb_path;
     if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
-        ((bindings && !physical_n100) ||
-         !usb::xhci::enroll(engines, count, takeover, config, physical_n100)))
+        ((bindings && !native_dmar) ||
+         !usb::xhci::enroll(engines, count, takeover, config)))
         return;
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
     // Complete enrollment before making any remapped IRQ source visible.
-    if (!initialize_interrupts(engines, count, takeover, physical_n100)) {
+    if (!initialize_interrupts(engines, count, takeover, native_dmar || physical_amd)) {
         return;
     }
-    if (bindings && !device::initialize(owners, domains, io, functions, device_mmio, bindings)) {
+    if (bindings && !device::initialize(owners.data, domains.data, io, functions.data, device_mmio.data, bindings)) {
         return;
     }
     for (size_t i = 0; i < count; ++i) {
@@ -196,7 +296,8 @@ void initialize(void*) {
         }
         auto& state = intake[i];
         state.engine = &engines[i];
-        if (!irq::create_message(state.message, fault_irq, &state) ||
+        if (!state.records.allocate(state.engine->fault_record_capacity()) ||
+            !irq::create_message(state.message, fault_irq, &state) ||
             !thread::create(fault_worker, &state) ||
             !engines[i].configure_fault_interrupt(state.message.vector,
                                                   x86::current_cpu().apic_id.value)) {
@@ -221,8 +322,10 @@ void initialize(void*) {
     if (TUNIX_AHCI_TEST) {
         ahci::test();
     }
-    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test())
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test(config, open_usb_path)) {
+        KLOG(error, "xhci", "protected controller startup or device enumeration failed");
         return;
+    }
     success = transport.release();
     if (success) {
         KLOG(info, "iommu",
@@ -238,7 +341,7 @@ bool initialize_platform() {
         return true; // No unit advertised; ordinary boot needs no DMA authority.
     }
 #if TUNIX_DIAGNOSTIC_BOOT
-    platform::azw_n100::report_handoff_obligations(io);
+    iommu::dmar::report_handoff_obligations(io);
 #endif
     // Probe this emulator-specific port only under the reviewed KVM profile.
     // Hypervisor discovery is read-only and does not touch physical I/O ports.
@@ -251,20 +354,8 @@ bool initialize_platform() {
         // QEMU's default KVM CPUID signature, in EBX/ECX/EDX order.
         kvm = b == 0x4b4d564b && c == 0x564b4d56 && d == 0x4d;
     }
-    if (!hypervisor && TUNIX_N100_HANDOFF &&
-        platform::azw_n100::matches_inventory(pci::platform_inventory())) {
-        physical_n100 = true;
-    }
-    bool endpoint_only = false;
-#if TUNIX_HARDWARE_SURVEY
-    endpoint_only = !hypervisor && matches_f34_usb_firmware();
-#endif
-    if (!kvm && !physical_n100 && !endpoint_only) {
-        KLOG(warning, "iommu",
-             "activation refused: no reviewed KVM platform; physical handoff unqualified");
-        return true;
-    }
-    if (!physical_n100 && !endpoint_only) {
+    bool fixture = false;
+    if (kvm) {
         // fw_cfg is read once at boot; no IRQ/device path shares its selector.
         const firmware::FwCfg fw{
             nullptr,
@@ -272,31 +363,27 @@ bool initialize_platform() {
                 asm volatile("outw %0,%1" : : "a"(key), "Nd"(uint16_t(0x510)) : "memory");
             },
             [](void*) { return x86::in8(0x511); }};
-        if (!firmware::q35_iommu_profile(fw)) {
-            KLOG(warning, "iommu", "activation refused: no reviewed platform handoff profile");
-            return true;
-        }
+        fixture = firmware::q35_iommu_profile(fw);
+    }
+    // An explicit emulator fixture supplies its own quiescence callbacks.
+    // A hypervisor without that fixture follows ordinary firmware discovery.
+    native_dmar = !fixture && io.dmar.length && !io.ivrs.length;
+    physical_amd = !fixture && TUNIX_USB_BOOT && io.ivrs.length && !io.dmar.length;
+    if (!fixture && !native_dmar && !physical_amd) {
+        KLOG(warning, "iommu", "activation refused: no supported remapper handoff");
+        return true;
+    }
+    if (fixture) {
         if (!TUNIX_ACPI_HARDWARE ||
             pci::platform_discovery().state != pci::DiscoveryState::complete ||
-            !pci::platform_resources().ready() || io.ecam_count != 1 ||
+            !pci::platform_resources().ready() || !io.ecam_count || !pci::valid_ecam_layout(io.ecam, io.ecam_count) ||
             !q35_supported(pci::platform_inventory(), false)) {
             KLOG(warning, "iommu",
                  "activation refused: incomplete or unsupported platform ownership");
             return true;
         }
     }
-    auto worker = initialize;
-#if TUNIX_HARDWARE_SURVEY
-    if (endpoint_only)
-        worker = [](void*) {
-            const auto& io = acpi::platform().io;
-            pci::EcamTransport reader{io.ecam, io.ecam_count};
-            retire_f34_usb_firmware({&reader, pci::EcamTransport::read, 4096});
-            if (!reader.release())
-                debug::panic("handoff", "endpoint configuration mapping retirement failed");
-        };
-#endif
-    auto* task = thread::create(worker, nullptr, {0});
+    auto* task = thread::create(initialize, nullptr, {0});
     if (!task) {
         return false;
     }
@@ -309,7 +396,7 @@ bool initialize_platform() {
             }
         }
     }
-    return thread::reap(*task) && (endpoint_only || success);
+    return thread::reap(*task) && success;
 }
 
 #if TUNIX_HARDWARE_SURVEY

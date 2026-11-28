@@ -1,4 +1,6 @@
 #pragma once
+#include "network_inventory.hpp"
+#include "network_replace.hpp"
 #include <tunix/network_management.h>
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -88,32 +90,32 @@ inline bool apply(int fd, const Interface& policy, uint64_t interface, uint64_t 
     message.ipv6.attachment = attachment;
     if (tunix_network_management(fd, &message))
         return false;
-    auto& request = message.ipv6;
-    request.count = 0;
-    request.operation = TU_NET_IPV6_REPLACE_MANUAL;
-    request.mode = policy.dhcp           ? TU_NET_DHCP6_ADDRESSES
-                   : policy.information6 ? TU_NET_DHCP6_INFORMATION
-                   : policy.autoconf6    ? TU_NET_DHCP6_AUTO
-                                         : TU_NET_DHCP6_DISABLED;
-    auto append = [&](unsigned kind) -> tunix_net_ipv6_record& {
-        auto& record = request.records[request.count++];
-        record = {};
+    const unsigned mode = policy.dhcp           ? TU_NET_DHCP6_ADDRESSES
+                          : policy.information6 ? TU_NET_DHCP6_INFORMATION
+                          : policy.autoconf6    ? TU_NET_DHCP6_AUTO
+                                                : TU_NET_DHCP6_DISABLED;
+    network::configuration::Buffer<tunix_net_ipv6_record> records;
+    auto append = [&](unsigned kind, const uint8_t* address, unsigned prefix) {
+        tunix_net_ipv6_record record{};
         record.kind = kind;
         record.interface_id = interface;
         record.attachment = attachment;
-        return record;
+        record.prefix = prefix;
+        memcpy(kind == TU_NET_ADDRESS ? record.address : record.gateway, address, 16);
+        if (records.append(record))
+            return true;
+        errno = ENOMEM;
+        return false;
     };
-    for (unsigned i = 0; i < policy.address6_count; ++i) {
-        auto& record = append(TU_NET_ADDRESS);
-        memcpy(record.address, policy.addresses6[i].address.bytes, 16);
-        record.prefix = policy.addresses6[i].prefix;
-    }
-    if (!policy.gateway6.unspecified()) {
-        auto& record = append(TU_NET_ROUTE);
-        memcpy(record.gateway, policy.gateway6.bytes, 16);
-    }
-    message.cursor = 0;
-    return !tunix_network_management(fd, &message);
+    for (size_t i = 0; i < policy.address6_count; ++i)
+        if (!append(TU_NET_ADDRESS, policy.addresses6[i].address.bytes, policy.addresses6[i].prefix))
+            return false;
+    if (!policy.gateway6.unspecified() && !append(TU_NET_ROUTE, policy.gateway6.bytes, 0))
+        return false;
+    const tunix_net_vector request{TUNIX_NET_VERSION, sizeof(tunix_net_vector),
+                                   TU_NET_VECTOR_IPV6, mode, message.provider,
+                                   message.generation, interface, attachment, 0, -1, 0};
+    return network_admin::replace(fd, request, records);
 }
 
 /** Native IPv6 command path; inspection and mutation use the same attenuated
@@ -195,23 +197,18 @@ inline int run(int argc, char** argv, bool json) {
     inventory.version = TUNIX_NET_VERSION;
     inventory.size = sizeof(inventory);
     inventory.operation = TU_NET_SNAPSHOT;
-    if (tunix_network_management(fd, &inventory)) {
+    network_admin::Records links;
+    if (!network_admin::inventory(fd, inventory, links, TU_NET_LINK)) {
         perror("ip -6: links");
         close(fd);
         return 1;
     }
-    const tunix_net_record* selected = nullptr;
-    if (device) {
-        for (unsigned i = 0; i < inventory.count; ++i)
-            if (inventory.records[i].kind == TU_NET_LINK &&
-                !strcmp(device, inventory.records[i].name))
-                selected = &inventory.records[i];
-        if (!selected || (selected->interface_id == 1 && (!show || dhcp))) {
-            errno = ENODEV;
-            perror("ip -6: interface");
-            close(fd);
-            return 1;
-        }
+    const auto* selected = device ? network_admin::link(links, device) : nullptr;
+    if (device && (!selected || (selected->interface_id == 1 && (!show || dhcp)))) {
+        errno = ENODEV;
+        perror("ip -6: interface");
+        close(fd);
+        return 1;
     }
     tunix_net_message query{};
     query.version = TUNIX_NET_VERSION;
@@ -260,11 +257,7 @@ inline int run(int argc, char** argv, bool json) {
             char address[INET6_ADDRSTRLEN], gateway[INET6_ADDRSTRLEN];
             inet_ntop(AF_INET6, record.address, address, sizeof(address));
             inet_ntop(AF_INET6, record.gateway, gateway, sizeof(gateway));
-            const char* name = "?";
-            for (unsigned n = 0; n < inventory.count; ++n)
-                if (inventory.records[n].kind == TU_NET_LINK &&
-                    inventory.records[n].interface_id == record.interface_id)
-                    name = inventory.records[n].name;
+            const auto* name = network_admin::name(links, record.interface_id);
             if (json)
                 printf(
                     "%s{\"interface\":\"%s\",\"address\":\"%s\",\"prefix\":%u,\"gateway\":\"%s\",\"flags\":%u,\"valid_until_ns\":%llu}",

@@ -49,6 +49,13 @@ with tempfile.TemporaryDirectory(prefix="tunix-cpu-blk-usb-") as directory:
         denied=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='fail'),capture_output=True,text=True)
         assert denied.returncode==1 and not denied.stdout
         if name in ('lsusb','lsblk'):
+            large = subprocess.run([str(link), '--json'], check=True, capture_output=True,
+                                   text=True, env=dict(os.environ, HW_TEST_MODE='large'))
+            records = json.loads(large.stdout)['records']
+            assert len(records) == 65
+            if name == 'lsblk':
+                assert sum(len(d['partitions']) for d in records) == 2050
+                assert records[-1]['partitions'][-1]['number'] == 2
             retry=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='retry'),capture_output=True,text=True)
             assert retry.returncode==0 and len(json.loads(retry.stdout)['records'])==2
             churn=subprocess.run([str(link),'--json'],env=dict(os.environ,HW_TEST_MODE='churn'),capture_output=True,text=True)

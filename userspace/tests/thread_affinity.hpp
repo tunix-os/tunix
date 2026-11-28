@@ -41,7 +41,12 @@ void run() {
           "empty affinity rejected");
     check(pthread_getaffinity_np(self, sizeof(actual) - 1, &actual) == EINVAL,
           "affinity ABI size checked");
-    CPU_SET(63, &selected); // Native kernel currently admits at most 32 CPUs.
+    uint64_t wide[3]{UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    auto* wide_set = reinterpret_cast<cpu_set_t*>(wide);
+    check(!pthread_getaffinity_np(self, sizeof(wide), wide_set) && wide[0] == original.__bits &&
+              !wide[1] && !wide[2], "wide affinity GET clears excess caller words");
+    check(!pthread_setaffinity_np(self, sizeof(wide), wide_set), "wide affinity SET round trip");
+    CPU_SET(63, &selected); // The userspace regression guest has fewer than 64 CPUs.
     check(pthread_setaffinity_np(self, sizeof(selected), &selected) == EINVAL,
           "unavailable CPU rejected");
     CPU_ZERO(&selected);

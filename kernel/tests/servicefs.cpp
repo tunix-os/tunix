@@ -42,6 +42,12 @@ void scoped_test() {
     require(!vfs::clone_mount_namespace(*left, root, root, right, right_root, right_cwd));
     require(!vfs::namespace_resolve(*right, right_root, "compat", old_directory));
     require(vfs::mount_restrictions(old_directory) == vfs::mount_restriction_mask);
+    vfs::MountNamespace* copies[40]{};
+    for (auto& copy : copies) {
+        vfs::Path copy_root, copy_cwd;
+        require(!vfs::clone_mount_namespace(*right, right_root, right_root,
+                                           copy, copy_root, copy_cwd));
+    }
     auto* provider = thread::create(
         [](void* argument) {
             auto& instance = *static_cast<Instance*>(argument);
@@ -61,6 +67,12 @@ void scoped_test() {
     require(!vfs::get(*files, fd, TU_RIGHT_READ, file));
     retire(*state);
     release(state);
+    for (auto* copy : copies) {
+        vfs::Path visible;
+        require(!vfs::namespace_resolve(*copy, vfs::namespace_root(*copy), "compat", visible) &&
+                visible.get() == directory.get());
+        vfs::release(copy);
+    }
     vfs::Path found;
     require(!vfs::namespace_resolve(*left, root, "compat", found) &&
             found.get() == directory.get());

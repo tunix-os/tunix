@@ -45,7 +45,6 @@ public:
     TransferRing() = default;
     TransferRing(const TransferRing&) = delete;
     TransferRing& operator=(const TransferRing&) = delete;
-    static constexpr unsigned max_td = 16;
     bool initialize(Trb*, uint64_t iova, unsigned entries);
     bool submit(const Trb*, unsigned count, uint64_t& terminal);
     bool owns(uint64_t pointer) const;

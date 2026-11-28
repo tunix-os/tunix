@@ -44,7 +44,9 @@ struct Image {
 
 int main(int argc, char** argv) {
     assert(argc == 2 || argc == 3);
-    const bool fragmented = argc == 3;
+    const bool geometry_test = argc == 3 && !strcmp(argv[2], "geometry");
+    const bool htree_test = argc == 3 && !strcmp(argv[2], "large-htree");
+    const bool fragmented = argc == 3 && !geometry_test && !htree_test;
     int fd = open(argv[1], O_RDWR);
     assert(fd >= 0);
     struct stat st{};
@@ -59,6 +61,49 @@ int main(int argc, char** argv) {
     assert(!mutator.open(image.writer(), *geometry, *scratch));
     ext2::Inode root, file, neighbor;
     assert(!mutator.volume().inode(2, root));
+    if (geometry_test) {
+        const auto group = mutator.groups() - 1;
+        assert(group >= 1024);
+        assert(!mutator.create(root, "high-group", TU_S_IFREG | 0600, 0, 0, 0, file));
+        file.allocation_group = group;
+        const char content[] = "high block group";
+        assert(mutator.write(file, 0, content, sizeof(content), 0) == sizeof(content));
+        assert(file.allocation_group == group);
+        assert(!mutator.close());
+        {
+            ext2::Workspace fresh;
+            ext2::Volume volume;
+            assert(!volume.open(image.writer().reader, fresh));
+            assert(!volume.inode(2, root) && !volume.lookup(root, "high-group", file));
+            char observed[sizeof(content)];
+            assert(!volume.read(file, 0, observed, sizeof(observed)) &&
+                   !memcmp(observed, content, sizeof(content)));
+        }
+        assert(!msync(data, st.st_size, MS_SYNC) && !munmap(data, st.st_size));
+        close(fd);
+        printf("PASS: %u ext2 groups, allocation and reopen in group %u\n", group + 1, group);
+        return 0;
+    }
+    if (htree_test) {
+        ext2::Inode directory;
+        assert(!mutator.volume().lookup(root, "large", directory));
+        assert((directory.flags & ext2::htree::indexed) && directory.size > 16 * 1024 * 1024);
+        for (unsigned n : {0u, 67999u}) {
+            char name[247];
+            assert(snprintf(name, sizeof(name), "%05u-", n) == 6);
+            memset(name + 6, 'x', 240);
+            name[246] = 0;
+            assert(!mutator.volume().lookup(directory, name, file));
+        }
+        assert(!mutator.create(directory, "tunix-insert", TU_S_IFREG | 0600, 0, 0, 0, file));
+        assert(!mutator.volume().lookup(directory, "tunix-insert", file));
+        assert(!mutator.close());
+        assert(!msync(data, st.st_size, MS_SYNC) && !munmap(data, st.st_size));
+        close(fd);
+        printf("PASS: lookup and insertion in a %llu-byte ext2 HTree\n",
+               (unsigned long long)directory.size);
+        return 0;
+    }
     assert(!mutator.create(root, "dvd-size", TU_S_IFREG | 0600, 0, 0, 1700000000, file));
     if (fragmented)
         assert(!mutator.create(root, "neighbor", TU_S_IFREG | 0600, 0, 0, 1700000000, neighbor));

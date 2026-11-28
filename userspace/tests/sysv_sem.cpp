@@ -1,6 +1,7 @@
 #include <sys/sem.h>
 #include <pthread.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* text) {
@@ -26,6 +27,88 @@ void wait_count(int set, int command) {
         check(time.tv_sec - start.tv_sec < 5, "wait registration deadline");
     }
 }
+
+void capacity_checks() {
+    constexpr unsigned semaphores = 1024;
+    constexpr unsigned operations = 500;
+    const int set = semget(IPC_PRIVATE, semaphores, 0600);
+    check(set >= 0, "large set creation");
+    unsigned short values[semaphores]{};
+    values[semaphores - 1] = 11;
+    semun argument{};
+    argument.array = values;
+    check(!semctl(set, 0, SETALL, argument), "large set initialization");
+    values[semaphores - 1] = 0;
+    check(!semctl(set, 0, GETALL, argument) && values[semaphores - 1] == 11,
+          "large set snapshot");
+    sembuf batch[operations + 1]{};
+    for (unsigned i = 0; i < operations; ++i)
+        batch[i] = {static_cast<unsigned short>(i + 64), 1, 0};
+    check(semop(set, batch, operations + 1) == -1 && errno == E2BIG,
+          "Linux operation count default");
+    batch[operations - 1] = {0, -1, IPC_NOWAIT};
+    check(semop(set, batch, operations) == -1 && errno == EAGAIN &&
+              semctl(set, 64, GETVAL) == 0 &&
+              semctl(set, operations + 62, GETVAL) == 0,
+          "rollback after hundreds of operations");
+    batch[operations - 1] = {operations + 63, 1, 0};
+    check(!semop(set, batch, operations) && semctl(set, operations + 63, GETVAL) == 1,
+          "commit full Linux-default operation batch");
+
+    tunix_sysctl_request tuning{};
+    tuning.version = TUNIX_SYSCTL_VERSION;
+    tuning.bytes = sizeof(tuning);
+    tuning.operation = TU_SYSCTL_READ;
+    strcpy(tuning.name, "kern.sysv.semopm");
+    check(!tunix_sysctl(&tuning) && tuning.value == operations, "inspect operation default");
+    tuning.operation = TU_SYSCTL_WRITE;
+    tuning.flags = 0;
+    tuning.value = operations + 1;
+    check(!tunix_sysctl(&tuning), "raise batch limit");
+    sembuf zero[operations + 1]{};
+    check(!semop(set, zero, operations + 1), "commit larger tuned operation batch");
+    tuning.flags = 0;
+    tuning.value = operations;
+    check(!tunix_sysctl(&tuning), "restore batch limit");
+
+    const auto child = fork();
+    check(child >= 0, "large sparse undo fork");
+    if (!child) {
+        sembuf abort[]{{64, -1, SEM_UNDO}, {0, -1, IPC_NOWAIT}};
+        check(semop(set, abort, 2) == -1 && errno == EAGAIN && semctl(set, 64, GETVAL) == 1,
+              "rollback tentative undo entry");
+        for (unsigned i = 0; i < operations; ++i) {
+            batch[i].sem_op = -1;
+            batch[i].sem_flg = SEM_UNDO;
+        }
+        check(!semop(set, batch, operations) && semctl(set, operations + 63, GETVAL) == 0,
+              "grow sparse undo entries");
+        _exit(0);
+    }
+    reap(child);
+    check(semctl(set, 64, GETVAL) == 1 && semctl(set, operations + 63, GETVAL) == 1 &&
+              semctl(set, semaphores - 1, GETVAL) == 11,
+          "exit restores changed members and preserves untouched members");
+    check(!semctl(set, 0, IPC_RMID), "retire large set");
+
+    const auto ordinary = fork();
+    check(ordinary >= 0, "registry credentials fork");
+    if (!ordinary) {
+        check(!setuid(23000), "ordinary registry user");
+        int sets[80]{};
+        constexpr int key_base = -0x224500;
+        for (unsigned i = 0; i < sizeof(sets) / sizeof(sets[0]); ++i) {
+            const int key = key_base + int(i);
+            sets[i] = semget(key, 1, IPC_CREAT | IPC_EXCL | 0600);
+            check(sets[i] >= 0 && semget(key, 0, 0600) == sets[i], "grow indexed set registry");
+        }
+        for (int id : sets)
+            check(!semctl(id, 0, IPC_RMID), "retire indexed set");
+        _exit(0);
+    }
+    reap(ordinary);
+}
+
 }
 
 extern "C" void sysv_semaphore_tests() {
@@ -153,15 +236,8 @@ extern "C" void sysv_semaphore_tests() {
         _exit(0);
     }
     reap(child);
-    int objects[16];
-    for (unsigned i = 0; i < 15; ++i) {
-        objects[i] = semget(IPC_PRIVATE, 1, 0600);
-        check(objects[i] >= 0, "quota allocation");
-    }
-    check(semget(IPC_PRIVATE, 1, 0600) == -1 && errno == ENOSPC, "quota ceiling");
-    for (unsigned i = 0; i < 15; ++i)
-        check(!semctl(objects[i], 0, IPC_RMID), "quota cleanup");
     check(!semctl(replacement, 0, IPC_RMID), "replacement cleanup");
+    capacity_checks();
     const char done[] = "userspace: SysV semaphore sets passed\n";
     write(1, done, sizeof(done) - 1);
 }

@@ -1,18 +1,20 @@
 #pragma once
-#include <stdint.h>
+#include <kernel/stable_index.hpp>
 
 namespace kernel::irq {
 using SharedHandler = bool (*)(void*); // Inspect/clear only this subscriber's source.
 
 struct SharedMember {
     uint32_t generation = 0;
-    uint8_t slot = 0;
+    size_t slot = 0;
 };
 
 // Caller serializes every operation against dispatch. Production uses a fixed
 // BSP route and IRQ exclusion; tests exercise the same admission/dispatch code.
 class SharedHandlers {
 public:
+    // Under the control mutex, with IRQs enabled. Fund a slot before publication.
+    bool prepare();
     bool bind(SharedHandler, void*, SharedMember&);
     bool enable(SharedMember, bool);
     bool remove(SharedMember);
@@ -26,14 +28,21 @@ private:
         void* context = nullptr;
         uint32_t generation = 0;
         bool enabled = false;
-    } entries_[8]{};
+        Entry* next = nullptr;
+        Entry* previous = nullptr;
+        size_t slot = 0;
+    };
+    StableIndex<Entry> entries_;
+    Entry* active_ = nullptr;
+    Entry* free_ = nullptr;
+    size_t allocated_ = 0;
 
     Entry* find(SharedMember);
 };
 
 struct SharedToken {
     SharedMember member;
-    uint8_t line = 0;
+    uint32_t line = 0; // Hardware GSI.
 };
 
 // BSP-pinned ordinary thread only. Stable boot storage, GPR-only callbacks.

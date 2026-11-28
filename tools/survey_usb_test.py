@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,9 +17,13 @@ from smoke import LOCAL_QEMU
 import uefi
 
 
-def run_guest(args, work, image, entry, *, handoff, valid_marker=True):
+def run_guest(args, work, image, entry, *, handoff, valid_marker=True, collision=False, untagged=False):
     name = entry
-    if not handoff:
+    if collision:
+        name += '-requester-collision'
+    elif untagged:
+        name += '-untagged'
+    elif not handoff:
         name += '-refused'
     elif not valid_marker:
         name += '-bad-marker'
@@ -26,15 +31,33 @@ def run_guest(args, work, image, entry, *, handoff, valid_marker=True):
     serial.unlink(missing_ok=True)
     socket = work / 'qmp'
     socket.unlink(missing_ok=True)
+    # Boot the same media on different PCI functions. The Tunix entry must
+    # find its PARTUUID even when its controller was enumerated third.
+    slot = 0x14 if collision else 0x15  # QEMU IVRS reports 00:14.0 as its I/O APIC.
+    usb_bus = 'usb2' if entry == 'tunix' else 'usb0'
+    extra_devices = []
+    if args.extra_controllers:
+        # Put the stick past the former eight-domain limit on one remapper.
+        for extra in range(6):
+            extra_devices.extend(('-device', f'qemu-xhci,id=extra{extra},addr={3 + extra:#x},msi=on,msix=on'))
+    if args.extra_controllers and entry == 'tunix':
+        # One stick, a hub and eight keyboards share the same controller.
+        # This crosses the former eight-slot limit independently of PCI order.
+        extra_devices.extend(('-device', 'usb-hub,id=keyhub,bus=usb2.0,port=2'))
+        for port in range(1, 9):
+            extra_devices.extend(('-device', f'usb-kbd,id=keys{port},bus=usb2.0,port=2.{port}'))
     command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
                *native_wait_args('host,migratable=off', native_wait_profile()),
                '-smp', str(args.cpus), '-m', str(GUEST_MEMORY_MIB), '-display', 'none', '-nic', 'none',
                '-monitor', 'none', '-serial', f'file:{serial}', '-no-reboot',
                '-qmp', f'unix:{socket},server=on,wait=off',
-               '-device', 'qemu-xhci,id=usb,msi=on,msix=on',
+               '-device', 'qemu-xhci,id=usb0,addr=0x12,msi=on,msix=on',
+               '-device', f'qemu-xhci,id=usb1,addr={slot:#x},msi=on,msix=on',
+               '-device', 'qemu-xhci,id=usb2,addr=0x16,msi=on,msix=on',
+               *extra_devices,
                '-drive', f'file={image},format=raw,if=none,id=stick',
-               '-device', 'usb-storage,id=stickusb,bus=usb.0,port=1,drive=stick,bootindex=1',
-               *iommu_flags('amd', handoff), *uefi.flags(args, work)]
+               '-device', f'usb-storage,id=stickusb,bus={usb_bus}.0,port=1,drive=stick,bootindex=1',
+               *iommu_flags('amd' if handoff else 'none', handoff and not untagged), *uefi.flags(args, work)]
     qemu_log = args.output / (name + '.qemu.log')
     with qemu_log.open('w') as log:
         process = subprocess.Popen(command, stdout=log, stderr=log)
@@ -57,8 +80,13 @@ def run_guest(args, work, image, entry, *, handoff, valid_marker=True):
                 qmp.command('human-monitor-command', {'command-line': 'sendkey down 40'})
                 time.sleep(.08)
                 qmp.command('human-monitor-command', {'command-line': 'sendkey ret 40'})
-            if not handoff:
-                expect('activation refused: no reviewed platform handoff profile')
+            if collision:
+                expect('cannot isolate PCI requester=0xa0 from IVRS special source')
+                expect('hardware/backing retained')
+            elif untagged:
+                expect('AMD USB handoff unavailable; firmware retains ownership')
+                expect('Could not admit the results partition.')
+            elif not handoff:
                 expect('Could not admit the results partition.')
                 # Serial can work even when PID 1 is invisible on a physical screen.
                 capture = work / 'refusal.ppm'
@@ -74,6 +102,21 @@ def run_guest(args, work, image, entry, *, handoff, valid_marker=True):
             else:
                 if entry == 'tunix':
                     expect('Tunix survey saved /surveys/')
+                    if args.cpus > 1:
+                        expect(f'smp: CPU={args.expected_online - 1} ')
+                    if args.expected_online < args.cpus:
+                        expect(f'{args.cpus} enabled CPUs; scheduling {args.expected_online} ')
+                    if args.extra_controllers:
+                        lines = serial.read_text(errors='replace').splitlines()
+                        slots = set()
+                        controllers = set()
+                        for line in lines:
+                            match = re.search(r'HID interfaces published controller=(\d+) slot=(\d+)', line)
+                            if match:
+                                controllers.add(match[1])
+                                slots.add(match.groups())
+                        if len(controllers) != 1 or len(slots) != 8:
+                            raise RuntimeError(f'expected eight keyboards on one xHC, found {slots}')
                 elif valid_marker:
                     expect('Linux survey complete.')
                 else:
@@ -130,6 +173,10 @@ def verify(output):
                 record = json.loads((report / file).read_text())
                 if record['status'] != 'complete' or not record['records']:
                     raise RuntimeError(f'incomplete Tunix fixture report {file}')
+                if file == 'lsblk.json' and not any(
+                        dev['transport'] == 'usb' and dev['pci_valid'] and dev['slot'] == 0x16
+                        for dev in record['records']):
+                    raise RuntimeError('Tunix did not publish the stick on the third xHC')
 
 
 def digest(path):
@@ -141,9 +188,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--extra-controllers', action='store_true', help='place the stick on the ninth xHC')
     parser.add_argument('--cpus', type=int, default=2, help='number of guest CPUs')
+    parser.add_argument('--expected-online', type=int, help='expected Tunix online CPUs (default: all)')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.expected_online is None:
+        args.expected_online = args.cpus
+    if not 1 <= args.expected_online <= args.cpus:
+        parser.error('expected online CPUs must be between one and the guest CPU count')
     if not args.uefi:
         parser.error('the survey disk requires UEFI')
     args.output.mkdir(parents=True, exist_ok=True)
@@ -152,9 +205,19 @@ def main():
         work = Path(tmp).resolve()
         image = work / 'usb.img'
         subprocess.run(['cp', '--reflink=auto', '--sparse=always', args.image, image], check=True)
+        # A flash drive usually extends past the cloned image's backup GPT.
+        # Leave both GPTs byte-identical to the shipped artifact.
+        with image.open('r+b') as medium:
+            medium.truncate(image.stat().st_size + 64 * 1024 * 1024)
         run_guest(args, work, image, 'linux', handoff=True)
         run_guest(args, work, image, 'tunix', handoff=True)
         before = digest(image)
+        run_guest(args, work, image, 'tunix', handoff=True, collision=True)
+        if digest(image) != before:
+            raise RuntimeError('conflicting interrupt requester modified the image')
+        run_guest(args, work, image, 'tunix', handoff=True, untagged=True)
+        if digest(image) != before:
+            raise RuntimeError('unqualified virtual firmware modified the image')
         run_guest(args, work, image, 'tunix', handoff=False)
         if digest(image) != before:
             raise RuntimeError('refused handoff modified the image')

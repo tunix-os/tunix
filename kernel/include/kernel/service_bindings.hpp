@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/vfs.hpp>
-#include <kernel/segmented_slots.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/service_io.h>
 
@@ -45,7 +46,6 @@ struct Backend {
     /// Optional nonblocking final policy check against the pinned file. Replaces
     /// activate, and must serialize control->open with asynchronous close hooks.
     bool (*activate_file)(vfs::File&, uint64_t incarnation, uint32_t* open) = nullptr;
-    bool grow = false; ///< Ungrouped reviewed providers may opt into segmented growth.
     /// Optional bounded immutable snapshot under index lock; no waits or authority lookups.
     uint64_t (*notification_key)(const vfs::File&) = nullptr;
     void (*kick_key)(uint64_t) =
@@ -61,7 +61,7 @@ struct Backend {
 using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, unsigned descriptor,
                         uint64_t identity, uintptr_t control);
 
-/** Bounded process-bound mapping ledger; backend gates serialize lifecycle changes.
+/** Demand-allocated process-bound mapping ledger; backend gates serialize lifecycle changes.
  *
  * Kernel-side lifetime owner for direct service mappings and file/space pins.
  * Enroll only after the backend authorizes the actual file description. Release
@@ -69,21 +69,24 @@ using Export = long (*)(user::Process&, uintptr_t output, uint32_t interface, un
  * @see [Subsystem contract](service-dispatch.md)
  */
 class Pool {
-    static constexpr unsigned capacity = 32;
-    static constexpr unsigned group_members = 512, group_count = 32;
+    // Append-only control records in one mapping cohort. A full cohort
+    // continues serving its members while a new cohort admits later sockets.
+    static constexpr unsigned group_members = 512;
     static constexpr unsigned control_stride = 64,
                               control_pages = group_members * control_stride / 4096;
 
     struct Group {
+        ObjectNode admitting;
         user::Process* process = nullptr;
         user::Space *client = nullptr, *server = nullptr; // Members retain these pins.
         uint64_t incarnation = 0, physical = 0;
         unsigned lanes = 0, members = 0, issued = 0;
         uintptr_t client_address[3]{}, server_address[3]{};
-        bool exposed = false, uncertain = false;
-    } groups_[group_count]{};
+        bool exposed = false, uncertain = false, accepts = false;
+    };
 
     struct Binding {
+        ObjectNode identity_node, descriptor_node, provider_node;
         uint64_t identity = 0, incarnation = 0, physical = 0;
         Group* group = nullptr;
         uint32_t* completion = nullptr;
@@ -105,7 +108,19 @@ class Pool {
         bool attached = false, exposed = false, charged = false;
     };
 
-    SegmentedSlots<Binding, capacity, 2048> bindings_;
+    ObjectIndex identities_, descriptors_, by_provider_, admitting_groups_;
+
+    using Key = unsigned __int128;
+    static Key key(uint64_t owner, uint64_t member = 0) {
+        return (Key{owner} << 64) | member;
+    }
+    static Binding* binding(const ObjectNode* node) {
+        return node ? static_cast<Binding*>(node->object) : nullptr;
+    }
+    static ObjectNode* first_for(const ObjectIndex& index, uint64_t owner) {
+        auto* node = index.lower_bound(key(owner));
+        return node && uint64_t(node->key >> 64) == owner ? node : nullptr;
+    }
 
     const Backend& backend_;
     SpinLock index_lock_;
@@ -129,6 +144,7 @@ class Pool {
     void drop_window(Binding&, Binding::Window&, bool detached, bool transmit);
     bool prepare_group(Binding&, unsigned lanes, unsigned lane);
     void drop_group(Binding&, bool detached);
+    void stop_group_admission(Group&);
     void destroy_group(Group&);
 
 public:

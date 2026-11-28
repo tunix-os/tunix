@@ -2,7 +2,7 @@
 
 namespace kernel::pci {
 namespace {
-constexpr size_t spaces = 3, capacity = AllocationPlan::capacity;
+constexpr size_t spaces = 3;
 
 bool align(uint64_t value, uint64_t alignment, uint64_t& out) {
     if (!alignment || (alignment & (alignment - 1)) || value > UINT64_MAX - (alignment - 1))
@@ -21,6 +21,7 @@ bool append(uint64_t& cursor, uint64_t bytes, uint64_t alignment, uint64_t& offs
 struct Layout {
     uint64_t bytes[spaces]{}, alignment[spaces]{1, 1, 1};
     uint64_t limit[spaces]{0x10000, 0x100000000ull, UINT64_MAX};
+    uint64_t base[spaces]{};
     uint64_t bar_offset[6]{}, child_offset[spaces]{};
 };
 }
@@ -30,8 +31,8 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
                      size_t aperture_count, const AllocationAperture* exclusions, size_t excluded,
                      AllocationPlan& output) {
     output.count = 0;
-    if (!nodes || !count || count > capacity || !apertures || !aperture_count ||
-        aperture_count > 64 || (excluded && !exclusions) || excluded > 256 ||
+    if (!nodes || !count || count == SIZE_MAX || !apertures || !aperture_count ||
+        aperture_count > SIZE_MAX - excluded || (excluded && !exclusions) || excluded >= SIZE_MAX - spaces ||
         first_bus <= root_bus || last_bus < first_bus)
         return false;
     for (size_t i = 0; i < aperture_count + excluded; ++i) {
@@ -39,32 +40,44 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
         if (unsigned(a.space) >= spaces || a.range.begin >= a.range.end)
             return false;
     }
-    Layout layout[capacity + 1]{}; // Last entry represents the supplied root apertures.
+    OwnedArray<Layout> layout; // The final entry represents the supplied root apertures.
+    if (!layout.allocate(count + 1) || !output.nodes.ensure(count))
+        return false;
+    // Each allocated bus has its own 8-bit device/function address space.
+    // Fund a bitmap when the first function on that bus is encountered.
+    struct OccupiedFunctions { uint64_t words[4]{}; };
+    OwnedArray<OccupiedFunctions> functions;
     uint16_t next_bus = first_bus;
     for (size_t i = 0; i < count; ++i) {
         const auto& n = nodes[i];
         auto& p = output.nodes[i];
         p = {};
-        if ((n.parent != UINT16_MAX && (n.parent >= i || !nodes[n.parent].bridge)) ||
+        if ((n.parent != SIZE_MAX && (n.parent >= i || !nodes[n.parent].bridge)) ||
             n.device > 31 || n.function > 7 || n.count > 6 || (n.bridge && n.count))
             return false;
-        p.address = {segment, n.parent == UINT16_MAX ? root_bus : output.nodes[n.parent].secondary,
+        p.address = {segment, n.parent == SIZE_MAX ? root_bus : output.nodes[n.parent].secondary,
                      n.device, n.function};
-        for (size_t j = 0; j < i; ++j)
-            if (output.nodes[j].address == p.address)
-                return false;
+        const unsigned bus_index = n.parent == SIZE_MAX ? 0 : 1 + p.address.bus - first_bus;
+        if (!functions.ensure(bus_index + 1))
+            return false;
+        const unsigned devfn = n.device * 8 + n.function;
+        auto& word = functions[bus_index].words[devfn / 64];
+        const uint64_t bit = uint64_t(1) << (devfn % 64);
+        if (word & bit)
+            return false;
+        word |= bit;
         if (n.bridge) {
             if (next_bus > last_bus)
                 return false;
             p.secondary = p.subordinate = next_bus++;
-            for (auto parent = n.parent; parent != UINT16_MAX; parent = nodes[parent].parent)
+            for (auto parent = n.parent; parent != SIZE_MAX; parent = nodes[parent].parent)
                 output.nodes[parent].subordinate = p.secondary;
         }
         // A closed subtree cannot be reopened after a sibling: its bus interval
         // must remain contiguous and disjoint from other forwarding bridges.
-        if (n.parent != UINT16_MAX) {
-            auto previous = uint16_t(i - 1);
-            while (previous != UINT16_MAX && previous != n.parent)
+        if (n.parent != SIZE_MAX) {
+            auto previous = i - 1;
+            while (previous != SIZE_MAX && previous != n.parent)
                 previous = nodes[previous].parent;
             if (previous != n.parent)
                 return false;
@@ -95,7 +108,7 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
     for (size_t i = count; i--;) {
         const auto& n = nodes[i];
         auto& l = layout[i];
-        auto& parent = layout[n.parent == UINT16_MAX ? capacity : n.parent];
+        auto& parent = layout[n.parent == SIZE_MAX ? count : n.parent];
         for (size_t s = 0; s < spaces; ++s) {
             if (!l.bytes[s])
                 continue;
@@ -114,10 +127,10 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
                 parent.limit[s] = l.limit[s];
         }
     }
-    uint64_t base[capacity + 1][spaces]{};
+
     device::Range chosen[spaces]{};
     for (size_t s = 0; s < spaces; ++s) {
-        const auto& l = layout[capacity];
+        const auto& l = layout[count];
         if (!l.bytes[s])
             continue;
         bool found = false;
@@ -146,7 +159,7 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
                 }
                 if (next == candidate) {
                     chosen[s] = proposed;
-                    base[capacity][s] = candidate;
+                    layout[count].base[s] = candidate;
                     found = true;
                     break;
                 }
@@ -159,17 +172,17 @@ bool plan_allocation(uint16_t segment, uint8_t root_bus, uint8_t first_bus, uint
     }
     for (size_t i = 0; i < count; ++i) {
         const auto& n = nodes[i];
-        const auto parent = n.parent == UINT16_MAX ? capacity : n.parent;
+        const auto parent = n.parent == SIZE_MAX ? count : n.parent;
         for (size_t s = 0; s < spaces; ++s) {
             if (!layout[i].bytes[s])
                 continue;
-            base[i][s] = base[parent][s] + layout[i].child_offset[s];
+            layout[i].base[s] = layout[parent].base[s] + layout[i].child_offset[s];
             if (n.bridge)
-                output.nodes[i].windows[s] = {base[i][s], base[i][s] + layout[i].bytes[s]};
+                output.nodes[i].windows[s] = {layout[i].base[s], layout[i].base[s] + layout[i].bytes[s]};
         }
         for (size_t b = 0; b < n.count; ++b) {
             const auto& bar = n.bars[b];
-            const auto start = base[i][unsigned(bar.space)] + layout[i].bar_offset[b];
+            const auto start = layout[i].base[unsigned(bar.space)] + layout[i].bar_offset[b];
             output.nodes[i].bars[bar.index] = {start, start + bar.bytes};
         }
     }

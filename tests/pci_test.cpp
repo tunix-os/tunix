@@ -229,15 +229,21 @@ static void firmware_tests() {
     assert(!parsed.length);
     assert(acpi::read_io_table({&short_read, Firmware::copy}, UINT64_MAX - 10, IoKind::dmar,
                                parsed) == Error::malformed);
-    auto excessive = table("DMAR", acpi::IoTable::capacity + 1);
-    assert(parse(excessive, IoKind::dmar) == Error::limit);
-    excessive = table("DMAR", 48 + 129 * 4);
+    auto excessive = table("DMAR", 48 + 129 * 4);
     excessive[36] = 47;
     for (size_t pos = 48; pos < excessive.size(); pos += 4) {
         put(excessive, pos, 255, 2);
         put(excessive, pos + 2, 4, 2);
     }
-    assert(parse(excessive, IoKind::dmar) == Error::limit);
+    assert(parse(excessive, IoKind::dmar) == Error::none && parsed.count == 129);
+    auto large = table("DMAR", 48 + 65532 + 4);
+    large[36] = 47;
+    put(large, 48, 255, 2);
+    put(large, 50, 65532, 2);
+    put(large, 65580, 255, 2);
+    put(large, 65582, 4, 2);
+    assert(parse(large, IoKind::dmar) == Error::none && parsed.count == 2);
+    assert(parsed.records[1].offset == 65580);
 }
 
 struct Fabric {
@@ -301,6 +307,72 @@ static pci::Error scan(Fabric& f, unsigned bytes = 4096) {
 
 static void pci_tests() {
     using pci::Error;
+    pci::Function function{};
+    uint64_t address = 0;
+    function.bars[0] = 0x8000000c;
+    function.bars[1] = 2;
+    function.bars[2] = 0x94000000;
+    assert(pci::assigned_memory_bar(function, 0, address) && address == 0x280000000ull);
+    assert(!pci::assigned_memory_bar(function, 1, address));
+    assert(pci::assigned_memory_bar(function, 2, address) && address == 0x94000000);
+    function.bars[3] = 0x201;
+    function.bars[5] = 4;
+    assert(!pci::assigned_memory_bar(function, 3, address));
+    assert(!pci::assigned_memory_bar(function, 4, address));
+    assert(!pci::assigned_memory_bar(function, 5, address));
+
+    // Two controllers of the same class can implement MSI at different
+    // offsets. Driver handoff consumes the offsets published per function.
+    Fabric usb;
+    for (unsigned slot = 1; slot <= 2; ++slot) {
+        auto& cfg = usb.add(0, slot, 0);
+        put(cfg, 8, 0x0c033000, 4);
+        cfg[6] = 0x10;
+        cfg[0x34] = 0x40 * slot;
+        cfg[cfg[0x34]] = 5;
+    }
+    assert(scan(usb) == Error::none && inventory.count == 2);
+    assert(inventory.functions[0].capabilities[pci::msi] == 0x40);
+    assert(inventory.functions[1].capabilities[pci::msi] == 0x80);
+
+    struct RetryingFabric : Fabric {
+        unsigned retries = 3;
+        unsigned waits = 0;
+    } retry;
+    retry.add(0, 0, 0);
+    pci::Config retry_config{&retry, [](void* ctx, pci::Address a, uint16_t off, unsigned width,
+                                      uint32_t& id) {
+        auto& fabric = *static_cast<RetryingFabric*>(ctx);
+        if (!a.device && !off && fabric.retries) {
+            --fabric.retries;
+            id = 0xffff0001;
+            return true;
+        }
+        return Fabric::read(&fabric, a, off, width, id);
+    }, 4096, nullptr, [](void* ctx, unsigned delay) {
+        auto& fabric = *static_cast<RetryingFabric*>(ctx);
+        assert(delay == (1u << fabric.waits++));
+        return true;
+    }};
+    const pci::Root retry_root{0, 0, 0};
+    assert(pci::discover(retry_config, &retry_root, 1, inventory) == Error::none);
+    assert(retry.waits == 3 && inventory.count == 1 && inventory.functions[0].vendor == 0x8086);
+    retry.waits = 0;
+    retry.retries = 100;
+    assert(pci::discover(retry_config, &retry_root, 1, inventory) == Error::inaccessible);
+    assert(retry.waits == 16 && !inventory.count);
+
+    Fabric soc;
+    soc.bridge(0, 8, 16, 16);
+    soc.add(16, 0, 3);
+    soc.add(16, 0, 4);
+    assert(scan(soc) == Error::none && inventory.count == 1);
+    auto& display = soc.add(16, 0, 0);
+    assert(scan(soc) == Error::none && inventory.count == 2);
+    display[0xe] = 0x80;
+    assert(scan(soc) == Error::none && inventory.count == 4);
+    assert(inventory.functions[2].address.function == 3 && inventory.functions[3].parent == 0);
+
     Fabric f;
     f.add(0, 0, 0);
     f.add(0, 4, 0, 0x80);
@@ -366,7 +438,15 @@ static void pci_tests() {
             full.bridge(bus, 31, bus + 1, 255);
         }
     }
-    assert(scan(full) == Error::limit);
+    assert(scan(full) == Error::none && inventory.count > 512);
+
+    Fabric deep;
+    for (unsigned bus = 0; bus < 255; ++bus)
+        deep.bridge(bus, 0, bus + 1, 255);
+    deep.add(255, 0, 0);
+    assert(scan(deep) == Error::none && inventory.count == 256);
+    for (size_t i = 1; i < inventory.count; ++i)
+        assert(inventory.functions[i].address.bus == i && inventory.functions[i].parent == i - 1);
 }
 
 static void routing_tests() {
@@ -461,17 +541,78 @@ static void publication_limit_tests() {
     }
     const Root roots[]{{1, 32, 32}, {2, 32, 32}, {3, 32, 32}};
     discover_roots({&f, Fabric::read, 4096}, roots, 3, snapshot, inventory);
-    assert(snapshot.state == DiscoveryState::partial && snapshot.inventory.count == 512);
+    assert(snapshot.state == DiscoveryState::complete && snapshot.inventory.count == 768);
     assert(snapshot.roots[0].count == 256 && snapshot.roots[1].count == 256);
-    assert(snapshot.roots[2].state == DiscoveryState::failed);
-    assert(snapshot.roots[2].error == Error::limit && snapshot.roots[2].count == 0);
-    const size_t reads = f.reads;
-    discover_roots({&f, Fabric::read, 4096}, roots, 33, snapshot, inventory);
-    assert(snapshot.state == DiscoveryState::failed && !snapshot.inventory.count);
-    assert(f.reads == reads);
+    assert(snapshot.roots[2].state == DiscoveryState::complete && snapshot.roots[2].count == 256);
+    Root sparse[33];
+    for (unsigned i = 0; i < 33; ++i)
+        sparse[i] = {uint16_t(100 + i), 32, 32};
+    assert(discover({&f, Fabric::read, 4096}, sparse, 33, inventory) == Error::none);
+    const auto last = sparse[32];
+    sparse[32] = sparse[0];
+    const auto before = f.reads;
+    assert(discover({&f, Fabric::read, 4096}, sparse, 33, inventory) == Error::topology);
+    assert(f.reads == before);
+    sparse[32] = last;
+    discover_roots({&f, Fabric::read, 4096}, sparse, 33, snapshot, inventory);
+    assert(snapshot.state == DiscoveryState::complete && snapshot.count == 33);
+    assert(snapshot.roots[32].root.segment == 132 && !snapshot.inventory.count);
+    // Discovery publishes firmware order even if validation sorts by address.
+    const Root shuffled[]{{2, 32, 32}, {1, 128, 255}, {1, 0, 127}};
+    assert(discover({&f, Fabric::read, 4096}, shuffled, 3, inventory) == Error::none);
+    assert(inventory.count == 256 && inventory.functions[0].address.segment == 2);
+
+}
+
+static void bootstrap_bar_tests() {
+    using namespace pci;
+    Function f{};
+    f.bars[0] = 0xfe000004;
+    f.capabilities[msix] = 0xc0;
+    static Inventory peers;
+    assert(peers.functions.ensure(2));
+    peers.count = 2;
+    peers.functions[0] = f;
+    auto& bridge = peers.functions[1];
+    bridge.header = 1;
+    bridge.bars[0] = 0xfe001004;
+    assert(!exclusive_bar_start(peers, 0, 0, 0xfe000000, 8192));
+    bridge.bars[1] = 1;
+    assert(exclusive_bar_start(peers, 0, 0, 0xfe000000, 8192));
+    assert(!exclusive_bar_start(peers, 1, 1, 0x100000000, 4096));
+    auto& display = peers.functions[0];
+    display.class_revision = 0x03000001;
+    display.command = 6;
+    display.bars[0] |= 8;
+    assert(firmware_display_aperture(peers, 0, 0xfe000000, 8294400));
+    assert(!firmware_display_aperture(peers, 0, 0xfe001000, 8294400));
+    bridge.bars[1] = 0;
+    assert(!firmware_display_aperture(peers, 0, 0xfe000000, 8294400));
+    uint32_t regs[]{0x70011, 0xfe000, 0xff000};
+    Config config{regs, [](void* ctx, Address, uint16_t at, unsigned width, uint32_t& value) {
+                      if (width != 4 || at < 0xc0 || at > 0xc8 || (at & 3))
+                          return false;
+                      value = static_cast<uint32_t*>(ctx)[(at - 0xc0) / 4];
+                      return true;
+                  }, 256};
+    uint64_t bytes;
+    assert(bootstrap_bar_span(config, f, 0, 4096, bytes) && bytes == 1u << 20);
+    regs[1] = 0x2000;
+    regs[2] = 0x2080;
+    assert(bootstrap_bar_span(config, f, 0, 4096, bytes) && bytes == 16384);
+    regs[2] = 0x2078;
+    assert(!bootstrap_bar_span(config, f, 0, 4096, bytes)); // PBA overlaps last vector.
+    regs[2] = 0x2081;
+    assert(!bootstrap_bar_span(config, f, 0, 4096, bytes)); // Upper DWORD is not a BAR.
+    regs[2] = 0x2080;
+    f.bars[0] += 4096;
+    assert(!bootstrap_bar_span(config, f, 0, 4096, bytes)); // Misaligned for advertised offsets.
+    f.capabilities[msix] = 0;
+    assert(bootstrap_bar_span(config, f, 0, 4096, bytes) && bytes == 4096);
 }
 
 int main() {
+    bootstrap_bar_tests();
     publication_limit_tests();
     publication_tests();
     routing_tests();

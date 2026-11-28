@@ -6,21 +6,31 @@
 
 namespace network::management {
 /** Private immutable configuration prepared outside packet workers. The native
- * transport page is independent of the eight-address deployment quota. Only
- * exact admitted attachments are eligible; records never create authority.
+ * transport page is independent of the live record store. Only exact admitted
+ * attachments are eligible; records never create authority.
  */
 struct Configuration {
-    tunix_net_record records[64]{};
-    unsigned count{};
+    static constexpr size_t page_capacity =
+        sizeof(tunix_net_message::records) / sizeof(tunix_net_record);
+    configuration::Buffer<tunix_net_record> records;
     internet::Owner::Routes routes;
-    internet::InterfaceAddress primary[2]{};
     bool loopback = true;
 
     const tunix_net_record* link(uint64_t id) const {
-        for (unsigned i = 0; i < count; ++i)
-            if (records[i].kind == TU_NET_LINK && records[i].interface_id == id)
-                return &records[i];
+        for (const auto& record : records)
+            if (record.kind == TU_NET_LINK && record.interface_id == id)
+                return &record;
         return nullptr;
+    }
+
+    internet::InterfaceAddress primary(unsigned device) const {
+        const auto* record = link(uint64_t(device) + 2);
+        if (record) {
+            const auto* address = routes.primary({1, record->interface_id, record->attachment});
+            if (address)
+                return *address;
+        }
+        return {};
     }
 
     /** Validate an entire replacement, leaving output untouched on failure.
@@ -30,14 +40,32 @@ struct Configuration {
     static int prepare(const tunix_net_message& request, const Configuration& admitted,
                        unsigned devices, Configuration& output,
                        const uint16_t* effective_mtu = nullptr) {
-        if (request.count > 64 || devices > 2)
+        if (request.count > page_capacity)
             return E2BIG;
+        return prepare(request.records, request.count, admitted, devices, output, effective_mtu);
+    }
+
+    static int prepare(const tunix_net_record* records, size_t count,
+                       const Configuration& admitted, unsigned devices, Configuration& output,
+                       const uint16_t* effective_mtu = nullptr) {
+        const uint64_t links_expected = uint64_t(devices) + 1;
+        if (count <= links_expected)
+            return EINVAL;
+        size_t addresses = 0, routes = 0;
+        for (size_t i = 0; i < count; ++i) {
+            addresses += records[i].kind == TU_NET_ADDRESS && records[i].interface_id > 1;
+            routes += records[i].kind == TU_NET_ROUTE;
+        }
         Configuration candidate;
         internet::Owner::Routes all;
-        unsigned addresses[3]{}, links = 0, route_count = 0;
-        for (unsigned i = 0; i < request.count; ++i) {
-            const auto& record = request.records[i];
-            if (!record.interface_id || record.interface_id > devices + 1)
+        if (!candidate.records.reserve(count) || !all.reserve(addresses, routes) ||
+            !candidate.routes.reserve(addresses, routes))
+            return ENOMEM;
+        size_t links = 0;
+        bool loopback_address = false;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& record = records[i];
+            if (!record.interface_id || record.interface_id > links_expected)
                 return ENODEV;
             const auto* original = admitted.link(record.interface_id);
             if (!original || record.attachment != original->attachment)
@@ -68,11 +96,10 @@ struct Configuration {
                 valid.prefix = record.prefix;
                 if (memcmp(&valid, &record, sizeof(record)) || record.prefix > 32)
                     return EINVAL;
-                if (++addresses[record.interface_id - 1] > internet::ipv4_addresses_per_interface)
-                    return ENOSPC;
                 if (record.interface_id == 1) {
-                    if (record.address != 0x7f000001 || record.prefix != 8 || addresses[0] != 1)
+                    if (record.address != 0x7f000001 || record.prefix != 8 || loopback_address)
                         return EINVAL;
+                    loopback_address = true;
                 } else if (!all.add_interface({{1, record.interface_id, record.attachment},
                                                record.address,
                                                uint8_t(record.prefix),
@@ -86,16 +113,16 @@ struct Configuration {
                 valid.prefix = record.prefix;
                 valid.metric = record.metric;
                 if (record.interface_id == 1 || memcmp(&valid, &record, sizeof(record)) ||
-                    record.prefix > 32 || ++route_count > 32)
+                    record.prefix > 32)
                     return EINVAL;
             } else
                 return EINVAL;
-            candidate.records[candidate.count++] = valid;
+            if (!candidate.records.append(valid))
+                return ENOMEM;
         }
-        if (links != devices + 1 || addresses[0] != 1)
+        if (links != links_expected || !loopback_address)
             return EINVAL;
-        for (unsigned i = 0; i < candidate.count; ++i) {
-            const auto& record = candidate.records[i];
+        for (const auto& record : candidate.records) {
             if (record.kind != TU_NET_ROUTE)
                 continue;
             if (!all.add_route({{1, record.interface_id, record.attachment},
@@ -105,8 +132,7 @@ struct Configuration {
                                 uint8_t(record.prefix)}))
                 return EINVAL;
         }
-        for (unsigned i = 0; i < candidate.count; ++i) {
-            const auto& record = candidate.records[i];
+        for (const auto& record : candidate.records) {
             const auto* link = candidate.link(record.interface_id);
             if (record.kind != TU_NET_ADDRESS || record.interface_id == 1 ||
                 !(link->flags & TUNIX_NET_UP))
@@ -119,12 +145,8 @@ struct Configuration {
                                                          : uint16_t(link->mtu)};
             if (!candidate.routes.add_interface(address))
                 return EINVAL;
-            auto& primary = candidate.primary[record.interface_id - 2];
-            if (!primary.address)
-                primary = address;
         }
-        for (unsigned i = 0; i < candidate.count; ++i) {
-            const auto& record = candidate.records[i];
+        for (const auto& record : candidate.records) {
             if (record.kind == TU_NET_ROUTE &&
                 (candidate.link(record.interface_id)->flags & TUNIX_NET_UP))
                 if (!candidate.routes.add_route({{1, record.interface_id, record.attachment},
@@ -135,7 +157,7 @@ struct Configuration {
                     return EINVAL;
         }
         candidate.routes.seal();
-        output = candidate;
+        output = static_cast<Configuration&&>(candidate);
         return 0;
     }
 };

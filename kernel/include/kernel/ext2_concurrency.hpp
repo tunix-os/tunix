@@ -15,10 +15,12 @@ public:
         void (*unlock)(void*, unsigned);
     };
 
-    explicit GroupLeases(Locks locks) : locks_(locks) {}
+    GroupLeases(unsigned groups, Locks locks) : locks_(locks), groups_(groups) {}
 
     ~GroupLeases() {
         release();
+        if (wanted_ != initial_)
+            detail::deallocate(wanted_);
     }
 
     GroupLeases(const GroupLeases&) = delete;
@@ -27,32 +29,46 @@ public:
     long begin() {
         release();
         restart_ = false;
-        for (unsigned i = 0; i < group_limit; ++i)
-            if (wanted_[i]) {
-                if (!locks_.lock(locks_.context, i)) {
-                    release();
-                    return -TU_EINTR;
-                }
-                held_[i] = true;
-                last_ = i;
-                any_ = true;
+        if (pending_ != UINT32_MAX) {
+            if (!grow())
+                return -TU_ENOMEM;
+            insert(lower_bound(pending_), pending_);
+            pending_ = UINT32_MAX;
+        }
+        for (unsigned i = 0; i < used_; ++i) {
+            if (!locks_.lock(locks_.context, wanted_[i].group)) {
+                release();
+                return -TU_EINTR;
             }
+            wanted_[i].held = true;
+            last_ = wanted_[i].group;
+            any_ = true;
+        }
         return 0;
     }
 
     long require(unsigned group) {
-        if (group >= group_limit)
+        if (group >= groups_)
             return -TU_EIO;
-        if (held_[group])
+        const auto first = lower_bound(group);
+        if (first == used_ || wanted_[first].group != group) {
+            if (used_ == capacity_) {
+                // Grow before reacquiring the saved leases on the next attempt.
+                pending_ = group;
+                restart_ = true;
+                return -TU_EAGAIN;
+            }
+            insert(first, group);
+        }
+        if (wanted_[first].held)
             return 0;
-        wanted_[group] = true;
         if (any_ && group < last_) {
             restart_ = true;
             return -TU_EAGAIN;
         }
         if (!locks_.lock(locks_.context, group))
             return -TU_EINTR;
-        held_[group] = true;
+        wanted_[first].held = true;
         last_ = group;
         any_ = true;
         return 0;
@@ -61,8 +77,8 @@ public:
     /// A completed bounded edit starts the next edit with no historical leases.
     void reset() {
         release();
-        for (auto& wanted : wanted_)
-            wanted = false;
+        used_ = 0;
+        pending_ = UINT32_MAX;
         restart_ = false;
     }
 
@@ -71,18 +87,59 @@ public:
     }
 
     void release() {
-        for (unsigned i = group_limit; i--;)
-            if (held_[i]) {
-                locks_.unlock(locks_.context, i);
-                held_[i] = false;
+        for (unsigned i = used_; i--;)
+            if (wanted_[i].held) {
+                locks_.unlock(locks_.context, wanted_[i].group);
+                wanted_[i].held = false;
             }
         any_ = false;
     }
 
 private:
     Locks locks_;
-    bool wanted_[group_limit]{}, held_[group_limit]{};
+    const unsigned groups_;
+    struct Entry {
+        unsigned group;
+        bool held;
+    };
+    Entry initial_[8]{};
+    Entry* wanted_ = initial_;
+    unsigned used_ = 0, capacity_ = sizeof(initial_) / sizeof(initial_[0]);
+    unsigned pending_ = UINT32_MAX;
     unsigned last_ = 0;
     bool any_ = false, restart_ = false;
+
+    unsigned lower_bound(unsigned group) const {
+        unsigned first = 0, end = used_;
+        while (first < end) {
+            const auto mid = first + (end - first) / 2;
+            if (wanted_[mid].group < group)
+                first = mid + 1;
+            else
+                end = mid;
+        }
+        return first;
+    }
+
+    void insert(unsigned slot, unsigned group) {
+        for (unsigned i = used_; i > slot; --i)
+            wanted_[i] = wanted_[i - 1];
+        wanted_[slot] = {group, false};
+        ++used_;
+    }
+
+    bool grow() {
+        const unsigned count = capacity_ + (groups_ - capacity_ < capacity_
+                                                ? groups_ - capacity_ : capacity_);
+        auto* storage = static_cast<Entry*>(detail::allocate(sizeof(Entry) * count, alignof(Entry)));
+        if (!storage)
+            return false;
+        __builtin_memcpy(storage, wanted_, used_ * sizeof(Entry));
+        if (wanted_ != initial_)
+            detail::deallocate(wanted_);
+        wanted_ = storage;
+        capacity_ = count;
+        return true;
+    }
 };
 }

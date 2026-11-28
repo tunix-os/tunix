@@ -76,7 +76,7 @@ const Provider edu_provider{&edu::policy, 1u << 20,     1,           edu_quiesce
 }
 
 const Provider* reviewed_provider(const pci::Function& function) {
-    if (TUNIX_N100_NIC && matches(nic::rtl8169_policy, function))
+    if (TUNIX_RTL8169_DRIVER && matches(nic::rtl8169_policy, function))
         return &rtl8169_provider();
     if ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && matches(nic::policy, function)) {
         return &e1000e_provider();

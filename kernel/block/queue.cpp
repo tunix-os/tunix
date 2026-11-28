@@ -2,7 +2,7 @@
 
 namespace kernel::block {
 Queue::Slot* Queue::get(Ticket ticket) {
-    if (ticket.slot >= capacity || !ticket.generation)
+    if (!slots_ || ticket.slot >= count_ || !ticket.generation)
         return nullptr;
     auto& slot = slots_[ticket.slot];
     return slot.generation == ticket.generation && slot.life.state() != Lifecycle::State::idle
@@ -10,66 +10,103 @@ Queue::Slot* Queue::get(Ticket ticket) {
                : nullptr;
 }
 
+bool Queue::grow(Slot* replacement, unsigned count) {
+    if (!replacement || !slots_ || count <= count_ || count_ <= reserve)
+        return false;
+    if (replacement == slots_)
+        return false;
+    for (unsigned i = 0; i < count_; ++i) {
+        auto& from = slots_[i];
+        auto& to = replacement[i];
+        from.life.relocate_to(to.life);
+        to.request = from.request;
+        to.generation = from.generation;
+        to.previous = from.previous;
+        to.next = from.next;
+    }
+    slots_ = replacement;
+    count_ = count;
+    return true;
+}
+
 bool Queue::submit(const Request& request, Ticket& ticket) {
-    if (stopped_ || !depth_ || depth_ > capacity || order_ == UINT64_MAX ||
+    if (stopped_ || !slots_ || count_ <= reserve || !depth_ || depth_ > count_ ||
         validate(geometry_, request) != Error::none)
         return false;
     const bool reserved = request.service == Service::writeback;
-    const auto begin = reserved ? ordinary_capacity : 0;
-    const auto end = reserved ? capacity : ordinary_capacity;
-    for (unsigned i = begin; i < end; ++i) {
-        auto& slot = slots_[i];
-        if (slot.life.enqueue(slot.generation)) {
-            slot.request = request;
-            slot.order = ++order_;
-            ticket = {i, slot.generation};
-            return true;
-        }
+    const unsigned credits = reserved ? reserve : ordinary_slots();
+    unsigned index = recycled_[reserved];
+    if (index != UINT32_MAX) {
+        recycled_[reserved] = slots_[index].next;
+    } else {
+        if (fresh_[reserved] == credits)
+            return false;
+        index = fresh_[reserved]++;
+        if (reserved)
+            index += reserved_base_;
+        else if (index >= reserved_base_)
+            index += reserve;
     }
-    return false;
+    auto& slot = slots_[index];
+    if (!slot.life.enqueue(slot.generation))
+        return false;
+    slot.request = request;
+    slot.previous = tail_;
+    slot.next = UINT32_MAX;
+    if (tail_ == UINT32_MAX)
+        head_ = index;
+    else
+        slots_[tail_].next = index;
+    tail_ = index;
+    ticket = {index, slot.generation};
+    return true;
+}
+
+void Queue::unlink(unsigned index) {
+    const auto& slot = slots_[index];
+    if (slot.previous == UINT32_MAX)
+        head_ = slot.next;
+    else
+        slots_[slot.previous].next = slot.next;
+    if (slot.next == UINT32_MAX)
+        tail_ = slot.previous;
+    else
+        slots_[slot.next].previous = slot.previous;
 }
 
 bool Queue::start(Ticket& ticket, Request& request, bool (*admit)(void*, Ticket), void* context) {
-    if (stopped_)
+    if (stopped_ || head_ == UINT32_MAX || active_ >= depth_ || flush_active_)
         return false;
-    unsigned selected = capacity, active = 0;
-    for (unsigned i = 0; i < capacity; ++i) {
-        const auto state = slots_[i].life.state();
-        if (state == Lifecycle::State::quarantined)
-            return false;
-        if (state == Lifecycle::State::active) {
-            if (slots_[i].request.operation == Operation::flush)
-                return false;
-            ++active;
-        }
-        if (state == Lifecycle::State::queued &&
-            (selected == capacity || slots_[i].order < slots_[selected].order))
-            selected = i;
-    }
-    if (selected == capacity || active >= depth_)
-        return false;
-    // Never bypass a queued flush, including when later requests have capacity.
-    // Completed requests may retain buffers without blocking this barrier.
-    if (active && slots_[selected].request.operation == Operation::flush)
-        return false;
-    auto& slot = slots_[selected];
-    if (admit && !admit(context, {selected, slot.generation}))
+    const auto index = head_;
+    auto& slot = slots_[index];
+    const bool flush = slot.request.operation == Operation::flush;
+    if ((flush && active_) || (admit && !admit(context, {index, slot.generation})))
         return false;
     if (!slot.life.publish(slot.generation))
         return false;
-    ticket = {selected, slot.generation};
+    unlink(index);
+    ++active_;
+    flush_active_ = flush;
+    ticket = {index, slot.generation};
     request = slot.request;
     return true;
 }
 
 bool Queue::cancel(Ticket ticket) {
     auto* slot = get(ticket);
-    return slot && slot->life.cancel(ticket.generation);
+    if (!slot || !slot->life.cancel(ticket.generation))
+        return false;
+    unlink(ticket.slot);
+    return true;
 }
 
 bool Queue::finish(Ticket ticket, Error error) {
     auto* slot = get(ticket);
-    return slot && slot->life.finish(ticket.generation, error);
+    if (!slot || !slot->life.finish(ticket.generation, error))
+        return false;
+    --active_;
+    flush_active_ = false;
+    return true;
 }
 
 bool Queue::quarantine(Ticket ticket) {
@@ -89,11 +126,18 @@ bool Queue::retire(Ticket ticket) {
 
 bool Queue::release(Ticket ticket) {
     auto* slot = get(ticket);
-    return slot && slot->life.release(ticket.generation);
+    if (!slot || !slot->life.release(ticket.generation))
+        return false;
+    if (slot->generation != UINT64_MAX) {
+        const bool reserved = this->reserved(ticket.slot);
+        slot->next = recycled_[reserved];
+        recycled_[reserved] = ticket.slot;
+    }
+    return true;
 }
 
 bool Queue::inspect(Ticket ticket, Lifecycle::State& state, Error& error) const {
-    if (ticket.slot >= capacity || !ticket.generation)
+    if (!slots_ || ticket.slot >= count_ || !ticket.generation)
         return false;
     const auto& slot = slots_[ticket.slot];
     if (slot.generation != ticket.generation || slot.life.state() == Lifecycle::State::idle)

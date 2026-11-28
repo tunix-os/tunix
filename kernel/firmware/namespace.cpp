@@ -25,21 +25,19 @@ using namespace kernel;
 // Boot initializes the interpreter before publishing runtime entry. Allocation
 // accounting is atomic; table mappings have a separate sleeping lock. A live
 // runtime is boot-owned until reboot and is never reset beneath an evaluator.
-constexpr size_t heap_limit = 16 * 1024 * 1024;
-constexpr size_t mapping_limit = 1024 * 1024;
 
 struct alignas(16) Allocation {
     size_t bytes;
 };
 
 struct Map {
-    void* allocation;
+    Map* next;
     void* pointer;
     size_t bytes;
     memory::DeviceMapping live{};
 };
 
-constinit Map maps[256]{};
+Map* maps;
 size_t charged, peak;
 bool failed, completed;
 bool live;
@@ -271,7 +269,7 @@ uacpi_iteration_decision reserve_system_device(void*, uacpi_namespace_node* node
 }
 
 uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u32) {
-    if (result.count == acpi::NamespaceRoots::capacity) {
+    if (!result.roots.ensure(result.count + 1)) {
         fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
@@ -288,13 +286,14 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
         fail();
         return UACPI_ITERATION_DECISION_BREAK;
     }
-    size_t i = 0;
-    for (; i + 1 < sizeof(entry.path) && path[i]; ++i) {
-        entry.path[i] = path[i];
-    }
+    size_t bytes = 1;
+    while (path[bytes - 1])
+        ++bytes;
+    const bool fits = entry.path.allocate(bytes);
+    if (fits)
+        for (size_t i = 0; i < bytes; ++i)
+            entry.path[i] = path[i];
     KLOG(debug, "acpi", "root resources path=%s", path);
-    const bool fits = !path[i];
-    entry.path[i] = 0;
     uacpi_free_absolute_path(path);
     if (!fits ||
         uacpi_for_each_device_resource(node, "_CRS", resource, &entry) != UACPI_STATUS_OK ||
@@ -314,7 +313,7 @@ uacpi_iteration_decision root(void* context, uacpi_namespace_node* node, uacpi_u
                 fail();
             }
         }
-        if (!query_osc(node, entry.path)) {
+        if (!query_osc(node, entry.path.data)) {
             fail();
         }
     }
@@ -473,12 +472,10 @@ void discover_worker(void*) {
         acpi::stop_runtime_work();
     }
     size_t retained_maps = 0;
-    for (const auto& map : maps) {
-        if (map.pointer) {
-            ++retained_maps;
-            fail();
-        }
-    }
+    for (auto* map = maps; map; map = map->next)
+        ++retained_maps;
+    if (retained_maps)
+        fail();
     KLOG(debug, "aml", "interpreter cleanup bytes=%u mappings=%u", uint64_t(charged),
          uint64_t(retained_maps));
     if (charged) {
@@ -559,14 +556,14 @@ void uacpi_install_default_address_space_handlers() {
 }
 
 void* uacpi_kernel_alloc(uacpi_size bytes) {
-    if (!bytes || bytes > heap_limit - sizeof(Allocation)) {
+    if (!bytes || bytes > SIZE_MAX - sizeof(Allocation)) {
         fail();
         return nullptr;
     }
     const size_t amount = bytes + sizeof(Allocation);
     auto used = __atomic_load_n(&charged, __ATOMIC_RELAXED);
     do {
-        if (amount > heap_limit - used) {
+        if (amount > SIZE_MAX - used) {
             fail();
             return nullptr;
         }
@@ -608,81 +605,71 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out) {
 
 void* uacpi_kernel_map(uacpi_phys_addr address, uacpi_size bytes) {
     MapGuard guard;
-    if (!bytes || bytes > mapping_limit || bytes > UINT64_MAX - address) {
+    const bool facs = TUNIX_ACPI_RUNTIME && address == acpi::platform().facs_address;
+    const size_t offset = address & 4095;
+    if (!bytes || bytes > UINT64_MAX - address || bytes > SIZE_MAX - offset - 4095 - sizeof(Map)) {
         fail();
         return UACPI_MAP_FAILED;
     }
-    for (auto& map : maps) {
-        if (map.pointer) {
-            continue;
+
+    // Store snapshot bytes and their lifetime record in one charged allocation.
+    // FACS instead needs a live shared mapping for the firmware global lock.
+    auto* storage = uacpi_kernel_alloc(sizeof(Map) + (facs ? 0 : 4095 + offset + bytes));
+    if (!storage)
+        return UACPI_MAP_FAILED;
+    auto* map = new (storage) Map{};
+    const auto reject = [&] {
+        uacpi_kernel_free(map);
+        fail();
+        return UACPI_MAP_FAILED;
+    };
+    if (facs) {
+        uint8_t header[8];
+        if (address % 64 || !copy(address, header, sizeof(header)) || header[0] != 'F' ||
+            header[1] != 'A' || header[2] != 'C' || header[3] != 'S')
+            return reject();
+        const uint32_t length = uint32_t(header[4]) | uint32_t(header[5]) << 8 |
+                                uint32_t(header[6]) << 16 | uint32_t(header[7]) << 24;
+        if (length < 64 || bytes > length)
+            return reject();
+        map->live = memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096);
+        if (!map->live.base)
+            return reject();
+        map->pointer = static_cast<uint8_t*>(map->live.base) + offset;
+        if (!acpi::track_firmware_view(map->pointer, address, bytes)) {
+            if (!memory::unmap_device(map->live))
+                debug::panic("acpi", "FACS view rollback failed");
+            return reject();
         }
-        if (TUNIX_ACPI_RUNTIME && address == acpi::platform().facs_address) {
-            uint8_t header[8];
-            if (address % 64 || !copy(address, header, sizeof(header)) || header[0] != 'F' ||
-                header[1] != 'A' || header[2] != 'C' || header[3] != 'S') {
-                fail();
-                return UACPI_MAP_FAILED;
-            }
-            const uint32_t length = uint32_t(header[4]) | uint32_t(header[5]) << 8 |
-                                    uint32_t(header[6]) << 16 | uint32_t(header[7]) << 24;
-            if (length < 64 || length > mapping_limit || bytes > length) {
-                fail();
-                return UACPI_MAP_FAILED;
-            }
-            const auto offset = address & 4095;
-            auto live_map =
-                memory::map_firmware({address - offset}, (offset + bytes + 4095) / 4096);
-            if (!live_map.base) {
-                fail();
-                return UACPI_MAP_FAILED;
-            }
-            void* pointer = static_cast<uint8_t*>(live_map.base) + offset;
-            if (!acpi::track_firmware_view(pointer, address, bytes)) {
-                if (!memory::unmap_device(live_map)) {
-                    debug::panic("acpi", "FACS view rollback failed");
-                }
-                fail();
-                return UACPI_MAP_FAILED;
-            }
-            map = {nullptr, pointer, bytes, live_map};
-            return pointer;
-        }
-        void* allocation = uacpi_kernel_alloc(bytes + 8192);
-        if (!allocation) {
-            return UACPI_MAP_FAILED;
-        }
-        // Preserve physical page offset while supplying a private table snapshot.
-        const auto aligned = (reinterpret_cast<uintptr_t>(allocation) + 4095) & ~uintptr_t(4095);
-        auto* pointer = reinterpret_cast<void*>(aligned + (address & 4095));
-        if (!copy(address, pointer, bytes)) {
+    } else {
+        const auto aligned = (reinterpret_cast<uintptr_t>(map + 1) + 4095) & ~uintptr_t(4095);
+        map->pointer = reinterpret_cast<void*>(aligned + offset);
+        if (!copy(address, map->pointer, bytes)) {
             KLOG(error, "aml", "firmware map rejected address=%x bytes=%u", address,
                  uint64_t(bytes));
-            uacpi_kernel_free(allocation);
-            fail();
-            return UACPI_MAP_FAILED;
+            return reject();
         }
-        map = {allocation, pointer, bytes};
-        return pointer;
     }
-    fail();
-    return UACPI_MAP_FAILED;
+    map->bytes = bytes;
+    map->next = maps;
+    maps = map;
+    return map->pointer;
 }
 
 void uacpi_kernel_unmap(void* pointer, uacpi_size bytes) {
     MapGuard guard;
-    for (auto& map : maps) {
-        if (map.pointer == pointer && map.bytes == bytes) {
-            if (map.live.base) {
-                acpi::untrack_firmware_view(pointer, bytes);
-                if (!memory::unmap_device(map.live)) {
-                    debug::panic("aml", "live firmware mapping retirement failed");
-                }
-            } else {
-                uacpi_kernel_free(map.allocation);
-            }
-            map = {};
-            return;
+    for (Map** link = &maps; *link; link = &(*link)->next) {
+        auto* map = *link;
+        if (map->pointer != pointer || map->bytes != bytes)
+            continue;
+        if (map->live.base) {
+            acpi::untrack_firmware_view(pointer, bytes);
+            if (!memory::unmap_device(map->live))
+                debug::panic("aml", "live firmware mapping retirement failed");
         }
+        *link = map->next;
+        uacpi_kernel_free(map);
+        return;
     }
     kernel::debug::panic("aml", "unmatched firmware snapshot release");
 }
@@ -917,7 +904,7 @@ bool discover_namespace() {
     }
     for (size_t i = 0; i < result.count; ++i) {
         const auto& root = result.roots[i];
-        KLOG(debug, "acpi", "root %s segment=%u buses=%u..%u windows=%u", root.path,
+        KLOG(debug, "acpi", "root %s segment=%u buses=%u..%u windows=%u", root.path.data,
              uint64_t(root.segment), uint64_t(root.first_bus), uint64_t(root.last_bus),
              uint64_t(root.window_count));
         for (size_t w = 0; w < root.window_count; ++w) {

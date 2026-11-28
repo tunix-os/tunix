@@ -350,12 +350,12 @@ def expected_marker(args):
     return f'ahci-test: failure mode={FAILURE_MODES[args.profile]} retained=17 BME=0'
 
 
-def readback(qmp, qtest):
+def readback(qmp, qtest, device_id='storage'):
     buses = qmp_commands(qmp, [('query-pci', {})])[0]
     found = []
     def visit(bus):
         for device in bus['devices']:
-            if device.get('qdev_id') == 'storage':
+            if device.get('qdev_id') == device_id:
                 found.append((device['bus'], device))
             bridge = device.get('pci_bridge')
             if bridge and 'devices' in bridge:
@@ -395,6 +395,8 @@ def readback(qmp, qtest):
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
+    if args.multi_controller:
+        label += "-multi-controller"
     executable_hashes = {}
     if args.profile == 'exec':
         boot_bytes = args.disk.read_bytes() if not args.uefi else None
@@ -415,7 +417,7 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix='tunix-ahci-') as work:
         work = Path(work)
         data = []
-        for n in range(1 if args.one_disk else 2):
+        for n in range(1 if args.one_disk else 3 if args.mount_fs else 2):
             path = work / f'data{n}.raw'
             with path.open('wb') as f:
                 f.truncate(16 * 1024 * 1024)
@@ -428,7 +430,9 @@ def run(args):
                 path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed, block=args.ext2_block_bytes))
             if args.profile in ('root', 'root-recovery'):
                 path.unlink()
-                if n == 1 and args.storage_tools:
+                if n == 2 and args.mount_fs:
+                    path.write_bytes(partition_fixture.wide_image())
+                elif n == 1 and args.storage_tools:
                     with path.open('wb') as disk:
                         disk.truncate(32 << 20)
                 elif n == 0 and args.root_source:
@@ -481,6 +485,9 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.multi_controller:
+            command += ['-device', 'pcie-root-port,id=secondport,bus=pcie.0,addr=6,chassis=6',
+                        '-device', 'ich9-ahci,id=second,bus=secondport,addr=0']
         if args.app_bench_topology:
             command[command.index('-smp') + 1] = args.app_bench_topology
             if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
@@ -513,7 +520,8 @@ def run(args):
                             '-blockdev', json.dumps({'driver': 'raw', 'node-name': 'data0', 'file': 'debug0'})]
             else:
                 command += ['-drive', f'file={path},format=raw,if=none,id=data{n},cache=writeback']
-            command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus=storage.{n},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
+            port = 'second.0' if args.multi_controller and n == 1 else f'storage.{n}'
+            command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus={port},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
                 args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench):
@@ -533,7 +541,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=(3, 5) if args.nic else (5,))
+                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -789,6 +797,13 @@ def run(args):
                     hardware = nvme_readback(qmp, qtest)[0]
                 else:
                     hardware = readback(qmp, qtest)
+                    if args.multi_controller:
+                        peer = readback(qmp, qtest, 'second')
+                        assert peer['bus'] != hardware['bus'] and peer['pci_command'] & 4
+                        assert text.count('kernel controller ready disks=1') == 2
+                        if args.profile == 'io-error':
+                            assert 'peer controller read verified after containment' in text
+                        hardware['second'] = peer
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
                 if args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
@@ -865,6 +880,7 @@ def run(args):
                             if args.mount_fs:
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
+                                assert 'mount-test: wide GPT snapshot, partition I/O and metadata fence passed' in text
                                 if args.boot_fsck:
                                     assert text.index("fsck: pass 1 checking tunix:disk0p3") < text.index("fsck: pass 2 checking")
                                     assert "fsck: LABEL=MOUNTFAT repaired" in text
@@ -1015,6 +1031,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--disk', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--multi-controller', action='store_true', help='place each data disk on an independent AHCI controller')
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
     parser.add_argument('--vendor', choices=['amd', 'intel'], default='amd')
     parser.add_argument('--executables', type=Path)
@@ -1116,6 +1133,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.multi_controller and (args.profile not in ("normal", "io-error") or args.transport != "ahci" or args.one_disk):
+        parser.error("two-controller coverage requires the two-disk AHCI normal or io-error fixture")
     if args.app_bench and not (args.profile == 'root' and args.shell and args.root_source):
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:

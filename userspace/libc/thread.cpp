@@ -769,21 +769,21 @@ static long thread_request(pthread_t id, long operation, uint64_t argument,
 }
 
 int pthread_setaffinity_np(pthread_t id, size_t bytes, const cpu_set_t* set) {
-    if (bytes != sizeof(cpu_set_t) || !set)
+    if (!bytes || bytes % sizeof(uint64_t) || !set)
         return EINVAL;
-    tunix_thread_affinity request{};
-    request.mask = set->__bits;
-    return int(-thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_SET, &request.target));
+    tunix_thread_affinity_words request{{}, uintptr_t(set), bytes};
+    return int(-thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_SET_WORDS, &request.target));
 }
 
 int pthread_getaffinity_np(pthread_t id, size_t bytes, cpu_set_t* set) {
-    if (bytes != sizeof(cpu_set_t) || !set)
+    if (!bytes || bytes % sizeof(uint64_t) || !set)
         return EINVAL;
-    tunix_thread_affinity request{};
-    const auto result = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET, &request.target);
-    if (result)
-        return int(-result);
-    set->__bits = request.mask;
+    tunix_thread_affinity_words request{{}, uintptr_t(set), bytes};
+    const auto filled = thread_request(id, TU_THREAD_AFFINITY, TU_AFFINITY_GET_WORDS, &request.target);
+    if (filled < 0)
+        return int(-filled);
+    if (size_t(filled) < bytes)
+        memset(reinterpret_cast<char*>(set) + filled, 0, bytes - filled);
     return 0;
 }
 

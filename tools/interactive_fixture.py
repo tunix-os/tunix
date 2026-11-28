@@ -29,18 +29,32 @@ def configure_topology(command, pins):
 
 
 @lru_cache(maxsize=4)
-def addresses(kernel):
+def head_address(kernel):
     symbols = subprocess.check_output(['nm', '-S', str(kernel)], text=True)
-    result = {}
-    for name, stride in [('wake_placement', 64), ('interactive_trace', 11072)]:
-        match = re.search(rf'^([0-9a-f]+) ([0-9a-f]+) B tunix_{name}$', symbols, re.M)
-        if not match or int(match[2], 16) != 32 * stride:
-            raise ValueError(f'unknown {name} profile layout')
-        base = int(match[1], 16) - 0xffffffff80000000
-        if not 0x100000 <= base < 0x10000000:
-            raise ValueError('unsupported kernel load address')
-        result[name] = base, stride
-    return result
+    match = re.search(r'^([0-9a-f]+) 0*8 B tunix_profile_head$', symbols, re.M)
+    if not match:
+        raise ValueError('missing scheduler profile directory')
+    return int(match[1], 16) - 0xffffffff80000000
+
+
+def profile_pages(qtest, kernel, cpus):
+    head, = read_physical(qtest, [(head_address(kernel), 8)])
+    address, = struct.unpack('<Q', head)
+    rows = []
+    seen = set()
+    for _ in range(cpus):
+        if not address or address in seen:
+            raise ValueError('incomplete scheduler profile directory')
+        seen.add(address)
+        header, = read_physical(qtest, [(address, 32)])
+        following, *pages = struct.unpack('<4Q', header)
+        if pages[0] != address or any(not p or p % 4096 for p in pages):
+            raise ValueError('invalid scheduler profile page')
+        rows.append(pages)
+        address = following
+    if address:
+        raise ValueError('scheduler profile CPU count mismatch')
+    return rows
 
 
 def read_physical(qtest, ranges):
@@ -63,11 +77,13 @@ def read_physical(qtest, ranges):
 
 
 def snapshot(qmp, qtest, kernel, cpus):
-    layout = addresses(kernel)
     qmp_commands(qmp, [('stop', {})])
     try:
-        rows = read_physical(qtest, [(base, cpus * stride) for base, stride in layout.values()])
-        return dict(zip(layout, rows))
+        pages = profile_pages(qtest, kernel, cpus)
+        data = read_physical(qtest, [(p, 4096) for row in pages for p in row])
+        rows = [b''.join(data[i:i+3]) for i in range(0, len(data), 3)]
+        return dict(wake_placement=b''.join(row[64:128] for row in rows),
+                    interactive_trace=b''.join(row[128:128+11072] for row in rows))
     finally:
         qmp_commands(qmp, [('cont', {})])
 
@@ -76,9 +92,9 @@ def key_cursors(qtest, kernel, cpus):
     # No input is injected until all cursors have been read. These aligned
     # single-writer counters need no simultaneous snapshot. Stopping vCPUs
     # here would distort the first keystrokes under CPU competition.
-    base, stride = addresses(kernel)['interactive_trace']
+    pages = profile_pages(qtest, kernel, cpus)
     return [struct.unpack('<Q', value)[0] for value in
-            read_physical(qtest, [(base + cpu * stride, 8) for cpu in range(cpus)])]
+            read_physical(qtest, [(row[0] + 128, 8) for row in pages])]
 
 
 def input_chains(cursors, trace):

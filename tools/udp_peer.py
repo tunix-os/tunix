@@ -5,7 +5,7 @@ from internet_peer import checksum
 
 class UdpPeer:
     def __init__(self, port):
-        self.guest = bytes.fromhex('525400123456' if port == 0 else '525400123457')
+        self.guest = bytes.fromhex('5254001234') + bytes([0x56 + port])
         self.mac = bytes.fromhex('020000000002')
         self.local = 0x0a000b02 + port * 256
         self.remote = self.local - 1
@@ -66,7 +66,7 @@ class UdpPeer:
         source, port, size, check = struct.unpack('!HHHH', data[:8])
         pseudo = struct.pack('!IIBBH', self.remote, self.local, 0, 17, size)
         if (port != 9000 or size != len(data) or not check or checksum(pseudo + data) or
-                data[8:] not in (b'wire', b'', bytes(i % 251 for i in range(2500)))):
+                data[8:] not in (b'wire', b'third', b'', bytes(i % 251 for i in range(2500)))):
             raise RuntimeError('UDP peer: payload/checksum')
         response = struct.pack('!HHHH', port, source, size, 0) + data[8:]
         pseudo = struct.pack('!IIBBH', self.local, self.remote, 0, 17, size)

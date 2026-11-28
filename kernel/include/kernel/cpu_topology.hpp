@@ -116,8 +116,9 @@ struct Group {
 
 // Fail closed independently for core and cache topology. Overlapping but
 // inconsistent descriptions must never publish asymmetric membership masks.
-inline bool groups(const Description* rows, Group* out, size_t count) {
-    if (!count || count > 64)
+inline bool groups(const Description* rows, Group* out, size_t count, size_t entries) {
+    const size_t words = count / 64 + bool(count % 64);
+    if (!count || entries / words < count)
         return false;
     bool cores = true, caches = true;
     for (size_t i = 0; i < count; ++i) {
@@ -138,18 +139,22 @@ inline bool groups(const Description* rows, Group* out, size_t count) {
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        out[i] = {1ull << i, 1ull << i, cores, caches};
+        auto* masks = out + i * words;
+        for (size_t w = 0; w < words; ++w)
+            masks[w] = {0, 0, cores, caches};
+        const uint64_t self = uint64_t(1) << (i % 64);
+        masks[i / 64].siblings = masks[i / 64].llc = self;
         for (size_t j = 0; j < count; ++j) {
             if (cores && (rows[i].apic >> rows[i].smt_shift) == (rows[j].apic >> rows[j].smt_shift))
-                out[i].siblings |= 1ull << j;
+                masks[j / 64].siblings |= 1ull << (j % 64);
             if (caches &&
                 (rows[i].apic >> rows[i].llc_shift) == (rows[j].apic >> rows[j].llc_shift))
-                out[i].llc |= 1ull << j;
+                masks[j / 64].llc |= 1ull << (j % 64);
         }
     }
     return true;
 }
 
 void initialize();       // BSP after AP admission; immutable after release publication.
-Group get(unsigned cpu); // Singleton/unknown before publication.
+Group get(unsigned cpu, size_t word = 0); // Singleton/unknown before publication.
 }

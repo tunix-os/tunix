@@ -27,7 +27,13 @@ per-edit durability by default.
 - Design for many cores, processes, devices and bursts. Avoid arbitrary workload
   caps. Distinguish hardware/ABI constraints, accountable resource budgets,
   tunable defaults and scheduling quanta. Prefer demand-funded owner-local state,
-  document remaining limits and test growth, pressure and reclamation. See
+  document remaining limits and test growth, pressure and reclamation. Before
+  adding a capacity limit, check how Linux handles the same resource, including
+  what the limit counts and what happens when it is reached. A fixed-size local
+  array is not a protocol limit. Across the kernel, services and tools, follow
+  Linux in using discovered sizes and demand allocation wherever it does so.
+  Trace the size through consumers, including identifiers, observation ABIs
+  and retirement; replacing only the producer array is insufficient. See
   [the capacity audit](docs/capacity-audit.md) before extending network queues,
   device registries or VM/VFS admission limits.
 - Build a clean, scalable, fast UNIX-like hobby OS, mostly in freestanding C++20
@@ -260,6 +266,9 @@ docs/n100-hardware.md. The November 7 N100 storage run verified a synchronized
 ## Hardware survey USB
 
 Put device and firmware quirks in the subsystem that implements the relevant protocol.
+Select drivers by standard interfaces or supported device IDs. Discover bus addresses,
+resources, capabilities, DMA scopes and boot media at runtime. A platform fixup
+requires evidence of a protocol deviation and the narrowest justified match.
 Keep board measurements and qualification records in docs. Adding a machine should
 never require adding a per-system source directory.
 
@@ -267,8 +276,7 @@ Read docs/hardware-survey-usb.md. The independent image boots a Linux initramfs
 and signed Tunix survey init. Both check the image's PARTUUID and per-volume marker
 before writing reports, and qualify the refusal with unchanged image bytes.
 The Linux build uses a matching local kernel/module tree. Use a built-in serial
-console for test-hardware-survey-usb. Physical survey boots are observational except for F34's matched, dormant
-xHCI endpoints. Its survey worker chains on-die USB retirement after the boot controller drains. Keep protected DMA startup gated on whole-unit handoff.
+console for test-hardware-survey-usb. The AMD survey preflights IVRS units, special interrupt sources and PCI requesters before retiring firmware controllers. Preserve read-only refusal and result-volume identity checks. The 9950X native USB write remains unverified.
 
 ## USB input and storage
 
@@ -356,7 +364,7 @@ compatibility path can use per-thread references without redesigning topology.
 That extension is not implemented; reject unsupported thread-local operations
 rather than silently changing the process-wide view. Process now owns a separate
 root/cwd/umask context; fork snapshots it, threads share it and exec retains it.
-MountTopology indexes up to 64 owning attachment publications; scoped resolver/
+MountTopology indexes demand-allocated attachments under `fs.mount-max`; scoped resolver/
 getcwd helpers preserve view identity and stop detached-root escape. Edits require
 NamespaceWrite, walks NamespaceRead; drop transferred publication pins after
 unlocking and empty tables before destruction. Shared dentry cover counts protect
@@ -368,16 +376,21 @@ provides descriptor-backed inspect/copy/join rights, attenuated handles and
 single-task process entry; no mount-management rights are implied. Trusted
 shared/slave propagation is implemented. Preserve attachment identity,
 retained directory-FD semantics and iterative reclamation of detached ancestry.
-MountNamespace now owns a local topology lock and nonrecycled identities; its
-trusted factory enforces 32 namespaces/2048 retained views. Clone snapshots pins,
+MountNamespace owns a local topology lock and nonrecycled identities. Namespace
+and view allocations charge the kernel metadata byte budget. A namespace also
+charges the creator's effective UID under `user.max_mnt_namespaces`; handle transfer
+does not move the charge. Clone snapshots pins,
 allocates outside topology locks and revalidates the source revision before
 commit; remap root/cwd by view identity, never path strings. Global ancestry
 exclusion still precedes local topology locking. Final release drains under
 exclusion and drops backing pins afterward, in sleepable context. The namespace
-self-tests cover retained quotas, partial-preparation OOM and concurrent-edit
+self-tests cover retained growth, partial-preparation OOM and concurrent-edit
 EAGAIN. Propagation plans pin every destination, allocate before commit and
-revalidate revisions under namespace locks ordered by identity. Shared-slave
-events flow downstream only; orphan master IDs stay retained and never recycle.
+revalidate revisions under namespace locks ordered by identity. Group records
+charge the kernel metadata budget. Prepare new records before commit and free
+retired records after dropping publication exclusion. Shared-slave events flow
+downstream only. Slave groups retain their upstream groups and group IDs never
+recycle.
 Run test-mount-propagation plus live userspace tests after graph/event changes.
 Normal process/boot traversal uses scoped attachments. Preserve additive
 readonly/nosuid/noexec/nodev policies in clones, image snapshots, descriptor
@@ -406,8 +419,8 @@ plus full host, service wait profiles and ext2-root regression coverage.
 
 Servicefs scoped publication forces all four restrictive attachment policies and
 forbids submounts. Provider retirement removes all nonroot attachments of that
-backing, including private namespace clones, using prepaid scratch and ordered
-local writers; completed snapshots survive and stale directories never retarget.
+backing, including private namespace clones, using detached records as batch links
+and ordered local writers. Completed snapshots survive and stale directories never retarget.
 Do not replace this with detaching only the original namespace's attachment.
 
 ## Service-backed libc dispatch
@@ -456,7 +469,7 @@ The opt-in stream fixture uses the existing controlled provider
 and scoped connection-directory factory. Run test-service-stream[-uefi] for its
 shared/copied, transfer, confinement, crash/restart and delayed-pointer tests.
 Service mappings also back USB input; preserve inert fork inheritance and the
-8192-region/64-MiB retained mapping budgets. Run host dispatch tests, live userspace/keyboard tests,
+RAM-derived service mapping page budgets. Run host dispatch tests, live userspace/keyboard tests,
 USB shell, ext2 root and required/AUTO/masked service execution after changes.
 
 ## Internet sockets
@@ -1029,7 +1042,7 @@ services and Secure Boot are out of scope.
   Thread and kernel process-owner objects are dynamically allocated. H1/FIFO
   admission defaults are 4096 threads, 1024 owners and 1024 MiB of charged
   object/stack/xstate storage (`TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT`,
-  `TASK_MEMORY_MIB`); H2 retains 128 threads/owners and 64 MiB. User-origin creation leaves reserves of 32 threads, eight
+  `TASK_MEMORY_MIB`) for all scheduler policies. User-origin creation leaves reserves of 32 threads, eight
   owners and 4 MiB for kernel work. Reservations and retired-but-held objects
   remain charged. Successful reap/destroy immediately invalidates the pointer.
   PID/TID lookup uses a sparse generation-aware index; group IDs remain reserved
@@ -1493,7 +1506,7 @@ sequentially with rotating variant order and validated host/guest LLC placement.
 ## Scheduler follow-up contracts
 
 CPU capacity is 32. H1/FIFO use dynamic admission (defaults: 4096 threads,
-1024 owners, 1024 MiB); H2 retains 128 threads/owners and 64 MiB. Counts include
+1024 owners, 1024 MiB) for all scheduler policies. Counts include
 permanent workers. Kernel ordinary thread stacks are 64 KiB, CET shadows 32 KiB.
 Userspace main stacks grow through demand faults/copyout up to RLIMIT_STACK
 (default soft 8 MiB, hard unlimited), with a moving reserved 1-MiB low gap.
@@ -1508,7 +1521,7 @@ bounded LLC locality preference. Prepared AP threads may be queued before online
 publication: placement must honor their validated affinity. `SCHED_GROUP_LLC=1`
 enables optional process-owned decaying execution hints; default 0. These hints
 never change fairness entitlement. Exec resets them; process ownership pins them.
-H2 has 128-bit task membership, compact scratch allocated only for multi-CPU LLCs,
+H2 has intrusive task membership, compact scratch allocated only for multi-CPU LLCs,
 heap ordering, and a bounded occupied mobile-member cursor. Scratch is prepared
 outside locks; matching and rate updates still run under one domain lock.
 `SCHED_EXTENDED=1` enables weighted/sustained/cache/fan-in/affinity benchmarks.
@@ -1981,15 +1994,20 @@ I/O/allocations. Every pathname/search/access/open/
 chdir/fchdir check must use `vfs::permitted`, preserving real/effective ID selection.
 Descriptor rights already admitted survive credential changes.
 
-The common resolver supports at most 40 symlink expansions and 4095 expanded bytes.
+The common resolver supports at most 40 symlink expansions. The 4095-byte
+pathname input limit excludes the terminator and is independent of expanded
+length. Walk each link target separately from its suffix. New ext2 symlinks use
+Linux's one-block target limit including the terminator.
 Capability-directory paths reject absolute and `..` components at every expansion,
 not just on the original syscall string. O_NOFOLLOW and AT_SYMLINK_NOFOLLOW have
 real link behavior. Public readlink and symlink creation APIs are implemented.
 The loader accepts owning ext2 image snapshots with execute/ACL checks. Set-ID
 elevation requires non-nosuid mounts and secure exec; it never grants service roles.
 
-ext2 retains at most 1024 interned inodes, 1024 geometry groups and 16-MiB
-directories. Read-only mounts refuse nested covers; writable mounts retain
+Ext2 sizes block-group metadata from the validated superblock and HTree
+validation scratch from the checked directory length. Concurrent writes save
+only the group leases they request and grow that list between attempts.
+Read-only mounts refuse nested covers; writable mounts retain
 stable dentries and support explicit kernel mount covers. Unknown features/types fail closed. This is not an exhaustive fsck or
 physical storage qualification. Read the documented format flags before creating
 fixtures; distribution-default mke2fs features may be unsupported.
@@ -2197,9 +2215,8 @@ changes. Successful copying is not proof of connection authority or message
 atomicity; preserve the terminal direct publication/revocation protocol.
 
 Read `docs/platform-drivers.md` before adding device/platform quirks. Keep board
-identities and firmware policy out of generic IOMMU mechanisms. The experimental
-N100 provider is opt-in with `make diagnostic-uefi N100_HANDOFF=1`; ordinary
-physical builds remain gated. Record hardware qualification separately from code
+identities and firmware policy out of generic IOMMU mechanisms. Native DMAR/IVRS handoff requires the firmware, ownership and device
+checks in docs/hardware-discovery.md. Record hardware qualification separately from code
 availability and preserve the approved fail-stop policy for unexpected firmware DMA.
 Read `docs/hardware-delegation.md` when placing hardware drivers in services:
 qualify direct grants at actual isolation boundaries, retain mediated backends,
@@ -2798,7 +2815,8 @@ waits for published IPv4 recovery status before UDP testing and preserves PID 1
 on ordinary test failures; normal demo boots keep it disabled.
 `make n100-network-uefi` builds the combined USB/NVMe/Realtek profile, with explicit
 partition/filesystem identities. It does not deploy or select GRUB entries.
-`N100_NIC=1` is default-off and requires the reviewed N100 handoff.
+`RTL8169_DRIVER=1` enables the optional driver policy; `N100_NIC=1` remains
+a build alias. Native device admission requires retained VT-d ownership.
 
 `rtl8169-drv` shares the common signed NIC ELF/role 3 and transport, with an
 explicitly broader policy 4: the whole BAR2 page includes NIC-local indirect PCI,
@@ -3014,11 +3032,12 @@ authority is independent. Preserve master offers across last-slave close so tail
 output drains before EIO. Keep close_last nonblocking: invalidate admission, wake
 and queue prepaid sleepable retirement.
 Provider restart never retargets old descriptors. Both ends reuse common direct
-terminal transport, with shared status and kernel-owned waiter counts. Preserve
-the full-fence waiter/publication handshake and do not deduplicate notifications
-against stale kernel readiness samples. Terminal bindings grow in stable chunks
-to 2048; VM service quotas cover 8192 live/inert regions and 64 MiB, including
-fork-inert aliases. Keep failed-copyout offers transactional. Run test-pty-status,
+terminal transport, with shared status slabs allocated on demand and kernel-owned
+waiter counts. Pair admission uses Linux's `kernel.pty.max` default of 4096.
+Preserve the full-fence waiter/publication handshake and do not deduplicate notifications
+against stale kernel readiness samples. Common binding records allocate on demand.
+VM service budgets cover live, retired and fork-inert pages. Keep failed-copyout
+offers transactional. Run test-pty-status,
 test-pty[-uefi], required/AUTO/masked service execution and test-busybox after
 lifetime/mapping changes. ptyrun is in the shared embedded/ext2 image inventory.
 Vim :terminal uses these APIs; zsh's optional PTY module remains separate port work.

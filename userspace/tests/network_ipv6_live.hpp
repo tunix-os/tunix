@@ -464,6 +464,55 @@ static void ipv6_management_live() {
               errno == EADDRNOTAVAIL,
           "IPv6 stale bound socket cannot transmit");
     close(fd);
+    snapshot();
+    const auto mode = request.ipv6.mode;
+    constexpr unsigned aliases = 96;
+    network::configuration::Buffer<tunix_net_ipv6_record> records;
+    for (unsigned i = 0; i < aliases; ++i) {
+        tunix_net_ipv6_record address{};
+        address.interface_id = 2;
+        address.attachment = attachment;
+        address.kind = TU_NET_ADDRESS;
+        address.address[0] = 0xfd;
+        address.address[1] = 0x89;
+        address.address[15] = i + 1;
+        address.prefix = 64;
+        check(records.append(address), "allocate manual IPv6 address fixture");
+    }
+    tunix_net_vector vector{TUNIX_NET_VERSION, sizeof(vector), TU_NET_VECTOR_IPV6, mode,
+                            request.provider, request.generation, 2, attachment, 0, -1, 0};
+    check(network_admin::replace(writer, vector, records), "oversized IPv6 atomic replacement");
+    unsigned found = 0;
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        bool seen[aliases]{};
+        found = 0;
+        snapshot();
+        for (;;) {
+            for (unsigned i = 0; i < request.ipv6.count; ++i) {
+                const auto& record = request.ipv6.records[i];
+                const auto alias = record.address[15];
+                if (record.kind == TU_NET_ADDRESS && record.address[0] == 0xfd &&
+                    record.address[1] == 0x89 && alias && alias <= aliases && !seen[alias - 1]) {
+                    seen[alias - 1] = true;
+                    ++found;
+                }
+            }
+            if (!request.cursor)
+                break;
+            if (tunix_network_management(reader, &request)) {
+                check(errno == EAGAIN, "IPv6 snapshot retries only on a changed generation");
+                break;
+            }
+        }
+        if (found == aliases)
+            break;
+    }
+    check(found == aliases, "IPv6 pagination retains every admitted alias");
+    snapshot();
+    vector.generation = request.generation;
+    records.clear();
+    check(network_admin::replace(writer, vector, records), "IPv6 empty-vector withdrawal");
+    puts("network IPv6 capacity: 96 atomic aliases, paged inspection and withdrawal passed");
     close(reader);
     close(writer);
     puts("network IPv6 management: scoped rights, generations, DAD and bound withdrawal passed");

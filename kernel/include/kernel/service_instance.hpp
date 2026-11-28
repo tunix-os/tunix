@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/service_policy.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/service_device_identity.hpp>
 
 namespace kernel::service_instance {
@@ -48,13 +49,14 @@ private:
     service_policy::Budget amount_{};
 };
 
-// Caller serializes every method, including reads. Pure bounded control-plane
-// state: no allocations, user pointers, hardware operations or implicit locks.
+// Live operations require caller serialization and allocate no memory.
 class Ledger {
 public:
     Ledger() = default;
     Ledger(const Ledger&) = delete;
     Ledger& operator=(const Ledger&) = delete;
+    /// Size hardware accounting once, before publishing device services.
+    bool prepare_devices(uint64_t epoch, size_t records, size_t nics);
     bool reserve(Lease&, Role, uint64_t incarnation, uint64_t image);
     bool activate(Lease&, uint64_t incarnation, uint64_t image);
     Role role(const Lease&, uint64_t incarnation, uint64_t image) const;
@@ -72,15 +74,15 @@ public:
     DeviceIdentity device(const Lease&) const;
 
 private:
+    static constexpr unsigned instances_per_device = 2;
     struct DeviceRetention {
-        DeviceIdentity identity{};
-        Role role = Role::none;
-        unsigned retained = 0;
+        uint8_t retained[service_image::role_count]{};
     };
+    OwnedArray<DeviceRetention> devices_;
+    uint64_t catalog_epoch_ = 0;
+    uint32_t nic_instances_ = 0;
+    service_policy::Budget nic_total_{};
 
-    // Bounded control-plane partitions; no allocation while holding service_lock.
-    static constexpr unsigned device_partitions = 16, instances_per_device = 2;
-    DeviceRetention devices_[device_partitions]{};
     uint32_t retained_[service_image::role_count]{};
     service_policy::Budget used_[service_image::role_count]{};
 };

@@ -5,18 +5,18 @@ using namespace network;
 
 int main() {
     management::Configuration admitted;
-    auto& lo = admitted.records[admitted.count++];
+    tunix_net_record lo{};
     lo.kind = TU_NET_LINK;
     lo.interface_id = lo.attachment = 1;
     lo.flags = TUNIX_NET_UP | TUNIX_NET_LOOPBACK;
     lo.mtu = 65535;
     memcpy(lo.name, "lo", 3);
-    auto& local = admitted.records[admitted.count++];
+    tunix_net_record local{};
     local.kind = TU_NET_ADDRESS;
     local.interface_id = local.attachment = 1;
     local.address = 0x7f000001;
     local.prefix = 8;
-    auto& link = admitted.records[admitted.count++];
+    tunix_net_record link{};
     link.kind = TU_NET_LINK;
     link.interface_id = 2;
     link.attachment = 17;
@@ -25,8 +25,10 @@ int main() {
     link.mac[0] = 2;
     memcpy(link.name, "en020000000000", 15);
     tunix_net_message input{};
-    input.count = admitted.count;
-    memcpy(input.records, admitted.records, sizeof(input.records));
+    assert(admitted.records.append(lo) && admitted.records.append(local) &&
+           admitted.records.append(link));
+    for (const auto& record : admitted.records)
+        input.records[input.count++] = record;
     auto& address = input.records[input.count++];
     address.kind = TU_NET_ADDRESS;
     address.interface_id = 2;
@@ -47,12 +49,12 @@ int main() {
     input.records[2].flags = 0;
     assert(!management::Configuration::prepare(input, admitted, 1, result));
     assert(!result.routes.select(1, 0x0a000002, 0, selected));
-    assert(!result.primary[0].address && result.count == input.count);
+    assert(!result.primary(0).address && result.records.count == input.count);
     input.records[2].flags = TUNIX_NET_UP;
     auto reject = [&](int expected) {
-        result.count = 63;
+        const auto before = result.records.count;
         assert(management::Configuration::prepare(input, admitted, 1, result) == expected);
-        assert(result.count == 63);
+        assert(result.records.count == before);
     };
     address.attachment = 18;
     reject(EAGAIN);
@@ -92,18 +94,83 @@ int main() {
     leases[0].routes[0].gateway = 0x0a000002;
     leases[0].route_count = 1;
     assert(!management::with_leases(base, leases, 1, result));
-    assert(result.count == base.count + 2 && result.primary[0].address == address.address);
+    assert(result.records.count == base.records.count + 2 && result.primary(0).address == address.address);
     assert(result.routes.select(1, 0xc0000201, leases[0].address, selected) &&
            selected.source == leases[0].address && selected.next_hop == 0x0a000002 &&
            selected.mtu == 1400);
-    assert(result.records[base.count].flags == TUNIX_NET_LEARNED);
+    assert(result.records[base.records.count].flags == TUNIX_NET_LEARNED);
     leases[0].routes[0].gateway = 0x0b000001;
     assert(management::with_leases(base, leases, 1, result) == EINVAL);
-    assert(result.count == base.count + 2);
+    assert(result.records.count == base.records.count + 2);
     leases[0] = {};
-    assert(!management::with_leases(base, leases, 1, result) && result.count == base.count);
+    assert(!management::with_leases(base, leases, 1, result) && result.records.count == base.records.count);
     assert(result.routes.select(1, 0x0a000002, 0, selected) && selected.source == address.address);
     assert(!result.routes.select(1, 0xc0000201, 0, selected));
+    // The third NIC has an independent DHCP attachment and source selection.
+    management::Configuration three;
+    for (const auto& record : base.records)
+        assert(three.records.append(record));
+    for (unsigned i = 1; i < 3; ++i) {
+        auto next = base.records[2];
+        next.interface_id = 2 + i;
+        next.attachment = 17 + i;
+        next.mac[5] = i;
+        next.name[13] = char('0' + i);
+        assert(three.records.append(next));
+    }
+    autoconf::dhcp4::Lease multiple[3]{};
+    multiple[2].address = 0x0a020001;
+    multiple[2].prefix = 24;
+    multiple[2].mtu = 1280;
+    assert(!management::with_leases(three, multiple, 3, result));
+    assert(!result.primary(1).address && result.primary(2).address == multiple[2].address);
+    assert(result.routes.select(1, 0x0a020002, 0, selected) &&
+           selected.attachment.interface == 4 && selected.attachment.generation == 19 &&
+           selected.source == multiple[2].address && selected.mtu == 1280);
+    assert(management::with_leases(three, multiple, UINT32_MAX, result) == EINVAL);
+    // A single IPv4 link can use more than eight aliases and 32 routes.
+    tunix_net_message aliases{};
+    aliases.records[aliases.count++] = lo;
+    aliases.records[aliases.count++] = local;
+    aliases.records[aliases.count++] = link;
+    for (unsigned i = 1; i <= 20; ++i) {
+        auto& record = aliases.records[aliases.count++];
+        record = address;
+        record.address = 0x0a030000 + i;
+    }
+    for (unsigned i = 32; i <= 65; ++i) {
+        auto& record = aliases.records[aliases.count++];
+        record = route;
+        record.address = 0x0a030000 + i;
+        record.prefix = 32;
+    }
+    assert(!management::Configuration::prepare(aliases, admitted, 1, result));
+    assert(result.routes.address_count() == 20);
+    assert(result.routes.select(1, 0x0a030041, 0x0a030014, selected) &&
+           selected.source == 0x0a030014 && selected.attachment.interface == 2);
+
+    // A large admitted inventory and DHCP contributions can span many pages.
+    management::Configuration maximum;
+    assert(maximum.records.append(lo) && maximum.records.append(local));
+    constexpr unsigned devices = 96;
+    autoconf::dhcp4::Lease many[devices]{};
+    for (unsigned i = 0; i < devices; ++i) {
+        auto next = link;
+        next.interface_id = next.attachment = i + 2;
+        next.mac[5] = uint8_t(i);
+        snprintf(next.name, sizeof(next.name), "en0200000000%02x", i);
+        next.flags = TUNIX_NET_UP | TUNIX_NET_DHCP;
+        assert(maximum.records.append(next));
+        many[i].address = 0x0a000001 + (i << 8);
+        many[i].prefix = 24;
+    }
+    assert(!management::with_leases(maximum, many, devices, result));
+    assert(result.records.count == 3 * devices + 2 && result.routes.address_count() == devices);
+    assert(result.primary(devices - 1).address == many[devices - 1].address);
+    assert(result.routes.select(1, many[devices - 1].address + 1, 0, selected) &&
+           selected.attachment.interface == devices + 1);
+    assert(management::with_leases(maximum, many, devices + 1, result) == EINVAL);
+    assert(result.records.count == 3 * devices + 2);
     puts(
         "network configuration: whole-snapshot validation, stale identity, immutable inventory and down policy passed");
 }

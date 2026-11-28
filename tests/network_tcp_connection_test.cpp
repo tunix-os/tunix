@@ -887,18 +887,18 @@ void scaled_cache() {
     assert((!ReceivePolicy{65536, 1048576}.valid()));
     assert((!ReceivePolicy{32768, 1000}.valid()));
     assert((!ReceivePolicy{32768, 1u << 30}.valid()));
-    SynCache<1> cache;
+    SynCache<> cache;
     Output output;
     Tuple tuple{1, 2, 1000, 2000};
     auto peer = incoming(200, 0, syn, 123);
     peer.options.has_scale = true;
     peer.options.scale = 7;
-    assert(cache.insert(1, 1, tuple, peer, 100, 0, output, {}, {65535, 1048576}));
+    assert(cache.insert(1, tuple, peer, 100, 0, output, {}, {65535, 1048576}));
     auto synack = output.pop();
     assert(synack.header.window == 65535 && synack.options.scale == 5);
     // Configuration and peer options changing during retry cannot renegotiate.
     peer.options.scale = 2;
-    assert(cache.insert(1, 1, tuple, peer, 999, second, output, {}, {32768, 65535}));
+    assert(cache.insert(1, tuple, peer, 999, second, output, {}, {32768, 65535}));
     synack = output.pop();
     assert(synack.header.window == 65535 && synack.options.scale == 5);
     auto final = incoming(201, 101, ack, 100);
@@ -946,22 +946,19 @@ void orphan_receive_funding() {
 }
 
 void cache_and_lifetime() {
-    SynCache<2> cache;
+    SynCache<> cache;
     Output output;
     Tuple tuple{1, 2, 1000, 2000};
     auto syn_segment = incoming(200, 0, syn);
-    assert(cache.insert(1, 1, tuple, syn_segment, 100, 0, output));
+    assert(cache.insert(1, tuple, syn_segment, 100, 0, output));
     assert(cache.size() == 1 && output.pop().header.flags == (syn | ack));
     assert(cache.next_deadline() == second);
-    assert(cache.insert(1, 1, tuple, syn_segment, 999, 1, output));
+    assert(cache.insert(1, tuple, syn_segment, 999, 1, output));
     assert(output.packets.empty() && cache.find(tuple)->iss == 100);
     auto other = tuple;
     ++other.peer_port;
-    assert(!cache.insert(1, 1, other, syn_segment, 101, 1, output));
-    assert(cache.insert(2, 1, other, syn_segment, 102, 1, output));
+    assert(cache.insert(2, other, syn_segment, 102, 1, output));
     assert(cache.size() == 2);
-    ++other.peer_port;
-    assert(!cache.insert(3, 1, other, syn_segment, 103, 1, output));
     auto final = incoming(201, 102);
     assert(!cache.acknowledged(tuple, final));
     final.header.acknowledgement = 101;
@@ -975,7 +972,7 @@ void cache_and_lifetime() {
     assert(!cache.find(tuple) && c.state() == State::established);
     cache.release(2);
     assert(!cache.size() && cache.next_deadline() == UINT64_MAX);
-    assert(cache.insert(1, 1, tuple, syn_segment, 200, 0, output));
+    assert(cache.insert(1, tuple, syn_segment, 200, 0, output));
     output.packets.clear();
     output.blocked = true;
     for (unsigned i = 0; i < 100; ++i)
@@ -983,6 +980,21 @@ void cache_and_lifetime() {
     assert(cache.size() == 1);
     cache.tick(75 * second, output);
     assert(!cache.size());
+
+    output.blocked = false;
+    for (unsigned i = 0; i < 256; ++i) {
+        other.peer_port = uint16_t(2000 + i);
+        assert(cache.insert(1 + i % 2, other, syn_segment, 300 + i, i, output));
+    }
+    assert(cache.size() == 256 && cache.next_deadline() == second);
+    other.peer_port = 2255;
+    assert(cache.find(other)->iss == 555);
+    cache.tick(second + 256, output);
+    assert(cache.next_deadline() == second + 64); // Only one timer quantum was processed.
+    cache.release(1);
+    assert(cache.size() == 128 && cache.find(other));
+    cache.withdraw([](auto) { return false; });
+    assert(!cache.size() && cache.next_deadline() == UINT64_MAX);
 
     Output orphan_output;
     Conn orphan(orphan_output, 1, 2, 1000, 2000, 100, 0);

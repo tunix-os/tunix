@@ -25,8 +25,8 @@ is a deliberate local-fairness boundary, not conserved global entitlement.
 Execution accounting includes kernel/IRQ work and host vCPU descheduling. It is
 elapsed dispatch time, not exact task-only CPU execution or host residency.
 
-Current CPU capacity is 32. Dynamic H1/FIFO task admission is independent of CPU
-masks; H2 retains its 128-member limit. See [task scalability](task-scalability-plan.md)
+CPU-local scheduling sizes its masks from discovery. H2 retains a 64-CPU mask
+and shares the other policies’ task admission budget. See [task scalability](task-scalability-plan.md)
 for budgets, arithmetic bounds, retained charges and measured limits.
 
 The CPU-local scheduler also supports a fixed-priority class for

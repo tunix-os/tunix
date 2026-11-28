@@ -13,8 +13,8 @@ int main() {
     listener->configure(2, true, false, true);
     auto first = Listener::reserve(listener), second = Listener::reserve(listener);
     assert(first && second && !Listener::reserve(listener));
-    assert(first.complete(10, {1, 2, 3, 4}, 2));
-    assert(second.complete(11, {1, 3, 3, 5}, 1));
+    assert(second.prepare() && second.complete(11, {1, 3, 3, 5}));
+    assert(first.prepare() && first.complete(10, {1, 2, 3, 4}));
     Listener::Offer offer;
     assert(listener->offer(offer) && offer.endpoint == 11);
     assert(listener->finish(offer, 0)); // Failed copyout returns the same oldest child.
@@ -37,7 +37,9 @@ int main() {
                 while (!(ticket = Listener::reserve(listener)))
                     std::this_thread::yield();
                 const uint64_t id = owner * 256 + i + 1;
-                assert(ticket.complete(id, {1, owner + 2, 3, 4}, id));
+                while (!ticket.prepare())
+                    std::this_thread::yield();
+                assert(ticket.complete(id, {1, owner + 2, 3, 4}));
                 while (!ticket.accepted())
                     std::this_thread::yield();
                 assert(ticket.accepted() == id + 5000);
@@ -75,6 +77,33 @@ int main() {
         assert(!ticket.active());
         ticket.reset();
     }
+    listener = Listener::create();
+    constexpr unsigned depth = 256;
+    listener->configure(depth, false, false);
+    Listener::Ticket active[depth], waiting[depth];
+    for (auto& ticket : active) {
+        ticket = Listener::reserve(listener);
+        assert(ticket);
+    }
+    assert(!Listener::reserve(listener));
+    for (unsigned i = 0; i < depth; ++i) {
+        assert(active[i].prepare() && active[i].complete(i + 1, {1, 2, 3, 4}));
+        if (i + 1 < depth) {
+            waiting[i] = Listener::reserve(listener);
+            assert(waiting[i]); // Unrelated half-open requests have independent capacity.
+        }
+    }
+    assert(!Listener::reserve(listener) && !waiting[0].prepare());
+    assert(listener->offer(offer) && offer.endpoint == 1 && listener->finish(offer, 42));
+    assert(waiting[0].prepare());
+    waiting[0].cancel_prepare();
+    assert(waiting[0].prepare() && waiting[0].complete(depth + 1, {1, 2, 3, 4}));
+    assert(active[0].accepted() == 42); // Commit restores capacity before producer retirement.
+    assert(listener->offer(offer) && offer.endpoint == 2);
+    active[1].withdraw();
+    assert(listener->finish(offer, 0));
+    assert(!active[1].active() && listener->offer(offer) && offer.endpoint == 3);
+    listener->close();
     puts(
         "network listener: global backlog, concurrent producers, cancel/commit and retained close passed");
 }

@@ -2,40 +2,54 @@
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/dmar_handoff.hpp>
 #include <new>
+#include <kernel/smp.hpp>
 
 namespace kernel::nvme::detail {
-Controller* controllers[max_controllers]{};
+Controller** controllers;
 unsigned controller_count;
 
 namespace {
-constexpr device::RegisterRegion regions[]{{0, 16384, 0, true}};
-constexpr device::DevicePolicy policy{
-    0x4e564d450001,
-    0x1b36,
-    0x0010,
-    0x010802,
-    0,
-    255,
-    regions,
-    1,
-    "kernel NVMe queues, disk writes and flush; isolated Q35 controller",
-    {(uint64_t(dma_leaf_pages) << 21) - 4096,
-     {4096, uint64_t(dma_leaf_pages) << 21},
-     max_io_queues + 2,
-     max_io_queues + 1,
-     3}};
+// Reserve address space for one queue per CPU. Identify and Set Features
+// determine the number of queues and DMA pages actually backed.
+device::DeviceLimits queue_limits() {
+    const unsigned queues = smp::online_count();
+    const uint64_t bytes = (4 + uint64_t(queues) * queue_budget_pages(list_pages(max_transfer) + max_transfer / page_bytes)) * 4096;
+    return {bytes - 4096, {4096, bytes}, queues + 2, queues + 1, 3};
+}
+
+Controller* register_controller(size_t index, uint64_t bar, size_t bytes) {
+    const auto& inventory = pci::platform_inventory();
+    if (index >= inventory.count || controller_count >= inventory.count)
+        return nullptr;
+    for (unsigned i = 0; i < controller_count; ++i)
+        if (controllers[i]->index == index || controllers[i]->physical == bar)
+            return nullptr;
+    if (!controllers)
+        controllers = static_cast<Controller**>(memory::allocate_zeroed(
+            inventory.count, sizeof(Controller*), alignof(Controller*)));
+    if (!controllers)
+        return nullptr;
+    auto* backing = memory::allocate(sizeof(Controller), alignof(Controller));
+    if (!backing)
+        return nullptr;
+    auto* c = new (backing) Controller{};
+    c->index = index;
+    c->physical = bar;
+    c->bar_bytes = bytes;
+    c->ordinal = controller_count;
+    controllers[controller_count++] = c;
+    return c;
+}
 
 bool review(void* p, uint64_t record, const pci::Function& f, const pci::CatalogRecord&,
             const device::GroupAuthority&, const device::DeviceLimits&, bool exposed,
             device::UnitIdentity& unit) {
     auto& c = *static_cast<Controller*>(p);
-    device::Resource resource;
-    if (!exposed || record != c.index + 1 || !device::matches(policy, f) ||
+    if (!exposed || record != c.index + 1 || !device::matches(c.policy, f) ||
         !c.engine->covers(pci::platform_catalog().epoch, f.address.segment, c.source.requester) ||
         c.domain.attached ||
         (*reinterpret_cast<volatile uint16_t*>(static_cast<uint8_t*>(c.config.base) + 4) & 4) ||
-        !pci::platform_resources().inspect(c.resource, resource) || resource.owner != c.index + 2 ||
-        resource.range.begin != c.physical || resource.range.end != c.physical + c.bar_bytes)
+        !pci::platform_resources().owns_memory(c.index + 2, {c.physical, c.physical + c.bar_bytes}))
         return false;
     unit = {c.engine, pci::platform_catalog().epoch};
     return true;
@@ -55,8 +69,8 @@ bool failed(const Controller& c) {
 }
 
 bool dma(Controller& c, unsigned pages, memory::PageAllocation& allocation, uint64_t& iova) {
-    if (!pages || pages > dma_leaf_pages * 512 ||
-        c.next_iova > c.domain.arena_bytes() - uint64_t(pages) * 4096)
+    if (!pages || c.next_iova > c.policy.limits.iova.end ||
+        uint64_t(pages) * 4096 > c.policy.limits.iova.end - c.next_iova)
         return false;
     allocation = memory::allocate_pages(pages);
     if (!allocation.base)
@@ -67,13 +81,13 @@ bool dma(Controller& c, unsigned pages, memory::PageAllocation& allocation, uint
     // can free pages that a controller may already have observed.
     for (unsigned page = 0; page < pages; ++page) {
         memory::Mapping mapping;
-        if (!memory::query({uintptr_t(allocation.base) + page * 4096}, mapping))
+        if (!memory::query({uintptr_t(allocation.base) + uint64_t(page) * 4096}, mapping))
             return false;
         iommu::Engine::Completion token;
         bool submitted;
         {
             Lock lock(c.engine->submission_mutex());
-            submitted = c.engine->map(c.domain, iova + page * 4096,
+            submitted = c.engine->map(c.domain, iova + uint64_t(page) * 4096,
                                       mapping.physical.value & ~4095ull, true, true, &token);
         }
         if (!submitted || !c.engine->wait(token))
@@ -86,12 +100,12 @@ bool acquire(Controller& c) {
     // The physical board retains the complete group across both VT-d units.
     // Its private transfer proof replaces a singleton claim, not group ownership.
     if (c.physical_readonly)
-        return platform::azw_n100::retained_nvme(c.index, c.physical, c.bar_bytes);
+        return iommu::dmar::retained_nvme(c.index, c.physical, c.bar_bytes);
     const auto& catalog = pci::platform_catalog();
     device::GroupAuthority authority{catalog.epoch, 0x4e564d45, catalog.records[c.index].group,
-                                     &policy, policy.limits};
+                                     &c.policy, c.policy.limits};
     return device::initialize_platform_group_claims() &&
-           device::platform_group_claims().acquire(authority, c.index + 1, policy.limits,
+           device::platform_group_claims().acquire(authority, c.index + 1, c.policy.limits,
                                                    {&c, review}, c.lifetime,
                                                    c.group) == device::AdmissionError::none;
 }
@@ -101,49 +115,32 @@ namespace kernel::nvme {
 using namespace detail;
 
 bool claim(size_t index, uint64_t bar, size_t bytes) {
-    if (controller_count == max_controllers || index >= pci::platform_inventory().count || !bar ||
-        (bar & 4095) || bytes != 16384 || bar > UINT64_MAX - bytes)
+    const auto& inventory = pci::platform_inventory();
+    if (index >= inventory.count || !bar || !bytes || ((bar | bytes) & 4095) ||
+        bar > UINT64_MAX - bytes || !pci::platform_resources().owns_memory(index + 2, {bar, bar + bytes}))
         return false;
-    const auto& f = pci::platform_inventory().functions[index];
-    if (!device::matches(policy, f) || f.parent == UINT16_MAX || f.ambiguous_capabilities ||
-        !f.capabilities[pci::msix])
+    const auto& f = inventory.functions[index];
+    if ((f.class_revision >> 8) != 0x010802 || (f.header & 0x7f) ||
+        f.ambiguous_capabilities || !f.capabilities[pci::msix])
         return false;
-    for (unsigned i = 0; i < controller_count; ++i)
-        if (controllers[i]->index == index || controllers[i]->physical == bar)
-            return false;
-    auto* backing = memory::allocate(sizeof(Controller), alignof(Controller));
-    if (!backing)
+    auto* c = register_controller(index, bar, bytes);
+    if (!c)
         return false;
-    auto* c = new (backing) Controller{};
-    controllers[controller_count] = c;
-    c->ordinal = controller_count++;
-    c->index = index;
-    c->physical = bar;
-    c->bar_bytes = bytes;
-    const bool reserved = pci::reserve_platform_resource(
-        index, device::SpaceKind::memory, {bar, bar + bytes}, index + 2, c->resource);
-    if (!reserved)
-        KLOG(error, "nvme", "BAR ownership refused");
-    return reserved;
+    c->region = {0, bytes, 0, true};
+    const uint8_t revision = f.class_revision;
+    c->policy = {0x4e564d450001, f.vendor, f.device_id, 0x010802, revision, revision,
+                 &c->region, 1, "kernel NVMe queues and measured register aperture", queue_limits()};
+    return device::valid_policy(c->policy);
 }
 
 bool retain_readonly(size_t index, uint64_t bar, size_t bytes) {
-    if (controller_count == max_controllers ||
-        !platform::azw_n100::retained_nvme(index, bar, bytes))
+    if (!iommu::dmar::retained_nvme(index, bar, bytes))
         return false;
-    for (unsigned i = 0; i < controller_count; ++i)
-        if (controllers[i]->index == index || controllers[i]->physical == bar)
-            return false;
-    auto* backing = memory::allocate(sizeof(Controller), alignof(Controller));
-    if (!backing)
+    auto* c = register_controller(index, bar, bytes);
+    if (!c)
         return false;
-    auto* c = new (backing) Controller{};
-    c->index = index;
-    c->physical = bar;
-    c->bar_bytes = bytes;
+    c->policy.limits = queue_limits();
     c->physical_readonly = true;
-    c->ordinal = controller_count;
-    controllers[controller_count++] = c;
     return true;
 }
 
@@ -153,16 +150,11 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
         auto& c = *controllers[i];
         const auto& inv = pci::platform_inventory();
         const auto& f = inv.functions[c.index];
-        iommu::ReservedMemory reserved[8];
-        size_t reserved_count = 0;
-        const auto route =
-            c.physical_readonly
-                ? iommu::inspect_intel_route(acpi::platform().io, inv, config, c.index, c.source,
-                                             reserved, 8, reserved_count)
-                : iommu::resolve(acpi::platform().io, inv, config, c.index, c.source);
+        const auto route = iommu::resolve_unreserved(acpi::platform().io, inv, config, c.index,
+                                                      c.source);
         if (!pci::verify_catalog_path(pci::platform_catalog(), inv, config,
                                       pci::platform_catalog().epoch, c.index + 1) ||
-            route != iommu::ScopeError::none || reserved_count)
+            route != iommu::ScopeError::none)
             return false;
         for (size_t u = 0; u < count; ++u) {
             const auto& s = plan.unit(u)->scope;
@@ -173,7 +165,7 @@ bool enroll(iommu::Engine* engines, size_t count, const iommu::TakeoverPlan& pla
                 c.engine = &engines[u];
             }
         }
-        if (!c.engine || !c.engine->attach(c.domain, c.source, dma_leaf_pages) ||
+        if (!c.engine || !c.engine->attach(c.domain, c.source, (c.policy.limits.iova.end + (1u << 21) - 1) >> 21) ||
             !c.engine->block(c.domain))
             return false;
         const auto& fw = acpi::platform().io;
@@ -247,7 +239,9 @@ void contain(iommu::Engine* engine) {
                     debug::panic("nvme", "containment readback failed; DMA retained");
             }
         }
-        for (auto& q : c.io) {
+        const auto queues = __atomic_load_n(&c.queue_count, __ATOMIC_ACQUIRE);
+        for (unsigned n = 0; n < queues; ++n) {
+            auto& q = c.io[n];
             __atomic_add_fetch(&q.sequence, uint64_t(1), __ATOMIC_RELEASE);
             q.event.wake_all();
         }
@@ -272,16 +266,16 @@ uint64_t interrupt_count() {
     return count;
 }
 
-bool interrupt_placement(uint64_t& observed, uint64_t& configured) {
-    observed = configured = 0;
+bool interrupt_placement(x86::CpuBitmap& observed, x86::CpuBitmap& configured) {
+    if (!observed.configure(smp::online_count()) || !configured.configure(smp::online_count()))
+        return false;
     for (unsigned i = 0; i < controller_count; ++i)
         for (unsigned n = 0; n < controllers[i]->queue_count; ++n) {
             const auto& q = controllers[i]->io[n];
-            const auto seen = __atomic_load_n(&q.interrupt_cpus, __ATOMIC_ACQUIRE);
-            const auto expected = uint64_t(1) << q.cpu;
-            observed |= seen;
-            configured |= expected;
-            if (seen & ~expected)
+            configured.set(q.cpu);
+            if (__atomic_load_n(&q.interrupts, __ATOMIC_ACQUIRE))
+                observed.set(q.cpu);
+            if (__atomic_load_n(&q.misrouted, __ATOMIC_ACQUIRE))
                 return false;
         }
     return true;
@@ -316,12 +310,12 @@ bool inject_dma_fault(bool command) {
     auto& c = *detail::controllers[0];
     for (unsigned n = 0; n < c.queue_count; ++n) {
         auto& q = c.io[n];
-        for (unsigned cid = 0; cid < (command ? 1 : q.depth); ++cid) {
+        for (unsigned cid = 0; cid < (command ? 1 : q.layout.depth); ++cid) {
             iommu::Engine::Completion token;
             bool okay;
             {
                 detail::Lock lock(c.engine->submission_mutex());
-                const auto at = command ? q.iova : q.iova + (3 + cid * detail::slot_pages) * 4096;
+                const auto at = command ? q.iova : q.iova + (q.layout.staging_page + list_pages(c.identity.transfer_bytes) + cid * c.slot_pages) * uint64_t(page_bytes);
                 okay = c.engine->unmap(c.domain, at, &token);
             }
             if (!okay || !c.engine->wait(token))
@@ -335,7 +329,7 @@ bool contained() {
     if (!detail::controller_count)
         return false;
     const auto& c = *detail::controllers[0];
-    return detail::failed(c) && c.admin.dma.base && c.io[0].dma.base &&
+    return detail::failed(c) && c.admin.dma.base && c.io && c.io[0].dma.base &&
            !(*reinterpret_cast<volatile uint16_t*>(uintptr_t(c.config.base) + 4) & 4);
 }
 }

@@ -5,7 +5,7 @@ int main(int argc, char** argv) {
     assert(checksum(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xcbf43926);
     Workspace work{};
     Catalog out{};
-    for (uint32_t sector : {512u, 4096u}) {
+    for (uint32_t sector : {512u, 1024u, 2048u, 4096u}) {
         for (bool gpt : {false, true}) {
             const auto filename =
                 std::string(argv[1]) + (gpt ? "/gpt-" : "/mbr-") + std::to_string(sector) + ".raw";
@@ -30,14 +30,21 @@ int main(int argc, char** argv) {
             invalid.sectors = UINT64_MAX;
             assert(extent(original.reader(), invalid, view) == Error::range);
             // Failure must leave an existing published catalog intact.
-            const Catalog saved = out;
+            const auto reads = original.calls;
+            Catalog saved{};
+            assert(discover(original.reader(), work, saved) == Error::none);
+            const auto matches_saved = [&] {
+                return out.count == saved.count && out.format == saved.format &&
+                       !memcmp(saved.disk_guid, out.disk_guid, sizeof(out.disk_guid)) &&
+                       !memcmp(saved.entries.data, out.entries.data, out.count * sizeof(Entry));
+            };
             auto reject = [&](Disk& d, Error error) {
                 d.calls = 0;
                 assert(discover(d.reader(), work, out) == error);
-                assert(!memcmp(&saved, &out, sizeof(out)));
+                assert(matches_saved());
             };
             Disk d = original;
-            for (unsigned fail = 1; fail <= original.calls; ++fail) {
+            for (unsigned fail = 1; fail <= reads; ++fail) {
                 d.fail = fail;
                 reject(d, Error::io);
             }
@@ -59,6 +66,14 @@ int main(int argc, char** argv) {
                 reject(d, Error::corrupt);
                 continue;
             }
+            d = original;
+            const auto backup_start = d.bytes.size() - sector;
+            d.bytes.resize(d.bytes.size() + 32 * sector);
+            reject(d, Error::corrupt);
+            assert(discover(d.reader(), work, out, GeometryPolicy::raw_image) == Error::none);
+            assert(matches_saved());
+            d.bytes[backup_start + 16] ^= 1;
+            assert(discover(d.reader(), work, out, GeometryPolicy::raw_image) == Error::corrupt);
             d = original;
             d.bytes[466] = 0x83; // Hybrid protective + legacy entry.
             reject(d, Error::unsupported);
@@ -82,9 +97,47 @@ int main(int argc, char** argv) {
             fix_header(d);
             reject(d, Error::corrupt);
             d = original;
-            put32(d.bytes.data() + sector + 80, capacity + 1);
+            put32(d.bytes.data() + sector + 80, 129);
             fix_header(d);
-            reject(d, Error::unsupported);
+            reject(d, Error::corrupt); // Declared table overlaps usable space.
+            d = original;
+            // Move the third entry to slot 129 in both copies, including the
+            // extra partial sector in the reservation but only entries in CRC.
+            auto* primary = d.bytes.data() + 2 * sector;
+            memcpy(primary + 128 * 128, primary + 2 * 128, 128);
+            memset(primary + 2 * 128, 0, 128);
+            const uint64_t sectors = d.bytes.size() / sector;
+            const uint64_t blocks = 16384 / sector + 1;
+            const uint64_t backup_lba = sectors - 1 - blocks;
+            memcpy(d.bytes.data() + backup_lba * sector, primary, 129 * 128);
+            for (bool backup : {false, true}) {
+                auto* header = d.bytes.data() + (backup ? sectors - 1 : 1) * sector;
+                put64(header + 40, 2 + blocks);
+                put64(header + 48, backup_lba - 1);
+                put64(header + 72, backup ? backup_lba : 2);
+                put32(header + 80, 129);
+                put32(header + 88, checksum(primary, 129 * 128));
+                fix_header(d, backup);
+            }
+            assert(discover(d.reader(), work, out) == Error::none);
+            assert(out.count == 2 && out.entries[1].number == 129);
+            assert(out.first_data == 2 + blocks && out.end_data == backup_lba);
+            for (unsigned i = 0; i < 129; ++i) {
+                auto* used = primary + i * 128;
+                memset(used, 0, 128);
+                used[0] = 1;
+                put32(used + 16, i + 1);
+                put64(used + 32, 2 + blocks + i);
+                put64(used + 40, 2 + blocks + i);
+            }
+            memcpy(d.bytes.data() + backup_lba * sector, primary, 129 * 128);
+            for (bool backup : {false, true}) {
+                auto* header = d.bytes.data() + (backup ? sectors - 1 : 1) * sector;
+                put32(header + 88, checksum(primary, 129 * 128));
+                fix_header(d, backup);
+            }
+            assert(discover(d.reader(), work, out) == Error::none && out.count == 129);
+            assert(discover(original.reader(), work, out) == Error::none);
             d = original;
             put32(d.bytes.data() + sector + 84, 256);
             fix_header(d);
@@ -120,8 +173,8 @@ int main(int argc, char** argv) {
                 d.bytes[seed % (sector * 2 + 16384)] ^= uint8_t(1u << (seed % 8));
                 const auto result = discover(d.reader(), work, out);
                 if (result == Error::none)
-                    assert(out.count <= capacity);
-                out = saved;
+                    assert(out.count <= out.entries.size);
+                assert(discover(original.reader(), work, out) == Error::none);
             }
         }
     }

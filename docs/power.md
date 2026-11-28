@@ -18,8 +18,9 @@ signals before power-off; save application-owned buffers first.
 ## Transition and storage lifetime
 
 A sleepable control mutex serializes power transitions and writable filesystem
-registration/retirement. Up to 32 writable FAT32/ext2 instances enroll before any
-on-disk mutation. Incomplete construction or retained unlinked inodes causes
+registration/retirement. Each writable FAT32/ext2 instance enrolls before any
+on-disk mutation. Controller and filesystem registration tables grow on demand and
+reuse vacated entries. Incomplete construction or retained unlinked inodes causes
 `EBUSY`; callers can close the affected files and retry. A power request acquires
 each filesystem's exclusive I/O lease, flushes through the normal block path,
 and retains all leases. Final filesystem destruction serializes its last writes

@@ -1,4 +1,5 @@
 #include <kernel/power.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/thread.hpp>
@@ -21,8 +22,25 @@ namespace {
 // successful freeze keeps it until power-off, preventing a late writable mount.
 constinit thread::Mutex mutex;
 bool button_pending = false;
-Storage* storage[32]{};
-Controller* controllers[8]{};
+OwnedArray<Storage*> storage;
+OwnedArray<Controller*> controllers;
+
+// Owners keep entries stable through removal. Reuse vacant positions so mount
+// churn does not grow the vector beyond peak simultaneous participation.
+template<class T> bool enroll(OwnedArray<T*>& participants, T& entry) {
+    size_t vacant = participants.size;
+    for (size_t i = 0; i < participants.size; ++i) {
+        const auto* existing = participants[i];
+        if (existing && existing->context == entry.context)
+            return false;
+        if (!existing && vacant == participants.size)
+            vacant = i;
+    }
+    if (!participants.ensure(vacant + 1))
+        return false;
+    participants[vacant] = &entry;
+    return true;
+}
 }
 
 void button_pressed() {
@@ -36,32 +54,17 @@ bool take_button() {
 bool add_controller(Controller& entry) {
     if (!entry.context || !entry.shutdown || !mutex.lock())
         return false;
-    for (auto* existing : controllers)
-        if (existing == &entry || (existing && existing->context == entry.context)) {
-            mutex.unlock();
-            return false;
-        }
-    for (auto& slot : controllers)
-        if (!slot) {
-            slot = &entry;
-            mutex.unlock();
-            return true;
-        }
+    const bool ok = enroll(controllers, entry);
     mutex.unlock();
-    return false;
+    return ok;
 }
 
 bool add(Storage& entry) {
     if (!entry.context || !entry.prepare || !entry.release || !entry.commit || !mutex.lock())
         return false;
-    for (auto& slot : storage)
-        if (!slot) {
-            slot = &entry;
-            mutex.unlock();
-            return true;
-        }
+    const bool ok = enroll(storage, entry);
     mutex.unlock();
-    return false;
+    return ok;
 }
 
 void remove(Storage& entry, void (*retire)(void*)) {
@@ -117,9 +120,9 @@ long request(unsigned operation) {
             return -TU_EBUSY;
     }
 
-    unsigned prepared = 0;
+    size_t prepared = 0;
     struct Thaw {
-        unsigned& prepared;
+        size_t& prepared;
         ~Thaw() {
             while (prepared) {
                 auto* entry = storage[--prepared];
@@ -128,7 +131,7 @@ long request(unsigned operation) {
             }
         }
     } thaw{prepared};
-    for (; prepared < 32; ++prepared)
+    for (; prepared < storage.size; ++prepared)
         if (auto* entry = storage[prepared])
             if (auto error = entry->prepare(entry->context))
                 return error;

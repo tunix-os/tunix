@@ -7,6 +7,10 @@
 
 using namespace network::tcp;
 
+struct CollidingFamily : network::IPv4Family {
+    static uint64_t hash(Address, Address) { return 0; }
+};
+
 int main() {
     Directory<> directory(0x3b290a4cc5d81e07ull);
     Binding listener{1, {0x7f000001, 0, 18080, 0}, 0, false, true};
@@ -61,53 +65,20 @@ int main() {
     assert(!directory.lookup(child.tuple, found));
     assert(directory.child(listener.endpoint, child) == EBADF);
 
-    // One port shard has room while a particular tuple shard may fill. Every
-    // refusal must leave the listener/bind view unchanged and releasable.
-    Directory<16, 2, 2> bounded(7);
-    Binding listeners[16], children[16];
-    unsigned failures = 0;
-    for (unsigned i = 0; i < 16; ++i) {
-        listeners[i] = {i + 1, {0x7f000001, 0, uint16_t(20000 + i), 0}, 0, false, true};
-        assert(!bounded.bind(listeners[i], false));
-        listeners[i].listener = true;
-        assert(!bounded.update(listeners[i]));
-        for (unsigned peer = 1; peer < 512; ++peer) {
-            children[i] = {i + 100, {0x7f000001, peer, uint16_t(20000 + i), 30000}, 0, false, true};
-            const int result = bounded.child(listeners[i].endpoint, children[i]);
-            if (result == ENOBUFS) {
-                ++failures;
-                assert(bounded.lookup(children[i].tuple, found) && found.endpoint == listeners[i].endpoint);
-                continue;
-            }
-            assert(!result);
-            if (peer == 511) break;
-            bounded.release(children[i]);
-        }
-    }
-    assert(failures); // Fixed independent input set exercises tuple-shard exhaustion.
-    for (unsigned i = 0; i < 16; ++i) {
-        bounded.release(children[i]);
-        bounded.release(listeners[i]);
-    }
-    // One hot listener must grow beyond the old 63-child port-shard ceiling.
-    // Independent owners publish concurrently; exact tuple lookup stays sharded.
-    Directory<16, 8, 1024> growing(99);
+    // Concentrate all records in one port and one tuple shard. Admission
+    // must pass the former 1,024-record cutoffs in both indexes.
+    Directory<1> growing(99);
     Binding hot{1, {0x7f000001, 0, 19000, 0}, 0, false, true};
     assert(!growing.bind(hot, false));
     hot.listener = true;
     assert(!growing.update(hot));
-    std::vector<Binding> many(512);
+    std::vector<Binding> many(4096);
     workers.clear();
     for (unsigned owner = 0; owner < 8; ++owner)
         workers.emplace_back([&, owner] {
             for (unsigned i = owner; i < many.size(); i += 8) {
                 many[i] = {i + 2, {0x7f000001, 0x7f000002, 19000, uint16_t(20000 + i)}, owner, false, true};
-                int result = ENOBUFS;
-                for (unsigned attempt = 0; attempt < 4096 && result == ENOBUFS; ++attempt) {
-                    result = growing.child(hot.endpoint, many[i]);
-                    if (result == ENOBUFS) std::this_thread::yield();
-                }
-                assert(!result);
+                assert(!growing.child(hot.endpoint, many[i]));
             }
         });
     for (auto& worker : workers) worker.join();
@@ -117,5 +88,26 @@ int main() {
         growing.release(value);
         assert(!growing.lookup(value.tuple, found));
     }
-    puts("network TCP directory: sharded lookup, concurrent retirement and admission rollback passed");
+    // Port hashes match while peer addresses differ. Lookup, duplicate
+    // refusal and retirement must all compare the full tuple.
+    Directory<1, CollidingFamily> collisions(19);
+    BasicBinding<CollidingFamily> wildcard{1, {0, 0, 18080, 0}, 0, false, true};
+    assert(!collisions.bind(wildcard, false));
+    wildcard.listener = true;
+    assert(!collisions.update(wildcard));
+    BasicBinding<CollidingFamily> a{2, {1, 2, 18080, 31000}, 0, false, true};
+    auto b = a;
+    b.endpoint = 3;
+    b.tuple.peer = 3;
+    assert(!collisions.child(1, a) && !collisions.child(1, b));
+    auto duplicate = b;
+    duplicate.endpoint = 4;
+    assert(collisions.child(1, duplicate) == EADDRINUSE);
+    collisions.release(a);
+    BasicBinding<CollidingFamily> selected;
+    assert(collisions.lookup(a.tuple, selected) && selected.endpoint == 1);
+    assert(collisions.lookup(b.tuple, selected) && selected.endpoint == 3);
+    collisions.release(b);
+    collisions.release(wildcard);
+    puts("network TCP directory: 4,096 live tuples in one shard, concurrent lookup and retirement passed");
 }

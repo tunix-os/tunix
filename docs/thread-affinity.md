@@ -24,8 +24,14 @@ remains a separate hardware contract.
 
 `include/tunix/affinity.h` defines a fixed 40-byte request. GET returns the mask
 and ceiling; SET requires a nonzero mask and a zero `allowed` field. CPU bits
-outside the ceiling are rejected, not silently intersected. The native mask has
-64 bits; the kernel currently supports at most 32 online CPUs.
+outside the ceiling are rejected, not silently intersected. These original operations address CPUs 0 through 63. GET_WORDS and SET_WORDS
+accept a user buffer of 64-bit words. GET_WORDS requires room for the full CPU
+inventory and returns the bytes copied. SET_WORDS zero-extends short masks and
+reads through the last possible CPU word. Process ceilings and fork/clone
+inheritance use the full bitmap. Production CPU-local scheduling sizes admission from MADT discovery. A 65-vCPU KVM guest exercised the high affinity word, scheduled the calling
+userspace thread on logical CPU 64, and restored its original mask.
+`make -j32 test-wide-smp` repeats the RDTSCP placement check. Experimental shared
+scheduling still restricts admission to 64 CPUs. CPU-local profiling and self-test builds use the discovered inventory.
 
 An all-zero target selects the caller. Other targets require PID, TID, process
 generation and kernel-thread incarnation. This reuses the existing **identity
@@ -44,8 +50,8 @@ update; success does not promise the thread will execute again.
 ## Libc contract
 
 `<sched.h>` supplies `cpu_set_t`, `CPU_SETSIZE=64`, and CPU_ZERO/SET/CLR/ISSET/
-COUNT/EQUAL helpers. The native pthread wrappers require exactly
-`sizeof(cpu_set_t)`. They return errno values directly and preserve `errno`.
+COUNT/EQUAL helpers. The pthread wrappers also accept CPU_ALLOC buffers with a positive whole-word
+length and clear trailing caller words on GET. They return errno values directly and preserve `errno`.
 Opaque pthread handles resolve through the libc registry; temporary references
 prevent join/detach from reclaiming identity storage during resolution. A newly
 created thread publishes its kernel identity before another thread uses it.

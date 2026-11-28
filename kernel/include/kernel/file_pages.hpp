@@ -185,10 +185,10 @@ struct Source {
     long (*admit_write)(void*, uint64_t, const uint8_t*, size_t) = nullptr;
     // Optional filesystem lifecycle/inode admission, acquired before the domain.
     // The source context remains pinned by its open-file/image owner.
-    long (*enter)(void*, bool writer, unsigned& token) = nullptr;
-    void (*leave)(void*, bool writer, unsigned token) = nullptr;
+    long (*enter)(void*, bool writer, uint64_t& token) = nullptr;
+    void (*leave)(void*, bool writer, uint64_t token) = nullptr;
     long (*try_enter_read)(void*,
-                           unsigned& token) = nullptr; ///< Optional nonblocking backend lease.
+                           uint64_t& token) = nullptr; ///< Optional nonblocking backend lease.
     bool closed = false;
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),

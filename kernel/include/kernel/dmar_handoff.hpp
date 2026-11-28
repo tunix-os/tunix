@@ -9,12 +9,14 @@ struct Domain;
 
 namespace kernel::device {
 // Read-only state capture used to qualify the reviewed physical provider.
-void survey_n100_controller(const pci::Function&, pci::Config);
+void survey_controller_configuration(const pci::Function&, pci::Config);
 }
 
-namespace kernel::platform::azw_n100 {
+namespace kernel::iommu::dmar {
 bool matches_inventory(const pci::Inventory&);
-bool prepare_handoff(iommu::TakeoverPlan&, pci::Config);
+/// Read-only DMAR admission; no SCI pause or controller mutation.
+bool plan_handoff(iommu::TakeoverPlan&, pci::Config);
+bool retire_handoff(iommu::TakeoverPlan&, pci::Config);
 /** Completed board ownership and stopped Realtek MAC; no grant implied. */
 bool retained_nic(size_t function, uint64_t bar, size_t bytes);
 /** Open the sole retained NIC upstream port after protected DMA mapping. */

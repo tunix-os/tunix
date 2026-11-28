@@ -30,6 +30,8 @@ BulkOnly::Result BulkOnly::command(Link link, const uint8_t* cdb, unsigned cdb_b
                                    unsigned bytes, unsigned minimum) {
     constexpr uint32_t cbw_signature = 0x43425355, csw_signature = 0x53425355;
     constexpr unsigned cbw_bytes = 31, csw_bytes = 13;
+    if (link.lun > 15 || bytes > payload_bytes)
+        return Result::transport_failed;
     auto* wrapper = link.wrapper;
     for (unsigned i = 0; i < cbw_bytes; ++i)
         wrapper[i] = 0;
@@ -37,7 +39,8 @@ BulkOnly::Result BulkOnly::command(Link link, const uint8_t* cdb, unsigned cdb_b
     little(wrapper + 4, ++tag_);
     little(wrapper + 8, bytes);
     wrapper[12] = in ? 0x80 : 0;
-    wrapper[14] = cdb_bytes; // LUN 0, SCSI transparent command set.
+    wrapper[13] = link.lun;
+    wrapper[14] = cdb_bytes;
     for (unsigned i = 0; i < cdb_bytes; ++i)
         wrapper[15 + i] = cdb[i];
 
@@ -132,7 +135,7 @@ bool BulkOnly::identify(Link link, block::Geometry& geometry, char (&model)[41])
         last = big(link.payload, 8);
         sector = big(link.payload + 8, 4);
     }
-    if (last == UINT64_MAX || (sector != 512 && sector != 4096) || last >= UINT64_MAX / sector)
+    if (last == UINT64_MAX || !block::supported_sector_bytes(sector) || last >= UINT64_MAX / sector)
         return false;
 
     // Request the mode header to check hardware write protection. A disk

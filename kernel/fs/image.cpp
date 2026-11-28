@@ -340,7 +340,7 @@ long Image::pin_page(uint64_t offset, cache::FramePin& output) const {
             return resident.pin_frame(output) ? 0 : -TU_ENOMEM;
         if (hit != -TU_EAGAIN)
             return hit;
-        unsigned token = 0;
+        uint64_t token = 0;
         if (source.enter)
             if (auto error = source.enter(source.context, false, token))
                 return error;

@@ -37,8 +37,8 @@ void interrupt(void* p) {
     auto& q = *static_cast<Queue*>(p);
     // MSI-X completion notification is edge-triggered. CQ consumption/doorbells
     // belong to the worker; the IRQ only advances a sticky activity sequence.
-    __atomic_fetch_or(&q.interrupt_cpus, uint64_t(1) << x86::current_cpu().id.value,
-                      __ATOMIC_RELEASE);
+    if (x86::current_cpu().id.value != q.cpu)
+        __atomic_store_n(&q.misrouted, true, __ATOMIC_RELEASE);
     __atomic_add_fetch(&q.interrupts, uint64_t(1), __ATOMIC_RELEASE);
     __atomic_add_fetch(&q.sequence, uint64_t(1), __ATOMIC_RELEASE);
     q.event.wake_one();
@@ -118,7 +118,8 @@ bool initialize(Controller& c) {
         return false;
     c.admin.controller = &c;
     const auto depth =
-        c.capability.queue_entries < io_depth ? c.capability.queue_entries : io_depth;
+        c.capability.queue_entries < page_bytes / sizeof(Command) ? c.capability.queue_entries
+                                                                 : page_bytes / sizeof(Command);
     if (!c.admin.ring.initialize(depth, 0))
         return false;
     write(c, 0x24, (depth - 1) | ((depth - 1) << 16));
@@ -126,7 +127,7 @@ bool initialize(Controller& c) {
     split(c, 0x30, c.admin.iova + 4096);
     if (c.physical_readonly) {
         Lock lock(c.engine->submission_mutex());
-        if (!platform::azw_n100::enable_nvme_upstream(c.index, *c.engine, c.domain))
+        if (!iommu::dmar::enable_nvme_upstream(c.index, *c.engine, c.domain))
             return false;
     }
     {
@@ -147,43 +148,64 @@ bool initialize(Controller& c) {
              uint64_t(*reinterpret_cast<const uint32_t*>(p + 516)), uint64_t(p[77]));
         return false;
     }
-    c.slot_pages = 1 + c.identity.transfer_bytes / 4096;
+    c.slot_pages = list_pages(c.identity.transfer_bytes) + c.identity.transfer_bytes / page_bytes;
     KLOG(info, "nvme", "identified controller namespaces=%u transfer=%u",
          uint64_t(c.identity.namespaces), uint64_t(c.identity.transfer_bytes));
-    if (!identify(c, 0, 2))
+    // Identify commands reuse the same DMA page. Copy each list page before
+    // probing its IDs, and fund permanent queue owners only for usable media.
+    struct Media {
+        uint32_t id;
+        NamespaceIdentity identity;
+    };
+    OwnedArray<Media> media;
+    OwnedArray<uint32_t> page_ids;
+    if (!page_ids.allocate(namespace_ids_per_page))
         return false;
-    uint32_t ids[block::max_devices];
-    size_t count = 0;
-    const auto available = block::max_devices - block::device_count();
-    if (!namespace_list(static_cast<uint8_t*>(c.identify.base), 4096, 0, ids, available,
-                        count) ||
-        !count || count > c.identity.namespaces)
+    unsigned scanned = 0, admitted = 0;
+    uint32_t after = 0;
+    for (;;) {
+        size_t returned = 0;
+        if (!identify(c, after, 2) ||
+            !namespace_list(static_cast<uint8_t*>(c.identify.base), 4096, after, page_ids.data,
+                            namespace_ids_per_page, returned) ||
+            returned > c.identity.namespaces - scanned)
+            return false;
+        scanned += returned;
+        for (size_t i = 0; i < returned; ++i) {
+            after = page_ids[i];
+            if (!identify(c, after, 0))
+                return false;
+            const auto* p = static_cast<const uint8_t*>(c.identify.base);
+            NamespaceIdentity identity;
+            if (!identify_namespace(p, page_bytes, c.identity, identity)) {
+                KLOG(warning, "nvme", "namespace=%u refused NLBAF=%u FLBAS=%x DPS=%x NMIC=%x",
+                     uint64_t(after), uint64_t(p[25]), uint64_t(p[26]), uint64_t(p[29]),
+                     uint64_t(p[30]));
+                continue;
+            }
+            if (!media.ensure(size_t(admitted) + 1))
+                return false;
+            media[admitted++] = {after, identity};
+        }
+        if (returned != namespace_ids_per_page || scanned == c.identity.namespaces)
+            break;
+    }
+    if (!admitted)
         return false;
     auto* storage = static_cast<Namespace*>(
-        memory::allocate(count * sizeof(Namespace), alignof(Namespace)));
+        memory::allocate(size_t(admitted) * sizeof(Namespace), alignof(Namespace)));
     if (!storage)
         return false;
-    for (size_t n = 0; n < count; ++n) {
+    for (unsigned n = 0; n < admitted; ++n) {
         auto& ns = *new (&storage[n]) Namespace{};
         ns.controller = &c;
-        ns.id = ids[n];
-        if (!identify(c, ids[n], 0)) {
-            memory::deallocate(storage);
-            return false;
-        }
-        if (!identify_namespace(static_cast<uint8_t*>(c.identify.base), 4096, c.identity,
-                                ns.identity)) {
-            auto* p = static_cast<uint8_t*>(c.identify.base);
-            KLOG(error, "nvme", "namespace=%u refused NLBAF=%u FLBAS=%x DPS=%x NMIC=%x",
-                 uint64_t(ids[n]), uint64_t(p[25]), uint64_t(p[26]), uint64_t(p[29]),
-                 uint64_t(p[30]));
-            return false;
-        }
+        ns.id = media[n].id;
+        ns.identity = media[n].identity;
         if (c.physical_readonly && !TUNIX_NVME_PERSIST_TEST)
             ns.identity.geometry.writable = false;
     }
     c.namespaces = storage;
-    __atomic_store_n(&c.namespace_count, unsigned(count), __ATOMIC_RELEASE);
+    __atomic_store_n(&c.namespace_count, admitted, __ATOMIC_RELEASE);
     return true;
 }
 
@@ -208,15 +230,13 @@ bool start_io(Controller& c) {
                     table_begin < pba_begin ? table_begin : pba_begin, registers))
         return false;
     unsigned wanted = smp::online_count();
-    if (wanted > max_io_queues)
-        wanted = max_io_queues; // Preassigned interrupt-remap range and driver policy.
     if (wanted >= vectors)
         wanted = vectors - 1;
     if (wanted > registers.io_doorbell_pairs)
         wanted = registers.io_doorbell_pairs;
     // Fund at least two entries per queue before requesting the count. Excess
     // queue pairs must not cause a controller with viable geometry to fail.
-    const auto arena_pages = c.domain.arena_bytes() / 4096;
+    const uint64_t arena_pages = 4 + uint64_t(smp::online_count()) * queue_budget_pages(c.slot_pages);
     const auto funded = arena_pages > 4 ? (arena_pages - 4) / (2 + 2 * c.slot_pages) : 0;
     if (wanted > funded)
         wanted = unsigned(funded);
@@ -229,11 +249,21 @@ bool start_io(Controller& c) {
     uint32_t result;
     if (!admin(c, features, &result))
         return false;
-    c.queue_count = wanted;
-    if ((result & 65535) + 1 < c.queue_count)
-        c.queue_count = (result & 65535) + 1;
-    if ((result >> 16) + 1 < c.queue_count)
-        c.queue_count = (result >> 16) + 1;
+    if ((result & 65535) + 1 < wanted)
+        wanted = (result & 65535) + 1;
+    if ((result >> 16) + 1 < wanted)
+        wanted = (result >> 16) + 1;
+    auto* queues = memory::allocate_zeroed(wanted, sizeof(Queue), alignof(Queue));
+    if (!queues)
+        return false;
+    c.io = new (queues) Queue[wanted]{};
+    for (unsigned n = 0; n < c.namespace_count; ++n) {
+        auto* lanes = memory::allocate_zeroed(wanted, sizeof(Lane), alignof(Lane));
+        if (!lanes)
+            return false;
+        c.namespaces[n].lanes = new (lanes) Lane[wanted]{};
+    }
+    __atomic_store_n(&c.queue_count, wanted, __ATOMIC_RELEASE);
     // All vectors, including unused/admin entries, stay masked until configured.
     for (unsigned v = 0; v < vectors; ++v)
         write(c, (table & ~7u) + v * 16 + 12, 1);
@@ -244,21 +274,28 @@ bool start_io(Controller& c) {
         return false;
     // Divide the explicit DMA arena among queues after MDTS negotiation. The
     // guard, admin queues and Identify page cannot become payload credits.
-    unsigned depth = ((c.domain.arena_bytes() / 4096 - 4) / c.queue_count - 2) / c.slot_pages;
-    if (depth > io_depth)
-        depth = io_depth;
-    if (depth > c.capability.queue_entries)
-        depth = c.capability.queue_entries;
+    const auto layout = queue_layout(c.capability.queue_entries, c.slot_pages,
+                                     (arena_pages - 4) / c.queue_count);
+    const unsigned depth = layout.depth;
     if (depth < 2)
         return false;
+    KLOG(info, "nvme", "I/O queue depth=%u SQ pages=%u CQ pages=%u", uint64_t(depth),
+         uint64_t(layout.cq_page), uint64_t(layout.staging_page - layout.cq_page));
     for (unsigned n = 0; n < c.namespace_count; ++n)
         for (unsigned i = 0; i < c.queue_count; ++i) {
             auto& ns = c.namespaces[n];
             auto& lane = ns.lanes[i];
+            // One hardware entry stays empty. Keep four software requests for
+            // very shallow rings (Linux BLKDEV_MIN_RQ) and separate writeback credits.
+            const unsigned ordinary = depth > 4 ? depth - 1 : 4;
+            const unsigned slots = ordinary + block::Queue::reserve;
+            if (uint64_t(slots) * c.queue_count > uint64_t(UINT32_MAX) + 1 ||
+                !lane.slots.allocate(slots) || !lane.pending.allocate(slots))
+                return false;
             auto* backing = memory::allocate(sizeof(block::Queue), alignof(block::Queue));
             if (!backing)
                 return false;
-            lane.ledger = new (backing) block::Queue(ns.identity.geometry, block::Queue::capacity);
+            lane.ledger = new (backing) block::Queue(ns.identity.geometry, depth - 1, lane.slots.data, slots);
             for (auto& buffer : lane.reserve) {
                 buffer = memory::allocate_pages(block::Queue::reserve_bytes / 4096);
                 if (!buffer.base)
@@ -269,11 +306,13 @@ bool start_io(Controller& c) {
         auto& q = c.io[n];
         q.controller = &c;
         q.id = n + 1;
-        q.depth = depth;
+        q.layout = layout;
         q.cpu = n % smp::online_count();
-        q.remap_slot = 48 + c.ordinal * max_io_queues + n;
+        if (!c.engine->reserve_message_slot(c.source.requester, q.remap_slot))
+            return false;
         q.table_offset = (table & ~7u) + q.id * 16;
-        if (!q.ring.initialize(depth, q.id) || !dma(c, 2 + depth * c.slot_pages, q.dma, q.iova) ||
+        if (!q.flights.allocate(depth) || !q.ring.initialize(depth, q.id) ||
+            !dma(c, layout.pages, q.dma, q.iova) ||
             !irq::create_message(q.irq, interrupt, &q, {q.cpu}))
             return false;
 #if TUNIX_NVME_TEST
@@ -302,7 +341,9 @@ bool start_io(Controller& c) {
             return false;
         Command create;
         create.words[0] = 5; // Create I/O CQ, contiguous, interrupts enabled.
-        create.words[6] = uint32_t(q.iova + 4096);
+        const uint64_t cq = q.iova + layout.cq_page * page_bytes;
+        create.words[6] = uint32_t(cq);
+        create.words[7] = uint32_t(cq >> 32);
         create.words[10] = q.id | ((depth - 1) << 16);
         create.words[11] = 3 | (uint32_t(q.id) << 16);
         if (!admin(c, create))
@@ -310,6 +351,7 @@ bool start_io(Controller& c) {
         create = {};
         create.words[0] = 1; // Create I/O SQ associated with its own CQ.
         create.words[6] = uint32_t(q.iova);
+        create.words[7] = uint32_t(q.iova >> 32);
         create.words[10] = q.id | ((depth - 1) << 16);
         create.words[11] = 1 | (uint32_t(q.id) << 16);
         if (!admin(c, create))

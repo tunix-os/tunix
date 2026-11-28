@@ -30,7 +30,7 @@ void initialize_descriptors(CpuLocal& cpu, uintptr_t stack) {
     tss.rsp[0] = stack;
     for (unsigned i = 0; i < 3; ++i)
         tss.ist[i] =
-            reinterpret_cast<uintptr_t>(emergency[i].storage + sizeof(emergency[i].storage));
+            reinterpret_cast<uintptr_t>(emergency[i].storage + EmergencyStack::bytes);
     // Offset beyond the TSS limit means no I/O permission bitmap: ring 3 I/O
     // faults with IOPL=0. This is not a zero bitmap (which would grant access).
     tss.iomap_base = sizeof(Tss);
@@ -53,13 +53,14 @@ bool set_kernel_entry_stack(uintptr_t top) {
 }
 
 bool interrupt_stack_guard(uintptr_t address) {
-    for (uint32_t i = 0; i < max_cpus; ++i) {
-        if (address == reinterpret_cast<uintptr_t>(cpu_at({i}).entry.guard))
+    // Only the BSP's boot-time stacks belong to the kernel image. AP stacks
+    // are managed allocations with unmapped guards from the start.
+    auto& bsp = bootstrap_cpu();
+    if (address == bsp.entry.guard())
+        return true;
+    for (const auto& stack : bsp.emergency)
+        if (address == stack.guard())
             return true;
-        for (const auto& stack : cpu_at({i}).emergency)
-            if (address == reinterpret_cast<uintptr_t>(stack.guard))
-                return true;
-    }
     return false;
 }
 
@@ -68,8 +69,8 @@ bool on_interrupt_stack(unsigned index, uintptr_t address, size_t bytes) {
     if (index >= 3)
         return false;
     const auto begin = reinterpret_cast<uintptr_t>(emergency[index].storage);
-    return address >= begin && address <= begin + sizeof(emergency[index].storage) &&
-           bytes <= begin + sizeof(emergency[index].storage) - address;
+    return address >= begin && address <= begin + EmergencyStack::bytes &&
+           bytes <= begin + EmergencyStack::bytes - address;
 }
 
 bool descriptors_self_test() {

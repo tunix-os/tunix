@@ -265,25 +265,22 @@ USB_START_TEST ?= 0
 CPPFLAGS += -DTUNIX_USB_START_TEST=$(USB_START_TEST)
 N100_HANDOFF ?= 0
 N100_NIC ?= 0
+# Compatibility alias for existing deployment scripts. Hardware matching is runtime.
+RTL8169_DRIVER ?= $(N100_NIC)
 N100_NIC_TEST ?= 0
 ifneq ($(filter $(N100_NIC_TEST),0 1),$(N100_NIC_TEST))
 $(error N100_NIC_TEST must be 0 or 1)
 endif
 ifeq ($(N100_NIC_TEST),1)
 ifeq ($(filter n100-network-uefi,$(MAKECMDGOALS)),)
-ifneq ($(N100_NIC),1)
-$(error N100_NIC_TEST requires N100_NIC=1)
+ifneq ($(RTL8169_DRIVER),1)
+$(error N100_NIC_TEST requires RTL8169_DRIVER=1)
 endif
 endif
 endif
-CPPFLAGS += -DTUNIX_N100_NIC=$(N100_NIC)
-ifneq ($(filter $(N100_NIC),0 1),$(N100_NIC))
-$(error N100_NIC must be 0 or 1)
-endif
-ifeq ($(N100_NIC),1)
-ifneq ($(N100_HANDOFF),1)
-$(error N100_NIC requires the reviewed N100_HANDOFF profile)
-endif
+CPPFLAGS += -DTUNIX_RTL8169_DRIVER=$(RTL8169_DRIVER)
+ifneq ($(filter $(RTL8169_DRIVER),0 1),$(RTL8169_DRIVER))
+$(error RTL8169_DRIVER must be 0 or 1)
 endif
 CPPFLAGS += -DTUNIX_N100_HANDOFF=$(N100_HANDOFF)
 IOMMU_BOOT ?= 1
@@ -363,9 +360,9 @@ CPPFLAGS += -DTUNIX_BASH=$(BASH) -DTUNIX_BUSYBOX=$(BUSYBOX)
 SELF_TESTS ?= 1
 SCHED_DEBUG ?= 1
 SCHED_POLICY ?= eevdf
-TASK_THREAD_LIMIT ?= $(if $(filter eevdf-shared,$(SCHED_POLICY)),128,4096)
-TASK_PROCESS_LIMIT ?= $(if $(filter eevdf-shared,$(SCHED_POLICY)),128,1024)
-TASK_MEMORY_MIB ?= $(if $(filter eevdf-shared,$(SCHED_POLICY)),64,1024)
+TASK_THREAD_LIMIT ?= 4096
+TASK_PROCESS_LIMIT ?= 1024
+TASK_MEMORY_MIB ?= 1024
 TASK_SCALE_COUNT ?= 0
 TASK_SCALE_ROUNDS ?= 2
 CPPFLAGS += -DTUNIX_TASK_THREAD_LIMIT=$(TASK_THREAD_LIMIT)

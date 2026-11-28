@@ -8,8 +8,9 @@ service/device mappings retain their existing contracts.
 
 ## Application contract
 
-- Named mappings may reserve ranges beyond current EOF, up to the existing
-  16-MiB object limit. Growing an object does not enlarge a mapping's VA range.
+- Named mappings may reserve ranges beyond current EOF. The logical extent
+  follows the signed file-offset limit and each mapping fits its address space.
+  Growing an object does not enlarge a mapping's VA range.
 - Whole pages beyond EOF fault with `SIGBUS/BUS_ADRERR`. The last partial page
   remains page-accessible; x86 does not enforce byte-granular EOF protection.
 - Retained bytes survive shrink. Growth exposes zero-filled bytes, including
@@ -19,8 +20,8 @@ service/device mappings retain their existing contracts.
   accesses retain their separate SIGSEGV behavior. Checked kernel copies return
   failure to the calling syscall (normally EFAULT); recoverable userspace copies
   retain their uncopied-byte-count ABI.
-- Existing write authority, mapping-rights ceilings, seals and reserved-size
-  quotas still apply. Resize neither grants authority nor revokes descriptors.
+- Existing write authority, mapping-rights ceilings and seals still apply.
+  Resize neither grants authority nor revokes descriptors.
 - Invalid lengths, quota exhaustion and metadata allocation failures precede
   destructive changes. Once invalidation begins, completion needs no allocation.
   The successful operation linearizes when the new extent is published.
@@ -58,20 +59,18 @@ may itself fault if it touches truncated synchronization bytes.
 
 ## Mapping index and space ownership
 
-Each shared Region reserves an intrusive reverse-map record before publication.
-Map, fork, split, coalesce, unmap and final teardown maintain the object-local
-index. The limit is 65,536 records per object, including prepared split records;
-capacity/metadata failures leave existing topology unchanged. Records borrow
-Space pointers, avoiding an ownership cycle through Space-owned backing.
+Each shared region retains one membership in the object's address-space index.
+The first mapping in a space allocates an index node. Fork enrolls the child,
+splits reuse the existing membership, and final unmap removes the node. Nodes
+hold weak space pointers to avoid a cycle through the space's backing objects.
+Allocation failure leaves existing topology unchanged.
 
-Snapshot capture pins only nonzero-reference spaces under membership exclusion.
-Final Space release unlinks its records before freeing tables or Space storage;
-failed pin attempts cannot resurrect it. Snapshot allocation and pin reclamation
-run outside the membership spinlock. Snapshots sort/deduplicate pins outside IRQ
-exclusion, so split regions do not cause repeated full walks of one space.
-Geometry is read only under the owning topology lease, never from an unprotected
-Region pointer. Snapshot scratch is bounded by the record limit (at most 512 KiB
-of pointers on x86-64), plus the replacement frame array (at most 32 KiB).
+Closing publication prevents new spaces from joining during resize. Snapshot
+scratch holds one pointer per distinct space. The resizer walks ordered keys,
+holding the membership lock only for each lookup and reference acquisition.
+It releases the lock before allocating, walking VM topology or dropping pins.
+A failed pin skips a space already in final release. A disappearing member
+cannot invalidate the numeric continuation key.
 
 ## Admission and transaction ordering
 
@@ -96,18 +95,53 @@ range gate can reduce transient interference without changing the public ABI.
 
 | Phase | Required ordering |
 | --- | --- |
-| Prepare | Serialize object; allocate frame array; close new-space publication; capture/pin spaces; reserve growth quota |
+| Prepare | Serialize object; close new-space publication; capture/pin spaces; reserve growth quota for wired backing |
 | Drain | Add Space admission counts; take each topology writer without holding object/index spinlocks |
 | Invalidate | Remove affected resident and inactive PROT_NONE leaves; batch targeted shootdowns before releasing PTE frame references |
 | Retire waits | Mark truncated keys under the object lock; notify futex/poll subscriptions outside VM topology/object locks |
 | Boundary | With aliases drained, clear the partial-page suffix while retaining its frame for surviving word keys |
-| Commit | Publish array/extent; release discarded frames and shrink quota; reopen publication/admission; wake retries; drop pins |
+| Commit | Detach truncated page slots; publish extent; release retired pages and any wired shrink quota; reopen admission; wake retries; drop pins |
 
 Both KPTI roots share the lower page tables. Existing active-CPU/shootdown rules
 cover CPUs entering or leaving a space. Boundary pages are revoked for partial
-shrink and partial growth; aligned growth still drains admitted operations before
-replacing the frame array. Metadata locks never span allocation, topology waits
+shrink and partial growth. Even aligned changes drain admitted operations before
+publishing the extent. Metadata locks never span allocation, topology waits
 or shootdowns. No global VM resize lock or process-wide scan is introduced.
+
+## Account and attachment lifetime
+
+Each native wired shared object reserves its extent and object storage against
+the system and creator real-UID page budgets. The first object for a UID
+allocates an account record. Other objects owned by that UID share it, and the
+last release removes it. Account allocation occurs outside the accounting lock.
+The [wired budget controls](ipc.md#shared-backing-futex-identity-and-synchronization)
+apply to both ordinary callers and signed services.
+Pageable objects allocate sparse page slots on fault and use normal VM backing
+and reclamation. Logical extent growth does not reserve physical data pages
+or allocate a dense array of pointers.
+
+POSIX shared-memory and semaphore names allocate entries as objects are
+published. They accept 255 and 251 component bytes, respectively, matching
+Linux's shared-memory directory and semaphore filename prefix. Tunix retains
+its leading-slash name syntax. The libc semaphore cache also grows on demand
+and reuses the mapping for the same backing identity across opens. Unlinking
+withdraws the name independently of descriptors and mappings. Recreating the
+name publishes a new identity.
+
+System V segments are indexed by ID and key. Marking a segment for removal
+immediately withdraws its key. Its ID remains visible while attachments retain
+it, and is retired when the last one detaches. `kern.sysv.shmmni` limits
+registered segments and defaults to 4,096. `kern.sysv.shmmax` and
+`kern.sysv.shmall` default to the Linux values of `ULONG_MAX - 2^24` bytes
+and pages respectively. The backing also requires a representable signed
+file extent. Registered segments retain their page credits until their IDs
+retire.
+
+System V attachment records allocate per attached extent and are indexed in the
+address space. Fork acquires a reference for each copied attachment. An error
+unwinds the unpublished child and every acquired reference. Whole unmap,
+`shmdt` and address-space teardown drop their attachment references. A partial
+unmap still fails so a subsequent detach has one unambiguous extent to retire.
 
 ## Validation and reproduction
 
@@ -121,10 +155,18 @@ Coverage includes zero-length reservations, offset aliases, retained PROT_NONE,
 SIGBUS code/address, kernel and recoverable copies, partial-page growth/shrink,
 O_TRUNC, WAIT32/WAIT64/private/event invalidation, retained-word wake identity,
 map/protect/unmap races, timeout/signal/wake competition and concurrent fork/exit. The regular `test-userspace`
-suite also runs these tests. Bootstrap VM tests exercise metadata/snapshot OOM,
+suite also runs these tests. The dedicated resize profile additionally forks
+a process with 32,769 aliases, truncates the shared object in the child and
+checks that both spaces lose access. Bootstrap VM tests exercise metadata/snapshot OOM,
 quota rollback, frame-pin retirement, sticky invalidation across regrowth,
-index cleanup and exact invalidation/shootdown accounting. Host RegionIndex tests
-cover ordering, gaps, overflow and deletion with the extended Region layout.
+index cleanup and exact invalidation/shootdown accounting. Account tests hold
+96 distinct UIDs and check rollback and last-reference reclamation. The SysV
+userspace suite exercises 80 attachments to one segment through fork, partial
+unmap rejection, exit and final segment retirement, and 75 concurrent segments
+across five UIDs. The named-object suite holds 75 simultaneous semaphore
+mappings across names created by five UIDs, checks the exact name boundaries
+and reads a name ending immediately before an inaccessible page. Host
+RegionIndex tests cover ordering, gaps, overflow and deletion with the extended Region layout.
 
 `make benchmark-shared-resize` measures resident kernel copies, mapping/first-fault/
 unmap and live shrink/regrow across 1/16/256 pages and 1/2/4 spaces. It runs two

@@ -18,8 +18,10 @@ constexpr unsigned file_type(uint16_t mode) {
     }
 }
 
-constexpr unsigned group_limit = 1024;
-constexpr uint64_t directory_limit = 16 * 1024 * 1024;
+namespace detail {
+void* allocate(size_t bytes, size_t alignment);
+void deallocate(void*);
+}
 
 struct Group {
     uint32_t block_bitmap, inode_bitmap, table, prefix_end;
@@ -29,16 +31,27 @@ struct Group {
  * legacy exclusive mutator). No bitmap bits, quota or persistent claims are
  * reserved. Collisions and low-space fallback may evict a hint at any time. */
 struct AllocationWindows {
+    uint32_t hint = 0; ///< Advisory starting bit for the next allocation.
     struct Window {
         uint32_t inode = 0, first = 0, next = 0, end = 0;
     } slots[8]{};
 };
 
 struct Workspace {
-    Group groups[group_limit];
+    Workspace() = default;
+    ~Workspace();
+    Workspace(const Workspace&) = delete;
+    Workspace& operator=(const Workspace&) = delete;
+
+    /// Resize after validating the superblock. No published volume may borrow it.
+    bool prepare_geometry(unsigned groups);
+    /// Only writable mounts need locality state.
+    bool prepare_reservations(unsigned groups);
+
+    Group* groups = nullptr;
     uint64_t validated
         [64]{}; ///< Committed-directory proofs; structural edits invalidate only their directory.
-    AllocationWindows reservations[group_limit]; ///< Shared across operation-local sessions.
+    AllocationWindows* reservations = nullptr; ///< Protected by each group's lease.
     uint8_t scratch[4096]; // Open-time only; ordinary concurrent reads use local scratch.
 };
 
@@ -103,8 +116,18 @@ public:
         return blocks * block_bytes_;
     }
 
+    /// Directory sizes occupy a single 32-bit inode field, in whole blocks.
+    uint64_t max_directory_size() const {
+        const auto file_size = max_file_size();
+        const auto encoded = uint64_t(UINT32_MAX) & ~(uint64_t(block_bytes_) - 1);
+        return file_size < encoded ? file_size : encoded;
+    }
+
     uint32_t blocks() const { return blocks_; }
     uint32_t inodes() const { return inodes_; }
+    unsigned descriptor_blocks() const {
+        return (uint64_t(group_count_) * 32 + block_bytes_ - 1) / block_bytes_;
+    }
 
 private:
     friend class Mutator;

@@ -7,14 +7,21 @@ namespace kernel::pci {
 // Partial preparation retains nodes but never publishes ready().
 class ResourcePlan {
 public:
-    static constexpr size_t capacity = 4096, max_exclusions = 2048;
+    ~ResourcePlan() {
+        for (size_t i = 0; i < used_; ++i) {
+            entries_[i]->~Entry();
+            memory::deallocate(entries_[i]);
+        }
+    }
     bool initialize(const acpi::NamespaceRoots&, const Inventory&, Config,
                     const device::Resource* exclusions, size_t count);
     bool claim_device(size_t function, device::SpaceKind, device::Range, uint64_t owner,
                       device::ResourceToken&);
-    bool enclosing(device::Space, device::Range, uint16_t bridge, device::ResourceToken&,
-                   uint16_t root = UINT16_MAX) const;
-    bool conflicts(device::Space, device::Range, uint16_t bridge) const;
+    bool enclosing(device::Space, device::Range, size_t bridge, device::ResourceToken&,
+                   size_t root = SIZE_MAX) const;
+    /// Verify contiguous, same-owner register claims made during controller retirement.
+    bool owns_memory(uint64_t owner, device::Range) const;
+    bool conflicts(device::Space, device::Range, size_t bridge) const;
 
     bool inspect(device::ResourceToken token, device::Resource& out) const {
         return registry_.inspect(token, out);
@@ -38,22 +45,22 @@ private:
         device::ResourceNode node;
         device::ResourceToken token;
         device::Resource resource;
-        uint16_t bridge, root;
+        size_t bridge, root;
     };
 
     device::ResourceRegistry registry_;
-    Entry entries_[capacity]{};
-    device::Resource exclusions_[max_exclusions]{};
+    OwnedArray<Entry*> entries_; // Registry tokens retain stable node addresses.
+    OwnedArray<device::Resource> exclusions_;
     size_t used_ = 0, excluded_ = 0;
     const Inventory* inventory_ = nullptr;
     bool ready_ = false;
     uint32_t failed_bridge_ = UINT32_MAX;
-    bool claim(device::Space, device::Range, device::ClaimKind, uint64_t, uint16_t,
-               device::ResourceToken parent = {}, uint16_t root = UINT16_MAX);
+    bool claim(device::Space, device::Range, device::ClaimKind, uint64_t, size_t,
+               device::ResourceToken parent = {}, size_t root = SIZE_MAX);
     bool exclude(device::Space, device::Range);
     bool publish_exclusions();
-    uint16_t roots_[Inventory::capacity]{};
-    bool bridge_windows(Config, const Function&, uint16_t, uint16_t root);
+    OwnedArray<size_t> roots_;
+    bool bridge_windows(Config, const Function&, size_t, size_t root);
 };
 
 ResourcePlan& platform_resources();
@@ -61,4 +68,13 @@ bool prepare_platform_resources(Config);
 enum class ResourceRefusal { none, unavailable, ownership, routing };
 bool reserve_platform_resource(size_t function, device::SpaceKind, device::Range, uint64_t owner,
                                device::ResourceToken&, ResourceRefusal* = nullptr);
+/// Size an exclusively owned, drained endpoint after its stop protocol. Its
+/// register prefix must already be claimed. Restore decoding only after all
+/// assigned BARs are reserved; return the full size of the selected memory BAR.
+bool measure_stopped_bar(size_t function, Config, unsigned bar, size_t prefix_bytes,
+                         size_t& bytes);
+
+/// Reserve all assigned apertures of a contained endpoint with no runtime driver.
+bool claim_stopped_bars(size_t function, Config);
+
 }

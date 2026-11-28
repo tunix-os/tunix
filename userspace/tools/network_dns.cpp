@@ -1,3 +1,4 @@
+#include "network_inventory.hpp"
 #include <tunix/network_management.h>
 #include <tunix/dns_text.hpp>
 #include <netdb.h>
@@ -146,7 +147,8 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
     m.version = TUNIX_NET_VERSION;
     m.size = sizeof(m);
     m.operation = TU_NET_SNAPSHOT;
-    if (tunix_network_management(fd, &m))
+    network_admin::Records links;
+    if (!network_admin::inventory(fd, m, links, TU_NET_LINK))
         return false;
     uint64_t id = 0;
     bool numeric = *device != 0;
@@ -157,8 +159,7 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
         }
         id = id * 10 + unsigned(*digit - '0');
     }
-    for (unsigned i = 0; i < m.count; ++i) {
-        const auto& link = m.records[i];
+    for (const auto& link : links) {
         if (link.kind == TU_NET_LINK && ((numeric && id == link.interface_id) ||
                                          (!strncmp(link.name, device, sizeof(link.name)) &&
                                           strlen(device) < sizeof(link.name)))) {

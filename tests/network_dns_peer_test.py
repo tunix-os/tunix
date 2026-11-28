@@ -40,7 +40,7 @@ def answer(query, index, tcp):
         return struct.pack('!6H', identity, 0x8001, 0, 0, 0, 0)
     if name == 'failover.example' and index == 0:
         return header(5)
-    if name in ('tc.example', 'eof.example') and not tcp and index == 0:
+    if name in ('tc.example', 'eof.example', 'large.example') and not tcp and index == 0:
         return header(truncate=True)
     if name == 'referral.example' and index == 0:
         rr = b'\xc0\x0c' + struct.pack('!HHIH', 2, 1, 30, 12) + b'\x02ns\x07example\0'
@@ -53,7 +53,11 @@ def answer(query, index, tcp):
         return header(count=2) + address + alias
     if name == 'nx.example':
         return header(3)
-    return header(count=1) + b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 5, 4) + bytes((192, 0, 2, 42))
+    address = b'\xc0\x0c' + struct.pack('!HHIH', 1, 1, 5, 4) + bytes((192, 0, 2, 42))
+    if name == 'large.example' and tcp:
+        text = b'\0' + struct.pack('!HHIH', 16, 1, 1, 1) + b'\0'
+        return header(count=1001) + address + text * 1000
+    return header(count=1) + address
 
 class UDP(socketserver.BaseRequestHandler):
     def handle(self):
@@ -111,6 +115,7 @@ try:
             thread.start(); threads.append(thread)
     subprocess.run([sys.argv[1], *map(str, ports)], check=True, timeout=15)
     assert ('tc.example', 0, True, 1) in queries
+    assert ('large.example', 0, True, 1) in queries
     assert ('edns.example', 0, False, 0) in queries
     assert ('failover.example', 1, False, 1) in queries
     assert ('eof.example', 1, False, 1) in queries

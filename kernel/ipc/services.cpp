@@ -1,86 +1,27 @@
 #include <kernel/ipc.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/ipc_name.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 #include <tunix/service.h>
 
 namespace kernel::ipc {
 namespace {
-constexpr unsigned names = 16, maximum_pending = 16;
+// An ordinary caller cannot exhaust the metadata pool used for signed
+// provider publication and replacement. Both pools account allocated bytes.
+SocketMemoryBudget private_discovery_memory, controlled_discovery_memory;
 
-struct Budget {
-    uint32_t uid = 0;
-    unsigned scopes = 0, listeners = 0;
-};
-
-SpinLock budget_lock;
-Budget budgets[64];
-unsigned scope_count, listener_count;
-// Each controlled instance has a publication and one named listener. Reserve
-// another generation per role while supervised directories still pin old scopes.
-struct ControlledUsage { unsigned scopes, listeners; };
-ControlledUsage controlled[service_image::role_count + 1]{};
-
-bool charge(uint32_t uid, bool scope, service_image::Role role = service_image::Role::none) {
-    LockedIrq guard(budget_lock);
-    if (role != service_image::Role::none) {
-        auto& usage = controlled[unsigned(role)];
-        auto& used = scope ? usage.scopes : usage.listeners;
-        if (used >= 2 * service_policy::lookup(role)->instances)
-            return false;
-        ++used;
-        return true;
-    }
-    auto& total = scope ? scope_count : listener_count;
-    if (total == (scope ? 16u : 64u))
-        return false;
-    Budget* empty = nullptr;
-    for (auto& budget : budgets) {
-        if ((budget.scopes || budget.listeners) && budget.uid == uid) {
-            auto& count = scope ? budget.scopes : budget.listeners;
-            if (count == (scope ? 4u : 16u))
-                return false;
-            ++count;
-            ++total;
-            return true;
-        }
-        if (!budget.scopes && !budget.listeners)
-            empty = &budget;
-    }
-    if (!empty)
-        return false;
-    *empty = {uid, scope ? 1u : 0u, scope ? 0u : 1u};
-    ++total;
-    return true;
+SocketMemoryBudget& discovery_memory(service_image::Role role) {
+    return role == service_image::Role::none ? private_discovery_memory
+                                            : controlled_discovery_memory;
 }
-
-void uncharge(uint32_t uid, bool scope, service_image::Role role = service_image::Role::none) {
-    LockedIrq guard(budget_lock);
-    if (role != service_image::Role::none) {
-        auto& usage = controlled[unsigned(role)];
-        auto& used = scope ? usage.scopes : usage.listeners;
-        if (!used)
-            debug::panic("ipc", "missing supervised charge");
-        --used;
-        return;
-    }
-    for (auto& budget : budgets)
-        if ((budget.scopes || budget.listeners) && budget.uid == uid) {
-            --(scope ? budget.scopes : budget.listeners);
-            --(scope ? scope_count : listener_count);
-            return;
-        }
-    debug::panic("ipc", "missing service charge");
-}
-
-struct Listener;
 
 struct Scope {
     unsigned references = 1;
     uint32_t uid;
     SpinLock lock;
-    Listener* entries[names]{}; // Weak references, protected through removal.
+    IpcNames names; // Weak references, protected through removal.
     // Only the controlled-launch factory sets this immutable publication owner.
     // No raw process pointer survives here; PID lookup must also match incarnation.
     int32_t publisher = 0;
@@ -107,11 +48,14 @@ struct Directory {
     uint64_t recipient_incarnation = 0, recipient_image = 0;
 };
 
+constexpr size_t directory_charge = sizeof(Directory) + sizeof(vfs::File);
+
 void release_directory(vfs::File& file) {
     auto* directory = static_cast<Directory*>(file.context);
     vfs::put(directory->current);
     directory->~Directory();
     memory::deallocate(directory);
+    controlled_discovery_memory.uncharge(directory_charge);
 }
 
 vfs::File* current_scope(Directory& directory) {
@@ -143,29 +87,32 @@ bool publisher_live(const Scope& scope) {
 struct Listener {
     unsigned references = 1;
     Scope* scope;
-    uint32_t uid;
-    char name[64]{};
+    IpcName name;
+    IpcNames::Key key;
     tunix_ucred identity;
     tunix_login_peer login;
     TransportKind kind;
     SpinLock lock;
-    bool closed = false, accepting = false;
-    unsigned head = 0, count = 0, backlog;
-    vfs::File* pending[maximum_pending]{};
+    bool published = false, closed = false, accepting = false;
+    unsigned count = 0, backlog;
+    vfs::File* pending = nullptr;
+    vfs::File** tail = &pending;
     thread::WaitQueue changed;
     PollSource events;
 };
 
 void put(Scope& scope) {
     if (!__atomic_sub_fetch(&scope.references, 1u, __ATOMIC_ACQ_REL)) {
-        uncharge(scope.uid, true, scope.role);
+        const auto files = scope.role == service_image::Role::none ? 1 : 2;
+        discovery_memory(scope.role).uncharge(sizeof(Scope) + files * sizeof(vfs::File));
         memory::deallocate(&scope);
     }
 }
 
 void put(Listener& listener) {
     if (!__atomic_sub_fetch(&listener.references, 1u, __ATOMIC_ACQ_REL)) {
-        uncharge(listener.uid, false, listener.scope->role);
+        discovery_memory(listener.scope->role)
+            .uncharge(sizeof(Listener) + listener.name.length + 1 + sizeof(vfs::File));
         put(*listener.scope);
         memory::deallocate(&listener);
     }
@@ -176,27 +123,12 @@ void notify(Listener& listener) {
     listener.events.notify();
 }
 
-bool equal(const char* a, const char* b) {
-    for (unsigned i = 0; i < 64; ++i) {
-        if (a[i] != b[i])
-            return false;
-        if (!a[i])
-            return true;
+bool matches(const char* name, const char* endpoint) {
+    while (*name && *name == *endpoint) {
+        ++name;
+        ++endpoint;
     }
-    return false;
-}
-
-long name_from(uintptr_t address, char (&name)[64]) {
-    auto& space = *user::current_task()->process->space;
-    for (unsigned i = 0; i < sizeof(name); ++i) {
-        if (address > UINTPTR_MAX - i || !user::copy_from(space, &name[i], address + i, 1))
-            return -TU_EFAULT;
-        if (!name[i])
-            return i ? 0 : -TU_EINVAL;
-        if (name[i] == '/')
-            return -TU_EINVAL;
-    }
-    return -TU_ENAMETOOLONG;
+    return *name == *endpoint;
 }
 
 void release_scope(vfs::File& file) {
@@ -208,23 +140,24 @@ void release_listener(vfs::File& file) {
     // Remove the weak name before dropping the listener's base reference.
     {
         LockedIrq guard(listener.scope->lock);
-        for (auto& entry : listener.scope->entries)
-            if (entry == &listener)
-                entry = nullptr;
+        if (listener.published)
+            listener.scope->names.remove(listener.name, listener.key);
     }
-    vfs::File* pending[maximum_pending];
-    unsigned count;
+    vfs::File* pending;
     {
         LockedIrq guard(listener.lock);
         listener.closed = true;
-        count = listener.count;
-        for (unsigned i = 0; i < count; ++i)
-            pending[i] = listener.pending[(listener.head + i) % maximum_pending];
+        pending = listener.pending;
+        listener.pending = nullptr;
+        listener.tail = &listener.pending;
         listener.count = 0;
     }
     notify(listener);
-    for (unsigned i = 0; i < count; ++i)
-        vfs::put(pending[i]);
+    while (pending) {
+        auto* next = transport_pending_link(*pending);
+        vfs::put(pending);
+        pending = next;
+    }
     put(listener);
 }
 
@@ -260,6 +193,22 @@ vfs::File* make_file(const vfs::Operations& operations, void* context, unsigned 
     file->context = context;
     file->flags = TU_O_RDWR | (flags & TU_O_NONBLOCK);
     return file;
+}
+
+long make_directory(const vfs::Operations& operations, vfs::File*& file) {
+    file = nullptr;
+    if (!controlled_discovery_memory.charge(directory_charge))
+        return -TU_ENFILE;
+    auto* storage = memory::allocate(sizeof(Directory), alignof(Directory));
+    if (storage)
+        file = make_file(operations, storage, 0);
+    if (!file) {
+        memory::deallocate(storage);
+        controlled_discovery_memory.uncharge(directory_charge);
+        return -TU_ENOMEM;
+    }
+    new (storage) Directory{};
+    return 0;
 }
 
 long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
@@ -320,12 +269,14 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
         return -TU_EPERM;
     }
     const auto uid = user::credentials(p).user.real;
-    if (!charge(uid, true, role)) {
+    constexpr size_t charged = sizeof(Scope) + 2 * sizeof(vfs::File);
+    auto& memory_budget = discovery_memory(role);
+    if (!memory_budget.charge(charged)) {
         return -TU_ENFILE;
     }
     auto* storage = memory::allocate(sizeof(Scope), alignof(Scope));
     if (!storage) {
-        uncharge(uid, true, role);
+        memory_budget.uncharge(charged);
         return -TU_ENOMEM;
     }
     auto& scope = *new (storage) Scope{};
@@ -348,18 +299,15 @@ long create_service_scope(user::Process& p, vfs::File*& publication, vfs::File*&
         publication = nullptr;
         return -TU_ENOMEM;
     }
-    auto* directory_storage = memory::allocate(sizeof(Directory), alignof(Directory));
-    auto* file =
-        directory_storage ? make_file(directory_operations, directory_storage, 0) : nullptr;
-    if (!file) {
-        memory::deallocate(directory_storage);
+    vfs::File* file;
+    if (const auto error = make_directory(directory_operations, file)) {
         vfs::put(connection);
         vfs::put(publication);
         publication = connection = nullptr;
-        return -TU_ENOMEM;
+        return error;
     }
     auto& supervisor = *user::current_task()->process;
-    auto* directory = new (directory_storage) Directory{};
+    auto* directory = static_cast<Directory*>(file->context);
     directory->current = connection;
     directory->supervisor = supervisor.pid;
     directory->incarnation = supervisor.incarnation;
@@ -398,13 +346,13 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
         vfs::put(snapshot); vfs::put(source);
         return -TU_ECONNREFUSED;
     }
-    auto* storage = memory::allocate(sizeof(Directory), alignof(Directory));
-    auto* file = storage ? make_file(delegation_operations, storage, 0) : nullptr;
-    if (!file) {
-        memory::deallocate(storage); vfs::put(snapshot); vfs::put(source);
-        return -TU_ENOMEM;
+    vfs::File* file;
+    if (const auto error = make_directory(delegation_operations, file)) {
+        vfs::put(snapshot);
+        vfs::put(source);
+        return error;
     }
-    auto* directory = new (storage) Directory{};
+    auto* directory = static_cast<Directory*>(file->context);
     directory->current = snapshot;
     directory->device = original.device;
     if (device) *device = original.device;
@@ -575,11 +523,12 @@ long service_scope(unsigned flags) {
         return -TU_EINVAL;
     auto& process = *user::current_task()->process;
     const auto uid = user::credentials(process).user.real;
-    if (!charge(uid, true))
+    constexpr size_t charged = sizeof(Scope) + sizeof(vfs::File);
+    if (!private_discovery_memory.charge(charged))
         return -TU_ENFILE;
     auto* storage = memory::allocate(sizeof(Scope), alignof(Scope));
     if (!storage) {
-        uncharge(uid, true);
+        private_discovery_memory.uncharge(charged);
         return -TU_ENOMEM;
     }
     auto& scope = *new (storage) Scope{};
@@ -597,46 +546,50 @@ long service_scope(unsigned flags) {
 long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned backlog) {
     const unsigned flags = type & (TU_O_NONBLOCK | TU_O_CLOEXEC);
     type &= ~(TU_O_NONBLOCK | TU_O_CLOEXEC);
-    if ((type != TU_SOCK_STREAM && type != TU_SOCK_SEQPACKET) || !backlog ||
-        backlog > maximum_pending)
+    if ((type != TU_SOCK_STREAM && type != TU_SOCK_SEQPACKET) || !backlog)
         return -TU_EINVAL;
-    char name[64];
-    auto error = name_from(address, name);
-    if (error)
-        return error;
+    char name[ipc_name_bytes];
+    auto& process = *user::current_task()->process;
+    const auto length = read_ipc_name<false>(*process.space, address, name);
+    if (length < 0)
+        return length;
+    const auto key = IpcNames::key(name, size_t(length));
     vfs::File* scope_file;
-    error = get_scope(descriptor, TU_RIGHT_WRITE, scope_file);
+    const auto error = get_scope(descriptor, TU_RIGHT_WRITE, scope_file);
     if (error)
         return error;
     auto& scope = *static_cast<Scope*>(scope_file->context);
-    if (scope.publisher && !equal(name, scope.endpoint)) {
+    if (scope.publisher && !matches(name, scope.endpoint)) {
         vfs::put(scope_file);
         return -TU_EPERM; // The compiled private launch endpoint, not a global name grant.
     }
-    auto& process = *user::current_task()->process;
-    const auto credentials = user::credentials(process);
-    const auto uid = credentials.user.real;
-    if (!charge(uid, false, scope.role)) {
+    const size_t bytes = sizeof(Listener) + size_t(length) + 1;
+    const size_t charged = bytes + sizeof(vfs::File);
+    auto& budget = discovery_memory(scope.role);
+    if (!budget.charge(charged)) {
         vfs::put(scope_file);
         return -TU_ENFILE;
     }
-    auto* storage = memory::allocate(sizeof(Listener), alignof(Listener));
+    auto* storage = memory::allocate(bytes, alignof(Listener));
     if (!storage) {
-        uncharge(uid, false, scope.role);
+        budget.uncharge(charged);
         vfs::put(scope_file);
         return -TU_ENOMEM;
     }
     auto& listener = *new (storage) Listener{};
     listener.scope = &scope;
     __atomic_add_fetch(&scope.references, 1u, __ATOMIC_RELAXED);
-    listener.uid = uid;
+    auto* text = reinterpret_cast<char*>(&listener + 1);
+    __builtin_memcpy(text, name, size_t(length) + 1);
+    listener.name.text = text;
+    listener.name.length = size_t(length);
+    listener.name.owner = &listener;
+    listener.key = key;
     user::login_peer_snapshot(process, listener.login);
     listener.identity = {int32_t(process.pid), listener.login.uid,
                          listener.login.gid};
     listener.kind = type == TU_SOCK_STREAM ? TransportKind::stream : TransportKind::packet;
-    listener.backlog = backlog;
-    for (unsigned i = 0; (listener.name[i] = name[i]); ++i) {
-    }
+    listener.backlog = listen_backlog(backlog);
     auto* file = make_file(scope.publisher ? service_listener_operations : listener_operations,
                            &listener, flags);
     if (!file) {
@@ -659,20 +612,13 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
                 return false;
             auto& listener = *publish.listener;
             LockedIrq guard(listener.scope->lock);
-            Listener** free = nullptr;
-            for (auto& entry : listener.scope->entries) {
-                if (entry && equal(entry->name, listener.name)) {
-                    publish.result = -TU_EADDRINUSE;
-                    return false;
-                }
-                if (!entry && !free)
-                    free = &entry;
-            }
-            if (!free) {
-                publish.result = -TU_ENOSPC;
+            auto& names = listener.scope->names;
+            if (names.find(listener.key, listener.name.text, listener.name.length)) {
+                publish.result = -TU_EADDRINUSE;
                 return false;
             }
-            *free = &listener;
+            names.insert(listener.name, listener.key);
+            listener.published = true;
             publish.result = descriptors[0];
             return true;
         },
@@ -712,10 +658,13 @@ void retire_account_scope(user::Process& p) {
 long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
         return -TU_EINVAL;
-    char name[64];
-    auto error = name_from(address, name);
-    if (error)
-        return error;
+    char name[ipc_name_bytes];
+    auto& process = *user::current_task()->process;
+    const auto length = read_ipc_name<false>(*process.space, address, name);
+    if (length < 0)
+        return length;
+    const auto key = IpcNames::key(name, size_t(length));
+    long error = 0;
     vfs::File* scope_file;
     tunix_service_peer delegated{};
     if (descriptor == TU_CAP_PROFILE_SCOPE) {
@@ -762,17 +711,13 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     Listener* listener = nullptr;
     {
         LockedIrq guard(scope.lock);
-        for (auto* entry : scope.entries)
-            if (entry && equal(entry->name, name)) {
-                listener = entry;
-                __atomic_add_fetch(&listener->references, 1u, __ATOMIC_RELAXED);
-                break;
-            }
+        listener = static_cast<Listener*>(scope.names.find(key, name, size_t(length)));
+        if (listener)
+            __atomic_add_fetch(&listener->references, 1u, __ATOMIC_RELAXED);
     }
     vfs::put(scope_file);
     if (!listener)
         return -TU_ENOENT;
-    auto& process = *user::current_task()->process;
     long result;
     for (;;) {
         {
@@ -833,8 +778,8 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
                     enqueue.result = -TU_EAGAIN;
                     return false;
                 }
-                listener.pending[(listener.head + listener.count) % maximum_pending] =
-                    enqueue.server;
+                *listener.tail = enqueue.server;
+                listener.tail = &transport_pending_link(*enqueue.server);
                 ++listener.count;
                 enqueue.server = nullptr; // Pending queue takes the factory reference.
                 enqueue.result = descriptors[0];
@@ -893,7 +838,7 @@ long service_accept(int descriptor, unsigned flags) {
         {
             LockedIrq guard(listener.lock);
             if (!listener.closed)
-                endpoint = listener.pending[listener.head];
+                endpoint = listener.pending;
         }
         result = -TU_ECONNREFUSED;
         if (endpoint) {
@@ -903,8 +848,11 @@ long service_accept(int descriptor, unsigned flags) {
             {
                 LockedIrq guard(listener.lock);
                 if (result >= 0) {
-                    listener.pending[listener.head] = nullptr;
-                    listener.head = (listener.head + 1) % maximum_pending;
+                    auto& next = transport_pending_link(*endpoint);
+                    listener.pending = next;
+                    next = nullptr;
+                    if (!listener.pending)
+                        listener.tail = &listener.pending;
                     --listener.count;
                 }
                 listener.accepting = false;

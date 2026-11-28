@@ -100,7 +100,9 @@ busy home CPUs, and available same-LLC idle physical cores. These are
 observations at notification. Another worker can occupy a candidate before
 dispatch. Unknown cache or SMT topology supplies no candidate.
 
-Per-CPU rows also report dispatches and remote reschedule IPIs. The latest
+The profiling image allocates one row per discovered CPU before AP startup.
+The QEMU fixture follows a directory of guest physical pages, so the rows can
+span noncontiguous RAM. Per-CPU rows also report dispatches and remote reschedule IPIs. The latest
 256 input trace records per CPU retain an opaque report sequence,
 timestamps and the current worker's last notification and dispatch. The input
 owner stamps the sequence into its private terminal-ring record. For echoed

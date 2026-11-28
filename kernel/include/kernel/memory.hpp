@@ -12,7 +12,6 @@ constexpr uint64_t page_size = 4096;
 constexpr uint64_t physical_limit = 1ull << 30;     // Bootstrap window only.
 constexpr uint64_t boot_address_limit = 1ull << 32; // Multiboot2 i386 handoff.
 constexpr uintptr_t framebuffer_base = 0xffffe00000000000ull;
-constexpr uint64_t framebuffer_limit = 64ull << 20;
 constexpr uintptr_t kernel_base = 0xffffffff80000000ull;
 constexpr uintptr_t direct_base = 0xffff800000000000ull;
 constexpr uint64_t direct_capacity = 1ull << 46; // 64 TiB, four-level layout.

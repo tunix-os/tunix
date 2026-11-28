@@ -1,16 +1,23 @@
 #include <kernel/dmar_handoff.hpp>
 #include "pci_inventory.hpp"
 
-namespace kernel::platform::azw_n100 {
+namespace kernel::iommu::dmar {
 bool matches_inventory(const pci::Inventory& inventory) {
-    if (inventory.count != sizeof(devices) / sizeof(devices[0]))
+    if (!inventory.count || inventory.count > inventory.functions.size)
         return false;
-    bool seen[20]{};
+    bool gpu = false;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto* d = profile(inventory.functions[i]);
-        if (!d || seen[d - devices])
+        if (!d)
             return false;
-        seen[d - devices] = true;
+        if (d->kind == Kind::graphics) {
+            if (gpu)
+                return false;
+            gpu = true;
+        }
+        for (size_t j = 0; j < i; ++j)
+            if (inventory.functions[j].address == inventory.functions[i].address)
+                return false;
     }
     return true;
 }

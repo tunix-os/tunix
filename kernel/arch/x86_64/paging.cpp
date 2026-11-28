@@ -64,24 +64,8 @@ uint64_t domain_mask(uintptr_t va, size_t bytes = 1) {
     return mask;
 }
 
-// The pinned CPU slot owns unpublished table frames and deferred retirement.
-// Recycling retired frames must follow a completed acknowledged shootdown.
-struct alignas(64) VmBatch {
-    unsigned depth = 0;
-    uint64_t domains = 0;
-    uint64_t prepared[3]{};
-    size_t prepared_count = 0;
-    uintptr_t addresses[32]{};
-    uint64_t retired[128]{};
-    size_t count = 0, retired_count = 0;
-    bool full = false;
-    bool preemptible = false;
-};
-
-VmBatch batches[kernel::x86::max_cpus];
-
 VmBatch& batch() {
-    return batches[kernel::x86::current_cpu().id.value];
+    return kernel::x86::current_cpu().vm_batch;
 }
 
 void unlock_vm() {
@@ -238,7 +222,13 @@ struct ExtentFrame {
     }
 };
 
-uint64_t device_used[64]{}; // 16 MiB reservation persists through shootdown completion.
+// Like managed RAM, device reservations survive VM lock drops during
+// page-table construction and invalidation. Nodes precede the general heap.
+struct DeviceExtent : kernel::user::Region {
+    uint64_t metadata_frame = 0;
+    bool published = false;
+};
+kernel::user::RegionIndex device_extents;
 #if TUNIX_SELF_TESTS
 size_t frame_budget = SIZE_MAX; // Boot self-test injects deterministic OOM.
 #endif
@@ -895,28 +885,27 @@ bool map_mmio(VirtualAddress va, PhysicalAddress pa, size_t count) {
 // rollback or unmap has invalidated every CPU's cached translation.
 static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmware,
                                   FirmwareAccess access = FirmwareAccess::read_write) {
-    if (!allocation_context())
-        return {};
-    VmGuard transaction(domain_mask(device_mapping_base));
     constexpr auto end = mapping_end - page_size; // Private firmware scratch page.
-    if (!writable_context() || !count || count > (end - device_mapping_base) / page_size ||
-        pa.value >= physical_end || count > (physical_end - pa.value) / page_size)
+    if (!allocation_context() || !count || pa.value % page_size ||
+        count > (end - device_mapping_base) / page_size || pa.value >= physical_end ||
+        count > (physical_end - pa.value) / page_size)
         return {};
-    size_t run = 0;
-    uintptr_t base = 0;
-    for (auto va = device_mapping_base; va < end; va += page_size) {
-        const auto page = (va - device_mapping_base) / page_size;
-        run = (device_used[page / 64] & (1ull << (page % 64))) ? 0 : run + 1;
-        if (run == count) {
-            base = va - (count - 1) * page_size;
-            break;
-        }
-    }
+    ExtentFrame metadata{take_frame()};
+    if (!metadata.frame)
+        return {};
+    auto& extent = *new (physical_pointer({metadata.frame})) DeviceExtent{};
+    VmGuard transaction(domain_mask(device_mapping_base));
+    if (!writable_context())
+        return {};
+    const auto bytes = count * page_size;
+    const auto base = device_extents.find_gap(device_mapping_base, end, bytes);
     if (!base)
         return {};
-    const auto start = (base - device_mapping_base) / page_size;
-    for (size_t i = start; i < start + count; ++i)
-        device_used[i / 64] |= 1ull << (i % 64);
+    extent.begin = base;
+    extent.end = base + bytes;
+    extent.metadata_frame = metadata.frame;
+    if (!device_extents.insert(extent))
+        kernel::debug::panic("mm", "overlapping device reservation");
     size_t done = 0;
     for (; done < count; ++done) {
         const auto physical = pa.value + done * page_size;
@@ -950,13 +939,16 @@ static DeviceMapping map_borrowed(PhysicalAddress pa, size_t count, bool firmwar
                     flags | owned | (done == 0 ? first : 0) | (done + 1 == count ? last : 0)))
             break;
     }
-    if (done == count)
+    if (done == count) {
+        extent.published = true;
+        metadata.frame = 0; // The registry owns it until unmap completes.
         return {reinterpret_cast<void*>(base), count};
+    }
     while (done)
         remove(base + --done * page_size);
     sync_batch();
-    for (size_t i = start; i < start + count; ++i)
-        device_used[i / 64] &= ~(1ull << (i % 64));
+    if (device_extents.remove(base) != &extent)
+        kernel::debug::panic("mm", "lost incomplete device reservation");
     return {};
 }
 
@@ -978,6 +970,10 @@ bool unmap_device(DeviceMapping mapping) {
     if (!writable_context() || base < device_mapping_base || base >= end || base % page_size ||
         !mapping.count || mapping.count > (end - base) / page_size)
         return false;
+    auto* extent = static_cast<DeviceExtent*>(device_extents.find(base));
+    if (!extent || extent->begin != base || extent->end != base + mapping.count * page_size ||
+        !extent->published)
+        return false;
     for (size_t i = 0; i < mapping.count; ++i) {
         unsigned shift;
         const auto* entry = find(base + i * page_size, shift);
@@ -985,12 +981,14 @@ bool unmap_device(DeviceMapping mapping) {
             bool(*entry & last) != (i + 1 == mapping.count))
             return false;
     }
+    extent->published = false; // Exclude duplicate retirement across lock drops.
     for (size_t i = 0; i < mapping.count; ++i)
         remove(base + i * page_size);
     sync_batch();
-    const auto start = (base - device_mapping_base) / page_size;
-    for (size_t i = start; i < start + mapping.count; ++i)
-        device_used[i / 64] &= ~(1ull << (i % 64));
+    if (device_extents.remove(base) != extent)
+        kernel::debug::panic("mm", "lost device reservation");
+    const auto metadata = extent->metadata_frame;
+    transaction.outside([&]() { release_frame(metadata); });
     return true;
 }
 

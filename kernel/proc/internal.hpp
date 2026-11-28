@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/thread.hpp>
+#include <kernel/cpu_bitmap.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/process.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -73,7 +74,8 @@ struct Thread {
     } shared;
 
     unsigned shared_domain = 0;
-    bool shared_lease = false, shared_mobile = false;
+    bool shared_lease = false;
+    Thread *mobile_prev = nullptr, *mobile_next = nullptr; // Under owning shared-domain lock.
     uint64_t shared_after = 0;
     sched::PeerCursor shared_peers;
 #endif
@@ -111,8 +113,8 @@ struct Thread {
     unsigned references = 2; // Creator and execution lifetime.
     SpinLock lock;
     x86::CpuId cpu{};
-    uint64_t affinity = 1; // Effective scheduler mask.
-    uint64_t affinity_restore = 0; // Requested mask while a BSP control scope is active.
+    x86::CpuBitmap affinity{1}; // Effective scheduler mask.
+    x86::CpuBitmap affinity_restore; // Requested mask while a BSP control scope is active.
     unsigned bsp_scopes = 0; // Owner-thread nesting; all fields protected by lock.
     unsigned migration_pins = 0;
 
@@ -187,7 +189,7 @@ public:
     Thread* steal(unsigned cpu) {
         Thread* previous = nullptr;
         for (auto* t = head_; t; previous = t, t = t->next) {
-            if (!(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) & (1ull << cpu)) ||
+            if (!t->affinity.contains(cpu) ||
                 __atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
                 continue;
             if (previous)

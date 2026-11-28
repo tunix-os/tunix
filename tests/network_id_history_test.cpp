@@ -4,13 +4,14 @@
 using namespace network::internet;
 
 int main() {
-    IdHistory<2> history;
+    IdHistory history;
     uint16_t id = 999;
     assert(!history.admit(1, 1));
     assert(!history.recovery_fenced(0));
     assert(!history.initialize(0, 3));
     assert(history.initialize(1, 2));
     assert(!history.initialize(0, 1));
+    assert(history.reserve_available(2));
     auto* first = history.admit(1, 0x0a000001);
     assert(first && !history.acquire(*first, UINT64_MAX, id) && id == 999);
     assert(history.recovery_fenced(10));
@@ -31,6 +32,10 @@ int main() {
     auto* other_domain = history.admit(2, 0x0a000001);
     assert(other_domain && other_domain != first);
     assert(!history.admit(1, 0x0a000002));
+    assert(history.reserve_available(130));
+    for (unsigned i = 2; i <= 131; ++i)
+        assert(history.admit(1, 0x0a000000 + i));
+    assert(history.find(1, 0x0a000001) == first);
     DatagramIds foreign;
     assert(!history.acquire(foreign, ready, id));
     for (unsigned n = 2; n < 32768; ++n)
@@ -41,12 +46,12 @@ int main() {
     assert(!history.acquire(*first, ready + DatagramIds::lifetime - 1, id));
     assert(history.acquire(*first, ready + DatagramIds::lifetime, id) && id == 1);
     // A fresh provider cannot infer retirement from the absence of history.
-    IdHistory<1> restarted;
-    assert(restarted.initialize(1, 2));
+    IdHistory restarted;
+    assert(restarted.initialize(1, 2) && restarted.reserve_available(1));
     auto* restored = restarted.admit(1, 0x0a000001);
     assert(restored && !restarted.acquire(*restored, UINT64_MAX, id));
-    IdHistory<1> isolated;
-    assert(isolated.initialize(0, 1, 0));
+    IdHistory isolated;
+    assert(isolated.initialize(0, 1, 0) && isolated.reserve_available(1));
     auto* record = isolated.admit(1, 0x0a000001);
     assert(record && !isolated.acquire(*record, 100, id));
     assert(isolated.recovery_fenced(100) && isolated.acquire(*record, 100, id));

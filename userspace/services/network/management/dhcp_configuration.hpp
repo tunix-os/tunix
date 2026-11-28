@@ -11,13 +11,20 @@ inline bool dhcp_enabled(const Configuration& config, unsigned device) {
 
 /** Compose the static record set and current lease contributions. Check both
  * through the ordinary topology validator before any publication. */
-inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease (&leases)[2],
+inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease* leases,
                        unsigned devices, Configuration& out) {
-    tunix_net_message message{};
-    message.count = base.count;
-    memcpy(message.records, base.records, sizeof(base.records));
-    uint16_t mtu[2]{};
-    bool learned[64]{};
+    if ((devices && !leases) || base.records.count < uint64_t(devices) + 2)
+        return EINVAL;
+    configuration::Buffer<tunix_net_record> records;
+    configuration::Buffer<uint16_t> mtu;
+    if (!records.reserve(base.records.count) || !mtu.reserve(devices))
+        return ENOMEM;
+    for (const auto& record : base.records)
+        if (!records.append(record))
+            return ENOMEM;
+    for (unsigned i = 0; i < devices; ++i)
+        if (!mtu.append(0))
+            return ENOMEM;
     for (unsigned i = 0; i < devices; ++i) {
         const auto& lease = leases[i];
         if (!lease.address || !dhcp_enabled(base, i))
@@ -25,25 +32,17 @@ inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease (
         const auto& link = *base.link(i + 2);
         if (lease.mtu && lease.mtu <= link.mtu)
             mtu[i] = lease.mtu;
-        auto append = [&](const tunix_net_record& record) {
-            if (message.count == 64)
-                return false;
-            learned[message.count] = true;
-            message.records[message.count++] = record;
-            return true;
-        };
         tunix_net_record address{};
         address.kind = TU_NET_ADDRESS;
         address.interface_id = link.interface_id;
         address.attachment = link.attachment;
         address.address = lease.address;
         address.prefix = lease.prefix;
-        if (!append(address))
-            return ENOSPC;
+        if (!records.append(address))
+            return ENOMEM;
 
         auto route = [&](uint32_t network, unsigned prefix, uint32_t gateway, unsigned metric) {
-            for (unsigned n = 0; n < message.count; ++n) {
-                const auto& r = message.records[n];
+            for (const auto& r : records) {
                 if (r.kind == TU_NET_ROUTE && r.interface_id == link.interface_id &&
                     r.address == network && r.prefix == prefix && r.gateway == gateway)
                     return true;
@@ -56,21 +55,20 @@ inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease (
             value.prefix = prefix;
             value.gateway = gateway;
             value.metric = metric;
-            return append(value);
+            return records.append(value);
         };
         if (!route(lease.address & internet::prefix_mask(lease.prefix), lease.prefix, 0, 0))
-            return ENOSPC;
+            return ENOMEM;
         for (unsigned r = 0; r < lease.route_count; ++r) {
             const auto& v = lease.routes[r];
             if (!route(v.network, v.prefix, v.gateway, 1024 + r))
-                return ENOSPC;
+                return ENOMEM;
         }
     }
-    const auto error = Configuration::prepare(message, base, devices, out, mtu);
+    const auto error = Configuration::prepare(records.entries, records.count, base, devices, out, mtu.entries);
     if (!error)
-        for (unsigned i = 0; i < out.count; ++i)
-            if (learned[i])
-                out.records[i].flags = TUNIX_NET_LEARNED;
+        for (size_t i = base.records.count; i < out.records.count; ++i)
+            out.records[i].flags = TUNIX_NET_LEARNED;
     return error;
 }
 }

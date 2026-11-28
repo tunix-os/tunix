@@ -19,6 +19,7 @@
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/device_runtime.hpp>
+#include <kernel/pci_catalog.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
 #include <kernel/exec_policy.hpp>
@@ -108,7 +109,7 @@ struct alignas(64) Reaper {
     thread::WaitQueue events;
 };
 
-Reaper reapers[x86::max_cpus];
+OwnedArray<Reaper> reapers;
 SpinLock service_lock;
 service_instance::Ledger service_ledger;
 
@@ -272,9 +273,11 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
                          const service_policy::Launch* controlled_service = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
+    const unsigned online = smp::online_count();
+    const size_t words = online / 64 + bool(online % 64);
     task_resource::Ticket metadata;
     const auto denied = task_resource::reserve(metadata, task_resource::Kind::metadata,
-                                               task_resource::Origin::user, sizeof(Process));
+                                               task_resource::Origin::user, sizeof(Process) + (words - 1) * sizeof(uint64_t));
     if (denied != task_resource::Error::none) {
         if (error)
             *error = denied;
@@ -284,7 +287,13 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
     if (!p)
         return nullptr;
     p->charge = static_cast<task_resource::Ticket&&>(metadata);
-    p->allowed_cpus = parent ? parent->allowed_cpus : x86::cpu_bits(smp::online_count());
+    if (!p->allowed_cpus.configure(online)) {
+        destroy_process_storage(p);
+        return nullptr;
+    }
+    for (size_t word = 0; word < words; ++word)
+        p->allowed_cpus.store(word, parent ? parent->allowed_cpus[word] :
+                                             x86::cpu_bits(online - word * 64));
     const char* observed = controlled_service ? controlled_service->executable
                            : parent           ? parent->observed_name
                                               : "init";
@@ -473,8 +482,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     // The suspended task is not runnable yet. Inherit placement independently
     // of the process ceiling, so pinning a creator does not narrow its children's
     // authority to choose another permitted CPU later.
-    const auto affinity = source ? thread::affinity(*source->thread) : p.allowed_cpus;
-    if (!thread::set_affinity(*t, affinity & p.allowed_cpus)) {
+    if (!thread::inherit_affinity(*t, source ? source->thread : nullptr, p.allowed_cpus)) {
         thread::cancel(*t);
         unregister_task(*task);
         destroy_task_storage(task);
@@ -1680,7 +1688,8 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         const auto error =
             context ? vfs::clone_mount_namespace(*child->filesystem->mounts,
                                                  child->filesystem->root, child->filesystem->cwd,
-                                                 context->mounts, context->root, context->cwd)
+                                                 context->mounts, context->root, context->cwd,
+                                                 credentials(parent).user.effective)
                     : -TU_ENOMEM;
         if (error) {
             release_fs_context(context);
@@ -2291,6 +2300,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
+bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics) {
+    return service_ledger.prepare_devices(epoch, records, nics);
+}
+
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
                            const device::DeviceLimits& limits, service_instance::Charge& charge) {
     if (!p.service.held()) {
@@ -2346,80 +2359,102 @@ void service_release_charge(service_instance::Charge& charge) {
 // All outputs remain unpublished until the caller's final descriptor commit.
 long service_startup_files(Process& parent, Process& child, uintptr_t output,
                            vfs::File* replacement, int scope_descriptor,
-                           const tunix_network_launch* network = nullptr, int user_scope = -1) {
+                           const int32_t* scopes, unsigned scope_count, int user_scope) {
+    constexpr unsigned startup_descriptors = 3;
+    const unsigned delegates = scope_count + (user_scope >= 0);
+    vfs::Descriptor inline_files[startup_descriptors + 2]{};
+    OwnedArray<vfs::Descriptor> overflow;
+    const auto child_count = startup_descriptors + delegates;
+    if (child_count > sizeof(inline_files) / sizeof(*inline_files) && !overflow.allocate(child_count))
+        return -TU_ENOMEM;
+    auto* child_files = overflow.data ? overflow.data : inline_files;
     struct Files {
         vfs::File *publication = nullptr, *connection = nullptr;
         vfs::File* stop[2]{};
         vfs::File* ready[2]{};
-        vfs::File* delegated[2]{};
+        vfs::Descriptor* delegated;
+        unsigned count;
 
         ~Files() {
             vfs::put(publication);
             vfs::put(connection);
             for (auto* file : stop)
                 vfs::put(file);
-            for (auto* file : ready)
-                vfs::put(file);
-            for (auto* file : delegated)
-                vfs::put(file);
+            for (unsigned i = 0; i < count; ++i)
+                vfs::put(delegated[i].file);
         }
-    } files;
+    } files{.delegated = child_files + startup_descriptors, .count = delegates};
 
     long error = ipc::create_service_scope(child, files.publication, files.connection);
     if (!error)
         error = ipc::create_transport(0, ipc::TransportKind::pipe, files.stop);
     if (!error)
         error = ipc::create_transport(0, ipc::TransportKind::pipe, files.ready);
-    service_instance::DeviceIdentity devices[2]{};
-    const unsigned delegates = network ? network->count : user_scope >= 0 ? 1 : 0;
+    const auto& catalog = pci::platform_catalog();
+    OwnedArray<uint64_t> seen;
+    service_instance::DeviceIdentity first{};
+    if (!error && scope_count > 2 && !seen.allocate(catalog.count / 64 + (catalog.count % 64 != 0)))
+        return -TU_ENOMEM;
     for (unsigned i = 0; !error && i < delegates; ++i) {
-        error = network
-            ? ipc::create_nic_delegation(child, network->scopes[i], files.delegated[i], devices[i])
-            : ipc::create_user_delegation(child, user_scope, files.delegated[i]);
-        if (!error && i && devices[0] == devices[1])
-            error = -TU_EINVAL;
+        auto& entry = files.delegated[i];
+        entry.rights = TU_RIGHT_LOOKUP | TU_RIGHT_STAT;
+        entry.close_on_exec = true;
+        if (user_scope >= 0) {
+            error = ipc::create_user_delegation(child, user_scope, entry.file);
+            continue;
+        }
+        service_instance::DeviceIdentity identity;
+        error = ipc::create_nic_delegation(child, scopes[i], entry.file, identity);
+        if (error)
+            break;
+        if (identity.epoch != catalog.epoch || !identity.record || identity.record > catalog.count)
+            return -TU_EINVAL;
+        if (seen.size) {
+            const size_t index = identity.record - 1;
+            auto& word = seen[index / 64];
+            const uint64_t bit = uint64_t(1) << (index % 64);
+            if (word & bit)
+                return -TU_EINVAL;
+            word |= bit;
+        } else {
+            if (identity == first)
+                return -TU_EINVAL;
+            first = identity;
+        }
     }
     if (error)
         return error;
-    vfs::Reservation child_slots, parent_slots, delegate_slots;
-    error = vfs::reserve_descriptors(*child.files, 3, child_slots);
-    if (!error && delegates)
-        error = vfs::reserve_descriptors(*child.files, delegates, delegate_slots);
+    vfs::Reservation child_slots, parent_slots;
+    error = vfs::reserve_descriptors(*child.files, child_count, child_slots);
     if (!error)
         error = vfs::reserve_descriptors(*parent.files, replacement ? 2 : 3, parent_slots);
     if (error) {
         vfs::cancel_descriptors(*child.files, child_slots);
-        vfs::cancel_descriptors(*child.files, delegate_slots);
         return error;
     }
-    const vfs::Descriptor delegate_files[]{
-        {files.delegated[0], TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true},
-        {files.delegated[1], TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true}};
-    const vfs::Descriptor child_files[]{
-        {files.publication, TU_RIGHT_WRITE | TU_RIGHT_STAT, true},
-        {files.stop[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
-        {files.ready[1], TU_RIGHT_WRITE | TU_RIGHT_STAT, true}};
+    child_files[0] = {files.publication, TU_RIGHT_WRITE | TU_RIGHT_STAT, true};
+    child_files[1] = {files.stop[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true};
+    child_files[2] = {files.ready[1], TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT, true};
     const vfs::Descriptor parent_files[]{
         {files.connection, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true},
         {files.stop[1], TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT, true},
         {files.ready[0], TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT, true}};
     const tunix_service_launch result{child.pid,
-                                      replacement ? scope_descriptor : parent_slots.slots[0],
-                                      parent_slots.slots[replacement ? 0 : 1],
-                                      parent_slots.slots[replacement ? 1 : 2],
+                                      replacement ? scope_descriptor : parent_slots.slots()[0],
+                                      parent_slots.slots()[replacement ? 0 : 1],
+                                      parent_slots.slots()[replacement ? 1 : 2],
                                       child.credentials.user.effective,
                                       0,
                                       child.incarnation};
-    if (child_slots.slots[0] != 3 || child_slots.slots[1] != 4 || child_slots.slots[2] != 5 ||
-        (delegates && delegate_slots.slots[0] != 6) ||
-        (delegates == 2 && delegate_slots.slots[1] != 7)) {
+    bool layout_valid = true;
+    for (unsigned i = 0; i < child_count; ++i)
+        layout_valid &= child_slots.slots()[i] == int(i + 3);
+    if (!layout_valid) {
         error = -TU_EINVAL;
     } else if (!copy_to(*parent.space, output, &result, sizeof(result))) {
         error = -TU_EFAULT;
     } else if (__atomic_load_n(&parent.dying, __ATOMIC_ACQUIRE) ||
                !vfs::commit_descriptors(*child.files, child_slots, child_files) ||
-               (delegates &&
-                !vfs::commit_descriptors(*child.files, delegate_slots, delegate_files)) ||
                !vfs::commit_descriptors(*parent.files, parent_slots,
                                         parent_files + (replacement ? 1 : 0))) {
         error = -TU_EAGAIN;
@@ -2428,13 +2463,26 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
         ipc::replace_service_scope(*replacement, *files.connection);
     }
     vfs::cancel_descriptors(*child.files, child_slots);
-    vfs::cancel_descriptors(*child.files, delegate_slots);
     vfs::cancel_descriptors(*parent.files, parent_slots);
     return error;
 }
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_DEVICE_COUNT) {
+        if (scope || output || target > UINT32_MAX)
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        ImageGuard image(caller);
+        if (!image)
+            return -TU_EAGAIN;
+        const auto* profile = service_policy::lookup(service_role(caller));
+        const auto* requested = service_policy::lookup(Role(target));
+        if (!profile || !requested || !requested->device_count ||
+            !service_policy::may_launch(*profile, requested->role) || capability_mode(caller))
+            return -TU_EPERM;
+        return device::service_device_count(*requested);
+    }
     if (operation == TU_SERVICE_DELEGATE_NIC) {
         if (scope || target)
             return -TU_EINVAL;
@@ -2452,7 +2500,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_NETWORK_SOCKET) {
         // Validate before narrowing: oversized context commands must not bypass
         // the image gate used to serialize selection against task creation.
-        if (target > unsigned(::network::socket::Control::take_work))
+        if (target > unsigned(::network::socket::Control::management_vector))
             return -TU_EINVAL;
         auto& process = *current_task()->process;
         if (target == 0 || target == 4 ||
@@ -2558,14 +2606,39 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
 
     tunix_network_launch network{};
+    OwnedArray<int32_t> network_vector;
+    const int32_t* network_scopes = network.scopes;
     if (network_start) {
         if (!copy_from(*parent.space, &network, scope, sizeof(network)))
             return -TU_EFAULT;
-        if (network.version != TUNIX_NETWORK_LAUNCH_VERSION || network.size != sizeof(network) ||
-            network.count > 2 || network.flags || network.reserved ||
-            (network.count ? network.scopes[0] < 0 : network.scopes[0] != -1) ||
-            (network.count < 2 ? network.scopes[1] != -1 : network.scopes[1] < 0))
+        if (network.size != sizeof(network) || network.flags || network.reserved)
             return -TU_EINVAL;
+        if (network.version == TUNIX_NETWORK_LAUNCH_VERSION) {
+            if (network.count > 2 ||
+                (network.count ? network.scopes[0] < 0 : network.scopes[0] != -1) ||
+                (network.count < 2 ? network.scopes[1] != -1 : network.scopes[1] < 0))
+                return -TU_EINVAL;
+        } else if (network.version == TUNIX_NETWORK_LAUNCH_VECTOR_VERSION) {
+            uint64_t vector;
+            __builtin_memcpy(&vector, network.scopes, sizeof(vector));
+            if (bool(vector) != bool(network.count))
+                return -TU_EINVAL;
+            // The new service starts with the default descriptor limit and
+            // reserves FDs 0 through 5 before its delegated capabilities.
+            if (network.count > TU_OPEN_MAX - 6)
+                return -TU_EMFILE;
+            if (network.count && !network_vector.allocate(network.count))
+                return -TU_ENOMEM;
+            if (network.count &&
+                !copy_from(*parent.space, network_vector.data, vector, network.count * sizeof(int32_t)))
+                return -TU_EFAULT;
+            for (const auto fd : network_vector)
+                if (fd < 0 || unsigned(fd) >= vfs::max_descriptors)
+                    return -TU_EBADF;
+            network_scopes = network_vector.data;
+        } else {
+            return -TU_EINVAL;
+        }
     }
 
     struct Replacement {
@@ -2674,7 +2747,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         if (!error) {
             error = service_startup_files(parent, *child, output, replacement.file,
                                           storage_start ? restart_scope : network_start ? 0 : int(scope),
-                                          network_start ? &network : nullptr,
+                                          network_scopes, network.count,
                                           storage_start ? storage.user_scope : -1);
         }
         if (error) {
@@ -2705,6 +2778,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
 }
 
 bool start() {
+#if TUNIX_PERF_TESTS
+    if (!prepare_futex_statistics(smp::online_count()))
+        return false;
+#endif
+    if (!reapers.allocate(smp::online_count()))
+        return false;
     return thread::create(
                [](void*) {
                    const auto& cpu = x86::current_cpu();
@@ -2792,12 +2871,12 @@ bool start() {
                    console::write("service-launch: init role active\n");
                    __atomic_store_n(&p->state, State::live, __ATOMIC_RELEASE);
                    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
+                   // Finish BSP-only setup before releasing the init creator's
+                   // CPU restriction. Its retirement worker owns an explicit queue.
+                   if (!thread::set_affinity(*thread::current(), p->allowed_cpus))
+                       debug::panic("user", "reaper affinity release failed");
                    thread::start(*task->thread);
                    console::printf("userspace: init PID=%u ring 3 ready\n", uint64_t(p->pid));
-                   // Bootstrap needed BSP route control; retirement owns an
-                   // explicit queue and enters BSP scopes only when necessary.
-                   if (!thread::set_affinity(*thread::current(), x86::cpu_bits(smp::online_count())))
-                       debug::panic("user", "reaper affinity release failed");
                    reaper_worker(&reapers[0]);
                },
                nullptr, {0}) != nullptr;

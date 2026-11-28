@@ -9,7 +9,8 @@
 namespace kernel::apic {
 namespace {
 volatile uint32_t* registers;
-uint64_t mapped_address;
+uint64_t local_apic_base;
+bool use_x2apic;
 
 void pic_write(uint16_t port, uint8_t value) {
     x86::out8(port, value);
@@ -64,13 +65,28 @@ bool prepare() {
              firmware);
         return false;
     }
-    const auto mapping = memory::map_device({base}, 1);
-    if (!mapping.base) {
-        report_mapping_failure("local APIC", base);
+    local_apic_base = base;
+    // Select once, before starting APs. All ICR writers use the same
+    // destination model. Firmware-active x2APIC stays in MSR mode.
+    const bool firmware_x2 = base_msr & (1ull << 10);
+    const auto& dmar = acpi::platform().io.dmar;
+    const bool opt_out = dmar.length >= 48 && (dmar.bytes[37] & 2);
+    use_x2apic = firmware_x2 || (x86::current_cpu().capabilities.x2apic && !opt_out);
+#ifdef TUNIX_FORCE_XAPIC
+    if (firmware_x2)
         return false;
+    use_x2apic = false;
+#endif
+    if (!use_x2apic) {
+        const auto mapping = memory::map_device({base}, 1);
+        if (!mapping.base) {
+            report_mapping_failure("local APIC", base);
+            return false;
+        }
+        registers = static_cast<volatile uint32_t*>(mapping.base);
     }
-    registers = static_cast<volatile uint32_t*>(mapping.base);
-    mapped_address = base;
+    if (!acpi::platform().legacy_pic)
+        return true;
     // Remap both 8259s into reserved vectors, then mask every legacy line.
     pic_write(0x20, 0x11);
     pic_write(0xa0, 0x11);
@@ -85,24 +101,19 @@ bool prepare() {
     return true;
 }
 
-// Each CPU selects its own controller backend and masks unused local
+// Each CPU initializes the selected controller backend and masks unused local
 // sources before enabling delivery. Firmware-active x2APIC is never downgraded.
 bool initialize_local() {
     auto& cpu = x86::current_cpu();
     auto base = x86::rdmsr(0x1b);
-    if (!cpu.capabilities.apic || (base & 0x000ffffffffff000ull) != mapped_address) {
+    if (!cpu.capabilities.apic || (base & 0x000ffffffffff000ull) != local_apic_base) {
         KLOG(error, "apic", "local APIC rejected CPUID.apic=%u IA32_APIC_BASE=%x mapped=%x",
-             uint64_t(cpu.capabilities.apic), base, mapped_address);
+             uint64_t(cpu.capabilities.apic), base, local_apic_base);
         return false;
     }
-    bool use_x2 = cpu.capabilities.x2apic;
-#ifdef TUNIX_FORCE_XAPIC
-    if (base & (1ull << 10))
-        return false; // Never downgrade firmware's active x2APIC.
-    use_x2 = false;
-#endif
-    if ((base & (1ull << 10)) && !use_x2) {
-        KLOG(error, "apic", "firmware enabled x2APIC with no supported x2APIC backend");
+    const bool use_x2 = use_x2apic;
+    if ((use_x2 && !cpu.capabilities.x2apic) || (!use_x2 && (base & (1ull << 10)))) {
+        KLOG(error, "apic", "CPU cannot enter the selected local APIC mode");
         return false;
     }
     if (!(base & (1ull << 11))) {
@@ -133,7 +144,27 @@ bool initialize_local() {
     write(0x370, error_vector);
     write(0x280, 0);
     (void)read(0x280);
-    write(0x80, 0);
+    // Like Linux setup_local_APIC, reserve exception priority classes and
+    // acknowledge stale in-service vectors before enabling local delivery.
+    write(0x80, 0x10);
+    for (unsigned round = 0; round < 512; ++round) {
+        unsigned in_service = 0;
+        uint32_t pending = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            uint32_t bits = read(0x100 + i * 16);
+            while (bits) {
+                bits &= bits - 1;
+                ++in_service;
+            }
+            pending |= read(0x200 + i * 16);
+        }
+        if (!in_service && !pending)
+            break;
+        for (unsigned i = 0; i < in_service; ++i)
+            write(0xb0, 0);
+        if (round == 511)
+            KLOG(warning, "apic", "pending interrupts remain during CPU initialization");
+    }
     write(0xf0, 0x100 | spurious_vector); // Keep EOI broadcasts enabled.
     const auto& platform = acpi::platform();
     uint32_t uid = UINT32_MAX;

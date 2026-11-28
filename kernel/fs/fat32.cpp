@@ -1,3 +1,4 @@
+#include <kernel/block.hpp>
 #include <kernel/fat32.hpp>
 #include <tunix/abi.h>
 
@@ -198,7 +199,7 @@ long Volume::chain(uint32_t first, uint32_t& count) const {
 long Volume::open(partition::Reader reader) {
     if (reader_.read)
         return -TU_EBUSY;
-    if (!reader.read || (reader.sector_bytes != 512 && reader.sector_bytes != 4096) ||
+    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) ||
         !reader.sectors || reader.sectors > UINT64_MAX / reader.sector_bytes)
         return -TU_EINVAL;
     Volume candidate;

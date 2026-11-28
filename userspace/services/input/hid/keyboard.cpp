@@ -1,7 +1,24 @@
 #include "keyboard.hpp"
+#include <stdlib.h>
+#include <new>
 
 namespace input::hid {
 namespace {
+// Descriptor length bounds the number of main items. Grow only while parsing;
+// interrupt reports and LED updates never allocate.
+template<class T>
+bool reserve_next(T*& entries, size_t& capacity, size_t used) {
+    if (used < capacity)
+        return true;
+    const size_t next = capacity ? 2 * capacity : 1;
+    auto* storage = static_cast<T*>(realloc(entries, next * sizeof(T)));
+    if (!storage)
+        return false;
+    entries = storage;
+    capacity = next;
+    return true;
+}
+
 struct Global {
     uint32_t page = 0, size = 0, count = 0;
     int32_t minimum = 0, maximum = 0;
@@ -9,7 +26,9 @@ struct Global {
 };
 
 struct Local {
-    uint16_t usages[256]{};
+    uint16_t* usages = nullptr;
+    size_t capacity = 0;
+    ~Local() { free(usages); }
     unsigned count = 0;
     uint32_t minimum = 0, maximum = 0;
     bool range = false, have_maximum = false;
@@ -38,12 +57,22 @@ bool same(const Keys& a, const Keys& b) {
 }
 
 void Keyboard::reset() {
-    for (auto& state : states_)
-        state = {};
+    for (size_t i = 0; i < state_count_; ++i)
+        states_[i] = {};
+    combined_ = {};
+}
+
+Keyboard::~Keyboard() {
+    for (unsigned i = 0; i < count_; ++i)
+        free(fields_[i].usages);
+    free(fields_);
+    free(leds_);
+    free(states_);
 }
 
 bool Keyboard::parse(const uint8_t* data, size_t bytes) {
-    *this = {};
+    this->~Keyboard();
+    new (this) Keyboard{};
     if (!data || !bytes || bytes > 4096)
         return false;
     Global global, stack[4];
@@ -106,7 +135,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 if (page != global.page || usage > 255)
                     return false;
                 if (tag == 0) {
-                    if (local.count == 256)
+                    if (!reserve_next(local.usages, local.capacity, local.count))
                         return false;
                     local.usages[local.count++] = usage;
                 } else if (tag == 1) {
@@ -119,8 +148,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
             }
         } else if (type == 0) {
             if (tag == 10) {
-                if (++collections > 16)
-                    return false;
+                ++collections; // One increment per item in the validated descriptor extent.
             } else if (tag == 12) {
                 if (!collections || size)
                     return false;
@@ -134,12 +162,14 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 if (end > 8192 - (ids_ ? 8 : 0))
                     return false;
                 if (global.page == 7 && !(value & 1)) {
-                    if ((value & ~3u) || count_ == 32 || global.size > 16 || global.count > 256 ||
+                    if ((value & ~3u) || global.size > 16 ||
                         global.minimum != 0 || global.maximum < 0 || global.maximum > 255 ||
                         (local.range != local.have_maximum) ||
                         (local.range && (local.count || local.maximum < local.minimum)))
                         return false;
-                    auto& field = fields_[count_++];
+                    if (!reserve_next(fields_, field_capacity_, count_))
+                        return false;
+                    auto& field = *new (&fields_[count_++]) Field{};
                     field.offset = offset;
                     field.count = global.count;
                     field.bits = global.size;
@@ -151,21 +181,14 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                                                      : local.count;
                     if (!usage_count)
                         return false;
-                    for (unsigned i = 0; i < 256; ++i) {
-                        // Some keyboards declare a wider logical selector range
-                        // than their usage set. Accept declared keys, but retain
-                        // an invalid sentinel for unmapped array selectors. Only
-                        // variable fields repeat their last declared usage.
-                        if (!field.variable && i >= usage_count)
-                            field.usages[i] = 256;
-                        else if (local.range)
-                            field.usages[i] = local.minimum + (i <= local.maximum - local.minimum
-                                                                   ? i
-                                                                   : local.maximum - local.minimum);
-                        else if (local.count)
-                            field.usages[i] = local.usages[i < local.count ? i : local.count - 1];
-                        else
-                            return false;
+                    field.usage_count = usage_count;
+                    if (local.range) {
+                        field.first_usage = local.minimum;
+                    } else {
+                        // Transfer the parsed list. Report handling never allocates.
+                        field.usages = local.usages;
+                        local.usages = nullptr;
+                        local.capacity = 0;
                     }
                 }
                 offset = end;
@@ -178,7 +201,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 if (end > 8192 - (ids_ ? 8 : 0))
                     return false;
                 if (!(value & 1)) {
-                    if (global.page != 8 || value != 2 || global.size != 1 || global.count > 16 ||
+                    if (global.page != 8 || value != 2 || global.size != 1 ||
                         global.minimum != 0 || global.maximum != 1 ||
                         (local.range != local.have_maximum) ||
                         (local.range && (local.count || local.maximum < local.minimum)))
@@ -194,23 +217,40 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                             if (usage == 0x4b &&
                                 (!local.range || usage <= local.maximum))
                                 continue;
-                            if (led_count_ == 16 || usage < 1 || usage > 5 ||
+                            if (usage < 1 || usage > 5 ||
                                 (local.range && usage > local.maximum)) {
                                 opaque_output_[global.id] = true;
                                 break;
                             }
-                            leds_[led_count_++] = {uint16_t(offset + i), global.id, uint8_t(usage)};
+                            if (!reserve_next(leds_, led_capacity_, led_count_))
+                                return false;
+                            new (&leds_[led_count_++]) Led{uint16_t(offset + i), global.id, uint8_t(usage)};
                         }
                 }
                 offset = end;
             } else if (tag != 11)
                 return false;
-            local = {};
+            // Local items expire at each main item. Reuse their scratch allocation.
+            local.count = local.minimum = local.maximum = 0;
+            local.range = local.have_maximum = false;
         } else
             return false;
     }
-    valid_ = count_ && !collections && !saved;
-    return valid_;
+    if (!count_ || collections || saved)
+        return false;
+    // A descriptor either uses ID zero alone or nonzero IDs throughout.
+    // Thus one-based indices fit in the byte table even with every ID in use.
+    for (unsigned i = 0; i < count_; ++i) {
+        auto& slot = state_index_[fields_[i].id];
+        if (slot)
+            continue;
+        if (!reserve_next(states_, state_capacity_, state_count_))
+            return false;
+        new (&states_[state_count_++]) Keys{};
+        slot = state_count_;
+    }
+    valid_ = true;
+    return true;
 }
 
 Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
@@ -239,15 +279,14 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
             if (field.variable) {
                 if (value != 1)
                     return Result::malformed;
-                current.set(field.usages[n]);
+                // HID repeats the last usage for extra variable elements.
+                current.set(field.usage(n < field.usage_count ? n : field.usage_count - 1));
             } else {
                 // Array values are indices into the declared usage set, not
                 // universally raw usage IDs (the common boot layout is identity).
-                if (value > field.maximum)
+                if (value > field.maximum || value >= field.usage_count)
                     return Result::malformed;
-                const auto usage = field.usages[value];
-                if (usage >= 256)
-                    return Result::malformed;
+                const auto usage = field.usage(value);
                 if (usage >= 1 && usage <= 3)
                     return Result::rollover;
                 current.set(usage);
@@ -256,15 +295,18 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
     }
     if (!relevant)
         return Result::unrelated;
-    Keys previous;
-    for (const auto& state : states_)
-        for (unsigned w = 0; w < 4; ++w)
-            previous.words[w] |= state.words[w];
-    states_[id] = current;
+    auto& state = states_[state_index_[id] - 1];
+    if (same(state, current)) {
+        output = combined_;
+        return Result::unchanged;
+    }
+    state = current;
+    const auto previous = combined_;
     output = {};
-    for (const auto& state : states_)
+    for (size_t i = 0; i < state_count_; ++i)
         for (unsigned w = 0; w < 4; ++w)
-            output.words[w] |= state.words[w];
+            output.words[w] |= states_[i].words[w];
+    combined_ = output;
     return same(previous, output) ? Result::unchanged : Result::changed;
 }
 }

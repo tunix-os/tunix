@@ -1,6 +1,7 @@
 #include <kernel/storage_profile.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/block_cache.hpp>
+#include <kernel/stable_index.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/heap.hpp>
@@ -11,7 +12,7 @@
 namespace kernel::cache {
 namespace {
 thread::Mutex registry_mutex;
-Object* objects[block::max_devices]{};
+constinit StableIndex<Object*> objects;
 
 struct Backing {
     Object object;
@@ -360,10 +361,10 @@ long device_flush(Object& object, uint64_t owner) {
 }
 
 Object* block_object(const block::Device& device) {
-    unsigned index = 0;
-    while (index < block::device_count() && block::device(index) != &device)
-        ++index;
-    if (index >= block::max_devices || index == block::device_count() || !registry_mutex.lock())
+    if (block::device(device.index) != &device)
+        return nullptr;
+    auto* slot = objects.prepare(device.index);
+    if (!slot || !registry_mutex.lock())
         return nullptr;
 
     struct Unlock {
@@ -372,9 +373,9 @@ Object* block_object(const block::Device& device) {
         }
     } unlock;
 
-    if (objects[index]) {
-        retain(*objects[index]);
-        return objects[index];
+    if (*slot) {
+        retain(**slot);
+        return *slot;
     }
     const auto sectors = uint32_t(page_size / device.geometry.sector_bytes);
     if (!sectors || device.geometry.sectors % sectors || device.geometry.max_sectors < sectors)
@@ -450,7 +451,7 @@ Object* block_object(const block::Device& device) {
                                      unsigned count) {
         return range_io(*static_cast<Backing*>(p), first, nullptr, in, count);
     };
-    objects[index] = &backing->object; // Boot-long device identity; aliases share one cache.
+    *slot = &backing->object; // Boot-long device identity; aliases share one cache.
     retain(backing->object);
     return &backing->object;
 }

@@ -59,13 +59,17 @@ def readback(qmp, qtest):
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-multi' if args.controllers == 2 else '') + f'-cpu{args.cpus}-q{args.queues}' + (f'-aw{args.intel_aw_bits}' if args.vendor == 'intel' and args.intel_aw_bits != 39 else '')
+    if args.mdts != 7:
+        label += f'-mdts{args.mdts}'
+    if args.namespaces != 2:
+        label += f'-ns{args.namespaces}'
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-nvme-') as temporary:
         work = Path(temporary)
         disks = []
         originals = []
-        for n in range(2):
+        for n in range(args.namespaces):
             content = bytearray(16 * 1024 * 1024)
             content[:65536] = bytes((i * 17 + n * 31) & 255 for i in range(65536))
             if args.profile == 'filesystems-read':
@@ -84,16 +88,21 @@ def run(args):
                    '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
                    '-nic', 'none', '-no-reboot', '-no-shutdown',
                    '-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
-                   '-device', f'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXTEST,max_ioqpairs={args.queues},msix_qsize=5',
+                   '-device', f'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXTEST,mdts={args.mdts},max_ioqpairs={args.queues},msix_qsize={args.queues + 1}',
                    '-fw_cfg', 'name=opt/tunix/iommu,string=q35-isolated-v1',
                    '-device', (f'intel-iommu,id=vi,intremap=on,aw-bits={args.intel_aw_bits}' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
         if args.controllers == 2:
             command += ['-device', 'pcie-root-port,id=storageport1,bus=pcie.0,addr=6,chassis=6',
-                        '-device', f'nvme,id=storage1,bus=storageport1,addr=0,serial=TUNIXTEST1,max_ioqpairs={args.queues},msix_qsize=5']
+                        '-device', f'nvme,id=storage1,bus=storageport1,addr=0,serial=TUNIXTEST1,mdts={args.mdts},max_ioqpairs={args.queues},msix_qsize={args.queues + 1}']
         if args.profile in ('io-error', 'timeout', 'dma-fault', 'command-fault', 'flush-error', 'bad-completion', 'overflow'):
             command += ['-fw_cfg', f'name=opt/tunix/nvme-test,string={args.profile}']
+        if args.profile == 'normal':
+            # Place an unassignable namespace first in the controller's active list.
+            # The ordinary read/write checks below must still reach its supported peers.
+            command += ['-blockdev', 'driver=null-co,node-name=shared,size=16777216',
+                        '-device', 'nvme-ns,bus=storage,shared=on,drive=shared,nsid=1']
         for n, disk in enumerate(disks):
             size = 512 if n == 0 or args.profile == 'filesystems-read' else 4096
             if n == 0 and args.profile in ('io-error', 'timeout', 'flush-error', 'overflow'):
@@ -146,11 +155,16 @@ def run(args):
                 else:
                     raise RuntimeError('NVMe timeout; see ' + str(serial))
                 if args.profile == 'normal' and (
+                    'namespace=1 refused' not in text or
                     'nvme-test: queue wrapping, retained completions and reserved writeback passed' not in text or
                     'nvme-test: remapped completion interrupts=' not in text or
                     'nvme-test: concurrent producers and independent namespace queues passed' not in text or
                     'nvme-test: queue-owner IRQ CPUs observed=' not in text):
                     raise RuntimeError('missing queue pressure, concurrent producer or actual IRQ evidence')
+                if args.profile == 'normal' and not any(
+                    line.endswith(f'queues={min(args.cpus, args.queues)}') for line in text.splitlines()
+                ):
+                    raise RuntimeError('guest did not negotiate the expected number of I/O queues')
                 if args.vendor == 'intel' and not refusal:
                     width = args.intel_aw_bits
                     walk = f'iommu: VT-d second-stage address width={width} levels={4 if width == 48 else 3}'
@@ -170,7 +184,8 @@ def run(args):
                     if args.profile == 'normal' or (args.profile == 'flush-error' and n == 0):
                         expected[65536:131072] = bytes((0xa5 ^ i ^ n) & 255 for i in range(65536))
                     if args.profile == 'normal':
-                        expected[1048576:1048576 + 262144] = bytes((0x3c ^ i ^ n) & 255 for i in range(262144))
+                        large = 4096 << args.mdts
+                        expected[1048576:1048576 + large] = bytes((0x3c ^ i ^ n) & 255 for i in range(large))
                     actual = disk.read_bytes()
                     # Faulted DMA may partially write the intended request extent;
                     # it must never alter bytes outside that uncertain operation.
@@ -181,7 +196,7 @@ def run(args):
                 (args.output / (label + '.evidence.json')).write_text(json.dumps({
                     'boot_sha256': hashlib.sha256(args.disk.read_bytes()).hexdigest(),
                     'disk_sha256': [hashlib.sha256(d.read_bytes()).hexdigest() for d in disks],
-                    'logical_sector_sizes': [512, 512 if args.profile == 'filesystems-read' else 4096], 'namespace_ids': [3, 9], 'profile': args.profile,
+                    'logical_sector_sizes': [512 if n == 0 or args.profile == 'filesystems-read' else 4096 for n in range(len(disks))], 'namespace_ids': [3 + 6*n for n in range(len(disks))], 'profile': args.profile,
                 }, indent=2))
                 print('PASS: NVMe ' + label + ' host-verified disk effects')
             finally:
@@ -198,7 +213,14 @@ if __name__ == '__main__':
     parser.add_argument('--intel-aw-bits', type=int, choices=(39, 48), default=39)
     parser.add_argument('--profile', choices=('normal', 'filesystems-read', 'io-error', 'timeout', 'dma-fault', 'command-fault', 'flush-error', 'bad-completion', 'overflow', 'group-denied', 'shared-namespace'), default='normal')
     parser.add_argument('--controllers', type=int, choices=(1, 2), default=1)
-    parser.add_argument('--cpus', type=int, choices=(2, 4), default=2)
-    parser.add_argument('--queues', type=int, choices=(1, 4), default=4)
+    parser.add_argument('--cpus', type=int, default=2)
+    parser.add_argument('--namespaces', type=int, default=2)
+    parser.add_argument('--mdts', type=int, choices=range(4, 10), default=7)
+    parser.add_argument('--queues', type=int, default=4)
     uefi.arguments(parser)
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.cpus < 2 or not 1 <= args.queues <= 2047:
+        parser.error("expected at least two CPUs and enough MSI-X entries for I/O plus admin")
+    if args.namespaces < 2 or (args.namespaces != 2 and args.profile != "normal"):
+        parser.error("additional namespaces exercise the normal I/O profile")
+    run(args)

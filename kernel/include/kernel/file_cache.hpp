@@ -111,8 +111,8 @@ struct Object {
     // private to this exact job. Install both callbacks together. Refusal drops
     // speculation, never demand data. Neither callback may wait for admission.
     long (*enter_read_ahead)(void*, uint64_t generation, uint64_t first, unsigned count,
-                             unsigned& token) = nullptr;
-    void (*leave_read_ahead)(void*, unsigned token) = nullptr;
+                             uint64_t& token) = nullptr;
+    void (*leave_read_ahead)(void*, uint64_t token) = nullptr;
     Mappings mappings{}; ///< Common VM reverse mappings; cold for ordinary buffered I/O.
 };
 

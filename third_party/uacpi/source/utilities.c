@@ -1045,7 +1045,9 @@ uacpi_status uacpi_get_pci_routing_table(
         return ret;
 
     table_pkg = obj->package;
-    if (uacpi_unlikely(table_pkg->count == 0 || table_pkg->count > 1024)) {
+    if (uacpi_unlikely(table_pkg->count == 0 ||
+                       table_pkg->count > (((uacpi_size)-1 - sizeof(*table)) /
+                                           sizeof(*entry)))) {
         uacpi_error("invalid number of _PRT entries: %zu", table_pkg->count);
         uacpi_object_unref(obj);
         return UACPI_STATUS_AML_BAD_ENCODING;

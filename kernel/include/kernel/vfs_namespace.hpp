@@ -15,16 +15,13 @@ public:
 
 private:
     static constexpr unsigned scopes_limit = 3;
-    static constexpr unsigned backing_limit = scopes_limit * MountTopology::capacity + 2;
-    // Only count-delimited prefixes are initialized; avoid clearing kilobytes
-    // of unused capacity on every ordinary path lookup.
     MountNamespace* scopes_[scopes_limit];
     unsigned scope_tokens_[scopes_limit];
-    Mount* backings_[backing_limit];
-    unsigned backing_tokens_[backing_limit];
-    unsigned scope_count_ = 0, backing_count_ = 0, global_token_ = 0;
+    Mount* extra_[2]{};
+    unsigned scope_count_ = 0, backing_token_ = 0, global_token_ = 0;
     bool writer_, global_ = true;
-    void add_backing(Mount*);
+    Mount* backing_at_boundary(uintptr_t, bool reverse) const;
+    void release_admission();
     void collect(MountNamespace*, const Path&, const Path&);
 };
 

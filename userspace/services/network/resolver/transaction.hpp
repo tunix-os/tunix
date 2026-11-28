@@ -385,10 +385,6 @@ public:
                 advance(Resolution::server_failure, io);
             return done() ? Input::completed : Input::advanced;
         }
-        if (match == Match::capacity) {
-            finish(Resolution::capacity, io);
-            return Input::completed;
-        }
         if (response.rcode && response.rcode != 3) {
             advance(Resolution::server_failure, io);
             return done() ? Input::completed : Input::advanced;

@@ -56,5 +56,6 @@ long socket_message(int descriptor, uintptr_t address, size_t bytes, unsigned fl
 long socket_message_header(int descriptor, uintptr_t address, unsigned flags, bool sending);
 long socket_pair(int domain, int type, int protocol, uintptr_t address);
 long socket_shutdown(int descriptor, int how);
-long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length);
+long socket_option(int descriptor, int level, int option, uintptr_t value, uintptr_t length,
+                   bool set);
 }

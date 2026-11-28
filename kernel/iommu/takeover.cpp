@@ -23,9 +23,29 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
     attempted_ = true;
     const auto& inventory = discovery.inventory;
     if (discovery.state != pci::DiscoveryState::complete || !catalog.epoch || !config.read ||
-        !inventory.count || inventory.count > pci::Inventory::capacity ||
-        inventory.count != catalog.count || !catalog.groups || catalog.groups > catalog.count)
+        !inventory.count || inventory.count > inventory.functions.size ||
+        catalog.count > catalog.records.size || inventory.count != catalog.count || !catalog.groups || catalog.groups > catalog.count)
         return false;
+    // Every selected unit has a routing record and at least one PCI member.
+    // One IVHD may have several firmware formats for the same remapper.
+    size_t unit_records = 0, reservations = 0;
+    for (size_t i = 0; i < firmware.dmar.count; ++i) {
+        unit_records += firmware.dmar.records[i].type == 0;
+        reservations += firmware.dmar.records[i].type == 1;
+    }
+    for (size_t i = 0; i < firmware.ivrs.count; ++i) {
+        const auto type = firmware.ivrs.records[i].type;
+        unit_records += type == 0x10 || type == 0x11 || type == 0x40;
+    }
+    const auto possible = unit_records < inventory.count ? unit_records : inventory.count;
+    OwnedArray<ReservedMemory> ranges;
+    OwnedArray<bool> blocked_groups;
+    if (!units_.allocate(possible) || !preserved_.allocate(possible) ||
+        !sources_.allocate(inventory.count) || !membership_.allocate(inventory.count) ||
+        !retained_dma_.allocate(inventory.count) || !platform_only_.allocate(inventory.count) ||
+        !blocked_groups.allocate(catalog.groups) || (reservations && !ranges.allocate(reservations)))
+        return false;
+
     discovery_ = &discovery;
     catalog_ = &catalog;
     epoch_ = catalog.epoch;
@@ -38,11 +58,15 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
         if (!(record.address == f.address) || (f.header & 0x7f) > 1 || !record.group ||
             record.group > catalog.groups || (record.obligations & pci::incomplete_inventory))
             return false;
-        ReservedMemory ranges[8]{};
         size_t ranges_count = 0;
         error_ = physical_.review && firmware.dmar.length
-            ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges, 8, ranges_count)
+            ? inspect_intel_route(firmware, inventory, config, i, sources_[i], ranges.data, ranges.size, ranges_count)
             : resolve(firmware, inventory, config, i, sources_[i]);
+        if (error_ == ScopeError::absent && physical_.platform_function &&
+            physical_.platform_function(f, sources_[i])) {
+            platform_only_[i] = true;
+            error_ = ScopeError::none;
+        }
         if (error_ != ScopeError::none)
             return false;
         const auto& source = sources_[i];
@@ -74,11 +98,16 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
             break;
         }
         if (unit == count_) {
-            if (count_ == capacity)
+            if (count_ == units_.size)
                 return false;
             units_[count_++].scope = source;
         }
         membership_[i] = unit;
+        if (physical_.block_requester && physical_.block_requester(f)) {
+            if (ranges_count)
+                return false;
+            platform_only_[i] = true;
+        }
         if (ranges_count) {
             auto& dma = preserved_[unit];
             // No aliases or multiple preserved devices in this first provider.
@@ -87,6 +116,8 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
             for (size_t j = 0; j < i; ++j)
                 if (membership_[j] == unit && sources_[j].requester == source.requester)
                     return false;
+            if (!dma.ranges.allocate(ranges_count))
+                return false;
             dma.requester = source.requester;
             dma.count = ranges_count;
             for (size_t n = 0; n < ranges_count; ++n)
@@ -127,7 +158,6 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
     }
     // A group may connect otherwise distinct units. Propagate refusal to its
     // fixed point before any quiescence/activation becomes available.
-    bool blocked_groups[pci::Inventory::capacity]{};
     bool changed;
     do {
         changed = false;
@@ -163,7 +193,7 @@ bool TakeoverPlan::inspect(size_t i, bool stopped) const {
     if (physical_.review) {
         const auto& dma = preserved_[membership_[i]];
         if (!physical_.review(physical_.context, f, sources_[i],
-                              retained_dma_[i] ? dma.ranges : nullptr,
+                              retained_dma_[i] ? dma.ranges.data : nullptr,
                               retained_dma_[i] ? dma.count : 0))
             return false;
     }
@@ -223,10 +253,15 @@ bool TakeoverPlan::quiesce(size_t index, TakeoverProvider provider) {
 bool TakeoverPlan::covers(size_t index, uint16_t requester) const {
     if (!ready_ || !current() || index >= count_ || units_[index].state != TakeoverState::consumed)
         return false;
-    for (size_t i = 0; i < discovery_->inventory.count; ++i)
-        if (membership_[i] == index && sources_[i].requester == requester)
-            return true;
-    return false;
+    bool found = false;
+    for (size_t i = 0; i < discovery_->inventory.count; ++i) {
+        if (membership_[i] != index || sources_[i].requester != requester)
+            continue;
+        if (platform_only_[i])
+            return false;
+        found = true;
+    }
+    return found;
 }
 
 const PreservedDma* TakeoverPlan::preserved(size_t index) const {

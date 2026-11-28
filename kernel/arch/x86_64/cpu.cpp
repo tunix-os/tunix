@@ -1,4 +1,6 @@
 #include <kernel/cpu.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/virtual_memory.hpp>
 #include <tunix/hardware_info.h>
 #include <kernel/irq_state.hpp>
 #include <kernel/preempt.hpp>
@@ -9,14 +11,20 @@
 
 extern "C" void x86_syscall_entry();
 extern "C" {
-__attribute__((section(".entry.data"),
-               aligned(4096))) uintptr_t x86_cpu_bases[kernel::x86::max_cpus]{};
+__attribute__((section(".entry.data"))) uintptr_t x86_boot_cpu_base = 0;
+__attribute__((section(".entry.data"))) uintptr_t* x86_cpu_bases = &x86_boot_cpu_base;
 }
 
 namespace kernel::x86 {
 namespace {
-CpuLocal cpus[max_cpus];
-CpuLocal& bsp = cpus[0];
+CpuLocal bsp;
+struct alignas(4096) BootStack {
+    uint8_t guard[4096];
+    uint8_t storage[EmergencyStack::bytes];
+};
+BootStack boot_stacks[4];
+constinit OwnedArray<CpuLocal> secondary_cpus{};
+size_t directory_bytes = 0;
 
 struct Cpuid {
     uint32_t a, b, c, d;
@@ -37,11 +45,47 @@ void wrmsr(uint32_t index, uint64_t value) {
 }
 
 CpuLocal& bootstrap_cpu() {
+    if (!bsp.entry.storage) {
+        bsp.entry.storage = boot_stacks[0].storage;
+        for (unsigned i = 0; i < 3; ++i)
+            bsp.emergency[i].storage = boot_stacks[i + 1].storage;
+    }
     return bsp;
 }
 
+// AP state and entry stacks are permanent after INIT/SIPI. Reserve each
+// stack through the VM so the lower guard has no backing in either KPTI root.
+bool prepare_cpu_locals(unsigned aps) {
+    if (!aps)
+        return true;
+    if (!secondary_cpus.allocate(aps))
+        return false;
+    const auto dir = memory::allocate_pages(((size_t(aps) + 1) * sizeof(uintptr_t) + 4095) / 4096);
+    if (!dir.base)
+        return false;
+    auto* bases = static_cast<uintptr_t*>(dir.base);
+    bases[0] = uintptr_t(&bsp);
+    for (auto& cpu : secondary_cpus) {
+        EmergencyStack* stacks[] = {&cpu.entry, &cpu.emergency[0], &cpu.emergency[1], &cpu.emergency[2]};
+        for (auto* stack : stacks) {
+            const auto allocation = memory::allocate_pages(EmergencyStack::bytes / 4096, true);
+            if (!allocation.base)
+                return false;
+            stack->storage = static_cast<uint8_t*>(allocation.base);
+        }
+    }
+    directory_bytes = dir.count * 4096;
+    __atomic_store_n(&x86_cpu_bases, bases, __ATOMIC_RELEASE);
+    return true;
+}
+
+uintptr_t cpu_directory(size_t& bytes) {
+    bytes = directory_bytes;
+    return uintptr_t(x86_cpu_bases);
+}
+
 CpuLocal& cpu_at(CpuId id) {
-    return cpus[id.value];
+    return id.value ? secondary_cpus[id.value - 1] : bsp;
 }
 
 // GS points to this CPU's state before code uses locks, logging, or xstate.
@@ -50,7 +94,7 @@ void initialize_cpu_local(CpuLocal& cpu) {
     cpu.self = &cpu;
     x86_cpu_bases[cpu.id.value] = reinterpret_cast<uintptr_t>(&cpu);
     cpu.kernel_stack = cpu.tss.rsp[0];
-    cpu.entry_stack = reinterpret_cast<uintptr_t>(cpu.entry.storage + sizeof(cpu.entry.storage));
+    cpu.entry_stack = reinterpret_cast<uintptr_t>(cpu.entry.storage + EmergencyStack::bytes);
     cpu.tss.rsp[0] = cpu.entry_stack;
     asm volatile("mov %%cr3, %0" : "=r"(cpu.kernel_cr3));
     wrmsr(0xc0000103, cpu.id.value); // RDTSCP's trusted CPU index for paranoid entry.

@@ -76,14 +76,14 @@ std::string run(bool follow, int expected = 0, const char* color = nullptr, bool
 
 extern "C" int tunix_log_open(unsigned flags) {
     opened_flags = flags;
-    int ends[2];
-    assert(pipe(ends) == 0);
-    // Keep fixtures below pipe capacity: the actual command reads native records
-    // through real descriptors, without interposing libc or sanitizer I/O.
-    for (const auto& r : source)
-        assert(write(ends[1], &r, sizeof(r)) == sizeof(r));
-    close(ends[1]);
-    return ends[0];
+    FILE* stream = tmpfile();
+    assert(stream);
+    assert(fwrite(source.data(), sizeof(tunix_log_record), source.size(), stream) == source.size());
+    rewind(stream);
+    int fd = dup(fileno(stream));
+    assert(fd >= 0);
+    fclose(stream);
+    return fd;
 }
 
 int main() {
@@ -177,6 +177,15 @@ int main() {
         assert(++batches < 4096);
     assert(ftello(bounded) <= 4 * 1024 * 1024);
     fclose(bounded);
+    source.clear();
+    for (unsigned i = 0; i < 8193; ++i)
+        source.push_back(message("sample", 8194 - i));
+    auto extra = message("high CPU", 1);
+    extra.cpu = 63;
+    extra.ring = extra.cpu + 1;
+    source.push_back(extra);
+    const auto large = run(false);
+    assert(large.find("cpu=63 [info] test: high CPU") < large.find("test: sample"));
     source[0].version++;
     run(false, 1);
     puts("kernel log command: timestamps, severity colors, plain recordings, ordering and escaping passed");

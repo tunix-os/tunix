@@ -25,7 +25,11 @@ bool profile(FwCfg io, const char* name, size_t name_bytes, const char* expected
     // size, selector, reserved, and a 56-byte NUL-terminated filename.
     io.select(io.context, 0x19);
     const auto count = big(4);
-    if (count > 256) {
+    // QEMU assigns consecutive file selectors below the write-channel flag.
+    // Stream every encodable entry, including those after the requested file
+    // so a duplicate cannot authorize a handoff.
+    constexpr unsigned first_file = 0x20, end_file = 0x4000;
+    if (count > end_file - first_file) {
         return false;
     }
     uint16_t selected = 0;
@@ -42,7 +46,7 @@ bool profile(FwCfg io, const char* name, size_t name_bytes, const char* expected
         if (!matches) {
             continue;
         }
-        if (selected || size != bytes || reserved || selector < 0x20 || selector >= 0x4000) {
+        if (selected || size != bytes || reserved || selector < first_file || selector >= end_file) {
             return false;
         }
         selected = selector;

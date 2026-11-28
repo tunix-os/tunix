@@ -67,7 +67,7 @@ long publish(FsContext& context, unsigned rights, uint64_t descriptor_rights) {
     vfs::Reservation reservation;
     long result = vfs::reserve_descriptors(files, 1, reservation);
     if (!result) {
-        result = reservation.slots[0];
+        result = reservation.slots()[0];
         const vfs::Descriptor description{file, descriptor_rights, true};
         if (!vfs::commit_descriptors(files, reservation, &description)) {
             vfs::cancel_descriptors(files, reservation);
@@ -111,7 +111,8 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
             release_fs_context(source); release_fs_context(prepared); return -TU_ENOMEM;
         }
         long result = vfs::clone_mount_namespace(*source->mounts, source->root, source->cwd,
-                        prepared->mounts, prepared->root, prepared->cwd);
+                        prepared->mounts, prepared->root, prepared->cwd,
+                        credentials(process).user.effective);
         if (!result) result = vfs::namespace_isolate(*prepared->mounts);
         uint64_t transaction = 0;
         if (!result) result = compatibility::populate(fd, *prepared, transaction);
@@ -164,7 +165,8 @@ long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t out
     if (operation == TU_NS_CLONE) {
         result =
             vfs::clone_mount_namespace(*pin.context->mounts, pin.context->root, pin.context->cwd,
-                                       prepared->mounts, prepared->root, prepared->cwd);
+                                       prepared->mounts, prepared->root, prepared->cwd,
+                                       credentials(process).user.effective);
         if (!result && (flags & TU_NS_ISOLATE))
             result = vfs::namespace_isolate(*prepared->mounts);
         if (!result)

@@ -40,6 +40,8 @@ void finalize();                      // BSP after AP admission: validate a comm
 bool common_tsc();
 void configure_userspace(bool enabled); ///< Select fast reads; never override qualification.
 const tunix::clock::Page& user_page();  ///< Permanent kernel-owned publication.
+bool prepare_cpu_floors(unsigned cpus); ///< BSP before AP startup, permanent zeroed publication.
+uint64_t extra_floors_physical(); ///< Dedicated boot-long pages, readonly in every user root.
 uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate); ///< Owner CPU, IF clear.
 uint64_t common_tsc_frequency();
 

@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-#define TU_INPUT_MAX_INTERFACES 65
+/* Interface indices are opaque and may be sparse. Enumerate with the returned cursor. */
 
 /* Only the controlled signed input role can consume USB reports. Handles name
  * one interface generation, never MMIO, DMA or controller authority. Report operations

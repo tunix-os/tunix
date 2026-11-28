@@ -46,16 +46,21 @@ commands require the signed network role. Requests stamp the exact incarnation,
 nonrecycled endpoint cookie, request ID and effective UID. Applications cannot
 supply those stamps, direct service pointers or numeric provider FDs.
 
-There are four provider slots, 2048 retained descriptions, 512 descriptions per
-real UID and 256 concurrent copied RPC slots. Descriptions grow in 32-record
-segments, RPC storage in four-record segments, outside the broker lock. Published
-addresses stay stable; the bounded high-water backing remains until shutdown.
-UDP owners allocate stable socket objects on admission. The kernel broker and
-shared binding directory enforce their own admission limits. An exhausted RPC pool returns ENOBUFS
-before publication. Final close queues a prepaid release without waiting under
-FD locks; its slot remains charged until exact provider acknowledgement or role
-loss. Retained references keep their original endpoint charged. No timeout proves
-that a foreign pointer or DMA buffer is safe to reuse.
+The broker allocates one retained description per endpoint under a managed-RAM
+byte budget. FD publication also follows `RLIMIT_NOFILE`. The signed provider
+incarnation scopes both the cookie index and the remote endpoint index, so
+readiness and replies can find the exact description. A wake pins the record
+across notification. UDP owners also allocate protocol objects on admission.
+
+Final close enqueues a prepaid release on the provider's FIFO without waiting
+under FD locks. Exact acknowledgement or provider retirement reclaims the
+record and returns its charge. Copied calls use records on their calling
+kernel stacks and reuse the caller's wire buffer. Each provider dispatches
+requests in FIFO order, alternating with final releases when both are ready.
+An incarnation-qualified index validates exact replies. Provider loss detaches
+outstanding requests and wakes their callers with unknown outcomes before
+their stack records can retire. The broker allocates its provider record when a
+signed network role binds and keeps its one-shot claim until role retirement.
 
 A per-description operation lease serializes RPCs without holding descriptor,
 file-position or topology locks. Blocking reads/writes drop that lease before

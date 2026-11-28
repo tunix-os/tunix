@@ -46,6 +46,20 @@ int main() {
     // Candidates are visited in a fixed cycle, while CPU choices also cycle.
     // A shared peer cursor can alias those periods and miss an affinity edge
     // forever. Candidate-owned cursors must each cover every destination.
+    const uint64_t online_words[]{1, 3, 5};
+    const uint64_t llc_words[]{0, 1, 5};
+    bool reached[131]{};
+    PeerCursor wide{129, 65};
+    for (unsigned round = 0; round < 4; ++round) {
+        const auto selection = peers(64, online_words, llc_words, 3, wide);
+        assert(selection.count == 3 && selection.cpus[0] != selection.cpus[1]);
+        for (unsigned i = 0; i < selection.count; ++i) {
+            const auto cpu = selection.cpus[i];
+            assert(cpu < 131 && cpu != 64);
+            reached[cpu] = true;
+        }
+    }
+    assert(reached[0] && reached[65] && reached[128] && reached[130]);
     PeerCursor candidates[12]{};
     uint64_t visited[12]{};
     for (unsigned round = 0; round < 64; ++round)

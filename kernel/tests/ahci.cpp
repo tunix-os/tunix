@@ -79,23 +79,24 @@ void test() {
                 } while (!active.commands);
                 require(!block::cancel(write));
 
-                block::Io queued[block::Queue::ordinary_capacity - 1];
+                block::Io queued[block::InlineQueue::ordinary_capacity - 1];
                 for (auto& io : queued)
                     require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr,
                                           io) == block::Error::none);
                 block::Io extra;
                 require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr,
-                                      extra) == block::Error::busy);
+                                      extra) == block::Error::none);
+                require(block::cancel(extra) && block::release(extra));
                 // Leave one queued read for controller containment to cancel.
-                abandoned = queued[block::Queue::ordinary_capacity - 2];
-                for (unsigned n = 0; n < block::Queue::ordinary_capacity - 2; ++n) {
+                abandoned = queued[block::InlineQueue::ordinary_capacity - 2];
+                for (unsigned n = 0; n < block::InlineQueue::ordinary_capacity - 2; ++n) {
                     const auto io = queued[n];
                     require(block::cancel(io));
                     require(block::wait(io) == block::Error::cancelled && block::release(io));
                     require(!block::release(io));
                 }
                 console::write(
-                    "ahci-test: queue saturation and queued cancellation released staging safely\n");
+                    "ahci-test: queue growth and queued cancellation released staging safely\n");
             }
             require(block::wait(write, nullptr, 0) == block::Error::uncertain);
             require(!block::acquire_read(device)); // Retained mutation forbids a filesystem epoch.
@@ -113,6 +114,21 @@ void test() {
                     stats.retained_pages == 17 && !block::release(write));
             require(block::submit(device, {block::Operation::read, 0, 1, 512}, nullptr, handle) ==
                     block::Error::uncertain);
+            if (mode == 1 && disks() >= 2) {
+                const auto& peer = *block::device(1);
+                const auto& a = device.metadata;
+                const auto& b = peer.metadata;
+                if (a.segment != b.segment || a.bus != b.bus || a.slot != b.slot ||
+                    a.function != b.function) {
+                    require(block::submit(peer, {block::Operation::read, 0, 1, 512}, nullptr,
+                                          handle) == block::Error::none);
+                    require(block::wait(handle, buffer, 512) == block::Error::none &&
+                            block::release(handle));
+                    for (unsigned i = 0; i < 512; ++i)
+                        require(buffer[i] == uint8_t(i * 17 + 31));
+                    console::write("ahci-test: peer controller read verified after containment\n");
+                }
+            }
             console::printf(
                 "ahci-test: failure mode=%u retained=%u BME=0 IRQ=%u; late completion cannot recycle\n",
                 uint64_t(mode), stats.retained_pages, stats.interrupts);
@@ -227,15 +243,13 @@ void test() {
     auto* cached = cache::block_object(*block::device(0));
     auto* alias = cache::block_object(*block::device(0));
     require(cached && alias == cached);
-    block::Io held[block::Queue::ordinary_capacity];
+    block::Io held[block::InlineQueue::ordinary_capacity + 1];
     for (auto& io : held) {
         require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
                               io) == block::Error::none);
         require(block::wait(io, buffer, 65536) == block::Error::none);
     }
     block::Io refused;
-    require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
-                          refused) == block::Error::busy);
 #if TUNIX_AHCI_TEST
     deny_staging(0, true);
     require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,

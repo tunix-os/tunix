@@ -6,6 +6,7 @@
 #include <kernel/partition_view.hpp>
 #include <kernel/partition_media.hpp>
 #include <kernel/heap.hpp>
+#include <tunix/crypto/sha256.hpp>
 #include <new>
 
 namespace kernel::user {
@@ -59,7 +60,7 @@ long publish(void* context, const vfs::Operations& operations, uint64_t rights,
     vfs::Reservation reservation;
     long result = vfs::reserve_descriptors(files, 1, reservation);
     if (!result) {
-        result = reservation.slots[0];
+        result = reservation.slots()[0];
         const vfs::Descriptor descriptor{file, rights, true};
         if (!vfs::commit_descriptors(files, reservation, &descriptor)) {
             vfs::cancel_descriptors(files, reservation);
@@ -151,6 +152,55 @@ long with_reader(const block::Device& device, long (*callback)(void*, const part
     return callback(context, view.reader());
 }
 
+// The v1 editing protocol has two 64-bit slot masks. Charge its maximum
+// retained catalog/scratch footprint before admitting a client-owned edit.
+constexpr size_t layout_catalog_bytes = TUNIX_STORAGE_EDIT_SLOTS * sizeof(partition::Entry);
+
+using CatalogCall = long (*)(void*, const partition::Reader&, const partition::Catalog*);
+
+long with_catalog(const block::Device& device, CatalogCall callback, void* context) {
+    struct Call {
+        CatalogCall callback;
+        void* context;
+        bool entered = false;
+    } call{callback, context};
+    const auto result = partition::inspect(
+        device,
+        [](void* value, const partition::Reader& reader, const partition::Catalog& catalog) {
+            auto& call = *static_cast<Call*>(value);
+            call.entered = true;
+            return call.callback(call.context, reader, &catalog);
+        },
+        &call);
+    if (call.entered || result != -TU_EINVAL)
+        return result;
+    // A disk with no table has no shareable partition lease. Discover it
+    // under frozen whole-disk admission to distinguish blank from invalid.
+    partition::ReadOnlyView disk;
+    if (auto error = disk.open_disk(device))
+        return error;
+    auto* work = make<partition::Workspace>();
+    if (!work)
+        return -TU_ENOMEM;
+    partition::Catalog catalog{};
+    const auto error = disk.discover(*work, catalog);
+    destroy(work);
+    switch (error) {
+    case partition::Error::none:
+        return callback(context, disk.reader(), &catalog);
+    case partition::Error::absent:
+        return callback(context, disk.reader(), nullptr);
+    case partition::Error::no_memory:
+        return -TU_ENOMEM;
+    case partition::Error::io:
+        return -TU_EIO;
+    case partition::Error::unsupported:
+        return -TU_ENOTSUP;
+    default:
+        return -TU_EINVAL;
+    }
+}
+
 struct Capture {
     task_resource::Ticket charge;
     Layout layout;
@@ -170,7 +220,7 @@ long capture(const block::Device& device, Capture& state) {
 struct Snapshot {
     task_resource::Ticket charge;
     tunix_storage_info info{};
-    tunix_storage_partition rows[TUNIX_STORAGE_PARTITIONS]{};
+    OwnedArray<tunix_storage_partition> rows;
 };
 
 void release_snapshot(vfs::File& file) {
@@ -181,7 +231,7 @@ void snapshot_stat(vfs::File& file, tunix_stat& stat) {
     const auto& snapshot = *static_cast<Snapshot*>(file.context);
     stat.st_mode = TU_S_IFREG | 0400;
     stat.st_nlink = 1;
-    stat.st_size = sizeof(snapshot.info) + snapshot.info.count * sizeof(snapshot.rows[0]);
+    stat.st_size = sizeof(snapshot.info) + size_t(snapshot.info.count) * sizeof(snapshot.rows[0]);
     stat.st_blksize = 4096;
 }
 
@@ -190,12 +240,22 @@ long read_snapshot(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     int64_t position;
     if (!vfs::position_begin(file, position))
         return -TU_EINTR;
-    const size_t limit = sizeof(snapshot.info) + snapshot.info.count * sizeof(snapshot.rows[0]);
+    const size_t limit =
+        sizeof(snapshot.info) + size_t(snapshot.info.count) * sizeof(snapshot.rows[0]);
     const size_t count =
         uint64_t(position) < limit ? (bytes < limit - position ? bytes : limit - position) : 0;
+    const size_t head = uint64_t(position) < sizeof(snapshot.info)
+                            ? sizeof(snapshot.info) - position
+                            : 0;
+    const size_t first = count < head ? count : head;
     const bool copied =
-        !count || transfer.out(transfer.context, 0,
-                               reinterpret_cast<const uint8_t*>(&snapshot.info) + position, count);
+        (!first || transfer.out(transfer.context, 0,
+                                reinterpret_cast<const uint8_t*>(&snapshot.info) + position, first)) &&
+        (first == count ||
+         transfer.out(transfer.context, first,
+                      reinterpret_cast<const uint8_t*>(snapshot.rows.data) +
+                          (position + first - sizeof(snapshot.info)),
+                      count - first));
     vfs::position_end(file, position + (copied ? count : 0));
     return copied ? long(count) : -TU_EFAULT;
 }
@@ -209,6 +269,61 @@ const vfs::Operations snapshot_operations{.read = read_snapshot,
                                           .mandatory_cloexec = true,
                                           .seekable = true};
 
+const partition::Entry* find_partition(const partition::Catalog* catalog, unsigned number) {
+    if (catalog)
+        for (unsigned i = 0; i < catalog->count; ++i)
+            if (catalog->entries[i].number == number)
+                return &catalog->entries[i];
+    return nullptr;
+}
+
+struct SnapshotCapture {
+    Snapshot& snapshot;
+    unsigned number;
+};
+
+long capture_snapshot(void* context, const partition::Reader& reader,
+                      const partition::Catalog* catalog) {
+    auto& capture = *static_cast<SnapshotCapture*>(context);
+    auto& snapshot = capture.snapshot;
+    const auto* selected = capture.number ? find_partition(catalog, capture.number) : nullptr;
+    if (capture.number && !selected)
+        return -TU_ENOENT;
+    const unsigned count = selected ? 1 : catalog ? catalog->count : 0;
+    if (!charge(snapshot.charge, sizeof(snapshot) + size_t(count) * sizeof(snapshot.rows[0])) ||
+        (count && !snapshot.rows.allocate(count)))
+        return -TU_ENOMEM;
+    snapshot.info.count = count;
+    snapshot.info.table_error = catalog ? 0 : TU_ENOENT;
+    snapshot.info.format = catalog ? catalog->format == partition::Format::gpt ? 2 : 1 : 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& entry = selected ? *selected : catalog->entries[i];
+        auto& row = snapshot.rows[i];
+        row = {entry.first, entry.sectors, entry.attributes, entry.number, entry.mbr_type, {}, {}};
+        __builtin_memcpy(row.type_guid, entry.type_guid, 16);
+        __builtin_memcpy(row.unique_guid, entry.unique_guid, 16);
+    }
+    tunix::crypto::Sha256 hash;
+    hash.init();
+    hash.update(&reader.sectors, sizeof(reader.sectors));
+    hash.update(&reader.sector_bytes, sizeof(reader.sector_bytes));
+    if (snapshot.info.format == 2) {
+        hash.update(catalog->disk_guid, sizeof(catalog->disk_guid));
+        hash.update(&catalog->first_data, sizeof(catalog->first_data));
+        hash.update(&catalog->end_data, sizeof(catalog->end_data));
+        hash.update(&catalog->gpt_checksum, sizeof(catalog->gpt_checksum));
+        if (count)
+            hash.update(snapshot.rows.data, size_t(count) * sizeof(snapshot.rows[0]));
+    } else {
+        uint8_t mbr[512];
+        if (!reader.read(reader.context, 0, mbr, sizeof(mbr)))
+            return -TU_EIO;
+        hash.update(mbr, sizeof(mbr));
+    }
+    hash.finish(snapshot.info.revision);
+    return 0;
+}
+
 struct Data {
     task_resource::Ticket charge;
     thread::Mutex gate;
@@ -216,7 +331,8 @@ struct Data {
     unsigned index = 0;
     uint64_t generation = 0, source_first = 0, first = 0, sectors = 0;
     unsigned access = 0;
-    bool gpt = false, partition_bound = false;
+    bool partition_bound = false;
+    uint64_t write_first = 0, write_end = 0; ///< Whole-disk data fence, in bytes.
     partition::WritableView writer;
     uint8_t scratch[4096]{};
 };
@@ -261,11 +377,10 @@ long data_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint6
         bytes = size_t(limit - offset);
     const uint64_t absolute =
         (data.source_first + data.first) * data.device->geometry.sector_bytes + offset;
-    const uint64_t head = data.gpt ? 16384 + 2 * data.device->geometry.sector_bytes
-                                   : data.device->geometry.sector_bytes;
-    const uint64_t tail = data.device->geometry.sectors * data.device->geometry.sector_bytes -
-                          (data.gpt ? 16384 + data.device->geometry.sector_bytes : 0);
-    if (writing && bytes && (absolute < head || absolute > tail || bytes > tail - absolute))
+    // Partition writers already hold a checked extent disjoint from metadata.
+    if (writing && bytes && !data.partition_bound &&
+        (absolute < data.write_first || absolute > data.write_end ||
+         bytes > data.write_end - absolute))
         return -TU_EPERM; // Raw data authority cannot bypass layout/boot-code policy.
     size_t done = 0;
     while (done < bytes) {
@@ -520,7 +635,7 @@ long commit(Edit& edit) {
         }
     } drop{current};
 
-    if (!charge(current->charge, sizeof(*current)))
+    if (!charge(current->charge, sizeof(*current) + 2 * layout_catalog_bytes))
         return -TU_ENOMEM;
     partition::WritableView writer;
     if (auto error = writer.open_disk(*edit.device))
@@ -577,7 +692,6 @@ long open_boot_check_partition(const storage::Volume& volume) {
         data->access = TU_STORAGE_READ | TU_STORAGE_WRITE;
         data->source_first = volume.first;
         data->sectors = volume.sectors;
-        data->gpt = volume.gpt;
         error = data->writer.open_partition(device, volume.partition);
     }
     if (error) {
@@ -683,7 +797,7 @@ long storage_control(uintptr_t address) {
         parent = static_cast<Handle*>(pin->context);
     }
     const auto index = parent ? parent->index : request.device ? request.device - 1 : UINT64_MAX;
-    if (index >= block::max_devices)
+    if (index >= block::device_count())
         return -TU_ENODEV;
     const auto* device = parent ? parent->device : block::device(size_t(index));
     if (!device)
@@ -739,36 +853,26 @@ long storage_control(uintptr_t address) {
             (parent &&
              (!(parent->scope.rights & TU_STORAGE_DELEGATE) || request.device != index + 1)))
             return -TU_EPERM;
-        auto* state = make<Capture>();
-        if (!state)
-            return -TU_ENOMEM;
-
-        struct Cleanup {
-            Capture* p;
-
-            ~Cleanup() {
-                destroy(p);
-            }
-        } cleanup{state};
-
-        if (!charge(state->charge, sizeof(*state)))
-            return -TU_ENOMEM;
-        if (auto error = capture(*device, *state))
+        struct Selection {
+            unsigned number;
+            uint64_t first, sectors;
+        } selection{request.partition, 0, device->geometry.sectors};
+        if (auto error = with_catalog(
+                *device,
+                [](void* context, const partition::Reader&, const partition::Catalog* catalog) {
+                    auto& selection = *static_cast<Selection*>(context);
+                    if (!selection.number)
+                        return 0l;
+                    const auto* entry = find_partition(catalog, selection.number);
+                    if (!entry)
+                        return -long(TU_ENOENT);
+                    selection.first = entry->first;
+                    selection.sectors = entry->sectors;
+                    return 0l;
+                },
+                &selection))
             return error;
-        uint64_t first = 0, sectors = device->geometry.sectors;
-        if (request.partition) {
-            bool found = false;
-            for (unsigned i = 0; i < state->layout.catalog().count; ++i) {
-                const auto& entry = state->layout.catalog().entries[i];
-                if (entry.number == request.partition) {
-                    first = entry.first;
-                    sectors = entry.sectors;
-                    found = true;
-                }
-            }
-            if (!found)
-                return -TU_ENOENT;
-        }
+        const auto first = selection.first, sectors = selection.sectors;
         Scope scope{
             request.rights, request.first, request.sectors, {request.slots[0], request.slots[1]}};
         if (request.first > sectors || request.sectors > sectors - request.first)
@@ -844,30 +948,27 @@ long storage_control(uintptr_t address) {
                 return error;
             }
         }
-        auto* state = make<Capture>();
-        if (!state) {
-            destroy(data);
-            return -TU_ENOMEM;
-        }
-        if (!charge(state->charge, sizeof(*state))) {
-            destroy(state);
-            destroy(data);
-            return -TU_ENOMEM;
-        }
-        // A writer already owns the canonical cache epoch; avoid attempting a
-        // second, conflicting claim while determining its protected layout.
-        const auto error =
-            request.flags & TU_STORAGE_WRITE
-                ? parent->partition ? capture(*device, *state)
-                                    : state->layout.capture(data->writer.reader(), state->workspace)
-                : capture(*device, *state);
-        if (!error)
-            data->gpt =
-                !state->layout.blank() && state->layout.catalog().format == partition::Format::gpt;
-        destroy(state);
-        if (error) {
-            destroy(data);
-            return error;
+        if ((request.flags & TU_STORAGE_WRITE) && !parent->partition) {
+            auto* work = make<partition::Workspace>();
+            if (!work) {
+                destroy(data);
+                return -TU_ENOMEM;
+            }
+            partition::Catalog catalog{};
+            const auto error = data->writer.discover(*work, catalog);
+            destroy(work);
+            if (error != partition::Error::none && error != partition::Error::absent) {
+                destroy(data);
+                return error == partition::Error::no_memory   ? -TU_ENOMEM
+                       : error == partition::Error::io        ? -TU_EIO
+                       : error == partition::Error::unsupported ? -TU_ENOTSUP
+                                                                : -TU_EINVAL;
+            }
+            const bool gpt =
+                error == partition::Error::none && catalog.format == partition::Format::gpt;
+            const auto sector = device->geometry.sector_bytes;
+            data->write_first = (gpt ? catalog.first_data : 1) * sector;
+            data->write_end = (gpt ? catalog.end_data : device->geometry.sectors) * sector;
         }
         uint64_t rights =
             TU_RIGHT_STAT | TU_RIGHT_SEEK | TU_RIGHT_IOCTL | TU_RIGHT_TRANSFER | TU_RIGHT_SYNC;
@@ -880,27 +981,27 @@ long storage_control(uintptr_t address) {
                        : request.flags == TU_STORAGE_WRITE ? TU_O_WRONLY
                                                            : TU_O_RDWR);
     }
-    auto* state = make<Capture>();
-    if (!state)
-        return -TU_ENOMEM;
-
-    struct Cleanup {
-        Capture* p;
-
-        ~Cleanup() {
-            destroy(p);
-        }
-    } cleanup{state};
-
-    if (!charge(state->charge, sizeof(*state)))
-        return -TU_ENOMEM;
-    if (auto error = capture(*device, *state))
-        return error;
     if (request.operation == TU_STORAGE_EDIT || request.operation == TU_STORAGE_LAYOUT_VIEW) {
+        auto* state = make<Capture>();
+        if (!state)
+            return -TU_ENOMEM;
+
+        struct Cleanup {
+            Capture* p;
+
+            ~Cleanup() {
+                destroy(p);
+            }
+        } cleanup{state};
+
+        if (!charge(state->charge, sizeof(*state) + 2 * layout_catalog_bytes))
+            return -TU_ENOMEM;
+        if (auto error = capture(*device, *state))
+            return error;
         auto* edit = make<Edit>();
         if (!edit)
             return -TU_ENOMEM;
-        if (!charge(edit->charge, sizeof(*edit))) {
+        if (!charge(edit->charge, sizeof(*edit) + 3 * layout_catalog_bytes)) {
             destroy(edit);
             return -TU_ENOMEM;
         }
@@ -911,7 +1012,7 @@ long storage_control(uintptr_t address) {
         const bool readonly = request.operation == TU_STORAGE_LAYOUT_VIEW;
         if (readonly)
             edit->scope.rights = TU_STORAGE_PROBE;
-        edit->layout = state->layout;
+        edit->layout = static_cast<Layout&&>(state->layout);
         const uint64_t rights = TU_RIGHT_READ | TU_RIGHT_SEEK | TU_RIGHT_STAT | TU_RIGHT_IOCTL |
                                 TU_RIGHT_TRANSFER |
                                 (readonly ? 0ull : uint64_t(TU_RIGHT_WRITE | TU_RIGHT_SYNC));
@@ -920,30 +1021,12 @@ long storage_control(uintptr_t address) {
     auto* snapshot = make<Snapshot>();
     if (!snapshot)
         return -TU_ENOMEM;
-    if (!charge(snapshot->charge, sizeof(*snapshot))) {
+    snapshot->info = {TUNIX_STORAGE_VERSION, sizeof(snapshot->info), index + 1,
+                      device->geometry.sectors, device->geometry.sector_bytes, 0, 0, 0, {}};
+    SnapshotCapture capture{*snapshot, parent->partition};
+    if (auto error = with_catalog(*device, capture_snapshot, &capture)) {
         destroy(snapshot);
-        return -TU_ENOMEM;
-    }
-    snapshot->info = {TUNIX_STORAGE_VERSION,
-                      sizeof(snapshot->info),
-                      index + 1,
-                      device->geometry.sectors,
-                      device->geometry.sector_bytes,
-                      0,
-                      state->layout.blank()                                      ? 0u
-                      : state->layout.catalog().format == partition::Format::gpt ? 2u
-                                                                                 : 1u,
-                      state->layout.blank() ? unsigned(TU_ENOENT) : 0u,
-                      {}};
-    state->layout.digest(snapshot->info.revision);
-    for (unsigned i = 0; i < state->layout.catalog().count; ++i) {
-        const auto& entry = state->layout.catalog().entries[i];
-        if (parent->partition && parent->partition != entry.number)
-            continue;
-        auto& row = snapshot->rows[snapshot->info.count++];
-        row = {entry.first, entry.sectors, entry.attributes, entry.number, entry.mbr_type, {}, {}};
-        __builtin_memcpy(row.type_guid, entry.type_guid, 16);
-        __builtin_memcpy(row.unique_guid, entry.unique_guid, 16);
+        return error;
     }
     return publish(snapshot, snapshot_operations,
                    outer & (TU_RIGHT_READ | TU_RIGHT_SEEK | TU_RIGHT_STAT | TU_RIGHT_TRANSFER));

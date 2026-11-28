@@ -2,7 +2,6 @@
 #include <kernel/block.hpp>
 
 namespace kernel::block {
-constexpr size_t max_devices = 16;
 
 /** Descriptive attachment type; it grants no disk or DMA authority. */
 enum class Transport : uint8_t { unknown, ahci, nvme, usb };
@@ -45,6 +44,7 @@ struct Device {
     void* context;
     Operations operations;
     Metadata metadata;
+    unsigned index = 0; ///< Boot-local ordinal, verified against the permanent registry.
 };
 
 /** Explicit attachment selection; an ambiguous match never chooses by order. */

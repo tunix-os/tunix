@@ -8,7 +8,8 @@
 #include <tunix/login.h>
 
 #define TUNIX_STORAGE_VERSION 1
-#define TUNIX_STORAGE_PARTITIONS 128
+#define TUNIX_STORAGE_EDIT_SLOTS 128 ///< Number of bits in the v1 edit authority mask.
+#define TUNIX_STORAGE_PARTITIONS TUNIX_STORAGE_EDIT_SLOTS ///< Legacy edit-mask name.
 
 enum tunix_storage_right {
     TU_STORAGE_PROBE = 1,  ///< Bounded partition-layout inspection, not arbitrary contents.
@@ -57,8 +58,8 @@ struct tunix_storage_request {
     uint64_t first, sectors, slots[2];
 };
 
-/** Snapshot header followed by count tunix_storage_partition records. The hash
- * detects layout change, not media content change or persistent device identity.
+/** Snapshot header followed by count tunix_storage_partition records. The
+ * revision field fingerprints the layout and never grants authority.
  * table_error is zero for valid tables, ENOENT for blank media. Unsupported or
  * corrupt layouts fail rather than being silently treated as empty. */
 struct tunix_storage_info {

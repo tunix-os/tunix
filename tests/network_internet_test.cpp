@@ -173,7 +173,7 @@ static void wire() {
 
 static void routes() {
     const Attachment one{1, 1, 1}, two{1, 2, 2}, other{2, 1, 1};
-    RouteSnapshot<3, 5> table;
+    RouteSnapshot table;
     assert(table.add_interface({one, 0x0a000001, 24, 1500}));
     assert(table.add_interface({two, 0xc0a80101, 24, 1400}));
     assert(table.add_interface({other, 0x0a000001, 24, 1500}));
@@ -214,7 +214,7 @@ static void routes() {
 
     // Equal routes produce the same choice independent of insertion order.
     for (unsigned reverse = 0; reverse != 2; ++reverse) {
-        RouteSnapshot<2, 2> equal;
+        RouteSnapshot equal;
         assert(equal.add_interface({one, 0x0a000001, 24, 1500}));
         assert(equal.add_interface({two, 0xc0a80101, 24, 1500}));
         const Route candidates[]{{one, 0, 0x0a000002, 0, 0}, {two, 0, 0xc0a80102, 0, 0}};
@@ -223,7 +223,7 @@ static void routes() {
         equal.seal();
         assert(equal.select(1, 0x08080808, 0, selected) && selected.attachment == one);
     }
-    RouteSnapshot<1, 1> point;
+    RouteSnapshot point;
     assert(point.add_interface({one, 0x0a000000, 31, 68}));
     assert(point.add_route({one, 0x0a000000, 0, 0, 31}));
     point.seal();
@@ -232,7 +232,7 @@ static void routes() {
 
 static void secondary_routes() {
     const Attachment link{1, 1, 1}, other{1, 2, 2};
-    RouteSnapshot<16, 8> routes;
+    RouteSnapshot routes;
     assert(routes.add_interface({link, 0x0a000001, 24, 1500}));
     assert(routes.add_interface({link, 0xc0a80101, 24, 1500}));
     assert(routes.add_interface({link, 0xc0a80103, 24, 1500}));
@@ -260,7 +260,7 @@ static void secondary_routes() {
     assert(routes.valid_peer(link, 0x08080808));
     assert(routes.reachable(link, 0xc0a80102));
     assert(!routes.reachable(other, 0xc0a80102));
-    RouteSnapshot<4, 2> overlapping;
+    RouteSnapshot overlapping;
     assert(overlapping.add_interface({link, 0xc0a80101, 24, 1500}));
     assert(overlapping.add_interface({link, 0xc0a80181, 25, 1500}));
     assert(overlapping.add_route({link, 0xc0a80100, 0, 0, 24}));
@@ -269,14 +269,15 @@ static void secondary_routes() {
     assert(overlapping.select(1, 0xc0a80190, 0, selected) && selected.source == 0xc0a80181);
     assert(overlapping.select(1, 0xc0a80190, 0xc0a80101, selected) && selected.source == 0xc0a80101);
     assert(!overlapping.valid_peer(link, 0xc0a80180));
-    // Quota refusal leaves all prior addresses usable. It is not a wire bound.
-    RouteSnapshot<16, 1> full;
-    for (unsigned i = 1; i <= 8; ++i)
+    // A snapshot can grow past one management page without invalidating a sealed reader.
+    RouteSnapshot full;
+    for (unsigned i = 1; i <= 128; ++i)
         assert(full.add_interface({link, 0x0a000000 + i, 24, 1500}));
-    assert(!full.add_interface({link, 0x0a000009, 24, 1500}));
-    assert(full.add_interface({other, 0x0a000009, 24, 1500}));
     full.seal();
-    assert(full.owns(link, 0x0a000008) && !full.owns(link, 0x0a000009));
+    auto published = full;
+    full = {};
+    assert(published.owns(link, 0x0a000080) && !published.owns(link, 0x0a000081));
+    assert(!published.add_interface({link, 0x0a000081, 24, 1500}));
 }
 
 extern "C" int tunix_network_internet_test() {

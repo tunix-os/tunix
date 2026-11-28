@@ -15,7 +15,7 @@ namespace kernel::pci {
 namespace {
 constexpr uint64_t owner = 0x100000000ull;
 AllocationState state;
-AllocationPlan plan;
+constinit AllocationPlan plan{};
 device::ResourceToken backing;
 
 bool write(void* context, Address a, uint16_t offset, unsigned width, uint32_t value) {

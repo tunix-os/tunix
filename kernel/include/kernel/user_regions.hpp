@@ -9,6 +9,7 @@ namespace kernel::user {
 struct Backing;
 struct Space;
 struct SharedObject;
+struct SharedSpace;
 enum class RegionKind : uint8_t {
     ordinary,
     shadow_stack,
@@ -45,7 +46,7 @@ struct Region {
     uintptr_t first = 0, last = 0;
     // VM-owned reverse-map membership; RegionIndex never follows these links.
     // Metadata admission reserves capacity before a topology transaction commits.
-    SharedObject* mapping_object = nullptr;
+    SharedSpace* shared_mapping = nullptr; ///< Counted shared-object/space membership.
     Space* mapping_space = nullptr;
     Region* mapping_previous = nullptr;
     Region* mapping_next = nullptr;

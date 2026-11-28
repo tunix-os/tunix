@@ -3,12 +3,15 @@
 #include "link.hpp"
 #include <tunix/service.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <new>
 #include <time.h>
 #include <unistd.h>
 #include <sys/wait.h>
 
 namespace {
 struct Device {
+    Device* next = nullptr;
     tunix_input_handle handle{};
     input::hid::Keyboard keyboard;
     input::hid::Keys keys;
@@ -17,25 +20,37 @@ struct Device {
     bool active = false, has_leds = false;
 };
 
-constinit Device devices[TU_INPUT_MAX_INTERFACES];
+Device* devices;
+
+Device*& device_link(unsigned index) {
+    auto* link = &devices;
+    while (*link && (*link)->handle.index != index)
+        link = &(*link)->next;
+    return *link;
+}
 input::Layout layout;
 input::Link terminal_link;
 bool had_peer = false;
-uint64_t orphan_outputs[16]{};
-bool output_accounting = true;
+struct PendingOutput {
+    PendingOutput* next;
+    uint64_t ticket;
+};
+PendingOutput* orphan_outputs;
 
-void forget(Device& d) {
-    if (d.output) {
-        bool saved = false;
-        for (auto& ticket : orphan_outputs)
-            if (!ticket) {
-                ticket = d.output;
-                saved = true;
-                break;
-            }
-        output_accounting &= saved;
+void forget(Device*& link) {
+    auto* device = link;
+    link = device->next;
+    const auto ticket = device->output;
+    device->~Device();
+    if (ticket) {
+        // Reuse the retired allocation until collection. Detach never needs
+        // memory to remember a ticket that the kernel has already issued.
+        static_assert(sizeof(PendingOutput) <= sizeof(Device));
+        static_assert(alignof(PendingOutput) <= alignof(Device));
+        orphan_outputs = new (device) PendingOutput{orphan_outputs, ticket};
+    } else {
+        free(device);
     }
-    d = {};
 }
 
 uint64_t now() {
@@ -56,18 +71,23 @@ bool emit(void*, const uint8_t* data, size_t bytes) {
 
 void lose() {
     layout.reset();
-    for (auto& device : devices) {
-        device.keys = {};
-        device.keyboard.reset();
+    for (auto* device = devices; device; device = device->next) {
+        device->keys = {};
+        device->keyboard.reset();
     }
     terminal_link.lost();
 }
 
 void attach(const tunix_input_description& description) {
-    if (description.handle.index >= TU_INPUT_MAX_INTERFACES)
-        return;
-    auto& d = devices[description.handle.index];
-    forget(d);
+    auto& link = device_link(description.handle.index);
+    if (link)
+        forget(link);
+    auto* storage = malloc(sizeof(Device));
+    if (!storage)
+        exit(3);
+    auto& d = *new (storage) Device{};
+    d.next = devices;
+    devices = &d;
     d.handle = description.handle;
     d.active = d.keyboard.parse(description.descriptor, description.report_bytes);
     printf("input: interface=%u generation=%llu descriptor-bytes=%u keyboard=%u\n",
@@ -90,8 +110,8 @@ void attach(const tunix_input_description& description) {
 }
 
 void inventory() {
-    for (auto& d : devices)
-        forget(d);
+    while (devices)
+        forget(devices);
     tunix_input_description description{};
     while (!tunix_input_service(TU_INPUT_ENUMERATE, &description))
         attach(description);
@@ -99,29 +119,32 @@ void inventory() {
 
 void merge() {
     input::hid::Keys keys;
-    for (const auto& d : devices)
-        if (d.active)
+    for (auto* d = devices; d; d = d->next)
+        if (d->active)
             for (unsigned i = 0; i < 4; ++i)
-                keys.words[i] |= d.keys.words[i];
+                keys.words[i] |= d->keys.words[i];
     layout.switch_console = switch_console;
     if (!layout.update(keys, now(), emit, nullptr))
         lose();
 }
 
 bool outputs() {
-    if (!output_accounting)
-        return false;
-    for (auto& ticket : orphan_outputs) {
-        if (!ticket)
-            continue;
+    auto** link = &orphan_outputs;
+    while (*link) {
+        auto* pending = *link;
         tunix_input_output output{};
-        output.ticket = ticket;
-        if (!tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output))
-            ticket = 0;
-        else if (errno != EAGAIN)
-            return false;
+        output.ticket = pending->ticket;
+        if (tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output)) {
+            if (errno != EAGAIN)
+                return false;
+            link = &pending->next;
+        } else {
+            *link = pending->next;
+            free(pending);
+        }
     }
-    for (auto& d : devices) {
+    for (auto* device = devices; device; device = device->next) {
+        auto& d = *device;
         if (!d.active || !d.has_leds)
             continue;
         tunix_input_output output{};
@@ -231,9 +254,7 @@ extern "C" int main(int argc, char** argv) {
                 inventory();
                 continue;
             }
-            if (event.handle.index >= TU_INPUT_MAX_INTERFACES)
-                return 3;
-            auto& d = devices[event.handle.index];
+            auto& link = device_link(event.handle.index);
             if (event.kind == TU_INPUT_ATTACHED) {
                 tunix_input_description description{};
                 description.handle = event.handle;
@@ -242,8 +263,8 @@ extern "C" int main(int argc, char** argv) {
                 else if (errno != ENOENT)
                     return 4;
             } else if (event.kind == TU_INPUT_DETACHED) {
-                if (d.handle.generation == event.handle.generation) {
-                    forget(d);
+                if (link && link->handle.generation == event.handle.generation) {
+                    forget(link);
                     merge();
                 }
 #if TUNIX_USB_RUNTIME_TEST
@@ -254,8 +275,9 @@ extern "C" int main(int argc, char** argv) {
                 printf("input-test: stale generation=%llu rejected\n",
                        (unsigned long long)event.handle.generation);
 #endif
-            } else if (event.kind == TU_INPUT_REPORT && d.active &&
-                       d.handle.generation == event.handle.generation) {
+            } else if (event.kind == TU_INPUT_REPORT && link && link->active &&
+                       link->handle.generation == event.handle.generation) {
+                auto& d = *link;
                 const auto result = d.keyboard.report(event.data, event.bytes, d.keys);
                 if (result == input::hid::Result::changed)
                     merge();

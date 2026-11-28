@@ -4,47 +4,51 @@
 #include <kernel/ipc.hpp>
 #include <kernel/local_socket.hpp>
 #include <kernel/memory.hpp>
+#include <kernel/tuning.hpp>
 #include <kernel/vfs_mutation.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 
 namespace kernel::ipc {
-const TransportAccounting local_socket_accounting{local_socket::detail::charge,
-                                                   local_socket::detail::uncharge};
+SocketMemoryBudget local_socket_accounting;
+
+unsigned listen_backlog(unsigned requested) {
+    const unsigned maximum = tuning::get(tuning::socket_somaxconn);
+    const unsigned clamped = requested < maximum ? requested : maximum;
+    return clamped ? clamped : 1;
 }
 
-namespace kernel::local_socket {
-namespace detail {
-constexpr unsigned budget_fraction = 128;
-size_t charged_bytes;
-
-size_t byte_budget() {
-    return memory::pages.managed_pages() * (4096 / budget_fraction);
+size_t SocketMemoryBudget::limit() {
+    return memory::pages.managed_pages() * (memory::page_size / 128);
 }
 
-bool charge(size_t bytes) {
-    const size_t limit = byte_budget();
-    auto present = __atomic_load_n(&charged_bytes, __ATOMIC_RELAXED);
+bool SocketMemoryBudget::charge(size_t bytes) {
+    const size_t capacity = limit();
+    auto present = __atomic_load_n(&charged_, __ATOMIC_RELAXED);
     do {
-        if (present > limit || bytes > limit - present)
+        if (present > capacity || bytes > capacity - present)
             return false;
-    } while (!__atomic_compare_exchange_n(&charged_bytes, &present, present + bytes, true,
+    } while (!__atomic_compare_exchange_n(&charged_, &present, present + bytes, true,
                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     return true;
 }
 
-void uncharge(size_t bytes) {
-    __atomic_sub_fetch(&charged_bytes, bytes, __ATOMIC_RELAXED);
+void SocketMemoryBudget::uncharge(size_t bytes) {
+    if (__atomic_fetch_sub(&charged_, bytes, __ATOMIC_RELAXED) < bytes)
+        debug::panic("ipc", "socket memory charge underflow");
 }
+}
+
+namespace kernel::local_socket {
+namespace detail {
 
 void discard(Packet* packet) {
     while (packet) {
         auto* next = packet->next;
-        const size_t charge = sizeof(Packet) + packet->bytes;
-        for (unsigned i = 0; i < packet->descriptors; ++i)
-            vfs::drop_transfer(packet->rights[i]);
+        const size_t charge = packet->allocation();
+        ipc::release_socket_rights(packet->rights);
         memory::deallocate(packet);
-        uncharge(charge);
+        ipc::local_socket_accounting.uncharge(charge);
         packet = next;
     }
 }
@@ -85,7 +89,7 @@ void put(Socket* socket) {
     if (socket && !__atomic_sub_fetch(&socket->refs, 1, __ATOMIC_ACQ_REL)) {
         socket->~Socket();
         memory::deallocate(socket);
-        uncharge(socket_bytes);
+        ipc::local_socket_accounting.uncharge(socket_bytes);
     }
 }
 
@@ -377,11 +381,11 @@ const vfs::Operations operations{
 
 long make_socket(unsigned type, unsigned flags, const security::Credentials& credentials,
                  vfs::File*& result) {
-    if (!charge(socket_bytes))
+    if (!ipc::local_socket_accounting.charge(socket_bytes))
         return -TU_ENFILE;
     auto* memory = memory::allocate(sizeof(Socket), alignof(Socket));
     if (!memory) {
-        uncharge(socket_bytes);
+        ipc::local_socket_accounting.uncharge(socket_bytes);
         return -TU_ENOMEM;
     }
     auto* socket = new (memory) Socket{};
@@ -392,6 +396,7 @@ long make_socket(unsigned type, unsigned flags, const security::Credentials& cre
     }
     result = new (storage) vfs::File{};
     socket->type = type;
+    socket->send_bytes = tuning::get(tuning::socket_wmem_default);
     socket->uid = credentials.user.effective;
     socket->gid = credentials.group.effective;
     result->operations = &operations;
@@ -472,6 +477,8 @@ long connect_stream(vfs::File& file, const Address& address) {
                 socket.peer_address = listener.address;
                 ipc::set_peer(*ends[0], listener.listening_identity);
                 ipc::set_peer(*ends[1], identity);
+                ipc::set_transport_send_buffer(*ends[0], socket.send_bytes, true);
+                ipc::set_transport_send_buffer(*ends[1], accepted.send_bytes, true);
                 install_lane(socket, ends[0]);
                 install_lane(accepted, ends[1]);
                 *listener.pending_tail = child;
@@ -589,7 +596,7 @@ long listen(int fd, int backlog) {
         if (!socket.backlog)
             socket.listening_identity = {int32_t(caller().pid), credentials.user.effective,
                                          credentials.group.effective};
-        socket.backlog = backlog ? unsigned(backlog) : 1u;
+        socket.backlog = ipc::listen_backlog(unsigned(backlog));
     }
     socket.writer.wake_all();
     socket.events.notify();
@@ -689,6 +696,23 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     auto& space = *caller().space;
     int state;
     if (set) {
+        if (option == TU_SO_SNDBUF) {
+            if (length < sizeof(state))
+                return -TU_EINVAL;
+            if (!user::copy_from(space, &state, value, sizeof(state)))
+                return -TU_EFAULT;
+            const auto bytes = ipc::socket_send_buffer(state);
+            vfs::File* connection;
+            {
+                LockedIrq guard(socket.lock);
+                connection = socket.lane;
+                if (!connection)
+                    socket.send_bytes = bytes;
+            }
+            if (connection)
+                ipc::set_transport_send_buffer(*connection, bytes);
+            return 0;
+        }
         if (socket.type != TU_SOCK_DGRAM ||
             (option != TU_SO_PASSCRED && option != TU_SO_RCVBUF))
             return -TU_ENOPROTOOPT;
@@ -696,7 +720,7 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             return -TU_EINVAL;
         if (!user::copy_from(space, &state, value, sizeof(state)))
             return -TU_EFAULT;
-        if (option == TU_SO_RCVBUF && (state < int(sizeof(Packet)) || size_t(state) > byte_budget()))
+        if (option == TU_SO_RCVBUF && (state < int(sizeof(Packet)) || size_t(state) > ipc::SocketMemoryBudget::limit()))
             return -TU_EINVAL;
         {
             LockedIrq guard(socket.lock);
@@ -725,6 +749,9 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     {
         LockedIrq guard(socket.lock);
         switch (option) {
+        case TU_SO_SNDBUF:
+            state = socket.lane ? ipc::transport_send_buffer(*socket.lane) : socket.send_bytes;
+            break;
         case TU_SO_RCVBUF:
             if (socket.type != TU_SOCK_DGRAM)
                 return -TU_ENOPROTOOPT;

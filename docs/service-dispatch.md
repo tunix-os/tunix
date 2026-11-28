@@ -11,15 +11,16 @@ and [terminal transport](terminal-direct.md) for foreground/read-lease policy.
 
 ## Selection and acceptance
 
-`userspace/libc/service_dispatch.hpp` keeps a bounded per-thread cache, with one
-row per compiled adapter and 1,024 low-numbered cache slots. Higher descriptors
-use mediated I/O for built-in adapters. A kernel-written control page
+`userspace/libc/service_dispatch.hpp` keeps a per-thread cache for each compiled
+adapter. Low descriptors use dense slots and larger numbers use tagged slots.
+A collision may require another lookup of an existing kernel binding. A kernel-written control page
 is the sole source of mapping addresses and live binding identity. Peer responses
 carry bounded bytes and tokens, never trusted application pointers. A numeric
 interface ID chooses a protocol; it grants no authority.
 
-The first probe claims an attempted bit atomically for signal reentry. Repeated
-negative probes only load that bit. Scalar, vectored and message socket I/O
+The first dense probe claims an attempted bit atomically. A tagged probe holds
+the slot while it updates the descriptor and control pointer. Signal reentry
+can fall back while either probe is in progress. Scalar, vectored and message socket I/O
 share one socket row. Libc descriptor/control wrappers reset negative hints. Raw changes can leave a thread using mediated I/O longer, without
 changing correctness. Positive entries check their control word every time.
 Fork inherits permanently closed pages at the same virtual addresses, including
@@ -70,8 +71,9 @@ binding for that process. Image exclusion or the published dying flag prevents
 new admission during this check. Terminal foreground transitions remain specific
 to terminal policy.
 
-The terminal pool grows from 32 to 2048 live bindings; the bounded stream
-fixture retains 32. Network uses the
+The common kernel pool allocates records per live binding and indexes them by
+process, descriptor table and provider. Individual providers retain their own
+admission policies. Network uses the
 [grouped socket policy](network-direct.md#lifetime-and-authority). An ungrouped
 binding uses three live 4-KiB pages, plus
 prepared inert backing for both peers. Withdrawal closes the control word, asks
@@ -81,12 +83,21 @@ remain permanently mapped to inert pages: delayed accesses cannot hit a new
 binding. Client VAs always remain inert once exposed, even after a partial failed
 copyout. Retirement requires no allocation.
 
-Address spaces share limits of 8192 retained **regions** and 64 MiB of reserved
-service bytes with the USB input link and PTY provider status plane. These are
-not counts of three-page connections. Repeated retirement can exhaust direct
-mapping capacity; mediated I/O remains available. The live binding limit, retained
-VM quota, FD limits and role instance ceilings count different resources. They
-must not be merged or raised merely because one is reached first.
+Direct bindings, the USB input link and PTY provider status slabs share a VM
+budget. Each page of an alias charges one page for its inert backing obligation.
+A confirmed revoke returns that charge after teardown. Inert aliases stay charged
+until address-space destruction. Fork funds the child's independent inert pages
+against the system budget and can fail with ENOMEM when there is insufficient
+headroom. Lowering the per-space budget gates new enrollment in both parent and
+child. Exec constructs a fresh address space.
+
+`vm.service_mapping_system_limit` and `vm.service_mapping_space_limit` are page
+budgets, with zero selecting 1/16 and 1/64 of managed RAM respectively.
+`vm.service_mapping_pages_used` reports the total obligation, including pages
+reserved before mapping or preparation. Quota or allocation failure in new
+enrollment preserves mediated I/O. These controls account for Tunix's inert
+aliases, using page-based admission as Linux does for pinned I/O memory.
+[Linux io_uring resource accounting](https://github.com/torvalds/linux/blob/v6.12/io_uring/rsrc.c#L41-L81)
 
 ## Independent stream fixture
 

@@ -36,9 +36,6 @@ struct Instance {
     void (*notify)(void*) = nullptr;
     void (*finalize)(void*) = nullptr;
     vfs::MountBinding binding;
-    // Prepaid nonfailing retirement scratch, including independently cloned
-    // private attachments. Contains only transient transferred publication pins.
-    vfs::MountView* retired_views[vfs::max_retained_mount_views]{};
     thread::Mutex lifecycle;
     SpinLock lock;
     thread::WaitQueue events, completions;
@@ -349,7 +346,7 @@ void retire(Instance& state) {
         state.events.wake_all();
         state.completions.wake_all();
         // Also catch a legacy boot attachment imported into scoped topology.
-        vfs::namespace_retire_backing(state.mount, state.retired_views);
+        vfs::namespace_retire_backing(state.mount);
         state.binding.detach();
         state.retired = true;
         for (unsigned i = state.count; i; --i)

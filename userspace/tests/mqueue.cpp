@@ -2,7 +2,10 @@
 #include <poll.h>
 #include <semaphore.h>
 #include <stdio.h>
+#include <limits.h>
+#include <sys/resource.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* reason) {
@@ -17,6 +20,103 @@ void check(bool ok, const char* reason) {
 void reap(pid_t child) {
     int status;
     check(waitpid(child, &status, 0) == child && !status, "child completion");
+}
+
+void capacity_checks() {
+    mq_attr actual{};
+    const int defaults = mq_open("/queue-defaults", O_CREAT | O_EXCL | O_RDWR, 0600u, nullptr);
+    check(defaults >= 0 && !mq_getattr(defaults, &actual) && actual.mq_maxmsg == 10 &&
+              actual.mq_msgsize == 8192,
+          "Linux queue defaults");
+    check(!mq_unlink("/queue-defaults") && !mq_close(defaults), "default queue cleanup");
+
+    tunix_sysctl_request control{};
+    control.version = TUNIX_SYSCTL_VERSION;
+    control.bytes = sizeof(control);
+    control.operation = TU_SYSCTL_READ;
+    strcpy(control.name, "fs.mqueue.msg_default");
+    check(!tunix_sysctl(&control) && control.value == 10, "inspect queue default");
+    control.operation = TU_SYSCTL_WRITE;
+    control.flags = 0;
+    control.value = 5;
+    check(!tunix_sysctl(&control), "set queue default");
+    const int configured = mq_open("/queue-defaults", O_CREAT | O_EXCL | O_RDWR, 0600u, nullptr);
+    check(configured >= 0 && !mq_getattr(configured, &actual) && actual.mq_maxmsg == 5,
+          "new queue follows configured default");
+    check(!mq_unlink("/queue-defaults") && !mq_close(configured), "configured queue cleanup");
+    control.flags = 0;
+    control.value = 10;
+    check(!tunix_sysctl(&control), "restore queue default");
+
+    mq_attr large{0, 65, 8192, 0};
+    const int wide = mq_open("/queue-wide", O_CREAT | O_EXCL | O_RDWR | O_NONBLOCK, 0600u, &large);
+    check(wide >= 0 && !mq_getattr(wide, &actual) && actual.mq_maxmsg == 65,
+          "administrator can create a queue beyond the old message ceiling");
+    char payload[8192], received[8192];
+    memset(payload, 0x33, sizeof(payload));
+    check(!mq_send(wide, payload, sizeof(payload), 32767), "send beyond old payload limit");
+    for (unsigned i = 0; i < 64; ++i)
+        check(!mq_send(wide, "", 0, 100), "fill messages beyond old array");
+    check(mq_send(wide, "", 0, 0) == -1 && errno == EAGAIN, "explicit capacity still enforced");
+    unsigned priority;
+    check(mq_receive(wide, received, sizeof(received), &priority) == sizeof(received) &&
+              priority == 32767 && !memcmp(payload, received, sizeof(payload)),
+          "large payload and priority preserved");
+    check(!mq_unlink("/queue-wide") && !mq_close(wide), "queued payload retirement");
+
+    rlimit original{}, reduced{};
+    check(!getrlimit(RLIMIT_MSGQUEUE, &original) && original.rlim_cur >= 32768,
+          "read real-UID queue budget");
+    reduced = original;
+    reduced.rlim_cur = 32768;
+    check(!setrlimit(RLIMIT_MSGQUEUE, &reduced), "lower queue accounting limit");
+    mq_attr reservation{0, 2, 8192, 0};
+    const int retained =
+        mq_open("/queue-retained", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation);
+    check(retained >= 0 && !mq_unlink("/queue-retained"), "unlinked queue retains reservation");
+    check(mq_open("/queue-other", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation) == -1 &&
+              errno == EMFILE,
+          "pending UID budget includes unlinked queues");
+    check(!mq_close(retained), "return retained reservation");
+    const int reuse = mq_open("/queue-other", O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation);
+    check(reuse >= 0 && !mq_unlink("/queue-other") && !mq_close(reuse) &&
+              !setrlimit(RLIMIT_MSGQUEUE, &original),
+          "queue reservation reclaimed");
+
+    char name[NAME_MAX + 3];
+    memset(name, 'x', sizeof(name));
+    name[0] = '/';
+    name[NAME_MAX + 1] = 0;
+    const int long_name = mq_open(name, O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation);
+    check(long_name >= 0 && !mq_unlink(name) && !mq_close(long_name), "full name component");
+    name[NAME_MAX + 1] = 'x';
+    name[NAME_MAX + 2] = 0;
+    check(mq_open(name, O_CREAT | O_EXCL | O_RDWR, 0600u, &reservation) == -1 &&
+              errno == ENAMETOOLONG, "reject oversized name component");
+
+    const auto unprivileged = fork();
+    check(unprivileged >= 0, "queue capacity credentials");
+    if (!unprivileged) {
+        check(!setuid(1004), "ordinary queue owner");
+        check(mq_open("/queue-wide", O_CREAT | O_EXCL | O_RDWR, 0600u, &large) == -1 &&
+                  errno == EINVAL,
+              "ordinary queue capacity limit");
+        mq_attr small{0, 1, 16, 0};
+        for (unsigned i = 0; i < 75; ++i) {
+            char label[32];
+            snprintf(label, sizeof(label), "/many-queues-%u", i);
+            const int fd = mq_open(label, O_CREAT | O_EXCL | O_RDWR, 0600u, &small);
+            check(fd >= 0 && !mq_close(fd), "create beyond old namespace and UID queue limits");
+        }
+        for (unsigned i = 0; i < 75; ++i) {
+            char label[32];
+            snprintf(label, sizeof(label), "/many-queues-%u", i);
+            const int fd = mq_open(label, O_RDONLY);
+            check(fd >= 0 && !mq_unlink(label) && !mq_close(fd), "retire indexed queue");
+        }
+        _exit(0);
+    }
+    reap(unprivileged);
 }
 
 void notification_checks(mqd_t queue) {
@@ -189,6 +289,7 @@ extern "C" void posix_queue_tests() {
               errno == ETIMEDOUT,
           "old queue remains independent");
     check(!mq_close(queue) && !mq_close(replacement) && !mq_unlink("/priority"), "cleanup");
+    capacity_checks();
     const char done[] = "userspace: POSIX priority queues passed\n";
     write(1, done, sizeof(done) - 1);
 }

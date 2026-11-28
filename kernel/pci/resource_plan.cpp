@@ -2,31 +2,36 @@
 
 namespace kernel::pci {
 using namespace device;
-constexpr uint16_t root_parent = UINT16_MAX;
+constexpr size_t root_parent = SIZE_MAX;
 
-bool ResourcePlan::claim(Space space, Range range, ClaimKind kind, uint64_t owner, uint16_t bridge,
-                         ResourceToken parent, uint16_t root) {
-    if (used_ == capacity) {
+bool ResourcePlan::claim(Space space, Range range, ClaimKind kind, uint64_t owner, size_t bridge,
+                         ResourceToken parent, size_t root) {
+    if (!entries_.ensure(used_ + 1)) {
         return false;
     }
-    auto& entry = entries_[used_];
+    auto* storage = memory::allocate(sizeof(Entry), alignof(Entry));
+    if (!storage)
+        return false;
+    auto& entry = *new (storage) Entry{};
     entry.resource = {space, range, owner, kind};
     const auto error = registry_.claim(entry.node, entry.resource, parent, entry.token);
     if (error != ClaimError::none) {
+        entry.~Entry();
+        memory::deallocate(storage);
         return false;
     }
     entry.bridge = bridge;
     entry.root = root;
-    ++used_;
+    entries_[used_++] = &entry;
     return true;
 }
 
-bool ResourcePlan::enclosing(Space space, Range range, uint16_t bridge, ResourceToken& token,
-                             uint16_t root) const {
+bool ResourcePlan::enclosing(Space space, Range range, size_t bridge, ResourceToken& token,
+                             size_t root) const {
     bool found = false;
     for (size_t i = 0; i < used_; ++i) {
-        const auto& entry = entries_[i];
-        if ((root == UINT16_MAX || entry.root == root) && entry.bridge == bridge &&
+        const auto& entry = *entries_[i];
+        if ((root == SIZE_MAX || entry.root == root) && entry.bridge == bridge &&
             entry.resource.kind == ClaimKind::window && entry.resource.space == space &&
             entry.resource.range.contains(range)) {
             if (found) {
@@ -43,7 +48,7 @@ bool ResourcePlan::exclude(Space space, Range range) {
     if (range.begin == range.end) {
         return true;
     }
-    if (range.begin > range.end || excluded_ == max_exclusions) {
+    if (range.begin > range.end) {
         return false;
     }
     // Merge exclusions_ before inserting any leaves, so overlapping boot/ACPI
@@ -64,6 +69,8 @@ bool ResourcePlan::exclude(Space space, Range range) {
             ++i;
         }
     }
+    if (!exclusions_.ensure(excluded_ + 1))
+        return false;
     exclusions_[excluded_++] = {space, range, 1, ClaimKind::exclusive};
     return true;
 }
@@ -77,7 +84,7 @@ bool ResourcePlan::publish_exclusions() {
             uint64_t end = blocked.range.end;
             ResourceToken parent;
             for (size_t i = 0; i < windows; ++i) {
-                const auto& entry = entries_[i];
+                const auto& entry = *entries_[i];
                 if (entry.resource.kind != ClaimKind::window ||
                     entry.resource.space != blocked.space) {
                     continue;
@@ -102,7 +109,7 @@ bool ResourcePlan::publish_exclusions() {
     return true;
 }
 
-bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, uint16_t root) {
+bool ResourcePlan::bridge_windows(Config io, const Function& f, size_t index, size_t root) {
     if (!f.secondary || f.secondary > f.subordinate) {
         return true; // Unconfigured bridge, no route or resource authority.
     }
@@ -117,10 +124,7 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
     uint32_t memory, prefetch, high_base, high_limit, ports, upper;
     if (!io.read(io.context, f.address, 0x20, 4, memory) ||
         !io.read(io.context, f.address, 0x24, 4, prefetch) ||
-        !io.read(io.context, f.address, 0x28, 4, high_base) ||
-        !io.read(io.context, f.address, 0x2c, 4, high_limit) ||
-        !io.read(io.context, f.address, 0x1c, 2, ports) ||
-        !io.read(io.context, f.address, 0x30, 4, upper)) {
+        !io.read(io.context, f.address, 0x1c, 2, ports)) {
         return false;
     }
     if ((memory & 0x000f000f) || (prefetch & 15) > 1 ||
@@ -144,6 +148,9 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
     begin = uint64_t(prefetch & 0xfff0) << 16;
     uint64_t last = (prefetch & 0xfff00000) | 0xfffff;
     if (prefetch & 1) {
+        if (!io.read(io.context, f.address, 0x28, 4, high_base) ||
+            !io.read(io.context, f.address, 0x2c, 4, high_limit))
+            return false;
         begin |= uint64_t(high_base) << 32;
         last |= uint64_t(high_limit) << 32;
     }
@@ -154,6 +161,8 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
     begin = (ports & 0xf0) << 8;
     last = (ports & 0xf000) | 0xfff;
     if (ports & 1) {
+        if (!io.read(io.context, f.address, 0x30, 4, upper))
+            return false;
         begin |= (upper & 0xffff) << 16;
         last |= upper & 0xffff0000;
     }
@@ -163,13 +172,13 @@ bool ResourcePlan::bridge_windows(Config io, const Function& f, uint16_t index, 
 bool ResourcePlan::initialize(const acpi::NamespaceRoots& roots, const Inventory& inventory,
                               Config config, const Resource* exclusions, size_t count) {
     if (used_ || ready_ || !config.read || !roots.count ||
-        roots.count > acpi::NamespaceRoots::capacity || inventory.count > Inventory::capacity ||
-        count > max_exclusions || (count && !exclusions))
+        roots.count > roots.roots.size || inventory.count > inventory.functions.size ||
+        (count && !exclusions) || (inventory.count && !roots_.allocate(inventory.count)))
         return false;
     inventory_ = &inventory;
     for (size_t n = 0; n < roots.count; ++n) {
         const auto& root = roots.roots[n];
-        if (root.window_count > acpi::NamespaceRoot::max_windows)
+        if (root.window_count > root.windows.size)
             return false;
         for (size_t i = 0; i < root.window_count; ++i) {
             const auto& w = root.windows[i];
@@ -186,19 +195,19 @@ bool ResourcePlan::initialize(const acpi::NamespaceRoots& roots, const Inventory
     // containing windows. This allows reserved subranges within nested apertures.
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        uint16_t root = UINT16_MAX;
+        size_t root = SIZE_MAX;
         for (size_t n = 0; n < roots.count; ++n) {
             const auto& candidate = roots.roots[n];
             if (candidate.segment == f.address.segment && candidate.first_bus <= f.address.bus &&
                 f.address.bus <= candidate.last_bus) {
-                if (root != UINT16_MAX)
+                if (root != SIZE_MAX)
                     return false;
                 root = n;
             }
         }
         roots_[i] = root;
         if (root >= roots.count || f.address.segment != roots.roots[root].segment ||
-            (f.parent != UINT16_MAX && (f.parent >= i || roots_[f.parent] != root)))
+            (f.parent != SIZE_MAX && (f.parent >= i || roots_[f.parent] != root)))
             return false;
         if ((f.header & 0x7f) == 1 && !bridge_windows(config, f, i, root)) {
             failed_bridge_ = (f.address.bus << 8) | (f.address.device << 3) | f.address.function;
@@ -225,11 +234,29 @@ bool ResourcePlan::claim_device(size_t index, SpaceKind kind, Range range, uint6
     if (!enclosing({kind, 0}, range, inventory_->functions[index].parent, parent, roots_[index]) ||
         !claim({kind, 0}, range, ClaimKind::exclusive, owner, root_parent, parent))
         return false;
-    output = entries_[used_ - 1].token;
+    output = entries_[used_ - 1]->token;
     return true;
 }
 
-bool ResourcePlan::conflicts(Space space, Range range, uint16_t bridge) const {
+bool ResourcePlan::owns_memory(uint64_t owner, Range range) const {
+    if (!ready_ || range.begin >= range.end || owner <= 1)
+        return false;
+    // Entries are append-only. A bootstrap reader acquires successive pieces
+    // in increasing address order before sizing the stopped function.
+    auto cursor = range.begin;
+    for (size_t i = 0; i < used_; ++i) {
+        const auto& r = entries_[i]->resource;
+        if (r.owner != owner || r.space.kind != SpaceKind::memory ||
+            r.kind != ClaimKind::exclusive || r.range.begin != cursor)
+            continue;
+        cursor = r.range.end;
+        if (cursor >= range.end)
+            return cursor == range.end;
+    }
+    return false;
+}
+
+bool ResourcePlan::conflicts(Space space, Range range, size_t bridge) const {
     ResourceToken parent;
     enclosing(space, range, bridge, parent);
     return registry_.check({space, range, UINT64_MAX, ClaimKind::exclusive}, parent) !=

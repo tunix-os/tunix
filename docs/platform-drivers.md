@@ -12,11 +12,11 @@ ID is not a substitute for discovery, resource ownership or DMA isolation.
 | `kernel/drivers/timer/hpet_handoff.cpp` | HPET interrupt gating with counter/routing preservation |
 | `kernel/drivers/handoff/internal.hpp` | Shared checked register reads and retained transition state |
 | `kernel/iommu/q35_handoff.cpp` | Reviewed virtual-platform handoff used by normal boot and labs |
-| `kernel/firmware/pci_inventory.*` | Exact board inventory and reviewed assigned BAR sizes |
+| `kernel/firmware/pci_inventory.*` | Class and device protocol matching; checks for exclusive upstream paths |
 | `kernel/drivers/display/intel_stolen.cpp` | Pure graphics configuration/layout/GGTT validation |
 | `kernel/drivers/display/intel_gop.cpp` | Live reserved-memory and framebuffer qualification |
 | `kernel/pci/controller_survey.cpp`, `kernel/iommu/dmar_survey.cpp` | Read-only physical evidence collection |
-| `kernel/iommu/dmar_handoff.cpp` | Retained whole-board resource claims and controller/firmware handoff |
+| `kernel/iommu/dmar_handoff.cpp` | Whole-unit planning, retained PCI resource claims and controller/firmware handoff |
 | `kernel/drivers/usb/xhci/firmware_retirement.cpp` | Retire a halted controller with verified ECAM and BAR ownership |
 | `kernel/iommu/ivrs_handoff.cpp`, `ivrs_survey.cpp` | AMD-Vi firmware evidence and admission for the survey |
 | `kernel/iommu/` | Vendor engines, queues, scopes, takeover ordering and restricted page tables |
@@ -29,16 +29,13 @@ for that machine.
 
 ## Initial AZW MINI S / N100 qualification
 
-`make diagnostic-uefi N100_HANDOFF=1` explicitly selects the experimental native
-provider in the isolated diagnostic image. It requires UEFI, no hypervisor,
-complete discovery and the exact reviewed 20-function inventory. Addresses are
-read from firmware/configuration; the profile supplies reviewed lengths, not BAR
-relocation or destructive sizing. Unknown, duplicate or missing functions refuse.
-This is not an automatic policy for other Intel systems.
+The original N100 qualification used a captured 20-function inventory. The
+current VT-d provider selects from DMAR, enumerated requesters and live
+controller state. It sizes stopped devices through PCI and keeps reviewed
+register layouts for firmware display and MAC handoff. See
+[boot hardware discovery](hardware-discovery.md) for the admission sequence.
 
-The complete board stays under boot-long kernel/firmware ownership. No physical
-userspace device grant, reset/reuse proof, resource release or storage driver
-activation is added. AML delivery/evaluation pauses across handoff and resumes
+The kernel retains ownership of firmware resources through handoff. AML delivery/evaluation pauses across handoff and resumes
 only after interrupt remapping. Active NVMe shuts down normally; xHCI requests OS
 ownership without forcing BIOS release. D3hot LPSS functions stay asleep. Leaf
 controllers stop before upstream bridges; PCI interrupt sources are masked and

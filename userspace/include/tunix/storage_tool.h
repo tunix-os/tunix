@@ -145,7 +145,7 @@ static inline int tu_storage_acquire(const char *name, unsigned kind, unsigned a
             goto invalid;
         if (*p == 'p') {
             ++p;
-            if (tu_storage_number(&p, &partition) || !partition || partition > 128)
+            if (tu_storage_number(&p, &partition) || !partition || partition > UINT32_MAX)
                 goto invalid;
         }
         if (*p || (partition_only && !partition) || (partition && kind != TU_STORAGE_BROKER_DATA))

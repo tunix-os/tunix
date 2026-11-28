@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <tunix/terminal_service.h>
 #include <pthread.h>
+#include <sched.h>
 #include <tunix/ipc.h>
 #include <stdio.h>
 #include <sys/resource.h>
@@ -619,9 +620,10 @@ void kernel_log_tests() {
         if (!n)
             break;
         check(n == sizeof(same) && same.version == TU_LOG_VERSION && same.bytes == sizeof(same) &&
-                  same.ring <= 32 && same.text_bytes <= sizeof(same.text) &&
-                  same.component_bytes <= sizeof(same.component) && ++records < 8192,
+                  same.text_bytes <= sizeof(same.text) &&
+                  same.component_bytes <= sizeof(same.component),
               "log record layout");
+        ++records;
         early |= same.flags & TU_LOG_EARLY;
     }
     check(early && records > 3, "early log retention");
@@ -638,16 +640,14 @@ void kernel_log_tests() {
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
           "log privilege child");
     close(fd);
-    int descriptors[32];
+    int descriptors[40];
     for (auto& descriptor : descriptors)
-        check((descriptor = tunix_log_open(0)) >= 0, "log quota fill");
-    check(tunix_log_open(0) == -1 && errno == EMFILE, "log view quota");
+        check((descriptor = tunix_log_open(0)) >= 0, "independent log views beyond former ceiling");
     for (auto descriptor : descriptors)
         close(descriptor);
     const int follow = tunix_log_open(TU_LOG_FOLLOW | TU_LOG_NONBLOCK);
     check(follow >= 0, "log follow open");
-    for (unsigned i = 0;; ++i) {
-        check(i < 8192, "log follow initial bound");
+    for (;;) {
         const auto n = read(follow, &same, sizeof(same));
         if (n == -1) {
             check(errno == EAGAIN, "log nonblocking follow");
@@ -676,7 +676,7 @@ void kernel_log_tests() {
 }
 
 void hardware_observation_tests() {
-    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_PARTITION; ++kind) {
+    for (unsigned kind = TU_HARDWARE_CPU; kind <= TU_HARDWARE_BLOCK_DETAIL; ++kind) {
         struct tunix_hardware_query query{};
         query.version = 1;
         query.bytes = sizeof(query);
@@ -685,7 +685,7 @@ void hardware_observation_tests() {
         do {
             check(!tunix_hardware_query(&query), "hardware query");
             check(query.generation && query.count <= TU_HARDWARE_BATCH &&
-                      (kind >= TU_HARDWARE_USB
+                      (kind >= TU_HARDWARE_BLOCK
                            ? query.cursor >= seen + query.count
                            : query.generation == 1 && query.cursor == seen + query.count),
                   "hardware continuation");
@@ -708,6 +708,9 @@ void hardware_observation_tests() {
                     const auto& disk = query.records.blocks[i];
                     check(disk.identity == seen + i + 1 && disk.sectors && disk.sector_bytes,
                           "block geometry publication");
+                } else if (kind == TU_HARDWARE_BLOCK_DETAIL) {
+                    check(query.records.block_details[i].identity == seen + i + 1,
+                          "block detail identity");
                 } else if (kind == TU_HARDWARE_BLOCK_MEDIA) {
                     check(query.records.media[i].identity == seen + i + 1, "block medium identity");
                 } else if (kind == TU_HARDWARE_PARTITION) {
@@ -734,7 +737,7 @@ void hardware_observation_tests() {
         query.cursor = 0;
         query.generation = UINT64_MAX;
         check(tunix_hardware_query(&query) == -1 &&
-                  errno == (kind >= TU_HARDWARE_USB ? EAGAIN : EINVAL),
+                  errno == (kind >= TU_HARDWARE_BLOCK ? EAGAIN : EINVAL),
               "hardware generation");
         query.generation = 0;
         query.reserved[0] = 1;
@@ -750,6 +753,34 @@ void hardware_observation_tests() {
 extern "C" const unsigned char __executable_start[], etext[];
 
 extern "C" void process_accounting_tests() {
+    tunix_system_info_v4 machine{};
+    machine.version = 4;
+    machine.bytes = sizeof(machine);
+    check(!tunix_system_query_v4(&machine), "CPU inventory");
+    if (machine.online_cpus > 64) {
+        const auto bytes = CPU_ALLOC_SIZE(machine.online_cpus);
+        auto* saved = CPU_ALLOC(machine.online_cpus);
+        auto* selected = CPU_ALLOC(machine.online_cpus);
+        check(saved && selected && !pthread_getaffinity_np(pthread_self(), bytes, saved),
+              "wide affinity snapshot");
+        CPU_SET_S(64, bytes, selected);
+        check(!pthread_setaffinity_np(pthread_self(), bytes, selected), "select CPU 64");
+        timespec start{}, now{};
+        check(!clock_gettime(CLOCK_MONOTONIC, &start), "wide affinity start");
+        unsigned cpu;
+        do {
+            check(!clock_gettime(CLOCK_MONOTONIC, &now) && ns(now) - ns(start) < 10000000000ull,
+                  "wide affinity handoff timed out");
+            sched_yield();
+            unsigned lo, hi;
+            asm volatile("rdtscp; lfence" : "=a"(lo), "=d"(hi), "=c"(cpu) : : "memory");
+        } while (cpu != 64);
+        check(!pthread_setaffinity_np(pthread_self(), bytes, saved), "restore wide affinity");
+        CPU_FREE(selected);
+        CPU_FREE(saved);
+        print("userspace: execution on CPU 64 verified\n");
+    }
+
     // Exact RSS deltas below describe data mappings. A fork-only branch can
     // straddle a demand-paged text boundary after an unrelated link-layout
     // change. Make code resident before sampling, rather than weakening the
@@ -791,22 +822,52 @@ extern "C" void process_accounting_tests() {
               "exited thread totals retained");
 
     struct tunix_system_info_v2 system{};
+    tunix_system_info_v4 scalable{};
+    scalable.version = 4;
+    scalable.bytes = sizeof(scalable);
+    check(!tunix_system_query_v4(&scalable) && !scalable.count &&
+          scalable.online_cpus && scalable.page_bytes == 4096, "system v4 sizing");
+    system.base.version = 2;
+    system.base.bytes = sizeof(system);
+    if (scalable.online_cpus <= TU_SYSTEM_INFO_CPUS)
+        check(!tunix_system_query_v2(&system) && scalable.online_cpus == system.base.online_cpus,
+              "system v2");
+    else
+        check(tunix_system_query_v2(&system) == -1 && errno == EOVERFLOW, "legacy CPU capacity");
     bool valid = false;
-    for (unsigned retry = 0; retry < 100 && !valid; ++retry) {
-        system.base.version = 2;
-        system.base.bytes = sizeof(system);
-        check(!tunix_system_query_v2(&system), "system v2");
-        valid = true;
-        for (unsigned i = 0; i < system.base.online_cpus; ++i)
-            valid &= (system.base.cpus[i].valid & TU_CPU_MODES_VALID) != 0;
-    }
     uint64_t user = 0, irq = 0, idle = 0;
-    for (unsigned i = 0; i < system.base.online_cpus; ++i) {
-        user += system.times[i].user_ns;
-        irq += system.times[i].irq_ns;
-        idle += system.times[i].idle_ns;
+    tunix_cpu_sample chunk[16];
+    for (unsigned retry = 0; retry < 100 && !valid; ++retry) {
+        valid = true;
+        user = irq = idle = 0;
+        scalable.capacity = 16;
+        scalable.rows = uintptr_t(chunk);
+        scalable.first_cpu = 0;
+        while (scalable.first_cpu < scalable.online_cpus) {
+            check(!tunix_system_query_v4(&scalable) && scalable.count, "system CPU accounting");
+            for (unsigned i = 0; i < scalable.count; ++i) {
+                valid &= (chunk[i].info.valid & TU_CPU_MODES_VALID) != 0;
+                user += chunk[i].times.user_ns;
+                irq += chunk[i].times.irq_ns;
+                idle += chunk[i].times.idle_ns;
+            }
+            scalable.first_cpu += scalable.count;
+        }
     }
     check(valid && user && irq && idle, "system attribution");
+    tunix_cpu_sample row{};
+    scalable.capacity = 1;
+    scalable.rows = uintptr_t(&row);
+    for (unsigned i = 0; i < scalable.online_cpus; ++i) {
+        scalable.first_cpu = i;
+        check(!tunix_system_query_v4(&scalable) && scalable.count == 1 && row.info.cpu == i,
+              "system v4 CPU window");
+    }
+    scalable.first_cpu = scalable.online_cpus;
+    check(!tunix_system_query_v4(&scalable) && !scalable.count, "system v4 end");
+    scalable.first_cpu = 0;
+    scalable.rows = UINTPTR_MAX;
+    check(tunix_system_query_v4(&scalable) == -1 && errno == EFAULT, "system v4 buffer wrap");
     system.base.bytes = sizeof(system.base);
     check(tunix_system_query_v2(&system) == -1 && errno == EINVAL, "v2 size rejection");
     check(tunix_syscall6(TU_PROCESS_QUERY, 1, 0, 0, 0, 0, 0) == -EFAULT, "bad pointer");

@@ -1,38 +1,40 @@
 #pragma once
-#include <stdint.h>
+#include <kernel/object_index.hpp>
 
 namespace kernel::vfs {
-// Pure, externally serialized propagation graph. Tokens encode a slot plus a
-// never-reused incarnation; they identify relationships, not authority.
-// References are active attachment members plus downstream master edges and
-// short construction owners. Detached Paths do not retain membership.
+// Externally serialized propagation graph. Callers prepare group records before
+// publication. The index owns active records and queues retired records for
+// reclamation after the topology transaction unlocks.
 class PropagationGraph {
 public:
-    static constexpr unsigned capacity = 2048;
-
     struct State {
         uint64_t id = 0, master = 0;
-        unsigned references = 0, members = 0;
+        size_t references = 0, members = 0;
         bool shared = false;
+        State* retired_next = nullptr;
+
+    private:
+        friend class PropagationGraph;
+        ObjectNode lookup_;
+        State* upstream_ = nullptr; // Owns one reference for the immutable master edge.
     };
 
-    bool can_create(unsigned count) const;
-    long create(bool shared, uint64_t master, uint64_t& result);
+    bool can_create(size_t count) const;
+    long create(State& prepared, bool shared, uint64_t master, uint64_t& result);
     long join(uint64_t);
     void leave(uint64_t);
     void release(uint64_t); // Release a construction owner, not an attachment.
     const State* get(uint64_t) const;
     bool receives(uint64_t destination, uint64_t origin) const;
     long make_shared(uint64_t);
+    State* take_retired();
 
-    unsigned size() const {
-        return used_;
-    }
+    size_t size() const { return groups_.count(); }
 
 private:
-    static constexpr unsigned slot_bits = 11;
-    State groups_[capacity]{};
-    uint64_t incarnation_ = 1;
-    unsigned used_ = 0, hint_ = 0;
+    ObjectIndex groups_;
+    State* retired_ = nullptr;
+    uint64_t next_id_ = 1;
+    State* find(uint64_t id) const;
 };
 }

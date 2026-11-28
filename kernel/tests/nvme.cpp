@@ -14,9 +14,11 @@
 namespace kernel::nvme {
 void test() {
 #if TUNIX_NVME_TEST
-    auto require = [](bool okay) {
-        if (!okay)
+    auto require = [](bool okay, unsigned line = __builtin_LINE()) {
+        if (!okay) {
+            console::printf("nvme-test: failed assertion at line %u\n", uint64_t(line));
             debug::panic("nvme-test", "block I/O failed; DMA retained");
+        }
     };
     auto* buffer = static_cast<uint8_t*>(memory::allocate(max_transfer));
     require(buffer != nullptr);
@@ -132,19 +134,26 @@ void test() {
         // Retained completions fill every ordinary slot. Prepaid writeback must
         // still progress without ordinary staging allocations or slot reclamation.
         // Repeating also wraps the real SQ/CQ and exercises CID reuse.
-        const auto prior_affinity = thread::affinity(*thread::current());
-        require(
-            thread::set_affinity(*thread::current(), uint64_t(1) << x86::current_cpu().id.value));
+        x86::CpuBitmap prior_affinity, selected;
+        require(prior_affinity.configure(smp::online_count()) && selected.configure(smp::online_count()));
+        thread::requested_affinity(*thread::current(), prior_affinity);
+        selected.set(x86::current_cpu().id.value);
+        require(thread::set_affinity(*thread::current(), selected));
         for (unsigned round = 0; round < 4; ++round) {
-            block::Io held[block::Queue::ordinary_capacity];
-            for (auto& handle : held)
-                require(block::submit(disk,
-                                      {block::Operation::read, 0, 1, disk.geometry.sector_bytes},
-                                      nullptr, handle) == block::Error::none);
-            for (auto handle : held)
-                require(block::wait(handle, buffer, 65536) == block::Error::none);
-            require(block::submit(disk, {block::Operation::read, 0, 1, disk.geometry.sector_bytes},
-                                  nullptr, io) == block::Error::busy);
+            OwnedArray<block::Io> held;
+            unsigned used = 0;
+            for (;;) {
+                require(held.ensure(used + 1));
+                const auto error = block::submit(disk,
+                    {block::Operation::read, 0, 1, disk.geometry.sector_bytes}, nullptr, held[used]);
+                if (error == block::Error::busy)
+                    break;
+                require(error == block::Error::none);
+                ++used;
+            }
+            require(used >= 4);
+            for (unsigned i = 0; i < used; ++i)
+                require(block::wait(held[i], buffer, 65536) == block::Error::none);
             deny_staging(true);
             require(block::submit(disk,
                                   {block::Operation::read, 0, 65536 / disk.geometry.sector_bytes,
@@ -161,11 +170,11 @@ void test() {
                                   nullptr, io) == block::Error::none);
             require(block::wait(io) == block::Error::none && block::release(io));
             deny_staging(false);
-            for (auto handle : held)
-                require(block::release(handle));
+            for (unsigned i = 0; i < used; ++i)
+                require(block::release(held[i]));
         }
         const auto large = uint32_t(disk.geometry.max_sectors * disk.geometry.sector_bytes);
-        require(large == max_transfer);
+        require(large && large <= max_transfer);
         for (unsigned n = 0; n < large; ++n)
             buffer[n] = uint8_t(0x3c ^ n ^ ordinal);
         require(block::submit(disk,
@@ -188,7 +197,7 @@ void test() {
         require(thread::set_affinity(*thread::current(), prior_affinity));
         ++ordinal;
     }
-    require(ordinal == 2);
+    require(ordinal >= 2); // The host verifies every requested namespace on disk.
 
     struct Producer {
         const block::Device* disk;
@@ -197,50 +206,68 @@ void test() {
     } producers[4]{};
 
     thread::Thread* tasks[4]{};
-    for (unsigned n = 0; n < 4; ++n) {
-        producers[n] = {block::device(n % 2), n % 2};
-        tasks[n] = thread::create(
-            [](void* context) {
-                auto& p = *static_cast<Producer*>(context);
-                uint8_t bytes[4096];
-                for (unsigned round = 0; round < 8; ++round) {
-                    block::Io requests[8];
-                    for (auto& io : requests)
-                        if (block::submit(
-                                *p.disk,
-                                {block::Operation::read, 0, 1, p.disk->geometry.sector_bytes},
-                                nullptr, io) != block::Error::none) {
-                            p.okay = false;
-                            return;
-                        }
-                    for (auto io : requests) {
-                        if (block::wait(io, bytes, sizeof(bytes)) != block::Error::none ||
-                            !block::release(io)) {
-                            p.okay = false;
-                            return;
-                        }
-                        for (unsigned i = 0; i < p.disk->geometry.sector_bytes; ++i)
-                            if (bytes[i] != uint8_t(i * 17 + p.ordinal * 31))
+    // Four concurrent producers exercise contention. Repeat on the remaining
+    // CPUs so every configured queue has submitted I/O before checking IRQs.
+    const unsigned total = smp::online_count() < 4 ? 4 : smp::online_count();
+    for (unsigned first = 0; first < total; first += 4) {
+        const unsigned batch = total - first < 4 ? total - first : 4;
+        for (unsigned n = 0; n < batch; ++n) {
+            producers[n] = {block::device(n % 2), n % 2};
+            tasks[n] = thread::create(
+                [](void* context) {
+                    auto& p = *static_cast<Producer*>(context);
+                    uint8_t bytes[4096];
+                    for (unsigned remaining = 64; remaining;) {
+                        block::Io requests[8];
+                        unsigned count = 0;
+                        while (count < 8 && count < remaining) {
+                            const auto error = block::submit(
+                                *p.disk, {block::Operation::read, 0, 1, p.disk->geometry.sector_bytes},
+                                nullptr, requests[count]);
+                            if (error == block::Error::busy)
+                                break;
+                            if (error != block::Error::none) {
                                 p.okay = false;
+                                return;
+                            }
+                            ++count;
+                        }
+                        if (!count)
+                            thread::reschedule();
+                        remaining -= count;
+                        for (unsigned n = 0; n < count; ++n) {
+                            const auto io = requests[n];
+                            if (block::wait(io, bytes, sizeof(bytes)) != block::Error::none ||
+                                !block::release(io)) {
+                                p.okay = false;
+                                return;
+                            }
+                            for (unsigned i = 0; i < p.disk->geometry.sector_bytes; ++i)
+                                if (bytes[i] != uint8_t(i * 17 + p.ordinal * 31))
+                                    p.okay = false;
+                        }
                     }
-                }
-            },
-            &producers[n], {n % smp::online_count()});
-        require(tasks[n]);
-    }
-    for (unsigned n = 0; n < 4; ++n) {
-        require(thread::join(*tasks[n]) == thread::WaitResult::ready && producers[n].okay);
-        require(thread::reap(*tasks[n]));
+                },
+                &producers[n], {(first + n) % smp::online_count()});
+            require(tasks[n]);
+        }
+        for (unsigned n = 0; n < batch; ++n) {
+            require(thread::join(*tasks[n]) == thread::WaitResult::ready && producers[n].okay);
+            require(thread::reap(*tasks[n]));
+        }
     }
     console::write("nvme-test: concurrent producers and independent namespace queues passed\n");
     const auto irq_deadline = clock::now() + 1000000000ull;
     while (!interrupt_count() && clock::now() < irq_deadline)
         thread::reschedule();
     require(interrupt_count() != 0);
-    uint64_t observed, configured;
-    require(interrupt_placement(observed, configured) && observed == configured);
-    console::printf("nvme-test: queue-owner IRQ CPUs observed=%x configured=%x\n", observed,
-                    configured);
+    x86::CpuBitmap observed, configured;
+    require(interrupt_placement(observed, configured));
+    for (size_t word = 0; word < observed.words(); ++word) {
+        require(observed[word] == configured[word]);
+        console::printf("nvme-test: queue-owner IRQ CPUs observed=%x configured=%x word=%u\n",
+                        observed[word], configured[word], uint64_t(word));
+    }
     console::printf("nvme-test: remapped completion interrupts=%u\n", interrupt_count());
     memory::deallocate(buffer);
     console::write(

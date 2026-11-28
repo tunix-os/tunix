@@ -2275,7 +2275,7 @@ bool readahead_step() {
         return false;
     // Acquire optional filesystem/lifecycle proof without waiting under read_gate.
     // A mutator may hold that proof while draining physical speculation.
-    unsigned token = 0;
+    uint64_t token = 0;
     auto& object = *job.object;
     const bool logical = object.enter_read_ahead;
     const bool admitted = !logical || !object.enter_read_ahead(object.context, job.generation,

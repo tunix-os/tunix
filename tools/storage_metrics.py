@@ -17,12 +17,14 @@ FIELDS = ('hits', 'misses', 'fills', 'fill_errors', 'writes', 'fences', 'reclaim
 def address(kernel):
     symbols = subprocess.run(['nm', '-S', str(kernel)], capture_output=True, text=True, check=True).stdout
     matches = [line.split() for line in symbols.splitlines()
-               if re.search(r'cache.*8activityE$', line)]
+               if re.search(r'cache.*8activityE(?:\.lto_priv\.\d+)?$', line)]
     if len(matches) != 1 or len(matches[0]) != 4:
         raise RuntimeError('unknown cache counter symbol')
     symbol, size, _, _ = matches[0]
     physical = int(symbol, 16) - 0xffffffff80000000
-    if int(size, 16) != len(FIELDS) * 8 or not 0x100000 <= physical < 0x10000000:
+    end = next(int(line.split()[0], 16) - 0xffffffff80000000
+               for line in symbols.splitlines() if line.split()[-1:] == ['kernel_end'])
+    if int(size, 16) != len(FIELDS) * 8 or not 0x100000 <= physical <= end - int(size, 16):
         raise RuntimeError('unsupported cache counter layout/address')
     return physical
 
@@ -68,18 +70,18 @@ def profile_snapshot(qmp, qtest, kernel):
         raise RuntimeError('missing storage profiler layout')
     symbol, size, _, _ = matches[0]
     base, size = int(symbol, 16) - 0xffffffff80000000, int(size, 16)
-    if not 0x100000 <= base < 0x10000000 or size > 4 << 20:
+    image_end = next((int(row.split()[0], 16) - 0xffffffff80000000
+                      for row in symbols.splitlines() if row.split()[-1:] == ['kernel_end']), 0)
+    if base < 0x100000 or size < 64 or base + size > image_end:
         raise RuntimeError('invalid storage profiler extent')
     qmp_commands(qmp, [('stop', {})])
     try:
-        data = bytearray()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(10)
             sock.connect(str(qtest))
             with sock.makefile('rwb') as stream:
-                for offset in range(0, size, 65536):
-                    amount = min(65536, size - offset)
-                    stream.write(f'read {base + offset:#x} {amount:#x}\n'.encode())
+                def physical(address, amount):
+                    stream.write(f'read {address:#x} {amount:#x}\n'.encode())
                     stream.flush()
                     answer = stream.readline().decode().split()
                     if len(answer) != 2 or answer[0] != 'OK':
@@ -87,14 +89,51 @@ def profile_snapshot(qmp, qtest, kernel):
                     chunk = bytes.fromhex(answer[1].removeprefix('0x'))
                     if len(chunk) != amount:
                         raise RuntimeError('short storage profiler read')
-                    data.extend(chunk)
-        magic, version, cpus, banks, phases, row_bytes, invalid, queue_bytes = struct.unpack_from('<8Q', data)
-        if (magic, version, cpus, banks, phases, row_bytes, queue_bytes) != (0x545553544f523137, 1, 32, 9, len(PROFILE_PHASES), 192, 160):
-            raise RuntimeError('unsupported storage profiler layout')
+                    return chunk
+
+                if size != 88:
+                    raise RuntimeError('unsupported storage profiler descriptor size')
+                header = physical(base, size)
+                magic, version, cpus, banks, phases, row_bytes, invalid, queue_bytes, root, rows, queues = struct.unpack('<11Q', header)
+                if ((magic, version, banks, phases, row_bytes, queue_bytes) !=
+                        (0x545553544f523137, 2, 9, len(PROFILE_PHASES), 192, 160)):
+                    raise RuntimeError('unsupported storage profiler layout')
+                if not cpus and not any((root, rows, queues, invalid)):
+                    return {'version': version, 'invalid': 0, 'rows': [], 'queues': []}
+                if not cpus or not root or not rows or not queues:
+                    raise RuntimeError('incomplete storage profiler descriptor')
+
+                # Heap extents can span discontiguous frames. Walk the kernel
+                # root explicitly: a stopped vCPU may have the KPTI user CR3.
+                tables = {}
+                def virtual(address, length):
+                    result = bytearray()
+                    while length:
+                        table = root
+                        for shift in (39, 30, 21, 12):
+                            if table not in tables:
+                                tables[table] = physical(table, 4096)
+                            slot = ((address >> shift) & 511) * 8
+                            entry, = struct.unpack_from('<Q', tables[table], slot)
+                            if not entry & 1:
+                                raise RuntimeError('unmapped storage profiler page')
+                            table = entry & 0x000ffffffffff000
+                            if shift == 12 or (shift in (21, 30) and entry & 128):
+                                mask = (1 << shift) - 1
+                                offset = address & mask
+                                amount = min(length, mask + 1 - offset, 65536)
+                                result.extend(physical((table & ~mask) + offset, amount))
+                                length -= amount
+                                address += amount
+                                break
+                    return result
+
+                data = virtual(rows, cpus * banks * phases * row_bytes)
+                data.extend(virtual(queues, cpus * banks * 4 * queue_bytes))
         if invalid:
             raise RuntimeError(f'invalid storage profiler samples: {invalid}')
         result = {'version': version, 'invalid': invalid, 'rows': [], 'queues': []}
-        offset = 64
+        offset = 0
         for cpu in range(cpus):
             for bank in range(banks):
                 for phase in PROFILE_PHASES:
@@ -112,7 +151,7 @@ def profile_snapshot(qmp, qtest, kernel):
                         result['queues'].append(dict(cpu=cpu, bank=bank, queue=queue,
                             submissions=values[0], bytes=values[1], depth_sum=values[2],
                             depth_peak=values[3], depth_histogram=list(values[4:])))
-        if offset != size:
+        if offset != len(data):
             raise RuntimeError('storage profiler trailing layout mismatch')
         return result
     finally:

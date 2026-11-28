@@ -24,17 +24,61 @@ inline unsigned next_peer(uint64_t& mask, unsigned& cursor) {
     return chosen;
 }
 
-inline Peers peers(unsigned self, uint64_t online, uint64_t llc, PeerCursor& cursor) {
+// Inputs have one bit per logical CPU and zero padding in the final word.
+// Walk cyclically from each cursor, including its starting word's prefix
+// after wrapping. Leave both published membership sets untouched.
+template <class ReadWord, class Visit>
+void visit_peers(size_t words, unsigned& position, ReadWord read_word, Visit visit) {
+    if (!words)
+        return;
+    size_t word = (position / 64) % words;
+    const uint64_t suffix = UINT64_MAX << (position % 64);
+    for (size_t step = 0; step <= words; ++step) {
+        auto available = read_word(word);
+        if (!step)
+            available &= suffix;
+        else if (step == words)
+            available &= ~suffix;
+        while (available) {
+            const unsigned chosen = word * 64 + __builtin_ctzll(available);
+            available &= available - 1;
+            position = chosen + 1;
+            if (!visit(chosen))
+                return;
+        }
+        if (++word == words)
+            word = 0;
+    }
+}
+
+template <class ReadWord>
+inline Peers peers(unsigned self, size_t words, PeerCursor& cursor, ReadWord read_word) {
     Peers out;
-    if (self >= 64)
+    if (self / 64 >= words)
         return out;
-    online &= ~(1ull << self);
-    auto local = online & llc, remote = online & ~llc;
-    for (unsigned i = 0; i < 2 && local; ++i)
-        out.cpus[out.count++] = next_peer(local, cursor.local);
-    if (remote)
-        out.cpus[out.count++] = next_peer(remote, cursor.remote);
+    auto collect = [&](unsigned& position, bool nearby, unsigned quota) {
+        visit_peers(words, position, [&](size_t word) {
+            const uint64_t self_bit = word == self / 64 ? uint64_t(1) << (self % 64) : 0;
+            return read_word(word, nearby) & ~self_bit;
+        }, [&](unsigned chosen) {
+            out.cpus[out.count++] = chosen;
+            return --quota != 0;
+        });
+    };
+    collect(cursor.local, true, 2);
+    collect(cursor.remote, false, 1);
     return out;
+}
+
+inline Peers peers(unsigned self, const uint64_t* online, const uint64_t* llc,
+                   size_t words, PeerCursor& cursor) {
+    return peers(self, words, cursor, [&](size_t word, bool nearby) {
+        return online[word] & (nearby ? llc[word] : ~llc[word]);
+    });
+}
+
+inline Peers peers(unsigned self, uint64_t online, uint64_t llc, PeerCursor& cursor) {
+    return peers(self, &online, &llc, 1, cursor);
 }
 
 // Require a whole task of improvement after the move, rather than trading two

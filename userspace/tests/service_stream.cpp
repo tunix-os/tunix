@@ -167,7 +167,7 @@ void capacity_fallback(int fd) {
             tunix_service_binding request{
                 1, sizeof(tunix_service_binding), TU_INTERFACE_STREAM, 0, copy, 0, 0, 0, 0, 0};
             if (tunix_service_binding_control(TU_BINDING_ENROLL, &request)) {
-                check(errno == ENOMEM || errno == EAGAIN, "bounded enrollment refusal");
+                check(errno == ENOSPC, "provider capacity refusal");
                 exhausted = true;
             }
             char byte;
@@ -175,7 +175,7 @@ void capacity_fallback(int fd) {
                   "capacity exhaustion preserves mediated I/O");
             held[i] = copy;
         }
-        check(exhausted, "live stream binding ceiling exercised");
+        check(exhausted, "stream provider admission ceiling exercised");
         for (auto copy : held)
             close(copy);
         _exit(0);

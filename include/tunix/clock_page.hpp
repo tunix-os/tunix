@@ -29,7 +29,10 @@ struct alignas(4096) Page {
     uint64_t multiplier{}; ///< Fixed-point nanoseconds per tick, with shift fractional bits.
     uint64_t realtime_epoch{}; ///< UTC nanoseconds at realtime_origin.
     uint64_t realtime_origin{}; ///< Monotonic/reference nanoseconds at the current UTC anchor.
-    uint64_t reserved[7]{};
+    // Optional read-only pages immediately after this v1 header. Older libc
+    // falls back on high CPU IDs. A zero length preserves the original layout.
+    uint64_t extra_floor_bytes{};
+    uint64_t reserved[6]{};
     Floor floors[maximum_cpus];
 };
 

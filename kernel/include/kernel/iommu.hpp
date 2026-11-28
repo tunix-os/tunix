@@ -18,7 +18,11 @@ struct Domain {
     uint16_t id = 0, requester = 0;
     bool attached = false;
     unsigned leaf_pages = 1; ///< Immutable admitted arena, 2 MiB per leaf page.
-    uint64_t arena_bytes() const { return uint64_t(leaf_pages) << 21; }
+    static constexpr uint64_t leaf_bytes = 1ull << 21;
+    static constexpr uint64_t leaves_for_end(uint64_t end) {
+        return end / leaf_bytes + (end % leaf_bytes != 0);
+    }
+    uint64_t arena_bytes() const { return uint64_t(leaf_pages) * leaf_bytes; }
 };
 
 struct Fault {
@@ -47,8 +51,10 @@ public:
     Engine() = default;
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
-    bool initialize(TakeoverPlan&, size_t unit);
+    static bool initialize_all(Engine*, TakeoverPlan&);
     // Boot enrollment must finish before enable_interrupts provisions source tables.
+    // Physical address ceiling enforced by the current DMA table encoder.
+    static constexpr uint64_t dma_physical_end = 1ull << 39;
     bool attach(Domain&, uint16_t requester, unsigned leaf_pages = 1);
 
     // Firmware-resolved cross-unit callers retain segment and engine identity.
@@ -81,12 +87,17 @@ public:
     // table mutation. Normal work leaves 16 slots for the two runtime grants'
     // containment batches (at most five descriptors each). Busy is retryable.
     QueueSpace admission(unsigned descriptors, bool retirement = false);
-    // Optional overflow reporting requires whole-unit containment by the caller.
+    /// Maximum resident records: VT-d CAP.NFR or the programmed AMD event ring.
+    size_t fault_record_capacity() const;
+    // Short batches leave unread records pending. Hardware-reported overflow
+    // requires whole-unit containment by the caller.
     bool faults(Fault*, size_t capacity, size_t& count, bool* overflow = nullptr);
-    // Intel uses one immutable source bank. AMD uses one mutable table per source.
+    // Intel assigns one IRTE per discovered pin. AMD uses one table per source.
     // PCI messages use separate entries with full requester-ID validation.
     // A PCI-only unit has no IOAPIC scope and must not receive fabricated entries.
-    bool enable_interrupts(const uint16_t* sources, size_t count);
+    bool supports_extended_interrupts() const;
+    struct IoApicSource { uint16_t requester; unsigned pins; };
+    bool enable_interrupts(const IoApicSource* sources, size_t count, bool extended);
     bool interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                    Completion* = nullptr);
 
@@ -96,10 +107,12 @@ public:
                interrupt(slot, source.requester, destination, vector, completion);
     }
 
-    bool remove_interrupt(unsigned slot, Completion* = nullptr);
+    /// Boot owner only. A device or queue retains this index across resets and
+    /// grant replacement; programming and invalidation remain separately ordered.
+    bool reserve_message_slot(uint16_t requester, unsigned& slot);
+    bool remove_interrupt(unsigned slot, uint16_t requester, Completion* = nullptr);
     // Refresh cached interrupt translations without changing a live entry.
     bool invalidate_interrupts(uint16_t requester, Completion* = nullptr);
-    bool ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t&) const;
     uint32_t message_address(unsigned slot) const;
     uint16_t message_data(unsigned slot) const;
     bool prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector, bool level,
@@ -131,6 +144,12 @@ public:
     }
 
 private:
+    bool prepare(TakeoverPlan&, size_t unit);
+    uint64_t* translation_entry(Domain&, uint64_t iova, bool create);
+    void clear_translations(uint64_t table, unsigned level);
+    bool install_intel_root();
+    bool enable_intel_translation();
+    bool flush_intel_write_buffer();
     bool matches(const Scope& source) const {
         return source.segment == scope_.segment && source.vendor == scope_.vendor &&
                source.registers == scope_.registers && source.unit_id == scope_.unit_id;
@@ -141,15 +160,19 @@ private:
     size_t unit_ = 0;
     uint64_t interrupts_ = 0;
     thread::Mutex submission_;
-    uint64_t amd_interrupts_[8]{}, message_entries_[64]{};
+    // Linux uses the implemented AMD limit of 512 legacy IRTEs per requester.
+    static constexpr unsigned amd_table_order = 9;
+    static constexpr unsigned intel_table_entries = 1u << 16;
     struct InterruptSource {
         uint64_t table;
         uint16_t requester;
+        uint16_t next_slot = 0;
+        unsigned first_pin_entry = 0, pins = 0;
     };
-    InterruptSource ioapics_[acpi::Platform::max_io_apics]{};
+    InterruptSource* ioapics_ = nullptr;
     size_t ioapic_count_ = 0;
-    unsigned message_base_ = 0;
-    bool interrupt_ready_ = false;
+    unsigned message_base_ = 0, next_message_slot_ = 0;
+    bool interrupt_ready_ = false, extended_interrupts_ = false;
 
     memory::DeviceMapping registers_{};
     uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
@@ -159,12 +182,15 @@ private:
     uint16_t preserved_id_ = 0;
     uint32_t tail_ = 0, sequence_ = 0, event_head_ = 0;
     uint16_t next_domain_ = 1;
-    uint16_t requesters_[8]{};
-    size_t domain_count_ = 0;
+    // Indexed by enrolled requester. Storage is boot-long because the IRQ
+    // invalidation path still uses it after the discovery transport retires.
+    InterruptSource* endpoints_ = nullptr;
+    size_t domain_count_ = 0, domain_capacity_ = 0;
+    uint32_t domain_id_limit_ = 65536;
     uint64_t capability_ = 0;
     unsigned intel_aw_ = 0; // Legacy context AW: 1 = 39 bits, 2 = 48 bits.
     uint64_t intel_root(const Domain& domain) const {
-        return domain.tables + (intel_aw_ == 2 ? (2 + domain.leaf_pages) * 4096 : 0);
+        return domain.tables;
     }
     bool ready_ = false, uncertain_ = false;
     SpinLock fault_control_; ///< Short mask/rearm MMIO and attribution-epoch exclusion.

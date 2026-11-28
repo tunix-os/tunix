@@ -7,6 +7,7 @@
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/fat32_vfs.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/thread.hpp>
 #include <tunix/mount.h>
 #include <new>
@@ -199,10 +200,12 @@ struct Snapshot {
     task_resource::Ticket charge;
     size_t bytes = 0;
 
-    union {
-        tunix_mount_record rows[vfs::MountTopology::capacity];
-        char fstab[65536];
-    } payload;
+    OwnedArray<tunix_mount_record> rows;
+    OwnedArray<char> fstab;
+
+    const char* payload() const {
+        return rows.size ? reinterpret_cast<const char*>(rows.data) : fstab.data;
+    }
 };
 
 void snapshot_stat(vfs::File& file, tunix_stat& output) {
@@ -228,7 +231,7 @@ long read_snapshot(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
     const bool copied =
         !amount ||
         transfer.out(transfer.context, 0,
-                     reinterpret_cast<const char*>(&snapshot.payload) + position, amount);
+                     snapshot.payload() + position, amount);
     vfs::position_end(file, position + (copied ? amount : 0));
     return copied ? long(amount) : -TU_EFAULT;
 }
@@ -254,7 +257,7 @@ long publish(void* context, const vfs::Operations& operations, uint64_t rights) 
     vfs::Reservation reservation;
     long result = vfs::reserve_descriptors(files, 1, reservation);
     if (!result) {
-        result = reservation.slots[0];
+        result = reservation.slots()[0];
         const vfs::Descriptor description{file, rights, true};
         if (!vfs::commit_descriptors(files, reservation, &description)) {
             vfs::cancel_descriptors(files, reservation);
@@ -272,19 +275,27 @@ bool charge(task_resource::Ticket& ticket, size_t bytes) {
 }
 
 long snapshot(FsContext& fs) {
-    auto* data = make<Snapshot>();
-    if (!data)
-        return -TU_ENOMEM;
-    if (!charge(data->charge, sizeof(*data))) {
-        destroy(data);
-        return -TU_ENOMEM;
-    }
-    unsigned count = 0;
-    auto error = vfs::namespace_snapshot(*fs.mounts, data->payload.rows,
-                                         vfs::MountTopology::capacity, count);
-    if (error) {
-        destroy(data);
+    unsigned capacity;
+    if (auto error = vfs::namespace_snapshot(*fs.mounts, nullptr, 0, capacity))
         return error;
+    Snapshot* data;
+    unsigned count;
+    for (;;) {
+        data = make<Snapshot>();
+        if (!data)
+            return -TU_ENOMEM;
+        const auto payload = size_t(capacity) * sizeof(tunix_mount_record);
+        if (!charge(data->charge, sizeof(*data) + payload) || !data->rows.allocate(capacity)) {
+            destroy(data);
+            return -TU_ENOMEM;
+        }
+        const auto error = vfs::namespace_snapshot(*fs.mounts, data->rows.data, capacity, count);
+        if (!error)
+            break;
+        destroy(data);
+        if (error != -TU_EAGAIN)
+            return error;
+        capacity = count;
     }
     // Catalog observations are separately revisioned. Source labels may be
     // unavailable after concurrent retirement; filesystem identity stays exact.
@@ -301,15 +312,14 @@ long snapshot(FsContext& fs) {
             break;
         for (unsigned p = 0; p < query->count; ++p)
             for (unsigned i = 0; i < count; ++i)
-                if (query->records.partitions[p].mount_device == data->payload.rows[i].filesystem)
-                    volume_name(data->payload.rows[i].source, query->records.partitions[p].disk - 1,
+                if (query->records.partitions[p].mount_device == data->rows[i].filesystem)
+                    volume_name(data->rows[i].source, query->records.partitions[p].disk - 1,
                                 query->records.partitions[p].number);
     } while (query->count);
     destroy(query);
     for (unsigned i = 0; i < count; ++i)
-        if (!data->payload.rows[i].source[0])
-            text(data->payload.rows[i].source, data->payload.rows[i].type,
-                 sizeof(data->payload.rows[i].source));
+        if (!data->rows[i].source[0])
+            text(data->rows[i].source, data->rows[i].type, sizeof(data->rows[i].source));
     data->bytes = count * sizeof(tunix_mount_record);
     return publish(data, snapshot_operations, TU_RIGHT_READ | TU_RIGHT_STAT);
 }
@@ -361,9 +371,11 @@ long boot_control(Process& process, const tunix_mount_request& request) {
         auto* data = make<Snapshot>();
         if (!data)
             return -TU_ENOMEM;
-        auto error = charge(data->charge, sizeof(*data))
-                         ? vfs::boot_fstab(*candidate, number, data->payload.fstab,
-                                           sizeof(data->payload.fstab), data->bytes)
+        constexpr size_t fstab_bytes = 65536;
+        auto error = charge(data->charge, sizeof(*data) + fstab_bytes) &&
+                         data->fstab.allocate(fstab_bytes)
+                         ? vfs::boot_fstab(*candidate, number, data->fstab.data,
+                                           data->fstab.size, data->bytes)
                          : -TU_ENOMEM;
         if (error) {
             destroy(data);

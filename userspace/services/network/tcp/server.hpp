@@ -1,6 +1,7 @@
 #pragma once
 #include "connection.hpp"
 #include "directory.hpp"
+#include "syncache.hpp"
 #include "read_window.hpp"
 #include "../socket_ids.hpp"
 #include "../socket_table.hpp"
@@ -24,12 +25,12 @@ class Server {
     using Tuple = BasicTuple<Family>;
     using Binding = BasicBinding<Family>;
     using Listener = BasicListener<Family>;
-    using Dir = Directory<16, 64, 1024, Family>;
+    using Dir = Directory<16, Family>;
     using Conn = Connection<Transport, Receiver, Address, Family::ip_header>;
 
     struct Socket {
         Binding binding;
-        uint64_t cookie{}, parent{}, order{}, sequence{}, offer{}, request{}, last_offer{},
+        uint64_t cookie{}, parent{}, sequence{}, offer{}, request{}, last_offer{},
             last_request{};
         typename Listener::Ref listener;
         typename Listener::Ticket admission;
@@ -59,7 +60,7 @@ class Server {
     unsigned receive_ceiling_ = 65535;
     bool receive_autotune_{};
     ReceivePool* receive_pool_{};
-    SynCache<64, typename Listener::Ticket, Family> cache_;
+    SynCache<typename Listener::Ticket, Family> cache_;
     uint64_t reset_epoch_{};
     unsigned resets_{};
     bool clearing_{};
@@ -77,7 +78,7 @@ class Server {
                    ((!r.argument[0] && r.payload_bytes == sizeof(Wire)) ||
                     (r.argument[0] == 1 && !r.payload_bytes));
         case Op::listen:
-            return !r.argument[1] && !r.payload_bytes;
+            return r.argument[0] <= INT32_MAX && !r.argument[1] && !r.payload_bytes;
         case Op::accept:
             return r.argument[0] && !r.argument[1] && !r.payload_bytes;
         case Op::send:
@@ -152,7 +153,8 @@ class Server {
 
     void destroy(Socket& s, bool reset = false) {
         const auto id = s.binding.endpoint;
-        cache_.release(id);
+        if (s.binding.listener)
+            cache_.release(id);
         if (s.binding.tuple.local_port && !s.withdrawn)
             directory_.release(s.binding);
         if (s.connection) {
@@ -170,13 +172,19 @@ class Server {
     bool synchronize(Socket& s) {
         if (!s.admission)
             return true;
-        if (const auto cookie = s.admission.accepted()) {
+        auto cookie = s.admission.accepted();
+        if (!cookie && !s.admission.active()) {
+            // Closure can follow commit between the two acquire loads.
+            cookie = s.admission.accepted();
+            if (!cookie) {
+                destroy(s, true);
+                return false;
+            }
+        }
+        if (cookie) {
             s.cookie = cookie;
             s.published = true;
             s.admission.reset();
-        } else if (!s.admission.active()) {
-            destroy(s, true);
-            return false;
         }
         return true;
     }
@@ -290,7 +298,7 @@ public:
     Server(unsigned owner, Dir& directory, Transport& transport, socket::Tokens& tokens,
            ReceivePool* pool = nullptr)
         : directory_(directory), transport_(transport), tokens_(tokens), owner_(owner),
-          receive_pool_(pool) {}
+          receive_pool_(pool), cache_(directory.hash_seed()) {}
 
     ~Server() {
         clear();
@@ -467,9 +475,7 @@ public:
                         if (!error) {
                             s->listener = static_cast<typename Listener::Ref&&>(publication);
                             s->binding = value;
-                            s->backlog = r.argument[0] < 1    ? 1
-                                         : r.argument[0] > 32 ? 32
-                                                              : r.argument[0];
+                            s->backlog = r.argument[0] ? unsigned(r.argument[0]) : 1;
                             s->listener->configure(s->backlog, s->keepalive, s->nodelay,
                                                    s->binding.reuse, s->receive_override);
                         }
@@ -677,9 +683,15 @@ public:
             if (auto* entry = cache_.acknowledged(tuple, segment)) {
                 if (entry->listener != endpoint || !entry->ticket.active())
                     return;
-                auto* child = allocate();
-                if (!child)
+                // Retain the SYN and its timer for another ACK if the queue
+                // is full or preparation cannot publish the child.
+                if (!entry->ticket.prepare())
                     return;
+                auto* child = allocate();
+                if (!child) {
+                    entry->ticket.cancel_prepare();
+                    return;
+                }
                 child->binding.tuple = tuple;
                 const auto policy = entry->ticket.policy();
                 child->keepalive = policy & (1u << 8);
@@ -687,15 +699,11 @@ public:
                 child->binding.reuse = policy & (1u << 10);
                 child->receive_override = entry->receive.manual ? entry->receive.target : 0;
                 if (directory_.child(endpoint, child->binding)) {
+                    entry->ticket.cancel_prepare();
                     destroy(*child);
                     return;
                 }
                 child->parent = endpoint;
-                child->order = tokens_.take();
-                if (!child->order) {
-                    destroy(*child);
-                    return;
-                }
                 // Same owner: release the half-open reservation directly into
                 // the receive ring, with no allocation or intervening callback.
                 entry->funding.reset();
@@ -707,7 +715,7 @@ public:
                 child->admission = static_cast<typename Listener::Ticket&&>(entry->ticket);
                 cache_.erase(*entry);
                 child->tcp().input(segment, now);
-                if (!child->admission.complete(child->binding.endpoint, tuple, child->order))
+                if (!child->admission.complete(child->binding.endpoint, tuple))
                     destroy(*child, true);
                 else {
                     if (expanded_ != UINT64_MAX)
@@ -717,12 +725,12 @@ public:
                 }
             } else if ((segment.header.flags & (syn | ack | rst | fin)) == syn) {
                 if (cache_.find(tuple))
-                    cache_.insert(endpoint, 64, tuple, segment, 0, now, transport_);
+                    cache_.insert(endpoint, tuple, segment, 0, now, transport_);
                 else {
                     auto ticket = Listener::reserve(listener);
                     if (ticket) {
                         const auto receive = receive_policy_for(ticket.policy() >> 11);
-                        cache_.insert(endpoint, 64, tuple, segment, transport_.random(), now,
+                        cache_.insert(endpoint, tuple, segment, transport_.random(), now,
                                       transport_, static_cast<typename Listener::Ticket&&>(ticket),
                                       receive, receive_pool_);
                     }

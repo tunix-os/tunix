@@ -20,8 +20,8 @@ are retired separately, with backing retained on uncertain completion.
 retain its lifetime while selecting a route. It carries no attachment authority.
 Domain/interface/generation identities prevent state from crossing replacement
 interfaces. Configuration rejects duplicate addresses within a domain.
-An attachment admits up to eight IPv4 addresses in the current internal profile,
-with a common MTU. This quota is not an ABI limit. Automatic source selection
+IPv4 addresses on one attachment share an MTU. Addresses and routes use the
+record capacity of the live configuration transaction. Automatic source selection
 prefers the longest on-link prefix for the next hop, then the first configured
 address in that prefix. Explicit bound sources must belong to the same attachment,
 but may use another configured subnet on that link to reach a next hop. ARP
@@ -52,8 +52,8 @@ each address needs its own prefix. Order determines the primary address within
 a subnet. DHCPv4 and separate IPv6 stanzas are also supported; see
 [configuration](network-configuration.md) and [IPv6](network-ipv6.md). DNS policy
 uses its own file; shell hooks and include directives are rejected.
-The parser limits files to 16 KiB and 16 stanzas, and returns no partial policy
-on error. See [network configuration](network-configuration.md) for normal boot
+The parser sizes file and stanza storage from the input and returns no partial
+policy on error. See [network configuration](network-configuration.md) for normal boot
 application and live management.
 
 ## Packet and neighbor contracts

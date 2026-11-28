@@ -22,8 +22,9 @@ struct Mapping {
 
 constexpr uintptr_t mapping_base = 0xffffc00000000000ull;
 constexpr uintptr_t mapping_end = 0xffffd00000000000ull;
-// Last 16 MiB belongs to managed device mappings and one private firmware slot.
-constexpr uintptr_t device_mapping_base = mapping_end - (16ull << 20);
+// The final PML4 branch is one VM lock domain for sparse device extents.
+// Its last page is reserved for firmware copies.
+constexpr uintptr_t device_mapping_base = mapping_end - (1ull << 39);
 constexpr uintptr_t allocation_base = mapping_end;
 // Sixteen independently locked PML4 branches: sparse 8-TiB managed VA.
 constexpr size_t allocation_pages = 1ull << 31;

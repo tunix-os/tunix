@@ -4,16 +4,9 @@
 #include <kernel/x86_io.hpp>
 
 namespace kernel::memory {
-struct alignas(64) MemoryNesting {
-    unsigned pins = 0;
-    uint64_t checkpoints = 0;
-};
-
-inline MemoryNesting memory_nesting[x86::max_cpus]{};
-
 // Caller masks interrupts or pins its CPU before retaining this reference.
 inline unsigned& local_memory_pins() {
-    return memory_nesting[x86::current_cpu().id.value].pins;
+    return x86::current_cpu().memory_pins;
 }
 
 bool vm_transaction_active();

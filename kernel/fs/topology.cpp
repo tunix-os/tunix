@@ -7,17 +7,16 @@ MountTopology::~MountTopology() {
         debug::panic("vfs", "destroying published mount topology");
 }
 
-MountView* MountTopology::borrow(unsigned slot) const {
-    return slot < capacity ? slots_[slot].view : nullptr;
+namespace {
+using Key = unsigned __int128;
+
+Key key(uint64_t high, uint64_t low = 0) {
+    return (Key(high) << 64) | low;
+}
 }
 
 bool MountTopology::leaf(const MountView& view) const {
-    if (!contains(&view))
-        return false;
-    for (const auto& slot : slots_)
-        if (slot.view && slot.view->covered.view() == &view)
-            return false;
-    return true;
+    return contains(&view) && !view.published_children;
 }
 
 bool MountTopology::can_advance(unsigned changes) const {
@@ -31,68 +30,28 @@ long MountTopology::touch() {
     return 0;
 }
 
-TopologySnapshot::~TopologySnapshot() {
-    for (unsigned i = 0; i < count; ++i)
-        release(views[i]);
-}
-
-long MountTopology::capture(TopologySnapshot& snapshot) const {
-    if (snapshot.count || snapshot.revision)
-        return -TU_EINVAL;
-    while (snapshot.count != count_) {
-        const auto before = snapshot.count;
-        for (const auto& slot : slots_) {
-            if (!slot.view)
-                continue;
-            bool seen = false, parent = !slot.view->covered;
-            for (unsigned i = 0; i < snapshot.count; ++i) {
-                seen |= snapshot.views[i] == slot.view;
-                parent |= snapshot.views[i] == slot.view->covered.view();
-            }
-            if (seen || !parent)
-                continue;
-            retain(*slot.view);
-            snapshot.views[snapshot.count++] = slot.view;
-        }
-        if (snapshot.count == before)
-            debug::panic("vfs", "cyclic or incomplete mount topology");
+MountView* MountTopology::drain() {
+    // Withdraw children before parents. Retained Paths keep immutable ancestry.
+    MountView* retired = nullptr;
+    while (tail_) {
+        MountView* removed = nullptr;
+        if (remove(*tail_, removed, true))
+            debug::panic("vfs", "mount topology cannot drain");
+        removed->retirement_next = retired;
+        retired = removed;
     }
-    snapshot.revision = revision_;
-    return 0;
+    revision_ = UINT64_MAX;
+    return retired;
 }
 
-unsigned MountTopology::drain(MountView** retired) {
-    // Final namespace destruction cannot fail due to revision exhaustion.
-    // No pin is released here; retained Paths keep immutable covered ancestry.
-    unsigned count = 0;
-    for (auto& slot : slots_) {
-        if (!slot.view)
-            continue;
-        if (slot.view->covered) {
-            if (!slot.view->covered->mount_views)
-                debug::panic("vfs", "mountpoint drain underflow");
-            --slot.view->covered->mount_views;
-        }
-        --slot.view->backing->published_views;
-        slot.view->backing->published_roots -= !slot.view->covered;
-        if (auto notify = slot.view->backing->publication_changed)
-            notify(*slot.view->backing);
-        slot.view->publication = nullptr;
-        retired[count++] = slot.view;
-        slot = {};
-    }
-    for (auto& head : heads_)
-        head = 0;
-    root_ = nullptr;
-    count_ = 0;
-    revision_ = UINT64_MAX; // Drained topology cannot be reopened.
-    return count;
+Mount* MountTopology::backing_at_least(uintptr_t address) const {
+    const auto* found = backings_.lower_bound(key(address));
+    return found ? static_cast<MountView*>(found->object)->backing : nullptr;
 }
 
-unsigned MountTopology::hash(const Path& path) {
-    auto a = uintptr_t(path.view()) >> 4;
-    auto b = uintptr_t(path.get()) >> 4;
-    return unsigned((a ^ (b * 0x9e3779b97f4a7c15ull)) & (buckets - 1));
+Mount* MountTopology::backing_at_most(uintptr_t address) const {
+    const auto* found = backings_.floor(key(address, UINT64_MAX));
+    return found ? static_cast<MountView*>(found->object)->backing : nullptr;
 }
 
 bool MountTopology::contains(const MountView* view) const {
@@ -102,10 +61,8 @@ bool MountTopology::contains(const MountView* view) const {
 }
 
 MountView* MountTopology::covering(const Path& path) const {
-    for (int slot = int(heads_[hash(path)]) - 1; slot >= 0; slot = slots_[slot].next)
-        if (slots_[slot].view->covered.same_location(path))
-            return slots_[slot].view;
-    return nullptr;
+    const auto* found = covers_.find(key(uintptr_t(path.view()), uintptr_t(path.get())));
+    return found ? static_cast<MountView*>(found->object) : nullptr;
 }
 
 long MountTopology::insert(MountView& view) {
@@ -115,11 +72,10 @@ long MountTopology::insert(MountView& view) {
         return -TU_EINVAL;
     if (view.published_once)
         return -TU_EBUSY;
-    if (count_ == capacity || revision_ == UINT64_MAX)
+    if (count_ == UINT32_MAX || revision_ == UINT64_MAX)
         return -TU_ENOSPC;
-    for (const auto& slot : slots_)
-        if (slot.view && slot.view->identity == view.identity)
-            return -TU_EEXIST;
+    if (identities_.find(view.identity))
+        return -TU_EEXIST;
     if (!root_) {
         if (view.covered)
             return -TU_EINVAL;
@@ -136,17 +92,24 @@ long MountTopology::insert(MountView& view) {
         if (view.covered->mount_views == UINT32_MAX)
             return -TU_ENOSPC;
     }
-    unsigned slot = 0;
-    while (slots_[slot].view)
-        ++slot;
     retain(view);
     view.published_once = true;
     view.publication = this;
-    slots_[slot].view = &view;
+    view.published_previous = tail_;
+    if (tail_)
+        tail_->published_next = &view;
+    tail_ = &view;
+    if (!identities_.insert(view.identity_index, view.identity, &view) ||
+        !backings_.insert(view.backing_index, key(uintptr_t(view.backing), view.identity), &view))
+        debug::panic("vfs", "duplicate mount index publication");
     if (view.covered) {
-        const auto bucket = hash(view.covered);
-        slots_[slot].next = int(heads_[bucket]) - 1;
-        heads_[bucket] = slot + 1;
+        auto* parent = view.covered.view();
+        if (!covers_.insert(view.cover_index, key(uintptr_t(parent), uintptr_t(view.covered.get())),
+                            &view) ||
+            !covered_inodes_.insert(view.inode_index,
+                                    key(view.covered->node->inode, view.identity), &view))
+            debug::panic("vfs", "duplicate mount cover publication");
+        ++parent->published_children;
         ++view.covered->mount_views;
     } else {
         root_ = &view;
@@ -164,32 +127,30 @@ long MountTopology::remove(MountView& view, MountView*& retired, bool final_reti
     // The output must be empty so success cannot overwrite an owning pin.
     if (retired)
         return -TU_EINVAL;
-    unsigned slot = 0;
-    while (slot < capacity && slots_[slot].view != &view)
-        ++slot;
-    if (slot == capacity)
+    if (!contains(&view))
         return -TU_ENOENT;
     if (revision_ == UINT64_MAX && !final_retirement)
         return -TU_ENOSPC;
-    for (const auto& child : slots_)
-        if (child.view && child.view->covered.view() == &view)
-            return -TU_EBUSY;
+    if (view.published_children)
+        return -TU_EBUSY;
     if (view.covered) {
-        auto& head = heads_[hash(view.covered)];
-        int previous = -1;
-        for (int at = int(head) - 1; at != int(slot); at = slots_[at].next)
-            previous = at;
-        if (previous < 0)
-            head = unsigned(slots_[slot].next + 1);
-        else
-            slots_[previous].next = slots_[slot].next;
-        if (!view.covered->mount_views)
+        if (!covers_.remove(view.cover_index) || !covered_inodes_.remove(view.inode_index) ||
+            !view.covered->mount_views || !view.covered.view()->published_children)
             debug::panic("vfs", "mountpoint publication underflow");
+        --view.covered.view()->published_children;
         --view.covered->mount_views;
     } else {
         root_ = nullptr;
     }
-    slots_[slot] = {};
+    if (view.published_previous)
+        view.published_previous->published_next = view.published_next;
+    if (view.published_next)
+        view.published_next->published_previous = view.published_previous;
+    else
+        tail_ = view.published_previous;
+    view.published_previous = view.published_next = nullptr;
+    if (!identities_.remove(view.identity_index) || !backings_.remove(view.backing_index))
+        debug::panic("vfs", "missing mount index membership");
     --count_;
     if (revision_ != UINT64_MAX)
         ++revision_;
@@ -209,13 +170,15 @@ Path MountTopology::root() const {
 // Caller holds the directory FD's original topology lease. Hard links can
 // conservatively match another name; the normal name lookup resolves those.
 bool MountTopology::may_cover_child(const Path& parent, uint64_t inode) const {
-    for (const auto& slot : slots_) {
-        if (!slot.view)
-            continue;
-        const auto& cover = slot.view->covered;
-        if (cover.view() == parent.view() && cover->parent == parent.get() &&
-            cover->node->inode == inode)
+    auto* found = covered_inodes_.lower_bound(key(inode));
+    while (found && uint64_t(found->key >> 64) == inode) {
+        const auto& view = *static_cast<MountView*>(found->object);
+        const auto& cover = view.covered;
+        if (cover.view() == parent.view() && cover->parent == parent.get())
             return true;
+        if (view.identity == UINT64_MAX)
+            break;
+        found = covered_inodes_.lower_bound(key(inode, view.identity + 1));
     }
     return false;
 }
@@ -245,6 +208,33 @@ Path MountTopology::parent(const Path& path) const {
         return cover.within(cover->parent);
     }
     return path.within(path->parent);
+}
+
+bool MountTopology::beneath(const Path& boundary, const Path& target) const {
+    if (!boundary || !target || !contains(boundary.view()) || !contains(target.view()))
+        return false;
+    auto* view = target.view();
+    auto* entry = target.get();
+    // The pinned topology owns each covered path. The backing ancestry leases
+    // keep parent links stable, so this walk needs no temporary path pins.
+    while (entry) {
+        if (view == boundary.view() && entry == boundary.get())
+            return true;
+        if (entry == view->root) {
+            const auto& covered = view->covered;
+            if (view == boundary.view() || !covered)
+                return false;
+            view = covered.view();
+            // Match parent() at an attachment root. A mount that shadows the
+            // boundary dentry does not extend a previously delegated handle.
+            entry = covered->parent;
+        } else {
+            if (entry->parent == entry)
+                return false;
+            entry = entry->parent;
+        }
+    }
+    return false;
 }
 
 Path cross_published(const Path& path) {

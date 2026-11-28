@@ -34,41 +34,23 @@ void print_ip(uint32_t address) {
            address & 255);
 }
 
-tunix_net_record* link(tunix_net_message& message, const char* name) {
-    if (strlen(name) >= 16)
-        return nullptr;
-    for (unsigned i = 0; i < message.count; ++i)
-        if (message.records[i].kind == TU_NET_LINK && !strncmp(message.records[i].name, name, 16))
-            return &message.records[i];
-    return nullptr;
+void erase(network_admin::Records& records, size_t index) {
+    for (size_t i = index + 1; i < records.count; ++i)
+        records[i - 1] = records[i];
+    --records.count;
 }
 
-const char* name(const tunix_net_message& message, uint64_t id) {
-    for (unsigned i = 0; i < message.count; ++i)
-        if (message.records[i].kind == TU_NET_LINK && message.records[i].interface_id == id)
-            return message.records[i].name;
-    return "?";
+bool append(network_admin::Records& records, const tunix_net_record& record) {
+    if (records.append(record))
+        return true;
+    errno = ENOMEM;
+    return false;
 }
 
-void erase(tunix_net_message& message, unsigned index) {
-    for (unsigned i = index + 1; i < message.count; ++i)
-        message.records[i - 1] = message.records[i];
-    message.records[--message.count] = {};
-}
-
-bool append(tunix_net_message& message, const tunix_net_record& record) {
-    if (message.count == 64) {
-        errno = ENOSPC;
-        return false;
-    }
-    message.records[message.count++] = record;
-    return true;
-}
-
-bool connected(tunix_net_message& message, const tunix_net_record& address) {
+bool connected(network_admin::Records& records, const tunix_net_record& address) {
     const auto network = address.address & prefix_mask(address.prefix);
-    for (unsigned i = 0; i < message.count; ++i) {
-        const auto& route = message.records[i];
+    for (size_t i = 0; i < records.count; ++i) {
+        const auto& route = records[i];
         if (route.kind == TU_NET_ROUTE && route.interface_id == address.interface_id &&
             !route.gateway && route.address == network && route.prefix == address.prefix)
             return true;
@@ -79,19 +61,19 @@ bool connected(tunix_net_message& message, const tunix_net_record& address) {
     route.attachment = address.attachment;
     route.address = network;
     route.prefix = address.prefix;
-    return append(message, route);
+    return append(records, route);
 }
 
-void prune_routes(tunix_net_message& message, uint64_t id) {
-    for (unsigned i = 0; i < message.count;) {
-        const auto route = message.records[i];
+void prune_routes(network_admin::Records& records, uint64_t id) {
+    for (size_t i = 0; i < records.count;) {
+        const auto route = records[i];
         if (route.kind != TU_NET_ROUTE || route.interface_id != id) {
             ++i;
             continue;
         }
         bool valid = false;
-        for (unsigned j = 0; j < message.count; ++j) {
-            const auto& address = message.records[j];
+        for (size_t j = 0; j < records.count; ++j) {
+            const auto& address = records[j];
             if (address.kind != TU_NET_ADDRESS || address.interface_id != id)
                 continue;
             const auto mask = prefix_mask(address.prefix);
@@ -102,36 +84,28 @@ void prune_routes(tunix_net_message& message, uint64_t id) {
         if (valid)
             ++i;
         else
-            erase(message, i);
+            erase(records, i);
     }
 }
 
 bool read_policy(const char* path, Interfaces& policy) {
-    FILE* input = fopen(path, "r");
-    if (!input)
-        return false;
-    char bytes[16385];
-    const auto size = fread(bytes, 1, sizeof(bytes), input);
-    const bool failed = ferror(input);
-    fclose(input);
-    if (failed) {
-        errno = EIO;
-        return false;
-    }
     Diagnostic error;
-    if (!parse_interfaces(bytes, size, policy, error)) {
-        fprintf(stderr, "%s:%zu: invalid configuration (code %u)\n", path, error.line,
-                unsigned(error.error));
-        errno = EINVAL;
+    if (!read_interfaces(path, policy, error)) {
+        const int code = errno;
+        if (error.error != Error::none)
+            fprintf(stderr, "%s:%zu: invalid configuration (code %u)\n", path, error.line,
+                    unsigned(error.error));
+        errno = code;
         return false;
     }
     return true;
 }
 
-int commit(int fd, tunix_net_message& message) {
-    message.operation = TU_NET_REPLACE;
-    message.cursor = 0;
-    if (!tunix_network_management(fd, &message))
+int commit(int fd, const tunix_net_message& snapshot, const network_admin::Records& records) {
+    const tunix_net_vector request{TUNIX_NET_VERSION, sizeof(tunix_net_vector),
+                                   TU_NET_VECTOR_IPV4, 0, snapshot.provider,
+                                   snapshot.generation, 0, 0, 0, -1, 0};
+    if (network_admin::replace(fd, request, records))
         return 0;
     if (errno == EAGAIN)
         fputs("network: configuration changed; inspect and retry\n", stderr);
@@ -165,13 +139,14 @@ int dhcp_command(int argc, char** argv) {
     tunix_net_message message{};
     message.version = TUNIX_NET_VERSION;
     message.size = sizeof(message);
-    message.operation = TU_NET_CONFIG_SNAPSHOT;
-    if (tunix_network_management(fd, &message)) {
+    message.operation = TU_NET_SNAPSHOT;
+    network_admin::Records links;
+    if (!network_admin::inventory(fd, message, links, TU_NET_LINK)) {
         perror("ip dhcp: snapshot");
         close(fd);
         return 1;
     }
-    const auto* target = link(message, argv[1]);
+    const auto* target = network_admin::link(links, argv[1]);
     if (!target || target->interface_id <= 1) {
         fputs("ip dhcp: unknown physical interface\n", stderr);
         close(fd);
@@ -248,8 +223,9 @@ int interface_command(int argc, char** argv, bool up) {
     tunix_net_message message{};
     message.version = 1;
     message.size = sizeof(message);
-    message.operation = TU_NET_CONFIG_SNAPSHOT;
-    if (tunix_network_management(fd, &message)) {
+    message.operation = TU_NET_CONFIG_DUMP;
+    network_admin::Records records;
+    if (!network_admin::inventory(fd, message, records)) {
         perror("network: snapshot");
         close(fd);
         return 1;
@@ -260,7 +236,7 @@ int interface_command(int argc, char** argv, bool up) {
         if (all ? !entry.automatic : strcmp(entry.name, selected))
             continue;
         found = true;
-        auto* target = link(message, entry.name);
+        auto* target = network_admin::link(records, entry.name);
         if (!target) {
             fprintf(stderr, "network: configured interface %s is not admitted\n", entry.name);
             okay = false;
@@ -273,20 +249,20 @@ int interface_command(int argc, char** argv, bool up) {
         target->flags = (target->flags & ~TUNIX_NET_DHCP) | (entry.dhcp ? TUNIX_NET_DHCP : 0);
         // Replace this interface's persistent policy as one generation, including
         // its default route. Unselected interfaces retain their exact records.
-        for (unsigned i = 0; i < message.count;)
-            if (message.records[i].interface_id == identity.interface_id &&
-                message.records[i].kind != TU_NET_LINK)
-                erase(message, i);
+        for (size_t i = 0; i < records.count;)
+            if (records[i].interface_id == identity.interface_id &&
+                records[i].kind != TU_NET_LINK)
+                erase(records, i);
             else
                 ++i;
-        for (unsigned i = 0; i < entry.address_count; ++i) {
+        for (size_t i = 0; i < entry.address_count; ++i) {
             tunix_net_record address{};
             address.kind = TU_NET_ADDRESS;
             address.interface_id = identity.interface_id;
             address.attachment = identity.attachment;
             address.address = entry.addresses[i].address;
             address.prefix = entry.addresses[i].prefix;
-            okay &= append(message, address) && connected(message, address);
+            okay &= append(records, address) && connected(records, address);
         }
         if (entry.gateway) {
             tunix_net_record route{};
@@ -294,7 +270,7 @@ int interface_command(int argc, char** argv, bool up) {
             route.interface_id = identity.interface_id;
             route.attachment = identity.attachment;
             route.gateway = entry.gateway;
-            okay &= append(message, route);
+            okay &= append(records, route);
         }
         if (!okay)
             break;
@@ -303,14 +279,14 @@ int interface_command(int argc, char** argv, bool up) {
         fputs("network: interface has no configuration stanza\n", stderr);
         okay = false;
     }
-    int result = okay ? (found ? commit(fd, message) : 0) : 1;
+    int result = okay ? (found ? commit(fd, message, records) : 0) : 1;
     if (!result && up)
         for (size_t n = 0; n < policy.count; ++n) {
             const auto& entry = policy.entries[n];
             if (!entry.ipv6 || entry.loopback ||
                 (all ? !entry.automatic : strcmp(entry.name, selected)))
                 continue;
-            const auto* target = link(message, entry.name);
+            const auto* target = network_admin::link(records, entry.name);
             if (!target ||
                 !network_admin6::apply(fd, entry, target->interface_id, target->attachment)) {
                 perror("network: IPv6 policy not confirmed; inspect before retrying");
@@ -386,8 +362,12 @@ int network_admin_main(int argc, char** argv) {
     tunix_net_message message{};
     message.version = 1;
     message.size = sizeof(message);
-    message.operation = show ? TU_NET_SNAPSHOT : TU_NET_CONFIG_SNAPSHOT;
-    if (tunix_network_management(fd, &message)) {
+    const bool flush = kind == TU_NET_NEIGHBOR && !strcmp(action, "flush") && at == argc;
+    message.operation = show || flush ? TU_NET_SNAPSHOT : TU_NET_CONFIG_DUMP;
+    network_admin::Records inventory;
+    if (flush ? tunix_network_management(fd, &message)
+              : !network_admin::inventory(fd, message, inventory,
+                                         show && kind == TU_NET_NEIGHBOR ? TU_NET_LINK : 0)) {
         perror("ip: snapshot");
         close(fd);
         return 1;
@@ -397,65 +377,63 @@ int network_admin_main(int argc, char** argv) {
             close(fd);
             return 2;
         }
-        const auto inventory = message;
+        network_admin::Records neighbors;
+        if (kind == TU_NET_NEIGHBOR) {
+            message.operation = TU_NET_NEIGHBORS;
+            message.count = 0;
+            if (!network_admin::inventory(fd, message, neighbors)) {
+                perror("ip: neighbors");
+                close(fd);
+                return 1;
+            }
+        }
         bool first = true;
         if (json)
             printf("{\"generation\":%llu,\"quiet_remaining_ns\":%llu,\"records\":[",
                    (unsigned long long)message.generation,
                    (unsigned long long)message.quiet_remaining_ns);
-        do {
-            if (kind == TU_NET_NEIGHBOR) {
-                message.operation = TU_NET_NEIGHBORS;
-                if (tunix_network_management(fd, &message)) {
-                    perror("ip: neighbors");
-                    close(fd);
-                    return 1;
-                }
-            }
-            for (unsigned i = 0; i < message.count; ++i) {
-                const auto& record = message.records[i];
-                if (record.kind != kind)
-                    continue;
-                if (json) {
-                    printf("%s{\"dev\":\"%.16s\",\"id\":%llu,\"flags\":%u,\"address\":\"",
-                           first ? "" : ",", name(inventory, record.interface_id),
-                           (unsigned long long)record.interface_id, record.flags);
-                    print_ip(record.address);
-                    printf("\",\"prefix\":%u,\"gateway\":\"", record.prefix);
+        for (const auto& record : kind == TU_NET_NEIGHBOR ? neighbors : inventory) {
+            if (record.kind != kind)
+                continue;
+            if (json) {
+                printf("%s{\"dev\":\"%.16s\",\"id\":%llu,\"flags\":%u,\"address\":\"",
+                       first ? "" : ",", network_admin::name(inventory, record.interface_id),
+                       (unsigned long long)record.interface_id, record.flags);
+                print_ip(record.address);
+                printf("\",\"prefix\":%u,\"gateway\":\"", record.prefix);
+                print_ip(record.gateway);
+                printf(
+                    "\",\"metric\":%u,\"mtu\":%u,\"rx\":%llu,\"tx\":%llu,\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\"}",
+                    record.metric, record.mtu, (unsigned long long)record.received,
+                    (unsigned long long)record.transmitted, record.mac[0], record.mac[1],
+                    record.mac[2], record.mac[3], record.mac[4], record.mac[5]);
+            } else if (kind == TU_NET_LINK) {
+                printf("%.16s: %s mtu %u mac %02x:%02x:%02x:%02x:%02x:%02x rx %llu tx %llu\n",
+                       record.name, record.flags & TUNIX_NET_UP ? "UP" : "DOWN", record.mtu,
+                       record.mac[0], record.mac[1], record.mac[2], record.mac[3],
+                       record.mac[4], record.mac[5], (unsigned long long)record.received,
+                       (unsigned long long)record.transmitted);
+            } else {
+                print_ip(record.address);
+                if (kind != TU_NET_NEIGHBOR)
+                    printf("/%u", record.prefix);
+                if (record.gateway) {
+                    printf(" via ");
                     print_ip(record.gateway);
-                    printf(
-                        "\",\"metric\":%u,\"mtu\":%u,\"rx\":%llu,\"tx\":%llu,\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\"}",
-                        record.metric, record.mtu, (unsigned long long)record.received,
-                        (unsigned long long)record.transmitted, record.mac[0], record.mac[1],
-                        record.mac[2], record.mac[3], record.mac[4], record.mac[5]);
-                } else if (kind == TU_NET_LINK) {
-                    printf("%.16s: %s mtu %u mac %02x:%02x:%02x:%02x:%02x:%02x rx %llu tx %llu\n",
-                           record.name, record.flags & TUNIX_NET_UP ? "UP" : "DOWN", record.mtu,
-                           record.mac[0], record.mac[1], record.mac[2], record.mac[3],
-                           record.mac[4], record.mac[5], (unsigned long long)record.received,
-                           (unsigned long long)record.transmitted);
-                } else {
-                    print_ip(record.address);
-                    if (kind != TU_NET_NEIGHBOR)
-                        printf("/%u", record.prefix);
-                    if (record.gateway) {
-                        printf(" via ");
-                        print_ip(record.gateway);
-                    }
-                    printf(" dev %.16s", name(inventory, record.interface_id));
-                    if (kind == TU_NET_ROUTE)
-                        printf(" metric %u", record.metric);
-                    if (kind == TU_NET_NEIGHBOR)
-                        printf(" state %u owner %u mac %02x:%02x:%02x:%02x:%02x:%02x", record.flags,
-                               record.metric, record.mac[0], record.mac[1], record.mac[2],
-                               record.mac[3], record.mac[4], record.mac[5]);
-                    if (kind != TU_NET_NEIGHBOR && (record.flags & TUNIX_NET_LEARNED))
-                        printf(" dhcp");
-                    putchar('\n');
                 }
-                first = false;
+                printf(" dev %.16s", network_admin::name(inventory, record.interface_id));
+                if (kind == TU_NET_ROUTE)
+                    printf(" metric %u", record.metric);
+                if (kind == TU_NET_NEIGHBOR)
+                    printf(" state %u owner %u mac %02x:%02x:%02x:%02x:%02x:%02x", record.flags,
+                           record.metric, record.mac[0], record.mac[1], record.mac[2],
+                           record.mac[3], record.mac[4], record.mac[5]);
+                if (kind != TU_NET_NEIGHBOR && (record.flags & TUNIX_NET_LEARNED))
+                    printf(" dhcp");
+                putchar('\n');
             }
-        } while (kind == TU_NET_NEIGHBOR && message.cursor);
+            first = false;
+        }
         if (json)
             puts("]}");
         else if (message.quiet_remaining_ns)
@@ -466,14 +444,15 @@ int network_admin_main(int argc, char** argv) {
     }
     int result = 2;
     if (kind == TU_NET_LINK && !strcmp(action, "set") && at + 2 == argc) {
-        auto* target = link(message, argv[at]);
+        auto* target = network_admin::link(inventory, argv[at]);
         if (target && (!strcmp(argv[at + 1], "up") || !strcmp(argv[at + 1], "down"))) {
             target->flags =
                 (target->flags & ~TUNIX_NET_UP) | (!strcmp(argv[at + 1], "up") ? TUNIX_NET_UP : 0);
-            result = commit(fd, message);
+            result = commit(fd, message, inventory);
         }
-    } else if (kind == TU_NET_NEIGHBOR && !strcmp(action, "flush") && at == argc) {
+    } else if (flush) {
         message.operation = TU_NET_FLUSH_NEIGHBORS;
+        message.cursor = message.count = 0;
         result = tunix_network_management(fd, &message) ? 1 : 0;
     } else if ((kind == TU_NET_ADDRESS || kind == TU_NET_ROUTE) &&
                (!strcmp(action, "add") || !strcmp(action, "del")) && at < argc) {
@@ -499,29 +478,29 @@ int network_admin_main(int argc, char** argv) {
             } else
                 valid = false;
         }
-        auto* target = device ? link(message, device) : nullptr;
+        auto* target = device ? network_admin::link(inventory, device) : nullptr;
         if (valid && target && target->interface_id != 1) {
             record.interface_id = target->interface_id;
             record.attachment = target->attachment;
             bool changed = false;
             if (!strcmp(action, "add"))
-                changed = append(message, record) &&
-                          (kind != TU_NET_ADDRESS || connected(message, record));
+                changed = append(inventory, record) &&
+                          (kind != TU_NET_ADDRESS || connected(inventory, record));
             else
-                for (unsigned i = 0; i < message.count; ++i) {
-                    const auto& old = message.records[i];
+                for (size_t i = 0; i < inventory.count; ++i) {
+                    const auto& old = inventory[i];
                     if (old.kind == record.kind && old.interface_id == record.interface_id &&
                         old.address == record.address && old.prefix == record.prefix &&
                         old.gateway == record.gateway && old.metric == record.metric) {
-                        erase(message, i);
+                        erase(inventory, i);
                         changed = true;
                         break;
                     }
                 }
             if (changed) {
                 if (kind == TU_NET_ADDRESS && !strcmp(action, "del"))
-                    prune_routes(message, record.interface_id);
-                result = commit(fd, message);
+                    prune_routes(inventory, record.interface_id);
+                result = commit(fd, message, inventory);
             } else {
                 fputs("ip: record missing or configuration capacity exceeded\n", stderr);
                 result = 1;

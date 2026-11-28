@@ -45,7 +45,6 @@ class Transport {
         }
     } lanes_[2];
 
-    static constexpr unsigned initial_tx = 4;
     nic::ReceiveTarget rx_;
     nic::TransmitTarget tx_;
     bool stopping_{}, batching_{}, kick_pending_{}, train_waiting_{};
@@ -231,11 +230,13 @@ private:
             return true;
         l.retry_at = 0;
         if (target > l.funded) {
-            // Fixed native packet objects currently admit 64 KiB per mapping.
-            const unsigned max_bank = TU_NIC_BUFFER_MAX_BYTES / stride(lane);
+            // Fund at most one 64-KiB batch per adjustment. The lane can hold
+            // many batches, and BUFFER_MAP can admit larger objects.
+            constexpr unsigned growth_bytes = 64 * 1024;
+            const unsigned growth_slots = growth_bytes / stride(lane);
             unsigned count = target - l.funded;
             count = (count + 1) & ~1u; // two 2-KiB slots per backed page
-            const int e = add_bank(lane, count < max_bank ? count : max_bank);
+            const int e = add_bank(lane, count < growth_slots ? count : growth_slots);
             if (e == ENOMEM || e == ENFILE || e == ENOSPC || e == EMFILE || e == EAGAIN) {
                 if (lane && profile::active)
                     ++profile::active->values[profile::rx_bank_refusals];
@@ -304,7 +305,7 @@ public:
     bool start() {
         for (unsigned i = 0; i < 2; ++i)
             if (!lanes_[i].leases.size() || !lanes_[i].free.size() ||
-                add_bank(i, i ? nic::ReceiveTarget::initial : initial_tx))
+                add_bank(i, i ? rx_.slots() : tx_.slots()))
                 return false;
         return true;
     }

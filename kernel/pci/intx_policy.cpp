@@ -3,7 +3,7 @@
 namespace kernel::pci {
 PrtResult match_prt(const PrtEntry* entries, size_t count, Address target, uint8_t pin,
                     size_t& index) {
-    if ((!entries && count) || count > 512 || pin > 3 || target.device > 31 ||
+    if ((!entries && count) || pin > 3 || target.device > 31 ||
         target.function > 7) {
         return PrtResult::invalid;
     }

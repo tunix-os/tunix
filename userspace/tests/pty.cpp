@@ -12,6 +12,7 @@
 #include <tunix/terminal_direct.h>
 #include <tunix/capability.h>
 #include <tunix/mount_namespace.h>
+#include <tunix/sysctl.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -27,6 +28,74 @@ void raw(int fd) {
     check(!tcgetattr(fd, &t), "get settings");
     cfmakeraw(&t);
     check(!tcsetattr(fd, TCSANOW, &t), "raw settings");
+}
+
+uint64_t pair_setting(const char* name, const uint64_t* setting = nullptr) {
+    tunix_sysctl_request query{};
+    query.version = TUNIX_SYSCTL_VERSION;
+    query.bytes = sizeof(query);
+    query.operation = setting ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
+    query.value = setting ? *setting : 0;
+    strcpy(query.name, name);
+    check(!tunix_sysctl(&query), "PTY admission sysctl");
+    return query.value;
+}
+
+void pair_capacity() {
+    constexpr size_t count = 320;
+    int masters[count], slaves[count];
+    // Previous endpoint tests may still be handing their pairs to the worker.
+    for (unsigned attempt = 0; pair_setting("kernel.pty.nr"); ++attempt) {
+        check(attempt < 500, "previous PTYs retired");
+        const timespec delay{0, 10000000};
+        nanosleep(&delay, nullptr);
+    }
+    const auto prior_limit = pair_setting("kernel.pty.max");
+    check(prior_limit >= count, "default supports large PTY population");
+    for (size_t i = 0; i < count; ++i)
+        check(!openpty(&masters[i], &slaves[i], nullptr, nullptr, nullptr),
+              "allocate more than the former system and creator limits");
+    check(pair_setting("kernel.pty.nr") == count, "all PTY pairs retained simultaneously");
+
+    // Inspect the end of one status page and the start of the next, with old
+    // and newest slabs still active. Distinct markers catch status aliasing.
+    constexpr size_t samples[]{0, 63, 64, 255, 256, count - 1};
+    for (auto i : samples) {
+        raw(slaves[i]);
+        const char sent = char('a' + i % 26);
+        check(write(slaves[i], &sent, 1) == 1, "PTY across status pages");
+    }
+    for (auto i : samples) {
+        pollfd event{masters[i], POLLIN, 0};
+        char received;
+        check(poll(&event, 1, 2000) == 1 && (event.revents & POLLIN) &&
+              read(masters[i], &received, 1) == 1 && received == char('a' + i % 26),
+              "isolated readiness and output across status pages");
+    }
+
+    const uint64_t lowered = count - 1;
+    check(pair_setting("kernel.pty.max", &lowered) == lowered &&
+          posix_openpt(O_RDWR | O_NOCTTY) == -1 && errno == ENOSPC &&
+          pair_setting("kernel.pty.nr") == count,
+          "lowering the live limit refuses new pairs without invalidating existing ones");
+    check(pair_setting("kernel.pty.max", &prior_limit) == prior_limit, "restore PTY policy");
+    for (size_t i = 0; i < count; ++i) {
+        close(slaves[i]);
+        close(masters[i]);
+    }
+    for (unsigned attempt = 0; pair_setting("kernel.pty.nr"); ++attempt) {
+        check(attempt < 500, "all scaled PTYs retired");
+        const timespec delay{0, 10000000};
+        nanosleep(&delay, nullptr);
+    }
+    int recycled_master, recycled_slave;
+    check(!openpty(&recycled_master, &recycled_slave, nullptr, nullptr, nullptr),
+          "retired status record reusable");
+    close(recycled_slave);
+    close(recycled_master);
+    constexpr char passed[] =
+        "pty: 320 live pairs, status page growth, tunable admission and retirement passed\n";
+    write(1, passed, sizeof(passed) - 1);
 }
 
 volatile sig_atomic_t interrupted = 0, seen_signals = 0;
@@ -640,6 +709,7 @@ static void run() {
         check(!controls[i]->open, "scaled controls close before FD release returns");
     }
     shared_roundtrips();
+    pair_capacity();
     constexpr char passed[] =
         "pty: allocation, line discipline, raw I/O, rights and forkpty passed\n";
     write(1, passed, sizeof(passed) - 1);

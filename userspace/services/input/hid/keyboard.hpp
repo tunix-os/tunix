@@ -22,6 +22,10 @@ enum class Result { changed, unchanged, rollover, unrelated, malformed };
 // remain opaque; no descriptor-provided offset is trusted before bit bounds.
 class Keyboard {
 public:
+    Keyboard() = default;
+    Keyboard(const Keyboard&) = delete;
+    Keyboard& operator=(const Keyboard&) = delete;
+    ~Keyboard();
     bool parse(const uint8_t*, size_t);
     Result report(const uint8_t*, size_t, Keys&);
     void reset();
@@ -34,13 +38,21 @@ private:
         uint16_t offset = 0, count = 0, maximum = 0;
         uint8_t bits = 0, id = 0;
         bool variable = false;
-        uint16_t usages[256]{};
-    } fields_[32];
+        uint16_t first_usage = 0, usage_count = 0;
+        uint16_t* usages = nullptr; // Explicit list; ranges need only first_usage.
+        unsigned usage(unsigned index) const {
+            return usages ? usages[index] : first_usage + index;
+        }
+    };
+    Field* fields_ = nullptr;
+    size_t field_capacity_ = 0;
 
     struct Led {
         uint16_t offset = 0;
         uint8_t id = 0, usage = 0;
-    } leds_[16];
+    };
+    Led* leds_ = nullptr;
+    size_t led_capacity_ = 0;
 
     unsigned led_count_ = 0;
     uint32_t output_bits_[256]{};
@@ -48,6 +60,10 @@ private:
     unsigned count_ = 0;
     uint32_t input_bits_[256]{};
     bool ids_ = false, valid_ = false;
-    Keys states_[256]{};
+    // IDs are bytes, but only IDs carrying keyboard fields need key snapshots.
+    uint8_t state_index_[256]{};
+    Keys* states_ = nullptr;
+    size_t state_count_ = 0, state_capacity_ = 0;
+    Keys combined_{};
 };
 }

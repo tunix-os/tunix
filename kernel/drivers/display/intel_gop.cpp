@@ -7,14 +7,14 @@
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 
-namespace kernel::platform::azw_n100 {
+namespace kernel::device::intel_gop {
 bool qualify_graphics(pci::Config config, const pci::Inventory& inventory, GraphicsSnapshot& gpu,
                       GraphicsHostSnapshot& host, iommu::ReservedMemory& reserved) {
     size_t gpu_index = SIZE_MAX;
-    bool host_found = false;
+    size_t host_index = SIZE_MAX;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (f.vendor != 0x8086 || (f.device_id != 0x461c && f.device_id != 0x46d1))
+        if (!matches_gpu(f) && !matches_host(f))
             continue;
 
         struct ConfigContext {
@@ -30,10 +30,10 @@ bool qualify_graphics(pci::Config config, const pci::Inventory& inventory, Graph
                                         v = raw;
                                         return true;
                                     }};
-        if (f.device_id == 0x461c) {
-            if (host_found || !survey_n100_graphics_host(reader, host))
+        if (matches_host(f)) {
+            if (host_index != SIZE_MAX || !survey_n100_graphics_host(reader, host))
                 return false;
-            host_found = true;
+            host_index = i;
         } else {
             if (gpu_index != SIZE_MAX || !survey_n100_graphics(reader, gpu))
                 return false;
@@ -42,7 +42,13 @@ bool qualify_graphics(pci::Config config, const pci::Inventory& inventory, Graph
     }
     iommu::Scope scope;
     size_t count = 0;
-    if (!host_found || gpu_index == SIZE_MAX ||
+    if (host_index == SIZE_MAX || gpu_index == SIZE_MAX)
+        return false;
+    const auto& host_fn = inventory.functions[host_index];
+    const auto& gpu_fn = inventory.functions[gpu_index];
+    // The stolen-memory registers describe the integrated GPU on this root.
+    if (host_fn.parent != SIZE_MAX || gpu_fn.parent != SIZE_MAX ||
+        host_fn.address.segment != gpu_fn.address.segment || host_fn.address.bus != gpu_fn.address.bus ||
         iommu::inspect_intel_route(acpi::platform().io, inventory, config, gpu_index, scope,
                                    &reserved, 1, count) != iommu::ScopeError::none ||
         count != 1 || !n100_graphics_reserved_layout(gpu, host, reserved.begin, reserved.end))

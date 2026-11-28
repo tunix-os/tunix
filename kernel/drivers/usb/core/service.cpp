@@ -1,3 +1,5 @@
+#include <new>
+#include <kernel/heap.hpp>
 #include <kernel/usb/service.hpp>
 #include <kernel/interactive_profile.hpp>
 #include <kernel/usb/input_link.hpp>
@@ -16,12 +18,18 @@ user::Process* owner = nullptr;
 
 void retire(user::Process& process) {
     input_link::retire(process);
+    runtime::Outputs::Slot* retired;
     {
         LockedIrq held(lock);
         if (owner != &process)
             return;
-        runtime::output_retire(process.incarnation);
+        retired = runtime::output_retire(process.incarnation);
         owner = nullptr;
+    }
+    while (retired) {
+        auto* next = retired->retired_next;
+        memory::deallocate(retired);
+        retired = next;
     }
     // A waiter may have bound before either side enrolled the terminal ring.
     runtime::notify_change();
@@ -48,6 +56,7 @@ long control(unsigned operation, uintptr_t pointer) {
     if (!task || user::active_service_role(*task->process) != service_image::Role::input)
         return -TU_EPERM;
     auto& process = *task->process;
+    runtime::EventBlock* discarded = nullptr;
     {
         LockedIrq held(lock);
         if (operation == TU_INPUT_BIND) {
@@ -58,11 +67,13 @@ long control(unsigned operation, uintptr_t pointer) {
             owner = &process;
             // A new service begins from a fresh inventory. Never replay a prior
             // service's queued keystrokes into a new terminal session.
-            runtime::discard_events();
-            return 0;
-        }
-        if (owner != &process)
+            discarded = runtime::discard_events();
+        } else if (owner != &process)
             return -TU_EPERM;
+    }
+    if (operation == TU_INPUT_BIND) {
+        runtime::release_events(discarded);
+        return 0;
     }
 #if TUNIX_SCHED_WAKE_PROFILE
     if (operation == TU_INPUT_TRACE_PUBLISH) {
@@ -129,15 +140,27 @@ long control(unsigned operation, uintptr_t pointer) {
         if (operation == TU_INPUT_OUTPUT) {
             if (message.ticket || !message.bytes || message.bytes > sizeof(message.data))
                 return -TU_EINVAL;
-            runtime::Output request;
+            auto* storage = memory::allocate(sizeof(runtime::Outputs::Slot), alignof(runtime::Outputs::Slot));
+            if (!storage)
+                return -TU_ENOMEM;
+            auto* slot = new (storage) runtime::Outputs::Slot{};
+            auto& request = slot->output;
             request.interface = {message.handle.index, message.handle.generation};
             request.report_id = message.report_id;
             request.bytes = message.bytes;
             for (unsigned i = 0; i < message.bytes; ++i)
                 request.data[i] = message.data[i];
-            const auto error = runtime::output_submit(process.incarnation, request, message.ticket);
-            if (error)
+            long error;
+            {
+                LockedIrq held(lock);
+                error = owner == &process
+                    ? runtime::output_submit(process.incarnation, *slot, message.ticket)
+                    : -TU_EPERM;
+            }
+            if (error) {
+                memory::deallocate(slot);
                 return error;
+            }
         } else {
             long result;
             if (!runtime::output_collect(process.incarnation, message.ticket, result))

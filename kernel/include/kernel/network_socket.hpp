@@ -20,6 +20,9 @@ long control(unsigned command, uintptr_t message, uint64_t scope);
  * matching descriptions failed and wakes waiters; never retargets a new role. */
 void retire(user::Process&);
 
+/// Copied requests awaiting a reply or retirement.
+uint64_t pending_requests();
+
 /// Allocate a bounded Internet endpoint; publish its FD before committing CREATE.
 long create(int domain, int type, int protocol);
 /// Configure the bounded listener backlog through the pinned socket authority.

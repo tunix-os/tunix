@@ -15,20 +15,23 @@ never spins with interrupts masked. A timeout, failed I/O or stale output
 latches uncertainty: later calls cannot replay commands or discard bytes to
 pretend the controller recovered.
 
-The initial adapter admits one port-I/O controller. An ECDT handler is installed
+Each discovered controller owns its port pair, GPE handler and query work item. An ECDT handler is installed
 before AML namespace loading, permitting early module-level accesses; namespace
 PNP0C09 discovery then reconciles its identity, ports, GPE and UID. Without ECDT,
 the scoped handler is installed before `_INI`. `_CRS` must describe the data
-port followed by the command/status port, each one byte; integer `_GPE` and
-integer `_GLK` are supported. Multiple controllers, MMIO ECs and package-form
-GPE references are refused. Controller/port/work storage has boot lifetime.
+port followed by the one-byte command/status port. An integer `_GPE` selects a
+FADT event. A two-element package selects the referenced GPE block and bit for
+handler installation, enable and completion. The block must already be
+registered with uACPI. Namespace-only controllers can have string UIDs.
+Overlapping port claims and MMIO ECs are refused. Controller, port and work
+storage has boot lifetime.
 
 Transactions serialize through a sleeping mutex and acquire the firmware global
 lock when `_GLK` requires it. Early ECDT traffic conservatively takes that lock.
 The GPE handler defers queries through a preallocated uACPI work item; it keeps
 the source masked until queries and `_Qxx` execution finish. AML executes with
-the EC/global lock released, allowing `_Qxx` to access EC fields. A query batch
-is limited to 64 entries. Existing callback drain and SCI/remapper pause contracts
+the EC/global lock released, allowing `_Qxx` to access EC fields. After 64 queries the worker requeues itself, retaining the GPE
+mask and allowing other work to run until the backlog drains. Existing callback drain and SCI/remapper pause contracts
 cover this work. Failed hardware initialization retains firmware state and stops.
 
 The fork's opt-in `tunix-ec,id=ec0` Q35 device supplies real ports, EC RAM, ECDT,
@@ -56,8 +59,8 @@ Duplicate matches, malformed tables, inaccessible AML and unassigned links fail.
 The resolver does not select `_PRS` alternatives or invoke `_SRS`/`_DIS` to move
 firmware links. Dynamic reassignment requires a future ownership policy.
 
-`irq_shared.hpp` supplies sixteen boot-owned shared lines with up to eight
-subscribers each. Controls run in an ordinary BSP-pinned thread; local IRQ
+`irq_shared.hpp` keeps stable route records indexed by discovered GSI. Subscriber
+slots grow before IRQ exclusion and dispatch visits only live handlers. Controls run in an ordinary BSP-pinned thread; local IRQ
 exclusion serializes handler membership with dispatch. Generation tokens reject
 stale enable/remove operations. Each GPR-only callback inspects and acknowledges
 only its own device and reports whether it claimed work. The IRQ core owns EOI.
@@ -80,7 +83,7 @@ than flattened into physical addresses.
 
 `pci_allocation.hpp` separates placement from hardware programming. A trusted
 provider supplies a complete quiescent, unassigned subtree, available apertures,
-exclusions and a free bus interval. The pure planner supports up to 32 nodes in
+exclusions and a free bus interval. The pure planner sizes its workspace from the discovered nodes in
 depth-first order, nested bridge windows and IO/nonprefetch/prefetch BARs. It
 checks power-of-two alignment, BAR slot occupancy, forwarding granularity,
 address-width limits, interval exhaustion and arithmetic overflow. Memory and

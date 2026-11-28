@@ -731,7 +731,10 @@ copy-only intermediate benchmark was run.
 by all threads. `fsbench ... profile` separates create (2), its verified/read-only
 passes (3/4), overwrite (5), and its verified/read-only passes (6/7); 1 captures
 other activity and 8 is reserved for the accounting self-test. Runtime selection
-uses the existing privileged sysctl interface. This is a private debug-fixture
+uses the existing privileged sysctl interface. The first nonzero selection
+allocates counters for the online CPUs before enabling collection. Disabling
+collection retains the counters for in-flight completions and later snapshots.
+A boot that never enables profiling allocates no counter arrays. This is a private debug-fixture
 layout, not a new application observation ABI.
 
 Scopes record elapsed time and current-thread user+kernel CPU time, excluding IRQ

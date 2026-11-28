@@ -33,6 +33,7 @@
 
 #pragma once
 #include "wire.hpp"
+#include <stdlib.h>
 
 namespace network::resolver {
 enum class AnswerKind { positive, nodata, nxdomain, followup };
@@ -87,20 +88,48 @@ struct SelectionPolicy {
  * only during selection; the resulting Selection is entirely owning.
  */
 struct AnswerWorkspace {
-    Record records[Response::maximum_records];
+private:
+    Record small_[16];
+    Record* large_ = nullptr;
+    unsigned capacity_ = 0;
+
+public:
+    Record* records = small_;
     unsigned count{};
 
-    bool load(const Response& response) {
+    AnswerWorkspace() = default;
+    AnswerWorkspace(const AnswerWorkspace&) = delete;
+    AnswerWorkspace& operator=(const AnswerWorkspace&) = delete;
+    ~AnswerWorkspace() { free(large_); }
+
+    SelectionStatus load(const Response& response) {
         count = 0;
+        if (!response.records_fit())
+            return SelectionStatus::invalid;
+
+        const auto needed = response.record_count();
+        records = small_;
+        if (needed > sizeof(small_) / sizeof(*small_)) {
+            if (needed > capacity_) {
+                // The aggregate records are populated by the iterator before use.
+                auto* storage = static_cast<Record*>(malloc(sizeof(Record) * needed));
+                if (!storage)
+                    return SelectionStatus::capacity;
+                free(large_);
+                large_ = storage;
+                capacity_ = needed;
+            }
+            records = large_;
+        }
         auto it = response.records();
         while (!it.done()) {
-            if (count == Response::maximum_records || !it.next(records[count])) {
+            if (!it.next(records[count])) {
                 count = 0;
-                return false;
+                return SelectionStatus::invalid;
             }
             ++count;
         }
-        return it.offset() == response.packet.size;
+        return it.offset() == response.packet.size ? SelectionStatus::okay : SelectionStatus::invalid;
     }
 };
 
@@ -120,8 +149,11 @@ inline uint32_t lesser(uint32_t a, uint32_t b) {
  */
 inline SelectionStatus select_answer(const Response& response, AnswerWorkspace& workspace,
                                      Selection& result, const SelectionPolicy& policy = {}) {
-    if (!policy.valid() || !workspace.load(response))
+    if (!policy.valid())
         return SelectionStatus::invalid;
+    const auto loaded = workspace.load(response);
+    if (loaded != SelectionStatus::okay)
+        return loaded;
     if (response.rcode != 0 && response.rcode != 3)
         return SelectionStatus::unsupported;
     const auto type = response.question.type;

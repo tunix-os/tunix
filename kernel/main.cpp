@@ -91,7 +91,7 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         kernel::debug::panic("sched-bench", "measurement failed");
     kernel::diagnostic::checkpoint("17 ACPI namespace and hardware runtime");
 #if TUNIX_HARDWARE_SURVEY
-    kernel::iommu::survey_f34_handoff();
+    kernel::iommu::survey_amd_units();
 #endif
     if (TUNIX_ACPI_NAMESPACE && !kernel::acpi::discover_namespace()) {
         if (TUNIX_PCI_DISCOVERY != 3) {

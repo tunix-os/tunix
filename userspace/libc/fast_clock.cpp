@@ -38,7 +38,7 @@ extern "C" long __tunix_online_cpus() {
             continue;
         // Topology metadata is valid even with an unqualified TSC/reference
         // clock. It grants no placement authority and requires no timestamp.
-        return version == 1 && bytes == sizeof(*p) && count && count <= tunix::clock::maximum_cpus
+        return version == 1 && bytes == sizeof(*p) && count
                    ? long(count)
                    : -1;
     }
@@ -66,10 +66,19 @@ extern "C" int __tunix_fast_clock(clockid_t clock, timespec* output) {
             !(flags & tunix::clock::qualified_tsc))
             return 0;
         const auto first = stamp();
-        if (first.cpu >= __atomic_load_n(&p->cpus, __ATOMIC_RELAXED) ||
-            first.cpu >= tunix::clock::maximum_cpus)
+        if (first.cpu >= __atomic_load_n(&p->cpus, __ATOMIC_RELAXED))
             return 0;
-        const auto floor = __atomic_load_n(&p->floors[first.cpu].ns, __ATOMIC_RELAXED);
+        const tunix::clock::Floor* slot;
+        if (first.cpu < tunix::clock::maximum_cpus) {
+            slot = p->floors + first.cpu;
+        } else {
+            const auto offset = first.cpu - tunix::clock::maximum_cpus;
+            const auto bytes = __atomic_load_n(&p->extra_floor_bytes, __ATOMIC_RELAXED);
+            if (offset >= bytes / sizeof(*slot))
+                return 0;
+            slot = reinterpret_cast<const tunix::clock::Floor*>(p + 1) + offset;
+        }
+        const auto floor = __atomic_load_n(&slot->ns, __ATOMIC_RELAXED);
         const auto last = stamp();
         const auto cycles = __atomic_load_n(&p->cycles, __ATOMIC_RELAXED);
         const auto base = __atomic_load_n(&p->nanoseconds, __ATOMIC_RELAXED);

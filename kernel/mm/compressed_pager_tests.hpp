@@ -334,7 +334,7 @@ bool compressed_alias_self_test() {
 namespace {
 bool compressed_shared_self_test() {
     long error;
-    auto* object = create_shared(12288, 0, error, 16, true);
+    auto* object = create_shared(12288, 0, error, true);
     auto* space = create_space();
     Space* child = nullptr;
     auto* scratch = static_cast<vm::compressed::Scratch*>(
@@ -404,7 +404,7 @@ namespace {
 bool compressed_shared_aba_self_test() {
     constexpr uintptr_t address = 0x1a00000;
     long error;
-    auto* object = create_shared(4096, 0, error, 16, true);
+    auto* object = create_shared(4096, 0, error, true);
     auto* first = create_space();
     auto* second = create_space();
     auto* scratch = static_cast<vm::compressed::Scratch*>(
@@ -457,7 +457,8 @@ bool compressed_shared_aba_self_test() {
             debug::panic("vm-compression", "shared ABA worker did not retire");
         okay = thread::reap(*worker) && okay;
         vm::pager::test_restore_hook(nullptr, nullptr);
-        return okay && job.okay && !job.value && object->frames[0] != source.get();
+        const auto* slot = object->domain(0).find(0);
+        return okay && job.okay && !job.value && slot && slot->page != source.get();
     };
     const bool okay = run();
     if (first)

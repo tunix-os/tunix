@@ -1,22 +1,26 @@
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/ipc_name.hpp>
+#include <kernel/ram_copy.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 
 namespace kernel::ipc {
 namespace {
+constexpr size_t semaphore_prefix_bytes = sizeof("sem.") - 1;
+
 struct Name {
-    unsigned references = 1;
-    char text[64]{};
-    bool semaphore;
+    IpcName entry;
     uint32_t uid, gid, mode;
     user::SharedObject* object;
+
+    char* text() { return reinterpret_cast<char*>(this + 1); }
 };
 
 // Names retain storage; open files/mappings retain the backing independently.
 // Shared-object quotas bound both named and unlinked storage, including empty objects.
 thread::Mutex namespace_lock;
-Name* names[64];
+IpcNames names;
 
 struct Guard {
     Guard() {
@@ -29,34 +33,9 @@ struct Guard {
     }
 };
 
-void put(Name& name) {
-    if (__atomic_sub_fetch(&name.references, 1u, __ATOMIC_ACQ_REL))
-        return;
+void destroy(Name& name) {
     user::release_shared(*name.object);
     memory::deallocate(&name);
-}
-
-bool equal(const char* a, const char* b) {
-    for (unsigned i = 0; i < 64; ++i) {
-        if (a[i] != b[i])
-            return false;
-        if (!a[i])
-            return true;
-    }
-    return false;
-}
-
-long read_name(uintptr_t address, char (&name)[64]) {
-    for (unsigned i = 0; i < 64; ++i) {
-        if (address > UINTPTR_MAX - i ||
-            !user::copy_from(*user::current_task()->process->space, name + i, address + i, 1))
-            return -TU_EFAULT;
-        if (!name[i])
-            return i > 1 ? 0 : -TU_EINVAL;
-        if ((!i && name[i] != '/') || (i && name[i] == '/'))
-            return -TU_EINVAL;
-    }
-    return -TU_ENAMETOOLONG;
 }
 }
 
@@ -74,24 +53,18 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
         flags = (flags & ~TU_O_ACCMODE) | TU_O_RDWR;
     if ((flags & TU_O_TRUNC) && (flags & TU_O_ACCMODE) != TU_O_RDWR)
         return -TU_EACCES;
-    char text[64]{};
-    auto error = read_name(address, text);
-    if (error)
-        return error;
+    char text[ipc_name_bytes];
+    const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
+    if (length < 0)
+        return length;
+    const auto key = IpcNames::key(text, length, semaphore);
     const auto credentials = user::credentials(process);
     const auto mask = user::creation_mask(process);
     // A sleeping namespace transaction serializes create/unlink/truncate.
     // It never spans a service call or wait on another process. File-slot
     // reservation happens before publishing a new name, with rollback on failure.
     Guard guard;
-    Name* name = nullptr;
-    unsigned empty = 64;
-    for (unsigned i = 0; i < 64; ++i) {
-        if (!names[i])
-            empty = i;
-        else if (names[i]->semaphore == semaphore && equal(names[i]->text, text))
-            name = names[i];
-    }
+    auto* name = static_cast<Name*>(names.find(key, text, length));
     bool created = false;
     if (name) {
         if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL))
@@ -102,15 +75,15 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
     } else {
         if (!(flags & TU_O_CREAT))
             return -TU_ENOENT;
-        if (empty == 64)
-            return -TU_ENOSPC;
         if (semaphore && value > INT32_MAX)
             return -TU_EINVAL;
-        auto* storage = memory::allocate(sizeof(Name), alignof(Name));
+        auto* storage = memory::allocate(sizeof(Name) + length + 1, alignof(Name));
         if (!storage)
             return -TU_ENOMEM;
         name = new (storage) Name{};
-        name->object = user::create_shared(semaphore ? 4096 : 0, credentials.user.real, error, 16, true);
+        long error;
+        name->object = user::create_shared(semaphore ? memory::page_size : 0,
+                                           credentials.user.real, error, true);
         if (!name->object) {
             memory::deallocate(name);
             return error;
@@ -123,13 +96,12 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
             } initial{value, 0, 1};
 
             if (!user::initialize_shared(*name->object, &initial, sizeof(initial))) {
-                put(*name);
+                destroy(*name);
                 return -TU_ENOMEM;
             }
         }
-        for (unsigned i = 0; i < 64; ++i)
-            name->text[i] = text[i];
-        name->semaphore = semaphore;
+        name->entry = {{}, nullptr, name->text(), size_t(length), name};
+        x86::copy_ram(name->text(), text, length + 1);
         name->uid = credentials.user.effective;
         name->gid = credentials.group.effective;
         name->mode = mode & ~mask & 0777;
@@ -139,67 +111,66 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
                              name->mode);
     if (!file) {
         if (created)
-            put(*name);
+            destroy(*name);
         return -TU_ENOMEM;
     }
 
     struct Context {
         Name* name;
-        unsigned slot;
-        bool created, truncate;
-        long result;
-        bool called = false;
-    } context{name, empty, created, bool(flags & TU_O_TRUNC), -TU_EMFILE};
+        bool truncate;
+        long result = 0;
+    } context{name, bool(flags & TU_O_TRUNC)};
 
     vfs::Descriptor description{file, TU_RIGHT_ALL, true};
     const auto installed = vfs::install_received(
         *process.files, &description, 1, true,
         [](void* pointer, const int* slots, unsigned count) {
             auto& context = *static_cast<Context*>(pointer);
-            context.called = true;
-            if (!count)
+            if (!count) {
+                context.result = -TU_EMFILE;
                 return false;
+            }
             if (context.truncate) {
                 context.result = user::resize_shared(*context.name->object, 0);
                 if (context.result)
                     return false;
             }
-            if (context.created)
-                names[context.slot] = context.name;
             context.result = slots[0];
             return true;
         },
         &context);
     vfs::put(file);
-    if (created && (installed < 0 || context.result < 0))
-        put(*name);
-    return installed < 0 && !context.called ? installed : context.result;
+    if (installed < 0) {
+        if (created)
+            destroy(*name);
+        return context.result < 0 ? context.result : installed;
+    }
+    if (created)
+        names.insert(name->entry, key);
+    return context.result;
 }
 
 long named_memory_unlink(uintptr_t address, bool semaphore) {
     auto& process = *user::current_task()->process;
     if (user::capability_mode(process))
         return -TU_EPERM;
-    char text[64]{};
-    auto error = read_name(address, text);
-    if (error)
-        return error;
+    char text[ipc_name_bytes];
+    const auto length = read_ipc_name(*process.space, address, text, semaphore ? semaphore_prefix_bytes : 0);
+    if (length < 0)
+        return length;
+    const auto key = IpcNames::key(text, length, semaphore);
     const auto credentials = user::credentials(process);
     Name* removed = nullptr;
     {
         Guard guard;
-        for (auto& name : names)
-            if (name && name->semaphore == semaphore && equal(name->text, text)) {
-                if (credentials.user.effective && credentials.user.effective != name->uid)
-                    return -TU_EACCES;
-                removed = name;
-                name = nullptr;
-                break;
-            }
+        removed = static_cast<Name*>(names.find(key, text, length));
+        if (!removed)
+            return -TU_ENOENT;
+        if (credentials.user.effective && credentials.user.effective != removed->uid)
+            return -TU_EACCES;
+        names.remove(removed->entry, key);
     }
-    if (!removed)
-        return -TU_ENOENT;
-    put(*removed);
+    destroy(*removed);
     return 0;
 }
 }

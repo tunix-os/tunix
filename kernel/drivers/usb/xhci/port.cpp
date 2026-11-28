@@ -79,8 +79,8 @@ bool reset_port(device::ControllerControl io, const Capability& c, unsigned port
         return false;
     if (!io.write(io.registers.context, at, (old & preserve) | (1u << 4)))
         return false;
-    const auto start = io.now(io.registers.context);
-    for (unsigned budget = 0; budget < 100000; ++budget) {
+    device::handoff::PollDeadline deadline(io.now(io.registers.context), 250000000);
+    for (;;) {
         if (!read(io.registers, at, status) || !(status & 1) || (status & 8))
             return false;
         if (!(status & 16) && (status & 2) && (status & (1u << 21))) {
@@ -88,11 +88,9 @@ bool reset_port(device::ControllerControl io, const Capability& c, unsigned port
             // link changes separately, including any disconnect during recovery.
             return io.write(io.registers.context, at, (status & preserve) | (1u << 21));
         }
-        const auto now = io.now(io.registers.context);
-        if (now < start || now - start >= 250000000)
+        if (deadline.expired(io.now(io.registers.context)))
             return false;
         io.pause(io.registers.context);
     }
-    return false;
 }
 }

@@ -10,6 +10,9 @@ struct DeviceRoute {
     uint8_t root_port = 0, speed_id = 0;
     uint8_t tt_slot = 0, tt_port = 0;
     bool multiple_tt = false;
+    // Hub software identity retains actual port numbers even where the wire
+    // route saturates ports 15..31 to the same four-bit value.
+    uint32_t topology = 0;
 };
 
 // Construct a fresh Address Device input context. Output uses the controller's

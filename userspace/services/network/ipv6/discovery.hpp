@@ -1,5 +1,6 @@
 #pragma once
 #include "wire.hpp"
+#include "../configuration/buffer.hpp"
 #include "../resolver/name_list.hpp"
 
 namespace network::ipv6 {
@@ -22,8 +23,7 @@ struct Discovery {
     Address target;
     bool has_mac{};
     internet::Mac mac;
-    unsigned prefix_count{};
-    Prefix prefixes[8]{};
+    network::configuration::Buffer<Prefix> prefixes;
 
     struct Dns {
         Address address;
@@ -121,10 +121,9 @@ inline bool discovery(const Packet& packet, Discovery& output) {
             // Invalid PIO lifetimes are ignored independently of the RA.
             if (prefix.preferred <= prefix.valid && !prefix.address.multicast() &&
                 !prefix.address.link_local()) {
-                if (result.prefix_count == 8)
-                    return false;
                 prefix.address = prefix.address.network(prefix.length);
-                result.prefixes[result.prefix_count++] = prefix;
+                if (!result.prefixes.append(prefix))
+                    return false;
             }
         } else if (kind == 25 && result.type == 134) {
             // RFC 8106 malformed DNS options do not invalidate other RA state.
@@ -164,7 +163,7 @@ inline bool discovery(const Packet& packet, Discovery& output) {
         }
         offset += length;
     }
-    output = result;
+    output = static_cast<Discovery&&>(result);
     return true;
 }
 

@@ -10,9 +10,11 @@ extern const vfs::Operations master_operations;
 extern const vfs::Operations slave_operations;
 /// Boot-only publication of the devpts backing under devfs.
 bool initialize(const vfs::Path& covered);
-/// Signed current provider only; prepare/protect status mappings before publication.
-long enroll_plane(user::Process&, uintptr_t output);
-bool plane_ready();
+/// Signed current provider only. Each slab is prepared before its first CREATE.
+long register_provider(user::Process&);
+bool provider_ready();
+/// Number of retained pairs, including quarantined and unlinked pairs.
+size_t retained_pairs();
 bool matches(const vfs::File&);
 Instance* endpoint(const vfs::File&);
 bool master(const vfs::File&);

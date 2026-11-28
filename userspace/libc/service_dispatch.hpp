@@ -38,21 +38,49 @@ struct Adapter {
 };
 
 /**
- * Per-thread cache for common low descriptors. Higher descriptors use mediated
- * I/O. Each adapter has its own row to prevent torn pairs during signal reentry.
- * Only atomic scalar operations touch cache metadata; no allocation or locks.
+ * Each adapter has a per-thread dense cache for low descriptors and a tagged
+ * cache for larger numbers. A collision drops only cached metadata. Signal
+ * reentry may skip a tagged slot while interrupted code is updating it.
  */
 template <size_t Count> class Dispatcher {
     static_assert(Count && Count <= 8);
     static constexpr unsigned descriptors = 1024;
+    static constexpr unsigned tagged_slots = 64;
+
+    struct Tagged {
+        void* control{};
+        unsigned descriptor_tag{};
+        unsigned busy{}, dirty{};
+    };
 
     struct Cache {
         void* controls[descriptors]{};
         uint32_t attempted[descriptors / 32]{};
+        Tagged tagged[tagged_slots];
     } caches_[Count];
+
+    static Tagged& tagged(Cache& cache, unsigned fd) {
+        return cache.tagged[(fd ^ (fd >> 6)) & (tagged_slots - 1)];
+    }
+
+    static void* tagged_connection(Cache& cache, unsigned fd, const Adapter& adapter) {
+        auto& entry = tagged(cache, fd);
+        if (__atomic_exchange_n(&entry.busy, 1u, __ATOMIC_ACQUIRE))
+            return nullptr;
+        if (__atomic_exchange_n(&entry.dirty, 0u, __ATOMIC_RELAXED) ||
+            entry.descriptor_tag != fd + 1 || (entry.control && !adapter.live(entry.control))) {
+            entry.descriptor_tag = fd + 1;
+            entry.control = adapter.enroll(fd);
+        }
+        auto* control = entry.control;
+        __atomic_store_n(&entry.busy, 0u, __ATOMIC_RELEASE);
+        return control && adapter.live(control) ? control : nullptr;
+    }
 
     void* connection(unsigned index, unsigned fd, const Adapter& adapter) {
         auto& cache = caches_[index];
+        if (fd >= descriptors)
+            return tagged_connection(cache, fd, adapter);
         auto* control = __atomic_load_n(&cache.controls[fd], __ATOMIC_ACQUIRE);
         if (control && adapter.live(control))
             return control;
@@ -78,7 +106,7 @@ template <size_t Count> class Dispatcher {
 
 public:
     void* binding(unsigned index, int fd, const Adapter& adapter) {
-        if (index >= Count || fd < 0 || unsigned(fd) >= descriptors)
+        if (index >= Count || fd < 0)
             return nullptr;
         return connection(index, unsigned(fd), adapter);
     }
@@ -88,16 +116,19 @@ public:
             if (fd < 0) {
                 for (auto& bits : cache.attempted)
                     __atomic_store_n(&bits, 0u, __ATOMIC_RELAXED);
+                for (auto& entry : cache.tagged)
+                    __atomic_store_n(&entry.dirty, 1u, __ATOMIC_RELAXED);
             } else if (unsigned(fd) < descriptors) {
                 __atomic_fetch_and(&cache.attempted[unsigned(fd) / 32],
                                    ~(uint32_t(1) << (unsigned(fd) % 32)), __ATOMIC_RELAXED);
-            }
+            } else
+                __atomic_store_n(&tagged(cache, unsigned(fd)).dirty, 1u, __ATOMIC_RELAXED);
         }
     }
 
     Result invoke(const Adapter* const (&adapters)[Count], int fd, void* output, const void* input,
                   size_t bytes, bool writing) {
-        if (fd < 0 || unsigned(fd) >= descriptors || !bytes || bytes > INT64_MAX)
+        if (fd < 0 || !bytes || bytes > INT64_MAX)
             return {};
         for (unsigned i = 0; i < Count; ++i) {
             const auto& adapter = *adapters[i];

@@ -26,6 +26,7 @@ bool config_read(void*, pci::Address address, uint16_t offset, unsigned, uint32_
 
 void setup() {
     discovery = {};
+    assert(discovery.roots.ensure(1));
     catalog = {};
     reviewed = exposed = 0;
     rejected = split_unit = 0;
@@ -34,6 +35,7 @@ void setup() {
     discovery.state = pci::DiscoveryState::complete;
     discovery.count = 1;
     discovery.roots[0] = {{0, 0, 1}, pci::DiscoveryState::complete, {}, {}, 0, 0, 4, 2};
+    assert(discovery.inventory.functions.ensure(4));
     discovery.inventory.count = 4;
     for (unsigned i = 0; i < 4; ++i) {
         auto& f = discovery.inventory.functions[i];
@@ -41,7 +43,7 @@ void setup() {
         f.vendor = edu::policy.vendor;
         f.device_id = edu::policy.device;
         f.class_revision = (edu::policy.class_code << 8) | 0x10;
-        f.parent = i ? 0 : UINT16_MAX;
+        f.parent = i ? 0 : SIZE_MAX;
         f.capabilities[pci::pcie] = 0x40;
     }
     auto& bridge = discovery.inventory.functions[0];
@@ -294,7 +296,7 @@ void quarantine_recovery() {
 
 void malformed_catalog() {
     auto count = catalog.count;
-    catalog.count = pci::Inventory::capacity + 1;
+    catalog.count = catalog.records.size + 1;
     GroupClaims oversized;
     assert(!oversized.initialize(discovery, catalog));
     catalog.count = count;

@@ -139,7 +139,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
             t->wait_queue = nullptr;
             if (!t->wait_pin_released)
                 __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
-            if (!(t->affinity & (1ull << t->cpu.value)))
+            if (!t->affinity.contains(t->cpu.value))
                 preempt::request();
         }
         if (result == WaitResult::timed_out)
@@ -201,13 +201,19 @@ void Mutex::unlock() {
 }
 
 template <unsigned Stripes> bool StripedRwLock<Stripes>::lock_shared(unsigned& token) {
-    if (!preempt::can_block())
+    return lock_shared_impl(token, false);
+}
+
+template <unsigned Stripes>
+bool StripedRwLock<Stripes>::lock_shared_impl(unsigned& token, bool fixed) {
+    if (!preempt::can_block() || (fixed && token >= Stripes))
         return false;
     bool retry = false;
     {
         x86::IrqGuard pin;
         if (!__atomic_load_n(&blocked_, __ATOMIC_SEQ_CST)) {
-            token = x86::current_cpu().id.value % Stripes;
+            if (!fixed)
+                token = x86::current_cpu().id.value % Stripes;
             __atomic_add_fetch(&readers_[token].count, 1u, __ATOMIC_SEQ_CST);
             // Either the writer observes our counter, or we observe its closed
             // admission gate before accessing protected data. SC order closes
@@ -224,7 +230,8 @@ template <unsigned Stripes> bool StripedRwLock<Stripes>::lock_shared(unsigned& t
     struct Reader {
         StripedRwLock* lock;
         unsigned* token;
-    } context{this, &token};
+        bool fixed;
+    } context{this, &token, fixed};
 
     const auto result = readers_queue_.wait(
         [](void* p) {
@@ -233,7 +240,8 @@ template <unsigned Stripes> bool StripedRwLock<Stripes>::lock_shared(unsigned& t
             LockedIrq guard(lock.state_lock_);
             if (__atomic_load_n(&lock.blocked_, __ATOMIC_RELAXED))
                 return false;
-            *reader.token = x86::current_cpu().id.value % Stripes;
+            if (!reader.fixed)
+                *reader.token = x86::current_cpu().id.value % Stripes;
             __atomic_add_fetch(&lock.readers_[*reader.token].count, 1u, __ATOMIC_SEQ_CST);
             return true;
         },

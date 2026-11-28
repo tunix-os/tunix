@@ -26,7 +26,8 @@ enum tunix_net_operation {
     TU_NET_CONFIG_SNAPSHOT = 7, ///< Static record set suitable for REPLACE.
     TU_NET_DHCP4 = 8, ///< DHCP client inspection and asynchronous commands.
     TU_NET_IPV6 = 9, ///< Additive IPv6 configuration, observation and DHCPv6 control.
-    TU_NET_RESOLVER6 = 10 ///< Dual-family DNS policy; existing v1 operation stays intact.
+    TU_NET_RESOLVER6 = 10, ///< Dual-family DNS policy; existing v1 operation stays intact.
+    TU_NET_CONFIG_DUMP = 11 ///< Paginated static policy for sealed-vector edits.
 };
 
 enum tunix_net_dhcp4_operation { TU_NET_DHCP4_SHOW, TU_NET_DHCP4_RENEW, TU_NET_DHCP4_RELEASE };
@@ -109,7 +110,9 @@ struct tunix_net_record {
 };
 
 /** One bounded transport envelope, not an interface/address quota. SNAPSHOT starts
- * with cursor/generation zero. NEIGHBORS pages retain the returned generation;
+ * with cursor/generation zero and continues with both values from each reply.
+ * CONFIG_SNAPSHOT fails with E2BIG if the static policy will not fit one page.
+ * NEIGHBORS pages retain the returned generation;
  * their cache entries are live observations, not a frozen multi-page snapshot.
  * A zero output cursor ends enumeration. REPLACE carries a complete generation
  * in this initial protocol; excess records are rejected without mutation.
@@ -131,10 +134,25 @@ struct tunix_net_message {
     };
 };
 
+enum tunix_net_vector_kind { TU_NET_VECTOR_IPV4 = 4, TU_NET_VECTOR_IPV6 = 6 };
+
+/** Atomic replacement from a sealed Tunix shared object. IPv4 replaces the
+ * complete static policy and requires zero interface/attachment/mode. IPv6
+ * replaces one link's manual policy using the given DHCP mode. Count is in
+ * records, beginning at offset zero of a nonresizable shared object.
+ * Supply -1 as records_fd for an empty IPv6 replacement. */
+struct tunix_net_vector {
+    uint32_t version, size, kind, mode;
+    uint64_t provider, generation, interface_id, attachment, count;
+    int32_t records_fd;
+    uint32_t reserved;
+};
+
 #ifdef __cplusplus
 static_assert(sizeof(tunix_net_record) == 88);
 static_assert(sizeof(tunix_net_ipv6_record) == 88);
 static_assert(sizeof(tunix_net_message) == 5688);
+static_assert(sizeof(tunix_net_vector) == 64);
 extern "C" {
 #endif
 /** Open against the process's selected network context. New admission requires
@@ -146,6 +164,8 @@ int tunix_network_management_open(unsigned rights);
 /** Synchronous copied request. Inspection requires READ; mutation also requires
  * WRITE and the descriptor's original configure authority. Returns 0/-1. */
 int tunix_network_management(int descriptor, struct tunix_net_message* message);
+/** Synchronous edit. An uncertain outcome requires observation before retry. */
+int tunix_network_replace_vector(int descriptor, const struct tunix_net_vector* request);
 #ifdef __cplusplus
 }
 #endif

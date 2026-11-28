@@ -8,7 +8,8 @@ using namespace network;
 
 static void multiplexed_memberships() {
     direct::Owner owner;
-    tunix_service_control_page controls[513]{};
+    constexpr unsigned members = 2112;
+    tunix_service_control_page controls[members]{};
     direct::Request requests[2]{};
     direct::Response responses[2]{};
     unsigned calls = 0;
@@ -32,7 +33,7 @@ static void multiplexed_memberships() {
     command.request.operation = socket::Operation::attach_direct;
     command.request.incarnation = 44;
     command.request.payload_bytes = sizeof(direct::Attachment);
-    for (unsigned i = 0; i < 513; ++i) {
+    for (unsigned i = 0; i < members; ++i) {
         controls[i].open = 1;
         controls[i].rights = i == 2 ? 0 : TU_RIGHT_WRITE;
         const unsigned group = i == 511 ? 1 : 0;
@@ -46,7 +47,7 @@ static void multiplexed_memberships() {
         command.request.endpoint = i + 100;
         command.request.cookie = i + 200;
         assert(owner.control(command, run));
-        assert(command.reply.error == (i == 512 ? TU_ENOBUFS : 0));
+        assert(!command.reply.error);
     }
     auto poll = [&] {
         return owner.poll([] { return uint64_t(1); }, run, [](const socket::Message&) {});
@@ -78,6 +79,10 @@ static void multiplexed_memberships() {
     requests[1].operation = direct::Operation::send;
     requests[1].count = 1;
     assert(poll() && calls == 3 && selected == 611 && responses[1].identity == 512);
+    requests[0].identity = members;
+    requests[0].sequence = 4;
+    assert(poll() && calls == 4 && selected == members + 99 &&
+           responses[0].identity == members);
 }
 
 static void bounded_round_robin() {

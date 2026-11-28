@@ -150,10 +150,10 @@ void neighbor_states() {
     assert(!neighbors.find(source) && neighbors.deadline() == UINT64_MAX);
 }
 
-void configuration() {
+void link_configuration() {
     Configuration config;
     const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
-    config.initialize(mac, 0, 0);
+    assert(config.initialize(mac, 0, 0));
     Address selected;
     assert(!config.source(all_routers, selected));
     unsigned probes = 0, solicitations = 0, changes = 0;
@@ -175,8 +175,7 @@ void configuration() {
     Discovery router;
     router.type = 134;
     router.router_lifetime = 60;
-    router.prefix_count = 1;
-    router.prefixes[0] = {source.network(64), 10000, 1000, 64, true, true};
+    assert(router.prefixes.append({source.network(64), 10000, 1000, 64, true, true}));
     Address gateway{{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
     assert(config.advertise(gateway, router, Configuration::second));
     Address global = source.network(64), iid = link_local(mac);
@@ -205,11 +204,83 @@ void configuration() {
     assert(!config.find(global));
 
     Configuration duplicate;
-    duplicate.initialize(mac, 0, 0);
+    assert(duplicate.initialize(mac, 0, 0));
     Discovery conflict;
     conflict.type = 135;
     conflict.target = link_local(mac);
     assert(duplicate.duplicate(conflict) && !duplicate.source(all_routers, selected));
+}
+
+void configuration_growth() {
+    constexpr unsigned advertised = 24;
+    uint8_t message[16 + advertised * 32]{134};
+    for (unsigned i = 0; i < advertised; ++i) {
+        auto* option = message + 16 + i * 32;
+        option[0] = 3;
+        option[1] = 4;
+        option[2] = 64;
+        option[3] = 0xc0;
+        write32(option + 4, 3600);
+        write32(option + 8, 1800);
+        memcpy(option + 16, source.bytes, 8);
+        option[23] = i;
+    }
+    const Address router{{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
+    write16(message + 2, checksum(router, all_nodes, 58, {message, sizeof(message)}));
+    uint8_t packet[40 + sizeof(message)];
+    assert(encode(router, all_nodes, 58, 255, {message, sizeof(message)}, packet, sizeof(packet)) ==
+           sizeof(packet));
+    Packet value;
+    Discovery ra;
+    assert(decode({packet, sizeof(packet)}, value) == Decode::okay &&
+           discovery(value, ra) && ra.prefixes.count == advertised);
+
+    Configuration config;
+    const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
+    assert(config.initialize(mac, 0, 0) && config.advertise(router, ra, 0));
+    unsigned learned = 0, on_link = 0;
+    config.visit([&](const Configuration::Local& local) {
+        learned += local.origin == Configuration::Origin::slaac;
+    });
+    config.visit_routes(0, [&](Address, unsigned, Address, unsigned, uint64_t, bool) {
+        ++on_link;
+    });
+    assert(learned == 15 && on_link == advertised);
+
+    constexpr unsigned manual = 64;
+    for (unsigned i = 1; i <= manual; ++i) {
+        auto alias = source;
+        alias.bytes[14] = 1;
+        alias.bytes[15] = i;
+        assert(config.add(alias, 64, Configuration::Origin::manual, Configuration::never,
+                          Configuration::never, 0));
+        auto route = source.network(64);
+        route.bytes[6] = 1;
+        route.bytes[7] = i;
+        assert(config.edit_route(route, 64, router, 10, false));
+    }
+    Configuration snapshot;
+    assert(snapshot.copy_from(config));
+    Multicast multicast;
+    multicast.synchronize(snapshot, 0, [] { return 0; });
+    unsigned reports = 0;
+    auto report = [&](Address, Bytes) {
+        ++reports;
+        return true;
+    };
+    multicast.tick(router, 0, report);
+    // The link and SLAAC addresses share the same solicited-node group.
+    assert(reports == manual + 1);
+    config.clear_manual();
+    unsigned routes = 0;
+    snapshot.visit_routes(0, [&](Address, unsigned, Address, unsigned, uint64_t, bool learned) {
+        routes += !learned;
+    });
+    assert(routes == manual);
+    multicast.synchronize(config, 1, [] { return 0; });
+    reports = 0;
+    multicast.tick(router, 1, report);
+    assert(reports == manual);
 }
 
 struct LinkOutput {
@@ -256,7 +327,7 @@ void link_engine() {
     assert(memory);
     auto* owner = new (memory) Engine(output);
     const internet::Mac own{{0x52, 0x54, 0, 0, 0, 1}}, peer{{0x52, 0x54, 0, 0, 0, 2}};
-    owner->initialize(own, 0);
+    assert(owner->initialize(own, 0));
     owner->tick(0);
     assert(output.frames == 2); // DAD NS and unsolicited MLD membership.
     owner->tick(Configuration::second);
@@ -331,7 +402,7 @@ void link_engine() {
     // A secondary queue does not run DAD/RS/MLD or mutate link configuration.
     // Fragment ID lanes remain disjoint even when the RNG returns one value.
     owner->control_owner(false);
-    owner->initialize(own, 0);
+    assert(owner->initialize(own, 0));
     assert(owner->partition_ids(1, 2) && !owner->partition_ids(2, 2));
     frames = output.frames;
     owner->tick(3 * Configuration::second);
@@ -486,7 +557,8 @@ extern "C" int tunix_network_ipv6_test() {
     extensions();
     discovery_messages();
     neighbor_states();
-    configuration();
+    link_configuration();
+    configuration_growth();
     fragment_reassembly();
     link_engine();
     router_dns();

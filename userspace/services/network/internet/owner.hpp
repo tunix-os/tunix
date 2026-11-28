@@ -32,6 +32,7 @@
 #pragma once
 #include "wire.hpp"
 #include "routes.hpp"
+#include <tunix/network_management.h>
 #include "neighbor.hpp"
 #include "reassembly.hpp"
 #include "identification.hpp"
@@ -89,7 +90,7 @@ public:
 class Owner {
 public:
     static constexpr size_t max_packet = 8192;
-    using Routes = RouteSnapshot<16, 32>;
+    using Routes = RouteSnapshot;
     enum class Send { accepted, full, no_route, too_large, closed };
 
     struct Stats {
@@ -142,7 +143,7 @@ private:
     unsigned tokens_ = 32;
     uint16_t id_{};
     DatagramIds fragment_ids_{};
-    IdHistory<128>* history_{}; // Borrowed from the enclosing worker, survives reconfiguration.
+    IdHistory* history_{}; // Borrowed from the enclosing worker, survives reconfiguration.
     bool active_ = true;
     void* udp_context_{};
     void* tcp_context_{};
@@ -566,7 +567,7 @@ public:
             active_ = false;
     }
 
-    void id_history(IdHistory<128>& history) { history_ = &history; }
+    void id_history(IdHistory& history) { history_ = &history; }
 
     /** Owner-thread hook. false means a validated datagram had no bound port;
      * malformed/congested packets are consumed without generating ICMP. */

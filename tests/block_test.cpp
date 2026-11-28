@@ -61,10 +61,10 @@ int main() {
         assert(!request.release(token) && !request.finish(token, Error::none));
         previous = token;
     }
-    Queue queue({1000, 512, 32, true, true});
-    Ticket tickets[Queue::ordinary_capacity], active;
+    InlineQueue queue({1000, 512, 32, true, true});
+    Ticket tickets[InlineQueue::ordinary_capacity], active;
     Request next{};
-    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i)
+    for (unsigned i = 0; i < InlineQueue::ordinary_capacity; ++i)
         assert(queue.submit(i == 1 ? Request{Operation::flush, 0, 0, 0}
                                    : Request{Operation::write, i, 1, 512},
                             tickets[i]));
@@ -93,15 +93,15 @@ int main() {
     assert(!queue.start(active, next));
     assert(!queue.submit({Operation::read, 0, 1, 512}, active));
     assert(queue.cancel(reused) && queue.release(reused));
-    Queue reserved({1000, 512, 32, true, true});
-    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i)
+    InlineQueue reserved({1000, 512, 32, true, true});
+    for (unsigned i = 0; i < InlineQueue::ordinary_capacity; ++i)
         assert(reserved.submit({Operation::read, i, 1, 512}, tickets[i]));
     Ticket metadata, fence;
     assert(!reserved.submit({Operation::read, 0, 1, 512}, active));
     assert(reserved.submit({Operation::write, 100, 8, 4096, Service::writeback}, metadata));
     assert(reserved.submit({Operation::flush, 0, 0, 0, Service::writeback}, fence));
     assert(!reserved.submit({Operation::flush, 0, 0, 0, Service::writeback}, active));
-    for (unsigned i = 0; i < Queue::ordinary_capacity; ++i) {
+    for (unsigned i = 0; i < InlineQueue::ordinary_capacity; ++i) {
         assert(reserved.start(active, next) && active.slot == tickets[i].slot);
         assert(reserved.finish(active, Error::none)); // Hold completed normal slots.
     }
@@ -110,7 +110,7 @@ int main() {
     assert(reserved.start(active, next) && next.operation == Operation::flush);
     assert(reserved.finish(active, Error::none) && reserved.release(active));
     assert(validate(disk, {Operation::read, 0, 17, 69632, Service::writeback}) == Error::invalid);
-    Queue concurrent({1000, 512, 32, true, true}, 3);
+    InlineQueue concurrent({1000, 512, 32, true, true}, 3);
     Ticket first, second, third, barrier, after;
     assert(concurrent.submit({Operation::write, 0, 1, 512}, first));
     assert(concurrent.submit({Operation::write, 1, 1, 512}, second));
@@ -135,7 +135,43 @@ int main() {
     assert(!concurrent.start(active, next) && !concurrent.release(after));
     for (auto done : {first, second, third, barrier})
         assert(concurrent.release(done));
-    Queue zero_depth(disk, 0), excessive_depth(disk, Queue::capacity + 1);
+    Queue::Slot slots[259];
+    Queue deep(disk, 257, slots, 259);
+    Ticket many[257];
+    const Request read{Operation::read, 0, 1, 4096};
+    for (auto& t : many)
+        assert(deep.submit(read, t));
+    assert(!deep.submit(read, active));
+    assert(deep.cancel(many[129]) && deep.release(many[129]));
+    Ticket recycled;
+    assert(deep.submit(read, recycled) && recycled.slot == many[129].slot);
+    assert(!deep.cancel(many[129]));
+    for (unsigned i = 0; i < 257; ++i)
+        if (i != 129)
+            assert(deep.start(active, next) && active.slot == many[i].slot);
+    assert(deep.start(active, next) && active.generation == recycled.generation);
+
+    // Relocate a full ledger with both a queued writeback and an active read.
+    Queue::Slot small[4], bigger[10];
+    Queue growing(disk, 1, small, 4);
+    Ticket old, queued, prepaid, extra;
+    assert(growing.submit(read, old) && growing.submit(read, queued));
+    assert(growing.start(active, next) && active.slot == old.slot);
+    assert(growing.needs_ordinary_slot());
+    assert(growing.submit({Operation::read, 0, 1, 4096, Service::writeback}, prepaid));
+    assert(growing.grow(bigger, 10) && !growing.needs_ordinary_slot());
+    assert(growing.reserved(prepaid.slot) && growing.reserve_index(prepaid.slot) == 0);
+    assert(growing.submit(read, extra) && extra.slot == 4 && !growing.reserved(extra.slot));
+    assert(growing.cancel(queued) && growing.release(queued));
+    assert(growing.finish(old, Error::none) && growing.release(old));
+    assert(growing.start(active, next) && active.slot == prepaid.slot);
+    assert(growing.finish(prepaid, Error::none) && growing.release(prepaid));
+    assert(growing.start(active, next) && active.slot == extra.slot);
+    assert(growing.finish(extra, Error::none) && growing.release(extra));
+    growing.detach_storage();
+    assert(!growing.submit(read, extra) && !growing.release(old));
+
+    InlineQueue zero_depth(disk, 0), excessive_depth(disk, InlineQueue::capacity + 1);
     assert(!zero_depth.submit({Operation::read, 0, 1, 4096}, active));
     assert(!excessive_depth.submit({Operation::read, 0, 1, 4096}, active));
     puts("PASS: block bounds, cancellation, stale completion and retained uncertain DMA");

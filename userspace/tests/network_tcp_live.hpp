@@ -4,6 +4,56 @@
 
 static volatile sig_atomic_t tcp_pipe_signals;
 
+/** Keep peers connected without accepting until past the former 32-child cap. */
+static void tcp_backlog_live() {
+    constexpr unsigned depth = 80;
+    const int listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(local);
+    check(listener >= 0 && !bind(listener, reinterpret_cast<sockaddr*>(&local), size) &&
+              !listen(listener, depth) &&
+              !getsockname(listener, reinterpret_cast<sockaddr*>(&local), &size),
+          "TCP large backlog listener");
+    int clients[depth];
+    in_port_t ports[depth];
+    for (unsigned i = 0; i < depth; ++i) {
+        const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        check(fd >= 0 && (connect(fd, reinterpret_cast<sockaddr*>(&local), size) == 0 ||
+                          errno == EINPROGRESS), "TCP enqueue large backlog peer");
+        pollfd event{fd, POLLOUT, 0};
+        int error = -1;
+        socklen_t bytes = sizeof(error);
+        sockaddr_in address{};
+        socklen_t address_bytes = sizeof(address);
+        check(poll(&event, 1, 5000) == 1 && (event.revents & POLLOUT) &&
+                  !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &bytes) && !error &&
+                  !getsockname(fd, reinterpret_cast<sockaddr*>(&address), &address_bytes) &&
+                  address.sin_port, "TCP queued peer connected");
+        clients[i] = fd;
+        ports[i] = address.sin_port;
+    }
+    for (unsigned remaining = depth; remaining; --remaining) {
+        pollfd event{listener, POLLIN, 0};
+        sockaddr_in peer{};
+        socklen_t bytes = sizeof(peer);
+        check(poll(&event, 1, 5000) == 1 && (event.revents & POLLIN),
+              "TCP queued peer ready");
+        const int fd = accept(listener, reinterpret_cast<sockaddr*>(&peer), &bytes);
+        check(fd >= 0 && peer.sin_port, "TCP accept large backlog peer");
+        unsigned i = 0;
+        while (i < depth && ports[i] != peer.sin_port)
+            ++i;
+        check(i < depth, "TCP queued peer accepted exactly once");
+        ports[i] = 0;
+        close(fd);
+        close(clients[i]);
+    }
+    close(listener);
+    puts("network TCP: 80 queued loopback connections passed");
+}
+
 /** Public syscall/libc TCP qualification in the isolated two-owner NIC fixture. */
 static void tcp_live(unsigned interfaces) {
     const int listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
@@ -234,6 +284,7 @@ static void tcp_live(unsigned interfaces) {
     close(blocked.fd);
     check(!pthread_join(waiter, nullptr) && blocked.error == EIO,
           "TCP last descriptor close releases blocked accept pin");
+    tcp_backlog_live();
     for (unsigned i = 0; i < interfaces; ++i) {
         const int wire = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         check(wire >= 0, "TCP wire socket");

@@ -12,7 +12,7 @@ class WriteWindow {
 public:
     bool open(uint64_t first, uint64_t count, uint64_t total, unsigned sector_bytes) {
         if (__atomic_load_n(&count_, __ATOMIC_ACQUIRE) || !first || !count || first >= total ||
-            count >= total - first || (sector_bytes != 512 && sector_bytes != 4096) ||
+            count >= total - first || !block::supported_sector_bytes(sector_bytes) ||
             first % (4096 / sector_bytes) || count % (4096 / sector_bytes))
             return false;
         first_ = first;

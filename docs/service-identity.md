@@ -340,10 +340,10 @@ are tentative until successful syscall return. As with ordinary Unix creation,
 a concurrently terminating caller may leave an orphan; ordinary process reparenting
 and endpoint closure handle supervision. No automatic restart policy is added.
 
-Private discovery quotas and controlled discovery quotas are independent.
-Each controlled role reserves scopes and listeners for twice its compiled
-instance count so the current and retiring generations can overlap. Final
-object release returns the charge. The signed account writer retains root DAC
+Private and controlled discovery metadata use independent byte budgets derived
+from managed RAM. Current and retiring directory incarnations stay charged
+until final release. Active role admission still follows the signed launch
+policy. The signed account writer retains root DAC
 for its store and home creation. Its process cannot exec another image or
 mint ambient machine-management authority for power, tuning writes, raw
 storage, mount or network configuration.
@@ -563,13 +563,13 @@ for bounds, loss handling, keyboard interpretation and qualification commands.
 
 ### Network bootstrap authority
 
-Role 8 uses controlled `START_NETWORK` with one or two NIC scopes owned by its
-init supervisor. Two retained role slots permit replacement overlap; it has no
+Role 8 uses controlled `START_NETWORK` with a list of NIC scopes owned by its
+init supervisor. An empty list starts a loopback-only provider. Two retained role slots permit replacement overlap; it has no
 hardware grants, launch rights or protected endpoint rights. Process/image-bound
 scope snapshots and immutable accepted-peer attestation supply NIC access without
 trusting a numeric UID. Fork is refused; threads remain supported. See the
 [delegation contract](nic.md#delegation-and-replacement) for descriptor,
-exec, rollback and provider-loss semantics. Normal boot does not start this service.
+exec, rollback and provider-loss semantics. Normal init supplies the scopes of the NIC drivers it has started.
 
 Role 9 account-service trust, login admission and conventional root-file authority
 are described in [accounts and console logins](multi-user.md).

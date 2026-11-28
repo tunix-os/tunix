@@ -48,32 +48,27 @@ bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
 bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& config) {
     if (d.hub)
         return true;
-    runtime::Description descriptions[max_hids];
+    unsigned possible = 0;
+    for (unsigned a = 0; a < config.alternate_count; ++a) {
+        const auto& alt = config.alternates[a];
+        if (supported_hid(alt) && alt.interrupt_endpoint(true))
+            ++possible;
+    }
+    if (!possible)
+        return true;
+    OwnedArray<runtime::Description> descriptions;
+    if (!descriptions.allocate(possible) || !d.hid.allocate(possible) ||
+        !allocate_dma(c, d.hid_dma, d.page + base_pages, possible * 4))
+        return false;
     unsigned count = 0;
     for (unsigned a = 0; a < config.alternate_count; ++a) {
         const auto& interface = config.alternates[a];
-        if (interface.alternate || interface.device_class != 3)
+        if (!supported_hid(interface))
             continue;
-        const EndpointDescription* endpoint = nullptr;
-        const EndpointDescription* output_endpoint = nullptr;
-        for (unsigned i = 0; i < interface.endpoint_count; ++i) {
-            const auto& e = interface.endpoints[i];
-            if ((e.attributes & 3) != 3)
-                continue;
-            if (!(e.address & 128)) {
-                if (output_endpoint)
-                    return false;
-                output_endpoint = &e;
-                continue;
-            }
-            if (endpoint)
-                return false;
-            endpoint = &e;
-        }
+        const auto* endpoint = interface.interrupt_endpoint(true);
+        const auto* output_endpoint = interface.interrupt_endpoint(false);
         if (!endpoint)
             continue;
-        if (count == max_hids)
-            return false;
         auto& description = descriptions[count];
         description.number = interface.number;
         description.subclass = interface.subclass;
@@ -86,7 +81,7 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         auto& h = d.hid[count];
         h.endpoint = (endpoint->address & 15) * 2 + 1;
         h.bytes = description.packet_bytes;
-        h.page = d.page + 4 + count * 4;
+        h.page = d.page + base_pages + count * 4;
         h.interface_number = interface.number;
         if (!h.ring.initialize(reinterpret_cast<Trb*>(page(c, h.page)), iova(h.page), 256) ||
             !interrupt_context(page(c, d.page), 4096, c.capability.context64, page(c, d.page + 1),
@@ -129,8 +124,8 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
     // transports report bytes unchanged; userspace owns HID interpretation.
     for (unsigned i = 0; i < count; ++i) {
         auto& h = d.hid[i];
-        if (!runtime::publish(c.ordinal * max_slots * max_hids + (d.slot - 1) * max_hids + i,
-                              descriptions[i], h.handle)) {
+        const runtime::OutputRoute route{c.ordinal, d.slot, uint8_t(i), h.output_endpoint != 0};
+        if (!runtime::publish_usb(route, descriptions[i], h.handle)) {
             for (unsigned j = 0; j < i; ++j)
                 runtime::withdraw(d.hid[j].handle);
             return false;
@@ -167,7 +162,7 @@ bool runtime_event(Controller& c, const Trb& event) {
     const unsigned slot = event.control >> 24;
     const unsigned endpoint = (event.control >> 16) & 31;
     auto rejected = [&](const char* reason) {
-        const auto* device = slot && slot <= max_slots ? &c.devices[slot - 1] : nullptr;
+        const auto* device = slot && slot <= c.devices.size ? &c.devices[slot - 1] : nullptr;
         const unsigned port = device ? device->port : 0;
         const auto status = port && port <= c.capability.ports
             ? read(c, c.capability.operation + 0x400 + (port - 1) * 16) : 0;
@@ -178,7 +173,7 @@ bool runtime_event(Controller& c, const Trb& event) {
              uint64_t(port), uint64_t(status), uint64_t(device && device->retiring));
         return false;
     };
-    if (((event.control >> 10) & 63) != 32 || !slot || slot > max_slots || (event.control & 4))
+    if (((event.control >> 10) & 63) != 32 || !slot || slot > c.devices.size || (event.control & 4))
         return rejected("event-shape");
     auto& d = c.devices[slot - 1];
     if (d.slot != slot)
@@ -187,10 +182,12 @@ bool runtime_event(Controller& c, const Trb& event) {
     if (d.retiring && endpoint == 1 &&
         (d.ep0.owns(event.parameter) || disabled_doorbell(event, true, slot, 1)))
         return true;
-    for (auto& ep : d.bulk) {
-        if (ep.address && ep.index() == endpoint && d.retiring &&
-            (ep.ring.owns(event.parameter) || disabled_doorbell(event, true, slot, endpoint)))
-            return true;
+    for (auto& interface : d.storage_interfaces) {
+        for (auto& ep : interface.bulk) {
+            if (ep.address && ep.index() == endpoint && d.retiring &&
+                (ep.ring.owns(event.parameter) || disabled_doorbell(event, true, slot, endpoint)))
+                return true;
+        }
     }
     for (auto& h : d.hid) {
         if (h.active && (disabled_doorbell(event, d.retiring, slot, h.endpoint) ||
@@ -231,6 +228,8 @@ bool retire(Controller& c, Controller::Device& d) {
          uint64_t(d.slot), uint64_t(d.route.route));
     if (d.observation && !inventory::withdraw(d.observation))
         return false;
+    if (!release_slot_dma(c, d))
+        return false;
     d.~Device();
     new (&d) Controller::Device;
     return true;
@@ -239,11 +238,11 @@ bool retire(Controller& c, Controller::Device& d) {
 bool retire_subtree(Controller& c, unsigned port, uint32_t route, unsigned depth) {
     if (depth > 5)
         return false;
-    const uint32_t mask = depth ? (1u << (depth * 4)) - 1 : 0;
+    const uint32_t mask = depth ? (1u << (depth * 5)) - 1 : 0;
     for (int level = 5; level >= int(depth); --level)
         for (auto& d : c.devices)
             if (d.slot && d.depth == unsigned(level) && d.port == port &&
-                (d.route.route & mask) == route && !retire(c, d))
+                (d.route.topology & mask) == route && !retire(c, d))
                 return false;
     return true;
 }
@@ -251,20 +250,17 @@ bool retire_subtree(Controller& c, unsigned port, uint32_t route, unsigned depth
 namespace {
 bool send_output(Controller& c, const runtime::Output& request, long& result) {
     result = -TU_ENODEV;
-    Controller::Device* device = nullptr;
-    Controller::Device::Hid* interface = nullptr;
-    for (auto& d : c.devices)
-        for (auto& h : d.hid)
-            if (d.published && !d.retiring && h.active &&
-                h.handle.index == request.interface.index &&
-                h.handle.generation == request.interface.generation) {
-                device = &d;
-                interface = &h;
-            }
-    if (!interface)
+    // An old completion may race detach and slot reuse. The private route
+    // locates the candidate in O(1); the full live handle authorizes delivery.
+    if (!request.route.slot || request.route.slot > c.devices.size)
         return true;
-    auto& d = *device;
-    auto& h = *interface;
+    auto& d = c.devices[request.route.slot - 1];
+    if (!d.published || d.retiring || request.route.hid >= d.hid.size)
+        return true;
+    auto& h = d.hid[request.route.hid];
+    if (!h.active || h.handle.index != request.interface.index ||
+        h.handle.generation != request.interface.generation)
+        return true;
     if (!h.output_endpoint) {
         for (unsigned i = 0; i < request.bytes; ++i)
             page(c, d.page + 3)[i] = request.data[i];
@@ -344,8 +340,7 @@ bool scan(Controller& c, bool topology) {
     // Bound class work per turn so a busy service cannot starve port retirement.
     for (unsigned budget = 0; budget < 4; ++budget) {
         runtime::Output request;
-        const unsigned first = c.ordinal * max_slots * max_hids;
-        if (!runtime::output_take(first, first + max_slots * max_hids, request))
+        if (!runtime::output_take(c.ordinal, request))
             break;
         long result = -TU_EIO;
         const bool safe = send_output(c, request, result);
@@ -374,7 +369,7 @@ bool scan_ports(Controller& c) {
                 return false;
             continue;
         }
-        if (present || occupied == max_slots)
+        if (present || occupied == c.devices.size)
             continue;
         // Debounce a newly attached root device before publishing any identity.
         thread::sleep_until(clock::now() + 100000000);

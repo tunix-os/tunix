@@ -18,6 +18,8 @@ extern "C" void user_service_tests();
 #include <tunix/sync.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <new>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -521,7 +523,7 @@ void futex_tests() {
     tunix_wait_info info{};
     check(!tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, uintptr_t(&info), 0, 0, 0, 0) &&
               info.version == 1 && info.bytes == sizeof(info) && info.features == capabilities &&
-              info.cpus > 0 && info.cpus <= 32 && !info.reserved,
+              info.cpus > 0 && !info.reserved,
           "versioned wait topology/rate query");
     check(tunix_syscall6(TU_ARCH_PRCTL, TU_ARCH_WAIT_INFO, 0, 0, 0, 0, 0) == -EFAULT,
           "wait info bad pointer");
@@ -1487,6 +1489,65 @@ static void ext2_tests() {
 #if TUNIX_NIC_MULTI_TEST
 extern "C" int network_udp_exec_test(const char*, const char*);
 #endif
+namespace {
+class NicSupervision {
+    service::Supervisor* drivers_ = nullptr;
+    int32_t* scopes_ = nullptr;
+    unsigned count_ = 0;
+
+public:
+    ~NicSupervision() {
+        for (unsigned i = 0; i < count_; ++i)
+            drivers_[i].~Supervisor();
+        free(scopes_);
+        free(drivers_);
+    }
+
+    void start() {
+        const auto available = tunix_service_device_count(TU_ROLE_NIC);
+        if (available <= 0) {
+            if (available < 0)
+                printf("init: NIC inventory unavailable errno=%d\n", errno);
+            return;
+        }
+        drivers_ = static_cast<service::Supervisor*>(calloc(available, sizeof(*drivers_)));
+        scopes_ = static_cast<int32_t*>(calloc(available, sizeof(*scopes_)));
+        if (!drivers_ || !scopes_) {
+            print("init: NIC supervisor allocation failed\n");
+            return;
+        }
+        for (; count_ < unsigned(available); ++count_) {
+            auto* driver = new (&drivers_[count_]) service::Supervisor(TU_ROLE_NIC);
+            if (driver->start(5000)) {
+                const int error = errno;
+                driver->~Supervisor();
+                printf("init: NIC startup stopped after %u of %d drivers errno=%d\n",
+                       count_, available, error);
+                break;
+            }
+            scopes_[count_] = driver->scope();
+        }
+        if (count_)
+            printf("init: signed NIC service ready; drivers=%u\n", count_);
+    }
+
+    int primary_scope() const {
+        return count_ ? scopes_[0] : -1;
+    }
+
+    tunix_network_launch_vector launch_input() const {
+        return {TUNIX_NETWORK_LAUNCH_VECTOR_VERSION, sizeof(tunix_network_launch_vector),
+                count_, 0, count_ ? uintptr_t(scopes_) : 0, 0};
+    }
+
+    bool collected(int pid, int status) {
+        for (unsigned i = 0; i < count_; ++i)
+            if (drivers_[i].collected(pid, status))
+                return true;
+        return false;
+    }
+};
+}
 extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_NIC_MULTI_TEST
     if (argc == 4 && !strcmp(argv[1], "--udp-context-exec"))
@@ -1550,10 +1611,10 @@ extern "C" int main(int argc, char** argv, char**) {
         query.bytes = sizeof(query);
         query.pid = getpid();
         check(!tunix_process_query(&query) && query.count == 1, "process query self");
-        struct tunix_system_info system{};
-        system.version = 1;
+        struct tunix_system_info_v4 system{};
+        system.version = 4;
         system.bytes = sizeof(system);
-        check(!tunix_system_query(&system) && system.online_cpus && system.page_bytes == 4096,
+        check(!tunix_system_query_v4(&system) && system.online_cpus && system.page_bytes == 4096,
               "system observation");
         auto original = query.records[0];
         check(original.pid == getpid() && original.incarnation && original.threads &&
@@ -1569,14 +1630,12 @@ extern "C" int main(int argc, char** argv, char**) {
         query.version = 1;
         query.bytes = sizeof(query);
         uint64_t last = 0;
-        unsigned batches = 0;
         do {
             check(!tunix_process_query(&query), "process enumeration");
             for (unsigned i = 0; i < query.count; ++i) {
                 check(query.records[i].incarnation > last, "process continuation ordering");
                 last = query.records[i].incarnation;
             }
-            check(++batches < 1000, "process enumeration bound");
         } while (query.count);
         int gate[2];
         check(!pipe(gate), "observation churn gate");
@@ -1909,29 +1968,23 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_N100_NIC_TEST
     nic_native_tests();
 #endif
-    service::Supervisor nic(TU_ROLE_NIC);
-    bool nic_running = false;
+    NicSupervision nics;
 #if !TUNIX_IOMMU_USER_LAB
-    nic_running = filesystems_ready && !nic.start(5000);
-    if (nic_running) {
-        print("init: signed NIC service ready; private ethernet directory available\n");
-    } else if (filesystems_ready && errno != ENODEV) {
-        printf("init: NIC startup failed errno=%d; no automatic restart\n", errno);
-    }
+    if (filesystems_ready)
+        nics.start();
 #endif
+    // Preserve the raw Ethernet directory alias for the first NIC. Normal
+    // applications inherit the independently selected socket context.
+    const int primary_nic = nics.primary_scope();
+    const bool nic_running = primary_nic >= 0;
     // Socket use inherits the selected incarnation; configuration authority is
     // opened separately by root tools. No raw NIC or supervisor handle is needed
     // by ordinary socket applications, including on a loopback-only system.
     tunix_service_launch network{-1, -1, -1, -1, 0, 0, 0};
     bool network_running = false;
 #if !TUNIX_NIC_BOOT_TEST && !TUNIX_NETWORK_BENCHMARK
-    const tunix_network_launch network_input{TUNIX_NETWORK_LAUNCH_VERSION,
-                                             sizeof(network_input),
-                                             nic_running ? 1u : 0u,
-                                             0,
-                                             {nic_running ? nic.scope() : -1, -1},
-                                             0};
-    if (filesystems_ready && !tunix_service_start_network(&network_input, &network)) {
+    const auto network_input = nics.launch_input();
+    if (filesystems_ready && !tunix_service_start_network_vector(&network_input, &network)) {
         pollfd ready{network.ready, POLLIN, 0};
         char marker = 0;
         network_running = poll(&ready, 1, 10000) == 1 && read(network.ready, &marker, 1) == 1 &&
@@ -2056,7 +2109,7 @@ extern "C" int main(int argc, char** argv, char**) {
     bool managed_login = false;
 #if TUNIX_ROOT_DISK && (TUNIX_BUSYBOX || TUNIX_BASH)
     if (filesystems_ready && disk_root_active)
-        managed_login = logins.start(nic_running ? nic.scope() : -1,
+        managed_login = logins.start(nic_running ? primary_nic : -1,
                                     compatibility_running ? compatibility.scope() : -1);
 #endif
 #if TUNIX_ROOT_DISK
@@ -2073,7 +2126,7 @@ extern "C" int main(int argc, char** argv, char**) {
             // Give the interactive child only connection authority. Operating,
             // publication and supervision descriptors retain mandatory CLOEXEC.
             if (nic_running) {
-                check(dup2(nic.scope(), 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
+                check(dup2(primary_nic, 3) == 3 && fcntl(3, F_SETFD, 0) == 0,
                       "NIC connection directory inheritance");
             }
             if (compatibility_running) {
@@ -2162,8 +2215,7 @@ extern "C" int main(int argc, char** argv, char**) {
                 network.scope = network.stop = -1;
                 print("init: network service exited; existing contexts stay retired, no automatic restart\n");
             }
-            if (nic.collected(child, status)) {
-                nic_running = false;
+            if (nics.collected(child, status)) {
                 print("init: NIC service exited; no automatic restart\n");
             }
 #if TUNIX_BUSYBOX && TUNIX_ROOT_DISK

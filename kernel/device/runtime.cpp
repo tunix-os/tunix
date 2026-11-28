@@ -33,6 +33,7 @@ struct Grant;
 struct Controller {
     iommu::Engine* engine = nullptr;
     thread::Mutex faults;
+    OwnedArray<iommu::Fault> fault_buffer; ///< Serialized by faults, including grant retirement.
     SpinLock hardware; // Unit-failure latch versus bus-master enable; no waits/RPCs.
     bool failed = false, work_pending = false, faults_pending = false;
     thread::WaitQueue work_queue;
@@ -54,6 +55,7 @@ struct Device {
     memory::DeviceMapping config{}, mmio{}, message_table{};
     uint64_t physical = 0;
     volatile uint16_t* command = nullptr;
+    unsigned message_slot = 0;
     MessageRegisters message_registers;
     irq::Message message;
     Grant* grant = nullptr;  // Membership owns a reference under catalog_lock.
@@ -101,32 +103,15 @@ struct Handle {
     uint64_t record = 0; // Immutable manager view: zero is the bootstrap's candidate set.
 };
 
-Device device_storage[2];
-
-struct DeviceRange {
-    size_t count = 0;
-
-    Device* begin() {
-        return device_storage;
-    }
-
-    Device* end() {
-        return device_storage + count;
-    }
-
-    Device& operator[](size_t index) {
-        return device_storage[index];
-    }
-} devices;
-
+constinit OwnedArray<Device> devices;
 const acpi::IoFirmware* runtime_io;
-Controller controllers[2]; // At most one distinct engine per eligible EDU binding.
+constinit OwnedArray<Controller> controllers;
 unsigned controller_count;
 thread::Mutex group_control; // One externally serialized index for the complete catalog.
 SpinLock catalog_lock;
 user::Process* manager;
 uint64_t manager_image, generation;
-unsigned retained;
+uint64_t retained;
 uint64_t arena_bytes, fault_records;
 bool manager_consumed, manager_dead, initialized;
 thread::WaitQueue cpu_retired;
@@ -252,7 +237,7 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
         // Board handoff owns every endpoint BAR and its configuration for the
         // boot lifetime. It is not a Q35 acquisition or a synthetic resource
         // token; validate that distinct retained proof explicitly.
-        if (!platform::azw_n100::retained_nic(record - 1, physical_address, 4096))
+        if (!iommu::dmar::retained_nic(record - 1, physical_address, 4096))
             return false;
     } else {
         const auto* acquired = pci::fixture_acquisition(authority.epoch, record);
@@ -397,12 +382,12 @@ bool sanitize(Device& d, Grant& g) {
     return d.provider->sanitize(regs(d), g.physical);
 }
 
-unsigned driver_bytes(const Device& d) {
-    return unsigned(d.provider->policy->limits.dma_bytes - d.provider->private_dma_pages * 4096);
+uint64_t driver_bytes(const Device& d) {
+    return d.provider->policy->limits.dma_bytes - uint64_t(d.provider->private_dma_pages) * 4096;
 }
 
-unsigned arena_pages(const Device& d) {
-    return unsigned(d.provider->policy->limits.dma_bytes / 4096);
+size_t arena_pages(const Device& d) {
+    return d.provider->policy->limits.dma_bytes / 4096;
 }
 
 void interrupt(void* context) {
@@ -461,10 +446,10 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
 
 void drain_faults(Controller& c) { // c.faults held; membership still identifies the old generation.
     const auto intake = c.engine->begin_fault_intake();
-    iommu::Fault records[16];
+    auto& records = c.fault_buffer;
     size_t count = 0;
     bool overflow = false;
-    if (!c.engine->faults(records, 16, count, &overflow)) {
+    if (!c.engine->faults(records.data, records.size, count, &overflow)) {
         uncertain();
     }
     __atomic_add_fetch(&fault_records, uint64_t(count), __ATOMIC_RELEASE);
@@ -554,7 +539,7 @@ void cleanup(Grant& g) {
             if (d.domain->attached && !c.engine->block(*d.domain, &completion)) {
                 uncertain();
             }
-            if (!c.engine->remove_interrupt(g.device, &completion)) {
+            if (!c.engine->remove_interrupt(d.message_slot, d.domain->requester, &completion)) {
                 uncertain();
             }
 #if TUNIX_IOMMU_QUEUE_TEST
@@ -619,7 +604,7 @@ void cleanup(Grant& g) {
             debug::panic("device", "DMA arena release failed");
         }
         if (g.physical) {
-            __atomic_sub_fetch(&arena_bytes, uint64_t(arena_pages(d) * 4096), __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
         }
         g.physical = 0;
         g.retired = true;
@@ -820,7 +805,7 @@ struct Publication {
             return error;
         }
         for (unsigned i = 0; i < count; ++i) {
-            request.descriptors[i] = reservation.slots[i];
+            request.descriptors[i] = reservation.slots()[i];
         }
         return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
     }
@@ -868,7 +853,7 @@ long select(user::Process& p, const tunix_device_request& request, vfs::File& in
     if (request.policy != edu::policy.id) {
         return -TU_ENOTSUP;
     }
-    for (unsigned i = 0; i < devices.count; ++i) {
+    for (unsigned i = 0; i < devices.size; ++i) {
         if (devices[i].provider->policy == &edu::policy && devices[i].record == request.id) {
             return __atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE) ? -TU_EPERM
                                                                                      : long(i);
@@ -961,7 +946,7 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             rejected = -TU_EPERM;
         } else if (devices[index].grant) {
             rejected = -TU_EBUSY;
-        } else if (retained == retained_limit || generation == UINT64_MAX) {
+        } else if (retained >= retained_limit || generation == UINT64_MAX) {
             rejected = -TU_ENOSPC;
         } else {
             g = new (storage) Grant(++generation, index);
@@ -1085,17 +1070,17 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     } setup{g};
 
     auto& d = devices[g.device];
-    g.physical = memory::pages.allocate(arena_pages(d));
+    g.physical = memory::pages.allocate(arena_pages(d), 1, 0, iommu::Engine::dma_physical_end);
     if (!g.physical) {
         return -TU_ENOMEM;
     }
-    __atomic_add_fetch(&arena_bytes, uint64_t(arena_pages(d) * 4096), __ATOMIC_RELEASE);
+    __atomic_add_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
     {
         LockedIrq guard(g.event_lock);
-        g.status_bytes = arena_pages(d) * 4096;
+        g.status_bytes = d.provider->policy->limits.dma_bytes;
     }
     auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
-    for (unsigned i = 0; i < arena_pages(d) * 4096; ++i) {
+    for (size_t i = 0; i < d.provider->policy->limits.dma_bytes; ++i) {
         bytes[i] = 0;
     }
     const auto& region = d.provider->policy->regions[0];
@@ -1147,7 +1132,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
         if (!memory::pages.release(g.physical, arena_pages(d))) {
             debug::panic("device", "unpublished arena release failed");
         }
-        __atomic_sub_fetch(&arena_bytes, uint64_t(arena_pages(d) * 4096), __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
         g.physical = 0;
         {
             LockedIrq guard(g.event_lock);
@@ -1261,8 +1246,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     // Larger queue arenas must not reserve more invalidation descriptors than
     // the hardware queue can contain. Each bounded batch is fenced before the
     // next admission. BME stays disabled throughout; CPU aliases are still inert.
-    for (unsigned first = TUNIX_DEVICE_DMA_BATCH_PAGES; first < arena_pages(d);) {
-        const unsigned remaining = arena_pages(d) - first;
+    for (size_t first = TUNIX_DEVICE_DMA_BATCH_PAGES; first < arena_pages(d);) {
+        const auto remaining = arena_pages(d) - first;
         const unsigned count =
             remaining < TUNIX_DEVICE_DMA_BATCH_PAGES ? remaining : TUNIX_DEVICE_DMA_BATCH_PAGES;
         const auto deadline = clock::now() + 1000000000;
@@ -1282,7 +1267,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                 if (space == iommu::QueueSpace::invalid)
                     uncertain();
                 if (space == iommu::QueueSpace::ready) {
-                    for (unsigned page = first; page < first + count; ++page)
+                    for (size_t page = first; page < first + count; ++page)
                         if (!c.engine->map(*d.domain,
                                            d.provider->policy->limits.iova.begin + page * 4096,
                                            g.physical + page * 4096, true, true, &completion))
@@ -1298,7 +1283,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         first += count;
     }
     if (d.provider->policy == &nic::rtl8169_policy &&
-        !platform::azw_n100::enable_nic_upstream(d.record - 1, *c.engine, *d.domain)) {
+        !iommu::dmar::enable_nic_upstream(d.record - 1, *c.engine, *d.domain)) {
         if (!g.lifecycle.finish(g.publication))
             uncertain();
         revoke(g);
@@ -1324,7 +1309,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                 uncertain();
             }
             if (space == iommu::QueueSpace::ready) {
-                if (!c.engine->interrupt(g.device, d.domain->requester,
+                if (!c.engine->interrupt(d.message_slot, d.domain->requester,
                                          x86::cpu_at(d.message.cpu).apic_id.value, d.message.vector,
                                          &completion)) {
                     uncertain();
@@ -1349,8 +1334,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
     if (!c.engine->wait(completion)) {
         uncertain();
     }
-    if (!d.message_registers.program(c.engine->message_address(g.device),
-                                     c.engine->message_data(g.device)))
+    if (!d.message_registers.program(c.engine->message_address(d.message_slot),
+                                     c.engine->message_data(d.message_slot)))
         uncertain();
     // No fallible user copy after any hardware publication. A cancellation
     // transfers the admitted transaction to the preallocated cleanup record.
@@ -1572,15 +1557,17 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
 bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi::IoFirmware& io,
                 const pci::Function* const* functions, const memory::DeviceMapping* mmio,
                 size_t count) {
-    if (initialized || !count || count > 2) {
+    if (initialized || !count || count > UINT32_MAX) {
         return false;
     }
     if (!initialize_platform_group_claims()) {
         return false;
     }
     runtime_io = &io;
-    devices.count = count;
-    for (unsigned i = 0; i < devices.count; ++i) {
+    if (!devices.allocate(count) || !controllers.allocate(count))
+        return false;
+    size_t nics = 0;
+    for (unsigned i = 0; i < devices.size; ++i) {
         auto& d = devices[i];
         if (!units[i] || !units[i]->interrupt_remapping_active()) {
             return false;
@@ -1589,13 +1576,11 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         while (c < controller_count && controllers[c].engine != units[i]) {
             ++c;
         }
-        if (c == controller_count) {
-            if (controller_count == 2) {
-                return false;
-            }
+        if (c == controller_count)
             controllers[controller_count++].engine = units[i];
-        }
         d.controller = &controllers[c];
+        if (!units[i]->reserve_message_slot(domains[i].requester, d.message_slot))
+            return false;
         const auto& f = *functions[i];
         for (size_t n = 0; n < pci::platform_inventory().count; ++n) {
             if (pci::platform_inventory().functions[n].address == f.address) {
@@ -1606,11 +1591,14 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
         uint64_t address;
         d.provider = reviewed_provider(f);
+        if (d.provider && d.provider->policy != &edu::policy)
+            ++nics;
         if (!ecam || !d.record || !d.provider || !valid_policy(*d.provider->policy) ||
             d.provider->policy->region_count != 1 ||
             d.provider->policy->regions[0].bar != d.provider->register_bar ||
             !d.provider->policy->regions[0].writable ||
-            d.provider->policy->limits.dma_bytes % 4096 || arena_pages(d) > 289 ||
+            !d.provider->policy->limits.iova.begin ||
+            d.provider->policy->limits.iova.end > domains[i].arena_bytes() ||
             d.provider->private_dma_pages >= arena_pages(d) ||
             !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
             return false;
@@ -1676,9 +1664,13 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                 return false;
         }
     }
+    const auto& catalog = pci::platform_catalog();
+    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics))
+        return false;
     for (unsigned i = 0; i < controller_count; ++i) {
         auto& c = controllers[i];
-        if (!irq::create_message(c.fault_message, fault_interrupt, &c) ||
+        if (!c.fault_buffer.allocate(c.engine->fault_record_capacity()) ||
+            !irq::create_message(c.fault_message, fault_interrupt, &c) ||
             !c.engine->configure_fault_interrupt(c.fault_message.vector,
                                                  x86::current_cpu().apic_id.value) ||
             !thread::create(worker, &c)) {
@@ -1731,6 +1723,22 @@ bool bootstrap(user::Process& p) {
     return fd == 3;
 }
 
+static bool eligible_for_service(const Device& device, const service_policy::Profile& profile) {
+    for (size_t i = 0; i < profile.device_count; ++i)
+        if (profile.devices[i].policy == device.provider->policy)
+            return true;
+    return false;
+}
+
+long service_device_count(const service_policy::Profile& profile) {
+    if (!initialized)
+        return 0;
+    size_t count = 0;
+    for (const auto& device : devices)
+        count += eligible_for_service(device, profile);
+    return count <= INT32_MAX ? long(count) : -TU_EOVERFLOW;
+}
+
 long service_grant(user::Process& p, const service_policy::Profile& profile,
                    service_instance::DeviceIdentity exact) {
     if (!exact.empty() && !exact.valid())
@@ -1746,18 +1754,12 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     // charges the actual policy and exact catalog identity; restart never moves
     // to another free device. The caller supplies a trusted controlled-launch
     // profile, not a userspace device-family selector.
-    const auto eligible = [&](const Device& d) {
-        for (size_t i = 0; i < profile.device_count; ++i)
-            if (profile.devices[i].policy == d.provider->policy)
-                return true;
-        return false;
-    };
     bool available = false;
     for (const auto& d : devices) {
-        available |= eligible(d) && (exact.empty() || d.record == exact.record);
+        available |= eligible_for_service(d, profile) && (exact.empty() || d.record == exact.record);
     }
     if (!available) {
-        KLOG(warning, "device", "no eligible binding devices=%u rules=%u", uint64_t(devices.count),
+        KLOG(warning, "device", "no eligible binding devices=%u rules=%u", uint64_t(devices.size),
              uint64_t(profile.device_count));
         for (const auto& d : devices)
             KLOG(warning, "device", "available policy=%u record=%u",
@@ -1771,9 +1773,9 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     Grant* g = nullptr;
     {
         LockedIrq guard(catalog_lock);
-        if (!dying(p) && retained < retained_limit && generation != UINT64_MAX) {
-            for (unsigned i = 0; i < devices.count; ++i) {
-                if (eligible(devices[i]) && !devices[i].grant &&
+        if (!dying(p) && generation != UINT64_MAX) {
+            for (unsigned i = 0; i < devices.size; ++i) {
+                if (eligible_for_service(devices[i], profile) && !devices[i].grant &&
                     (exact.empty() || devices[i].record == exact.record) &&
                     !__atomic_load_n(&devices[i].controller->failed, __ATOMIC_ACQUIRE)) {
                     g = new (storage) Grant(++generation, i);
@@ -1823,7 +1825,7 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
         if (!result) {
             result = file ? vfs::reserve_descriptors(*p.files, 1, reservation) : -TU_ENOMEM;
         }
-        if (!result && reservation.slots[0] != 0) {
+        if (!result && reservation.slots()[0] != 0) {
             result = -TU_EINVAL; // Fixed controlled-start operating slot.
         }
         if (!result) {

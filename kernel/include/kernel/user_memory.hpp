@@ -2,6 +2,7 @@
 namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 #include <kernel/virtual_memory.hpp>
 #include <kernel/object_index.hpp>
+#include <kernel/cpu_bitmap.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/user_regions.hpp>
 #include <kernel/vfs_image.hpp>
@@ -16,9 +17,6 @@ constexpr uintptr_t top = 0x00007ffffffff000ull;
 constexpr uintptr_t stack_top = top - 4096;
 constexpr size_t initial_stack_bytes = 64 * 1024;
 constexpr size_t stack_guard_bytes = 1024 * 1024;
-// Separate topology and backing budgets; closed aliases remain charged until exec/exit.
-constexpr unsigned service_region_limit = 8192;
-constexpr size_t service_byte_limit = 64 * 1024 * 1024;
 
 enum Permission : unsigned { read = 1, write = 2, execute = 4 };
 
@@ -54,7 +52,7 @@ struct Space {
 
     PageDomain domains[domain_count];
     RegionIndex regions;
-    SharedAttachment attachments[32];
+    ObjectIndex attachments; ///< SysV attachment records keyed by exclusive end VA.
     uint64_t generation = 0; ///< Incremented on successful topology/permission edits.
     uint64_t root = 0; ///< Kernel-side page-table root physical address.
     uint64_t user_root = 0; ///< Shared lower tables, private restricted supervisor tables.
@@ -67,8 +65,8 @@ struct Space {
     bool lock_policy_edit = false; ///< Blocks new mappings during a combined CURRENT/FUTURE edit.
     unsigned lock_publications = 0; ///< New extents being populated before returning to callers.
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
-    unsigned service_reservations = 0; ///< Includes inert addresses; bounded until VM teardown.
-    size_t service_bytes = 0; ///< Reserved service VA bytes, including closed/fork-inert aliases.
+    size_t service_reservations = 0; ///< Includes inert addresses retained until VM teardown.
+    size_t service_bytes = 0; ///< Charge for prepared and retained inert pages, as bytes.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
@@ -79,7 +77,7 @@ struct Space {
         return __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
     }
 
-    uint32_t active_cpus = 0;
+    x86::CpuBitmap active_cpus;
     uintptr_t static_ifunc = 0; // Encoded main bias + 1 when userspace must finish IFUNC/RELRO.
     uintptr_t image_entry = 0, image_phdr = 0, image_base = 0, interpreter_base = 0;
     unsigned image_phnum = 0;
@@ -119,6 +117,8 @@ bool revoke_device(Space&, uintptr_t address, void* owner);
  * establish a process identity or authorize a client connection.
  */
 uintptr_t reserve_service_mapping(Space&, uint64_t physical, size_t bytes, void* owner);
+/// System-wide retained service reservation charge, in pages.
+size_t service_mapping_pages();
 bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);
 /**
  * Swap live backing for adapter-prepared inert backing without creating a fault
@@ -202,7 +202,8 @@ long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned 
 struct SharedObject;
 /** Native transport defaults to resident backing. Ordinary POSIX/SysV objects
  * explicitly opt into paging; mapping flags alone do not establish eligibility. */
-SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, unsigned object_limit = 16, bool pageable = false);
+SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageable = false);
+uint64_t wired_shared_usage(bool objects);
 void retain_shared(SharedObject& object);
 void release_shared(SharedObject& object);
 size_t shared_size(const SharedObject& object);

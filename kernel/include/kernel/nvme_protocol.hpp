@@ -1,15 +1,15 @@
 #pragma once
 #include <kernel/block.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::nvme {
 // Bounded first profile: ordinary NVM command set, 4-KiB host pages, PRPs.
-constexpr unsigned page_bytes = 4096, max_transfer = 262144, max_queue_depth = 64;
+constexpr unsigned page_bytes = 4096, max_transfer = 8 * 1024 * 1024;
 constexpr unsigned namespace_ids_per_page = page_bytes / sizeof(uint32_t);
-constexpr unsigned max_controllers = 2, max_io_queues = 4;
 
 /** Checked controller limits; queue and MMIO allocation still require ownership. */
 struct Capability {
-    uint32_t queue_entries = 0;   ///< Capped CAP.MQES + 1, before DMA-budget negotiation.
+    uint32_t queue_entries = 0;   ///< Full CAP.MQES + 1, before DMA-budget negotiation.
     uint32_t io_doorbell_pairs = 0; ///< Complete I/O queue pairs addressable in the BAR.
     uint32_t doorbell_stride = 0; ///< Byte spacing, checked against the owned BAR.
     uint64_t transition_ns = 0;   ///< CAP.TO-derived enable/disable deadline interval.
@@ -49,17 +49,17 @@ struct Command {
 
 static_assert(sizeof(Command) == 64);
 
-/**
- * Already admitted, page-aligned IOVAs, not arbitrary physical addresses. Up to
- * 64 pages and one prepaid PRP-list page. No mapping or ownership is granted.
- * Output changes only on success; unused list entries are cleared.
- */
+/// Aligned data pages following prepaid PRP list pages in one owned IOVA window.
+constexpr unsigned list_pages(unsigned bytes) {
+    const unsigned pages = bytes / page_bytes + bool(bytes % page_bytes);
+    constexpr unsigned entries = page_bytes / sizeof(uint64_t);
+    return pages <= 2 ? 0 : (pages - 2 + entries - 2) / (entries - 1);
+}
 struct Prps {
     uint64_t first = 0, second = 0;
-    uint64_t list[max_transfer / page_bytes]{};
 };
-
-bool prps(const uint64_t* pages, size_t count, uint32_t bytes, uint64_t list_iova, Prps&);
+/// Write only hardware-consumed entries. An intermediate list ends in a link.
+bool prps(uint64_t window, uint64_t* lists, unsigned transfer_limit, unsigned bytes, Prps&);
 /** Encode Read/Write/Flush only; caller retains admitted PRPs through retirement. */
 bool encode_io(uint32_t nsid, uint16_t cid, const block::Geometry&, const block::Request&,
                const Prps&, Command&);
@@ -73,6 +73,12 @@ struct Completion {
 };
 
 static_assert(sizeof(Completion) == 16);
+
+/// Contiguous SQ and CQ followed by one negotiated staging window per CID.
+struct QueueLayout {
+    unsigned depth = 0, cq_page = 0, staging_page = 0, pages = 0;
+};
+QueueLayout queue_layout(unsigned mqes_entries, unsigned slot_pages, uint64_t budget_pages);
 
 /**
  * Caller-serialized hardware ring bookkeeping, separate from block tickets.
@@ -118,7 +124,10 @@ private:
     unsigned depth_ = 0, tail_ = 0, sq_head_ = 0, cq_head_ = 0, outstanding_ = 0;
     uint16_t qid_ = 0;
     bool phase_ = true, failed_ = false;
-    bool live_[max_queue_depth]{}, consumed_[max_queue_depth]{};
-    uint16_t slot_cid_[max_queue_depth]{};
+    struct Entry {
+        bool live = false, consumed = false; // Indexed by CID.
+        uint16_t slot_cid = 0;               // Indexed by submission ring position.
+    };
+    OwnedArray<Entry> entries_;
 };
 }

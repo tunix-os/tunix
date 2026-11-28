@@ -1,4 +1,5 @@
 #include <kernel/irq_shared.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/irq_state.hpp>
@@ -8,14 +9,15 @@
 namespace kernel::irq {
 namespace {
 struct Line {
+    ObjectNode node;
     SharedHandlers handlers;
     Route* route = nullptr;
     uint32_t gsi = 0;
     uint64_t unclaimed = 0;
-    bool used = false, low = false, failed = false;
+    bool low = false, failed = false;
 };
 
-constinit Line lines[16];
+ObjectIndex lines;
 thread::Mutex control;
 
 bool context() {
@@ -51,24 +53,24 @@ bool subscribe(uint32_t gsi, bool low, SharedHandler handler, void* pointer, Sha
     Control guard;
     if (!guard.held || !handler)
         return false;
-    unsigned selected = 16;
-    for (unsigned i = 0; i < 16; ++i) {
-        if (lines[i].used && lines[i].gsi == gsi) {
-            selected = i;
-            break;
-        }
-        if (!lines[i].used && selected == 16)
-            selected = i;
+    auto* node = lines.find(gsi);
+    auto* selected = node ? static_cast<Line*>(node->object) : nullptr;
+    if (!selected) {
+        if (!valid_gsi({gsi}))
+            return false;
+        auto* backing = memory::allocate(sizeof(Line), alignof(Line));
+        if (!backing)
+            return false;
+        selected = new (backing) Line{};
+        selected->gsi = gsi;
+        selected->low = low;
+        if (!lines.insert(selected->node, gsi, selected))
+            debug::panic("irq", "duplicate GSI record");
     }
-    if (selected == 16)
-        return false;
-    auto& line = lines[selected];
-    if (line.failed || (line.used && line.low != low))
+    auto& line = *selected;
+    if (line.failed || line.low != low || !line.handlers.prepare())
         return false;
     if (!line.route) {
-        line.used = true;
-        line.gsi = gsi;
-        line.low = low;
         line.unclaimed = 0;
         line.route = create({gsi}, true, low, dispatch, &line);
         if (!line.route)
@@ -78,15 +80,16 @@ bool subscribe(uint32_t gsi, bool low, SharedHandler handler, void* pointer, Sha
     SharedMember member;
     if (!line.handlers.bind(handler, pointer, member))
         return false;
-    token = {member, uint8_t(selected)};
+    token = {member, gsi};
     return true;
 }
 
 bool enable_shared(SharedToken token, bool value) {
     Control guard;
-    if (!guard.held || token.line >= 16)
+    auto* node = guard.held ? lines.find(token.line) : nullptr;
+    if (!node)
         return false;
-    auto& line = lines[token.line];
+    auto& line = *static_cast<Line*>(node->object);
     x86::IrqGuard irq;
     if (!line.route || line.failed || !line.handlers.enable(token.member, value))
         return false;
@@ -100,9 +103,10 @@ bool enable_shared(SharedToken token, bool value) {
 
 bool unsubscribe(SharedToken token) {
     Control guard;
-    if (!guard.held || token.line >= 16)
+    auto* node = guard.held ? lines.find(token.line) : nullptr;
+    if (!node)
         return false;
-    auto& line = lines[token.line];
+    auto& line = *static_cast<Line*>(node->object);
     {
         x86::IrqGuard irq;
         if (!line.route || !line.handlers.remove(token.member))

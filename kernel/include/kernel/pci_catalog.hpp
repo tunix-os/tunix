@@ -16,7 +16,9 @@ enum Obligation : uint32_t {
 
 struct CatalogRecord {
     Address address{};
-    uint16_t group = 0, requester = 0, root = 0, reset_bridge = UINT16_MAX;
+    uint32_t group = 0;
+    uint16_t requester = 0;
+    size_t root = 0, reset_bridge = SIZE_MAX;
     uint16_t acs_supported = 0, acs_enabled = 0, link_status = 0;
     uint32_t obligations = 0;
     uint8_t pcie_type = 0xff;
@@ -25,7 +27,7 @@ struct CatalogRecord {
 
 struct Catalog {
     uint64_t epoch = 0;
-    CatalogRecord records[Inventory::capacity]{};
+    OwnedArray<CatalogRecord> records;
     size_t count = 0, groups = 0;
     const CatalogRecord* lookup(uint64_t expected_epoch, uint64_t id) const;
 };

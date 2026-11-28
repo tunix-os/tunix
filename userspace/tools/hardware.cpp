@@ -113,8 +113,6 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
     bool first = true;
     for (unsigned i = 0; i < count; ++i) {
         const auto& p = parts[i];
-        if (p.disk != r.identity)
-            continue;
         if (json) {
             if (!first)
                 putchar(',');
@@ -138,84 +136,84 @@ void block_record(const tunix_block_record& r, tunix_block_detail detail, const 
         fputs("]}", stdout);
 }
 
-bool snapshot(unsigned kind, void* output, size_t stride, unsigned capacity, uint64_t& generation,
-              unsigned& count, unsigned& status) {
-    struct tunix_hardware_query q{};
-    q.version = TU_HARDWARE_VERSION;
-    q.bytes = sizeof(q);
-    q.kind = kind;
-    q.generation = generation;
-    count = 0;
-    do {
-        if (tunix_hardware_query(&q))
-            return false;
-        if (q.count > TU_HARDWARE_BATCH || q.total > capacity || count + q.count > capacity) {
-            errno = EOVERFLOW;
+template <typename Record> struct Snapshot {
+    Record* records{};
+    unsigned count{};
+    ~Snapshot() { free(records); }
+
+    bool read(unsigned kind, uint64_t& generation, unsigned& status) {
+        struct tunix_hardware_query q{};
+        q.version = TU_HARDWARE_VERSION;
+        q.bytes = sizeof(q);
+        q.kind = kind;
+        q.generation = generation;
+        count = 0;
+        unsigned total = 0;
+        bool first = true;
+        do {
+            if (tunix_hardware_query(&q))
+                return false;
+            if (first) {
+                total = q.total;
+                if (total > SIZE_MAX / sizeof(Record)) {
+                    errno = EOVERFLOW;
+                    return false;
+                }
+                if (total) {
+                    auto* storage = static_cast<Record*>(realloc(records, size_t(total) * sizeof(Record)));
+                    if (!storage)
+                        return false;
+                    records = storage;
+                }
+                first = false;
+            }
+            if (q.total != total || q.count > TU_HARDWARE_BATCH || q.count > total - count) {
+                errno = EIO;
+                return false;
+            }
+            if (q.count)
+                memcpy(records + count, &q.records, q.count * sizeof(Record));
+            count += q.count;
+            status = q.status;
+        } while (q.count);
+        if (count != total) {
+            errno = EIO;
             return false;
         }
-        memcpy(static_cast<char*>(output) + count * stride, &q.records, q.count * stride);
-        count += q.count;
-        status = q.status;
-    } while (q.count);
-    if (count != q.total) {
-        errno = EIO;
-        return false;
+        generation = q.generation;
+        return true;
     }
-    generation = q.generation;
-    return true;
-}
+};
 
 int block_main(bool json) {
-    constexpr unsigned max_disks = 16, max_parts = 2048;
-    tunix_block_record disks[max_disks]{};
-    tunix_block_media media[max_disks]{};
-    auto* parts =
-        static_cast<tunix_partition_record*>(malloc(max_parts * sizeof(tunix_partition_record)));
-    if (!parts) {
-        perror("block snapshot");
-        return 1;
-    }
-
-    struct Release {
-        void* pointer;
-
-        ~Release() {
-            free(pointer);
-        }
-    } release{parts};
-
-    unsigned disk_count, media_count, part_count, status;
-    uint64_t generation = 0;
-    if (!snapshot(TU_HARDWARE_BLOCK, disks, sizeof(*disks), max_disks, generation, disk_count,
-                  status)) {
-        perror("block inventory");
-        return 1;
-    }
-    tunix_block_detail details[max_disks]{};
-    unsigned detail_count = 0;
-    if (!snapshot(TU_HARDWARE_BLOCK_DETAIL, details, sizeof(*details), max_disks,
-                  generation, detail_count, status) || detail_count != disk_count) {
-        fputs("block detail inventory mismatch or unavailable\n", stderr);
-        return 1;
-    }
-    for (unsigned i = 0; i < disk_count; ++i)
-        if (details[i].identity != disks[i].identity) {
-            fputs("block detail identity mismatch\n", stderr);
-            return 1;
-        }
+    Snapshot<tunix_block_record> disks;
+    Snapshot<tunix_block_detail> details;
+    Snapshot<tunix_block_media> media;
+    Snapshot<tunix_partition_record> parts;
+    unsigned status = TU_HARDWARE_UNAVAILABLE;
     bool complete = false;
     for (unsigned retry = 0; retry < 4 && !complete; ++retry) {
-        generation = 0;
-        if (!snapshot(TU_HARDWARE_BLOCK_MEDIA, media, sizeof(*media), max_disks, generation,
-                      media_count, status) ||
-            !snapshot(TU_HARDWARE_PARTITION, parts, sizeof(*parts), max_parts, generation,
-                      part_count, status)) {
+        uint64_t inventory = 0, metadata = 0;
+        if (!disks.read(TU_HARDWARE_BLOCK, inventory, status) ||
+            !details.read(TU_HARDWARE_BLOCK_DETAIL, inventory, status) ||
+            !media.read(TU_HARDWARE_BLOCK_MEDIA, metadata, status) ||
+            !parts.read(TU_HARDWARE_PARTITION, metadata, status)) {
             if (errno == EAGAIN)
                 continue;
-            perror("block metadata");
+            perror("block inventory");
             return 1;
         }
-        complete = media_count == disk_count;
+        complete = disks.count == details.count && disks.count == media.count;
+        unsigned cursor = 0;
+        for (unsigned i = 0; complete && i < disks.count; ++i) {
+            const auto& disk = disks.records[i];
+            const auto& medium = media.records[i];
+            complete = disk.identity == details.records[i].identity &&
+                       disk.identity == medium.identity && medium.partitions <= parts.count - cursor;
+            for (unsigned j = 0; complete && j < medium.partitions; ++j)
+                complete = parts.records[cursor++].disk == disk.identity;
+        }
+        complete = complete && cursor == parts.count;
     }
     if (!complete) {
         fputs("block metadata changed repeatedly; try again\n", stderr);
@@ -223,15 +221,19 @@ int block_main(bool json) {
     }
     if (json)
         printf("{\"version\":1,\"status\":\"%s\",\"total\":%u,\"records\":[", state(status),
-               disk_count);
+               disks.count);
     else {
-        printf("BLOCK: %s, %u records\n", state(status), disk_count);
+        printf("BLOCK: %s, %u records\n", state(status), disks.count);
         puts("NAME       SECTORS SECTOR-BYTES WRITABLE FLUSH");
     }
-    for (unsigned i = 0; i < disk_count; ++i) {
+    unsigned cursor = 0;
+    for (unsigned i = 0; i < disks.count; ++i) {
         if (json && i)
             putchar(',');
-        block_record(disks[i], details[i], media[i], parts, part_count, json);
+        const auto& medium = media.records[i];
+        block_record(disks.records[i], details.records[i], medium,
+                     medium.partitions ? parts.records + cursor : nullptr, medium.partitions, json);
+        cursor += medium.partitions;
     }
     if (json)
         puts("]}");
@@ -242,35 +244,18 @@ int block_main(bool json) {
 
 namespace {
 int usb_main(bool json) {
-    // A small immutable userspace snapshot prevents hotplug from producing a
-    // mixed-generation listing. Retry before emitting anything, with a bound.
-    tunix_usb_record records[64]{};
-    unsigned count = 0, status = TU_HARDWARE_UNAVAILABLE;
+    Snapshot<tunix_usb_record> devices;
+    unsigned status = TU_HARDWARE_UNAVAILABLE;
     bool complete = false;
     for (unsigned retry = 0; retry < 4 && !complete; ++retry) {
-        struct tunix_hardware_query q{};
-        q.version = TU_HARDWARE_VERSION;
-        q.bytes = sizeof(q);
-        q.kind = TU_HARDWARE_USB;
-        count = 0;
-        do {
-            if (tunix_hardware_query(&q)) {
-                if (errno == EAGAIN)
-                    break;
-                perror("USB inventory");
-                return 1;
-            }
-            if (q.count > TU_HARDWARE_BATCH || q.total > 64 || count + q.count > 64) {
-                fputs("USB inventory exceeds command snapshot capacity\n", stderr);
-                return 1;
-            }
-            status = q.status;
-            for (unsigned i = 0; i < q.count; ++i)
-                records[count++] = q.records.usb[i];
-            if (!q.count)
-                complete = count == q.total;
-        } while (q.count);
+        uint64_t generation = 0;
+        complete = devices.read(TU_HARDWARE_USB, generation, status);
+        if (!complete && errno != EAGAIN) {
+            perror("USB inventory");
+            return 1;
+        }
     }
+    const auto count = devices.count;
     if (!complete) {
         fputs("USB inventory changed repeatedly; try again\n", stderr);
         return 1;
@@ -284,7 +269,7 @@ int usb_main(bool json) {
         puts("ID  CONTROLLER PORT ROUTE SLOT VENDOR:PRODUCT SPEED-Kbps STATE");
     }
     for (unsigned i = 0; i < count; ++i) {
-        const auto& r = records[i];
+        const auto& r = devices.records[i];
         if (json) {
             if (i)
                 putchar(',');

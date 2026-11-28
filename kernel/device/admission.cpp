@@ -21,7 +21,7 @@ bool within(const DeviceLimits& requested, const DeviceLimits& ceiling) {
 bool valid_policy(const DevicePolicy& policy) {
     if (!policy.id || !policy.vendor || policy.vendor == UINT16_MAX ||
         policy.class_code > 0xffffff || policy.revision_first > policy.revision_last ||
-        !policy.regions || !policy.region_count || policy.region_count > 16 || !policy.effects ||
+        !policy.regions || !policy.region_count || !policy.effects ||
         !*policy.effects || !valid(policy.limits)) {
         return false;
     }
@@ -57,11 +57,13 @@ bool GroupClaims::initialize(const pci::Discovery& discovery, const pci::Catalog
     }
     attempted_ = true;
     if (discovery.state != pci::DiscoveryState::complete || !catalog.epoch || !catalog.count ||
-        catalog.count > pci::Inventory::capacity || catalog.count != discovery.inventory.count ||
+        catalog.count > catalog.records.size || catalog.count > discovery.inventory.functions.size || catalog.count != discovery.inventory.count ||
         !catalog.groups || catalog.groups > catalog.count) {
         return false;
     }
-    bool seen[pci::Inventory::capacity]{};
+    OwnedArray<bool> seen;
+    if (!owners_.ensure(catalog.groups) || !seen.ensure(catalog.groups))
+        return false;
     size_t groups = 0;
     for (size_t i = 0; i < catalog.count; ++i) {
         const auto& record = catalog.records[i];

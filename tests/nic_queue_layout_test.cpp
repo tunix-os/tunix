@@ -1,10 +1,12 @@
 #include "kernel/include/kernel/nic_queue_layout.hpp"
+#include "include/tunix/nic_queue.h"
 #include <assert.h>
 #include <stdio.h>
 using namespace kernel::ipc::nic_layout;
 
 int main() {
-    for (unsigned entries = 16; entries <= 4096; entries *= 2) {
+    for (unsigned entries = TU_NIC_QUEUE_MIN_ENTRIES; entries <= TU_NIC_QUEUE_MAX_ENTRIES;
+         entries *= 2) {
         size_t total[2]{};
         for (unsigned i = 0; i < 6; ++i) {
             assert(object(i) < 2 && !(offset(entries, i) & 4095));

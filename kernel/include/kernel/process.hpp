@@ -48,9 +48,11 @@ void retain(Process& process);
 void release(Process& process);
 bool destroy(Process& process); // Success invalidates the pointer; false while referenced/nonempty.
 void set_address_space(Process& process, const AddressSpace& space);
-uint64_t
-preferred_cpus(const Process& process); // Approximate cache hint, owning reference required.
+/// Representative CPU of the preferred LLC, or UINT32_MAX without a sample.
+unsigned preferred_cache_cpu(const Process& process);
 // IF clear, ordinary maskable execution only. No NMI/MC publication.
+/// Allocate secondary CPU shards before the first AP enters the scheduler.
+bool prepare_ap_accounting(size_t aps);
 void initialize_accounting(unsigned cpu, uint64_t now);
 void execution_begin(Process&, unsigned cpu, uint64_t now, account::Timeline& thread);
 account::Mode execution_mode(account::Mode);

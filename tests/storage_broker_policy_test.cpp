@@ -27,6 +27,9 @@ int main() {
     request.device = 1;
     request.access = TU_STORAGE_READ;
     assert(valid(request, 1, 0) && !valid(request, 2, 0) && !valid(request, 0, 0) && !valid(request, 1, 1));
+    request.partition = 130;
+    assert(valid(request, 1, 0));
+    request.partition = 0;
     request.slots[0] = 1;
     assert(!valid(request, 1, 0));
     request.slots[0] = 0;

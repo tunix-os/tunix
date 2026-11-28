@@ -37,15 +37,18 @@ public:
     };
 
 private:
-    Local locals_[16]{};
-    OnLink prefixes_[16]{};
-    Router routers_[8]{};
+    // Linux max_addresses defaults to 16 and gates automatic SLAAC additions.
+    static constexpr size_t default_slaac_address_limit = 16;
+    network::configuration::Buffer<Local> locals_;
+    network::configuration::Buffer<OnLink> prefixes_;
+    network::configuration::Buffer<Router> routers_;
 
     struct Route {
         bool active{};
         Address network, gateway;
         unsigned prefix{}, metric{};
-    } routes_[32]{};
+    };
+    network::configuration::Buffer<Route> routes_;
 
     internet::Mac mac_;
     uint64_t solicit_at_ = never;
@@ -57,15 +60,46 @@ private:
         return lifetime == UINT32_MAX ? never : now + uint64_t(lifetime) * second;
     }
 
+    template <class T>
+    static void copy_records(network::configuration::Buffer<T>& to,
+                             const network::configuration::Buffer<T>& from) {
+        if (from.count)
+            memcpy(to.entries, from.entries, from.count * sizeof(T));
+        to.count = from.count;
+    }
+
 public:
-    void initialize(internet::Mac mac, uint64_t now, uint32_t random) {
+    /** Replace a snapshot only after securing backing for all its tables. */
+    bool copy_from(const Configuration& from) {
+        if (this == &from)
+            return true;
+        if (!locals_.reserve(from.locals_.count) || !prefixes_.reserve(from.prefixes_.count) ||
+            !routers_.reserve(from.routers_.count) || !routes_.reserve(from.routes_.count))
+            return false;
+        copy_records(locals_, from.locals_);
+        copy_records(prefixes_, from.prefixes_);
+        copy_records(routers_, from.routers_);
+        copy_records(routes_, from.routes_);
+        mac_ = from.mac_;
+        solicit_at_ = from.solicit_at_;
+        solicit_count_ = from.solicit_count_;
+        managed_ = from.managed_;
+        other_ = from.other_;
+        mtu_ = from.mtu_;
+        hop_limit_ = from.hop_limit_;
+        return true;
+    }
+
+    bool initialize(internet::Mac mac, uint64_t now, uint32_t random) {
         *this = Configuration{};
         mac_ = mac;
         if (!mac.unicast())
-            return;
+            return true;
         // RFC 4862 initial delay reduces simultaneous-host DAD collisions.
-        add(link_local(mac), 64, Origin::link, never, never, now + random % second);
+        if (!add(link_local(mac), 64, Origin::link, never, never, now + random % second))
+            return false;
         solicit_at_ = now + random % second;
+        return true;
     }
 
     Local* find(Address address) {
@@ -86,14 +120,23 @@ public:
         auto* local = find(address);
         if (local && local->origin != origin)
             return false;
-        if (!local)
-            for (auto& candidate : locals_)
+        if (!local) {
+            size_t active = 0;
+            for (auto& candidate : locals_) {
                 if (candidate.state == State::empty) {
-                    local = &candidate;
-                    break;
-                }
-        if (!local)
-            return false;
+                    if (!local)
+                        local = &candidate;
+                } else
+                    ++active;
+            }
+            if (origin == Origin::slaac && active >= default_slaac_address_limit)
+                return false;
+            if (!local) {
+                if (!locals_.append({}))
+                    return false;
+                local = &locals_[locals_.count - 1];
+            }
+        }
         if (local->state == State::empty) {
             local->address = address;
             local->state = State::tentative;
@@ -168,10 +211,11 @@ public:
                     router = &entry;
                     break;
                 }
+        if (!router && message.router_lifetime && routers_.append({}))
+            router = &routers_[routers_.count - 1];
         if (router)
             *router = {source, until(now, message.router_lifetime), message.preference};
-        for (unsigned i = 0; i < message.prefix_count; ++i) {
-            const auto& prefix = message.prefixes[i];
+        for (const auto& prefix : message.prefixes) {
             if (prefix.on_link) {
                 OnLink* slot = nullptr;
                 for (auto& entry : prefixes_)
@@ -186,6 +230,8 @@ public:
                             slot = &entry;
                             break;
                         }
+                if (!slot && prefix.valid && prefixes_.append({}))
+                    slot = &prefixes_[prefixes_.count - 1];
                 if (slot)
                     *slot = {prefix.address, prefix.length, until(now, prefix.valid)};
             }
@@ -224,12 +270,16 @@ public:
         return false;
     }
 
-    void clear_manual() {
+    template <class Predicate>
+    void remove_if(Origin origin, Predicate predicate) {
         for (auto& local : locals_)
-            if (local.origin == Origin::manual)
+            if (local.state != State::empty && local.origin == origin && predicate(local))
                 local = {};
-        for (auto& route : routes_)
-            route = {};
+    }
+
+    void clear_manual() {
+        remove_if(Origin::manual, [](const Local&) { return true; });
+        routes_.count = 0;
     }
 
     bool edit_route(Address network, unsigned prefix, Address gateway, unsigned metric,
@@ -257,7 +307,7 @@ public:
                     break;
                 }
         if (!selected)
-            return false;
+            return routes_.append({true, network, gateway, prefix, metric});
         *selected = {true, network, gateway, prefix, metric};
         return true;
     }

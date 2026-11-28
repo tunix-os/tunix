@@ -8,13 +8,16 @@ struct Port {
     uint32_t status = 1 | (1u << 9), writes[2]{};
     unsigned count = 0;
     bool stuck = false;
-    uint64_t time = 0;
+    uint64_t time = 0, tick = 10000000, ready_at = 0;
 
     device::ControllerControl io() {
         return {{this, 4096,
                  [](void* p, uint32_t at, uint32_t& v) {
                      assert(at == 0x440);
-                     v = static_cast<Port*>(p)->status;
+                     const auto& port = *static_cast<Port*>(p);
+                     v = port.status;
+                     if (port.ready_at && port.time >= port.ready_at)
+                         v = (v & ~16u) | 2 | (1u << 21);
                      return true;
                  }},
                 [](void* p, uint32_t at, uint32_t v) {
@@ -29,7 +32,10 @@ struct Port {
                     return true;
                 },
                 [](void* p) { return static_cast<Port*>(p)->time; },
-                [](void* p) { static_cast<Port*>(p)->time += 10000000; }};
+                [](void* p) {
+                    auto& port = *static_cast<Port*>(p);
+                    port.time += port.tick;
+                }};
     }
 };
 
@@ -42,6 +48,11 @@ int main() {
     assert(reset_port(good.io(), c, 1, status));
     assert(good.writes[0] == ((1u << 9) | 16));
     assert(good.writes[1] == ((1u << 9) | (1u << 21)));
+    Port slow;
+    slow.stuck = true;
+    slow.tick = 1000;
+    slow.ready_at = 200000000;
+    assert(reset_port(slow.io(), c, 1, status) && slow.time == slow.ready_at);
     Port absent;
     absent.status &= ~1u;
     assert(!reset_port(absent.io(), c, 1, status) && !absent.count);

@@ -4,12 +4,15 @@
 #include <kernel/usb/xhci_protocol.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/debug.hpp>
 #include <kernel/pci_transport.hpp>
 
 namespace kernel::usb::xhci {
 namespace detail {
-constinit Controller controllers[max_controllers];
+Controller* controllers;
+Controller** tail = &controllers;
 unsigned count;
 
 uint32_t read(Controller& c, unsigned at) {
@@ -50,47 +53,85 @@ bool finish(iommu::Engine& e, iommu::Engine::Completion& token, bool okay) {
     e.submission_mutex().unlock();
     return okay && e.wait(token);
 }
+
+bool allocate_dma(Controller& c, memory::PageAllocation& backing, unsigned first, unsigned pages) {
+    auto& e = *c.engine;
+    backing = memory::allocate_pages(pages);
+    if (!backing.base)
+        return false;
+    for (unsigned page = 0; page < pages; ++page) {
+        memory::Mapping m;
+        if (!memory::query({uintptr_t(backing.base) + page * 4096}, m))
+            return false;
+        iommu::Engine::Completion mapped;
+        if (!e.submission_mutex().lock())
+            return false;
+        if (!finish(e, mapped,
+                    e.map(c.domain, iova(first + page), m.physical.value & ~4095ull, true,
+                          true, &mapped)))
+            return false;
+    }
+    return true;
+}
+
+// Called only after Disable Slot completes, before any backing is recycled.
+bool release_slot_dma(Controller& c, Controller::Device& d) {
+    auto release = [&](memory::PageAllocation& allocation, unsigned first) {
+        auto& e = *c.engine;
+        for (unsigned i = 0; i < allocation.count; ++i) {
+            iommu::Engine::Completion removed;
+            if (!e.submission_mutex().lock() ||
+                !finish(e, removed, e.unmap(c.domain, iova(first + i), &removed)))
+                return false;
+        }
+        return !allocation.base || memory::free_pages(allocation);
+    };
+    return release(d.extra_bulk_dma, d.page + bulk_offset(d.extra_bulk_dma.count)) &&
+           release(d.hid_dma, d.page + base_pages) && release(d.base_dma, d.page);
+}
+
 }
 
 using namespace detail;
 
 bool retain(size_t index, uint64_t bar, size_t bytes) {
-    if (count == max_controllers || index >= pci::platform_inventory().count || !bar ||
+    if (index >= pci::platform_inventory().count || !bar ||
         bytes < 4096 || bytes > UINT32_MAX || (bytes & (bytes - 1)) ||
         (bar & (bytes - 1)) || bar > UINT64_MAX - bytes)
         return false;
-    for (unsigned i = 0; i < count; ++i)
-        if (controllers[i].index == index || controllers[i].physical == bar)
+    for (auto* c = controllers; c; c = c->next)
+        if (c->index == index || c->physical == bar)
             return false;
-    auto& c = controllers[count++];
+    auto* storage = memory::allocate(sizeof(Controller), alignof(Controller));
+    if (!storage)
+        return false;
+    auto& c = *new (storage) Controller{};
+    *tail = &c;
+    tail = &c.next;
+    c.ordinal = count++;
     c.index = index;
     c.physical = bar;
     c.pages = bytes / 4096;
     return true;
 }
 
-bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, pci::Config config,
-            bool physical) {
-    for (unsigned i = 0; i < count; ++i) {
-        auto& c = controllers[i];
+bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, pci::Config config) {
+    if (!inventory::configure(count))
+        return false;
+    for (auto* current = controllers; current; current = current->next) {
+        auto& c = *current;
+        const unsigned i = c.ordinal;
         const auto& inv = pci::platform_inventory();
         const auto& f = inv.functions[c.index];
         if (c.engine || (f.class_revision >> 8) != 0x0c0330 || !f.capabilities[pci::msi] ||
             f.ambiguous_capabilities)
             return false;
-        // The strict virtual resolver rejects any RMRR anywhere in DMAR. This
-        // physical adapter instead consumes the completed board handoff, then
-        // separately requires that this controller has NO reserved DMA ranges.
-        // The graphics reservation never becomes a USB identity mapping.
-        iommu::ReservedMemory reserved[8];
-        size_t reserved_count = 0;
-        const auto route =
-            physical && acpi::platform().io.dmar.length ? iommu::inspect_intel_route(acpi::platform().io, inv, config, c.index,
-                                                  c.source, reserved, 8, reserved_count)
-                     : iommu::resolve(acpi::platform().io, inv, config, c.index, c.source);
-        if (route != iommu::ScopeError::none || reserved_count) {
-            KLOG(error, "xhci", "route refused controller=%u error=%u reservations=%u", uint64_t(i),
-                 uint64_t(route), uint64_t(reserved_count));
+        // Resolve reservations for this requester, including bridge aliases.
+        // A different device's RMRR does not grant this controller DMA access.
+        const auto& fw = acpi::platform().io;
+        const auto route = iommu::resolve_unreserved(fw, inv, config, c.index, c.source);
+        if (route != iommu::ScopeError::none) {
+            KLOG(error, "xhci", "route refused controller=%u error=%u", uint64_t(i), uint64_t(route));
             return false;
         }
         for (size_t u = 0; u < n; ++u) {
@@ -102,12 +143,6 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
                 c.engine = &engines[u];
             }
         }
-        if (!c.engine || !c.engine->attach(c.domain, c.source) || !c.engine->block(c.domain)) {
-            KLOG(error, "xhci", "domain enrollment refused controller=%u requester=%x", uint64_t(i),
-                 uint64_t(c.source.requester));
-            return false;
-        }
-        const auto& fw = acpi::platform().io;
         const auto* ecam =
             pci::ecam_for_bus(fw.ecam, fw.ecam_count, f.address.segment, f.address.bus);
         uint64_t physical;
@@ -116,12 +151,20 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         c.config = memory::map_device({physical}, 1);
         c.mmio = memory::map_device({c.physical}, c.pages);
         if (!c.config.base || !c.mmio.base || !inspect(io(c).registers, c.capability) ||
-            c.capability.scratchpads > max_scratchpads ||
             !xhci::protocols(io(c).registers, c.capability, c.protocols)) {
             KLOG(error, "xhci", "capability admission refused controller=%u BAR=%x", uint64_t(i),
                  c.physical);
             return false;
         }
+        const unsigned pointer_pages = (c.capability.scratchpads + 511) / 512;
+        const unsigned common = 4 + pointer_pages + c.capability.scratchpads;
+        c.payload_page = ((common + 16) & ~15u) - 1;
+        c.device_page = c.payload_page + storage::BulkOnly::payload_bytes / 4096;
+        const unsigned end_page = 1 + c.device_page + slot_stride * c.capability.slots;
+        if (!c.devices.allocate(c.capability.slots) || !inventory::provision(i, c.capability.slots) ||
+            !c.engine || !c.engine->attach(c.domain, c.source, (end_page + 511) / 512) ||
+            !c.engine->block(c.domain))
+            return false;
         KLOG(info, "xhci", "enrolled controller=%u requester=%x ports=%u scratchpads=%u",
              uint64_t(i), uint64_t(c.source.requester), uint64_t(c.capability.ports),
              uint64_t(c.capability.scratchpads));
@@ -129,12 +172,16 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
     return true;
 }
 
-bool startup_test() {
-    for (unsigned i = 0; i < count; ++i) {
-        auto& c = controllers[i];
-        c.ordinal = i;
+bool startup_test(pci::Config transport, bool (*open_path)(iommu::Engine&, pci::Config, size_t)) {
+    for (auto* current = controllers; current; current = current->next) {
+        auto& c = *current;
+        const unsigned i = c.ordinal;
+        // Keep existing unit numbering on one- and two-controller boots.
+        c.unit_stride = count > 2 ? count : 2;
         c.persistent = TUNIX_USB_BOOT;
         auto& e = *c.engine;
+        if (open_path && !open_path(e, transport, c.index))
+            return false;
         const auto& f = pci::platform_inventory().functions[c.index];
         auto* config = static_cast<volatile uint8_t*>(c.config.base);
         auto* command = reinterpret_cast<volatile uint16_t*>(config + 4);
@@ -145,33 +192,13 @@ bool startup_test() {
             return false;
         if ((*command & 4) || (*msi & 1) || !(*msi & 128))
             return false;
-        c.device_page = 5 + c.capability.scratchpads;
-        unsigned pages = c.device_page + max_slots * device_pages;
-        if (c.persistent) {
-            // The xHCI Normal TRB buffer cannot cross a 64 KiB boundary.
-            c.storage_page = ((pages + 16) & ~15u) - 1;
-            pages = c.storage_page + storage::BulkOnly::payload_bytes / 4096;
-        }
-        c.dma = memory::allocate_pages(pages);
-        if (!c.dma.base)
-            return false;
         iommu::Engine::Completion prepared;
         if (!e.submission_mutex().lock())
             return false;
         if (!finish(e, prepared, e.prepare(c.domain, &prepared)))
             return false;
-        for (unsigned page = 0; page < pages; ++page) {
-            memory::Mapping m;
-            if (!memory::query({uintptr_t(c.dma.base) + page * 4096}, m))
-                return false;
-            iommu::Engine::Completion mapped;
-            if (!e.submission_mutex().lock())
-                return false;
-            if (!finish(e, mapped,
-                        e.map(c.domain, 0x1000 + page * 4096, m.physical.value & ~4095ull, true,
-                              true, &mapped)))
-                return false;
-        }
+        if (!allocate_dma(c, c.dma, 0, c.device_page))
+            return false;
         auto* bytes = static_cast<uint8_t*>(c.dma.base);
         if (!c.commands.initialize(reinterpret_cast<Trb*>(bytes + 4096), 0x2000, 256) ||
             !c.events.initialize(reinterpret_cast<Trb*>(bytes + 8192), 0x3000, 256))
@@ -184,13 +211,13 @@ bool startup_test() {
             dcbaa[0] = 0x5000;
             auto* scratch = reinterpret_cast<uint64_t*>(bytes + 16384);
             for (unsigned p = 0; p < c.capability.scratchpads; ++p)
-                scratch[p] = 0x6000 + p * 4096;
+                scratch[p] = iova(4 + (c.capability.scratchpads + 511) / 512 + p);
         }
         if (!irq::create_message(c.message, interrupt, &c))
             return false;
-        // This explicit native diagnostic has no userspace grants. Reserve the
-        // final two message slots for its boot-long kernel-owned controllers.
-        const unsigned message_slot = 62 + i;
+        unsigned message_slot;
+        if (!e.reserve_message_slot(c.source.requester, message_slot))
+            return false;
         iommu::Engine::Completion routed;
         if (!e.submission_mutex().lock())
             return false;
@@ -206,7 +233,7 @@ bool startup_test() {
         asm volatile("sfence" ::: "memory");
         if (!start(io(c), c.capability,
                    {0x1000, 0x2000, 0x3000, 0x4000, 256,
-                    uint8_t(c.capability.slots < 8 ? c.capability.slots : 8)},
+                    uint8_t(c.capability.slots)},
                    c.transition, {&c, [](void* p) {
                                       auto& c = *static_cast<Controller*>(p);
                                       const auto& f = pci::platform_inventory().functions[c.index];
@@ -256,8 +283,12 @@ bool startup_test() {
                 break;
             thread::sleep_until(clock::now() + 100000);
         } while (clock::now() < deadline);
-        if (!completed || !__atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE))
+        if (!completed || !__atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE)) {
+            KLOG(error, "xhci", "command timed out: completed=%u interrupts=%u USBSTS=%x",
+                 uint64_t(completed), uint64_t(__atomic_load_n(&c.interrupts, __ATOMIC_ACQUIRE)),
+                 uint64_t(read(c, c.capability.operation + 4)));
             return false;
+        }
         KLOG(info, "xhci", "controller=%u command completion and remapped IRQ passed ports=%u",
              uint64_t(i), uint64_t(c.capability.ports));
         if (!inventory::controller(c.ordinal, false) || !enumerate(c) ||

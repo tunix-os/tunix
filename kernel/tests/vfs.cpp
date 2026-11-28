@@ -105,6 +105,31 @@ void namespace_self_test() {
     require(fd >= 0);
     File* held = nullptr;
     require(!get(*files, fd, TU_RIGHT_READ, held));
+    // Cross the inline reservation and descriptor table leaf boundaries.
+    constexpr unsigned batch = initial_descriptors + 3;
+    Reservation reservation;
+    require(reserve_descriptors(*files, TU_OPEN_MAX + 1, reservation) == -TU_EMFILE);
+    require(!reservation.count);
+    require(!reserve_descriptors(*files, batch, reservation));
+    for (unsigned i = 0; i < batch; ++i) {
+        File* reserved = nullptr;
+        require(reservation.slots()[i] == fd + 1 + i);
+        require(get(*files, reservation.slots()[i], 0, reserved) == -TU_EBADF);
+    }
+    cancel_descriptors(*files, reservation);
+    require(!reservation.count);
+    require(!reserve_descriptors(*files, batch, reservation));
+    Descriptor entries[batch]{};
+    for (auto& descriptor : entries)
+        descriptor = {held, TU_RIGHT_READ, true};
+    require(commit_descriptors(*files, reservation, entries) && !reservation.count);
+    for (unsigned i = 0; i < batch; ++i) {
+        File* committed = nullptr;
+        require(!get(*files, fd + 1 + i, TU_RIGHT_READ, committed) && committed == held);
+        put(committed);
+        require(!close(*files, fd + 1 + i));
+    }
+    console::write("vfs: variable descriptor reservation, rollback and commit passed\n");
     auto* published = tree->child;
     {
         LockedIrq guard(tree->lock);

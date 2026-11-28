@@ -1,5 +1,7 @@
 #include <kernel/amd_iommu_control.hpp>
 #include <kernel/iommu.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/console.hpp>
@@ -23,7 +25,7 @@ void publish(void* pointer, size_t bytes) {
 }
 
 uint64_t allocate(size_t count = 1) {
-    const auto physical = memory::pages.allocate(count, 1, 0, 1ull << 39);
+    const auto physical = memory::pages.allocate(count, 1, 0, Engine::dma_physical_end);
     if (!physical) {
         return 0;
     }
@@ -159,13 +161,34 @@ bool Engine::wait(Completion& token) {
     return fail();
 }
 
-bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
+bool Engine::initialize_all(Engine* engines, TakeoverPlan& plan) {
+    for (size_t i = 0; i < plan.count(); ++i)
+        if (!engines[i].prepare(plan, i))
+            return false;
+    // All DRHD invalidation queues must be running before any root switch.
+    // Install every root before enabling DMA translation on the first unit.
+    for (size_t i = 0; i < plan.count(); ++i)
+        if (engines[i].vendor() == Vendor::intel && !engines[i].install_intel_root())
+            return false;
+    for (size_t i = 0; i < plan.count(); ++i)
+        if (engines[i].vendor() == Vendor::intel && !engines[i].enable_intel_translation())
+            return false;
+    return true;
+}
+
+bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
     Scope scope;
     if (registers_.base || !plan.consume(unit, scope) || !scope.registers ||
         (scope.vendor == Vendor::intel && !scope.register_pages) ||
         (scope.vendor == Vendor::amd && scope.register_pages != 4)) {
         return false;
     }
+    domain_capacity_ = plan.unit(unit)->requesters;
+    auto* storage = memory::allocate_zeroed(domain_capacity_, sizeof(InterruptSource),
+                                            alignof(InterruptSource));
+    if (!storage)
+        return false;
+    endpoints_ = new (storage) InterruptSource[domain_capacity_]{};
     scope_ = scope;
     takeover_ = &plan;
     unit_ = unit;
@@ -182,9 +205,14 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
     }
     if (intel) {
         capability_ = read64(8);
+        // CAP.ND encodes the supported domain-ID width in two-bit steps.
+        const unsigned nd = capability_ & 7;
+        if (nd > 6)
+            return fail();
+        domain_id_limit_ = 1u << (4 + 2 * nd);
         const auto extended = read64(0x10);
         const unsigned fault_end =
-            ((capability_ >> 24) & 1023) * 16 + (((capability_ >> 40) & 255) + 1) * 16;
+            ((capability_ >> 24) & 1023) * 16 + fault_record_capacity() * 16;
         // Legacy 39/48-bit second-stage tables and queued invalidation with both
         // read/write drains. Reject unsupported hardware before publication.
         intel_aw_ = capability_ & (1 << 10) ? 2 : capability_ & (1 << 9) ? 1 : 0;
@@ -209,7 +237,7 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
                     return false;
                 page = {physical, words(physical)};
                 return true;
-            }}, dma->ranges, dma->count, intel_aw_ + 2))
+            }}, dma->ranges.data, dma->count, intel_aw_ + 2))
             return fail();
         const auto bus = dma->requester >> 8;
         contexts_[bus] = allocate();
@@ -230,28 +258,43 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
     }
     if (intel) {
         write32(0x38, 1u << 31); // Fault interrupt masked; D3 polls bounded records.
-        write64(0x20, directory_);
-        write32(0x18, 1u << 30);
-        if (!wait32(0x1c, 1u << 30, 1u << 30)) {
-            return false;
-        }
-        write64(0x90, queue_); // 128-bit descriptors, 256 entries.
+        // Linux init_dmars enables queued invalidation before installing
+        // RTADDR. Preserve QIE in every subsequent GCMD write.
+        constexpr uint32_t qie = 1u << 26;
+        write64(0x90, queue_);
         write64(0x88, 0);
-        write32(0x18, 1u << 26);
-        if (!wait32(0x1c, 1u << 26, 1u << 26) || !command(0x11, 0) || !command(0xd2, 0) ||
-            !complete()) {
-            return false;
-        }
-        write32(0x18, (1u << 31) | (1u << 26));
-        if (!wait32(0x1c, 1u << 31, 1u << 31)) {
-            return false;
-        }
+        write32(0x18, qie);
+        return wait32(0x1c, qie, qie);
     } else {
         auto* dt = words(directory_);
         for (size_t i = 0; i < 65536; ++i) {
             dt[i * 4] = blocked_ | amd_rw | (3 << 9) | 3; // Empty paging root: reject all DMA.
         }
+        // IVHD special-device flags belong to the interrupt source DTE.
+        // Install them before enabling translation, including system-management
+        // bits in word one. The blocked root already has IW (AMD erratum 63).
+        const auto& platform = acpi::platform();
+        for (size_t i = 0; plan.has_special_sources() && i < platform.io_apic_count; ++i) {
+            uint16_t rid;
+            uint8_t flags;
+            const auto id = platform.io_apics[i].id;
+            const auto status = inspect_ioapic(platform.io, scope, id, rid, flags);
+            if (status == ScopeError::absent)
+                continue;
+            if (status != ScopeError::none || !plan.accepts_ioapic(scope, id, rid, flags))
+                return fail();
+            dt[rid * 4 + 1] |= uint64_t((flags >> 4) & 3) << 40;
+            dt[rid * 4 + 2] |= uint64_t(flags & 0xc7) << 56;
+        }
         publish(dt, 512 * 4096);
+        // Follow Linux iommu_init_flags / early_enable_iommu: apply the
+        // firmware transaction attributes, select coherent walks and a
+        // one-second invalidation timeout before publishing ring addresses.
+        const uint64_t flags = scope.ivhd_flags;
+        const uint64_t modes = (amd_modes & ~0xfe2ull) | ((flags & 1) << 1) |
+                               ((flags & 6) << 7) | ((flags & 8) << 8) |
+                               (1ull << 10) | (4ull << 5);
+        write64(0x18, modes);
         write64(0x00, directory_ | 511);
         write64(0x08, queue_ | (8ull << 56));
         write64(0x10, events_ | (8ull << 56));
@@ -261,29 +304,72 @@ bool Engine::initialize(TakeoverPlan& plan, size_t unit) {
         write64(0x2008, 0);
         write64(0x2010, 0);
         write64(0x2018, 0);
-        write64(0x18, amd_modes | 1 | (1 << 2) | (1 << 12));
+        write64(0x18, modes | (1 << 2) | (1 << 12));
+        write64(0x18, modes | 1 | (1 << 2) | (1 << 12));
         if (!wait32(0x2020, (1 << 3) | (1 << 4), (1 << 3) | (1 << 4))) {
             return false;
         }
         // Populate no bypass entries. Invalidate the complete finite requester
         // space before any bus master is enabled, in bounded queue batches.
-        for (uint32_t requester = 0; requester < 65536; ++requester) {
-            if (!command((2ull << 60) | requester, 0) ||
-                ((requester & 127) == 127 && !complete())) {
+        if (read64(0x30) & (1ull << 6)) {
+            if (!command(8ull << 60, 0) || !complete())
                 return false;
-            }
+        } else {
+            // Linux amd_iommu_flush_all_caches orders three distinct sweeps.
+            // Requester invalidation alone leaves interrupt and domain caches.
+            // Drain each batch before the 256-descriptor command ring fills.
+            const auto sweep = [this](uint64_t opcode, bool domain) {
+                for (uint64_t id = 0; id < 65536; ++id) {
+                    if (!command((opcode << 60) | (domain ? id << 32 : id),
+                                 domain ? 0x7ffffffffffff003ull : 0) ||
+                        ((id & 127) == 127 && !complete()))
+                        return false;
+                }
+                return true;
+            };
+            if (!sweep(2, false) || !sweep(5, false) || !sweep(3, true))
+                return false;
         }
     }
-    if (intel) {
-        console::printf("iommu: VT-d registers=%x GSTS=%x RTADDR=%x preserved=%u requester=%x\n",
-                        scope_.registers, uint64_t(read32(0x1c)), read64(0x20),
-                        uint64_t(preserved_requester_), uint64_t(preserved_id_));
-        console::printf("iommu: VT-d second-stage address width=%u levels=%u\n",
-                        intel_aw_ == 2 ? 48u : 39u, intel_aw_ + 2);
-    }
     ready_ = true;
-    console::printf("iommu: %s blocked default; queued completion verified\n",
-                    intel ? "VT-d" : "AMD-Vi");
+    console::write("iommu: AMD-Vi blocked default; queued completion verified\n");
+    return true;
+}
+
+bool Engine::flush_intel_write_buffer() {
+    constexpr uint32_t qie = 1u << 26, wbf = 1u << 27;
+    if (!(capability_ & (1u << 4)))
+        return true;
+    write32(0x18, qie | wbf);
+    return wait32(0x1c, wbf, 0);
+}
+
+bool Engine::install_intel_root() {
+    constexpr uint32_t qie = 1u << 26, srtp = 1u << 30;
+    if (!flush_intel_write_buffer())
+        return false;
+    write64(0x20, directory_);
+    write32(0x18, qie | srtp);
+    if (!wait32(0x1c, srtp, srtp))
+        return false;
+    // Enhanced SRTP invalidates translation caches as part of the switch.
+    return (capability_ & (1ull << 63)) || (command(0x11, 0) && command(0xd2, 0) && complete());
+}
+
+bool Engine::enable_intel_translation() {
+    constexpr uint32_t te = 1u << 31, qie = 1u << 26;
+    if (!flush_intel_write_buffer())
+        return false;
+    write32(0x18, te | qie);
+    if (!wait32(0x1c, te, te))
+        return false;
+    console::printf("iommu: VT-d registers=%x GSTS=%x RTADDR=%x preserved=%u requester=%x\n",
+                    scope_.registers, uint64_t(read32(0x1c)), read64(0x20),
+                    uint64_t(preserved_requester_), uint64_t(preserved_id_));
+    console::printf("iommu: VT-d second-stage address width=%u levels=%u\n",
+                    intel_aw_ == 2 ? 48u : 39u, intel_aw_ + 2);
+    ready_ = true;
+    console::write("iommu: VT-d blocked default; queued completion verified\n");
     return true;
 }
 
@@ -299,32 +385,27 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
 
 bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
     if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
-        domain.id || !leaf_pages || leaf_pages > 8 || domain_count_ == 8 ||
+        domain.id || !leaf_pages || uint64_t(leaf_pages) > (1ull << ((scope_.vendor == Vendor::intel && intel_aw_ == 2) ? 27 : 18)) || domain_count_ == domain_capacity_ ||
+        !next_domain_ || next_domain_ >= domain_id_limit_ ||
         (preserved_requester_ && requester == preserved_id_)) {
         return false;
     }
     for (size_t i = 0; i < domain_count_; ++i) {
-        if (requesters_[i] == requester) {
+        if (endpoints_[i].requester == requester) {
             return false; // Aliased functions cannot acquire separate domains.
         }
     }
     const bool intel = scope_.vendor == Vendor::intel;
-    const unsigned pages = 2 + leaf_pages + unsigned(intel && intel_aw_ == 2);
-    const auto tables = allocate(pages);
-    if (!tables) {
+    if (!intel && check_amd_endpoint(acpi::platform().io.ivrs, scope_, requester) != ScopeError::none) {
+        console::printf("iommu: cannot isolate PCI requester=%x from IVRS special source\n",
+                        uint64_t(requester));
         return false;
     }
+    const auto tables = allocate();
+    if (!tables)
+        return false;
     domain = {tables, next_domain_++, requester, false, leaf_pages};
-    requesters_[domain_count_++] = requester;
-    auto* root = words(tables);
-    root[0] = (tables + 4096) | (intel ? 3 : amd_rw | (2 << 9) | 1);
-    for (unsigned i = 0; i < leaf_pages; ++i)
-        root[512 + i] = (tables + (2 + i) * 4096) | (intel ? 3 : amd_rw | (1 << 9) | 1);
-    // A fourth-level Intel root follows the entire bounded leaf array; default
-    // one-leaf domains preserve the original layout and 2-MiB authority ceiling.
-    if (intel && intel_aw_ == 2)
-        root[(2 + leaf_pages) * 512] = tables | 3;
-    publish(root, pages * 4096);
+    endpoints_[domain_count_++].requester = requester;
     if (intel) {
         const auto bus = requester >> 8;
         if (!contexts_[bus]) {
@@ -342,6 +423,8 @@ bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
         publish(context, 16);
     } else {
         auto* entry = words(directory_) + requester * 4;
+        if (entry[1] || entry[2])
+            return fail(); // Never assign a firmware special source as an endpoint.
         entry[1] = domain.id;
         entry[0] = tables | amd_rw | (3 << 9) | 3;
         publish(entry, 32);
@@ -356,10 +439,7 @@ bool Engine::prepare(Domain& domain, Completion* completion) {
         (intel && !contexts_[domain.requester >> 8])) {
         return false;
     }
-    auto* leaves = words(domain.tables + 8192);
-    for (unsigned i = 0; i < domain.leaf_pages * 512; ++i)
-        leaves[i] = 0;
-    publish(leaves, domain.leaf_pages * 4096);
+    clear_translations(domain.tables, intel && intel_aw_ == 2 ? 4 : 3);
     if (!invalidate(domain, completion)) {
         return false;
     }
@@ -448,14 +528,46 @@ bool Engine::fault_pending() const {
     return (read64(0x2020) & 1) || read64(0x2018) != __atomic_load_n(&event_head_, __ATOMIC_ACQUIRE);
 }
 
+// Only the owning domain's submission path edits these tables. Retain
+// intermediate pages across resets; hardware may cache their addresses.
+uint64_t* Engine::translation_entry(Domain& domain, uint64_t iova, bool create) {
+    const bool intel = scope_.vendor == Vendor::intel;
+    auto table = domain.tables;
+    constexpr uint64_t address_mask = 0x000ffffffffff000ull;
+    for (unsigned level = intel && intel_aw_ == 2 ? 4 : 3; level > 1; --level) {
+        auto* parent = words(table) + ((iova >> (12 + 9 * (level - 1))) & 511);
+        if (!*parent) {
+            if (!create || !(table = allocate()))
+                return nullptr;
+            *parent = table | (intel ? 3 : amd_rw | ((level - 1) << 9) | 1);
+            publish(parent, 8);
+        } else {
+            table = *parent & address_mask;
+        }
+    }
+    return words(table) + ((iova >> 12) & 511);
+}
+
+void Engine::clear_translations(uint64_t table, unsigned level) {
+    auto* entries = words(table);
+    for (unsigned i = 0; i < 512; ++i) {
+        if (level == 1)
+            entries[i] = 0;
+        else if (entries[i])
+            clear_translations(entries[i] & 0x000ffffffffff000ull, level - 1);
+    }
+    if (level == 1)
+        publish(entries, 4096);
+}
+
 bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bool write,
                  Completion* completion) {
-    if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (1ull << 39) ||
+    if (!healthy() || !domain.attached || !domain.id || !physical || physical >= (Engine::dma_physical_end) ||
         !iova || iova >= domain.arena_bytes() || ((iova | physical) & 4095) || (!read && !write)) {
         return false;
     }
-    auto* entry = words(domain.tables + 8192) + iova / 4096;
-    if (*entry) {
+    auto* entry = translation_entry(domain, iova, true);
+    if (!entry || *entry) {
         return false;
     }
     const auto permissions = uint64_t(read) | (uint64_t(write) << 1);
@@ -468,8 +580,8 @@ bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
     if (!healthy() || !domain.attached || !iova || iova >= domain.arena_bytes() || (iova & 4095)) {
         return false;
     }
-    auto* entry = words(domain.tables + 8192) + iova / 4096;
-    if (!*entry) {
+    auto* entry = translation_entry(domain, iova, false);
+    if (!entry || !*entry) {
         return false;
     }
     *entry = 0;
@@ -494,6 +606,12 @@ bool Engine::block(Domain& domain, Completion* completion) {
     return invalidate(domain, completion);
 }
 
+size_t Engine::fault_record_capacity() const {
+    // The AMD event ring is one 4-KiB page of 16-byte entries; one entry
+    // distinguishes a full ring from an empty one.
+    return scope_.vendor == Vendor::intel ? ((capability_ >> 40) & 255) + 1 : 4096 / 16 - 1;
+}
+
 bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflow) {
     count = 0;
     if (overflow) {
@@ -514,21 +632,15 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflo
         if (overflow) {
             *overflow = status & 1;
         }
-        const unsigned records = ((capability_ >> 40) & 255) + 1;
+        const unsigned records = fault_record_capacity();
         const unsigned base = ((capability_ >> 24) & 1023) * 16;
         for (unsigned i = 0; i < records; ++i) {
             const auto high = read64(base + i * 16 + 8);
             if (!(high & (1ull << 63))) {
                 continue;
             }
-            if (count == capacity) {
-                if (!overflow) {
-                    return fail();
-                }
-                *overflow = true;
-                write64(base + i * 16 + 8, 1ull << 63);
-                continue;
-            }
+            if (count == capacity)
+                break; // Keep the valid bit set until the owner copies the record.
             output[count++] = {read64(base + i * 16) & ~4095ull, static_cast<uint16_t>(high),
                                static_cast<uint16_t>((high >> 32) & 255), !(high & (1ull << 62))};
             write64(base + i * 16 + 8, 1ull << 63);
@@ -573,18 +685,26 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflo
 
 namespace kernel::iommu {
 namespace {
-constexpr unsigned vectors_per_cpu = 2 * (0xe0 - 0x30);
-
-uint64_t interrupt_low(uint32_t destination, uint8_t vector, bool level) {
-    // Compatibility destination encoding in IRTE (IRTA.EIME=0).
-    return (uint64_t(destination) << 40) | (uint64_t(vector) << 16) | (level ? 1 << 4 : 0) | 1;
+uint64_t interrupt_low(uint32_t destination, uint8_t vector, bool level, bool extended) {
+    return (uint64_t(destination) << (extended ? 32 : 40)) | (uint64_t(vector) << 16) | (level ? 1 << 4 : 0) | 1;
 }
 }
 
-bool Engine::enable_interrupts(const uint16_t* sources, size_t count) {
-    if (!healthy() || interrupts_ || count > acpi::Platform::max_io_apics ||
-        (count && !sources) || (scope_.vendor == Vendor::intel && count > 1)) {
+bool Engine::supports_extended_interrupts() const {
+    return healthy() && scope_.vendor == Vendor::intel && (read64(0x10) & (1u << 4));
+}
+
+bool Engine::enable_interrupts(const IoApicSource* sources, size_t count, bool extended) {
+    if (extended && !supports_extended_interrupts())
         return false;
+    extended_interrupts_ = extended;
+    if (!healthy() || interrupts_ || ioapics_ || (count && !sources)) {
+        return false;
+    }
+    if (count) {
+        ioapics_ = static_cast<InterruptSource*>(memory::allocate_zeroed(count, sizeof(InterruptSource)));
+        if (!ioapics_)
+            return false;
     }
     if (scope_.vendor == Vendor::amd) {
         // IV=1 and IntCtl=abort for every unassigned source. DMA blocking and
@@ -595,26 +715,26 @@ bool Engine::enable_interrupts(const uint16_t* sources, size_t count) {
         }
         auto* dt = words(directory_);
         for (unsigned i = 0; i < 65536; ++i) {
-            dt[i * 4 + 2] = 1;
+            dt[i * 4 + 2] |= 1;
         }
         for (size_t i = 0; i < domain_count_; ++i) {
-            amd_interrupts_[i] = allocate();
-            if (!amd_interrupts_[i]) {
+            endpoints_[i].table = allocate();
+            if (!endpoints_[i].table) {
                 return fail();
             }
-            dt[requesters_[i] * 4 + 2] = amd_interrupts_[i] | (2ull << 60) | (6 << 1) | 1;
+            dt[endpoints_[i].requester * 4 + 2] = endpoints_[i].table | (2ull << 60) | (amd_table_order << 1) | 1;
         }
         // Pins are local to a controller. Two controllers may both use pin 9
         // without sharing an IRTE. Never alias a PCI message bank either.
         for (size_t i = 0; i < count; ++i) {
-            auto& dte = dt[sources[i] * 4 + 2];
-            if (dte != 1)
+            auto& dte = dt[sources[i].requester * 4 + 2];
+            if ((dte & ~(0xc7ull << 56)) != 1)
                 return fail();
             const auto table = i ? allocate() : interrupts_;
             if (!table)
                 return fail();
-            ioapics_[i] = {table, sources[i]};
-            dte = table | (2ull << 60) | (8 << 1) | 1;
+            ioapics_[i] = {table, sources[i].requester, 0, 0, sources[i].pins};
+            dte |= table | (2ull << 60) | (8 << 1);
         }
         ioapic_count_ = count;
         publish(dt, 512 * 4096);
@@ -642,36 +762,23 @@ bool Engine::enable_interrupts(const uint16_t* sources, size_t count) {
     if (!(read64(0x10) & 8)) {
         return false;
     }
-    const auto cpus = count ? smp::online_count() : 0;
-    ioapic_count_ = count;
-    if (count)
-        ioapics_[0].requester = sources[0];
-    message_base_ = cpus * vectors_per_cpu;
-    unsigned entries = 256, size = 7;
-    while (entries < message_base_ + 64) {
-        entries *= 2;
-        ++size;
+    // Reserve one stable handle per hardware pin. Destination and vector are
+    // published only while the source is masked, before committing redirection.
+    for (size_t i = 0; i < count; ++i) {
+        if (!sources[i].pins || sources[i].pins > intel_table_entries - message_base_)
+            return false;
+        ioapics_[i] = {0, sources[i].requester, 0, message_base_, sources[i].pins};
+        message_base_ += sources[i].pins;
     }
+    ioapic_count_ = count;
+    constexpr unsigned entries = intel_table_entries, size = 15;
     interrupts_ = allocate(entries / 256);
     if (!interrupts_) {
         return false;
     }
     auto* table = words(interrupts_);
-    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-        const auto destination = x86::cpu_at({cpu}).apic_id.value;
-        if (destination > 255) {
-            return false;
-        }
-        for (unsigned level = 0; level < 2; ++level) {
-            for (unsigned vector = 0x30; vector < 0xe0; ++vector) {
-                const auto index = cpu * vectors_per_cpu + level * 176 + vector - 0x30;
-                table[index * 2 + 1] = sources[0] | (1 << 18); // SVT=SID, SQ=all bits.
-                table[index * 2] = interrupt_low(destination, vector, level);
-            }
-        }
-    }
     publish(table, entries * 16);
-    write64(0xb8, interrupts_ | size);
+    write64(0xb8, interrupts_ | size | (extended ? 1u << 11 : 0));
     constexpr uint32_t active = (1u << 31) | (1u << 26);
     write32(0x18, active | (1u << 24));
     if (!wait32(0x1c, 1u << 24, 1u << 24) || !command(4, 0) || !complete()) {
@@ -688,27 +795,33 @@ bool Engine::enable_interrupts(const uint16_t* sources, size_t count) {
     return true;
 }
 
-bool Engine::ioapic_entry(uint32_t destination, uint8_t vector, bool level, uint64_t& entry) const {
-    if (scope_.vendor != Vendor::intel || !healthy() || !interrupt_ready_ || !ioapic_count_ ||
-        vector < 0x30 || vector >= 0xe0) {
+bool Engine::reserve_message_slot(uint16_t requester, unsigned& slot) {
+    if (!interrupt_remapping_active() || !takeover_ || !takeover_->covers(unit_, requester))
+        return false;
+    if (scope_.vendor == Vendor::amd) {
+        for (size_t i = 0; i < domain_count_; ++i) {
+            auto& endpoint = endpoints_[i];
+            if (endpoint.requester == requester && endpoint.table &&
+                endpoint.next_slot < (1u << amd_table_order)) {
+                slot = endpoint.next_slot++;
+                return true;
+            }
+        }
         return false;
     }
-    for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
-        if (x86::cpu_at({cpu}).apic_id.value == destination) {
-            const auto index = cpu * vectors_per_cpu + unsigned(level) * 176 + vector - 0x30;
-            // Remappable IOAPIC RTE: format bit 48, index[14:0] at 63:49.
-            entry = (uint64_t(index) << 49) | (1ull << 48);
-            return true;
-        }
-    }
-    return false;
+    if (!message_address(next_message_slot_))
+        return false;
+    slot = next_message_slot_++;
+    return true;
 }
 
 uint32_t Engine::message_address(unsigned slot) const {
-    if (!healthy() || !interrupt_ready_ || slot >= 64) {
+    if (!healthy() || !interrupt_ready_ || slot >= (scope_.vendor == Vendor::amd ? (1u << amd_table_order) : intel_table_entries - message_base_)) {
         return 0;
     }
-    return scope_.vendor == Vendor::amd ? 0xfee00000u : 0xfee00018u | ((message_base_ + slot) << 5);
+    const auto index = message_base_ + slot;
+    return scope_.vendor == Vendor::amd ? 0xfee00000u :
+           0xfee00018u | ((index & 0x7fff) << 5) | ((index & 0x8000) >> 13);
 }
 
 uint16_t Engine::message_data(unsigned slot) const {
@@ -718,17 +831,32 @@ uint16_t Engine::message_data(unsigned slot) const {
 bool Engine::prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination, uint8_t vector, bool level,
                             irq::PreparedRoute& result) {
     result = {};
-    if (scope_.vendor == Vendor::intel) {
-        if (!ioapic_count_ || source != ioapics_[0].requester ||
-            !ioapic_entry(destination, vector, level, result.entry)) {
-            return false;
-        }
-        result.entry |= vector;
-        return true;
-    }
     size_t i = 0;
     while (i < ioapic_count_ && ioapics_[i].requester != source)
         ++i;
+    if (i == ioapic_count_ || pin >= ioapics_[i].pins)
+        return false;
+    if (scope_.vendor == Vendor::intel) {
+        if (!interrupt_remapping_active() || (!extended_interrupts_ && destination > 255) ||
+            vector < 0x30 || vector >= 0xe0 || !submission_.lock())
+            return false;
+        const auto index = ioapics_[i].first_pin_entry + pin;
+        auto* entry = words(interrupts_) + index * 2;
+        Completion token;
+        bool okay = admission(2) == QueueSpace::ready;
+        if (okay) {
+            entry[1] = source | (1u << 18); // Full requester-ID match.
+            entry[0] = interrupt_low(destination, vector, level, extended_interrupts_);
+            publish(entry, 16);
+            okay = command(4, 0) && complete(&token);
+        }
+        submission_.unlock();
+        if (!okay || !wait(token))
+            return false;
+        result.entry = (uint64_t(index & 0x7fff) << 49) | (1ull << 48) |
+                       ((index & 0x8000) >> 4) | vector;
+        return true;
+    }
     if (!healthy() || !interrupt_ready_ || i == ioapic_count_ || pin >= 256 || destination > 255 ||
         vector < 0x30 || vector >= 0xe0 || !submission_.lock()) {
         return false;
@@ -752,22 +880,21 @@ bool Engine::prepare_ioapic(uint16_t source, unsigned pin, uint32_t destination,
 bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, uint8_t vector,
                        Completion* completion) {
     if (!message_address(slot) || !takeover_ || !takeover_->covers(unit_, requester) ||
-        destination > 255 || vector < 0x30 || vector >= 0xe0) {
+        (!extended_interrupts_ && destination > 255) || vector < 0x30 || vector >= 0xe0) {
         return false;
     }
     if (scope_.vendor == Vendor::amd) {
         size_t i = 0;
-        while (i < domain_count_ && requesters_[i] != requester) {
+        while (i < domain_count_ && endpoints_[i].requester != requester) {
             ++i;
         }
-        if (i == domain_count_ || !amd_interrupts_[i]) {
+        if (i == domain_count_ || !endpoints_[i].table) {
             return false;
         }
-        auto* entry = reinterpret_cast<uint32_t*>(words(amd_interrupts_[i])) + slot;
+        auto* entry = reinterpret_cast<uint32_t*>(words(endpoints_[i].table)) + slot;
         if (*entry & 1) {
             return false;
         }
-        message_entries_[slot] = amd_interrupts_[i] + slot * 4;
         *entry = 1 | (destination << 8) | (uint32_t(vector) << 16);
         publish(entry, 4);
         return command((5ull << 60) | requester, 0) && complete(completion);
@@ -777,7 +904,7 @@ bool Engine::interrupt(unsigned slot, uint16_t requester, uint32_t destination, 
         return false;
     }
     entry[1] = requester | (1 << 18);
-    entry[0] = interrupt_low(destination, vector, false);
+    entry[0] = interrupt_low(destination, vector, false, extended_interrupts_);
     publish(entry, 16);
     return command(4, 0) && complete(completion);
 }
@@ -790,25 +917,26 @@ bool Engine::invalidate_interrupts(uint16_t requester, Completion* completion) {
            complete(completion);
 }
 
-bool Engine::remove_interrupt(unsigned slot, Completion* completion) {
-    if (!message_address(slot)) {
+bool Engine::remove_interrupt(unsigned slot, uint16_t requester, Completion* completion) {
+    if (!message_address(slot) || !takeover_ || !takeover_->covers(unit_, requester)) {
         return false;
     }
     if (scope_.vendor == Vendor::amd) {
-        if (!message_entries_[slot]) {
-            return false;
-        }
-        auto* entry = static_cast<uint32_t*>(memory::physical_pointer({message_entries_[slot]}));
-        *entry = 0;
-        publish(entry, 4);
         for (size_t i = 0; i < domain_count_; ++i) {
-            if ((message_entries_[slot] & ~4095ull) == amd_interrupts_[i]) {
-                return command((5ull << 60) | requesters_[i], 0) && complete(completion);
-            }
+            if (endpoints_[i].requester != requester || !endpoints_[i].table)
+                continue;
+            auto* entry = reinterpret_cast<uint32_t*>(words(endpoints_[i].table)) + slot;
+            if (!(*entry & 1))
+                return false;
+            *entry = 0;
+            publish(entry, 4);
+            return command((5ull << 60) | requester, 0) && complete(completion);
         }
-        return fail();
+        return false;
     }
     auto* entry = words(interrupts_) + (message_base_ + slot) * 2;
+    if (!(entry[0] & 1) || uint16_t(entry[1]) != requester)
+        return false;
     entry[0] = 0;
     publish(entry, 16);
     return command(4, 0) && complete(completion);

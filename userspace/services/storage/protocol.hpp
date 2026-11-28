@@ -30,7 +30,7 @@ inline bool valid(const tunix_storage_service_request& r, uint64_t next, unsigne
                     return false;
             return true;
         }
-        if (descriptors || !r.device || r.partition > TUNIX_STORAGE_PARTITIONS ||
+        if (descriptors || !r.device ||
             r.kind < TU_STORAGE_BROKER_DATA || r.kind > TU_STORAGE_BROKER_LAYOUT_READ)
             return false;
         if (r.kind == TU_STORAGE_BROKER_DATA)

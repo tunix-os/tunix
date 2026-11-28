@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <unistd.h>
 using namespace network::configuration;
 
 static Interfaces parse(const char* text) {
@@ -14,13 +15,12 @@ static Interfaces parse(const char* text) {
 }
 
 static void reject(const char* text, Error expected) {
-    Interfaces result{};
-    result.count = 42;
+    auto result = parse("iface prior inet dhcp\n");
     Diagnostic diagnostic{};
     assert(!parse_interfaces(text, strlen(text), result, diagnostic));
     if (diagnostic.error != expected)
         fprintf(stderr, "unexpected error %u for %s\n", unsigned(diagnostic.error), text);
-    assert(diagnostic.error == expected && diagnostic.line && result.count == 42);
+    assert(diagnostic.error == expected && diagnostic.line && result.count == 1 && !strcmp(result.entries[0].name, "prior"));
 }
 
 int main() {
@@ -45,8 +45,11 @@ int main() {
     for (unsigned n = 1; n <= 8; ++n)
         aliases += "address 10.0.0." + std::to_string(n) + "/24\n";
     assert(parse(aliases.c_str()).entries[0].address_count == 8);
-    aliases += "address 10.0.0.9/24\n";
-    reject(aliases.c_str(), Error::capacity);
+    for (unsigned n = 9; n <= 32; ++n)
+        aliases += "address 10.0.0." + std::to_string(n) + "/24\n";
+    auto expanded = parse(aliases.c_str());
+    assert(expanded.entries[0].address_count == 32 &&
+           expanded.entries[0].addresses[31].address == 0x0a000020);
     reject("iface eth0 inet static\naddress 10.0.0.1\naddress 10.0.0.2/24\n", Error::incomplete);
     assert(parse("").count == 0);
     reject("auto missing\n", Error::incomplete);
@@ -64,6 +67,13 @@ int main() {
     assert(result.entries[0].address6_count == 1 && result.entries[0].addresses6[0].prefix == 64 && result.entries[0].gateway6.link_local());
     result = parse("iface eth0 inet6 static\nnetmask 64\naddress 2001:db8::1\n");
     assert(result.entries[0].addresses6[0].prefix == 64);
+    aliases = "iface eth0 inet6 static\nnetmask 64\naddress 2001:db8::1\n";
+    for (unsigned n = 2; n <= 64; ++n)
+        aliases += "address 2001:db8::" + std::to_string(n) + "/64\n";
+    result = parse(aliases.c_str());
+    assert(result.entries[0].address6_count == 64 &&
+           result.entries[0].addresses6[0].prefix == 64 &&
+           result.entries[0].addresses6[63].address.bytes[15] == 0x64);
     assert(parse("iface eth0 inet6 dhcp-info\n").entries[0].information6);
     reject("iface eth0 inet6 auto\naddress 2001:db8::1\n", Error::incomplete);
     reject("iface eth0 inet6 static\naddress 2001:db8::1/129\n", Error::address);
@@ -92,27 +102,46 @@ int main() {
     reject("iface eth0 inet static\naddress 10.0.0.1/24\ngateway 10.0.0.1\n", Error::incomplete);
     reject("iface bad/name inet static\n", Error::syntax);
     reject("iface abcdefghijklmnop inet static\n", Error::syntax);
-    std::string full;
-    for (unsigned n = 0; n < 16; ++n)
-        full += "iface eth" + std::to_string(n) + " inet static\naddress 10.0.0.1/24\n";
-    assert(parse(full.c_str()).count == 16);
-    full += "iface last inet static\naddress 10.0.0.2/24\n";
-    reject(full.c_str(), Error::capacity);
-    Interfaces output{};
-    output.count = 42;
+    std::string full = "auto";
+    for (unsigned n = 0; n < 256; ++n)
+        full += " eth" + std::to_string(n);
+    full += "\n";
+    for (unsigned n = 0; n < 256; ++n) {
+        const auto name = "eth" + std::to_string(n);
+        full += "iface " + name + " inet dhcp\niface " + name + " inet6 auto\n";
+        full += "# pad past the former file limit while keeping every stanza valid\n";
+    }
+    assert(full.size() > 16384);
+    result = parse(full.c_str());
+    assert(result.count == 512);
+    assert(!strcmp(result.entries[511].name, "eth255") && result.entries[511].automatic);
+
+    char path[] = "/tmp/tunix-interfaces-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0);
+    auto* file = fdopen(fd, "w");
+    assert(file && fwrite(full.data(), 1, full.size(), file) == full.size() && !fclose(file));
+    Diagnostic large_diagnostic;
+    Interfaces from_file;
+    assert(read_interfaces(path, from_file, large_diagnostic) && from_file.count == result.count);
+    assert(!unlink(path));
+    full += "iface eth255 inet dhcp\n";
+    assert(!parse_interfaces(full.data(), full.size(), from_file, large_diagnostic));
+    assert(large_diagnostic.error == Error::duplicate && from_file.count == result.count);
+    auto output = parse("iface prior inet dhcp\n");
     Diagnostic diagnostic{};
     const char nul[] = "iface lo inet loopback\n\0auto lo";
     assert(!parse_interfaces(nul, sizeof(nul) - 1, output, diagnostic));
-    assert(output.count == 42 && diagnostic.error == Error::syntax && diagnostic.line == 2);
-    assert(!parse_interfaces(nullptr, 16385, output, diagnostic) && output.count == 42);
+    assert(output.count == 1 && !strcmp(output.entries[0].name, "prior") && diagnostic.error == Error::syntax && diagnostic.line == 2);
+    assert(!parse_interfaces(nullptr, 16385, output, diagnostic) && output.count == 1 && !strcmp(output.entries[0].name, "prior"));
     // Exercise every truncated prefix: no reads beyond the supplied span, and
     // no output changes on failure, even when truncation leaves a valid file.
     const char sample[] =
         "auto eth0\niface eth0 inet static\naddress 10.0.0.2/24\ngateway 10.0.0.1\n";
     for (size_t n = 0; n < sizeof(sample); ++n) {
-        output.count = 42;
+        output = parse("iface prior inet dhcp\n");
         if (!parse_interfaces(sample, n, output, diagnostic))
-            assert(output.count == 42);
+            assert(output.count == 1 && !strcmp(output.entries[0].name, "prior"));
     }
-    puts("network interfaces: bounded transactional parse and invalid policy rejection passed");
+    puts("network interfaces: growing transactional parse and invalid policy rejection passed");
 }

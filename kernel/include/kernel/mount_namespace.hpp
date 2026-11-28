@@ -4,8 +4,6 @@
 
 namespace kernel::vfs {
 struct MountNamespace;
-constexpr unsigned max_mount_namespaces = 32;
-constexpr unsigned max_retained_mount_views = 2048;
 
 /**
  * Trusted kernel API only. No userspace mount/join authority, propagation policy,
@@ -29,6 +27,7 @@ long namespace_detach(MountNamespace&, const Path& attachment);
 /** Normal user unmount: reject cwd/open/mapped paths in every propagated view.
  * IO preparation is the caller's responsibility and runs before this transaction. */
 long namespace_unmount(MountNamespace&, const Path& attachment, const Path& boundary);
+/// Null rows measure storage; EAGAIN reports the required size if capture outgrows it.
 long namespace_snapshot(MountNamespace&, tunix_mount_record*, unsigned capacity, unsigned& count);
 bool namespace_beneath(MountNamespace&, const Path& boundary, const Path& target);
 long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& result,
@@ -37,11 +36,10 @@ long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& res
 long namespace_path(MountNamespace&, const Path&, char*, size_t);
 
 /**
- * Irrevocable provider retirement: backing forbids submounts. Scratch capacity
- * must cover max_retained_mount_views and is reserved before provider publication.
+ * Irrevocable, allocation-free provider retirement. Backing forbids submounts.
  * Root attachments stay as closed roots; ordinary covers detach from every copy.
  */
-void namespace_retire_backing(Mount&, MountView** scratch);
+void namespace_retire_backing(Mount&);
 bool namespace_has_backing(Mount&);
 /// Trusted lookup of a live backing; returns an owning, unscoped root pin.
 Path namespace_backing(uint64_t filesystem);
@@ -58,12 +56,16 @@ long namespace_propagation(MountNamespace&, const Path&, MountPropagation, const
  * Outputs must start empty. Failure leaves them empty and source state intact.
  * Capture is coherent; a source edit during preparation yields EAGAIN. Detached
  * or foreign root/cwd paths yield EXDEV; paths are never reconstructed by name.
+ * The creating effective UID retains its quota charge until final namespace release.
  */
 long clone_mount_namespace(MountNamespace&, const Path& root, const Path& cwd,
-                           MountNamespace*& result, Path& new_root, Path& new_cwd);
+                           MountNamespace*& result, Path& new_root, Path& new_cwd,
+                           uint32_t creator_uid = 0);
+/// Boot default for the initial user namespace's per-effective-UID limit.
+size_t mount_namespace_uid_default();
 
 struct MountNamespaceUsage {
-    unsigned namespaces, views;
+    size_t namespaces, views;
 };
 
 MountNamespaceUsage mount_namespace_usage(); ///< Quiescent accounting; concurrent fields may differ.
@@ -88,7 +90,7 @@ MountNamespace* acquire_boot_namespace();
 void namespace_read_lock(MountNamespace&, unsigned& token);
 void namespace_read_unlock(MountNamespace&, unsigned token);
 const MountTopology& namespace_topology_locked(MountNamespace&);
-unsigned mount_propagation_groups();
+size_t mount_propagation_groups();
 void mount_namespace_test();
 void mount_propagation_test();
 }

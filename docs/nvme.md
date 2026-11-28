@@ -9,25 +9,27 @@ queue mappings are exposed.
 
 ## Admission and supported devices
 
-The virtual provider admits QEMU's `1b36:0010` conventional NVM controller behind
-an isolated Q35 root port. Configuration and the 16-KiB BAR0 are reserved before
-firmware queues are stopped. The complete singleton group, live catalog path,
-ACS controls and IOMMU coverage must agree. Domains enroll blocked before
-interrupt-remapping initialization, including AMD-Vi requester provisioning.
-The separate exact-board N100 path consumes retained whole-platform authority;
-it does not reinterpret that board's shared group as a singleton. It rejects any
+PCI class 010802 selects the conventional NVMe controller protocol. The virtual
+handoff claims configuration and a bootstrap BAR0 window, masks MSI-X, stops
+firmware queues and sizes the BAR under ownership. The device policy records
+the discovered identity and measured extent. The singleton group, live catalog
+path, ACS controls and remapper coverage must agree before ordinary acquisition.
+Domains enroll blocked before interrupt remapping. The native VT-d path instead
+consumes a retained whole-platform handoff, including shared groups. It rejects any
 reserved DMA range for the storage requester and normally publishes read-only geometry.
 The explicit persistence profile below admits only a verified partition write window.
 Native qualification status is recorded in [the hardware report](n100-hardware.md).
 
 Startup checks the CAP/VS register profile, 4-KiB host pages, conventional NVM
-command set and doorbell bounds. Identify validates queue-entry sizes, transfer
+command set and doorbell bounds. VS must report 1.1 or later for driver startup; later major revisions pass the same capability checks. Identify validates queue-entry sizes, transfer
 limits and active namespace IDs. Namespace IDs may be sparse. The decoder accepts a full 1,024-ID Identify page,
 and the driver sizes stable namespace records to the identities admitted by the
 block registry.
-Only unshared namespaces with 512- or 4096-byte logical sectors, no metadata and
-no protection information are accepted. Unsupported versions, formats, shared
-namespaces, duplicate IDs and exhausted bounds fail enrollment explicitly.
+Only unshared namespaces with power-of-two logical sectors from 512 through 4096 bytes, no metadata and
+no protection information are accepted. Discovery skips individual namespaces with
+unsupported formats or shared ownership and continues through the active list.
+A malformed list, failed Identify command, or absence of usable namespaces
+refuses controller enrollment.
 NGUID/EUI-64 are retained as descriptive Identify data, not authority.
 
 The current MSI-X profile requires the table and PBA inside BAR0, disjoint from
@@ -42,14 +44,14 @@ worker; they never copy data, allocate or wait.
 
 | Resource | Current bound |
 | --- | --- |
-| Controllers | 2 |
-| Namespaces | Available slots in the system-wide 16-device registry |
-| I/O queue pairs | Up to 4, negotiated against CPUs, controller, vectors, doorbells and the granted DMA budget |
-| Ordinary transfer | Up to 256 KiB, reduced by Identify MDTS |
-| Request ledger | Per namespace/queue: 32 ordinary slots plus 2 prepaid writeback slots |
+| Controllers | Discovered PCI functions with admitted resources |
+| Namespaces | Active IDs from paginated Identify results, validated against NN |
+| I/O queue pairs | Negotiated against CPUs, controller, vectors, doorbells and the granted DMA budget |
+| Ordinary transfer | Linux NVMe PCI’s 8 MiB ceiling, reduced by nonzero Identify MDTS |
+| Request ledger | Per namespace/queue: one ordinary slot per usable SQ entry (minimum four) plus two prepaid writeback slots |
 | Reserved transfer | Up to 64 KiB, reduced by Identify MDTS |
 | Hardware command deadline | 5 seconds |
-| Protected DMA window | First 8 MiB per controller; page zero remains unmapped |
+| Protected DMA window | Sized for the online CPU count and per-queue staging budget; page zero remains unmapped |
 
 Each I/O queue has a scheduler-managed worker, CPU-local MSI-X handler and independent
 SQ/CQ and namespace ledgers. Submission selects a lane by current CPU modulo the
@@ -58,17 +60,16 @@ The BSP control plane installs/retires the target CPU's vector through bounded
 SMP RPC before enabling its hardware route. Retired vectors remain reserved on
 their original CPU. Actual interrupt CPU masks are checked in the live fixture.
 
-A controller reserves admin SQ/CQ and Identify pages, then divides its explicit
-8-MiB DMA budget among queues. Each hardware slot has a PRP-list page plus the
-negotiated payload pages. At 256 KiB, depths are at most 31, 15 and 7 for one,
-two and four queues; one SQ entry remains empty. CAP.MQES and MDTS can reduce
-limits. The software ledgers retain completed results until callers release them.
-Pages need not be physically contiguous: individual mappings form contiguous
-IOVAs. The generic IOMMU arena supports 1–8 leaf pages (2–16 MiB), selected only
-at attachment; other drivers keep the one-leaf default. Intel's optional fourth
-root follows the entire leaf array. Remapping slots 48..55 remain separate from
-service and xHCI slots. Queue count stays bounded to four; this is not one hardware
-queue for every CPU on a 32-thread host.
+A controller reserves IOVA space for one I/O queue per online CPU. Each active
+queue needs a doorbell pair, SQ/CQ backing and a remapped MSI-X vector. Set
+Features negotiates the count with the controller before Tunix allocates queue
+objects or per-namespace lanes. Each command slot owns staging pages for the negotiated payload and enough PRP
+list pages to describe it. The worker emits sequential IOVAs directly into the
+slot and links lists only when a transfer crosses a list boundary. One- and
+two-page transfers use inline PRPs. The driver divides the DMA budget across the negotiated queues. Queue depth
+is limited by those funds and CAP.MQES, accounting for both rings in whole pages. CID and in-flight tracking are allocated
+once at startup for the selected depth. The IOMMU populates page-table branches on
+first use. After completion, each software ledger retains results until release.
 
 Submission snapshots write bytes into CPU staging before accepting the request.
 Ordinary staging borrows reclaimable operation storage; writeback staging is prepaid per lane. Workers
@@ -107,7 +108,7 @@ never replays accepted work. See [cache contracts](vm-cache.md).
 
 Queue sharding, larger DMA arenas and remote completion vectors are qualified in
 QEMU/KVM. The [November 7 N100 run](n100-hardware.md#canonical-cache-io-follow-up-qualification-2026-11-07)
-also exercised the current four-queue, 256-KiB configuration through a 4-GiB
+also exercised the then-current four-queue, 256-KiB configuration through a 4-GiB
 create/overwrite/read workload and verified persistence after clean reboot.
 This is qualification of that board/controller, not general NVMe hardware coverage
 or physical power-loss testing.

@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/iommu_scope.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::iommu {
 struct TablePage {
@@ -21,7 +22,6 @@ struct TableAllocator {
 // on failure, and must publish/cache-flush all pages before installing the root.
 class ReservedTables {
 public:
-    static constexpr size_t capacity = 80;
     bool build(TableAllocator, const ReservedMemory*, size_t count, unsigned levels);
 
     uint64_t root() const {
@@ -37,7 +37,7 @@ public:
     }
 
 private:
-    TablePage pages_[capacity]{};
+    OwnedArray<TablePage> pages_;
     size_t count_ = 0;
     bool attempted_ = false, complete_ = false;
     TablePage* allocate(TableAllocator, const ReservedMemory*, size_t, uint64_t address_limit);

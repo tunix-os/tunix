@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/task_resources.hpp>
+#include <kernel/ipc_queue_limits.hpp>
 #include <tunix/resource.h>
 
 namespace kernel::user {
@@ -22,6 +23,7 @@ struct ResourceLimits {
     tunix_rlimit bytes{UINT64_MAX, UINT64_MAX};
     tunix_rlimit uid_bytes{UINT64_MAX, UINT64_MAX};
     tunix_rlimit sigpending{UINT64_MAX, UINT64_MAX};
+    tunix_rlimit msgqueue{ipc::queue_limits::uid_bytes, ipc::queue_limits::uid_bytes};
     tunix_rlimit nofile{TU_OPEN_MAX, TU_OPEN_MAX};
     tunix_rlimit memlock{8 * 1024 * 1024, 8 * 1024 * 1024}; ///< Locked virtual pages in bytes.
 };
@@ -59,5 +61,10 @@ void retire_cpu_limit(Process&);
 uint64_t file_size_limit(const Process&);
 UserAccount* admit_signal(Process& receiver);
 void release_signal(UserAccount*);
+long reserve_message_queue(Process&, size_t bytes, UserAccount*&);
+void release_message_queue(UserAccount&, size_t bytes);
+long reserve_pipe_pages(uint32_t uid, bool privileged, unsigned& pages, UserAccount*&);
+bool resize_pipe_pages(UserAccount&, unsigned old_pages, unsigned new_pages, bool privileged);
+void release_pipe_pages(UserAccount&, unsigned pages);
 void cleanup_usage(uint64_t& queued, uint64_t& waiting);
 }

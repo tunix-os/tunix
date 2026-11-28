@@ -15,7 +15,7 @@ struct AllocationBar {
 };
 
 struct AllocationNode {
-    uint16_t parent = UINT16_MAX; // Parent precedes child; UINT16_MAX is the root bus.
+    size_t parent = SIZE_MAX; // Parent precedes child; SIZE_MAX is the root bus.
     uint8_t device = 0, function = 0;
     bool bridge = false;
     AllocationBar bars[6]{};
@@ -34,8 +34,7 @@ struct AllocationPlacement {
 };
 
 struct AllocationPlan {
-    static constexpr size_t capacity = 32;
-    AllocationPlacement nodes[capacity]{};
+    OwnedArray<AllocationPlacement> nodes;
     size_t count = 0;
 };
 

@@ -1,0 +1,100 @@
+--- a/unsupported/UnsupportedMachine.h
++++ b/unsupported/UnsupportedMachine.h
+@@ -13,9 +13,10 @@
+ 
+ typedef struct UnsupportedMachine_ {
+    Machine super;
+-   struct tunix_system_info_v2 previous;
++   unsigned capacity;
++   struct tunix_cpu_sample *previous, *current;
+    /* Slot zero is the aggregate. Remaining slots correspond to logical CPUs. */
+-   struct tunix_cpu_times delta[TU_SYSTEM_INFO_CPUS + 1];
++   struct tunix_cpu_times *delta;
+    memory_t usedMem;
+    memory_t cachedMem;
+ } UnsupportedMachine;
+--- a/unsupported/UnsupportedMachine.c
++++ b/unsupported/UnsupportedMachine.c
+@@ -32,6 +32,9 @@
+ void Machine_delete(Machine* super) {
+    UnsupportedMachine* this = (UnsupportedMachine*) super;
+    Machine_done(super);
++   free(this->previous);
++   free(this->current);
++   free(this->delta);
+    free(this);
+ }
+ 
+@@ -45,26 +48,39 @@
+ 
+ void Machine_scan(Machine* super) {
+    UnsupportedMachine* this = (UnsupportedMachine*) super;
+-   struct tunix_system_info_v3 sample = {.v2.base = {.version = 3, .bytes = sizeof(sample)}};
+-   memset(this->delta, 0, sizeof(this->delta));
+-   if (tunix_system_query_v3(&sample) < 0)
++   struct tunix_system_info_v4 sample = {.version = 4, .bytes = sizeof(sample),
++      .capacity = this->capacity, .rows = (uintptr_t)this->current};
++   if (tunix_system_query_v4(&sample) < 0)
+       return;
+-   const struct tunix_system_info_v2 now = sample.v2;
+-   super->existingCPUs = super->activeCPUs = now.base.online_cpus;
+-   const uint64_t kb = now.base.page_bytes / 1024;
++   if (sample.online_cpus > this->capacity) {
++      free(this->previous);
++      free(this->current);
++      free(this->delta);
++      this->capacity = sample.online_cpus;
++      this->previous = xCalloc(this->capacity, sizeof(*this->previous));
++      this->current = xCalloc(this->capacity, sizeof(*this->current));
++      this->delta = xCalloc((size_t)this->capacity + 1, sizeof(*this->delta));
++      sample.capacity = this->capacity;
++      sample.rows = (uintptr_t)this->current;
++      if (tunix_system_query_v4(&sample) < 0 || sample.count != sample.online_cpus)
++         return;
++   }
++   super->existingCPUs = super->activeCPUs = sample.count;
++   memset(this->delta, 0, ((size_t)sample.count + 1) * sizeof(*this->delta));
++   const uint64_t kb = sample.page_bytes / 1024;
+    const uint64_t total = sample.managed_pages;
+-   const uint64_t free = now.base.free_pages + now.base.cached_pages;
++   const uint64_t freePages = sample.free_pages + sample.cached_pages;
+    /* The counters are sampled independently during concurrent reclaim. */
+-   const uint64_t occupied = total > free ? total - free : 0;
++   const uint64_t occupied = total > freePages ? total - freePages : 0;
+    const uint64_t cached = occupied < sample.file_cache_pages
+                            ? occupied : sample.file_cache_pages;
+    super->totalMem = total * kb;
+    this->usedMem = (total - sample.available_pages) * kb;
+    this->cachedMem = cached * kb;
+-   for (unsigned i = 0; i < now.base.online_cpus && i < TU_SYSTEM_INFO_CPUS; ++i) {
+-      if (!(now.base.cpus[i].valid & this->previous.base.cpus[i].valid & TU_CPU_MODES_VALID))
++   for (unsigned i = 0; i < sample.count; ++i) {
++      if (!(this->current[i].info.valid & this->previous[i].info.valid & TU_CPU_MODES_VALID))
+          continue;
+-      const struct tunix_cpu_times cur = now.times[i], prev = this->previous.times[i];
++      const struct tunix_cpu_times cur = this->current[i].times, prev = this->previous[i].times;
+       if (cur.user_ns < prev.user_ns || cur.kernel_ns < prev.kernel_ns ||
+           cur.irq_ns < prev.irq_ns || cur.idle_ns < prev.idle_ns)
+          continue;
+@@ -76,7 +92,9 @@
+       this->delta[0].irq_ns += delta.irq_ns;
+       this->delta[0].idle_ns += delta.idle_ns;
+    }
+-   this->previous = now;
++   struct tunix_cpu_sample* old = this->previous;
++   this->previous = this->current;
++   this->current = old;
+ }
+ 
+ int Machine_getCPUPhysicalCoreID(const Machine* host, unsigned int id) {
+--- a/unsupported/Platform.c
++++ b/unsupported/Platform.c
+@@ -131,7 +131,7 @@
+ 
+ double Platform_setCPUValues(Meter* this, unsigned int cpu) {
+    const UnsupportedMachine* host = (const UnsupportedMachine*)this->host;
+-   if (cpu > TU_SYSTEM_INFO_CPUS) return NAN;
++   if (!host->delta || cpu > host->super.activeCPUs) return NAN;
+    const struct tunix_cpu_times t = host->delta[cpu];
+    double total = (double)t.user_ns + t.kernel_ns + t.irq_ns + t.idle_ns;
+ 

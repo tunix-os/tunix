@@ -29,6 +29,45 @@ int main(int argc, char** argv) {
     assert(!solver->solve(weights, masks, SharedRates::max_tasks + 1, 1, rates));
     assert(!solver->solve(weights, masks, 1, 1, rates));
     assert(solver->solve(weights, masks, 0, 1, rates));
+    // Physical IDs can be sparse. A two-CPU LLC needs all three possible
+    // nonempty affinity groups, independent of their position in the mask.
+    {
+        SharedRates narrow;
+        SharedRates::Workspace scratch;
+        assert(scratch.prepare(2));
+        assert(scratch.groups.size == 3 && scratch.flow.size == 6 && scratch.vertices.size == 7);
+        narrow.provide(scratch);
+        const uint64_t hi = uint64_t(1) << 63;
+        const uint64_t affinity[]{1, hi, hi | 1};
+        const uint32_t equal[]{1, 1, 1};
+        uint64_t actual[3], expected[3];
+        assert(narrow.solve(equal, affinity, 3, hi | 1, actual));
+        assert(solver->solve(equal, affinity, 3, hi | 1, expected));
+        assert(!memcmp(actual, expected, sizeof(actual)));
+        // The same topology straddling words must produce identical rates.
+        const uint64_t domain[]{1, 0, hi};
+        const uint64_t wide[]{1, 0, 0, 0, 0, hi, 1, 0, hi};
+        assert(narrow.solve(equal, wide, 3, domain, 3, actual));
+        assert(!memcmp(actual, expected, sizeof(actual)));
+        assert(!narrow.solve(equal, affinity, 3, hi | 3, actual));
+    }
+    {
+        constexpr unsigned tasks = 257;
+        SharedRates grown;
+        SharedRates::Workspace scratch;
+        assert(scratch.prepare(2, tasks) && scratch.flow.size == 6);
+        grown.provide(scratch);
+        uint32_t equal[tasks];
+        uint64_t affinity[tasks], actual[tasks];
+        for (unsigned i = 0; i < tasks; ++i) {
+            equal[i] = 1;
+            affinity[i] = i == tasks - 1 ? 3 : 1;
+        }
+        assert(grown.solve(equal, affinity, tasks, 3, actual));
+        assert(actual[tasks - 1] == SharedRates::scale);
+        for (unsigned i = 0; i < tasks - 1; ++i)
+            assert(actual[i] == SharedRates::scale / 256);
+    }
     const auto start = std::chrono::steady_clock::now();
     for (unsigned trial = 0; trial < 100; ++trial) {
         for (unsigned i = 0; i < 64; ++i) {

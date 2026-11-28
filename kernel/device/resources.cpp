@@ -139,32 +139,72 @@ bool OwnershipLedger::reserve(Space space, Range range, uint64_t owner) {
     // Preflight the complete set before merging anything. Failure cannot erase
     // an earlier reservation, even when the new range spans multiple entries.
     for (size_t i = 0; i < count_; ++i) {
-        const auto& entry = entries_[i];
+        const auto& entry = *entries_.find(i);
         if (entry.space == space && entry.range.overlaps(range) && entry.owner != owner) {
             return false;
         }
     }
     for (size_t i = 0; i < count_; ++i) {
-        auto& entry = entries_[i];
+        auto& entry = *entries_.find(i);
         if (entry.space == space && entry.owner == owner && entry.range.contains(range)) {
             return true;
         }
     }
-    if (count_ == capacity) {
+    if (!has_room()) {
         return false;
     }
     // Keep disjoint and partially overlapping provenance extents separately;
-    // bounded monotonic metadata avoids release or merge races with borrowers.
-    entries_[count_++] = {space, range, owner};
+    // monotonic metadata avoids release or merge races with borrowers.
+    *entries_.find(count_++) = {space, range, owner};
     return true;
 }
+bool OwnershipLedger::owns(Space space, Range range, uint64_t owner) const {
+    for (size_t i = 0; i < count_; ++i) {
+        const auto& entry = *entries_.find(i);
+        if (entry.space == space && entry.owner == owner && entry.range.contains(range))
+            return true;
+    }
+    return false;
+}
+
+bool OwnershipLedger::take_configuration(uint16_t segment, uint16_t requester, uint64_t owner,
+                                         bool& from_firmware) {
+    from_firmware = false;
+    if (!owner)
+        return false;
+
+    const Space space{SpaceKind::configuration, segment};
+    const Range range{requester, uint64_t(requester) + 1};
+    Entry* firmware = nullptr;
+    for (size_t i = 0; i < count_; ++i) {
+        auto& entry = *entries_.find(i);
+        if (entry.space != space || !entry.range.overlaps(range))
+            continue;
+        if (entry.owner) {
+            if (entry.owner != owner)
+                return false;
+            continue;
+        }
+        if (entry.range.begin != range.begin || entry.range.end != range.end)
+            return false;
+        firmware = &entry;
+    }
+    if (!firmware)
+        return reserve(space, range, owner);
+
+    // Replace the exact reservation in place after checking every overlap.
+    firmware->owner = owner;
+    from_firmware = true;
+    return true;
+}
+
 }
 
 namespace kernel::device {
 bool OwnershipLedger::firmware_resources(Resource* output, size_t capacity, size_t& count) const {
     count = 0;
     for (size_t i = 0; i < count_; ++i) {
-        const auto& r = entries_[i];
+        const auto& r = *entries_.find(i);
         if (r.owner || r.space.kind == SpaceKind::configuration)
             continue;
         if (!output || count == capacity) {

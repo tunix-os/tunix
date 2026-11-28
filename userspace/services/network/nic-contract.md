@@ -11,7 +11,9 @@ Every attachment is bound to a controlled driver incarnation and its own mapping
 set. Every direction has an SQ and CQ with separate producer/consumer cursor pages.
 Each cursor is written only by its owner. RX and TX use different queue identities;
 interface labels, pool-local integers and correlation cookies cannot select a peer.
-Queue sizes are powers of two from 16 through 4096. Cursor difference is unsigned
+Queue sizes are powers of two from 2 through 32,768. Two minimum-size packet
+slots fit in one backing page, and 32,768 is the largest power of two
+representable by the v1 geometry reply's 16-bit depth fields. Cursor difference is unsigned
 modulo 2^64 and must not exceed capacity. Advance cannot exceed published work.
 Read shared descriptors into private snapshots; validate all fields from that
 snapshot. Corrupt framing/cursors terminate the queue through control lifetime.
@@ -74,8 +76,9 @@ use the N2 private queue state machine and ring adapter in `nic_queue.hpp` and
 fixtures qualify these primitives. Kernel enrollment, delegation and real shared NIC traffic are qualified separately
 by `test-nic-multi[-uefi]`. Its Internet fixture enrolls a 128-entry ring,
 funds 128 RX slots, withdraws idle posts down to eight, then grows to 64 before
-retirement. The host ledger test fills 4,096 entries and reuses withdrawn slots
-after CQ consumption.
+retirement. Native enrollment tests both depth endpoints and maps a packet object
+larger than 64 KiB. The host ledger test fills 32,768 entries and reuses withdrawn
+slots after CQ consumption.
 
 ## Control records and admission
 
@@ -137,8 +140,9 @@ Queue depth is fixed for the lifetime of an enrolled mapping. Legacy QUEUE_OPEN
 retains its reserved bytes. QUEUE_GEOMETRY additionally reports separate TX/RX
 depth recommendations; the client and driver still validate actual kernel
 geometry at SETUP. Individual registrations and dense banks are mutually
-exclusive within a lane. Fixed packet objects currently admit at most 64 KiB
-each. Multiple banks may back the same lane. Ordinary TX and RX carry 60–1514-byte frames independently of the hardware
+exclusive within a lane. Fixed packet objects are charged to the wired backing
+budget and their byte extents must fit the 32-bit BUFFER_MAP result. Multiple
+banks may back the same lane. Ordinary TX and RX carry 60–1514-byte frames independently of the hardware
 descriptor count. QUEUE_CAPABILITIES extends the geometry reply with a 64-bit
 feature mask. A mutually enabled TCPv4 segmentation bit on TX selects 16 KiB
 TX slots. A submission with that flag carries MSS in reserved[0]. The driver

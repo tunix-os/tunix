@@ -70,19 +70,30 @@ int main() {
     const uint32_t ids[] = {0x120, 0x121, 0x130, 0x132};
     for (unsigned i = 0; i < 4; ++i)
         rows[i] = decode(fixture(true, ids[i]), ids[i]);
-    assert(groups(rows, out, 4));
+    assert(groups(rows, out, 4, 4));
     assert(out[0].siblings == 3 && out[1].siblings == 3);
     assert(out[2].siblings == 4 && out[3].siblings == 8);
     assert(out[0].llc == 3 && out[1].llc == 3 && out[2].llc == 12 && out[3].llc == 12);
     rows[1].llc_shift = 5; // Overlap with incompatible grouping cannot be accepted.
-    assert(groups(rows, out, 4));
+    assert(groups(rows, out, 4, 4));
     for (unsigned i = 0; i < 4; ++i)
         assert(!out[i].cache_known && out[i].llc == (1ull << i));
     rows[1] = rows[0];
-    assert(!groups(rows, out, 4));
+    assert(!groups(rows, out, 4, 4));
     rows[1].apic++;
     rows[1].llc_shift = 32;
-    assert(!groups(rows, out, 4));
-    assert(!groups(rows, out, 0) && !groups(rows, out, 65));
+    assert(!groups(rows, out, 4, 4));
+    Description wide[130]{};
+    Group masks[130 * 3]{};
+    for (unsigned i = 0; i < 130; ++i) {
+        wide[i].apic = i;
+        wide[i].core_known = wide[i].cache_known = true;
+        wide[i].smt_shift = 1;
+        wide[i].llc_shift = 7;
+    }
+    assert(groups(wide, masks, 130, 390));
+    assert(masks[64 * 3 + 1].siblings == 3 && masks[64 * 3].llc == UINT64_MAX);
+    assert(masks[129 * 3 + 2].siblings == 3 && !masks[129 * 3 + 1].llc);
+    assert(!groups(rows, out, 0, 4) && !groups(rows, out, 65, 4));
     puts("CPU topology tests passed");
 }

@@ -11,7 +11,7 @@ bool window(NamespaceRoot& root, uint8_t type, uint64_t begin, uint64_t size, bo
     if (type > UACPI_RANGE_BUS || !device::Range::from_size(begin, size, range) ||
         (type == UACPI_RANGE_IO && range.end > 65536) ||
         (type == UACPI_RANGE_BUS && range.end > 256) ||
-        root.window_count == NamespaceRoot::max_windows) {
+        !root.windows.ensure(root.window_count + 1)) {
         return false;
     }
     root.windows[root.window_count++] = {
@@ -119,8 +119,8 @@ bool append_root_resource(NamespaceRoot& root, const uacpi_resource& descriptor)
 bool finish_root(NamespaceRoot& root, uint64_t segment, uint64_t base_bus,
                  const NamespaceRoots& previous) {
     if (segment > UINT16_MAX || base_bus > UINT8_MAX ||
-        root.window_count > NamespaceRoot::max_windows ||
-        previous.count > NamespaceRoots::capacity) {
+        root.window_count > root.windows.size ||
+        previous.count > previous.roots.size) {
         return false;
     }
     unsigned buses = 0;

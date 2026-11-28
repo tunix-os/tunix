@@ -187,24 +187,48 @@ against peers with whom the process deliberately shares writable memory.
 `pipe`/`pipe2`, native `tunix_channel_pair`, `poll` and `select` are implemented.
 Pipes are byte streams with 4096-byte atomic writes; larger writes may interleave
 and nonblocking writes may return partial progress. Native channels preserve
-1..4096-byte records; too-small reads return EMSGSIZE without consuming a record.
-A byte-stream read can consume the entire queued prefix in one call, including across ring wrap. Each direction holds 16384 bytes and channels hold at most 64 records. Zero-byte
+records up to the send budget minus the record header. A short channel read
+returns EMSGSIZE without consuming the record.
+A byte-stream read can consume the entire queued prefix in one call, including
+across multiple segments. Each copied local socket or channel fills its queue
+up to the send budget initialized from `net.core.wmem_default` (212,992 bytes).
+Unix `SO_SNDBUF` clamps the supplied hint to `net.core.wmem_max` and doubles it,
+with a 4,608-byte floor. Lowering it preserves already queued bytes. A framed
+record counts its header and payload against the send budget. Unix datagram
+and sequenced-packet sends allow a payload up to `SO_SNDBUF` minus 32 bytes.
+Large copied records are built in private pages and published together
+after the input copy succeeds. Ancillary descriptor storage is allocated only when a message carries
+descriptors. Zero-byte
 native channel read/write is a no-op. Empty/full nonblocking operations return
 EAGAIN; drained peer closure yields EOF, and writes to a closed reader generate
 SIGPIPE/EPIPE. Failed read copyout leaves queued data intact.
 
-Anonymous pipes and live named FIFOs share a budget of 4096 buffers system-wide
-and 1024 per creating real UID. Each contains one 16 KiB queue. Bidirectional
-transports have a separate budget of 192 objects system-wide, 16 per real UID
-(96 for the network role). Charges survive fork and credential changes and retire
-with the last endpoint reference. Queue backing is allocated before publication.
-Descriptor exhaustion returns EMFILE and an exhausted transport budget returns
-ENFILE. Pair creation reserves two unpublished slots, copies the
-result, then publishes both; failed creation drops all references and charges.
-Concurrent fork excludes unpublished reservations and targeted dup2 returns EBUSY. The active signed network
-role has a bounded 96-object allowance for two retained multi-NIC incarnations;
-UID alone does not grant it. Backing is allocated per transport, not prepaid for
-all quota slots.
+Anonymous pipes and live named FIFOs default to 16 page slots. The kernel
+allocates payload frames as writes arrive and releases consumed frames back
+to its frame cache, with one retained frame for reuse. `F_GETPIPE_SZ` reports
+capacity, and `F_SETPIPE_SZ` rounds requests up to a power-of-two page count.
+Resizing relocates frame references and returns EBUSY if the occupied slots
+cannot fit. A partially read head page still occupies a slot.
+
+The creating real UID owns the reservation until the last endpoint retires.
+`fs.pipe-user-pages-soft` defaults to 16,384 pages and reduces new pipes to two
+slots under pressure. `fs.pipe-user-pages-hard` defaults to zero (disabled).
+Unprivileged growth also follows `fs.pipe-max-size`, which defaults to 1 MiB.
+Machine administrators bypass those policies within the positive capacity
+range representable by `fcntl`. Tunix requires descriptor STAT rights to
+inspect sizing and SETFL rights to change it.
+
+Anonymous socket pairs, channels and scoped service connections allocate
+metadata at creation, then fund page-sized queue segments as data arrives.
+Consumed segments return to the shared budget, with one segment retained per
+drained direction for reuse. They share a backing budget of 1/128 of managed
+RAM, separate from the pathname socket budget. Closing a receiving direction
+releases its final segments after any in-flight reader retires. Descriptor exhaustion returns
+EMFILE, exhausted pair-metadata credit returns ENFILE, and missing payload
+credit returns ENOBUFS. Pair creation reserves two unpublished slots, copies
+the result, then publishes both. Failed creation drops all references and
+charges. Concurrent fork excludes unpublished reservations and targeted dup2
+returns EBUSY.
 
 Readiness is a level snapshot. With an explicit zero timeout, poll/ppoll samples
 each file under its descriptor pin and skips wait registration. Blocking
@@ -319,11 +343,13 @@ continues to reject SIMD.
 ## Descriptor transfer and native scoped services
 
 The copied-IPC interfaces support `sendmsg`/`recvmsg` with up to 1024 iovecs and
-four SCM_RIGHTS descriptors per control record on UNIX stream, sequenced-packet
-and datagram sockets. Stream sends associate the record with the first accepted
-data byte. A recvmsg ends before a second control record and returns the
-first record along with its byte. Stream control records are allocated on
-demand under the socket byte budget. Queued descriptors hold admitted descriptor-owner
+Linux's limit of 253 SCM_RIGHTS descriptors across all control records in a
+single message on Unix stream, sequenced-packet and datagram sockets. Stream
+sends associate the list with the first accepted data byte. A recvmsg ends
+before a second list and returns the first list along with its byte. The kernel
+allocates each list to the submitted count under the socket byte budget.
+Large send-control snapshots also follow `net.core.optmem_max`, which defaults
+to 128 KiB. Queued descriptors hold admitted descriptor-owner
 leases, file pins and a snapshot of the sender's per-FD rights. These owners keep
 last-close endpoints alive in transit; ordinary in-flight I/O pins do not. Closing
 or attenuating the original FD does not revoke the admitted transfer. Both the channel and source descriptors
@@ -344,8 +370,7 @@ Receive reserves FD slots, performs payload/control/header copies, then publishe
 the received slots. Failed copies remove reservations and preserve the queued
 record. Insufficient control space or a full descriptor table delivers available
 handles with MSG_CTRUNC and drops the remainder on consumption. No table or queue
-spinlock spans copyout, allocation or final file release. A framed transport
-retains at most 64 records in either direction. Unsupported
+spinlock spans copyout, allocation or final file release. Unsupported
 control messages/flags are rejected; credentials cannot be forged through a
 user-supplied ancillary structure.
 
@@ -406,7 +431,7 @@ roots.
 Native discovery APIs are `tunix_service_scope`, `tunix_service_listen`,
 `tunix_service_connect` and `tunix_service_accept`. A scope is an anonymous
 capability namespace inherited through ordinary FD inheritance, with opaque
-1..63-byte names (no slash), independent of filesystem paths. Publishing requires
+single-component names of 1 to 255 bytes (no slash), independent of filesystem paths. Publishing requires
 WRITE on the scope FD, connecting requires LOOKUP, and accepting requires READ
 on the listener FD. Capability mode permits these explicit-handle operations.
 The capability namespace remains independent of the pathname socket layer.
@@ -420,10 +445,13 @@ the head across FD installation. Listener polling reports queued connections.
 Listener and connector creation-time identities authenticate opposite ends of an
 accepted connection. No scope/queue/table lock spans allocation or final release.
 
-Limits are 16 scopes system-wide/four per real UID, 64 listeners system-wide/16
-per real UID, 16 names per scope and 1..16 pending connections per listener.
-Connection transports are additionally charged to their creator through existing
-transport quotas. Backlog-full nonblocking connects return EAGAIN; blocking
+Scopes, directory descriptors and listener names allocate on demand. Ordinary
+and controlled discovery use separate managed-RAM byte budgets for their live
+metadata. Descriptor creation also follows the caller's `RLIMIT_NOFILE`.
+Pending endpoints are linked in arrival order and consume copied-transport
+memory as connections arrive. The requested listener backlog is clamped at
+creation by `net.core.somaxconn` (4,096 by default, with at least one pending
+connection allowed). Backlog-full nonblocking connects return EAGAIN; blocking
 connects and accepts park on an interruptible event queue. An accept's flags
 control the new endpoint; the listener's O_NONBLOCK controls waiting for accept.
 Scope/listener descriptors remain nontransferable through SCM_RIGHTS for now.
@@ -444,14 +472,17 @@ retain service names or queued IPC resources merely through internal metadata pi
 `mmap(MAP_SHARED)` maps them at independent addresses. Frames populate on demand,
 are owned by the object, and are retained independently by page tables. Fork keeps
 shared mappings shared; private mappings retain COW behavior. File close does not
-remove mappings. Limits are 16 MiB/object, 1024 objects/64 MiB system-wide, and 16
-objects/16 MiB per creator real UID, charged for reserved size before publication.
-This native fixed-size API is separate from the named POSIX adapter below.
-The compiled network role may allocate/enroll up to 512 native objects per UID
-within the same global/page limits, for bounded NIC queue groups, data buffers,
-worker events and retained-instance headroom. Directional queue components share
-a backing only when their write authority is identical.
-This exception is kernel-selected; ordinary callers cannot request it.
+remove mappings. Native objects reserve extent pages and object storage at
+creation, and return the reservation when the last reference is released.
+`vm.wired_shm_system_limit` and `vm.wired_shm_uid_limit` control admission.
+Zero selects RAM-derived defaults of 1/16 of managed pages system-wide and
+1/64 per creator real UID. `vm.wired_shm_pages_used` and
+`vm.wired_shm_objects` report current reservations. Lowering a budget
+affects new admission and growth. Descriptor limits still apply.
+
+The fixed-size native API shares this backing policy with signed services and
+NIC queues. Directional queue components share a backing only when their write
+authority is identical.
 
 Descriptor MAP_READ/MAP_WRITE rights constrain a mapping's lifetime maximum;
 write requires read on x86. `mprotect` cannot exceed that maximum or grant execute.
@@ -514,12 +545,12 @@ section. Historical copy comparisons are consolidated in the history file.
 The compatibility slice adds `semget`/`semop`/`semctl` and
 `msgget`/`msgsnd`/`msgrcv`/`msgctl` with native public layouts in `<sys/sem.h>`
 and `<sys/msg.h>`. These are separate namespaces and semantic implementations.
-Each has 64 system objects/16 per creator real UID, generation-safe positive IDs,
-owner/creator credentials and mode checks. Objects persist until IPC_RMID;
-capability mode denies these ambient-ID APIs. No ID is reused on counter wrap.
-Creation and all user copies allocate/block outside object spinlocks.
+Both use generation-safe positive IDs, owner/creator credentials and mode
+checks. Objects persist until IPC_RMID. Capability mode denies these ambient-ID
+APIs. No ID is reused on counter wrap. See the
+[System V admission controls](userspace.md#posix-and-system-v-ipc-sizing) for sizing and
+tunable defaults.
 
-Semaphore sets have up to 32 values (0..32767), with up to 64 operations per call.
 Operations evaluate in array order against private candidate values and commit
 atomically, including duplicate references to one semaphore. Blocking arrays make
 no partial changes; NOWAIT returns EAGAIN. Read permission is required for zero
@@ -534,17 +565,15 @@ before publishing exit status. Impossible exit adjustments clamp to 0..32767.
 Removal wakes blocked operations with EIDRM; ordinary interruption returns EINTR.
 There is no FIFO fairness guarantee or timed semop extension yet.
 
-Typed message queues hold up to 64 records with 4096-byte payloads. The default
-byte limit is 16384; IPC_SET permits the owner to reduce it and root to raise it
-up to 65536. Empty records consume a record slot and are additionally bounded by
-the byte-limit value. Type zero receives the oldest message, positive type the
+Typed message queues allocate storage per message. The configured byte limit
+also bounds the number of records, including empty messages. Type zero receives the oldest message, positive type the
 oldest exact match, and negative type the oldest message of the lowest type at or
 below its magnitude. Short receive buffers return E2BIG without consumption;
 MSG_NOERROR explicitly permits truncation. A reserved receive slot remains stable
 across checked copyout, and EFAULT does not consume it. Queue removal wakes blocked
 operations with EIDRM. Type and payload are copied before enqueue; no user pointer
-is retained. Storage is preallocated per queue and charged until the final active
-operation releases the removed object.
+is retained. An active operation retains any withdrawn queue or message it
+still needs.
 
 IPC_STAT time fields remain zero; RTC-backed CLOCK_REALTIME is not integrated here;
 boot-relative seconds are not substituted for epoch timestamps. These APIs do not
@@ -556,13 +585,13 @@ have their own limits below.
 
 `mq_open/close/unlink/send/receive/getattr/setattr` provide bounded named priority
 queues: highest priority first, FIFO within a priority, including zero-byte messages.
-Names are `/name` with no further slash, at most 63 bytes. Objects retain creator
+Names are `/name` with no further slash and a component of up to 255 bytes. Objects retain creator
 UID/GID and umask-filtered mode; lookup checks access, and unlink is restricted to
 owner/root. Descriptors are CLOEXEC, preserve admitted authority across UID
 changes, share O_NONBLOCK through dup/fork and support poll/select. Unlink removes
 only the name; open descriptions and blocked operations retain the queue. Names
-can be reused without retargeting old descriptors. Limits are 64 queues globally,
-16 per real UID, 1..64 messages, 1..4096 bytes/message and priorities 0..32767.
+can be reused without retargeting old descriptors. Priorities range from 0
+through 32767. See the [queue defaults and limits](userspace.md#posix-and-system-v-ipc-sizing).
 Receive requires a buffer at least mq_msgsize; failed payload/priority copyout does
 not consume the reserved record. Timed calls use absolute CLOCK_REALTIME
 deadlines by default. `mq_clocksend/receive` also accept CLOCK_MONOTONIC.
@@ -584,10 +613,10 @@ caches mappings by object identity, so repeated opens return the same pointer
 until matching closes. Its cache lock participates in the libc fork transaction;
 the child inherits mappings/refcounts and resets the copied private lock. These
 namespaces are denied in capability mode; existing mappings/descriptors remain
-usable. Shared-memory and semaphore names occupy separate domains in a bounded
-64-name table and share the existing backing-object quotas, including zero-length
-objects. Creation uses a sleeping namespace transaction; fast mapped operations
-never acquire that namespace lock.
+usable. Shared-memory and semaphore names occupy separate domains in a
+demand-allocated registry. Pageable backing allocates sparse page slots on
+fault. Creation uses a sleeping namespace transaction, and fast mapped
+operations never acquire that namespace lock.
 
 Live named-object resizing is implemented: ftruncate and O_TRUNC invalidate
 mapped aliases with completed TLB shootdowns, preserve VA reservations and zero
@@ -606,7 +635,7 @@ marked ID until the last attachment retires. New attachment to marked IDs return
 EIDRM. A concurrent attachment admitted before removal may finish. Key reuse gets
 a new monotonic ID and cannot redirect old mappings. Read-only attachments cannot
 gain write access through mprotect; SHM_RND rounds to 4096 and explicit addresses
-never replace existing regions. There are 32 attachment slots per address space.
+never replace existing regions. Attachment records allocate on demand.
 Whole-range munmap detaches, but partial removal of a SysV attachment returns
 EINVAL to avoid later detaching unrelated mappings from a reused hole. Shared
 CLONE_VM spaces share the attachment table; ordinary fork duplicates it.

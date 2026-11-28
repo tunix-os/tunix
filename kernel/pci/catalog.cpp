@@ -1,15 +1,17 @@
 #include <kernel/pci_catalog.hpp>
+#include <kernel/object_index.hpp>
 
 namespace kernel::pci {
 namespace {
-uint16_t find(uint16_t* parents, uint16_t i) {
+size_t find(size_t* parents, size_t i) {
     while (parents[i] != i) {
+        parents[i] = parents[parents[i]];
         i = parents[i];
     }
     return i;
 }
 
-void join(uint16_t* parents, uint16_t a, uint16_t b) {
+void join(size_t* parents, size_t a, size_t b) {
     a = find(parents, a);
     b = find(parents, b);
     if (a < b)
@@ -18,9 +20,7 @@ void join(uint16_t* parents, uint16_t a, uint16_t b) {
         parents[a] = b;
 }
 
-bool same_slot(Address a, Address b) {
-    return a.segment == b.segment && a.bus == b.bus && a.device == b.device;
-}
+
 }
 
 const CatalogRecord* Catalog::lookup(uint64_t expected_epoch, uint64_t id) const {
@@ -29,7 +29,7 @@ const CatalogRecord* Catalog::lookup(uint64_t expected_epoch, uint64_t id) const
 
 bool verify_catalog_path(const Catalog& catalog, const Inventory& inventory, Config config,
                          uint64_t epoch, uint64_t record) {
-    if (!config.read || inventory.count > Inventory::capacity || catalog.count != inventory.count ||
+    if (!config.read || inventory.count > inventory.functions.size || catalog.count > catalog.records.size || catalog.count != inventory.count ||
         !catalog.lookup(epoch, record)) {
         return false;
     }
@@ -63,7 +63,7 @@ bool verify_catalog_path(const Catalog& catalog, const Inventory& inventory, Con
              value != (uint32_t(observed.acs_enabled) << 16 | observed.acs_supported))) {
             return false;
         }
-        if (f.parent == UINT16_MAX) {
+        if (f.parent == SIZE_MAX) {
             return true;
         }
         if (f.parent >= index) {
@@ -91,10 +91,13 @@ bool reset_affects(const Inventory& inventory, size_t bridge, size_t function) {
 bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Catalog& output) {
     output.epoch = output.count = output.groups = 0;
     const auto& inv = discovery.inventory;
-    if (!epoch || !config.read || inv.count > Inventory::capacity ||
-        discovery.count > Discovery::max_roots)
+    if (!epoch || !config.read || inv.count > inv.functions.size ||
+        discovery.count > discovery.roots.size)
         return false;
-    uint16_t parents[Inventory::capacity];
+    OwnedArray<size_t> parents;
+    OwnedArray<uint32_t> ids;
+    if (!parents.ensure(inv.count) || !ids.ensure(inv.count) || !output.records.ensure(inv.count))
+        return false;
     for (size_t i = 0; i < inv.count; ++i) {
         const auto& f = inv.functions[i];
         auto& r = output.records[i];
@@ -123,7 +126,7 @@ bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Ca
                 ++matches;
             }
         }
-        if (matches != 1 || (f.parent != UINT16_MAX && f.parent >= i))
+        if (matches != 1 || (f.parent != SIZE_MAX && f.parent >= i))
             return false;
         uint32_t value;
         const auto express = f.capabilities[pcie];
@@ -152,10 +155,18 @@ bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Ca
         }
         parents[i] = i;
     }
+    // Index both forms of requester alias. A large independent segment
+    // adds two index records per function, without comparing every pair.
+    struct Aliases { ObjectNode slot, source; size_t index; };
+    OwnedArray<Aliases> aliases;
+    if (!aliases.ensure(inv.count))
+        return false;
+    ObjectIndex slots, sources;
+    size_t root_peer = SIZE_MAX;
     for (size_t i = 0; i < inv.count; ++i) {
         const auto& f = inv.functions[i];
         auto& r = output.records[i];
-        if (f.parent != UINT16_MAX) {
+        if (f.parent != SIZE_MAX) {
             const auto& p = inv.functions[f.parent];
             const auto& parent = output.records[f.parent];
             if ((p.header & 0x7f) != 1 || p.address.segment != f.address.segment ||
@@ -163,9 +174,9 @@ bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Ca
                 f.address.bus > p.subordinate)
                 return false;
             if (!parent.isolates_downstream)
-                join(parents, i, f.parent);
+                join(parents.data, i, f.parent);
             size_t ancestor = f.parent;
-            while (ancestor != UINT16_MAX) {
+            while (ancestor != SIZE_MAX) {
                 const auto& upstream = output.records[ancestor];
                 if (upstream.pcie_type == 7)
                     r.requester = uint16_t(inv.functions[ancestor].secondary) << 8;
@@ -174,20 +185,31 @@ bool build_catalog(const Discovery& discovery, Config config, uint64_t epoch, Ca
                 ancestor = inv.functions[ancestor].parent;
             }
         }
-        for (size_t j = 0; j < i; ++j) {
-            const auto& other = inv.functions[j];
-            if (same_slot(f.address, other.address) ||
-                (f.address.segment == other.address.segment &&
-                 r.requester == output.records[j].requester) ||
-                (f.parent == UINT16_MAX && other.parent == UINT16_MAX))
-                join(parents, i, j);
+        auto& entry = aliases[i];
+        entry.index = i;
+        const auto alias = [&](ObjectIndex& index, ObjectNode& node, uint64_t key) {
+            if (auto* other = index.find(key))
+                join(parents.data, i, static_cast<Aliases*>(other->object)->index);
+            else
+                index.insert(node, key, &entry);
+        };
+        const auto segment = uint64_t(f.address.segment) << 16;
+        alias(slots, entry.slot, segment | (f.address.bus << 8) | f.address.device);
+        alias(sources, entry.source, segment | r.requester);
+        if (f.parent == SIZE_MAX) {
+            if (root_peer == SIZE_MAX)
+                root_peer = i;
+            else
+                join(parents.data, i, root_peer);
         }
     }
-    uint16_t ids[Inventory::capacity]{};
     for (size_t i = 0; i < inv.count; ++i) {
-        const auto parent = find(parents, i);
-        if (!ids[parent])
+        const auto parent = find(parents.data, i);
+        if (!ids[parent]) {
+            if (output.groups == UINT32_MAX)
+                return false; // Public group identifiers are 32-bit.
             ids[parent] = ++output.groups;
+        }
         output.records[i].group = ids[parent];
     }
     output.count = inv.count;

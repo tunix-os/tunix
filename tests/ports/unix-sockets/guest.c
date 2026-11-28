@@ -187,6 +187,32 @@ static int received_descriptor(struct msghdr *message) {
     return descriptor;
 }
 
+static void stream_capacity(int receiver, int sender) {
+    int size;
+    socklen_t length = sizeof(size);
+    CHECK(getsockopt(sender, SOL_SOCKET, SO_SNDBUF, &size, &length) == 0);
+    CHECK(length == sizeof(size) && size == 212992);
+
+    int hint = 32768;
+    CHECK(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &hint, sizeof(hint)) == 0);
+    CHECK(getsockopt(sender, SOL_SOCKET, SO_SNDBUF, &size, &length) == 0 && size == 65536);
+    unsigned char input[65536], output[65536];
+    for (size_t i = 0; i < sizeof(input); ++i)
+        input[i] = (unsigned char)(i ^ (i >> 8));
+    CHECK(send(sender, input, sizeof(input), MSG_DONTWAIT) == sizeof(input));
+    CHECK(send(sender, "!", 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+    hint = 8192;
+    CHECK(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &hint, sizeof(hint)) == 0);
+    struct pollfd event = {sender, POLLOUT, 0};
+    CHECK(poll(&event, 1, 0) == 0);
+    CHECK(recv(receiver, output, sizeof(output), MSG_PEEK) == sizeof(output));
+    CHECK(memcmp(input, output, sizeof(output)) == 0);
+    CHECK(recv(receiver, output, sizeof(output), 0) == sizeof(output));
+    CHECK(memcmp(input, output, sizeof(output)) == 0);
+    CHECK(poll(&event, 1, 0) == 1 && (event.revents & POLLOUT));
+}
+
 static void stream_control(int receiver, int sender) {
     int shared = shm_open("/unix-stream-control-test", O_RDWR | O_CREAT | O_EXCL, 0600);
     CHECK(shared >= 0 && ftruncate(shared, 4096) == 0);
@@ -195,6 +221,8 @@ static void stream_control(int receiver, int sender) {
     CHECK(write_map != MAP_FAILED);
     *write_map = 'x';
 
+    const int send_hint = 8192;
+    CHECK(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &send_hint, sizeof(send_hint)) == 0);
     unsigned char fill[16384];
     for (size_t i = 0; i < sizeof(fill); ++i)
         fill[i] = (unsigned char)i;
@@ -330,6 +358,143 @@ static void accepted_bytes(int receiver, int sender) {
     CHECK(recv(receiver, received, sizeof(received), 0) == 4 && !memcmp(received, "sent", 4));
 }
 
+static void many_rights(int receiver, int sender, int credentials) {
+    enum { maximum = 253, first = 128 };
+    const int sources[] = {open("/dev/null", O_RDONLY), open("/dev/zero", O_RDONLY)};
+    CHECK(sources[0] >= 0 && sources[1] >= 0);
+    char byte = 'r';
+    struct iovec vector = {&byte, 1};
+    union {
+        struct cmsghdr alignment;
+        unsigned char bytes[CMSG_SPACE(first * sizeof(int)) +
+                            CMSG_SPACE((maximum + 1 - first) * sizeof(int))];
+    } input = {0};
+    struct msghdr send_message = {
+        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = input.bytes,
+        .msg_controllen = sizeof(input.bytes)
+    };
+    struct cmsghdr *head = CMSG_FIRSTHDR(&send_message);
+    head->cmsg_len = CMSG_LEN(first * sizeof(int));
+    head->cmsg_level = SOL_SOCKET;
+    head->cmsg_type = SCM_RIGHTS;
+    struct cmsghdr *tail = CMSG_NXTHDR(&send_message, head);
+    CHECK(tail);
+    tail->cmsg_level = SOL_SOCKET;
+    tail->cmsg_type = SCM_RIGHTS;
+    tail->cmsg_len = CMSG_LEN((maximum + 1 - first) * sizeof(int));
+    for (unsigned i = 0; i <= maximum; ++i) {
+        const unsigned index = i < first ? i : i - first;
+        struct cmsghdr *item = i < first ? head : tail;
+        memcpy(CMSG_DATA(item) + index * sizeof(int), &sources[i % 2], sizeof(int));
+    }
+
+    CHECK(sendmsg(sender, &send_message, MSG_DONTWAIT) == -1 && errno == EINVAL);
+    tail->cmsg_len = CMSG_LEN((maximum - first) * sizeof(int));
+    const int invalid = -1;
+    unsigned char *last = CMSG_DATA(tail) + (maximum - first - 1) * sizeof(int);
+    memcpy(last, &invalid, sizeof(invalid));
+    CHECK(sendmsg(sender, &send_message, MSG_DONTWAIT) == -1 && errno == EBADF);
+    CHECK(recv(receiver, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+    memcpy(last, &sources[(maximum - 1) % 2], sizeof(int));
+    CHECK(sendmsg(sender, &send_message, MSG_DONTWAIT) == 1);
+    CHECK(close(sources[0]) == 0 && close(sources[1]) == 0);
+
+    union {
+        struct cmsghdr alignment;
+        unsigned char bytes[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(maximum * sizeof(int))];
+    } output;
+    struct msghdr receive_message = {
+        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = output.bytes,
+        .msg_controllen = sizeof(output.bytes)
+    };
+    struct msghdr fault = receive_message;
+    fault.msg_control = (void *)1;
+    CHECK(recvmsg(receiver, &fault, 0) == -1 && errno == EFAULT);
+    CHECK(recvmsg(receiver, &receive_message, MSG_CMSG_CLOEXEC) == 1 && byte == 'r');
+    CHECK((receive_message.msg_flags & MSG_CTRUNC) == 0);
+    struct cmsghdr *rights = CMSG_FIRSTHDR(&receive_message);
+    if (credentials) {
+        CHECK(rights && rights->cmsg_type == SCM_CREDENTIALS);
+        rights = CMSG_NXTHDR(&receive_message, rights);
+    }
+    CHECK(rights && rights->cmsg_level == SOL_SOCKET && rights->cmsg_type == SCM_RIGHTS);
+    CHECK(rights->cmsg_len == CMSG_LEN(maximum * sizeof(int)));
+    for (unsigned i = 0; i < maximum; ++i) {
+        int fd;
+        memcpy(&fd, CMSG_DATA(rights) + i * sizeof(fd), sizeof(fd));
+        CHECK(fcntl(fd, F_GETFD) == FD_CLOEXEC);
+        CHECK(read(fd, &byte, 1) == (ssize_t)(i % 2));
+        CHECK(close(fd) == 0);
+    }
+}
+
+static void large_packet(int receiver, int sender, int bounded_queue) {
+    enum { budget = 65536, payload = budget - 32 };
+    const int hint = budget / 2;
+    CHECK(setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &hint, sizeof(hint)) == 0);
+    static unsigned char input[payload + 1], output[payload];
+    for (size_t i = 0; i < sizeof(input); ++i)
+        input[i] = (unsigned char)(i ^ (i >> 8));
+
+    char marker;
+    CHECK(send(sender, input, sizeof(input), MSG_DONTWAIT) == -1 && errno == EMSGSIZE);
+    struct iovec faults[] = {{input, payload - 1}, {(void *)1, 1}};
+    struct msghdr fault = {.msg_iov = faults, .msg_iovlen = 2};
+    CHECK(sendmsg(sender, &fault, MSG_DONTWAIT) == -1 && errno == EFAULT);
+    CHECK(recv(receiver, &marker, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+    // Queue both record sizes together so a prepared large send must splice
+    // after a partially occupied segment and leave the following data intact.
+    CHECK(send(sender, "a", 1, MSG_DONTWAIT) == 1);
+    CHECK(send(sender, input, payload, MSG_DONTWAIT) == payload);
+    if (bounded_queue)
+        CHECK(send(sender, input, payload, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    CHECK(send(sender, "b", 1, MSG_DONTWAIT) == 1);
+    CHECK(recv(receiver, &marker, 1, 0) == 1 && marker == 'a');
+    CHECK(recv(receiver, (void *)1, payload, 0) == -1 && errno == EFAULT);
+    CHECK(recv(receiver, &marker, 1, MSG_TRUNC | MSG_PEEK) == payload &&
+          (unsigned char)marker == input[0]);
+    CHECK(recv(receiver, output, sizeof(output), 0) == payload);
+    CHECK(memcmp(input, output, sizeof(output)) == 0);
+    CHECK(recv(receiver, &marker, 1, 0) == 1 && marker == 'b');
+
+    // Truncating the large record releases its entire span in one receive.
+    CHECK(send(sender, input, payload, MSG_DONTWAIT) == payload);
+    CHECK(send(sender, "c", 1, MSG_DONTWAIT) == 1);
+    CHECK(recv(receiver, &marker, 1, MSG_TRUNC) == payload);
+    CHECK(recv(receiver, &marker, 1, 0) == 1 && marker == 'c');
+}
+
+static void packet_control(int receiver, int sender) {
+    const int source = open("/dev/null", O_RDONLY);
+    CHECK(source >= 0);
+    for (unsigned i = 0; i < 128; ++i)
+        CHECK(send(sender, "", 0, MSG_DONTWAIT) == 0);
+    CHECK(send_descriptor(sender, source, 'x', MSG_DONTWAIT) == 1);
+    CHECK(close(source) == 0);
+
+    union control_buffer control = {0};
+    char byte;
+    struct iovec vector = {&byte, 1};
+    struct msghdr message = {
+        .msg_iov = &vector, .msg_iovlen = 1, .msg_control = control.bytes
+    };
+    for (unsigned i = 0; i < 128; ++i) {
+        message.msg_controllen = sizeof(control.bytes);
+        CHECK(recvmsg(receiver, &message, 0) == 0 && message.msg_controllen == 0);
+    }
+    message.msg_controllen = sizeof(control.bytes);
+    struct msghdr fault = message;
+    fault.msg_control = (void *)1;
+    CHECK(recvmsg(receiver, &fault, 0) == -1 && errno == EFAULT);
+    CHECK(recvmsg(receiver, &message, MSG_CMSG_CLOEXEC) == 1 && byte == 'x');
+    const int received = received_descriptor(&message);
+    CHECK(fcntl(received, F_GETFD) == FD_CLOEXEC);
+    CHECK(read(received, &byte, 1) == 0);
+    CHECK(close(received) == 0);
+}
+
 static void stream_or_packet(int kind) {
     int listener = socket(AF_UNIX, kind | SOCK_NONBLOCK, 0);
     int sender = socket(AF_UNIX, kind, 0);
@@ -385,11 +550,15 @@ static void stream_or_packet(int kind) {
     if (kind == SOCK_STREAM) {
         CHECK(read(accepted, bytes, sizeof(bytes)) == sizeof(bytes) &&
               !memcmp(bytes, "abcde", sizeof(bytes)));
+        stream_capacity(accepted, sender);
         stream_control(accepted, sender);
         stream_rings(accepted, sender);
     } else {
         CHECK(recv(accepted, bytes, 3, MSG_TRUNC) == 5 && !memcmp(bytes, "abc", 3));
+        packet_control(accepted, sender);
+        large_packet(accepted, sender, 1);
     }
+    many_rights(accepted, sender, 0);
     CHECK(shutdown(sender, SHUT_WR) == 0);
     CHECK(recv(accepted, bytes, sizeof(bytes), 0) == 0);
     CHECK(send(accepted, "r", 1, 0) == 1 && recv(sender, bytes, sizeof(bytes), 0) == 1 &&
@@ -482,6 +651,8 @@ int main(int argc, char **argv) {
     CHECK(connect(sender, address(&service), sizeof(service)) == 0);
     accepted_bytes(server, sender);
     credential_and_transfer(server, sender);
+    many_rights(server, sender, 1);
+    large_packet(server, sender, 0);
     fan_in(server);
     pressure(server, sender);
 

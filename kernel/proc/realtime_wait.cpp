@@ -2,6 +2,7 @@
 #include <kernel/preempt.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/wait.hpp>
+#include <kernel/boot_cpu_array.hpp>
 
 namespace kernel::thread {
 namespace {
@@ -11,7 +12,7 @@ struct alignas(64) Shard {
     WallWait* head = nullptr;
 };
 
-Shard shards[x86::max_cpus];
+BootCpuArray<Shard> shards;
 
 // Stack storage is pinned by shard membership. The step path locks a
 // shard before entering a wait queue. Queue predicates use only atomic clock
@@ -59,9 +60,14 @@ struct WallWait {
 };
 }
 
+bool prepare_realtime_waiters(size_t aps) {
+    return shards.prepare(aps);
+}
+
 void recheck_realtime_waiters(uint64_t generation, bool previous_valid, uint64_t previous,
                               uint64_t replacement) {
-    for (auto& shard : shards) {
+    for (unsigned i = 0, online = smp::online_count(); i < online; ++i) {
+        auto& shard = shards[i];
         // Keep the unvisited head live until the shard is drained. Concurrent
         // departure can unlink from either list. New arrivals stay on head
         // and cannot extend this clock step's work.

@@ -9,6 +9,7 @@
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
 #include <kernel/fd_table.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::ipc { struct EventDomain; }
 
@@ -285,7 +286,6 @@ long get(Files& files, int descriptor, uint64_t required, File*& result);
  * retains its original file references on both success and failure.
  */
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
-constexpr unsigned max_transfer_descriptors = 4;
 long install_reference(Files& files, File& file, bool cloexec);
 /** Borrow the immutable source only while retaining the owning File. */
 const Image* file_image(const File&);
@@ -307,8 +307,21 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
  * commit/cancel only take the table lock and may run under an owner state lock.
  */
 struct Reservation {
-    int slots[max_transfer_descriptors]{};
+    Reservation() = default;
+    Reservation(const Reservation&) = delete;
+    Reservation& operator=(const Reservation&) = delete;
+
     unsigned count = 0;
+    int* slots() { return overflow_.data ? overflow_.data : inline_; }
+
+    /// Allocate outside the FD-table lock. Common small transactions use inline slots.
+    bool prepare(unsigned requested) {
+        return requested <= sizeof(inline_) / sizeof(*inline_) || overflow_.ensure(requested);
+    }
+
+private:
+    int inline_[4]{};
+    OwnedArray<int> overflow_;
 };
 
 long reserve_descriptors(Files&, unsigned count, Reservation&);

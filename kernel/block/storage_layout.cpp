@@ -1,3 +1,4 @@
+#include <kernel/block.hpp>
 #include <kernel/storage_layout.hpp>
 #include <kernel/fortuna.hpp>
 #include <tunix/abi.h>
@@ -29,7 +30,8 @@ const partition::Entry* entry(const partition::Catalog& catalog, unsigned slot) 
 }
 
 long parser_error(partition::Error error) {
-    return error == partition::Error::io            ? -TU_ENOTSUP
+    return error == partition::Error::no_memory       ? -TU_ENOMEM
+           : error == partition::Error::io            ? -TU_ENOTSUP
            : error == partition::Error::unsupported ? -TU_ENOTSUP
                                                     : -TU_EINVAL;
 }
@@ -109,7 +111,7 @@ partition::Reader Layout::reader() const {
 
 long Layout::capture(const partition::Reader& source, partition::Workspace& work) {
     sector_ = 0;
-    if (!source.read || (source.sector_bytes != 512 && source.sector_bytes != 4096) ||
+    if (!source.read || !block::supported_sector_bytes(source.sector_bytes) ||
         source.sectors > uint64_t(INT64_MAX) / source.sector_bytes)
         return -TU_ENOTSUP;
     const size_t head = 16384 + 2 * source.sector_bytes;

@@ -61,6 +61,19 @@ int main() {
     ReservedTables malformed;
     ReservedMemory overlap[]{{0x70000000, 0x70002000}, {0x70001000, 0x70003000}};
     assert(!malformed.build({&pool, Pool::allocate}, overlap, 2, 4) && pool.storage.empty());
+    Pool spread;
+    ReservedTables scattered;
+    ReservedMemory sparse[90]{};
+    for (size_t i = 0; i < 90; ++i) {
+        sparse[i].begin = (1ull << 32) + (i << 22);
+        sparse[i].end = sparse[i].begin + (2ull << 20);
+    }
+    assert(scattered.build({&spread, Pool::allocate}, sparse, 90, 3));
+    assert(scattered.count() > 80);
+    for (const auto& r : sparse) {
+        assert(spread.translate(scattered.root(), r.end - 4096, 3) == r.end - 4096);
+        assert(!spread.translate(scattered.root(), r.end, 3));
+    }
     Pool collision;
     collision.base = range.begin;
     ReservedTables rejected;

@@ -94,6 +94,7 @@ static void acquisition_tests() {
     static Catalog catalog;
     static Inventory inventory;
     catalog.epoch = 9;
+    assert(inventory.functions.ensure(1) && catalog.records.ensure(1));
     catalog.count = inventory.count = 1;
     catalog.records[0].address = {7, 32, 5, 0};
     auto& f = inventory.functions[0];

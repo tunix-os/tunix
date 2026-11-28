@@ -11,18 +11,44 @@ bool descriptor(Controller& c, Controller::Device& d, uint16_t value, unsigned l
                 size_t& actual) {
     return control(c, d, {128, 6, value, 0, uint16_t(length)}, actual);
 }
+
+// Keep the device's ordering among configurations that expose a class this
+// boot mode can use. SET_CONFIGURATION uses bConfigurationValue, while
+// GET_DESCRIPTOR below addresses configurations by their zero-based index.
+bool has_driver(const Configuration& config, Speed speed, bool persistent) {
+    for (size_t i = 0; i < config.alternate_count; ++i) {
+        const auto& alt = config.alternates[i];
+        if (!alt.initial)
+            continue;
+        if (speed != Speed::super && alt.device_class == 9 && alt.protocol <= 2)
+            return true;
+        if (speed != Speed::super && supported_hid(alt) &&
+            (persistent || (alt.subclass == 1 && alt.protocol == 1)) && alt.interrupt_endpoint(true))
+            return true;
+        const EndpointDescription *out, *in;
+        if (persistent && alt.bulk_only_pipes(out, in))
+            return true;
+    }
+    return false;
+}
+
 }
 
 bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, unsigned& count) {
-    if (depth > 5 || count == 64 || rate == Speed::unknown)
+    if (depth > 5 || rate == Speed::unknown)
         return false;
+    bool available = false;
+    for (const auto& device : c.devices)
+        available |= !device.slot;
+    if (!available)
+        return true; // The port stays visible; hotplug polling retries after retirement.
     ++count;
     const auto& protocol = c.protocols.ports[route.root_port - 1];
     Trb done;
     if (!command(c, {0, 0, (9u << 10) | (uint32_t(protocol.slot_type) << 16)}, done))
         return false;
     const unsigned slot = done.control >> 24;
-    if (!slot || slot > max_slots)
+    if (!slot || slot > c.devices.size)
         return false;
     auto& d = c.devices[slot - 1];
     if (d.slot)
@@ -34,7 +60,9 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     d.rate = rate;
     d.depth = depth;
     d.packet = rate == Speed::super ? 512 : rate == Speed::high ? 64 : 8;
-    d.page = c.device_page + (slot - 1) * device_pages;
+    d.page = c.device_page + (slot - 1) * slot_stride;
+    if (!allocate_dma(c, d.base_dma, d.page, base_pages))
+        return false;
     auto* input = page(c, d.page);
     auto* data = page(c, d.page + 3);
     // The prior Disable Slot completed before this private diagnostic reuses
@@ -90,15 +118,26 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     d.observation = inventory::publish(observed);
     if (!d.observation)
         return false;
-    if (!data[17] || !descriptor(c, d, 0x200, 9, actual) || actual != 9 || data[0] != 9 ||
-        data[1] != 2)
-        return false;
-    const unsigned total = data[2] | unsigned(data[3]) << 8;
-    if (total < 9 || total > 4096 || !descriptor(c, d, 0x200, total, actual) || actual != total)
-        return false;
     Configuration configuration_data;
-    if (!configuration(data, actual, configuration_data))
+    unsigned total = 0;
+    if (!observed.configurations)
         return false;
+    for (unsigned i = 0; i < observed.configurations; ++i) {
+        const auto value = uint16_t(0x200 | i);
+        if (!descriptor(c, d, value, 9, actual) || actual != 9 || data[0] < 9 || data[1] != 2)
+            return false;
+        total = data[2] | unsigned(data[3]) << 8;
+        if (total < 9 || !descriptor(c, d, value, total, actual) || actual != total)
+            return false;
+        const auto* bytes = total > 4096 ? page(c, c.payload_page) : data;
+        if (!configuration(bytes, actual, configuration_data)) {
+            KLOG(error, "xhci", "configuration rejected controller=%u port=%u slot=%u index=%u bytes=%u",
+                 uint64_t(c.ordinal), uint64_t(d.port), uint64_t(slot), uint64_t(i), uint64_t(actual));
+            return false;
+        }
+        if (has_driver(configuration_data, rate, c.persistent))
+            break;
+    }
     KLOG(info, "xhci", "USB device port=%u slot=%u vendor=%x product=%x config-bytes=%u route=%x",
          uint64_t(d.port), uint64_t(slot), uint64_t(vendor), uint64_t(product), uint64_t(total),
          uint64_t(route.route));
@@ -131,6 +170,8 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     // will additionally require generation-bound handles and closed admission.
     if (!inventory::withdraw(d.observation))
         return false;
+    if (!release_slot_dma(c, d))
+        return false;
     d.~Device();
     new (&d) Controller::Device;
     return true;
@@ -146,8 +187,11 @@ bool enumerate(Controller& c) {
         auto status = read(c, at);
         if (!(status & 1))
             continue;
-        if (protocol.major == 2 && !reset_port(io(c), c.capability, port, status))
+        if (protocol.major == 2 && !reset_port(io(c), c.capability, port, status)) {
+            KLOG(error, "xhci", "root reset failed controller=%u port=%u PORTSC=%x",
+                 uint64_t(c.ordinal), uint64_t(port), uint64_t(read(c, at)));
             return false;
+        }
         thread::sleep_until(clock::now() + 10000000);
         status = read(c, at);
         if ((status & 3) != 3)

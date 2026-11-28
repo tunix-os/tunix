@@ -51,7 +51,7 @@ bool test_shared_intx(Config config, const Inventory& inventory, const Function*
     const auto& io = acpi::platform().io;
     for (unsigned i = 0; i < 2; ++i) {
         const auto& f = *functions[i];
-        const auto index = size_t(&f - inventory.functions);
+        const auto index = size_t(&f - inventory.functions.data);
         if (!resolve_intx(inventory, config, index, routes[i]))
             return false;
         console::printf("pci-intx: resolved segment=%u bus=%u device=%u GSI=%u low=%u\n",

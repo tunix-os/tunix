@@ -10,6 +10,16 @@ struct Source;
 namespace kernel::partition {
 struct VolumeLease;
 
+inline GeometryPolicy volume_geometry(const block::Device& device) {
+#if TUNIX_HARDWARE_SURVEY
+    if (device.metadata.transport == block::Transport::usb)
+        return GeometryPolicy::raw_image;
+#else
+    (void)device;
+#endif
+    return GeometryPolicy::whole_disk;
+}
+
 // Kernel-only read access, not a mounted filesystem or a device grant. Copies of
 // slices share the physical disk's cache identity; no partition-relative aliases.
 // Whole-disk views freeze the medium. Partition views instead share one epoch

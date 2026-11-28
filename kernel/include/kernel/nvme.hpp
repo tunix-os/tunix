@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/cpu_bitmap.hpp>
 #include <kernel/iommu.hpp>
 #include <kernel/block_device.hpp>
 
@@ -9,7 +10,7 @@ namespace kernel::nvme {
  * @see [NVMe ownership, queues and containment](nvme.md)
  */
 bool claim(size_t function, uint64_t bar, size_t bytes);
-/** Exact N100 whole-platform handoff; read-only except an explicit persistence-test window. */
+/** VT-d firmware-retained controller. Writes require separate partition admission. */
 bool retain_readonly(size_t function, uint64_t bar, size_t bytes);
 /** Attach blocked domains before interrupt remapping is initialized. */
 bool enroll(iommu::Engine*, size_t, const iommu::TakeoverPlan&, pci::Config);
@@ -24,7 +25,7 @@ bool allow_partition_writes(const block::Device&, uint64_t first, uint64_t secto
 #endif
 uint64_t interrupt_count();
 /// Diagnostic evidence: actual IRQ CPUs, not merely programmed destination bits.
-bool interrupt_placement(uint64_t& observed, uint64_t& configured);
+bool interrupt_placement(x86::CpuBitmap& observed, x86::CpuBitmap& configured);
 #if TUNIX_NVME_TEST
 bool inject_dma_fault(bool command = false);
 void inject_bad_completion();

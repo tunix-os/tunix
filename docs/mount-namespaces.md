@@ -18,10 +18,22 @@ copies attachments, not file contents. Writes through separate views still reach
 shared backing. Root/cwd remapping uses attachment identity, never path strings.
 Detached or foreign clone inputs return EXDEV; unreachable getcwd returns ENOENT.
 
-The factory bounds live namespaces to 32 and retained views to 2048. Each topology
-indexes up to 64 attachments. Detached views remain charged while paths retain
-them. Namespace/view identities never recycle. Final release runs in sleepable
-context without external topology locks; backing pins drop after locks release.
+Namespaces and attachment records allocate on demand under the kernel metadata
+byte budget. Detached views remain charged while paths retain them.
+`fs.mount-max` defaults to 100,000 published attachments per namespace, matching
+Linux. Propagated mounts check all recipient namespaces before publication.
+Lowering the limit applies to new mounts. Existing mounts can still be cloned
+or detached. Namespace and view
+identities never recycle. Final release runs in sleepable context without
+external topology locks. Backing pins drop after locks release.
+
+`user.max_mnt_namespaces` limits new namespaces per creator effective UID.
+The default scales with managed RAM following Linux's boot thread-budget rule.
+Lowering it gates new creation with ENOSPC, including raw CLONE_NEWNS and
+descriptor-based cloning. Passing a descriptor or changing credentials keeps
+the charge with the original creator until the namespace's final release.
+[Linux creator accounting](https://github.com/torvalds/linux/blob/master/fs/namespace.c#L4106-L4137) ·
+[Linux boot default](https://github.com/torvalds/linux/blob/master/kernel/fork.c#L765-L784)
 
 Native disk administration uses separate [mount capabilities](mount-filesystems.md);
 namespace handles alone retain no mount-management rights.
@@ -73,7 +85,9 @@ failure leaves outputs empty and the source unchanged.
 
 Scoped walks pin the selected namespace and up to two original FD trees. They lock
 namespaces by identity and unique backing ancestry leases by address, then release
-global admission before backend I/O. Backends must not reacquire global admission
+global admission before backend I/O. The ordered indexes and a shared reader
+stripe token let walks acquire and release backing locks without scratch storage.
+Backends must not reacquire global admission
 while those leases are held. Drop local locks before namespace pins. Legacy boot
 construction and raw-table fixtures retain the global fallback.
 
@@ -81,20 +95,34 @@ Mutation uses global publication admission and exclusive backing ancestry.
 Shared/slave events prepare and pin every destination before commit, revalidate
 revisions under identity-ordered local writers, and either commit all recipients
 or leave all unchanged. Allocation, RPC, callbacks and final reclamation stay outside
-commit. Shared-slave events flow downstream only; retained orphan master IDs never
-retarget new groups. Propagation configuration is a trusted kernel API.
+commit. Propagation groups are allocated on demand, charge the kernel metadata
+budget and use a live identity index. Slave groups retain a reference to their
+upstream group even after its last mount leaves. Removing the last reference
+can retire a chain of groups, which the writer frees iteratively after dropping
+publication exclusion. Shared-slave events flow downstream only. Retired IDs
+never retarget new groups. Propagation configuration is a trusted kernel API.
+Mount-handle scope checks follow attachment ancestry and directory parents
+under their leases. The syscall pathname length limit does not cap the number
+of parents. A mount covering a retained handle's boundary does not acquire
+authority from that handle.
 
 ## Compatibility services and validation
 
 The signed compatibility factory delegates a fixed private view with restrictive
 /proc and /sys attachments through an explicit connection capability. It cannot
 mutate the source view or select arbitrary providers. Provider retirement detaches
-all nonroot attachments of its backing, including private clones, using prepaid
-scratch. Completed snapshots survive; stale directory handles never retarget.
+all nonroot attachments of its backing, including private clones. It batches
+transferred pins through the detached records themselves, without allocating
+scratch. Completed snapshots survive and stale directory handles never retarget.
 See [compatibility views](observation-compatibility.md) for formats and commands.
 
 Run test-mount-propagation for graph/event changes and test-userspace for live
-context, capability, clone, quota, rollback and traversal cases. Architecture changes
+context, capability, clone, admission, rollback and traversal cases. Growth tests
+propagate across 96 namespaces, clone and list 98 attachments in one namespace,
+and retain 2,100 detached views. The live suite clones and retires 2,100
+independent propagation groups and exercises rollback when group preparation
+runs out of memory. The host graph test covers 4,096 peers and a 4,096-group
+chain. Architecture changes
 also require host tests, explicit hardware/AUTO/masked service profiles and ext2-root
 regression coverage. Existing 9950X validation covers these profiles, concurrent
 publication during paused walks and shared-backing rename exclusion; it does not

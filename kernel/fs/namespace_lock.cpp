@@ -1,5 +1,6 @@
 #include "mount_namespace_internal.hpp"
 #include <kernel/debug.hpp>
+#include <kernel/cpu.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/thread.hpp>
 #include <new>
@@ -23,9 +24,8 @@ MountNamespace* owner(const Path& path) {
     const auto* table = path.view() ? path.view()->publication : nullptr;
     if (!table)
         return nullptr;
-    for (auto* space : mount_detail::spaces)
-        if (space && &space->topology == table)
-            return space;
+    if (auto* space = table->owner(); space && space->registered)
+        return space;
     debug::panic("namespace", "foreign scoped path lacks namespace owner");
 }
 }
@@ -50,19 +50,23 @@ bool prepare_mount_ancestry(Mount& mount) {
     return true;
 }
 
-void NamespaceLease::add_backing(Mount* mount) {
-    if (!mount || !__atomic_load_n(&mount->ancestry, __ATOMIC_ACQUIRE))
-        return; // Legacy backing has no scoped readers yet.
-    unsigned at = 0;
-    while (at < backing_count_ && uintptr_t(backings_[at]) < uintptr_t(mount))
-        ++at;
-    if (at < backing_count_ && backings_[at] == mount)
-        return;
-    if (backing_count_ == backing_limit)
-        debug::panic("namespace", "backing lease bound");
-    for (unsigned i = backing_count_++; i > at; --i)
-        backings_[i] = backings_[i - 1];
-    backings_[at] = mount;
+Mount* NamespaceLease::backing_at_boundary(uintptr_t address, bool reverse) const {
+    Mount* result = nullptr;
+    auto consider = [&](Mount* candidate) {
+        if (!candidate)
+            return;
+        const auto value = uintptr_t(candidate);
+        if (reverse ? value <= address && (!result || value > uintptr_t(result))
+                    : value >= address && (!result || value < uintptr_t(result)))
+            result = candidate;
+    };
+    for (unsigned i = 0; i < scope_count_; ++i) {
+        const auto& topology = scopes_[i]->topology;
+        consider(reverse ? topology.backing_at_most(address) : topology.backing_at_least(address));
+    }
+    for (auto* mount : extra_)
+        consider(mount);
+    return result;
 }
 
 void NamespaceLease::collect(MountNamespace* space, const Path& first, const Path& second) {
@@ -90,35 +94,35 @@ NamespaceLease::NamespaceLease(bool writer, MountNamespace* space, const Path& f
     for (;;) {
         if (!(writer ? admission.lock() : admission.lock_shared(global_token_)))
             debug::panic("namespace", "invalid ancestry context");
+        // Legacy unscoped paths may have no prepared backing lock yet.
+        extra_[0] = first ? first->node->mount : nullptr;
+        extra_[1] = second ? second->node->mount : nullptr;
+        for (auto*& mount : extra_)
+            if (mount && !__atomic_load_n(&mount->ancestry, __ATOMIC_ACQUIRE))
+                mount = nullptr;
         collect(space, first, second);
         unsigned pinned = 0;
         while (pinned < scope_count_ && mount_detail::try_retain(*scopes_[pinned]))
             ++pinned;
-        if (pinned == scope_count_)
-            break;
-        if (writer)
-            admission.unlock();
-        else
-            admission.unlock_shared(global_token_);
-        // Final releases can take the global writer; no admission lock here.
-        while (pinned)
-            release(scopes_[--pinned]);
-        scope_count_ = 0;
-        thread::yield();
+        if (pinned != scope_count_) {
+            scope_count_ = pinned;
+            release_admission();
+            thread::yield();
+            continue;
+        }
+        break;
     }
-    for (unsigned i = 0; i < scope_count_; ++i) {
+    for (unsigned i = 0; i < scope_count_; ++i)
         namespace_read_lock(*scopes_[i], scope_tokens_[i]);
-        for (unsigned j = 0; j < MountTopology::capacity; ++j)
-            if (auto* view = scopes_[i]->topology.borrow(j))
-                add_backing(view->backing);
+    if (!writer) {
+        x86::IrqGuard pin;
+        // The same stripe is valid for every backing even if the walk migrates.
+        backing_token_ = x86::current_cpu().id.value % x86::max_cpus;
     }
-    if (first)
-        add_backing(first->node->mount);
-    if (second)
-        add_backing(second->node->mount);
-    for (unsigned i = 0; i < backing_count_; ++i) {
-        auto& lock = backing(*backings_[i]).lock;
-        if (!(writer ? lock.lock() : lock.lock_shared(backing_tokens_[i])))
+    for (auto* mount = backing_at_boundary(0, false); mount;
+         mount = backing_at_boundary(uintptr_t(mount) + 1, false)) {
+        auto& lock = backing(*mount).lock;
+        if (!(writer ? lock.lock() : lock.lock_shared_on(backing_token_)))
             debug::panic("namespace", "invalid backing context");
     }
     if (space && !writer) {
@@ -127,23 +131,33 @@ NamespaceLease::NamespaceLease(bool writer, MountNamespace* space, const Path& f
     }
 }
 
-NamespaceLease::~NamespaceLease() {
-    for (unsigned i = backing_count_; i; --i) {
-        auto& lock = backing(*backings_[i - 1]).lock;
-        if (writer_)
-            lock.unlock();
-        else
-            lock.unlock_shared(backing_tokens_[i - 1]);
-    }
-    for (unsigned i = scope_count_; i; --i)
-        namespace_read_unlock(*scopes_[i - 1], scope_tokens_[i - 1]);
+void NamespaceLease::release_admission() {
     if (global_) {
         if (writer_)
             admission.unlock();
         else
             admission.unlock_shared(global_token_);
     }
-    for (unsigned i = 0; i < scope_count_; ++i)
-        release(scopes_[i]);
+    // Final releases can take the global writer.
+    while (scope_count_)
+        release(scopes_[--scope_count_]);
+}
+
+NamespaceLease::~NamespaceLease() {
+    // The topology leases still freeze the index and the two extra Paths are
+    // retained by the caller. Rewalk in reverse rather than saving lock tokens.
+    for (auto* mount = backing_at_boundary(UINTPTR_MAX, true); mount;
+         mount = backing_at_boundary(uintptr_t(mount) - 1, true)) {
+        auto& lock = backing(*mount).lock;
+        if (writer_)
+            lock.unlock();
+        else
+            lock.unlock_shared(backing_token_);
+    }
+    for (unsigned i = scope_count_; i; --i)
+        namespace_read_unlock(*scopes_[i - 1], scope_tokens_[i - 1]);
+    auto* retired = writer_ ? mount_detail::graph.take_retired() : nullptr;
+    release_admission();
+    mount_detail::release_groups(retired);
 }
 }

@@ -8,8 +8,8 @@
 #include <kernel/debug.hpp>
 
 #if TUNIX_DIAGNOSTIC_BOOT
-namespace kernel::platform::azw_n100 {
-using namespace iommu;
+namespace kernel::iommu::dmar {
+using namespace device::intel_gop;
 
 // Firmware identifies this page as a DRHD register aperture. Reject aliases of
 // known interrupt/timer/ECAM/display apertures before even a read-only mapping.
@@ -178,9 +178,8 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
     uint16_t gpu_segment = 0, host_segment = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& function = inventory.functions[i];
-        device::survey_n100_controller(function, config);
-        if (function.vendor == 0x8086 &&
-            (function.device_id == 0x46d1 || function.device_id == 0x461c)) {
+        device::survey_controller_configuration(function, config);
+        if (matches_gpu(function) || matches_host(function)) {
             struct Context {
                 pci::Config config;
                 pci::Address address;
@@ -197,7 +196,7 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
                     return true;
                 }};
             GraphicsHostSnapshot host;
-            if (function.device_id == 0x461c) {
+            if (matches_host(function)) {
                 if (survey_n100_graphics_host(reader, host)) {
                     ++host_count;
                     saved_host = host;
@@ -253,14 +252,19 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
             break;
         }
         if (io.dmar.length) {
-            ReservedMemory reservations[acpi::IoTable::max_records];
+            auto* reservations = static_cast<ReservedMemory*>(
+                memory::allocate_zeroed(io.dmar.count, sizeof(ReservedMemory)));
+            if (io.dmar.count && !reservations) {
+                KLOG(warning, "iommu-survey", "cannot allocate reservation report");
+                return;
+            }
             size_t obligations = 0;
             Scope observed;
             const auto inspected =
                 inspect_intel_route(io, inventory, config, i, observed, reservations,
-                                    acpi::IoTable::max_records, obligations);
+                                    io.dmar.count, obligations);
             if (inspected == ScopeError::none) {
-                if (function.vendor == 0x8086 && function.device_id == 0x46d1 && obligations == 1) {
+                if (matches_gpu(function) && obligations == 1) {
                     ++reservation_count;
                     saved_reservation = reservations[0];
                 }
@@ -280,6 +284,7 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
                 KLOG(warning, "iommu-survey", "observational routing refused error=%u",
                      uint64_t(inspected));
             }
+            memory::deallocate(reservations);
         }
         const auto a = function.address;
         KLOG(info, "iommu-survey", "%u:%u:%u.%u BME=%u route=%s unit=%x", uint64_t(a.segment),

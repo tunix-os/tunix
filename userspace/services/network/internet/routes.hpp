@@ -1,11 +1,9 @@
 #pragma once
+#include "../configuration/buffer.hpp"
 #include <stddef.h>
 #include <stdint.h>
 
 namespace network::internet {
-/** Internal deployment quota, deliberately absent from public wire layouts. */
-inline constexpr unsigned ipv4_addresses_per_interface = 8;
-
 /** Routing identities are labels, never capabilities. A replacement attachment
  * must receive a fresh generation before any snapshot can select it. */
 struct Attachment {
@@ -50,26 +48,47 @@ struct SelectedRoute {
     uint16_t mtu{};
 };
 
-/** Bounded unpublished builder / immutable read snapshot. The owner builds and
+/** Unpublished builder / reference-counted immutable read snapshot. The owner builds and
  * seals a replacement before publishing it with its own lifetime protection.
  * This object supplies neither concurrency control nor attachment authority.
  * Multiple addresses share one attachment and MTU. Insertion order defines the
  * primary address within a subnet; automatic source selection prefers the most
  * specific on-link prefix. Strong-host selection never borrows another link's
- * source. Interfaces bounds address records, not physical attachment count.
+ * source.
  */
-template <size_t Interfaces, size_t Routes> class RouteSnapshot {
-    static_assert(Interfaces && Routes);
-    InterfaceAddress interfaces_[Interfaces]{};
-    Route routes_[Routes]{};
-    size_t interface_count_{}, route_count_{};
-    bool sealed_{};
+class RouteSnapshot {
+    struct Storage {
+        size_t refs = 1;
+        configuration::Buffer<InterfaceAddress> interfaces;
+        configuration::Buffer<Route> routes;
+        bool sealed = false;
+    };
+    Storage* storage_{};
+
+    void release() {
+        if (storage_ && !__atomic_sub_fetch(&storage_->refs, size_t(1), __ATOMIC_ACQ_REL)) {
+            storage_->~Storage();
+            free(storage_);
+        }
+    }
+
+    bool builder() {
+        if (!storage_) {
+            auto* memory = malloc(sizeof(Storage));
+            if (!memory)
+                return false;
+            storage_ = new (memory) Storage;
+        }
+        return !storage_->sealed && __atomic_load_n(&storage_->refs, __ATOMIC_RELAXED) == 1;
+    }
+
+    bool sealed() const { return storage_ && storage_->sealed; }
 
     const InterfaceAddress* find(Attachment identity, uint32_t address = 0) const {
-        for (size_t i = 0; i < interface_count_; ++i)
-            if (interfaces_[i].attachment == identity &&
-                (!address || interfaces_[i].address == address))
-                return &interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i)
+            if (storage_->interfaces[i].attachment == identity &&
+                (!address || storage_->interfaces[i].address == address))
+                return &storage_->interfaces[i];
         return nullptr;
     }
 
@@ -94,19 +113,40 @@ template <size_t Interfaces, size_t Routes> class RouteSnapshot {
     }
 
 public:
-    // Implementation quota; management enumeration must not embed this bound.
-    static constexpr unsigned addresses_per_interface = ipv4_addresses_per_interface;
+    RouteSnapshot() = default;
+    RouteSnapshot(const RouteSnapshot& other) { *this = other; }
+    RouteSnapshot& operator=(const RouteSnapshot& other) {
+        if (storage_ != other.storage_) {
+            release();
+            storage_ = other.storage_;
+            if (storage_)
+                __atomic_add_fetch(&storage_->refs, size_t(1), __ATOMIC_RELAXED);
+        }
+        return *this;
+    }
+    ~RouteSnapshot() { release(); }
+
+    /** Reserve both tables before validation so memory failure is distinct from
+     * invalid routing policy. Ordinary readers never allocate. */
+    bool reserve(size_t addresses, size_t routes) {
+        return builder() && storage_->interfaces.reserve(addresses) &&
+               storage_->routes.reserve(routes);
+    }
 
     size_t address_count() const {
-        return interface_count_;
+        return storage_ ? storage_->interfaces.count : 0;
     }
 
     const InterfaceAddress* address_at(size_t index) const {
-        return index < interface_count_ ? &interfaces_[index] : nullptr;
+        return index < address_count() ? &storage_->interfaces[index] : nullptr;
+    }
+
+    const InterfaceAddress* primary(Attachment attachment) const {
+        return sealed() ? find(attachment) : nullptr;
     }
 
     bool owns(Attachment attachment, uint32_t address) const {
-        return sealed_ && address && find(attachment, address);
+        return sealed() && address && find(attachment, address);
     }
 
     /** Select an ARP sender/source on this exact link. A bound source need not
@@ -115,14 +155,14 @@ public:
      */
     const InterfaceAddress* source(Attachment attachment, uint32_t next_hop,
                                    uint32_t bound = 0) const {
-        if (!sealed_)
+        if (!sealed())
             return nullptr;
         if (bound)
             return find(attachment, bound);
         const InterfaceAddress* first = nullptr;
         const InterfaceAddress* best = nullptr;
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& address = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& address = storage_->interfaces[i];
             if (!(address.attachment == attachment))
                 continue;
             if (!first)
@@ -134,10 +174,10 @@ public:
     }
 
     bool reachable(Attachment attachment, uint32_t peer) const {
-        if (!sealed_ || !physical_unicast(peer))
+        if (!sealed() || !physical_unicast(peer))
             return false;
-        for (size_t i = 0; i < interface_count_; ++i)
-            if (interfaces_[i].attachment == attachment && on_link(interfaces_[i], peer))
+        for (size_t i = 0; i < address_count(); ++i)
+            if (storage_->interfaces[i].attachment == attachment && on_link(storage_->interfaces[i], peer))
                 return true;
         return false;
     }
@@ -145,10 +185,10 @@ public:
     /** Reject local spoofing and subnet/broadcast sources for every configured
      * subnet, including secondary prefixes. Remote routed sources remain valid. */
     bool valid_peer(Attachment attachment, uint32_t peer) const {
-        if (!sealed_ || !physical_unicast(peer) || owns(attachment, peer))
+        if (!sealed() || !physical_unicast(peer) || owns(attachment, peer))
             return false;
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& address = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& address = storage_->interfaces[i];
             if (address.attachment == attachment &&
                 (peer & prefix_mask(address.prefix)) ==
                     (address.address & prefix_mask(address.prefix)) &&
@@ -161,13 +201,12 @@ public:
     /** Reject duplicates, invalid addresses and unsupported MTUs without mutation.
      * The IPv4 minimum reassembly size is not a minimum interface MTU. */
     bool add_interface(InterfaceAddress value) {
-        if (sealed_ || interface_count_ == Interfaces || !value.attachment.valid() ||
+        if (!value.attachment.valid() ||
             !physical_unicast(value.address) || value.prefix > 32 || value.mtu < 68 ||
-            !on_link(value, value.address))
+            !on_link(value, value.address) || !builder())
             return false;
-        unsigned attached = 0;
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& old = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& old = storage_->interfaces[i];
             if (old.attachment.domain != value.attachment.domain)
                 continue;
             if (old.address == value.address)
@@ -176,23 +215,18 @@ public:
                 continue;
             if (!(old.attachment == value.attachment) || old.mtu != value.mtu)
                 return false;
-            ++attached;
         }
-        if (attached == addresses_per_interface)
-            return false;
-        interfaces_[interface_count_++] = value;
-        return true;
+        return storage_->interfaces.append(value);
     }
 
     /** Routes must name an existing exact generation. A zero gateway means direct
      * delivery and requires a prefix contained within the interface's subnet. */
     bool add_route(Route value) {
-        if (sealed_ || route_count_ == Routes || value.prefix > 32 ||
-            (value.network & ~prefix_mask(value.prefix)))
+        if (value.prefix > 32 || (value.network & ~prefix_mask(value.prefix)) || !builder())
             return false;
         bool reachable = false;
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& address = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& address = storage_->interfaces[i];
             if (!(address.attachment == value.attachment))
                 continue;
             if (value.gateway) {
@@ -213,18 +247,18 @@ public:
         }
         if (!reachable)
             return false;
-        for (size_t i = 0; i < route_count_; ++i) {
-            const auto& old = routes_[i];
+        for (size_t i = 0; i < storage_->routes.count; ++i) {
+            const auto& old = storage_->routes[i];
             if (old.attachment == value.attachment && old.network == value.network &&
                 old.prefix == value.prefix && old.gateway == value.gateway)
                 return false;
         }
-        routes_[route_count_++] = value;
-        return true;
+        return storage_->routes.append(value);
     }
 
     void seal() {
-        sealed_ = true;
+        if (storage_)
+            storage_->sealed = true;
     }
 
     /** Resolve local/loopback before physical routing. The caller queues work
@@ -232,12 +266,12 @@ public:
      * Loopback chooses the lowest interface identity deterministically. */
     bool local(uint64_t domain, uint32_t destination, uint32_t bound_source, SelectedRoute& output,
                const Attachment* required = nullptr) const {
-        if (!sealed_ || !domain)
+        if (!sealed() || !domain)
             return false;
         const bool loopback = (destination >> 24) == 127;
         const InterfaceAddress* best = nullptr;
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& candidate = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& candidate = storage_->interfaces[i];
             if (candidate.attachment.domain != domain ||
                 (required && !(candidate.attachment == *required)) ||
                 (!loopback && candidate.address != destination))
@@ -265,12 +299,12 @@ public:
      * route or source from another link. */
     bool select(uint64_t domain, uint32_t destination, uint32_t bound_source, SelectedRoute& output,
                 const Attachment* required = nullptr) const {
-        if (!sealed_ || !domain || !physical_unicast(destination))
+        if (!sealed() || !domain || !physical_unicast(destination))
             return false;
         // A less-specific/default route must not turn a local subnet broadcast
         // or subnet identifier into ordinary unicast via another gateway.
-        for (size_t i = 0; i < interface_count_; ++i) {
-            const auto& interface = interfaces_[i];
+        for (size_t i = 0; i < address_count(); ++i) {
+            const auto& interface = storage_->interfaces[i];
             const auto mask = prefix_mask(interface.prefix);
             if (interface.attachment.domain == domain &&
                 (!required || interface.attachment == *required) && interface.prefix < 31 &&
@@ -279,8 +313,8 @@ public:
                 return false;
         }
         const Route* best = nullptr;
-        for (size_t i = 0; i < route_count_; ++i) {
-            const auto& candidate = routes_[i];
+        for (size_t i = 0; i < storage_->routes.count; ++i) {
+            const auto& candidate = storage_->routes[i];
             if (candidate.attachment.domain != domain ||
                 (required && !(candidate.attachment == *required)) ||
                 (destination & prefix_mask(candidate.prefix)) != candidate.network)

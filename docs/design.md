@@ -7,6 +7,12 @@ for example, a Ryzen 9950X, PCIe Gen 5 SSD and 64 GiB of DDR5-6000 RAM. It aims
 for scalability, performance, practical security and deliberate use of modern
 CPU extensions. It is not a mission-critical or maximum-assurance OS.
 
+Discover platform topology and assigned resources at boot. PCI IDs may select
+device implementations; motherboard measurements belong in replay fixtures.
+A hardware fixup needs an observed departure from the normal protocol, a
+narrow match and an explanation in the responsible subsystem. See the
+[hardware discovery](hardware-discovery.md) for the handoff sequence and coverage.
+
 Scale capacity with available resources and workload demand. Prefer per-owner
 allocation and accounted growth for queues and registries. Give each hard limit
 a concrete reason (hardware geometry, wire format, or an explicit resource

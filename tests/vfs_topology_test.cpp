@@ -14,12 +14,13 @@ using namespace kernel::vfs;
 
 namespace {
 unsigned dead_views;
+constexpr unsigned population = 160;
 
 struct Backing {
     Mount mount{};
     Node inode{};
     Dentry root{};
-    Dentry children[MountTopology::capacity]{};
+    Dentry children[population]{};
 
     Backing() {
         inode.mount = &mount;
@@ -82,10 +83,17 @@ int main() {
         assert(right.cross(cover).same_location(cover));
         assert(left.parent(old).same_location(left.root()));
         assert(right.parent(old).same_location(old));
+        assert(left.beneath(left.root(), old));
+        assert(!right.beneath(right.root(), old));
+        assert(!left.beneath(cover, old));
+        Dentry disconnected{};
+        disconnected.node = &mounted.inode;
+        assert(!left.beneath(left.root(), Path(*x, &disconnected)));
         MountView* retired = nullptr;
         assert(left.remove(*a, retired) == -TU_EBUSY && !retired);
         remove(left, *x);
         assert(left.parent(old).same_location(old) && left.cross(cover).same_location(cover));
+        assert(!left.beneath(left.root(), old));
         assert(left.insert(*x) == -TU_EBUSY); // No stale-view resurrection.
         assert(mountpoint(backing.children[0]) && backing.children[0].mount_views == 1);
         auto* replacement = view(mounted, cover, 5);
@@ -107,29 +115,24 @@ int main() {
         MountTopology table;
         auto* root = view(backing, {}, 100);
         assert(!table.insert(*root));
-        MountView* views[MountTopology::capacity]{};
-        for (unsigned i = 0; i < MountTopology::capacity; ++i) {
+        MountView* views[population]{};
+        for (unsigned i = 0; i < population; ++i) {
             views[i] = view(mounted, Path(*root, &backing.children[i]), 101 + i);
-            auto revision = table.revision();
-            const auto error = table.insert(*views[i]);
-            if (i + 1 == MountTopology::capacity) {
-                assert(error == -TU_ENOSPC && table.revision() == revision);
-                assert(!views[i]->published_once && !backing.children[i].mount_views);
-            } else {
-                assert(!error && table.revision() == revision + 1);
-            }
+            const auto revision = table.revision();
+            assert(!table.insert(*views[i]) && table.revision() == revision + 1);
         }
-        // All indexed collisions must preserve exact attachment+dentry identity.
-        for (unsigned i = 0; i + 1 < MountTopology::capacity; ++i)
+        assert(table.size() == population + 1);
+        for (unsigned i = 0; i < population; ++i)
             assert(table.cross(Path(*root, &backing.children[i])).view() == views[i]);
-        for (unsigned i = 0; i + 1 < MountTopology::capacity; ++i)
+        assert(table.backing_at_least(uintptr_t(&mounted.mount)) == &mounted.mount);
+        for (unsigned i = 0; i < population; ++i)
             remove(table, *views[i]);
         for (auto* entry : views)
             release(entry);
         remove(table, *root);
         release(root);
     }
-    assert(dead_views == 70);
+    assert(dead_views == 6 + population);
     {
         MountTopology table;
         auto* root = view(backing, {}, 200);
@@ -138,27 +141,50 @@ int main() {
         assert(!table.insert(*root) && !table.insert(*temporary) && !table.insert(*parent));
         remove(table, *temporary);
         release(temporary);
-        // Reuse the earlier slot for a child of the later slot. Snapshot order
-        // must follow parent identity, not physical index/allocation order.
         auto* child = view(backing, Path(*parent, &mounted.children[0]), 203);
         assert(!table.insert(*child));
-        TopologySnapshot snapshot;
-        assert(!table.capture(snapshot) && snapshot.count == 3);
-        assert(snapshot.views[0] == root && snapshot.views[1] == parent &&
-               snapshot.views[2] == child);
-        auto revision = snapshot.revision;
-        assert(table.capture(snapshot) == -TU_EINVAL && snapshot.revision == revision);
-        MountView* retired[MountTopology::capacity]{};
-        assert(table.drain(retired) == 3 && !table.size() && !table.root());
+        assert(table.first() == root && root->published_next == parent &&
+               parent->published_next == child && !child->published_next);
+        Path held(*child, child->root);
+        auto* retired = table.drain();
+        assert(!table.size() && !table.root());
         assert(!root->publication && !parent->publication && !child->publication);
         assert(!mountpoint(backing.children[1]) && !mountpoint(mounted.children[0]));
-        for (unsigned i = 0; i < 3; ++i)
-            release(retired[i]);
+        while (retired) {
+            auto* current = retired;
+            retired = current->retirement_next;
+            release(current);
+        }
         release(root);
         release(parent);
         release(child);
-        assert(snapshot.views[2]->covered.view() == snapshot.views[1]);
+        assert(held.view()->covered.view() == parent);
     }
-    assert(dead_views == 74);
-    puts("PASS: attachment index, independent views, detach lifetime and capacity rollback");
+    assert(dead_views == 10 + population);
+    {
+        constexpr unsigned depth = TU_PATH_MAX + 32;
+        auto* directories = new Dentry[depth]{};
+        MountTopology table;
+        auto* root = view(backing, {}, 300);
+        assert(!table.insert(*root));
+        auto* parent = &backing.root;
+        for (unsigned i = 0; i < depth; ++i) {
+            directories[i].parent = parent;
+            directories[i].node = &backing.inode;
+            parent = &directories[i];
+        }
+        Path leaf(*root, parent);
+        assert(table.beneath(table.root(), leaf));
+        assert(!table.beneath(leaf, table.root()));
+        remove(table, *root);
+        assert(!table.beneath(Path(*root, root->root), leaf));
+        release(root);
+        // The retained leaf must drop its pin before freeing the fixture tree.
+        for (unsigned i = 0; i < depth; ++i)
+            assert(directories[i].references == (i + 1 == depth ? 2u : 1u));
+        leaf.reset();
+        delete[] directories;
+    }
+    assert(dead_views == 11 + population);
+    puts("PASS: attachment growth, independent views, detach lifetime and deep ancestry");
 }

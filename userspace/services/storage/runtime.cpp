@@ -84,7 +84,8 @@ void reply(Runtime& runtime, Conversation& client, int error = 0) {
                     client.request.device};
 }
 
-int inspect(int handle, tunix_storage_info& info, tunix_storage_partition* partitions = nullptr) {
+int inspect(int handle, tunix_storage_info& info, uint32_t number = 0,
+            uint64_t* selected_sectors = nullptr) {
     tunix_storage_request request{};
     request.version = TUNIX_STORAGE_VERSION;
     request.size = sizeof(request);
@@ -95,13 +96,32 @@ int inspect(int handle, tunix_storage_info& info, tunix_storage_partition* parti
         return errno;
     int error = 0;
     if (read(snapshot, &info, sizeof(info)) != sizeof(info) ||
-        info.version != TUNIX_STORAGE_VERSION || info.size != sizeof(info) ||
-        info.count > TUNIX_STORAGE_PARTITIONS)
+        info.version != TUNIX_STORAGE_VERSION || info.size != sizeof(info)) {
         error = EPROTO;
-    if (!error && partitions &&
-        read(snapshot, partitions, info.count * sizeof(*partitions)) !=
-            ssize_t(info.count * sizeof(*partitions)))
-        error = EPROTO;
+    } else if (selected_sectors) {
+        *selected_sectors = info.sectors;
+        if (number) {
+            error = ENOENT;
+            // Stream the immutable rows. A bounded read is a batching choice,
+            // independent of the number of partitions on the disk.
+            tunix_storage_partition rows[16];
+            for (unsigned left = info.count; left && error == ENOENT;) {
+                const unsigned count = left < 16 ? left : 16;
+                if (read(snapshot, rows, count * sizeof(rows[0])) !=
+                    ssize_t(count * sizeof(rows[0]))) {
+                    error = EPROTO;
+                    break;
+                }
+                for (unsigned i = 0; i < count; ++i)
+                    if (rows[i].number == number) {
+                        *selected_sectors = rows[i].sectors;
+                        error = 0;
+                        break;
+                    }
+                left -= count;
+            }
+        }
+    }
     close(snapshot);
     return error;
 }
@@ -253,25 +273,8 @@ void execute(Runtime& runtime, Conversation& client) {
         return;
     }
     tunix_storage_info info{};
-    auto* partitions = static_cast<tunix_storage_partition*>(
-        calloc(TUNIX_STORAGE_PARTITIONS, sizeof(tunix_storage_partition)));
-    if (!partitions) {
-        reply(runtime, client, ENOMEM);
-        return;
-    }
-    error = inspect(source->handle, info, partitions);
-    uint64_t sectors = info.sectors;
-    if (!error && r.partition) {
-        bool found = false;
-        for (unsigned i = 0; i < info.count; ++i)
-            if (partitions[i].number == r.partition) {
-                sectors = partitions[i].sectors;
-                found = true;
-            }
-        if (!found)
-            error = ENOENT;
-    }
-    free(partitions);
+    uint64_t sectors = 0;
+    error = inspect(source->handle, info, r.partition, &sectors);
     if (!error && (r.first >= sectors || (r.sectors && r.sectors > sectors - r.first)))
         error = EINVAL;
     if (error) {

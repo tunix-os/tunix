@@ -1,29 +1,48 @@
 #include "mount_namespace_internal.hpp"
 #include <kernel/heap.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/tuning.hpp>
 #include <new>
 
 namespace kernel::vfs {
+struct NamespaceCharge {
+    ObjectNode lookup;
+    size_t count = 0;
+};
+
+size_t mount_namespace_uid_default() {
+    // Linux initializes namespace ucounts to half its estimated threads-max.
+    // Its x86-64 baseline uses four 4-KiB pages per kernel stack and one eighth
+    // of boot-available RAM for those stacks. Use Tunix's managed-page count.
+    const auto limit = memory::pages.managed_pages() / 64;
+    constexpr size_t min_count = 10; // Linux MIN_THREADS / 2.
+    constexpr size_t max_count = 0x3fffffffu / 2; // Linux FUTEX_TID_MASK / 2.
+    return limit < min_count ? min_count : limit > max_count ? max_count : limit;
+}
+
 #if TUNIX_SELF_TESTS
 // Test-controlled preparation barrier; absent from production kernels.
 void mount_namespace_clone_checkpoint(MountNamespace&);
 #endif
 
 namespace {
-unsigned namespace_count, view_count;
+size_t namespace_count, view_count;
 uint64_t next_namespace = 1, next_view = 1;
 MountNamespace* boot_space;
 SpinLock boot_lock;
+SpinLock charge_lock;
+ObjectIndex uid_charges;
 
-bool charge(unsigned& count, unsigned limit) {
-    auto old = __atomic_load_n(&count, __ATOMIC_RELAXED);
-    do {
-        if (old == limit)
-            return false;
-    } while (!__atomic_compare_exchange_n(&count, &old, old + 1, false, __ATOMIC_ACQ_REL,
-                                          __ATOMIC_RELAXED));
-    return true;
-}
+struct OwnedView : MountView {
+    task_resource::Ticket memory;
+};
+
+#if TUNIX_SELF_TESTS
+size_t view_allocation_budget = SIZE_MAX;
+#endif
 
 uint64_t identity(uint64_t& next) {
     auto old = __atomic_load_n(&next, __ATOMIC_RELAXED);
@@ -62,34 +81,105 @@ struct Write {
     }
 };
 
-MountNamespace* allocate_namespace() {
-    if (!charge(namespace_count, max_mount_namespaces))
-        return nullptr;
+long reserve_uid(uint32_t uid, NamespaceCharge*& result) {
+    NamespaceCharge* candidate = nullptr;
+    long error = 0;
+    for (;;) {
+        {
+            LockedIrq guard(charge_lock);
+            const auto limit = tuning::get(tuning::mount_namespace_uid_max);
+            auto* node = uid_charges.find(uid);
+            auto* charge = node ? static_cast<NamespaceCharge*>(node->object) : candidate;
+            if (!limit || (charge && charge->count >= limit)) {
+                error = -TU_ENOSPC;
+                break;
+            }
+            if (charge) {
+                if (!node) {
+                    if (!uid_charges.insert(charge->lookup, uid, charge))
+                        debug::panic("mount-namespace", "duplicate creator charge");
+                    candidate = nullptr;
+                }
+                ++charge->count;
+                result = charge;
+                break;
+            }
+        }
+        auto* storage = memory::allocate(sizeof(NamespaceCharge), alignof(NamespaceCharge));
+        if (!storage)
+            return -TU_ENOMEM;
+        candidate = new (storage) NamespaceCharge{};
+    }
+    memory::deallocate(candidate);
+    return error;
+}
+
+void release_uid(NamespaceCharge& charge) {
+    {
+        LockedIrq guard(charge_lock);
+        if (--charge.count)
+            return;
+        if (!uid_charges.remove(charge.lookup))
+            debug::panic("mount-namespace", "lost creator charge");
+    }
+    memory::deallocate(&charge);
+}
+
+long allocate_namespace(MountNamespace*& result, uint32_t uid = 0) {
+    NamespaceCharge* charge = nullptr;
+    if (const auto error = reserve_uid(uid, charge))
+        return error;
+    task_resource::Ticket reservation;
+    if (task_resource::reserve(reservation, task_resource::Kind::metadata,
+                               task_resource::Origin::user, sizeof(MountNamespace)) !=
+        task_resource::Error::none) {
+        release_uid(*charge);
+        return -TU_ENOMEM;
+    }
     auto* storage = memory::allocate(sizeof(MountNamespace), alignof(MountNamespace));
-    auto id = identity(next_namespace);
-    if (!storage || !id) {
+    if (!storage) {
+        release_uid(*charge);
+        return -TU_ENOMEM;
+    }
+    const auto id = identity(next_namespace);
+    if (!id) {
         memory::deallocate(storage);
-        __atomic_sub_fetch(&namespace_count, 1u, __ATOMIC_RELEASE);
-        return nullptr;
+        release_uid(*charge);
+        return -TU_EOVERFLOW;
     }
     auto* space = new (storage) MountNamespace{};
+    space->memory = static_cast<task_resource::Ticket&&>(reservation);
+    space->memory.commit();
     space->identity = id;
-    return space;
+    space->charge = charge;
+    __atomic_add_fetch(&namespace_count, size_t(1), __ATOMIC_RELEASE);
+    result = space;
+    return 0;
 }
 
 MountView* allocate_view(const Path& root, const Path& covered, unsigned restrictions = 0) {
     if (!prepare_mount_ancestry(*root->node->mount))
         return nullptr;
-    if (!charge(view_count, max_retained_mount_views))
+#if TUNIX_SELF_TESTS
+    if (!view_allocation_budget)
         return nullptr;
-    auto* storage = memory::allocate(sizeof(MountView), alignof(MountView));
+    if (view_allocation_budget != SIZE_MAX)
+        --view_allocation_budget;
+#endif
+    task_resource::Ticket reservation;
+    if (task_resource::reserve(reservation, task_resource::Kind::metadata,
+                               task_resource::Origin::user, sizeof(OwnedView)) !=
+        task_resource::Error::none)
+        return nullptr;
+    auto* storage = memory::allocate(sizeof(OwnedView), alignof(OwnedView));
     const auto id = identity(next_view);
     if (!storage || !id) {
         memory::deallocate(storage);
-        __atomic_sub_fetch(&view_count, 1u, __ATOMIC_RELEASE);
         return nullptr;
     }
-    auto* view = new (storage) MountView{};
+    auto* view = new (storage) OwnedView{};
+    view->memory = static_cast<task_resource::Ticket&&>(reservation);
+    view->memory.commit();
     view->identity = id;
     view->restrictions = restrictions | (covered.view() ? covered.view()->restrictions : 0);
     view->root = root.get();
@@ -98,10 +188,12 @@ MountView* allocate_view(const Path& root, const Path& covered, unsigned restric
     __atomic_add_fetch(&view->backing->retained_views, 1u, __ATOMIC_RELEASE);
     view->covered = covered;
     view->destroy = [](MountView* value) {
-        value->~MountView();
-        memory::deallocate(value);
-        __atomic_sub_fetch(&view_count, 1u, __ATOMIC_RELEASE);
+        auto* owned = static_cast<OwnedView*>(value);
+        owned->~OwnedView();
+        memory::deallocate(owned);
+        __atomic_sub_fetch(&view_count, size_t(1), __ATOMIC_RELEASE);
     };
+    __atomic_add_fetch(&view_count, size_t(1), __ATOMIC_RELEASE);
     return view;
 }
 
@@ -111,21 +203,35 @@ bool backing_root(const Path& root) {
 
 // Preparation pins are independent from publication pins. Drop them after
 // releasing all topology locks, on both successful commit and rollback.
+void release_views(MountView* retired) {
+    while (retired) {
+        auto* view = retired;
+        retired = view->retirement_next;
+        view->retirement_next = nullptr;
+        release(view);
+    }
+}
+
 struct Prepared {
     MountNamespace* space = nullptr;
-    MountView* views[MountTopology::capacity]{};
-    MountView* retired[MountTopology::capacity]{};
-    unsigned retired_count = 0;
+    OwnedArray<MountView*> views;
+    MountView* retired = nullptr;
 
     ~Prepared() {
         release(space);
-        for (unsigned i = 0; i < retired_count; ++i)
-            release(retired[i]);
+        release_views(retired);
         for (auto* view : views)
             release(view);
     }
 };
 }
+
+#if TUNIX_SELF_TESTS
+// Bootstrap tests select partial preparation failures before user tasks exist.
+void mount_view_test_budget(size_t count) {
+    view_allocation_budget = count;
+}
+#endif
 
 MountView* mount_detail::make_view(const Path& root, const Path& covered, unsigned restrictions) {
     return allocate_view(root, covered, restrictions);
@@ -148,20 +254,20 @@ void release(MountNamespace* space) {
         debug::panic("mount-namespace", "reference underflow");
     if (old != 1)
         return;
-    MountView* retired[MountTopology::capacity]{};
-    unsigned count;
+    MountView* retired;
     {
         NamespaceWrite ancestry;
         Write topology(*space);
         mount_detail::unregister_space(*space);
         mount_detail::drop_groups(*space);
-        count = space->topology.drain(retired);
+        retired = space->topology.drain();
     }
-    for (unsigned i = 0; i < count; ++i)
-        release(retired[i]);
+    release_views(retired);
+    auto* charge = space->charge;
     space->~MountNamespace();
     memory::deallocate(space);
-    __atomic_sub_fetch(&namespace_count, 1u, __ATOMIC_RELEASE);
+    release_uid(*charge);
+    __atomic_sub_fetch(&namespace_count, size_t(1), __ATOMIC_RELEASE);
 }
 
 void namespace_read_lock(MountNamespace& space, unsigned& token) {
@@ -194,14 +300,18 @@ MountNamespace* acquire_boot_namespace() {
 }
 
 long initialize_boot_namespace(const Path& disk, unsigned restrictions) {
-    BootMount mounts[MountTopology::capacity];
-    unsigned count = 0;
-    if (auto error = boot_mount_snapshot(mounts, MountTopology::capacity, count))
+    unsigned capacity = 0, count = 0;
+    if (auto error = boot_mount_snapshot(nullptr, 0, capacity))
+        return error;
+    OwnedArray<BootMount> mounts;
+    if (capacity == UINT32_MAX || !mounts.allocate(size_t(capacity) + unsigned(bool(disk))))
+        return -TU_ENOMEM;
+    if (auto error = boot_mount_snapshot(mounts.data, capacity, count))
         return error;
     if (disk) {
         // Build the complete destination before changing legacy covers or PID 1.
         // Boot snapshot starts with the embedded root and its devfs.
-        if (count == MountTopology::capacity || count < 2)
+        if (count < 2)
             return -TU_EBUSY;
         Path recovery, dev;
         const auto& ops = *disk->node->mount->filesystem;
@@ -214,10 +324,11 @@ long initialize_boot_namespace(const Path& disk, unsigned restrictions) {
         mounts[1].covered = dev;
     }
     Prepared prepared;
-    prepared.space = allocate_namespace();
-    if (!prepared.space)
+    if (const auto error = allocate_namespace(prepared.space))
+        return error;
+    OwnedArray<unsigned> order;
+    if (!order.allocate(count) || !prepared.views.allocate(count))
         return -TU_ENOMEM;
-    unsigned order[MountTopology::capacity]{};
     unsigned built = 0;
     while (built < count) {
         const auto before = built;
@@ -251,7 +362,7 @@ long initialize_boot_namespace(const Path& disk, unsigned restrictions) {
             return -TU_ENOSPC;
         for (unsigned i = 0; i < count; ++i)
             if (auto error = prepared.space->topology.insert(*prepared.views[order[i]])) {
-                prepared.retired_count = prepared.space->topology.drain(prepared.retired);
+                prepared.retired = prepared.space->topology.drain();
                 return error;
             }
         mount_detail::register_space(*prepared.space);
@@ -274,8 +385,9 @@ long create_mount_namespace(const Path& root, MountNamespace*& result, unsigned 
     if ((restrictions & ~mount_restriction_mask) || result || !backing_root(root))
         return -TU_EINVAL;
     Prepared prepared;
-    prepared.space = allocate_namespace();
-    if (!prepared.space)
+    if (const auto error = allocate_namespace(prepared.space))
+        return error;
+    if (!prepared.views.allocate(1))
         return -TU_ENOMEM;
     prepared.views[0] =
         allocate_view(root, {}, restrictions | (root.view() ? root.view()->restrictions : 0));
@@ -315,34 +427,26 @@ long namespace_unmount(MountNamespace& space, const Path& path, const Path& boun
 
 bool namespace_beneath(MountNamespace& space, const Path& boundary, const Path& target) {
     NamespaceRead lease(&space, boundary, target);
-    const auto& table = namespace_topology_locked(space);
-    if (!table.contains(boundary.view()) || !table.contains(target.view()))
-        return false;
-    auto at = target;
-    for (unsigned depth = 0; at && depth < TU_PATH_MAX; ++depth) {
-        if (at.same_location(boundary))
-            return true;
-        auto parent = table.parent(at);
-        if (at.same_location(parent))
-            break;
-        at = static_cast<Path&&>(parent);
-    }
-    return false;
+    return namespace_topology_locked(space).beneath(boundary, target);
 }
 
 long namespace_snapshot(MountNamespace& space, tunix_mount_record* rows, unsigned capacity,
                         unsigned& count) {
+    if (!rows) {
+        Read topology(space);
+        count = space.topology.size();
+        return 0;
+    }
     // Caller allocates storage before taking the namespace lease. No backend IO
     // or retained Path escapes this capture; reading the resulting FD is inert.
     NamespaceRead lease(&space);
     const auto& table = namespace_topology_locked(space);
-    if (capacity < table.size())
-        return -TU_ENOSPC;
+    if (capacity < table.size()) {
+        count = table.size();
+        return -TU_EAGAIN;
+    }
     count = 0;
-    for (unsigned i = 0; i < MountTopology::capacity; ++i) {
-        auto* view = table.borrow(i);
-        if (!view)
-            continue;
+    for (auto* view = table.first(); view; view = view->published_next) {
         auto& row = rows[count++];
         row = {};
         row.namespace_id = namespace_identity(space);
@@ -376,57 +480,84 @@ long namespace_path(MountNamespace& space, const Path& path, char* output, size_
 }
 
 long clone_mount_namespace(MountNamespace& source, const Path& root, const Path& cwd,
-                           MountNamespace*& result, Path& new_root, Path& new_cwd) {
+                           MountNamespace*& result, Path& new_root, Path& new_cwd,
+                           uint32_t creator_uid) {
     if (result || new_root || new_cwd || &new_root == &new_cwd || !root || !cwd ||
         !directory(*root) || !directory(*cwd))
         return -TU_EINVAL;
-    TopologySnapshot snapshot;
-    uint64_t captured_epoch = 0;
-    uint64_t group_ids[MountTopology::capacity]{}, masters[MountTopology::capacity]{};
-    bool shared[MountTopology::capacity]{};
-    unsigned new_groups = 0;
-    unsigned root_index = MountTopology::capacity, cwd_index = MountTopology::capacity;
+    struct CloneEntry {
+        Path original;
+        ObjectNode lookup;
+        size_t parent = 0;
+        uint64_t group = 0, master = 0;
+        bool shared = false;
+        mount_detail::PreparedGroup storage;
+    };
+    unsigned capacity;
+    {
+        Read topology(source);
+        capacity = source.topology.size();
+    }
+    if (!capacity)
+        return -TU_EXDEV;
+    OwnedArray<CloneEntry> entries;
+    if (!entries.allocate(capacity))
+        return -TU_ENOMEM;
+    uint64_t captured_epoch, revision;
+    unsigned count = 0, new_groups = 0;
+    size_t root_index = SIZE_MAX, cwd_index = SIZE_MAX;
     {
         NamespaceRead ancestry;
         Read topology(source);
-        if (auto error = source.topology.capture(snapshot))
-            return error;
+        if (source.topology.size() > capacity)
+            return -TU_EAGAIN;
         captured_epoch = mount_detail::epoch;
+        revision = source.topology.revision();
         if (captured_epoch == UINT64_MAX)
             return -TU_ENOSPC;
-        for (unsigned i = 0; i < snapshot.count; ++i) {
-            group_ids[i] = snapshot.views[i]->propagation;
-            if (const auto* group = mount_detail::graph.get(group_ids[i])) {
-                shared[i] = group->shared;
-                masters[i] = group->master;
-                if (!shared[i] && masters[i])
+        ObjectIndex captured;
+        for (auto* view = source.topology.first(); view; view = view->published_next) {
+            auto& entry = entries[count];
+            entry.original = Path(*view, view->root);
+            if (view->covered) {
+                const auto* parent = captured.find(view->covered.view()->identity);
+                if (!parent)
+                    debug::panic("mount-namespace", "snapshot lost parent");
+                entry.parent = static_cast<CloneEntry*>(parent->object) - entries.data;
+            }
+            if (!captured.insert(entry.lookup, view->identity, &entry))
+                debug::panic("mount-namespace", "duplicate snapshot identity");
+            entry.group = view->propagation;
+            if (const auto* group = mount_detail::graph.get(entry.group)) {
+                entry.shared = group->shared;
+                entry.master = group->master;
+                if (!entry.shared && entry.master)
                     ++new_groups;
             }
-            if (snapshot.views[i] == root.view())
-                root_index = i;
-            if (snapshot.views[i] == cwd.view())
-                cwd_index = i;
+            if (view == root.view())
+                root_index = count;
+            if (view == cwd.view())
+                cwd_index = count;
+            ++count;
         }
     }
-    if (root_index == MountTopology::capacity || cwd_index == MountTopology::capacity)
+    if (root_index == SIZE_MAX || cwd_index == SIZE_MAX)
         return -TU_EXDEV;
     Prepared prepared;
-    prepared.space = allocate_namespace();
-    if (!prepared.space)
+    if (const auto error = allocate_namespace(prepared.space, creator_uid))
+        return error;
+    if (!prepared.views.allocate(count))
         return -TU_ENOMEM;
-    for (unsigned i = 0; i < snapshot.count; ++i) {
-        auto* original = snapshot.views[i];
+    for (unsigned i = 0; i < count; ++i) {
+        auto& entry = entries[i];
+        auto* original = entry.original.view();
         Path covered;
-        if (original->covered) {
-            unsigned parent = 0;
-            while (parent < i && snapshot.views[parent] != original->covered.view())
-                ++parent;
-            if (parent == i)
-                debug::panic("mount-namespace", "snapshot lost parent");
-            covered = Path(*prepared.views[parent], original->covered.get());
-        }
+        if (original->covered)
+            covered = Path(*prepared.views[entry.parent], original->covered.get());
         prepared.views[i] = allocate_view(Path(original->root), covered, original->restrictions);
         if (!prepared.views[i])
+            return -TU_ENOMEM;
+        if (!entry.shared && entry.master && !entry.storage.prepare())
             return -TU_ENOMEM;
     }
 #if TUNIX_SELF_TESTS
@@ -435,7 +566,7 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
     {
         NamespaceWrite ancestry;
         Read topology(source);
-        if (source.topology.revision() != snapshot.revision ||
+        if (source.topology.revision() != revision ||
             mount_detail::epoch != captured_epoch)
             return -TU_EAGAIN;
         if (!mount_detail::graph.can_create(new_groups))
@@ -443,15 +574,15 @@ long clone_mount_namespace(MountNamespace& source, const Path& root, const Path&
         // Destination is still private. Preallocated, parent-ordered insertions
         // cannot fail after source revalidation unless an invariant was broken.
         // Roll back any unexpected partial publication before unlocking.
-        for (unsigned i = 0; i < snapshot.count; ++i)
+        for (unsigned i = 0; i < count; ++i)
             if (auto error = prepared.space->topology.insert(*prepared.views[i])) {
-                prepared.retired_count = prepared.space->topology.drain(prepared.retired);
+                prepared.retired = prepared.space->topology.drain();
                 return error;
             }
-        for (unsigned i = 0; i < snapshot.count; ++i) {
-            auto id = shared[i] ? group_ids[i] : uint64_t(0);
-            const bool fresh = !shared[i] && masters[i];
-            if (fresh && mount_detail::graph.create(false, masters[i], id))
+        for (unsigned i = 0; i < count; ++i) {
+            auto id = entries[i].shared ? entries[i].group : uint64_t(0);
+            const bool fresh = !entries[i].shared && entries[i].master;
+            if (fresh && entries[i].storage.publish(false, entries[i].master, id))
                 debug::panic("mount-namespace", "reserved clone group failed");
             if (id) {
                 if (mount_detail::graph.join(id))

@@ -19,7 +19,7 @@ directory for ambiguous long/short aliases and validates the selected chain
 before returning it. A caller using `read` directly must first validate its Entry;
 ReadCursor is a trusted per-volume hint, never imported from media/userspace.
 
-Supported geometry is FAT32 with 512- or 4096-byte logical sectors matching the
+Supported geometry is FAT32 with power-of-two logical sectors from 512 through 4096 bytes matching the
 reader, power-of-two clusters no larger than 32 KiB, and one or two FATs. The
 reader bounds all extents against the partition and volume. It checks backup BPB
 agreement when a backup is present, respects the active FAT, and compares mirrored

@@ -14,8 +14,9 @@ the final root byte. ASCII case is folded; opaque label bytes remain distinct.
 A dot or NUL inside a wire label cannot masquerade as a text separator/terminator.
 `parse` accepts ASCII host-style labels (including A-labels), root and one trailing
 dot; it does not perform Unicode conversion or escaped-name input parsing.
-`decode` accepts compressed names with checked packet bounds, a 255-byte expanded
-wire limit and at most 128 compression-pointer hops. Unsupported extended labels,
+`decode` accepts compressed names with checked packet bounds and a 255-byte expanded
+wire limit. Like glibc, it bounds compression traversal by the message length.
+Unsupported extended labels,
 cycles, out-of-range targets and truncated tails fail without modifying output.
 These are private implementation contracts, not a public resolver ABI.
 
@@ -26,9 +27,12 @@ matching. Buffer/type checks precede mutation.
 
 `Response::parse` verifies header, ID and exact canonical IN question, then checks
 whole-message RR framing. A matching UDP TC response requests a separate TCP
-attempt rather than publishing partial answers. Truncated/unrelated/malformed,
-capacity and unsupported-version outcomes are distinct; none are cached answers.
-The first profile admits 256 records and rejects trailing bytes outside records.
+attempt rather than publishing partial answers. Truncated, unrelated, malformed
+and unsupported-version outcomes are distinct. Record counts follow the header
+and must fit the checked packet extent, including the 65,535-byte TCP wire limit.
+Selection reuses inline scratch for small replies and grows its workspace on
+demand. Allocation failure reports capacity before any selection is published.
+The parser rejects trailing bytes outside records.
 The transaction layer treats a matched questionless FORMERR as an error hint,
 never as an answer. Other questionless responses do not publish results.
 
@@ -432,8 +436,9 @@ use their existing validation. Hard owner maxima are 8 groups, 32 waiters/group,
 TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
 jobs. Each descriptor supplies one pending-client identity and at most two
-simultaneous questions. Active handles use the broker's existing per-UID quota
-in addition to owner capacity. There is no redundant per-client tuning field.
+simultaneous questions. Active handles use the common broker memory budget and
+descriptor limits in addition to owner capacity. There is no redundant
+per-client tuning field.
 
 Cold policy publication uses a short mutex only to copy values and a nonrecycled
 revision. Active owners refresh at turn boundaries; idle owners refresh on new

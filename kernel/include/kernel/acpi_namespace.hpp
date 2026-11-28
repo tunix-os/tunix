@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/device_contract.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::acpi {
 // Copied discovery metadata only. Neither a root nor a window grants access.
@@ -15,9 +16,8 @@ struct RootWindow {
 };
 
 struct NamespaceRoot {
-    static constexpr size_t max_windows = 64;
-    char path[128];
-    RootWindow windows[max_windows];
+    OwnedArray<char> path;
+    OwnedArray<RootWindow> windows;
     size_t window_count;
     uint32_t status; // Copied _STA, never treated as ownership/initialization evidence.
     uint16_t segment;
@@ -25,8 +25,7 @@ struct NamespaceRoot {
 };
 
 struct NamespaceRoots {
-    static constexpr size_t capacity = 32;
-    NamespaceRoot roots[capacity];
+    OwnedArray<NamespaceRoot> roots;
     size_t count;
 };
 

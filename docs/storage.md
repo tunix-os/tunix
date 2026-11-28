@@ -27,10 +27,16 @@ group, with catalog/path/ACS and unit coverage checks. Kernel ownership does not
 bypass userspace device isolation. The domain enrolls before interrupt remapping
 initializes, which is required by AMD-Vi's requester table construction. The driver
 resets only its separately owned controller, identifies ATA disks, and registers
-immutable block devices after activation succeeds. Initialization failure retains
+immutable block devices after activation succeeds. Command failure contains the
+issuing HBA. An IOMMU unit fault still contains its affected controllers. Initialization failure retains
 claims/backing and stops the selected boot path.
 
-Only one controller with at most six ports is supported. Each populated port has
+Each admitted AHCI controller owns its IRQ subscription, DMA domain, ports and
+request workers. Block tickets identify the registered port. The driver allocates ports from the
+implemented-port bitmap and checks each register block against the mapped BAR
+span. Firmware handoff accepts all 32 implemented ports and waits for a full
+32-tag command bitmap to drain before stopping DMA. The Q35 handoff reads PI in the first page and extends the exclusive register
+claim through the highest advertised port before inspecting its registers. Each populated port has
 one scheduler-managed kernel worker and one active, non-NCQ command. Multiple
 kernel threads, including other CPUs, can submit concurrently. Completion uses
 ACPI `_PRT` routing and remapped shared INTx. The hard handler only acknowledges
@@ -70,11 +76,14 @@ publishing queued requests in FIFO order. Flush waits for all prior active
 commands and blocks later publication until its completion. A backend using this
 ledger across hardware queues must share one ledger or supply a namespace-wide
 admission predicate. Independent FIFOs alone cannot establish a cross-queue barrier.
+Tickets keep stable slot numbers across backlog growth. FIFO dispatch, queued
+cancellation and slot recycling take constant time. A full serial-transport backlog
+doubles its metadata storage under the owning mutex before admitting more work.
 NVMe uses queue-local ledgers plus the shared `block::Order` epoch policy; AHCI
 retains one ledger per port. No userspace asynchronous-I/O ABI is implied.
 
-Each port has 32 ordinary generation-tagged slots with a 64-KiB transfer limit,
-plus two dedicated writeback slots with a 64-KiB limit. Both classes share one
+Each AHCI port starts with 32 ordinary generation-tagged slots and grows on demand,
+with two dedicated writeback slots. Both classes support transfers up to 64 KiB. Both classes share one
 FIFO; flush cannot overtake preceding work. Ordinary submission allocates staging;
 writeback submission uses two boot-allocated 64-KiB buffers, permanently bound to
 the reserved slot IDs. These buffers are CPU staging, separate from the DMA arena.
@@ -88,7 +97,8 @@ optimizations, not promises of this API.
 The arena has 17 boot-owned pages per populated port: one command/FIS page and
 16 data pages. Individually mapped physical pages form a contiguous IOVA window;
 physical contiguity is unnecessary. IDENTIFY, LBA48 FIS and PRDT encoding use the
-same checked helpers tested on the host. READ/WRITE DMA EXT and an advertised
+same checked helpers tested on the host. The command table fits 168 scatter/gather
+descriptors in its control page. The contiguous staging path uses one descriptor. READ/WRITE DMA EXT and an advertised
 cache-flush command are the only runtime commands. The codec supports 512- and
 4096-byte logical sectors; the current QEMU IDE fixture accepts only 512-byte
 logical sectors, so 4096-byte logical sectors have host coverage only.
@@ -144,7 +154,7 @@ mount authority. Normal boot selects its configured root; userspace can explicit
 additional volumes or apply `/etc/fstab` through [mount administration](mount-filesystems.md).
 
 The supported profile is four primary MBR entries or GPT 1.0 with 92-byte headers,
-128-byte entries and at most 128 slots. Logical sectors may be 512 or 4096 bytes.
+128-byte entries and at most 128 slots. Logical sectors may be 512, 1024, 2048 or 4096 bytes.
 GPT requires a protective MBR, both CRC-checked headers, matching disk identity
 and usable ranges, identical CRC-checked entry arrays, unique nonzero partition
 identities and nonoverlapping in-range extents. Both table areas reserve at least
@@ -249,14 +259,18 @@ The runner uses two disposable 16-MiB raw disks, an isolated NIC and two KVM CPU
 Power-button SCI delivery is covered by the [power tests](power.md); injecting
 that event here would now ask init to reboot during storage validation.
 It checks real IRQs, reads/writes, bounds, queued flush ordering, concurrent
-producers, write-buffer snapshots, queue exhaustion/cancellation, retained uncertain
+producers, write-buffer snapshots, queue growth/cancellation, retained uncertain
 backing, BME readback,
 late completion, untouched disk extents, keyboard progress and NIC admission.
-The normal profile also fills all 32 ordinary slots with retained completed
-requests, denies ordinary staging allocation and requires real shared-cache
+The normal profile also holds completed requests beyond the initial 32 slots, denies ordinary staging allocation and requires real shared-cache
 read/write/flush to complete through the reserved slots. Host queue tests verify
 that reserved requests retain FIFO order and reject transfers over 64 KiB (or the smaller device limit).
 Unit overflow closes NIC admission too; group refusal stops before DMA activation.
+The two-controller fixture places one disk behind each isolated root port and
+checks both controllers through PCI readback. Its I/O-error profile checks that
+containment clears bus mastering on the failed HBA while the peer continues
+serving verified reads. Run `test-ahci-multi[-uefi]` and `test-ahci-multi-error`
+for these cases.
 The successful profile checks command traces for actual ATA flushes, then kills
 QEMU without graceful shutdown and verifies data. No host block device, loop
 mount or privileged disk operation is used.

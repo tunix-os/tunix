@@ -10,16 +10,16 @@ bool inspect_xhci(ControllerReader io, XhciState& output) {
         return false;
     s.operation = s.version_length & 255;
     if (s.operation < 0x20 || (s.operation & 3) || (s.version_length >> 16) < 0x100 ||
-        (s.version_length >> 16) > 0x120 || !read(io, s.operation, s.command) ||
+        !read(io, s.operation, s.command) ||
         !read(io, s.operation + 4, s.status))
         return false;
     uint32_t next = (parameters >> 16) * 4;
-    for (unsigned n = 0; next; ++n) {
+    while (next) {
         uint32_t header;
-        if (n == 256 || next < 0x20 || !read(io, next, header))
+        if (next < 0x20 || !read(io, next, header))
             return false;
         if ((header & 255) == 1) {
-            if (s.legacy || !read(io, next + 4, s.legacy_control))
+            if (s.legacy || io.bytes - next < 8 || !read(io, next + 4, s.legacy_control))
                 return false;
             s.legacy = next;
             s.legacy_support = header;
@@ -31,31 +31,6 @@ bool inspect_xhci(ControllerReader io, XhciState& output) {
     }
     output = s;
     return true;
-}
-
-bool claim_halted_xhci(ControllerControl io, ControllerStop& result) {
-    if (result.state != StopState::empty)
-        return false;
-    Transition t{io, result};
-    XhciState s;
-    // F34 leaves HSEE set. Any running/resetting/saving controller, BIOS
-    // semaphore or SMI enable needs the broader firmware quiescence protocol.
-    constexpr uint32_t irqs = (1u << 2) | (1u << 3);
-    constexpr uint32_t smi = 1u | (1u << 4) | (7u << 13);
-    constexpr uint32_t bad_status = (1u << 2) | (1u << 11) | (1u << 12);
-    if (!valid(io) || !inspect_xhci(io.registers, s) || !s.legacy ||
-        (s.command & ~irqs) || !(s.status & 1) || (s.status & bad_status) ||
-        (s.legacy_support & ((1u << 16) | (1u << 24))) || (s.legacy_control & smi))
-        return t.fail(StopError::invalid);
-    uint32_t ownership, status, command, control;
-    if (!t.write(s.legacy, s.legacy_support | (1u << 24)) ||
-        !t.sample(s.legacy, ownership) || ownership != (s.legacy_support | (1u << 24)))
-        return t.fail(StopError::changed);
-    if (!t.write(s.operation, 0) || !t.sample(s.operation, command) ||
-        !t.sample(s.operation + 4, status) || !t.sample(s.legacy + 4, control) ||
-        command || !(status & 1) || (status & bad_status) || (control & smi))
-        return t.fail(StopError::changed);
-    return t.done();
 }
 
 bool stop_xhci(ControllerControl io, ControllerStop& result) {

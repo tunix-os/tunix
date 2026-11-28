@@ -1,35 +1,68 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-#include <kernel/task_mask.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/cpu_affinity_mask.hpp>
 
 namespace kernel::sched {
+struct SharedTask;
 // Quantized weighted max-min affinity allocation. Flow/traversal scratch belongs
 // to the domain. No allocation, recursion, floating point or CPU-subset scan.
 class SharedRates {
 public:
-    static constexpr unsigned max_tasks = 128, max_cpus = 32;
+    static constexpr unsigned max_tasks = 128, max_cpus = thread::affinity_bits;
     static constexpr uint64_t scale = 1ull << 32;
 
     struct Workspace {
-        uint64_t flow[max_tasks][max_cpus]{};
-        uint64_t grouped_masks[max_tasks], remaining[max_tasks], original[max_tasks];
-        TaskMask members[max_tasks];
-        unsigned cpu_ids[max_cpus];
-        uint64_t capacity[max_cpus];
-        int parent[max_tasks + max_cpus + 2];
-        unsigned queue[max_tasks + max_cpus + 2];
-        bool reached[max_tasks + max_cpus + 2];
+        struct Group {
+            unsigned representative;
+            uint64_t remaining, demand;
+        };
+        struct Processor {
+            unsigned id;
+            uint64_t capacity;
+        };
+        struct Vertex {
+            int parent;
+            unsigned queued;
+            bool reached;
+        };
+        struct Member {
+            uint64_t demand;
+            unsigned group;
+            bool active, freeze;
+        };
+        OwnedArray<Member> members;
+        OwnedArray<uint32_t> weights;
+        OwnedArray<uint64_t> masks, rates;
+        OwnedArray<SharedTask*> order;
+        OwnedArray<Group> groups;
+        OwnedArray<Processor> processors;
+        OwnedArray<Vertex> vertices;
+        OwnedArray<uint64_t> flow;
+
+        // Prepare outside the domain lock. Two CPUs admit only three distinct
+        // nonempty affinity sets, even when hundreds of tasks share the LLC.
+        bool prepare(unsigned cpus, unsigned tasks = max_tasks);
     };
 #if __STDC_HOSTED__
-    SharedRates() : workspace_(&host_workspace_) {}
+    SharedRates() {
+        if (host_workspace_.prepare(max_cpus))
+            provide(host_workspace_);
+    }
 #endif
     void provide(Workspace& workspace) {
         workspace_ = &workspace;
     }
 
+    Workspace* workspace() const { return workspace_; }
+
     bool solve(const uint32_t* weights, const uint64_t* masks, unsigned count, uint64_t cpus,
                uint64_t* rates);
+
+    /// Each task has one row of words in the domain's CPU numbering.
+    bool solve(const uint32_t* weights, const uint64_t* masks, unsigned count,
+               const uint64_t* cpus, unsigned words, uint64_t* rates);
 
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     uint64_t flows() const {
@@ -45,7 +78,6 @@ private:
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     uint64_t flows_ = 0;
 #endif
-    uint64_t cut(const uint64_t* demands, const uint64_t* masks, unsigned count, uint64_t cpus,
-                 TaskMask& tasks, unsigned& processors);
+    uint64_t cut(const uint64_t* masks, unsigned count, const uint64_t* cpus, unsigned words, unsigned& processors);
 };
 }

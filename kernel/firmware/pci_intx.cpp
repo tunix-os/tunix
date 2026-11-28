@@ -1,4 +1,5 @@
 #include <kernel/pci_intx.hpp>
+#include <kernel/owned_array.hpp>
 #if TUNIX_ACPI_HARDWARE
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/acpi_pci_intx.hpp>
@@ -61,42 +62,39 @@ PrtResult table(uacpi_namespace_node* node, Address target, uint8_t pin, IntxRou
         return PrtResult::absent;
     if (status != UACPI_STATUS_OK)
         return PrtResult::invalid;
-    PrtResult result = PrtResult::invalid;
-    if (table->num_entries <= 512) {
-        result = PrtResult::absent;
-        size_t index = 0;
-        for (size_t i = 0; i < table->num_entries; ++i) {
-            const auto& e = table->entries[i];
-            const PrtEntry entry{e.address, e.index, reinterpret_cast<uintptr_t>(e.source), e.pin};
-            size_t ignored;
-            const auto match = match_prt(&entry, 1, target, pin, ignored);
-            if (match == PrtResult::invalid ||
-                (match == PrtResult::found && result == PrtResult::found)) {
-                result = PrtResult::invalid;
-                break;
-            }
-            if (match == PrtResult::found) {
-                result = match;
-                index = i;
-            }
+    auto result = PrtResult::absent;
+    size_t index = 0;
+    for (size_t i = 0; i < table->num_entries; ++i) {
+        const auto& e = table->entries[i];
+        const PrtEntry entry{e.address, e.index, reinterpret_cast<uintptr_t>(e.source), e.pin};
+        size_t ignored;
+        const auto match = match_prt(&entry, 1, target, pin, ignored);
+        if (match == PrtResult::invalid ||
+            (match == PrtResult::found && result == PrtResult::found)) {
+            result = PrtResult::invalid;
+            break;
         }
-        if (result == PrtResult::found) {
-            const auto& e = table->entries[index];
-            if (!e.source) {
-                route = {e.index, true};
-            } else {
-                constexpr const char* link_ids[]{"PNP0C0F", nullptr};
-                uint32_t sta;
-                Link link{e.index, 0, {}};
-                if (!uacpi_device_matches_pnp_id(e.source, link_ids) ||
-                    uacpi_eval_sta(e.source, &sta) != UACPI_STATUS_OK || (sta & 3) != 3 ||
-                    uacpi_for_each_device_resource(e.source, "_CRS", resource, &link) !=
-                        UACPI_STATUS_OK ||
-                    !link.valid || !link.found)
-                    result = PrtResult::invalid;
-                else
-                    route = link.route;
-            }
+        if (match == PrtResult::found) {
+            result = match;
+            index = i;
+        }
+    }
+    if (result == PrtResult::found) {
+        const auto& e = table->entries[index];
+        if (!e.source) {
+            route = {e.index, true};
+        } else {
+            constexpr const char* link_ids[]{"PNP0C0F", nullptr};
+            uint32_t sta;
+            Link link{e.index, 0, {}};
+            if (!uacpi_device_matches_pnp_id(e.source, link_ids) ||
+                uacpi_eval_sta(e.source, &sta) != UACPI_STATUS_OK || (sta & 3) != 3 ||
+                uacpi_for_each_device_resource(e.source, "_CRS", resource, &link) !=
+                    UACPI_STATUS_OK ||
+                !link.valid || !link.found)
+                result = PrtResult::invalid;
+            else
+                route = link.route;
         }
     }
     uacpi_free_pci_routing_table(table);
@@ -114,15 +112,16 @@ bool resolve_intx(const Inventory& inventory, Config config, size_t function, In
         return false;
     --pin;
     // Parent indexes are checked even for callers supplying a diagnostic snapshot.
-    size_t path[32], depth = 0, current = function;
+    OwnedArray<size_t> path;
+    size_t depth = 0, current = function;
     while (true) {
-        if (depth == 32 || current >= inventory.count)
+        if (current >= inventory.count || depth >= inventory.count || !path.ensure(depth + 1))
             return false;
         for (size_t i = 0; i < depth; ++i)
             if (path[i] == current)
                 return false;
         path[depth++] = current;
-        if (inventory.functions[current].parent == UINT16_MAX)
+        if (inventory.functions[current].parent == SIZE_MAX)
             break;
         current = inventory.functions[current].parent;
     }
@@ -132,14 +131,16 @@ bool resolve_intx(const Inventory& inventory, Config config, size_t function, In
         const auto& r = acpi::namespace_roots().roots[i];
         if (r.segment != top.segment || r.first_bus != top.bus)
             continue;
-        if (root || uacpi_namespace_node_find(nullptr, r.path, &root) != UACPI_STATUS_OK)
+        if (root || uacpi_namespace_node_find(nullptr, r.path.data, &root) != UACPI_STATUS_OK)
             return false;
     }
     if (!root)
         return false;
     // nodes[i] names the parent bus of path[i]. Missing bridge AML falls back to
     // the nearest ancestor _PRT using the PCI-defined slot rotation at each hop.
-    uacpi_namespace_node* nodes[32]{};
+    OwnedArray<uacpi_namespace_node*> nodes;
+    if (!nodes.allocate(depth))
+        return false;
     nodes[depth - 1] = root;
     for (size_t i = depth - 1; i; --i) {
         if (!nodes[i])

@@ -87,7 +87,8 @@ def run(args, machine, case):
     serial.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='tunix-acpi-hw-') as work, (args.output / (label + '.qemu.log')).open('wb') as log:
         qmp = Path(work) / 'qmp.sock'
-        command = [str(LOCAL_QEMU), '-machine', machine, '-accel', 'kvm',
+        platform = machine + ',kernel-irqchip=' + args.irqchip
+        command = [str(LOCAL_QEMU), '-machine', platform, '-accel', 'kvm',
                    '-cpu', 'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
@@ -198,6 +199,8 @@ def main():
     parser.add_argument('--disk', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=45)
+    parser.add_argument('--irqchip', choices=('on', 'split'), default='on',
+                        help='select KVM interrupt-controller emulation for firmware comparisons')
     parser.add_argument('--storm', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()

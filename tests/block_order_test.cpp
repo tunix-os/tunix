@@ -38,9 +38,9 @@ int main() {
     assert(order.finish(fence, true));
     assert(order.can_submit(Operation::flush));
     Geometry geometry{1024, 512, 512, true, true};
-    Queue lanes[2]{Queue{geometry, 8}, Queue{geometry, 8}};
+    InlineQueue lanes[2]{InlineQueue{geometry, 8}, InlineQueue{geometry, 8}};
     Order cross;
-    Order::Stamp stamps[2][Queue::capacity]{};
+    Order::Stamp stamps[2][InlineQueue::capacity]{};
     Ticket before, barrier, after, selected;
     Request request;
     assert(lanes[0].submit({Operation::write, 0, 1, 512}, before));

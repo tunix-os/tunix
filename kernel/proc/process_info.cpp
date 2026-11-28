@@ -12,43 +12,78 @@ long system_query(uintptr_t address) {
     auto& caller = *current_task()->process;
     if (capability_mode(caller))
         return -TU_EPERM;
-    tunix_system_info_v3 buffer{};
-    auto& out = buffer.v2.base;
     uint32_t header[2];
     if (!copy_from(*caller.space, header, address, sizeof(header)))
         return -TU_EFAULT;
-    const bool memory_sample = header[0] == 3;
-    const bool extended = memory_sample || header[0] == 2;
-    const auto bytes = memory_sample ? sizeof(buffer) : extended ? sizeof(buffer.v2) : sizeof(out);
-    if ((header[0] != 1 && !extended) || header[1] != bytes)
+    tunix_system_info_v4 query{};
+    const size_t sizes[] = {sizeof(tunix_system_info), sizeof(tunix_system_info_v2),
+                            sizeof(tunix_system_info_v3), sizeof(query)};
+    const auto version = header[0];
+    if (!version || version > 4 || header[1] != sizes[version - 1])
         return -TU_EINVAL;
-    out.version = header[0];
-    out.bytes = bytes;
-    out.sampled_ns = clock::now();
-    out.free_pages = memory::pages.free_pages();
-    out.cached_pages = memory::cached_frames();
-    if (memory_sample) {
-        buffer.managed_pages = memory::pages.managed_pages();
-        buffer.file_cache_pages = cache::backing_pages();
-        const auto available = out.free_pages + out.cached_pages + buffer.file_cache_pages;
-        buffer.available_pages = available < buffer.managed_pages ? available : buffer.managed_pages;
+    if (version == 4) {
+        if (!copy_from(*caller.space, &query, address, sizeof(query)))
+            return -TU_EFAULT;
+        if (query.reserved || query.version != 4 || query.bytes != sizeof(query))
+            return -TU_EINVAL;
     }
-    out.page_bytes = 4096;
-    out.online_cpus = smp::online_count();
-    static_assert(x86::max_cpus <= TU_SYSTEM_INFO_CPUS);
-    for (unsigned cpu = 0; cpu < out.online_cpus; ++cpu) {
-        out.cpus[cpu].cpu = cpu;
-        out.cpus[cpu].valid =
-            process::cpu_execution_time(cpu, out.sampled_ns, out.cpus[cpu].scheduled_ns)
-                ? TU_CPU_SCHEDULED_VALID
-                : 0;
+    query.sampled_ns = clock::now();
+    query.online_cpus = smp::online_count();
+    if (version < 4 && query.online_cpus > TU_SYSTEM_INFO_CPUS)
+        return -TU_EOVERFLOW;
+    query.page_bytes = 4096;
+    query.free_pages = memory::pages.free_pages();
+    query.cached_pages = memory::cached_frames();
+    if (version >= 3) {
+        query.managed_pages = memory::pages.managed_pages();
+        query.file_cache_pages = cache::backing_pages();
+        const auto available = query.free_pages + query.cached_pages + query.file_cache_pages;
+        query.available_pages = available < query.managed_pages ? available : query.managed_pages;
+    }
+    auto sample = [&](unsigned cpu, tunix_cpu_info& info, tunix_cpu_times& times) {
+        info.cpu = cpu;
+        if (process::cpu_execution_time(cpu, query.sampled_ns, info.scheduled_ns))
+            info.valid |= TU_CPU_SCHEDULED_VALID;
         account::Times time;
-        if (extended && process::cpu_times(cpu, out.sampled_ns, time)) {
-            buffer.v2.times[cpu] = {time.user, time.kernel, time.irq, time.idle};
-            out.cpus[cpu].valid |= TU_CPU_MODES_VALID;
+        if (version >= 2 && process::cpu_times(cpu, query.sampled_ns, time)) {
+            times = {time.user, time.kernel, time.irq, time.idle};
+            info.valid |= TU_CPU_MODES_VALID;
         }
+    };
+    if (version == 4) {
+        const unsigned remaining = query.first_cpu < query.online_cpus ?
+                                       query.online_cpus - query.first_cpu : 0;
+        query.count = remaining < query.capacity ? remaining : query.capacity;
+        if (query.count && query.rows > UINTPTR_MAX - sizeof(tunix_cpu_sample) * query.count)
+            return -TU_EFAULT;
+        // Batch copies bound kernel stack use independently of the caller's capacity.
+        for (unsigned offset = 0; offset < query.count;) {
+            tunix_cpu_sample rows[16]{};
+            unsigned n = 0;
+            for (; n < 16 && n < query.count - offset; ++n)
+                sample(query.first_cpu + offset + n, rows[n].info, rows[n].times);
+            if (!copy_to(*caller.space, query.rows + offset * sizeof(*rows), rows, n * sizeof(*rows)))
+                return -TU_EFAULT;
+            offset += n;
+        }
+        return copy_to(*caller.space, address, &query, sizeof(query)) ? 0 : -TU_EFAULT;
     }
-    return copy_to(*caller.space, address, &buffer, bytes) ? 0 : -TU_EFAULT;
+
+    tunix_system_info_v3 buffer{};
+    auto& out = buffer.v2.base;
+    out.version = version;
+    out.bytes = header[1];
+    out.sampled_ns = query.sampled_ns;
+    out.free_pages = query.free_pages;
+    out.cached_pages = query.cached_pages;
+    out.online_cpus = query.online_cpus;
+    out.page_bytes = query.page_bytes;
+    buffer.managed_pages = query.managed_pages;
+    buffer.file_cache_pages = query.file_cache_pages;
+    buffer.available_pages = query.available_pages;
+    for (unsigned cpu = 0; cpu < out.online_cpus; ++cpu)
+        sample(cpu, out.cpus[cpu], buffer.v2.times[cpu]);
+    return copy_to(*caller.space, address, &buffer, out.bytes) ? 0 : -TU_EFAULT;
 }
 
 namespace {

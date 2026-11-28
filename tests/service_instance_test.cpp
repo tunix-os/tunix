@@ -7,6 +7,7 @@ using namespace kernel::service_instance;
 namespace {
 void device_partitions() {
     Ledger ledger, foreign;
+    assert(ledger.prepare_devices(1, 64, 3));
     Lease old_a, new_a, old_b, new_b;
     Charge a1, a2, b1, b2;
     constexpr DeviceIdentity a{1, 10}, b{1, 11};
@@ -46,13 +47,22 @@ void device_partitions() {
         ledger.revoke(*lease);
         assert(ledger.reclaim(*lease));
     }
-    assert(ledger.reserve(old_a, Role::nic_driver, 6, 1));
-    assert(ledger.activate(old_a, 6, 1));
-    // A record number from a different catalog epoch is not the old identity.
-    assert(ledger.charge_device(old_a, 6, 1, {2, 10}, bundle, a1));
-    assert(!(ledger.device(old_a) == a));
-    ledger.revoke(old_a);
-    assert(ledger.release(a1) && ledger.reclaim(old_a));
+    Lease scaled[7];
+    Charge charges[6];
+    for (unsigned i = 0; i < 6; ++i) {
+        assert(ledger.reserve(scaled[i], Role::nic_driver, i + 6, 1));
+        assert(ledger.activate(scaled[i], i + 6, 1));
+        if (!i) {
+            assert(!ledger.charge_device(scaled[i], 6, 1, {2, 64}, bundle, charges[i]));
+            assert(!ledger.charge_device(scaled[i], 6, 1, {1, 65}, bundle, charges[i]));
+        }
+        assert(ledger.charge_device(scaled[i], i + 6, 1, {1, 64 - i / 2}, bundle, charges[i]));
+    }
+    assert(!ledger.reserve(scaled[6], Role::nic_driver, 12, 1));
+    for (unsigned i = 0; i < 6; ++i) {
+        ledger.revoke(scaled[i]);
+        assert(ledger.release(charges[i]) && ledger.reclaim(scaled[i]));
+    }
 }
 }
 

@@ -7,6 +7,12 @@ int main() {
     Registry registry;
     struct tunix_hardware_query q{};
     assert(!registry.query(q) && !q.total && q.status == TU_HARDWARE_UNAVAILABLE);
+    constexpr unsigned controllers = 5, slots = 21, capacity = controllers * slots;
+    Registry::Controller backing[controllers]{};
+    assert(registry.configure(backing, controllers) && !registry.configure(backing, controllers));
+    Registry::Entry records[controllers][slots]{};
+    for (unsigned i = 0; i < controllers; ++i)
+        assert(registry.provision(i, records[i], slots));
     assert(registry.controller(0, false));
     assert(registry.query(q) == -TU_EAGAIN);
     q = {};
@@ -27,9 +33,9 @@ int main() {
     assert(registry.withdraw(first) && !registry.withdraw(first));
     const auto second = registry.publish(record);
     assert(second > first && !registry.update(first, TU_USB_RETAINED));
-    for (unsigned controller = 0; controller < Registry::controllers; ++controller) {
+    for (unsigned controller = 0; controller < controllers; ++controller) {
         assert(registry.controller(controller, true));
-        for (unsigned slot = 1; slot <= Registry::slots; ++slot) {
+        for (unsigned slot = 1; slot <= slots; ++slot) {
             if (!controller && slot == 1)
                 continue;
             record.controller = controller;
@@ -40,11 +46,11 @@ int main() {
     q = {};
     unsigned seen = 0;
     do {
-        assert(!registry.query(q) && q.total == Registry::capacity);
+        assert(!registry.query(q) && q.total == capacity);
         seen += q.count;
     } while (q.count);
-    assert(seen == Registry::capacity);
-    q.cursor = Registry::capacity + 1;
+    assert(seen == capacity);
+    q.cursor = UINT64_MAX;
     assert(registry.query(q) == -TU_EINVAL);
     assert(registry.controller(1, false));
     q = {};

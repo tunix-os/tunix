@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/heap.hpp>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,23 +18,45 @@ struct Ecam {
 // remain valid after copying the containing object. Structural validation is
 // not requester scope resolution or proof that remapping is enabled.
 struct IoTable {
-    static constexpr size_t capacity = 16384, max_records = 128;
 
     struct Record {
-        uint16_t offset, length, type;
+        uint32_t offset;
+        uint16_t length, type;
     };
 
-    uint8_t bytes[capacity];
-    Record records[max_records];
-    size_t length, count;
-    bool understood; // False if a revision/record/entry needs a future decoder.
+    uint8_t* bytes = nullptr;
+    Record* records = nullptr;
+    size_t length = 0, count = 0;
+    bool understood = false;
+
+    IoTable() = default;
+    IoTable(const IoTable&) = delete;
+    IoTable& operator=(const IoTable&) = delete;
+    ~IoTable() { reset(); }
+
+    void reset() {
+        memory::deallocate(bytes);
+        memory::deallocate(records);
+        bytes = nullptr;
+        records = nullptr;
+        length = count = 0;
+        understood = false;
+    }
 };
 
 struct IoFirmware {
-    static constexpr size_t max_ecam = 32;
-    Ecam ecam[max_ecam];
-    size_t ecam_count;
+    Ecam* ecam = nullptr;
+    size_t ecam_count = 0;
     IoTable mcfg, dmar, ivrs;
+    ~IoFirmware() { memory::deallocate(ecam); }
+    void reset() {
+        memory::deallocate(ecam);
+        ecam = nullptr;
+        ecam_count = 0;
+        mcfg.reset();
+        dmar.reset();
+        ivrs.reset();
+    }
 };
 
 // Bounded reads, full checksum, transactional output. An absent optional table

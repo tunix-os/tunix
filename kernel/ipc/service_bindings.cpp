@@ -1,6 +1,7 @@
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
+#include <new>
 #include <tunix/network_receive.hpp>
 #include "../proc/user_internal.hpp"
 
@@ -58,25 +59,29 @@ void Pool::drop(Binding& b) {
             }
         }
     }
-    Binding old;
     {
         LockedIrq guard(index_lock_);
-        old = b;
-        b = {};
+        if (b.control) {
+            if (!identities_.remove(b.identity_node) || !descriptors_.remove(b.descriptor_node) ||
+                !by_provider_.remove(b.provider_node))
+                debug::panic("service-binding", "lost binding index");
+        }
     }
-    if (old.group)
-        drop_group(old, detached);
+    if (b.group)
+        drop_group(b, detached);
     completions_.wake_all();
-    if (old.charged)
-        __atomic_sub_fetch(&old.files->service_bindings, 1u, __ATOMIC_RELEASE);
-    vfs::put(old.file);
-    vfs::release(old.files);
-    if (old.client)
-        user::release_space(*old.client);
-    if (old.server)
-        user::release_space(*old.server);
-    if (old.physical && !old.group)
-        memory::pages.release(old.physical, 3);
+    if (b.charged)
+        __atomic_sub_fetch(&b.files->service_bindings, 1u, __ATOMIC_RELEASE);
+    vfs::put(b.file);
+    vfs::release(b.files);
+    if (b.client)
+        user::release_space(*b.client);
+    if (b.server)
+        user::release_space(*b.server);
+    if (b.physical && !b.group)
+        memory::pages.release(b.physical, 3);
+    b.~Binding();
+    memory::deallocate(&b);
 }
 
 struct Enrollment {
@@ -93,10 +98,7 @@ struct Enrollment {
 };
 
 Pool::Binding* Pool::find(const Wait& wait) {
-    for (auto& b : bindings_)
-        if (b.control && b.identity == wait.identity && b.process == wait.process)
-            return &b;
-    return nullptr;
+    return binding(identities_.find(key(uintptr_t(wait.process), wait.identity)));
 }
 
 bool Pool::complete(void* pointer) {
@@ -109,9 +111,13 @@ bool Pool::complete(void* pointer) {
 
 void Pool::disconnected(uint64_t incarnation) {
     LockedIrq guard(index_lock_);
-    for (auto& b : bindings_)
-        if (b.control && (!incarnation || b.incarnation == incarnation))
-            __atomic_store_n(&b.control->open, 0u, __ATOMIC_RELEASE);
+    auto* node = incarnation ? first_for(by_provider_, incarnation) : by_provider_.lower_bound(0);
+    while (node && (!incarnation || uint64_t(node->key >> 64) == incarnation)) {
+        __atomic_store_n(&binding(node)->control->open, 0u, __ATOMIC_RELEASE);
+        if (node->key == ~Key{0})
+            break;
+        node = by_provider_.lower_bound(node->key + 1);
+    }
 }
 
 void Pool::wake() {
@@ -119,54 +125,51 @@ void Pool::wake() {
 }
 
 void Pool::withdraw_all() {
-    for (auto& b : bindings_)
-        if (b.client)
-            drop(b);
+    while (auto* b = binding(identities_.lower_bound(0)))
+        drop(*b);
 }
 
 void Pool::invalidate_matching(bool (*match)(const vfs::File&, const void*), const void* context) {
     {
         LockedIrq guard(index_lock_);
-        for (auto& binding : bindings_)
-            if (binding.control && binding.file && match(*binding.file, context))
-                __atomic_store_n(&binding.control->open, 0u, __ATOMIC_RELEASE);
+        for (auto* node = identities_.lower_bound(0); node; node = identities_.lower_bound(node->key + 1)) {
+            const auto* b = binding(node);
+            if (match(*b->file, context))
+                __atomic_store_n(&b->control->open, 0u, __ATOMIC_RELEASE);
+        }
     }
     completions_.wake_all();
 }
 
 void Pool::withdraw_matching(bool (*matches)(const vfs::File&, const void*), const void* context) {
-    for (auto& b : bindings_)
-        if (b.client && b.file && matches(*b.file, context))
-            drop(b);
+    auto* node = identities_.lower_bound(0);
+    while (node) {
+        const auto next = node->key + 1;
+        auto* b = binding(node);
+        if (matches(*b->file, context))
+            drop(*b);
+        node = identities_.lower_bound(next);
+    }
 }
 
 void Pool::withdraw_process(user::Process& process) {
-    for (auto& b : bindings_)
-        if (b.process == &process)
-            drop(b);
+    while (auto* b = binding(first_for(identities_, uintptr_t(&process))))
+        drop(*b);
 }
 
 void Pool::withdraw_description(vfs::File& file) {
-    for (auto& b : bindings_)
-        if (b.file == &file)
-            drop(b);
+    withdraw_matching([](const vfs::File& candidate, const void* target) {
+        return &candidate == target;
+    }, &file);
 }
 
 void Pool::retire_process(user::Process& process) {
     {
         LockedIrq guard(index_lock_);
-        bool found = false;
-        for (auto& b : bindings_)
-            if (b.control && b.process == &process) {
-                found = true;
-                break;
-            }
-        if (!found)
+        if (!first_for(identities_, uintptr_t(&process)))
             return;
     }
-    // Callers either exclude enrollment with the image gate or have published
-    // dying. An in-progress enrollment rechecks dying before opening its control.
-    // Unrelated child retirement must not wait for a provider's active RPC.
+    // The image gate or dying flag excludes new published enrollments.
     Guard guard(backend_);
     withdraw_process(process);
 }
@@ -174,23 +177,20 @@ void Pool::retire_process(user::Process& process) {
 void Pool::retire_files(vfs::Files& files, int descriptor) {
     if (!__atomic_load_n(&files.service_bindings, __ATOMIC_ACQUIRE))
         return;
+    const auto owner = uintptr_t(&files);
+    const auto find = [&] {
+        return descriptor < 0 ? first_for(descriptors_, owner)
+                              : descriptors_.find(key(owner, unsigned(descriptor)));
+    };
     {
         LockedIrq guard(index_lock_);
-        bool found = false;
-        for (auto& b : bindings_)
-            if (b.control && b.files == &files && (descriptor < 0 || b.descriptor == descriptor)) {
-                found = true;
-                break;
-            }
-        if (!found)
+        if (!find())
             return;
     }
-    // Files enrollment exclusion prevents a new matching binding here. Do not
-    // enter unrelated provider gates merely because another backend is active.
+    // Files enrollment excludes a new matching binding while the gate drops it.
     Guard guard(backend_);
-    for (auto& b : bindings_)
-        if (b.files == &files && (descriptor < 0 || b.descriptor == descriptor))
-            drop(b);
+    while (auto* b = binding(find()))
+        drop(*b);
 }
 
 long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output, Export export_to) {
@@ -217,19 +217,17 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
         __atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1 ||
         __atomic_load_n(&process.files->process_owners, __ATOMIC_ACQUIRE) != 1)
         return -TU_ENOTSUP;
-    for (auto& b : bindings_) {
-        if (b.process != &process || b.descriptor != int(descriptor))
-            continue;
-        if (!__atomic_load_n(&b.control->open, __ATOMIC_ACQUIRE)) {
-            drop(b);
-            continue;
-        }
-        if (!backend_.eligible(process, *b.file)) {
-            drop(b);
+    const auto description = key(uintptr_t(process.files), descriptor);
+    if (auto* existing = binding(descriptors_.find(description))) {
+        if (existing->process != &process ||
+            !__atomic_load_n(&existing->control->open, __ATOMIC_ACQUIRE))
+            drop(*existing);
+        else if (!backend_.eligible(process, *existing->file)) {
+            drop(*existing);
             return -TU_ENOTSUP;
-        }
-        return export_to(process, output, backend_.interface, descriptor, b.identity,
-                         b.client_address[0]);
+        } else
+            return export_to(process, output, backend_.interface, descriptor, existing->identity,
+                             existing->client_address[0]);
     }
     auto* file = pinned.file;
     uint64_t descriptor_rights = 0;
@@ -242,30 +240,12 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
         rights |= TU_RIGHT_WRITE;
     if (!backend_.eligible(process, *file) || !rights)
         return -TU_ENOTSUP;
-    Binding* b = nullptr;
-    for (auto& candidate : bindings_)
-        if (!candidate.client) {
-            b = &candidate;
-            break;
-        }
-    if (!b && (backend_.group_lane || backend_.grow) && bindings_.size() < 2048) {
-        auto* segment = decltype(bindings_)::prepare();
-        if (!segment)
-            return -TU_ENOMEM;
-        // Backend authority excludes competing growers. Publish the fully
-        // constructed segment under the index lock before readers can see it.
-        {
-            LockedIrq index(index_lock_);
-            const auto first = bindings_.size();
-            if (bindings_.publish(segment)) {
-                b = &bindings_[first];
-                segment = nullptr;
-            }
-        }
-        decltype(bindings_)::discard(segment);
-    }
-    if (!b || !next_identity_)
-        return -TU_EAGAIN;
+    if (!next_identity_)
+        return -TU_EOVERFLOW;
+    auto* storage = memory::allocate(sizeof(Binding), alignof(Binding));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* b = new (storage) Binding{};
     b->identity = next_identity_++;
     b->file = file;
     pinned.file = nullptr; // The binding now owns the description pin.
@@ -325,6 +305,10 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
             {
                 LockedIrq guard(index_lock_);
                 b->control = control;
+                if (!identities_.insert(b->identity_node, key(uintptr_t(&process), b->identity), b) ||
+                    !descriptors_.insert(b->descriptor_node, description, b) ||
+                    !by_provider_.insert(b->provider_node, key(b->incarnation, b->identity), b))
+                    debug::panic("service-binding", "duplicate binding publication");
                 if (auto** head = flag_mirrors(*b->file)) {
                     b->mirror = {&control->flags, *head, head};
                     if (*head)

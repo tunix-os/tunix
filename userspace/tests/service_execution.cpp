@@ -6,6 +6,7 @@ extern "C" void event_wait_tests(int);
 #include <sys/socket.h>
 #include <poll.h>
 #include <tunix/sync.h>
+#include <tunix/sysctl.h>
 #include <stdio.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -71,7 +72,7 @@ void fill_notification(void* context, int fd) {
           "notification saturation requires held dispatcher");
     uint8_t bytes[4096]{};
     // Fill the actual nonblocking kernel pipe. Bound attempts independently of
-    // its current 16-KiB capacity; the following one-byte notify must see EAGAIN.
+    // its default capacity; the following one-byte notify must see EAGAIN.
     for (unsigned i = 0; i < 256; ++i) {
         const ssize_t result = write(fd, bytes, sizeof(bytes));
         if (result < 0 && errno == EAGAIN) {
@@ -495,9 +496,14 @@ void cancellation_and_pressure() {
         acknowledged[r.key.slot] = true;
     }
     auto stalled = connect(h);
-    // 64 transport records each way, plus the single pending rejection. Keep
-    // both queues full while another connection exercises cancellation.
-    for (unsigned i = 0; i < 129; ++i) {
+    // Fill both copied transport directions and the single pending
+    // rejection. Each zero-inline response occupies its header and wire record.
+    int copied_queue_bytes = 0;
+    socklen_t size = sizeof(copied_queue_bytes);
+    check(!getsockopt(stalled.fd, SOL_SOCKET, SO_SNDBUF, &copied_queue_bytes, &size) &&
+              copied_queue_bytes >= int(sizeof(uint32_t) + wire_size), "get copy queue capacity");
+    const unsigned records_per_queue = copied_queue_bytes / (sizeof(uint32_t) + wire_size);
+    for (unsigned i = 0; i < 2 * records_per_queue + 1; ++i) {
         submit(stalled, {i + 1, 1, 0}, 0, true);
     }
     control(client, Kind::cancel, {3, 1, 2});
@@ -549,7 +555,7 @@ void cancellation_and_pressure() {
     close(client.fd);
     const auto statistics = finish(h);
     check(statistics.peak_requests == 8 && statistics.cancelled == 1 && statistics.expired == 1 &&
-              statistics.rejected >= 65 && statistics.send_blocked > 0 && statistics.counter == 2,
+              statistics.rejected > records_per_queue && statistics.send_blocked > 0 && statistics.counter == 2,
           "bounded rejection/backpressure and no-effect outcomes");
     const char done[] = "userspace: service cancellation/deadline/backpressure passed\n";
     write(1, done, sizeof(done) - 1);
@@ -628,7 +634,21 @@ void completion_enrollment() {
 
 void premature_release_pressure() {
     auto h = start(true, 32, 3);
+    tunix_sysctl_request setting{};
+    setting.version = TUNIX_SYSCTL_VERSION;
+    setting.bytes = sizeof(setting);
+    setting.operation = TU_SYSCTL_READ;
+    strcpy(setting.name, "net.core.wmem_default");
+    check(!tunix_sysctl(&setting), "read default send budget");
+    const auto previous = setting.value;
+    setting.operation = TU_SYSCTL_WRITE;
+    setting.flags = 0;
+    setting.value = 16 * 1024;
+    check(!tunix_sysctl(&setting), "use small queues for pressure fixture");
     auto client = connect(h);
+    setting.flags = 0;
+    setting.value = previous;
+    check(!tunix_sysctl(&setting), "restore default send budget");
     unsigned delivered = 0;
     bool closed = false;
     // A hostile client releases on an external test signal without consuming its
@@ -972,26 +992,29 @@ void client_invalid_replies() {
     write(1, done, sizeof(done) - 1);
 }
 
-unsigned available_shared_objects() {
-    int descriptors[17];
-    unsigned count = 0;
-    while (count < 17) {
-        const int fd = tunix_shm_create(4096, O_CLOEXEC);
-        if (fd < 0) {
-            check(errno == ENFILE, "shared object quota boundary");
-            break;
-        }
-        descriptors[count++] = fd;
+uint64_t wired_setting(const char* name, const uint64_t* update = nullptr) {
+    tunix_sysctl_request request{};
+    request.version = TUNIX_SYSCTL_VERSION;
+    request.bytes = sizeof(request);
+    request.operation = TU_SYSCTL_READ;
+    strcpy(request.name, name);
+    check(!tunix_sysctl(&request), "read wired shared-memory accounting");
+    const auto previous = request.value;
+    if (update) {
+        request.flags = 0;
+        request.operation = TU_SYSCTL_WRITE;
+        request.value = *update;
+        check(!tunix_sysctl(&request), "set wired shared-memory budget");
     }
-    check(count < 17, "bounded native per-UID object quota");
-    for (unsigned i = 0; i < count; ++i) {
-        close(descriptors[i]);
-    }
-    return count;
+    return previous;
+}
+
+uint64_t wired_objects() {
+    return wired_setting("vm.wired_shm_objects");
 }
 
 void shared_setup_rejection() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     for (unsigned scenario = 0; scenario < 8; ++scenario) {
         SharedPool server, client;
         check(!server.create(2, 8192), "invalid shared offer objects");
@@ -1055,22 +1078,21 @@ void shared_setup_rejection() {
               "reject malformed or overprivileged pool offer");
         close(sockets[0]);
         close(sockets[1]);
-        check(available_shared_objects() == baseline, "bad setup releases all object references");
+        check(wired_objects() == baseline, "bad setup releases all object references");
     }
-    // Force partial creation: first object succeeds, second hits the UID quota.
-    int held[16];
-    for (unsigned i = 0; i + 1 < baseline; ++i) {
-        held[i] = tunix_shm_create(4096, O_CLOEXEC);
-        check(held[i] >= 0, "reserve setup failure quota");
-    }
+    // Grant space for precisely one 2 x 8-KiB backing, including its metadata.
+    const auto used = wired_setting("vm.wired_shm_pages_used");
+    const int probe = tunix_shm_create(2 * 8192, O_CLOEXEC);
+    check(probe >= 0, "measure one wired backing reservation");
+    const auto limit = wired_setting("vm.wired_shm_pages_used");
+    check(limit > used && !close(probe), "retire reservation probe");
+    const auto previous = wired_setting("vm.wired_shm_system_limit", &limit);
     SharedPool failed;
     check(failed.create(2, 8192) == -1 && errno == ENFILE && !failed.size(),
           "partial pool creation rolls back");
-    check(available_shared_objects() == 1, "failed second object leaves no first object charge");
-    for (unsigned i = 0; i + 1 < baseline; ++i) {
-        close(held[i]);
-    }
-    check(available_shared_objects() == baseline, "setup rollback restores quota");
+    check(wired_objects() == baseline && wired_setting("vm.wired_shm_pages_used") == used,
+          "failed second object releases the first reservation");
+    wired_setting("vm.wired_shm_system_limit", &previous);
 }
 
 unsigned available_descriptors() {
@@ -1110,7 +1132,7 @@ void service_startup_limits() {
             tunix_task_usage baseline{}, after{};
             check(!tunix_get_task_usage(&baseline), "startup task baseline");
             const unsigned descriptors = available_descriptors();
-            const unsigned objects = available_shared_objects();
+            const auto objects = wired_objects();
             const int scope = tunix_service_scope(O_CLOEXEC);
             int stop[2];
             check(scope >= 0 && !pipe2(stop, O_CLOEXEC), "startup resources");
@@ -1119,8 +1141,7 @@ void service_startup_limits() {
             check(listener >= 0, "startup listener");
             int held[TU_OPEN_MAX];
             unsigned count = 0;
-            int held_objects[16];
-            unsigned object_count = 0;
+            uint64_t previous_budget = 0;
             if (admitted < 2) {
                 const rlimit limit{baseline.process_tasks + admitted, RLIM_INFINITY};
                 check(!setrlimit(RLIMIT_TUNIX_THREADS, &limit), "limit service worker admission");
@@ -1139,11 +1160,8 @@ void service_startup_limits() {
                 if (!shared)
                     close(held[--count]);
             } else {
-                while (object_count < objects) {
-                    const int fd = tunix_shm_create(4096, O_CLOEXEC);
-                    check(fd >= 0, "reserve completion object quota");
-                    held_objects[object_count++] = fd;
-                }
+                const uint64_t deny = 1;
+                previous_budget = wired_setting("vm.wired_shm_system_limit", &deny);
             }
             Config config{};
             config.shared_completion_event = shared;
@@ -1158,14 +1176,14 @@ void service_startup_limits() {
             for (unsigned i = 0; i < count; ++i) {
                 close(held[i]);
             }
-            for (unsigned i = 0; i < object_count; ++i)
-                close(held_objects[i]);
+            if (admitted == 3)
+                wired_setting("vm.wired_shm_system_limit", &previous_budget);
             check(tunix_service_connect(scope, "startup", SOCK_NONBLOCK) == -1 && errno == ENOENT,
                   "failed startup retires published listener");
             close(stop[0]);
             close(stop[1]);
             close(scope);
-            check(available_descriptors() == descriptors && available_shared_objects() == objects &&
+            check(available_descriptors() == descriptors && wired_objects() == objects &&
                       !tunix_get_task_usage(&after) &&
                       after.process_tasks == baseline.process_tasks &&
                       after.process_bytes == baseline.process_bytes,
@@ -1180,7 +1198,7 @@ void service_startup_limits() {
 }
 
 void shared_setup_failures() {
-    const unsigned objects = available_shared_objects();
+    const auto objects = wired_objects();
     const unsigned descriptors = available_descriptors();
     // Real objects, mappings and attenuation precede the injected syscall-style
     // failure. In particular second-map failure must unmap the first alias.
@@ -1191,7 +1209,7 @@ void shared_setup_failures() {
                   pool.descriptor(0) == -1 && pool.descriptor(1) == -1,
               "injected pool creation rollback");
         pool_test_fail_after(0);
-        check(available_shared_objects() == objects && available_descriptors() == descriptors,
+        check(wired_objects() == objects && available_descriptors() == descriptors,
               "creation rollback releases descriptors and mapping/object references");
         check(!pool.create(2, 8192), "reuse pool after creation rollback");
     }
@@ -1213,7 +1231,7 @@ void shared_setup_failures() {
         pool_test_fail_after(0);
         close(sockets[0]);
         close(sockets[1]);
-        check(available_shared_objects() == objects && available_descriptors() == descriptors,
+        check(wired_objects() == objects && available_descriptors() == descriptors,
               "receiver rollback closes installed descriptors and mapped aliases");
     }
     auto h = start(false, 32, 0, -1, true);
@@ -1233,13 +1251,13 @@ void shared_setup_failures() {
     }
     const auto stats = finish(h);
     check(stats.accepted == 1 && stats.completed == 1 && stats.counter == 1 &&
-              available_shared_objects() == objects && available_descriptors() == descriptors,
+              wired_objects() == objects && available_descriptors() == descriptors,
           "snapshot failure releases both mapped objects and dispatcher descriptors");
     printf("userspace: service setup failure rollback passed\n");
 }
 
 void shared_setup_expiry() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     auto h = start(false);
     const int fd = tunix_service_connect(h.scope, "reference", SOCK_NONBLOCK | SOCK_CLOEXEC);
     check(fd >= 0, "shared incomplete setup connection");
@@ -1258,12 +1276,12 @@ void shared_setup_expiry() {
     pool.reset();
     // Finish ensures both peer and service references have quiesced; it must not
     // report any accepted request for an incomplete handshake.
-    check(!finish(h).accepted && available_shared_objects() == baseline,
+    check(!finish(h).accepted && wired_objects() == baseline,
           "incomplete shared setup retires objects and snapshot storage");
 }
 
 void shared_snapshot_and_retention() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     auto h = start(true);
     SharedPool pool;
     Client raw{};
@@ -1315,7 +1333,7 @@ void shared_snapshot_and_retention() {
     control(raw, Kind::release, request.key);
     close(raw.fd);
     check(finish(h).completed == 1, "shared service retires own references");
-    check(available_shared_objects() + 2 == baseline, "retained client pools remain charged");
+    check(wired_objects() == baseline + 2, "retained client pools remain charged");
     auto replacement = start(false);
     SharedPool fresh;
     Session session{};
@@ -1328,15 +1346,15 @@ void shared_snapshot_and_retention() {
           "old mappings never retarget new connection storage");
     close(fd);
     finish(replacement);
-    check(available_shared_objects() + 4 == baseline, "both retained pool pairs remain charged");
+    check(wired_objects() == baseline + 4, "both retained pool pairs remain charged");
     pool.reset();
     fresh.reset();
-    check(available_shared_objects() == baseline,
+    check(wired_objects() == baseline,
           "last local references restore exact object quota");
 }
 
 void shared_client_death() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     auto h = start(true, 32, 6);
     const pid_t child = fork();
     check(child >= 0, "independent shared client death fork");
@@ -1370,17 +1388,17 @@ void shared_client_death() {
     check(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
           "client mapping/descriptor retirement");
     check(read_byte(h.events) == 'X', "service saw EOF before workers resume");
-    check(available_shared_objects() + 3 == baseline,
+    check(wired_objects() == baseline + 3,
           "executing workers retain both pools and private completion event");
     release_workers(h);
     const auto statistics = finish(h);
     check(statistics.accepted == 3 && statistics.counter == 2 && statistics.completed == 2 &&
-              available_shared_objects() == baseline,
+              wired_objects() == baseline,
           "client death retires queued work and releases pools after worker quiescence");
 }
 
 void inherited_endpoint_lifetime() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     auto h = start(true, 32, 7);
     int identity[2], command[2];
     check(!pipe2(identity, O_CLOEXEC) && !pipe2(command, O_CLOEXEC), "inherited endpoint fixture");
@@ -1438,7 +1456,7 @@ void inherited_endpoint_lifetime() {
     uint8_t byte = 1;
     check(write(command[1], &byte, 1) == 1 && read_byte(h.events) == 'L',
           "process death is not endpoint death");
-    check(available_shared_objects() + 3 == baseline,
+    check(wired_objects() == baseline + 3,
           "inherited pools and live service completion event remain charged");
     byte = 2;
     check(write(command[1], &byte, 1) == 1, "close final inherited owner");
@@ -1450,7 +1468,7 @@ void inherited_endpoint_lifetime() {
     release_workers(h);
     const auto statistics = finish(h);
     check(statistics.accepted == 4 && statistics.completed == 2 && statistics.counter == 2 &&
-              available_shared_objects() == baseline,
+              wired_objects() == baseline,
           "inherited control lifetime and final pool reclamation");
     printf("userspace: service inherited endpoint lifetime passed\n");
 }
@@ -1639,7 +1657,7 @@ void dependency_admission() {
 }
 
 void dependency_execution() {
-    const unsigned baseline = available_shared_objects();
+    const auto baseline = wired_objects();
     for (unsigned scenario = 0; scenario < 6; ++scenario) {
         const bool shared = scenario >= 3;
         const unsigned ending = scenario % 3; // complete, provider death, frontend stop
@@ -1733,7 +1751,7 @@ void dependency_execution() {
                       "downstream ownership retires after its workers quiesce");
             }
         }
-        check(available_shared_objects() == baseline, "dependency shutdown restores shared quota");
+        check(wired_objects() == baseline, "dependency shutdown restores shared quota");
     }
     printf("userspace: asynchronous service dependencies, cancellation and loss passed\n");
 }

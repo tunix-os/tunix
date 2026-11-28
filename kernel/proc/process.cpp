@@ -3,6 +3,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/scheduler_placement.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/execution_account.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/smp.hpp>
@@ -12,20 +13,30 @@ namespace kernel::process {
 
 // Kernel process groups currently share one address-space descriptor.
 // Membership owns references separately from the caller's owning reference.
+struct ProcessCpu {
+#if TUNIX_SCHED_GROUP_LLC
+    sched::CacheGroup::Sample cache_sample;
+#endif
+    account::Execution execution;
+    account::Timeline times;
+};
+
 struct Process {
     task_resource::Ticket charge;
     Id identity{};
     const AddressSpace* space = nullptr;
     char label[32]{};
-    account::Execution execution[x86::max_cpus];
-    account::Timeline times[x86::max_cpus];
+    ProcessCpu bsp;
+    OwnedArray<ProcessCpu> aps;
+    ProcessCpu& shard(unsigned cpu) { return cpu ? aps[cpu - 1] : bsp; }
+    const ProcessCpu& shard(unsigned cpu) const { return cpu ? aps[cpu - 1] : bsp; }
     user::CpuTimerWatch cpu_timer_clock;
     unsigned references = 1;
     SpinLock lock;
     thread::Thread* threads = nullptr;
     size_t count = 0;
 #if TUNIX_SCHED_GROUP_LLC
-    sched::CacheGroup<x86::max_cpus> cache{};
+    sched::CacheGroup cache{};
 #endif
 };
 
@@ -33,16 +44,22 @@ namespace {
 constinit AddressSpace kernel_space{AddressSpace::Kind::kernel};
 alignas(Process) uint8_t kernel_storage[sizeof(Process)];
 Process* kernel_owner;
-account::Execution cpu_execution[x86::max_cpus];
+
 
 struct alignas(64) CpuAccounting {
+    account::Execution execution;
     account::Timeline times;
     Process* owner = nullptr;
     account::Timeline* thread = nullptr;
     bool initialized = false;
 };
 
-CpuAccounting cpu_accounting[x86::max_cpus];
+CpuAccounting boot_accounting;
+OwnedArray<CpuAccounting> ap_accounting;
+
+CpuAccounting& cpu_accounting(unsigned cpu) {
+    return cpu ? ap_accounting[cpu - 1] : boot_accounting;
+}
 
 bool management_context() {
     const auto& cpu = x86::current_cpu();
@@ -86,46 +103,50 @@ void set_address_space(Process& p, const AddressSpace& space) {
 #endif
 }
 
+bool prepare_ap_accounting(size_t aps) {
+    return !aps || (kernel_owner->aps.allocate(aps) && ap_accounting.allocate(aps));
+}
+
 void initialize_accounting(unsigned cpu, uint64_t now) {
-    auto& local = cpu_accounting[cpu];
+    auto& local = cpu_accounting(cpu);
     local.times.change(account::Mode::idle, now);
     local.initialized = true;
 }
 
 account::Mode execution_mode(account::Mode next) {
-    auto& local = cpu_accounting[x86::current_cpu().id.value];
+    auto& local = cpu_accounting(x86::current_cpu().id.value);
     if (!local.initialized)
         return account::Mode::inactive;
     const auto now = clock::now();
     const auto previous = local.times.change(next, now);
     if (local.owner) {
-        local.owner->times[x86::current_cpu().id.value].change(next, now);
+        local.owner->shard(x86::current_cpu().id.value).times.change(next, now);
         local.thread->change(next, now);
     }
     return previous;
 }
 
 void execution_begin(Process& p, unsigned cpu, uint64_t now, account::Timeline& thread) {
-    auto& local = cpu_accounting[cpu];
+    auto& local = cpu_accounting(cpu);
     local.owner = &p;
     local.thread = &thread;
     local.times.change(account::Mode::kernel, now);
-    p.times[cpu].change(account::Mode::kernel, now);
+    p.shard(cpu).times.change(account::Mode::kernel, now);
     thread.change(account::Mode::kernel, now);
-    p.execution[cpu].begin(now);
-    cpu_execution[cpu].begin(now);
+    p.shard(cpu).execution.begin(now);
+    cpu_accounting(cpu).execution.begin(now);
     user::observe_cpu_timer(p.cpu_timer_clock, true);
 }
 
 void execution_end(Process& p, unsigned cpu, uint64_t now) {
-    auto& local = cpu_accounting[cpu];
+    auto& local = cpu_accounting(cpu);
     local.thread->change(account::Mode::inactive, now);
-    p.times[cpu].change(account::Mode::inactive, now);
+    p.shard(cpu).times.change(account::Mode::inactive, now);
     local.owner = nullptr;
     local.thread = nullptr;
     local.times.change(account::Mode::idle, now);
-    p.execution[cpu].end(now);
-    cpu_execution[cpu].end(now);
+    p.shard(cpu).execution.end(now);
+    cpu_accounting(cpu).execution.end(now);
     user::observe_cpu_timer(p.cpu_timer_clock, false);
 }
 
@@ -134,7 +155,7 @@ user::CpuTimerWatch& cpu_timer_watch(Process& process) {
 }
 
 bool executing_here(const Process& process) {
-    return cpu_accounting[x86::current_cpu().id.value].owner == &process;
+    return cpu_accounting(x86::current_cpu().id.value).owner == &process;
 }
 
 bool cpu_timer_sample(const Process& process, uint64_t now, uint64_t& used) {
@@ -142,7 +163,7 @@ bool cpu_timer_sample(const Process& process, uint64_t now, uint64_t& used) {
     const auto count = smp::online_count();
     for (unsigned cpu = 0; cpu < count; ++cpu) {
         account::Times shard;
-        if (!process.times[cpu].read(now, shard))
+        if (!process.shard(cpu).times.read(now, shard))
             return false;
         if (UINT64_MAX - used < shard.user || UINT64_MAX - used - shard.user < shard.kernel) {
             used = UINT64_MAX;
@@ -154,12 +175,13 @@ bool cpu_timer_sample(const Process& process, uint64_t now, uint64_t& used) {
 }
 
 bool cpu_times(unsigned cpu, uint64_t now, account::Times& out) {
-    return cpu < x86::max_cpus && cpu_accounting[cpu].times.read(now, out);
+    return cpu < smp::online_count() && cpu_accounting(cpu).times.read(now, out);
 }
 
 bool execution_times(const Process& p, uint64_t now, account::Times& out) {
     account::Times total;
-    for (const auto& shard : p.times) {
+    for (size_t cpu = 0; cpu <= p.aps.size; ++cpu) {
+        const auto& shard = p.shard(cpu).times;
         account::Times value;
         if (!shard.read(now, value))
             return false;
@@ -174,12 +196,12 @@ bool execution_times(const Process& p, uint64_t now, account::Times& out) {
 namespace {
 bool sample_usage(const Process& p, account::Usage& out, bool force_rpc) {
     account::Usage total;
-    for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu) {
+    for (unsigned cpu = 0; cpu <= p.aps.size; ++cpu) {
         struct Sample {
             const account::Timeline* shard;
             account::Times value;
             bool valid = false;
-        } sample{&p.times[cpu], {}};
+        } sample{&p.shard(cpu).times, {}};
 
         sample.valid = !(force_rpc && cpu < smp::online_count()) &&
                        sample.shard->read(clock::now(), sample.value);
@@ -221,12 +243,13 @@ bool usage_sampling_self_test(const Process& p) {
 #endif
 
 bool cpu_execution_time(unsigned cpu, uint64_t now, uint64_t& total) {
-    return cpu < x86::max_cpus && cpu_execution[cpu].read(now, total);
+    return cpu < smp::online_count() && cpu_accounting(cpu).execution.read(now, total);
 }
 
 bool execution_time(const Process& p, uint64_t now, uint64_t& total) {
     total = 0;
-    for (const auto& shard : p.execution) {
+    for (size_t cpu = 0; cpu <= p.aps.size; ++cpu) {
+        const auto& shard = p.shard(cpu).execution;
         uint64_t value;
         if (!shard.read(now, value))
             return false;
@@ -235,19 +258,21 @@ bool execution_time(const Process& p, uint64_t now, uint64_t& total) {
     return true;
 }
 
-uint64_t preferred_cpus(const Process& p) {
+unsigned preferred_cache_cpu(const Process& p) {
 #if TUNIX_SCHED_GROUP_LLC
-    return &p == kernel_owner ? 0 : p.cache.preferred();
+    return &p == kernel_owner ? UINT32_MAX : p.cache.preferred_cpu();
 #else
     (void)p;
-    return 0;
+    return UINT32_MAX;
 #endif
 }
 
 void observe_execution(Process& p, unsigned cpu, uint64_t now, uint64_t elapsed) {
 #if TUNIX_SCHED_GROUP_LLC
     if (&p != kernel_owner && __atomic_load_n(&p.count, __ATOMIC_RELAXED) > 1)
-        p.cache.observe(cpu, now, elapsed, [](unsigned i) { return x86::topology::get(i).llc; });
+        p.cache.observe(cpu, now, elapsed, p.aps.size + 1,
+                        [&p](unsigned i) -> auto& { return p.shard(i).cache_sample; },
+                        [](unsigned i, unsigned word) { return x86::topology::get(i, word).llc; });
 #else
     (void)p;
     (void)cpu;
@@ -270,8 +295,9 @@ static Process* prepare(const char* name, task_resource::Error* error, task_reso
     if (!management_context() || !name)
         return nullptr;
     task_resource::Ticket charge;
-    auto failure =
-        task_resource::reserve(charge, task_resource::Kind::process, origin, sizeof(Process));
+    const auto aps = ap_accounting.size;
+    const auto bytes = sizeof(Process) + aps * sizeof(ProcessCpu);
+    auto failure = task_resource::reserve(charge, task_resource::Kind::process, origin, bytes);
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -284,6 +310,13 @@ static Process* prepare(const char* name, task_resource::Error* error, task_reso
         return nullptr;
     }
     auto* p = new (storage) Process;
+    if (aps && !p->aps.allocate(aps)) {
+        p->~Process();
+        memory::deallocate(storage);
+        if (error)
+            *error = task_resource::Error::memory;
+        return nullptr;
+    }
     p->identity = {charge.identity()};
     p->charge = static_cast<task_resource::Ticket&&>(charge);
     p->space = &kernel_space;

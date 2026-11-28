@@ -28,7 +28,7 @@ or the automated keyboard test.
 
 ## Namespace and backends
 
-The trusted scoped traversal API uses MountTopology (at most 64 attachments),
+The trusted scoped traversal API uses a demand-allocated MountTopology,
 with exact view+dentry mountpoint lookup, owning results and namespace-root
 bounded `..`. Scoped getcwd rejects detached/foreign locations rather than
 inventing a path. Process syscalls now select these helpers through their filesystem context.
@@ -37,8 +37,9 @@ cover counts protect mountpoints even when published in a different view.
 The trusted MountNamespace owner supplies reference lifetime and a local topology
 lock. Its clone operation pins a source snapshot, prepares new attachments and
 revalidates before commit, remapping root/cwd by identity while retaining shared
-filesystem backing. Limits include detached views (32 namespaces, 2048 retained
-views). Shared/private/slave/shared-slave propagation uses prepared, atomic
+filesystem backing. Namespace and view allocations charge metadata bytes until
+final release, including detached views. Shared/private/slave/shared-slave
+propagation uses prepared, atomic
 multi-namespace transactions. Propagation controls remain trusted APIs. Native descriptor-backed namespace
 cloning/entry is implemented; scoped mount-management and signed provider
 publication remain the next integration stage. See [the implementation plan](mount-namespaces.md)
@@ -183,7 +184,11 @@ The first 32 entries live inline. Sparse overflow leaves allocate only the
 needed descriptor ranges, with bitmaps for finding the lowest free slot and
 iterating live entries. Table memory grows with touched ranges and is recycled
 when the last table owner releases it. Fork snapshots live entries and excludes
-unpublished reservations. Exec retires close-on-exec entries in bounded batches.
+unpublished reservations. Internal descriptor transactions size their reservation
+storage to the requested batch, subject to the destination FD limit. Small
+transactions use inline storage. Reserve and copyout precede publication, and
+cancel returns all reserved slots. Exec retires close-on-exec entries in bounded
+batches.
 
 Initial soft and hard `RLIMIT_NOFILE` values are both 1,024. An administrator can
 raise the hard limit up to `fs.nr_open`, which defaults to 1,048,576. Lowering a
@@ -395,10 +400,14 @@ serialize updates with inode metadata ownership. Access
 still selects real IDs unless AT_EACCESS requests effective IDs. An existing open
 description keeps admitted access after credentials change.
 
-The shared resolver follows inline/block symlinks with at most 40 expansions and
-4095 expanded bytes. Search checks apply to each expanded component. O_NOFOLLOW
+The shared resolver follows up to 40 symlinks. The submitted path is limited to
+4095 bytes plus its terminator. Link targets are walked as separate fragments,
+with storage sized to each target and released as it is consumed. The sum of
+targets and unread suffixes can exceed 4095 bytes. Search checks apply to each
+expanded component. O_NOFOLLOW
 refuses a final link; AT_SYMLINK_NOFOLLOW returns/checks the link itself. Strict
 capability-directory resolution rejects absolute and `..` components in both
 literal input and expanded targets. Keep this resolver policy even though the
 syscall layer also checks the original string. See `ext2.md` for format, cache,
-nested-mount, ACL and execution limits. Public readlink/symlink APIs remain later.
+nested-mount, ACL and execution limits. Public readlink and symlink creation APIs
+use the same filesystem backends. See the [Linux pathname walk](https://github.com/torvalds/linux/blob/v6.12/fs/namei.c#L2248-L2286).

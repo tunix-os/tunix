@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/io_firmware.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::pci {
 struct Address {
@@ -16,6 +17,8 @@ struct Config {
     uint16_t bytes; // 256 for CF8/CFC, 4096 for ECAM.
     // Optional per-function access limit: 0 means unavailable. Never grants writes.
     uint16_t (*size)(void*, Address) = nullptr;
+    /// Sleep between Configuration Request Retry completions, outside config access.
+    bool (*retry_delay_ms)(void*, unsigned) = nullptr;
 };
 
 struct Root {
@@ -28,7 +31,8 @@ enum Capability : unsigned { pm, msi, msix, pcie, acs, ari, ats, pasid, pri, sri
 
 struct Function {
     Address address;
-    uint16_t vendor, device_id, command, parent;
+    uint16_t vendor, device_id, command;
+    size_t parent; ///< Inventory index of the parent bridge, or SIZE_MAX on a root bus.
     uint32_t class_revision, bars[6];         // Assigned values only; extents are unknown.
     uint16_t capabilities[Capability::count]; // Zero when absent or ambiguous.
     uint16_t ambiguous_capabilities;
@@ -36,13 +40,31 @@ struct Function {
     bool diagnostic_only; // Includes unknown capabilities or unsupported topology.
 };
 
+/** Decode an assigned endpoint memory BAR, including its upper DWORD when
+ * present. Reject I/O BARs, reserved encodings and upper-half indices.
+ * The address alone says nothing about aperture length or ownership. */
+bool assigned_memory_bar(const Function& function, unsigned index, uint64_t& address);
+
+/** Minimum naturally aligned BAR span implied by the driver's mandatory registers
+ * and any MSI-X table/PBA on this BAR. Never probes or establishes ownership.
+ * The full aperture still requires an authoritative resource or a stopped probe. */
+bool bootstrap_bar_span(Config, const Function&, unsigned index, uint64_t mandatory,
+                        uint64_t& bytes);
+
 struct Inventory {
-    static constexpr size_t capacity = 512;
-    Function functions[capacity];
+    OwnedArray<Function> functions;
     size_t count;
     Address stopped_at; // Last attempted read, retained on failure for diagnostics.
     uint16_t last_offset;
 };
+
+/// Check a decoded memory range against other assigned PCI BAR starts. The
+/// enclosing resource window and global firmware reservations are checked separately.
+bool exclusive_bar_start(const Inventory&, size_t index, unsigned bar, uint64_t base, uint64_t bytes);
+
+/// Match the boot framebuffer to the start of a decoded, prefetchable display BAR.
+/// This identifies a CPU aperture only. It grants no GPU DMA mappings.
+bool firmware_display_aperture(const Inventory&, size_t index, uint64_t address, uint64_t bytes);
 
 enum class DiscoveryState { disabled, unavailable, unsupported, failed, complete, partial };
 
@@ -57,9 +79,8 @@ struct RootResult {
 };
 
 struct Discovery {
-    static constexpr size_t max_roots = 32;
     Inventory inventory;
-    RootResult roots[max_roots];
+    OwnedArray<RootResult> roots;
     size_t count;
     DiscoveryState state;
 };

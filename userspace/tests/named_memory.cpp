@@ -1,5 +1,6 @@
 #include <sys/mman.h>
 #include <stdio.h>
+#include <limits.h>
 #include <tunix/ipc.h>
 #include <semaphore.h>
 #include <pthread.h>
@@ -21,6 +22,77 @@ void check(bool ok, const char* reason) {
 void reap(pid_t child) {
     int status;
     check(waitpid(child, &status, 0) == child && !status, "child status");
+}
+
+void named_object_growth() {
+    constexpr unsigned owners = 5, per_owner = 20, count = owners * per_owner;
+    for (unsigned owner = 0; owner < owners; ++owner) {
+        const auto child = fork();
+        check(child >= 0, "named registry owner fork");
+        if (!child) {
+            check(!setuid(21000 + owner), "named registry owner identity");
+            for (unsigned i = 0; i < per_owner; ++i) {
+                const auto ordinal = owner * per_owner + i;
+                char name[32];
+                snprintf(name, sizeof(name), "/many-named-%u", ordinal);
+                auto* sem = sem_open(name, O_CREAT | O_EXCL, 0600u, ordinal + 1);
+                check(sem != SEM_FAILED && !sem_close(sem), "publish named semaphore");
+            }
+            _exit(0); // Names retain the objects beyond creator exit.
+        }
+        reap(child);
+    }
+
+    sem_t* live[count]{};
+    for (unsigned i = 0; i < count; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "/many-named-%u", i);
+        live[i] = sem_open(name, 0);
+        int value;
+        check(live[i] != SEM_FAILED && !sem_getvalue(live[i], &value) &&
+                  value == int(i + 1),
+              "open beyond former semaphore cache limit");
+        auto* duplicate = sem_open(name, 0);
+        check(duplicate == live[i] && !sem_close(duplicate), "retain cached semaphore identity");
+    }
+    for (unsigned i = count; i; --i) {
+        char name[32];
+        snprintf(name, sizeof(name), "/many-named-%u", i - 1);
+        check(!sem_unlink(name) && !sem_close(live[i - 1]), "retire indexed name and mapping");
+    }
+}
+
+void named_component_lengths() {
+    char name[NAME_MAX + 3];
+    memset(name, 'x', sizeof(name));
+    name[0] = '/';
+    name[NAME_MAX + 1] = 0;
+    const int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && !shm_unlink(name) && !close(fd), "NAME_MAX shared-memory component");
+    name[NAME_MAX + 1] = 'x';
+    name[NAME_MAX + 2] = 0;
+    check(shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) == -1 && errno == ENAMETOOLONG,
+          "overlong shared-memory component");
+    constexpr auto semaphore_max = NAME_MAX - 4;
+    name[semaphore_max + 1] = 0;
+    auto* sem = sem_open(name, O_CREAT | O_EXCL, 0600u, 0u);
+    check(sem != SEM_FAILED && !sem_unlink(name) && !sem_close(sem),
+          "NAME_MAX minus prefix semaphore component");
+    name[semaphore_max + 1] = 'x';
+    name[semaphore_max + 2] = 0;
+    check(sem_open(name, O_CREAT | O_EXCL, 0600u, 0u) == SEM_FAILED && errno == ENAMETOOLONG,
+          "overlong semaphore component");
+
+    auto* pages = static_cast<char*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE,
+                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    check(pages != MAP_FAILED && !mprotect(pages + 4096, 4096, PROT_NONE),
+          "name boundary guard");
+    constexpr char edge[] = "/edge-name";
+    auto* boundary_name = pages + 4096 - sizeof(edge);
+    memcpy(boundary_name, edge, sizeof(edge));
+    const int edge_fd = shm_open(boundary_name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(edge_fd >= 0 && !shm_unlink(boundary_name) && !close(edge_fd) && !munmap(pages, 8192),
+          "valid name terminator at page boundary");
 }
 
 struct Race {
@@ -216,6 +288,33 @@ void live_resize_tests() {
         reap(peer);
     }
     check(!pthread_join(resizing, nullptr), "fork resize worker join");
+#if TUNIX_SHARED_RESIZE_TEST == 1
+    // Split the aliases over two spaces. Each space is below 65,536 regions,
+    // while the shared object's aggregate crosses the old reverse-map ceiling.
+    const auto many = fork();
+    check(many >= 0, "fork alias growth fixture");
+    if (!many) {
+        unsigned char* last = nullptr;
+        for (unsigned i = 0; i < 32769; ++i) {
+            last = static_cast<unsigned char*>(mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0));
+            check(last != MAP_FAILED, "grow shared aliases");
+        }
+        check(!tunix_copy_checked(&value, last, 1), "fault final shared alias");
+        const auto peer = fork();
+        check(peer >= 0, "inherit more than 65536 aggregate aliases");
+        if (!peer) {
+            check(!ftruncate(fd, 0) && tunix_copy_checked(&value, last, 1) == 1,
+                  "truncate child aliases");
+            _exit(0);
+        }
+        reap(peer);
+        check(tunix_copy_checked(&value, last, 1) == 1,
+              "truncate invalidated parent aliases");
+        _exit(0);
+    }
+    reap(many);
+    check(!ftruncate(fd, 8192), "restore extent after many aliases");
+#endif
     const int truncated = shm_open("/live-resize", O_RDWR | O_TRUNC, 0);
     check(truncated >= 0 && tunix_copy_checked(&value, mapping, 1) == 1,
           "O_TRUNC invalidates live mappings");
@@ -462,6 +561,25 @@ extern "C" void named_memory_tests() {
     check(!pthread_join(thread, nullptr) && !sem_close(cache.expected) &&
               !sem_unlink("/cache-race"),
           "cache race cleanup");
+    constexpr off_t extent = 1ull << 40;
+    constexpr size_t page = 4096;
+    const int sparse = shm_open("/sparse-extent", O_CREAT | O_EXCL | O_RDWR, 0600);
+    check(sparse >= 0 && !shm_unlink("/sparse-extent") && !ftruncate(sparse, extent),
+          "admit a 1-TiB sparse POSIX extent");
+    auto* low = static_cast<unsigned char*>(
+        mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_SHARED, sparse, 0));
+    auto* high = static_cast<unsigned char*>(
+        mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_SHARED, sparse, extent - page));
+    check(low != MAP_FAILED && high != MAP_FAILED && !*low && !*high,
+          "fault distant sparse offsets");
+    *low = 7;
+    *high = 13;
+    check(!ftruncate(sparse, page) && !ftruncate(sparse, extent) && *low == 7 && !*high,
+          "sparse truncate retires high slot and preserves low slot");
+    check(!munmap(low, page) && !munmap(high, page) && !close(sparse),
+          "sparse object cleanup");
+    named_component_lengths();
+    named_object_growth();
     const char done[] = "userspace: POSIX named memory/semaphores passed\n";
     write(1, done, sizeof(done) - 1);
 }

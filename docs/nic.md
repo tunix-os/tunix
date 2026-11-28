@@ -27,13 +27,19 @@ network-role delegates. Each protocol checks its provider/queue identity and
 increasing request sequences. Numeric UID 7 alone never grants network authority.
 
 The e1000e profile reserves a 258-page DMA arena. Virtio reserves 72 KiB per
-compiled queue pair plus a kernel-only control page. Each instance owns one DMA
-object and one remapped IRQ route. Four role slots cover two reviewed NIC bindings with up to two retained
-instances per device. Device partitions are keyed by role and catalog epoch/record;
-their charges survive grant release until final process reclamation. Quarantine
-keeps the resource charge and device binding unavailable. The normal interactive
-launcher still supplies one NIC; the explicit multi-NIC fixture supplies two. The legacy experimental EDU manager does
-not enumerate or grant NIC bindings.
+compiled queue pair plus a kernel-only control page. The remapper covers the
+provider's validated IOVA range and allocates translation tables as mappings
+are installed. Each instance owns one DMA
+object and one remapped IRQ route. Boot enrollment allocates stable device state
+from the eligible PCI inventory. Each active remapper has a separate fault worker.
+The signed driver quota scales with enrolled NICs, with two retained instances
+per device for restart. Device partitions are indexed by role and catalog epoch/record. Their
+charges survive grant release until final process reclamation. Quarantine keeps
+the resource charge and device binding unavailable. The normal interactive
+launcher supplies one NIC. The multi-NIC fixture exercises two full driver
+lifecycles. Its `--check-three-bindings` mode verifies three concurrent signed
+driver launches on one remapper and a UDP round trip through its third link. The legacy experimental EDU manager does not enumerate or grant
+NIC bindings.
 
 The reviewed provider matches `8086:10d3`, class `020000`, revision 0. All four
 assigned BAR extents are reserved before quiescence or probing. Generic firmware
@@ -186,30 +192,31 @@ CQ records/producer/consumer at the existing ABI addresses. The kernel assigns a
 process incarnations and image epochs. CREATE requires the delegated NIC scope;
 ATTACH requires a matching kernel-authenticated accepted transport. A packet ID,
 PID, UID, or foreign NIC's bundle ID cannot authorize attachment. SETUP references
-this admitted bundle and transfers no descriptors, preserving the existing
-four-descriptor ancillary limit.
+this admitted bundle and transfers no descriptors.
 
 Each side receives ordinary shared mappings with immutable access ceilings:
 network writes SQ records/producer and CQ consumer; driver writes the other
 components. Every page within one backing has the same writer, so even a grown
 alias cannot reach fields belonging to the opposite writer. No object FDs are exported, so the other side cannot create writable
 aliases. `mprotect` cannot raise these ceilings or add execution. Buffer objects
-are separate: the driver accepts fixed native shared objects up to 64 KiB, verifies
-bounds/rights and rejects overlapping registrations, including aliases across
+are separate. The driver accepts fixed native shared objects funded by the wired
+backing budget whose byte extents fit the 32-bit mapping result. It verifies
+bounds and rights and rejects overlapping registrations, including aliases across
 lanes. TX handles are attenuated to read-only mapping authority before transfer.
 Resizable named/SysV memory is not admitted as a registered packet object.
 
-The broker permits 128 retained bundles globally and 64 per network incarnation:
-two retained instances, each with two 16-group NICs and RX/TX lanes. These are
-resource ceilings; e1000e still negotiates one group. Network-role native backing
-may use 512 objects per UID, including two instances' queue/data objects and
-worker events. Ordinary allocation remains limited to 16. The global object
-ceiling is 1024; byte limits remain 64 MiB globally and 16 MiB per UID. Objects,
-mappings and retained peers remain charged independently of live queue count.
+The broker allocates bundle records on queue creation. It indexes live
+identities and their open peers, so exec and exit visit the departing peer's
+own bundles. Admission charges the queue objects to the
+[wired shared-memory page budgets](ipc.md#shared-backing-futex-identity-and-synchronization).
+Mappings and retained peers keep their backing charged independently of live
+queue count.
 
 Mapping references pin backing independently of broker references. RELEASE or
-peer death cannot free pages underneath a surviving mapping. Exec/exit withdraws
-the process's bundle membership; old identities never attach to replacements.
+peer death cannot free pages underneath a surviving mapping. Exec and exit
+withdraw the departing peer's membership. An unattached bundle retires when
+either side closes. An attached bundle retires when both sides close. Old
+identities never attach to replacements.
 Failed exports unwind their aliases, checking backing identity under the VM
 transaction before unmapping so unrelated replacements are preserved. These NIC
 mappings are not terminal-style inert-VA bindings: their single local owner must
@@ -248,7 +255,7 @@ multiqueue/RSS, adaptive moderation and measured throughput tuning are later wor
 
 `START_NETWORK` accepts only original NIC supervisor scopes owned by the active
 init supervisor. Duplicate device identities, including aliased handles, fail.
-Startup FDs are publication/stop/ready at 3/4/5 and one or two NIC scopes at 6/7.
+Startup FDs are publication/stop/ready at 3/4/5 and contiguous NIC scopes from FD 6.
 The scopes are process/image-bound, nontransferable and mandatory CLOEXEC; they
 provide lookup, not publication, restart, re-delegation, PCI, MMIO or DMA authority.
 Network threads are supported; fork/cross-process VM or file-table sharing is not.

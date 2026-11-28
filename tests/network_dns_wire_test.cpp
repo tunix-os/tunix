@@ -41,6 +41,18 @@ void names() {
     uint8_t packet[]{1, 'A', 0, 0xc0, 0, 0xc0, 3};
     at = 5;
     assert(Name::decode(packet, sizeof(packet), at, name) && at == 7 && name == same);
+
+    uint8_t chain[3 + 2 * 200]{1, 'A', 0};
+    for (size_t pointer = 3, target = 0; pointer < sizeof(chain); pointer += 2) {
+        write16(chain + pointer, 0xc000 | target);
+        target = pointer;
+    }
+    at = sizeof(chain) - 2;
+    assert(Name::decode(chain, sizeof(chain), at, name) && at == sizeof(chain) && name == same);
+    write16(chain + 3, 0xc000 | (sizeof(chain) - 2));
+    at = sizeof(chain) - 2;
+    assert(!Name::decode(chain, sizeof(chain), at, name) && at == sizeof(chain) - 2 && name == same);
+
     const uint8_t cycle[]{0xc0, 2, 0xc0, 0};
     at = 0;
     assert(!Name::decode(cycle, sizeof(cycle), at, name) && at == 0 && name == same);
@@ -211,7 +223,7 @@ void hostile() {
     Packet excessive;
     excessive.data[6] = 1;
     excessive.data[7] = 1;
-    assert(excessive.parse(response) == Match::capacity);
+    assert(excessive.parse(response) == Match::malformed);
     Packet trailing;
     trailing.byte(0);
     assert(trailing.parse(response) == Match::malformed);

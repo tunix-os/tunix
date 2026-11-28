@@ -2,6 +2,7 @@
 #if TUNIX_ACPI_HARDWARE
 #include <kernel/acpi_runtime.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/wait.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
@@ -17,20 +18,23 @@
 
 namespace kernel::acpi {
 namespace {
-// The first EC adapter admits one firmware-described, port-I/O controller.
+// Each namespace EC owns its ports, work item and transaction serialization.
 // All handler/queue storage is boot-long, including after a failed transaction.
 struct Controller {
     EcProtocol protocol;
     thread::Mutex mutex;
     uacpi_handle data = nullptr, control = nullptr, work = nullptr;
     uacpi_namespace_node* node = nullptr;
+    uacpi_namespace_node* gpe_block = nullptr; // Null selects the FADT GPE blocks.
     uint16_t data_port = 0, control_port = 0, gpe = 0;
     uint32_t uid = 0;
-    char path[128]{};
+    OwnedArray<char> path;
+    Controller* next = nullptr;
     bool early = false, bound = false, global_lock = true;
 };
 
-constinit Controller controller;
+constinit Controller boot_controller{};
+Controller* controllers;
 
 bool read(void* pointer, bool status, uint8_t& value) {
     auto& c = *static_cast<Controller*>(pointer);
@@ -81,7 +85,7 @@ uacpi_status region(uacpi_region_op operation, void* pointer) {
         auto& attach = *static_cast<uacpi_region_attach_data*>(pointer);
         auto& c = *static_cast<Controller*>(attach.handler_context);
         uacpi_namespace_node* owner = c.node;
-        if (!owner && uacpi_namespace_node_find(nullptr, c.path, &owner) != UACPI_STATUS_OK) {
+        if (!owner && uacpi_namespace_node_find(nullptr, c.path.data, &owner) != UACPI_STATUS_OK) {
             return UACPI_STATUS_DENIED;
         }
         auto* parent = uacpi_namespace_node_parent(attach.region_node);
@@ -137,7 +141,7 @@ void query_worker(void* pointer) {
             }
         }
         if (!(status & 0x20) || !code) {
-            if (uacpi_finish_handling_gpe(nullptr, c.gpe) != UACPI_STATUS_OK) {
+            if (uacpi_finish_handling_gpe(c.gpe_block, c.gpe) != UACPI_STATUS_OK) {
                 debug::panic("acpi-ec", "query completion failed");
             }
             return;
@@ -153,7 +157,9 @@ void query_worker(void* pointer) {
         }
         KLOG(debug, "acpi-ec", "query %s completed", name);
     }
-    debug::panic("acpi-ec", "query storm; source retained masked");
+    // A full batch is ordinary backlog. Leave the GPE masked and move to the
+    // end of the work queue; the next callback observes whether SCI_EVT cleared.
+    uacpi_kernel_schedule_work(UACPI_WORK_GPE_EXECUTION, c.work, query_worker, &c);
 }
 
 uacpi_interrupt_ret event(void* pointer, uacpi_namespace_node*, uacpi_u16) {
@@ -188,44 +194,95 @@ uacpi_iteration_decision resource(void* context, uacpi_resource* r) {
     return UACPI_ITERATION_DECISION_CONTINUE;
 }
 
+// ACPI 12.11 allows either a FADT bit number or {block device, bit number}.
+// Preserve the block identity through handler setup and asynchronous completion.
+bool event_source(uacpi_namespace_node* node, uacpi_namespace_node*& block, uint16_t& bit) {
+    uacpi_object* value = nullptr;
+    if (uacpi_eval(node, "_GPE", nullptr, &value) != UACPI_STATUS_OK || !value)
+        return false;
+    uint64_t number;
+    bool valid = uacpi_object_get_integer(value, &number) == UACPI_STATUS_OK;
+    if (!valid) {
+        uacpi_object_array package;
+        valid = uacpi_object_get_package(value, &package) == UACPI_STATUS_OK &&
+                package.count == 2 &&
+                uacpi_object_resolve_as_aml_namepath(package.objects[0], node, &block) == UACPI_STATUS_OK &&
+                block && uacpi_object_get_integer(package.objects[1], &number) == UACPI_STATUS_OK;
+    }
+    uacpi_object_unref(value);
+    if (!valid || number > UINT16_MAX)
+        return false;
+    bit = number;
+    return true;
+}
+
 uacpi_iteration_decision found(void* context, uacpi_namespace_node* node, uacpi_u32) {
     auto& okay = *static_cast<bool*>(context);
-    auto& c = controller;
     Ports p;
-    uint64_t gpe, global = 0, uid = 0;
+    uint16_t gpe;
+    uacpi_namespace_node* block = nullptr;
+    uint64_t global = 0;
     auto glk = uacpi_eval_simple_integer(node, "_GLK", &global);
-    auto uid_status = uacpi_eval_simple_integer(node, "_UID", &uid);
-    okay = !c.bound && (glk == UACPI_STATUS_OK || glk == UACPI_STATUS_NOT_FOUND) && global <= 1 &&
-           (uid_status == UACPI_STATUS_OK || uid_status == UACPI_STATUS_NOT_FOUND) &&
-           uid <= UINT32_MAX && uacpi_eval_simple_integer(node, "_GPE", &gpe) == UACPI_STATUS_OK &&
-           gpe <= UINT16_MAX &&
+    okay = (glk == UACPI_STATUS_OK || glk == UACPI_STATUS_NOT_FOUND) && global <= 1 &&
+           event_source(node, block, gpe) &&
            uacpi_for_each_device_resource(node, "_CRS", resource, &p) == UACPI_STATUS_OK &&
            p.valid && p.count == 2;
     if (!okay) {
         return UACPI_ITERATION_DECISION_BREAK;
     }
-    if (c.early) {
-        uacpi_namespace_node* expected = nullptr;
-        okay = uacpi_namespace_node_find(nullptr, c.path, &expected) == UACPI_STATUS_OK &&
-               expected == node && c.data_port == p.values[0] && c.control_port == p.values[1] &&
-               c.gpe == gpe && c.uid == uid;
-    } else {
-        okay = ports(c, p.values[0], p.values[1]);
-    }
-    if (!okay) {
+    auto* ec = &boot_controller;
+    uacpi_namespace_node* early_node = nullptr;
+    if (ec->early && uacpi_namespace_node_find(nullptr, ec->path.data, &early_node) != UACPI_STATUS_OK) {
+        okay = false;
         return UACPI_ITERATION_DECISION_BREAK;
     }
+    if (node != early_node) {
+        // Two independent locks must never drive the same command/data port.
+        auto overlaps = [&](const Controller& previous) {
+            return previous.data_port == p.values[0] || previous.data_port == p.values[1] ||
+                   previous.control_port == p.values[0] || previous.control_port == p.values[1];
+        };
+        okay = !ec->early || !overlaps(*ec);
+        for (auto* previous = controllers; previous && okay; previous = previous->next)
+            okay = !overlaps(*previous);
+        if (!okay)
+            return UACPI_ITERATION_DECISION_BREAK;
+        auto* backing = memory::allocate(sizeof(Controller), alignof(Controller));
+        if (!backing) {
+            okay = false;
+            return UACPI_ITERATION_DECISION_BREAK;
+        }
+        ec = new (backing) Controller{};
+        ec->next = controllers;
+        controllers = ec; // Port and handler callbacks may outlive partial setup.
+        okay = ports(*ec, p.values[0], p.values[1]);
+    } else {
+        // Only the ECDT supplies a numeric UID to reconcile. Namespace-only
+        // ECs are identified by node and ports and may have a string _UID.
+        uint64_t uid = 0;
+        const auto status = uacpi_eval_simple_integer(node, "_UID", &uid);
+        okay = (status == UACPI_STATUS_OK || status == UACPI_STATUS_NOT_FOUND) &&
+               !ec->bound && ec->data_port == p.values[0] && ec->control_port == p.values[1] &&
+               ec->gpe_block == block && ec->gpe == gpe && ec->uid == uid;
+    }
+    if (!okay)
+        return UACPI_ITERATION_DECISION_BREAK;
+    auto& c = *ec;
     c.node = node;
+    c.gpe_block = block;
     c.gpe = gpe;
     c.global_lock = global;
     c.work = uacpi_kernel_create_work_item();
     okay = c.work &&
            uacpi_install_address_space_handler(node, UACPI_ADDRESS_SPACE_EMBEDDED_CONTROLLER,
                                                region, &c) == UACPI_STATUS_OK &&
-           uacpi_install_gpe_handler(nullptr, c.gpe, UACPI_GPE_TRIGGERING_LEVEL, event, &c) ==
+           uacpi_install_gpe_handler(c.gpe_block, c.gpe, UACPI_GPE_TRIGGERING_LEVEL, event, &c) ==
                UACPI_STATUS_OK &&
-           uacpi_enable_gpe(nullptr, c.gpe) == UACPI_STATUS_OK;
+           uacpi_enable_gpe(c.gpe_block, c.gpe) == UACPI_STATUS_OK;
     c.bound = okay;
+    if (okay)
+        KLOG(info, "acpi-ec", "controller ready ports=%x/%x GPE=%u ECDT=%u",
+             uint64_t(c.data_port), uint64_t(c.control_port), uint64_t(c.gpe), uint64_t(c.early));
     return okay ? UACPI_ITERATION_DECISION_CONTINUE : UACPI_ITERATION_DECISION_BREAK;
 }
 }
@@ -239,23 +296,16 @@ bool initialize_early_ec() {
     if (result != UACPI_STATUS_OK) {
         return false;
     }
-    uacpi_table duplicate;
-    const auto next = uacpi_table_find_nth_by_signature("ECDT", 1, &duplicate);
-    if (next != UACPI_STATUS_NOT_FOUND) {
-        if (next == UACPI_STATUS_OK) {
-            uacpi_table_unref(&duplicate);
-        }
-        uacpi_table_unref(&table);
-        return false;
-    }
-    auto& c = controller;
+    // Early AML has one root OpRegion handler. Additional namespace ECs are
+    // matched to their own resources after namespace loading.
+    auto& c = boot_controller;
     const auto* e = static_cast<const acpi_ecdt*>(table.ptr);
     const auto gas = [](const acpi_gas& g) {
         return g.address_space_id == UACPI_ADDRESS_SPACE_SYSTEM_IO && g.register_bit_width == 8 &&
                !g.register_bit_offset && g.access_size <= 1;
     };
-    bool okay = e->hdr.length > sizeof(*e) && e->hdr.length - sizeof(*e) <= sizeof(c.path) &&
-                gas(e->ec_control) && gas(e->ec_data);
+    bool okay = e->hdr.length > sizeof(*e) && gas(e->ec_control) && gas(e->ec_data) &&
+                c.path.allocate(e->hdr.length - sizeof(*e));
     if (okay) {
         const auto bytes = e->hdr.length - sizeof(*e);
         okay = e->ec_id[0] == '\\' && !e->ec_id[bytes - 1];
@@ -263,7 +313,7 @@ bool initialize_early_ec() {
             c.path[i] = e->ec_id[i];
             okay &= i == bytes - 1 || e->ec_id[i] != 0;
         }
-        okay &= ports(c, e->ec_data.address, e->ec_control.address);
+        okay = okay && ports(c, e->ec_data.address, e->ec_control.address);
         c.gpe = e->gpe_bit;
         c.uid = e->uid;
     }
@@ -280,13 +330,7 @@ bool initialize_early_ec() {
 bool initialize_namespace_ec() {
     bool okay = true;
     const auto status = uacpi_find_devices("PNP0C09", found, &okay);
-    okay &= status == UACPI_STATUS_OK && (!controller.early || controller.bound);
-    if (okay && controller.bound) {
-        KLOG(info, "acpi-ec", "controller ready ports=%x/%x GPE=%u ECDT=%u",
-             uint64_t(controller.data_port), uint64_t(controller.control_port),
-             uint64_t(controller.gpe), uint64_t(controller.early));
-    }
-    return okay;
+    return okay && status == UACPI_STATUS_OK && (!boot_controller.early || boot_controller.bound);
 }
 }
 #else

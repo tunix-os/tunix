@@ -19,7 +19,7 @@ bool stop(Controller& c) {
             for (unsigned i = 0; i < c.queue_count; ++i) {
                 auto& lane = ns.lanes[i];
                 Lock lock(lane.mutex);
-                for (unsigned s = 0; s < block::Queue::capacity; ++s) {
+                for (unsigned s = 0; s < lane.pending.size; ++s) {
                     block::Lifecycle::State state;
                     block::Error error;
                     if (!lane.ledger->inspect({s, lane.pending[s].generation}, state, error))

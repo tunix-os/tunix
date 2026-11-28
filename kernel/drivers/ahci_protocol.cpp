@@ -29,9 +29,9 @@ bool identify(const uint8_t* data, size_t bytes, Identity& output) {
     uint32_t sector_bytes = 512;
     if ((word(data, 106) & 0xd000) == 0x5000) {
         const uint64_t words = word(data, 117) | uint64_t(word(data, 118)) << 16;
-        if (words != 2048)
-            return false; // Explicit initial support: 512-byte or 4-KiB sectors.
-        sector_bytes = 4096;
+        if (words <= 256 || !block::supported_sector_bytes(words * 2))
+            return false;
+        sector_bytes = words * 2;
     }
     Identity candidate{};
     candidate.geometry = {sectors, sector_bytes, 65536, true,
@@ -54,11 +54,11 @@ bool identify(const uint8_t* data, size_t bytes, Identity& output) {
 }
 
 bool encode(const Identity& identity, const block::Request& request, const Segment* segments,
-            size_t count, bool address64, Command& output) {
+            size_t count, bool address64, Command& output, Prdt* descriptors, size_t capacity) {
     if (block::validate(identity.geometry, request) != block::Error::none ||
         request.sectors > 65536 || request.lba >= (1ull << 48) ||
         request.sectors > (1ull << 48) - request.lba || count > max_segments ||
-        (count && !segments))
+        (count > capacity || (count && (!segments || !descriptors))))
         return false;
     Command candidate{};
     candidate.flags = 5; // Register H2D FIS: five dwords; no ATAPI/prefetch/reset.
@@ -100,11 +100,15 @@ bool encode(const Identity& identity, const block::Request& request, const Segme
                 return false;
         }
         bytes += segment.bytes;
-        candidate.prdt[i] = {uint32_t(segment.address), uint32_t(segment.address >> 32), 0,
-                             segment.bytes - 1};
     }
     if (bytes != request.bytes)
         return false;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& segment = segments[i];
+        descriptors[i] = {uint32_t(segment.address), uint32_t(segment.address >> 32), 0,
+                          segment.bytes - 1};
+    }
+    candidate.prdt = count ? descriptors : nullptr;
     candidate.entries = count;
     output = candidate;
     return true;

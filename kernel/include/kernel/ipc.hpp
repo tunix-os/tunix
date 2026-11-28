@@ -8,11 +8,13 @@
 namespace kernel::user {
 struct Process;
 struct SharedObject;
+struct Space;
 }
 
 namespace kernel::ipc {
 struct PosixQueueNotification;
 extern const vfs::Operations fifo_operations;
+long pipe_capacity(vfs::File&, bool resize, uint64_t bytes, bool privileged);
 long posix_queue_open(uintptr_t name, unsigned flags, unsigned mode, uintptr_t attributes);
 long posix_queue_unlink(uintptr_t name);
 long posix_queue_attributes(int fd, uintptr_t input, uintptr_t output);
@@ -32,18 +34,57 @@ long semaphore_get(int key, int count, unsigned flags);
 long semaphore_control(int id, unsigned number, int command, uintptr_t argument);
 long semaphore_operate(int id, uintptr_t operations, size_t count);
 void semaphore_exit(user::Process& process);
-struct TransportAccounting {
-    bool (*charge)(size_t);
-    void (*uncharge)(size_t);
+/** Charge actual local IPC backing against a share of managed RAM. Separate
+ * instances isolate the pathname and native copied-transport pools. */
+class SocketMemoryBudget {
+public:
+    static size_t limit();
+    bool charge(size_t bytes);
+    void uncharge(size_t bytes);
+
+private:
+    size_t charged_ = 0;
 };
 
 /// Shared byte budget for pathname sockets and dynamically allocated socket control records.
-extern const TransportAccounting local_socket_accounting;
+extern SocketMemoryBudget local_socket_accounting;
+
+/// Linux SCM_MAX_FD, shared across all SCM_RIGHTS headers in one message.
+inline constexpr unsigned socket_max_rights = 253;
+
+/** Owning descriptor list, allocated to the exact submitted count. A copied
+ * byte queue also uses next and position to attach it to its first byte. */
+struct SocketRights {
+    SocketRights* next = nullptr;
+    unsigned position = 0;
+    unsigned count = 0;
+    unsigned capacity;
+
+    vfs::Descriptor* descriptors() {
+        return reinterpret_cast<vfs::Descriptor*>(this + 1);
+    }
+    size_t allocation() const {
+        return sizeof(*this) + capacity * sizeof(vfs::Descriptor);
+    }
+};
+
+/// Drops owners outside transport locks, including chains retired by close.
+void release_socket_rights(SocketRights*);
+
+/// Copy one output cmsg and its optional padding into the caller's control buffer.
+bool copy_socket_control(user::Space&, tunix_msghdr&, size_t capacity,
+                         int type, const void* data, size_t bytes);
 
 /** Returns two owning endpoint references. The caller publishes or drops both.
- * A provided static accounting policy funds the backing in bytes. */
+ * A supplied budget funds the pair and its payload for the pair's lifetime. */
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2],
-                      const TransportAccounting* = nullptr);
+                      SocketMemoryBudget* = nullptr);
+/// Intrusive link owned by a native listener until an unpublished endpoint is accepted.
+vfs::File*& transport_pending_link(vfs::File&);
+unsigned listen_backlog(unsigned requested);
+unsigned socket_send_buffer(int requested);
+unsigned transport_send_buffer(vfs::File&);
+void set_transport_send_buffer(vfs::File&, unsigned bytes, bool unpublished = false);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
 /// Borrow the immutable peer snapshot while owning the transport file.
 const tunix_ucred& transport_peer(const vfs::File&);
@@ -52,10 +93,9 @@ long transfer_socket(vfs::File&, vfs::Transfer&, size_t, unsigned flags, bool se
 long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send,
                     uint64_t outer_rights);
 void shutdown_socket(vfs::File&, int how, bool drain);
-/** Append admitted SCM_RIGHTS owners to the caller's fixed-size slots.
- * The caller releases any collected owners on error and after publication. */
+/// Adopt the exact rights list on success. The caller starts with a null result.
 long collect_socket_rights(user::Process&, uintptr_t control, size_t bytes,
-                           vfs::Descriptor* slots, unsigned& count);
+                           SocketRights*& result);
 long nic_buffer_map(int, bool, uint64_t&, uint64_t&, uint32_t&);
 long network_delegate(uintptr_t);
 long nic_queue_control(unsigned, uintptr_t);
@@ -92,6 +132,8 @@ long named_memory_open(uintptr_t name, unsigned flags, unsigned mode, bool semap
 long named_memory_unlink(uintptr_t name, bool semaphore);
 long shared_create(size_t bytes, unsigned flags);
 long shared_control(int descriptor, unsigned seals, bool add);
+/** Pin a sealed, nonresizable shared FD and map its prefix read-only in target. */
+long map_sealed_shared(int descriptor, user::Space& target, size_t bytes, uint64_t& identity);
 long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissions, size_t offset);
 long service_scope(unsigned flags);
 long service_listen(int scope, uintptr_t name, unsigned type, unsigned backlog);

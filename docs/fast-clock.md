@@ -60,7 +60,10 @@ multiplier/shift. Boot publishes the calibration. Runtime UTC updates use the
 same sequence protocol, and the selector can be disabled independently.
 Readers retry only a bounded number of times before using the syscall.
 
-Each CPU has a separate cache-line floor. It is the kernel's canonical CPU
+The v1 header holds the first 32 cache-line floors. For larger systems a previously
+reserved length field describes additional read-only pages immediately after the
+header, with one floor per further CPU. Older libc uses its syscall fallback
+when executing beyond the header. Each CPU has a separate cache-line floor. It is the kernel's canonical CPU
 floor, not a periodically updated copy. Kernel reads also retain the existing
 thread floor; scheduler accounting samples the outgoing thread before it may
 migrate, and samples the incoming thread after installing it as current. Thus

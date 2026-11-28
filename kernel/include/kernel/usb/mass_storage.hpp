@@ -6,11 +6,13 @@ namespace kernel::usb::storage {
 /// buffers owned by the host controller and accessible only to its I/O owner.
 class BulkOnly {
 public:
-    static constexpr unsigned payload_bytes = 64 * 1024;
+    // Linux usb-storage uses 240 512-byte sectors for BOT interoperability.
+    static constexpr unsigned payload_bytes = 240 * 512;
     enum class Transfer { complete, stalled, lost };
     enum class Result { complete, command_failed, transport_failed };
 
     struct Link {
+        uint8_t lun; ///< Logical unit on this BOT interface (four bits on the wire).
         void* context;
         uint8_t* wrapper;
         uint8_t* payload;

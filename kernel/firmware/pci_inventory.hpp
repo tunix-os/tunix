@@ -1,68 +1,93 @@
 #pragma once
 #include <kernel/pci.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
+#include <kernel/drivers/rtl8169.hpp>
 
-namespace kernel::platform::azw_n100 {
-enum class Kind { host, graphics, xhci, nvme, sleeping_lpss, bridge, espi, nic, inactive };
+namespace kernel::iommu::dmar {
+enum class Kind { host, graphics, xhci, nvme, bridge, espi, nic, inactive };
 
 struct Device {
-    uint16_t requester, vendor, product;
     Kind kind;
-    uint32_t bar_bytes[6];
+    const uint32_t* bar_bytes = nullptr; ///< Device layout needed for live retained apertures.
 };
 
-// This is an explicitly selected board qualification profile, not a generic
-// Intel allowlist. BAR addresses come from live discovery, never this table.
-inline constexpr Device devices[] = {
-    {0x000, 0x8086, 0x461c, Kind::host, {}},
-    {0x010, 0x8086, 0x46d1, Kind::graphics, {16u << 20, 0, 256u << 20, 0, 64, 0}},
-    {0x068, 0x8086, 0x464e, Kind::xhci, {65536}},
-    {0x0a0, 0x8086, 0x54ed, Kind::xhci, {65536}},
-    {0x0a2, 0x8086, 0x54ef, Kind::inactive, {16384, 0, 4096}},
-    {0x0a3, 0x8086, 0x54f0, Kind::inactive, {16384}},
-    {0x0a8, 0x8086, 0x54e8, Kind::sleeping_lpss, {4096}},
-    {0x0a9, 0x8086, 0x54e9, Kind::sleeping_lpss, {4096}},
-    {0x0e0, 0x8086, 0x54ba, Kind::bridge, {}},
-    {0x0e6, 0x8086, 0x54be, Kind::bridge, {}},
-    {0x0e8, 0x8086, 0x54b0, Kind::bridge, {}},
-    {0x0f0, 0x8086, 0x54a8, Kind::sleeping_lpss, {4096}},
-    {0x0f3, 0x8086, 0x54ab, Kind::sleeping_lpss, {4096}},
-    {0x0f8, 0x8086, 0x5481, Kind::espi, {}},
-    {0x0fb, 0x8086, 0x54c8, Kind::inactive, {16384, 0, 0, 0, 1u << 20, 0}},
-    {0x0fc, 0x8086, 0x54a3, Kind::inactive, {256, 0, 0, 0, 32, 0}},
-    {0x0fd, 0x8086, 0x54a4, Kind::inactive, {4096}},
-    {0x100, 0x10ec, 0x8168, Kind::nic, {256, 0, 4096, 0, 16384, 0}},
-    {0x200, 0x1987, 0x5015, Kind::nvme, {16384}},
-    {0x300, 0x1fe9, 0x0100, Kind::inactive, {256u << 20, 1u << 20}}};
+inline uint16_t requester(const pci::Function& f) {
+    return (uint16_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
+}
 
 inline const Device* profile(const pci::Function& f) {
-    const auto rid = (uint16_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
-    if (f.address.segment || f.ambiguous_capabilities)
+    if (f.ambiguous_capabilities)
         return nullptr;
-    for (const auto& d : devices)
-        if (d.requester == rid && d.vendor == f.vendor && d.product == f.device_id &&
-            (f.header & 0x7f) == (d.kind == Kind::bridge ? 1 : 0))
-            return &d;
+    static constexpr Device nvme{Kind::nvme}, xhci{Kind::xhci};
+    if (!(f.header & 0x7f)) {
+        if ((f.class_revision >> 8) == 0x010802)
+            return &nvme;
+        if ((f.class_revision >> 8) == 0x0c0330)
+            return &xhci;
+    }
+    static constexpr Device bridge{Kind::bridge}, inactive{Kind::inactive};
+    if ((f.header & 0x7f) == 1)
+        return (f.class_revision >> 8) == 0x060400 && f.capabilities[pci::pcie] ? &bridge : nullptr;
+    if (f.header & 0x7f)
+        return nullptr;
+    const unsigned cls = f.class_revision >> 8;
+    if (device::intel_gop::matches_gpu(f)) {
+        static constexpr Device gpu{Kind::graphics, device::intel_gop::bar_bytes};
+        return &gpu;
+    }
+    if (device::rtl8169::matches_mac(f)) {
+        static constexpr Device nic{Kind::nic, device::rtl8169::bar_bytes};
+        return &nic;
+    }
+    if (cls == 0x060000 && f.parent == SIZE_MAX) {
+        if ((f.command & 7) && !device::intel_gop::matches_host(f))
+            return nullptr;
+        for (auto bar : f.bars)
+            if (bar)
+                return nullptr;
+        static constexpr Device host{Kind::host};
+        return &host;
+    }
+    if (cls == 0x060100 && f.vendor == 0x8086 && f.device_id == 0x5481) {
+        static constexpr Device espi{Kind::espi};
+        return &espi;
+    }
+    // Ordinary unbound endpoints require live containment evidence. Host,
+    // display and bridge functions need their own preservation protocols.
+    if ((f.class_revision >> 24) != 0x06 && (f.class_revision >> 24) != 0x03)
+        return &inactive;
     return nullptr;
 }
 
-/** Exact NVMe path with no other downstream requester sharing its forwarding gate. */
+/** Verify every forwarding gate before enabling an exclusively routed endpoint.
+ * A root-bus function has no upstream gate. Parent indices decrease along the
+ * enumerated path, so malformed cycles cannot turn into a config-space walk.
+ */
 inline bool device_upstream(const pci::Inventory& inventory, size_t index, Kind kind,
                             size_t& parent) {
-    if (inventory.count > pci::Inventory::capacity || index >= inventory.count)
+    if (inventory.count > inventory.functions.size || index >= inventory.count)
         return false;
     const auto& f = inventory.functions[index];
     const auto* d = profile(f);
-    if (!d || d->kind != kind || (kind != Kind::nvme && kind != Kind::nic) || f.parent >= index)
+    if (!d || d->kind != kind || (kind != Kind::nvme && kind != Kind::nic))
         return false;
-    const auto& bridge = inventory.functions[f.parent];
-    const auto* b = profile(bridge);
-    if (!b || b->kind != Kind::bridge || bridge.parent != UINT16_MAX ||
-        !bridge.capabilities[pci::pcie] || bridge.secondary != f.address.bus ||
-        bridge.subordinate != f.address.bus)
-        return false;
-    for (size_t i = 0; i < inventory.count; ++i)
-        if (i != index && inventory.functions[i].parent == f.parent)
+    auto child = index;
+    while (inventory.functions[child].parent != SIZE_MAX) {
+        const auto& node = inventory.functions[child];
+        const size_t upstream = node.parent;
+        if (upstream >= child)
             return false;
+        const auto& bridge = inventory.functions[upstream];
+        const auto* b = profile(bridge);
+        if (!b || b->kind != Kind::bridge || bridge.address.segment != f.address.segment ||
+            bridge.secondary != node.address.bus || bridge.subordinate < f.address.bus ||
+            bridge.secondary > bridge.subordinate || bridge.address.bus >= bridge.secondary)
+            return false;
+        for (size_t i = 0; i < inventory.count; ++i)
+            if (i != child && inventory.functions[i].parent == upstream)
+                return false;
+        child = upstream;
+    }
     parent = f.parent;
     return true;
 }
@@ -97,20 +122,29 @@ inline bool nic_acs_control(uint32_t acs, uint16_t& output) {
     return true;
 }
 
-// An unassigned aperture is not a zero-based resource. Only the reviewed LPSS
-// functions may retain it, with D3hot and both decoding enables still clear.
+// D3hot and disabled decode permit a firmware-suspended endpoint to retain
+// unassigned BARs. Never wake it or write sizing masks to sleeping hardware.
 inline bool sleeping_unassigned_bar(const pci::Function& f, uint32_t command, uint32_t power,
                                     uint64_t base) {
     const auto* d = profile(f);
-    return d && d->kind == Kind::sleeping_lpss && !base && !(command & 3) && power != 0xffff &&
-           (power & 3) == 3;
+    if (!d || d->kind != Kind::inactive || base || command >= 0xffff || (command & 3) ||
+        power >= 0xffff || (power & 3) != 3)
+        return false;
+    for (unsigned i = 0; i < 6; ++i) {
+        const auto raw = f.bars[i];
+        if ((raw & 1) ? (raw & ~1u) : (raw & ~12u))
+            return false;
+        if ((raw & 7) == 4 && (++i == 6 || f.bars[i]))
+            return false;
+    }
+    return true;
 }
 
 // Preserve the complete discovered command word, including firmware SERR
 // policy. Only the low decoding/master bits have a fixed board requirement.
 inline bool configuration_host_master(const pci::Function& f, uint32_t command) {
     const auto* d = profile(f);
-    return d && d->kind == Kind::host && (f.class_revision >> 8) == 0x060000 &&
+    return d && d->kind == Kind::host && device::intel_gop::matches_host(f) &&
            (command & 7) == 6 && command == f.command;
 }
 }

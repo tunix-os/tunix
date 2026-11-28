@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/iommu_scope.hpp>
 #include <kernel/pci_catalog.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::iommu {
 // Trusted procedures must account for firmware/SMM/non-PCI traffic as well as
@@ -19,14 +20,19 @@ struct PhysicalTakeoverPolicy {
     void* context;
     bool (*review)(void*, const pci::Function&, const Scope&,
                    const ReservedMemory*, size_t count);
-    // Explicit configuration-only host-function exception. No DMA context is
+    // Reviewed configuration-only host functions and bridge forwarding. No DMA context is
     // granted; live review still runs. Never use this for an active DMA engine.
     bool (*fixed_bus_master)(void*, const pci::Function&) = nullptr;
+    // A root-complex function outside IVHD device ranges can belong to the
+    // handoff without becoming an attachable DMA requester.
+    bool (*platform_function)(const pci::Function&, Scope&) = nullptr;
+    bool (*special_source)(const Scope&, uint8_t id, uint16_t requester, uint8_t flags) = nullptr;
+    bool (*block_requester)(const pci::Function&) = nullptr;
 };
 struct PreservedDma {
     uint16_t requester = 0;
     size_t count = 0;
-    ReservedMemory ranges[8]{};
+    OwnedArray<ReservedMemory> ranges;
 };
 enum class TakeoverState { planned, quiescing, ready, consumed, retained, refused };
 
@@ -39,14 +45,13 @@ struct TakeoverUnit {
 
 // Boot/control-plane owner serializes calls, pins discovery/catalog for this
 // object's lifetime and keeps transport alive until every unit is terminal. No userspace facts, implicit identity maps, hardware
-// writes, allocation, or chipset identities in the planner. Activation consumes
+// writes or chipset identities in the planner. Activation consumes
 // a successful whole-unit handoff exactly once; failure retains that transition.
 class TakeoverPlan {
 public:
     constexpr TakeoverPlan() = default;
     TakeoverPlan(const TakeoverPlan&) = delete;
     TakeoverPlan& operator=(const TakeoverPlan&) = delete;
-    static constexpr size_t capacity = 128;
     // Successful planning may contain refused units. Unsupported capabilities
     // close their entire segment and group-connected units, never just a member.
     // Unknown routing/firmware closure still fails the complete plan.
@@ -60,6 +65,12 @@ public:
     bool consume(size_t unit, Scope&);
     bool covers(size_t unit, uint16_t requester) const;
     const TakeoverUnit* unit(size_t index) const;
+
+    bool has_special_sources() const { return physical_.special_source != nullptr; }
+
+    bool accepts_ioapic(const Scope& unit, uint8_t id, uint16_t rid, uint8_t flags) const {
+        return !flags || (physical_.special_source && physical_.special_source(unit, id, rid, flags));
+    }
 
     size_t count() const {
         return ready_ ? count_ : 0;
@@ -81,11 +92,12 @@ private:
     bool prepare_impl(const acpi::IoFirmware&, const pci::Discovery&,
                       const pci::Catalog&, pci::Config);
     PhysicalTakeoverPolicy physical_{};
-    PreservedDma preserved_[capacity]{};
-    bool retained_dma_[pci::Inventory::capacity]{};
-    TakeoverUnit units_[capacity]{};
-    Scope sources_[pci::Inventory::capacity]{};
-    uint16_t membership_[pci::Inventory::capacity]{};
+    OwnedArray<PreservedDma> preserved_;
+    OwnedArray<bool> platform_only_;
+    OwnedArray<bool> retained_dma_;
+    OwnedArray<TakeoverUnit> units_;
+    OwnedArray<Scope> sources_;
+    OwnedArray<size_t> membership_;
     size_t count_ = 0, functions_ = 0, failed_at_ = 0;
     uint64_t epoch_ = 0;
     const pci::Discovery* discovery_ = nullptr;

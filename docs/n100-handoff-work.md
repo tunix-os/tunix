@@ -4,6 +4,9 @@ Controlled VT-d activation on the AZW MINI S / Intel N100 is qualified with
 restricted firmware scanout. A native graphics driver behind service isolation
 remains future work; this report does not authorize general device assignment.
 
+This is the qualification record for the original N100 handoff. Current boot
+admission follows [hardware discovery](hardware-discovery.md).
+
 ## Decisions
 
 - User approved board-specific fail-stop qualification despite absent DMAR

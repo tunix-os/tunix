@@ -27,9 +27,9 @@ profile limits, not new kernel ABI limits; smaller profiles exercise exhaustion.
 A worker has at most one executing request. The service creates no thread per
 request or connection. Admission also enforces an aggregate service memory/request cap.
 
-The copied-payload comparison uses at most 1 KiB inline per request/reply, leaving
-space for headers within the existing 4096-byte record limit. Shared mode supports
-the larger slot limit. Compare both modes at matching small sizes; label larger
+The copied-payload comparison uses the reference protocol's 1 KiB inline limit
+per request or reply. Shared mode supports the larger slot limit. Compare both
+modes at matching small sizes and label larger
 shared-only measurements separately. Copied mode keeps the same request credit
 and RELEASE lifecycle, with private result storage instead of shared slots.
 

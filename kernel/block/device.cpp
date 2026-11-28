@@ -1,21 +1,22 @@
 #include <kernel/block_device.hpp>
+#include <kernel/block_observation.hpp>
+
+namespace kernel::block::observation {
+constinit Registry registry;
+}
 
 namespace kernel::block {
 namespace {
-constinit Device devices[max_devices]{};
-
 struct alignas(64) Admission {
+    Device disk{};
     MediaGate gate;
 };
 
-constinit Admission admission[max_devices]{};
+constinit StableIndex<Admission> records;
 size_t count;
 
 bool registered(const Device* object) {
-    for (size_t i = 0; i < device_count(); ++i)
-        if (object == devices + i)
-            return true;
-    return false;
+    return object && device(object->index) == object;
 }
 }
 
@@ -25,11 +26,15 @@ const Device* register_device(Geometry geometry, void* context, Operations opera
         (metadata.pci_valid && (metadata.slot > 31 || metadata.function > 7)))
         return nullptr;
     const auto index = device_count();
-    if (index == max_devices || !operations.submit || !operations.cancel || !operations.wait ||
+    if (index == UINT32_MAX || !operations.submit || !operations.cancel || !operations.wait ||
         !operations.release ||
         validate(geometry, {Operation::read, 0, 1, geometry.sector_bytes}) != Error::none)
         return nullptr;
-    devices[index] = {geometry, context, operations, metadata};
+    auto* record = records.prepare(index);
+    if (!record || !observation::registry.prepare(index))
+        return nullptr;
+    auto& disk = record->disk;
+    disk = {geometry, context, operations, metadata, unsigned(index)};
     // Strings come from devices, not trusted prose. Copy bounded fields and
     // sanitize before publication so later observers cannot emit control bytes.
     auto sanitize = [](char* text, size_t capacity) {
@@ -38,10 +43,10 @@ const Device* register_device(Geometry geometry, void* context, Operations opera
             if (uint8_t(text[i]) < 32 || uint8_t(text[i]) > 126)
                 text[i] = '?';
     };
-    sanitize(devices[index].metadata.model, sizeof(metadata.model));
-    sanitize(devices[index].metadata.serial, sizeof(metadata.serial));
+    sanitize(disk.metadata.model, sizeof(metadata.model));
+    sanitize(disk.metadata.serial, sizeof(metadata.serial));
     __atomic_store_n(&count, index + 1, __ATOMIC_RELEASE);
-    return devices + index;
+    return &disk;
 }
 
 size_t device_count() {
@@ -49,7 +54,7 @@ size_t device_count() {
 }
 
 const Device* device(size_t index) {
-    return index < device_count() ? devices + index : nullptr;
+    return index < device_count() ? &records.find(index)->disk : nullptr;
 }
 
 bool online(const Device& disk) {
@@ -62,16 +67,17 @@ const Device* select(const Selector& selection) {
         return nullptr;
     const Device* found = nullptr;
     for (size_t i = 0; i < device_count(); ++i) {
-        if (!online(devices[i]))
+        auto& candidate = *device(i);
+        if (!online(candidate))
             continue;
-        const auto& m = devices[i].metadata;
+        const auto& m = candidate.metadata;
         if (m.transport != selection.transport || m.unit != selection.unit ||
             (selection.pci && (!m.pci_valid || m.segment != selection.segment ||
                 m.bus != selection.bus || m.slot != selection.slot || m.function != selection.function)))
             continue;
         if (found)
             return nullptr;
-        found = &devices[i];
+        found = &candidate;
     }
     return found;
 }
@@ -85,7 +91,7 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
         return error;
     if (request.operation == Operation::write && !data)
         return Error::invalid;
-    auto& gate = admission[&device - devices].gate;
+    auto& gate = records.find(device.index)->gate;
     const bool mutation = request.operation != Operation::read;
     const auto epoch = owner ? owner->epoch_ : 0;
     if (owner && (owner->device_ != &device || !epoch))
@@ -126,18 +132,18 @@ Error wait(Io io, void* output, size_t capacity) {
 bool release(Io io) {
     if (!registered(io.device) || !io.device->operations.release(io.device->context, io.ticket))
         return false;
-    auto& gate = admission[io.device - devices].gate;
+    auto& gate = records.find(io.device->index)->gate;
     return io.owner_epoch_ ? gate.end_owned(io.owner_epoch_)
            : io.mutation_  ? gate.end_mutation()
                            : gate.end_read_io();
 }
 
 bool acquire_read(const Device& device) {
-    return registered(&device) && admission[&device - devices].gate.acquire_read();
+    return registered(&device) && records.find(device.index)->gate.acquire_read();
 }
 
 bool release_read(const Device& device) {
-    return registered(&device) && admission[&device - devices].gate.release_read();
+    return registered(&device) && records.find(device.index)->gate.release_read();
 }
 }
 
@@ -146,7 +152,7 @@ bool acquire_write(const Device& device, WriteOwner& owner) {
     if (owner.epoch_ || !registered(&device) || !device.geometry.writable || !device.geometry.flush)
         return false;
     uint64_t epoch;
-    if (!admission[&device - devices].gate.acquire_write(epoch))
+    if (!records.find(device.index)->gate.acquire_write(epoch))
         return false;
     owner.device_ = &device;
     owner.epoch_ = epoch;
@@ -155,7 +161,7 @@ bool acquire_write(const Device& device, WriteOwner& owner) {
 
 bool release_write(WriteOwner& owner) {
     if (!registered(owner.device_) || !owner.epoch_ ||
-        !admission[owner.device_ - devices].gate.release_write(owner.epoch_))
+        !records.find(owner.device_->index)->gate.release_write(owner.epoch_))
         return false;
     owner.device_ = nullptr;
     owner.epoch_ = 0;

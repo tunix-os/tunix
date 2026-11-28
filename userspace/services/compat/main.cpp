@@ -5,6 +5,7 @@
 #include <tunix/hardware_info.h>
 #include <tunix/process_info.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -47,31 +48,43 @@ int format(unsigned key) {
         } while (query.count);
         return 0;
     }
-    tunix_system_info_v2 info{};
-    info.base.version = TU_PROCESS_INFO_VERSION_2;
-    info.base.bytes = sizeof(info);
-    if (tunix_system_query_v2(&info))
+    tunix_system_info_v4 info{};
+    info.version = 4;
+    info.bytes = sizeof(info);
+    if (tunix_system_query_v4(&info))
         return errno;
-    const unsigned cpus = info.base.online_cpus;
-    if (!cpus || cpus > TU_SYSTEM_INFO_CPUS)
+    const unsigned cpus = info.online_cpus;
+    if (!cpus)
         return EAGAIN;
     if (key == TU_COMPAT_CPU_ONLINE || key == TU_COMPAT_CPU_PRESENT)
         return (cpus == 1 ? append("0\n") : append("0-%u\n", cpus - 1)) ? 0 : EOVERFLOW;
+    struct Samples {
+        tunix_cpu_sample* rows;
+        ~Samples() { free(rows); }
+    } sample{static_cast<tunix_cpu_sample*>(calloc(cpus, sizeof(tunix_cpu_sample)))};
+    if (!sample.rows)
+        return ENOMEM;
+    info.capacity = cpus;
+    info.rows = uintptr_t(sample.rows);
+    if (tunix_system_query_v4(&info))
+        return errno;
+    if (info.count != cpus || info.online_cpus != cpus)
+        return EAGAIN;
     tunix_cpu_times total{};
     for (unsigned i = 0; i < cpus; ++i) {
-        if (!(info.base.cpus[i].valid & TU_CPU_MODES_VALID))
+        if (!(sample.rows[i].info.valid & TU_CPU_MODES_VALID))
             return EAGAIN;
         // Refuse an unrepresentable aggregate rather than wrapping long uptimes.
-        if (__builtin_add_overflow(total.user_ns, info.times[i].user_ns, &total.user_ns) ||
-            __builtin_add_overflow(total.kernel_ns, info.times[i].kernel_ns, &total.kernel_ns) ||
-            __builtin_add_overflow(total.irq_ns, info.times[i].irq_ns, &total.irq_ns) ||
-            __builtin_add_overflow(total.idle_ns, info.times[i].idle_ns, &total.idle_ns))
+        if (__builtin_add_overflow(total.user_ns, sample.rows[i].times.user_ns, &total.user_ns) ||
+            __builtin_add_overflow(total.kernel_ns, sample.rows[i].times.kernel_ns, &total.kernel_ns) ||
+            __builtin_add_overflow(total.irq_ns, sample.rows[i].times.irq_ns, &total.irq_ns) ||
+            __builtin_add_overflow(total.idle_ns, sample.rows[i].times.idle_ns, &total.idle_ns))
             return EOVERFLOW;
     }
     if (key == TU_COMPAT_UPTIME)
         return append("%llu.%02llu %llu.%02llu\n",
-                      (unsigned long long)(info.base.sampled_ns / 1000000000),
-                      (unsigned long long)(info.base.sampled_ns / 10000000 % 100),
+                      (unsigned long long)(info.sampled_ns / 1000000000),
+                      (unsigned long long)(info.sampled_ns / 10000000 % 100),
                       (unsigned long long)(total.idle_ns / 1000000000),
                       (unsigned long long)(total.idle_ns / 10000000 % 100))
                    ? 0
@@ -93,7 +106,7 @@ int format(unsigned key) {
     for (unsigned i = 0; i < cpus; ++i) {
         char name[24];
         snprintf(name, sizeof(name), "cpu%u", i);
-        if (!line(name, info.times[i]))
+        if (!line(name, sample.rows[i].times))
             return EOVERFLOW;
     }
     return 0;

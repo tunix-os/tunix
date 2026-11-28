@@ -3,7 +3,8 @@
 #include <kernel/log_ring.hpp>
 #include <kernel/format.hpp>
 #include <kernel/clock.hpp>
-#include <kernel/heap.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/smp.hpp>
 #include <kernel/debug.hpp>
 #include <new>
 #if TUNIX_HARDWARE_SURVEY
@@ -15,17 +16,21 @@ extern BootLog transcript;
 
 namespace kernel::logging {
 namespace {
-constexpr unsigned ring_count = x86::max_cpus + 1, ring_capacity = 128, max_views = 32;
-constinit Ring<ring_capacity> rings[ring_count];
+constexpr unsigned ring_capacity = 128;
+constinit Ring<ring_capacity> early_ring;
+constinit OwnedArray<Ring<ring_capacity>> cpu_rings;
+unsigned ring_count = 1;
+Ring<ring_capacity>& ring(unsigned index) { return index ? cpu_rings[index - 1] : early_ring; }
+constinit OwnedArray<End> worker_ends;
 constinit ipc::PollSource events;
 constinit thread::WaitQueue changed, observers;
-unsigned views = 0, followers = 0;
+unsigned followers = 0;
 bool initialized = false;
 
 struct Reader {
     SpinLock lock;
-    Cursor cursor[ring_count]{};
-    End limit[ring_count]{};
+    OwnedArray<Cursor> cursor;
+    OwnedArray<End> limit;
     unsigned next = 0;
     bool follow = false;
 };
@@ -41,7 +46,7 @@ void notify() {
 
 void worker(void*) {
     thread::verify_migratable_worker("log");
-    End last[ring_count]{};
+    auto& last = worker_ends;
 #if TUNIX_LOG_TEST
     unsigned ticks = 0;
 #endif
@@ -55,7 +60,7 @@ void worker(void*) {
 #endif
         bool pending = false;
         for (unsigned i = 0; i < ring_count; ++i) {
-            const auto now = rings[i].end();
+            const auto now = ring(i).end();
             if (now.sequence != last[i].sequence || now.dropped != last[i].dropped)
                 pending = true;
             last[i] = now;
@@ -72,7 +77,7 @@ unsigned available(vfs::File& file) {
     auto& reader = *static_cast<Reader*>(file.context);
     LockedIrq guard(reader.lock);
     for (unsigned i = 0; i < ring_count; ++i)
-        if (rings[i].ready(reader.cursor[i], reader.limit[i]))
+        if (ring(i).ready(reader.cursor[i], reader.limit[i]))
             return TU_POLLIN;
     return reader.follow ? 0 : TU_POLLIN; // A snapshot's EOF is readable.
 }
@@ -117,7 +122,7 @@ long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
             Read result;
             {
                 x86::IrqGuard guard;
-                result = rings[index].read(cursor, limit, record, next);
+                result = ring(index).read(cursor, limit, record, next);
             }
             if (result == Read::busy) {
                 busy = true;
@@ -163,7 +168,6 @@ void release(vfs::File& file) {
         __atomic_sub_fetch(&followers, 1u, __ATOMIC_ACQ_REL);
     reader->~Reader();
     memory::deallocate(reader);
-    __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
 }
 
 void stat(vfs::File&, tunix_stat& out) {
@@ -258,7 +262,7 @@ void capture(unsigned level, const char* component, const char* text, va_list ar
     x86::IrqGuard guard;
     const auto cpu = x86::current_cpu().id.value;
     const bool runtime = __atomic_load_n(&initialized, __ATOMIC_ACQUIRE);
-    const unsigned index = runtime && cpu < x86::max_cpus ? cpu + 1 : 0;
+    const unsigned index = runtime ? cpu + 1 : 0;
     tunix_log_record record{};
     record.version = TU_LOG_VERSION;
     record.bytes = sizeof(record);
@@ -284,10 +288,14 @@ void capture(unsigned level, const char* component, const char* text, va_list ar
             return true;
         }))
         record.flags |= TU_LOG_TRUNCATED;
-    rings[index].append(record);
+    ring(index).append(record);
 }
 
 bool initialize() {
+    const auto cpus = smp::online_count();
+    if (!cpu_rings.allocate(cpus) || !worker_ends.allocate(size_t(cpus) + 1))
+        return false;
+    ring_count = cpus + 1;
     if (!thread::create(worker, nullptr))
         return false;
     __atomic_store_n(&initialized, true, __ATOMIC_RELEASE);
@@ -309,27 +317,28 @@ long open(unsigned flags) {
     if (boot_trace)
         return open_boot(process);
 #endif
-    if (__atomic_fetch_add(&views, 1u, __ATOMIC_ACQ_REL) >= max_views) {
-        __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
-        return -TU_EMFILE;
-    }
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
     auto* context = memory::allocate(sizeof(Reader), alignof(Reader));
     if (!storage || !context) {
         memory::deallocate(storage);
         memory::deallocate(context);
-        __atomic_sub_fetch(&views, 1u, __ATOMIC_ACQ_REL);
         return -TU_ENOMEM;
     }
     auto* file = new (storage) vfs::File{};
     auto* reader = new (context) Reader;
+    if (!reader->cursor.allocate(ring_count) || !reader->limit.allocate(ring_count)) {
+        reader->~Reader();
+        memory::deallocate(context);
+        memory::deallocate(storage);
+        return -TU_ENOMEM;
+    }
     reader->follow = flags & TU_LOG_FOLLOW;
     if (reader->follow) {
         __atomic_add_fetch(&followers, 1u, __ATOMIC_RELEASE);
         observers.wake_one();
     } else
         for (unsigned i = 0; i < ring_count; ++i)
-            reader->limit[i] = rings[i].end();
+            reader->limit[i] = ring(i).end();
     file->context = reader;
     file->operations = &operations;
     file->flags = TU_O_RDONLY | ((flags & TU_LOG_NONBLOCK) ? TU_O_NONBLOCK : 0);

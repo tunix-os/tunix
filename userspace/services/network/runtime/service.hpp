@@ -47,11 +47,45 @@ template <class T> void dispose(T* value) {
     }
 }
 
-/** Startup-fixed socket owners with up to two independently delegated NICs.
+// Startup-owned arrays for admitted interfaces. Keep addresses stable while
+// workers and transport callbacks borrow elements.
+template <class T> class InterfaceArray {
+    T* data_ = nullptr;
+    unsigned count_ = 0;
+
+public:
+    InterfaceArray() = default;
+    InterfaceArray(const InterfaceArray&) = delete;
+    InterfaceArray& operator=(const InterfaceArray&) = delete;
+    ~InterfaceArray() {
+        for (auto& entry : *this)
+            entry.~T();
+        free(data_);
+    }
+    bool initialize(unsigned count) {
+        if (!count)
+            return true;
+        void* storage = nullptr;
+        if (count > SIZE_MAX / sizeof(T) ||
+            posix_memalign(&storage, alignof(T) < sizeof(void*) ? sizeof(void*) : alignof(T),
+                           sizeof(T) * count))
+            return false;
+        data_ = new (storage) T[count]{};
+        count_ = count;
+        return true;
+    }
+    T* begin() { return data_; }
+    T* end() { return count_ ? data_ + count_ : data_; }
+    const T* begin() const { return data_; }
+    const T* end() const { return count_ ? data_ + count_ : data_; }
+    T& operator[](unsigned i) { return data_[i]; }
+    const T& operator[](unsigned i) const { return data_[i]; }
+};
+
+/** Startup-fixed socket owners and runtime-sized delegated NIC state.
  * Socket identity chooses a logical owner, never a CPU or interface. Each
  * producer has a private lane to each destination; packet pins cross lanes,
- * never mutable endpoint pointers. A one-owner/two-NIC configuration adds an
- * I/O-only worker for the second interface. Private completion events join
+ * never mutable endpoint pointers. Additional hardware groups use I/O-only workers as needed. Private completion events join
  * cross-owner work, returned credits, NIC readiness and protocol deadlines. */
 class Runtime {
     static constexpr unsigned delay_key = profile::count + 2;
@@ -166,7 +200,7 @@ class Runtime {
         PendingOutput pending[16]{};
         internet::Owner::Routes routes; // Owner-private immutable configuration snapshot.
         bool loopback = true;
-        internet::IdHistory<128> ids;
+        internet::IdHistory ids;
         bool recovery_fenced{};
         Server<Pool, Worker> server;
         tcp::ReceivePool receive_pool;
@@ -174,7 +208,7 @@ class Runtime {
         tcp::Server<Worker, Receive> streams;
         udp::Server<Pool, Worker, IPv6Family> server6;
         tcp::Server<Worker, Receive, IPv6Family> streams6;
-        ipv6::Configuration configuration6[2];
+        InterfaceArray<ipv6::Configuration> configuration6;
         uint64_t generation6{};
         bool input6_turn[16]{};
         // A NIC drain builds one same-flow handoff at a time. On the other side,
@@ -223,7 +257,8 @@ class Runtime {
                     return; // Only the link control owner publishes configuration.
                 auto& runtime = worker->runtime;
                 pthread_mutex_lock(&runtime.configuration6_lock_);
-                runtime.configuration6_[interface] = ipv6->configuration();
+                if (!runtime.configuration6_[interface].copy_from(ipv6->configuration()))
+                    worker->fatal();
                 if (!__atomic_add_fetch(&runtime.generation6_, 1ull, __ATOMIC_RELEASE))
                     worker->fatal();
                 pthread_mutex_unlock(&runtime.configuration6_lock_);
@@ -363,7 +398,9 @@ class Runtime {
                         dhcp.observe_arp(packet, nic::Client::now());
                 }
             }
-        } links[2];
+        };
+        InterfaceArray<Link> links;
+        InterfaceArray<pollfd> control_descriptors;
 
         uint64_t frame_handoffs{}, frame_drops{};
         profile::Counters profile_local, profile_published;
@@ -385,11 +422,17 @@ class Runtime {
               server6(i, r.bindings6_, *this, r.tokens_),
               streams6(i, r.tcp_directory6_, *this, r.tokens_, &receive_pool),
               resolver(*this, r.resolver_policy_) {
-            if (!ids.initialize(i, r.worker_count_,
+            if (!links.initialize(r.count_) || !configuration6.initialize(r.count_) ||
+                !control_descriptors.initialize(r.count_) ||
+                !ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
                 fatal();
-            for (unsigned n = 0; n < r.configuration_.count; ++n) {
-                const auto& record = r.configuration_.records[n];
+            size_t addresses = 0;
+            for (const auto& record : r.configuration_.records)
+                addresses += record.kind == TU_NET_ADDRESS && record.interface_id > 1;
+            if (!ids.reserve_available(addresses))
+                fatal();
+            for (const auto& record : r.configuration_.records) {
                 if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
                     !ids.admit(1, record.address))
                     fatal();
@@ -467,8 +510,9 @@ class Runtime {
             if (generation6 == __atomic_load_n(&runtime.generation6_, __ATOMIC_ACQUIRE))
                 return;
             pthread_mutex_lock(&runtime.configuration6_lock_);
-            for (unsigned i = 0; i < 2; ++i)
-                configuration6[i] = runtime.configuration6_[i];
+            for (unsigned i = 0; i < runtime.count_; ++i)
+                if (!configuration6[i].copy_from(runtime.configuration6_[i]))
+                    fatal();
             generation6 = __atomic_load_n(&runtime.generation6_, __ATOMIC_RELAXED);
             pthread_mutex_unlock(&runtime.configuration6_lock_);
             if (index)
@@ -784,7 +828,7 @@ class Runtime {
             uint32_t selected;
             if (!select(destination, source, selected, route) || local(destination)) return nullptr;
             const unsigned owner = index % runtime.groups_[route];
-            if (!__atomic_load_n(&runtime.tso_[route][owner], __ATOMIC_ACQUIRE)) return nullptr;
+            if (!__atomic_load_n(&runtime.tso_[route].tso[owner], __ATOMIC_ACQUIRE)) return nullptr;
             if (owner != index) {
                 // Leave room in one immutable handoff pin for all TCP options.
                 capacity = Pool::payload_capacity - 60;
@@ -1324,8 +1368,7 @@ class Runtime {
                             server.withdraw(local, [&](socket::Message& m) { publish(m); });
                             streams.withdraw(local, [&](socket::Message& m) { publish(m); });
                         }
-                        for (unsigned n = 0; n < runtime.configuration_.count; ++n) {
-                            const auto& record = runtime.configuration_.records[n];
+                        for (const auto& record : runtime.configuration_.records) {
                             if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
                                 !ids.admit(1, record.address))
                                 fatal();
@@ -1337,7 +1380,7 @@ class Runtime {
                         for (auto& link : links)
                             if (link.internet) {
                                 link.internet->reconfigure(
-                                    runtime.configuration_.primary[link.interface], routes);
+                                    runtime.configuration_.primary(link.interface), routes);
                                 const bool enabled =
                                     management::dhcp_enabled(runtime.configured_, link.interface);
                                 link.dhcp_enabled = enabled;
@@ -1683,10 +1726,13 @@ class Runtime {
                 auto& link = links[device];
                 link.worker = this;
                 link.interface = device;
-                if (!link.client.open(6 + device, nullptr, 0, index))
+                // Reserve one wait word for cross-owner work. Further interfaces
+                // use their existing copied readiness hints on the control FD.
+                const bool shared = TUNIX_NIC_SHARED_EVENTS && device < TUNIX_EVENT_MAX_WORDS - 1;
+                if (!link.client.open(6 + device, nullptr, 0, index, 0, true, shared))
                     fatal();
-                __atomic_store_n(&runtime.tso_[device][index], link.client.tso, __ATOMIC_RELEASE);
-                const auto interface = runtime.configuration_.primary[device];
+                __atomic_store_n(&runtime.tso_[device].tso[index], link.client.tso, __ATOMIC_RELEASE);
+                const auto interface = runtime.configuration_.primary(device);
                 internet::Mac mac;
                 for (unsigned i = 0; i < 6; ++i)
                     mac.bytes[i] = uint8_t(link.client.mac >> (8 * i));
@@ -1997,14 +2043,14 @@ class Runtime {
                 // must not hide another NIC's dead control connection forever.
                 if (++control_turn == 64) {
                     control_turn = 0;
-                    pollfd control[2];
-                    for (unsigned i = 0; i < 2; ++i)
+                    auto* control = control_descriptors.begin();
+                    for (unsigned i = 0; i < runtime.count_; ++i)
                         control[i] = {links[i].internet ? links[i].client.fd : -1, POLLIN, 0};
-                    const int inspected = poll(control, 2, 0);
+                    const int inspected = poll(control, runtime.count_, 0);
                     if (inspected < 0 && errno != EINTR)
                         fatal();
                     if (inspected >= 0)
-                        for (unsigned i = 0; i < 2; ++i)
+                        for (unsigned i = 0; i < runtime.count_; ++i)
                             if ((control[i].revents & (POLLERR | POLLHUP | POLLNVAL)) ||
                                 (links[i].client.notification().active() &&
                                  (control[i].revents & POLLIN)))
@@ -2050,8 +2096,8 @@ class Runtime {
                     // wake immediately; this bounded retry avoids a timer busy loop.
                     if (deadline <= now)
                         deadline = now + 1000000;
-                    pollfd descriptors[2];
-                    for (unsigned i = 0; i < 2; ++i)
+                    auto* descriptors = control_descriptors.begin();
+                    for (unsigned i = 0; i < runtime.count_; ++i)
                         descriptors[i] = {links[i].internet ? links[i].client.fd : -1, POLLIN, 0};
                     bool ready;
                     ++waits;
@@ -2059,20 +2105,20 @@ class Runtime {
                     measurement.phase(profile::wait_ticks);
                     if (profile::active)
                         ++profile_local.values[profile::waits];
-                    tunix::service::DirectionalEvent* peers[2];
+                    tunix::service::DirectionalEvent* peers[TUNIX_EVENT_MAX_WORDS - 1];
                     unsigned peer_count = 0;
                     for (auto& link : links)
                         if (link.internet && link.client.notification().active())
                             peers[peer_count++] = &link.client.notification();
-                    if (event.wait_many(peers, peer_count, descriptors, 2, deadline, ready, true) <
+                    if (event.wait_many(peers, peer_count, descriptors, runtime.count_, deadline, ready, true) <
                             0 &&
                         errno != EINTR)
                         fatal();
-                    for (unsigned i = 0; i < 2; ++i)
+                    for (unsigned i = 0; i < runtime.count_; ++i)
                         if (links[i].internet && links[i].client.notification().active() &&
                             (descriptors[i].revents & POLLIN))
                             fatal(); // No unsolicited copied records in shared notification mode.
-                    for (const auto& descriptor : descriptors)
+                    for (const auto& descriptor : control_descriptors)
                         if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))
                             fatal();
                 }
@@ -2113,24 +2159,27 @@ class Runtime {
     Bindings<> bindings_;
     tcp::Directory<> tcp_directory_;
     udp::Bindings<16, 64, IPv6Family> bindings6_;
-    tcp::Directory<16, 64, 1024, IPv6Family> tcp_directory6_;
+    tcp::Directory<16, IPv6Family> tcp_directory6_;
     pthread_mutex_t configuration6_lock_ = PTHREAD_MUTEX_INITIALIZER;
-    ipv6::Configuration configuration6_[2];
+    InterfaceArray<ipv6::Configuration> configuration6_;
     uint64_t generation6_ = 1;
     bool families_dirty_{};
     Tokens tokens_;
     const socket::OwnerLayout layout_;
-    const unsigned count_, worker_count_;
+    const unsigned count_;
+    unsigned worker_count_;
     cpu_set_t allowed_{};
-    unsigned groups_[2]{1, 1};
-    bool tso_[2][16]{}; // Negotiated per NIC queue and published to packet owners.
-    internet::Attachment attachments_[2]{};
+    InterfaceArray<unsigned> groups_;
+    struct QueueFeatures { bool tso[16]{}; };
+    InterfaceArray<QueueFeatures> tso_; // Negotiated per NIC queue and published to packet owners.
+    InterfaceArray<internet::Attachment> attachments_;
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
     management::Configuration configured_;
-    dhcp4::Lease leases_[2]{};
-    autoconf::dhcp6::Lease leases6_[2]{};
-    uint64_t dhcp_epochs_[2]{};
+    InterfaceArray<dhcp4::Lease> leases_;
+    InterfaceArray<dhcp4::Lease> proposed_leases_;
+    InterfaceArray<autoconf::dhcp6::Lease> leases6_;
+    InterfaceArray<uint64_t> dhcp_epochs_;
     bool lease_withdrawal_{};
     runtime::OwnerQueue<LeaseUpdate, 4> lease_updates_;
     runtime::OwnerQueue<LeaseCompletion, 4> lease_completions_;
@@ -2145,7 +2194,7 @@ class Runtime {
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
     uint64_t configuration_ack_[16]{};
-    uint64_t macs_[2]{};
+    InterfaceArray<uint64_t> macs_;
     runtime::OwnerQueue<socket::Message*, 32> commands_[16];
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
@@ -2248,12 +2297,13 @@ class Runtime {
         }
     }
 
-    int publish_configuration(const management::Configuration& base,
-                              const dhcp4::Lease (&leases)[2],
-                              const management::Configuration& prepared, bool withdrawal,
+    int publish_configuration(management::Configuration* new_base,
+                              const dhcp4::Lease* leases,
+                              management::Configuration& prepared, bool withdrawal,
                               bool keep_paused = false) {
         if (configuration_generation_ == UINT64_MAX)
             return EOVERFLOW;
+        const auto& base = new_base ? *new_base : configured_;
         configuration_phase(1);
         int error = 0;
         const auto preflight_now = nic::Client::now();
@@ -2270,21 +2320,19 @@ class Runtime {
                                 !worker.streams.configuration_allowed(local)))
                 error = EBUSY;
             worker.ids.reclaim(preflight_now, [&](uint64_t, uint32_t source) {
-                for (unsigned n = 0; n < configuration_.count; ++n)
-                    if (configuration_.records[n].kind == TU_NET_ADDRESS &&
-                        configuration_.records[n].address == source)
+                for (const auto& record : configuration_.records)
+                    if (record.kind == TU_NET_ADDRESS && record.address == source)
                         return true;
                 return false;
             });
             size_t missing = 0;
-            for (unsigned n = 0; n < prepared.count; ++n) {
-                const auto& record = prepared.records[n];
+            for (const auto& record : prepared.records) {
                 if (record.kind == TU_NET_ADDRESS && record.interface_id > 1 &&
                     !worker.ids.find(1, record.address))
                     ++missing;
             }
-            if (missing > worker.ids.available())
-                error = ENOSPC;
+            if (!error && !worker.ids.reserve_available(missing))
+                error = ENOMEM;
         }
         uint64_t now = 0;
         if (!error) {
@@ -2314,8 +2362,9 @@ class Runtime {
                     learned[servers++] = {
                         {lease.dns[n], 53, 0, link->interface_id, link->attachment}, lease.address};
                 }
-            configured_ = base;
-            configuration_ = prepared;
+            if (new_base)
+                configured_ = static_cast<management::Configuration&&>(*new_base);
+            configuration_ = static_cast<management::Configuration&&>(prepared);
             resolver_policy_.replace_learned(learned);
             lease_withdrawal_ = withdrawal;
             ++configuration_generation_;
@@ -2332,7 +2381,9 @@ class Runtime {
 
     unsigned manage6(tunix_net_message& message, unsigned rights) {
         auto& request = message.ipv6;
-        if (request.operation > TU_NET_IPV6_REPLACE_MANUAL || request.count > 48 || message.count ||
+        constexpr auto records = sizeof(request.records) / sizeof(request.records[0]);
+        if (request.operation > TU_NET_IPV6_REPLACE_MANUAL || request.count > records ||
+            message.count ||
             message.flags || message.reserved || request.interface_id > count_ + 1)
             return EINVAL;
         const bool mutation = request.operation != TU_NET_IPV6_SHOW;
@@ -2390,7 +2441,7 @@ class Runtime {
                 management::inspect_ipv6(controller->configuration(), i + 2,
                                          attachments_[i].generation, now,
                                          [&](const tunix_net_ipv6_record& record) {
-                                             if (ordinal++ >= begin && request.count < 48)
+                                             if (ordinal++ >= begin && request.count < records)
                                                  request.records[request.count++] = record;
                                          });
             }
@@ -2486,7 +2537,9 @@ class Runtime {
                 workers_[0]->fatal();
             if (update.epoch != dhcp_epochs_[i] || !management::dhcp_enabled(configured_, i))
                 continue;
-            dhcp4::Lease proposed[2]{leases_[0], leases_[1]};
+            auto* proposed = proposed_leases_.begin();
+            if (count_)
+                memcpy(proposed, leases_.begin(), count_ * sizeof(*proposed));
             proposed[i] = update.lease;
             management::Configuration effective;
             int error = management::with_leases(configured_, proposed, count_, effective);
@@ -2494,7 +2547,7 @@ class Runtime {
                 error = ETIMEDOUT;
             if (!error && (update.lease.address || leases_[i].address))
                 error =
-                    publish_configuration(configured_, proposed, effective, !update.lease.address);
+                    publish_configuration(nullptr, proposed, effective, !update.lease.address);
             if (error && !update.lease.address)
                 workers_[0]->fatal(); // Removing a contribution must fit its admitted base.
             if (error)
@@ -2548,6 +2601,59 @@ class Runtime {
         m.generation = configuration_generation_;
         configuration_phase(0);
         return error;
+    }
+
+    unsigned replace4(const tunix_net_record* records, size_t count, bool keep_paused) {
+        management::Configuration base, prepared;
+        auto error = management::Configuration::prepare(records, count, configured_,
+                                                        count_, base);
+        if (error)
+            return error;
+        auto* proposed = proposed_leases_.begin();
+        if (count_)
+            memcpy(proposed, leases_.begin(), count_ * sizeof(*proposed));
+        for (unsigned i = 0; i < count_; ++i)
+            if (!management::dhcp_enabled(base, i))
+                proposed[i] = {};
+        error = management::with_leases(base, proposed, count_, prepared);
+        if (!error)
+            error = publish_configuration(&base, proposed, prepared, false, keep_paused);
+        return error;
+    }
+
+    void manage_vector(socket::Message& message) {
+        const auto& request = message.request;
+        auto& reply = message.reply;
+        reply = {socket::version, request.operation, socket::Outcome::completed,
+                 request.request, request.endpoint, request.incarnation, request.cookie,
+                 EINVAL, 0, 0, 0};
+        if (request.payload_bytes != sizeof(socket::ManagementVector))
+            return;
+        socket::ManagementVector vector;
+        memcpy(&vector, message.data, sizeof(vector));
+        if (vector.kind == TU_NET_VECTOR_IPV4) {
+            reply.error = vector.generation == configuration_generation_
+                ? replace4(reinterpret_cast<const tunix_net_record*>(vector.address),
+                           vector.count, false)
+                : EAGAIN;
+            return;
+        }
+        if (vector.kind != TU_NET_VECTOR_IPV6 || vector.interface_id <= 1 ||
+            vector.interface_id - 2 >= count_)
+            return;
+        configuration_phase(1);
+        const auto device = vector.interface_id - 2;
+        if (vector.generation != __atomic_load_n(&generation6_, __ATOMIC_ACQUIRE) ||
+            vector.attachment != attachments_[device].generation)
+            reply.error = EAGAIN;
+        else if (auto* controller = workers_[0]->links[device].ipv6) {
+            configuration_phase(2);
+            reply.error = management::replace_ipv6(
+                reinterpret_cast<const tunix_net_ipv6_record*>(vector.address), vector.count,
+                vector.interface_id, vector.attachment, vector.mode, *controller, nic::Client::now());
+        } else
+            reply.error = ENODEV;
+        configuration_phase(0);
     }
 
     void manage(socket::Message& message) {
@@ -2885,24 +2991,16 @@ class Runtime {
             result.error = EPERM;
             return;
         }
-        if ((m.operation != TU_NET_CONFIG_SNAPSHOT &&
+        if ((m.operation != TU_NET_CONFIG_SNAPSHOT && m.operation != TU_NET_CONFIG_DUMP &&
              (m.operation < TU_NET_SNAPSHOT || m.operation > TU_NET_FLUSH_NEIGHBORS)) ||
-            (m.operation != TU_NET_NEIGHBORS && m.cursor)) {
+            (m.cursor && m.operation != TU_NET_NEIGHBORS && m.operation != TU_NET_SNAPSHOT &&
+             m.operation != TU_NET_CONFIG_DUMP) ||
+            (m.cursor && !m.generation)) {
             result.error = EINVAL;
             return;
         }
         if (replace) {
-            management::Configuration base, prepared;
-            result.error = management::Configuration::prepare(m, configured_, count_, base);
-            if (result.error)
-                return;
-            dhcp4::Lease proposed[2]{leases_[0], leases_[1]};
-            for (unsigned i = 0; i < count_; ++i)
-                if (!management::dhcp_enabled(base, i))
-                    proposed[i] = {};
-            result.error = management::with_leases(base, proposed, count_, prepared);
-            if (!result.error)
-                result.error = publish_configuration(base, proposed, prepared, false, true);
+            result.error = replace4(m.records, m.count, true);
             if (result.error)
                 return;
         } else
@@ -2944,9 +3042,21 @@ class Runtime {
                             });
             } else {
                 const auto& view =
-                    m.operation == TU_NET_CONFIG_SNAPSHOT ? configured_ : configuration_;
-                m.count = view.count;
-                memcpy(m.records, view.records, sizeof(m.records));
+                    (m.operation == TU_NET_CONFIG_SNAPSHOT || m.operation == TU_NET_CONFIG_DUMP)
+                        ? configured_ : configuration_;
+                const auto capacity = management::Configuration::page_capacity;
+                if (m.operation == TU_NET_CONFIG_SNAPSHOT && view.records.count > capacity) {
+                    result.error = E2BIG;
+                    configuration_phase(0);
+                    return;
+                }
+                const size_t first = cursor < view.records.count ? cursor : view.records.count;
+                const size_t limit = view.records.count - first;
+                m.count = limit < capacity ? limit : capacity;
+                if (m.count)
+                    memcpy(m.records, view.records.entries + first, m.count * sizeof(m.records[0]));
+                if (limit > m.count)
+                    m.cursor = first + m.count;
                 for (unsigned n = 0; n < m.count; ++n)
                     if (m.records[n].kind == TU_NET_LINK && m.records[n].interface_id > 1)
                         for (unsigned i = 0; i < worker_count_; ++i) {
@@ -2998,6 +3108,13 @@ class Runtime {
                 dispose(message);
                 continue;
             }
+            if (message->request.operation == socket::Operation::management_vector) {
+                r.manage_vector(*message);
+                if (control(socket::Control::reply, message) < 0)
+                    r.workers_[0]->fatal();
+                dispose(message);
+                continue;
+            }
             // Copied calls and prepaid releases use independently bounded broker storage.
             // Wait for this exact owner's lane, never replay or drop a command.
             unsigned owner = message->request.endpoint
@@ -3033,17 +3150,16 @@ public:
         : bindings_(arc4random()), tcp_directory_((uint64_t(arc4random()) << 32) | arc4random()),
           bindings6_(arc4random()), tcp_directory6_((uint64_t(arc4random()) << 32) | arc4random()),
           tokens_(1, owners), layout_(owners), count_(count),
-          worker_count_(count > owners ? count : owners) {}
+          worker_count_(owners) {}
 
     void start() {
-        if (!layout_.count() || count_ > 2 ||
-            pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) ||
-            !CPU_COUNT(&allowed_) || !input_.initialize(worker_count_) ||
-            !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
-            !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||
-            !errors_.initialize(worker_count_) ||
-            !frames_.initialize(worker_count_) || dispatcher_event_.initialize(true) ||
-            refiller_event_.initialize(true))
+        if (!layout_.count() ||
+            !groups_.initialize(count_) || !tso_.initialize(count_) ||
+            !attachments_.initialize(count_) || !macs_.initialize(count_) ||
+            !configuration6_.initialize(count_) || !leases_.initialize(count_) ||
+            !proposed_leases_.initialize(count_) || !leases6_.initialize(count_) ||
+            !dhcp_epochs_.initialize(count_) ||
+            pthread_getaffinity_np(pthread_self(), sizeof(allowed_), &allowed_) || !CPU_COUNT(&allowed_))
             _exit(1);
         // Snapshot real negotiated hardware groups before workers become visible.
         // This temporary connection is retired completely before group zero is
@@ -3051,34 +3167,44 @@ public:
         // interface incarnation stamp, not a capability or a borrowed mapping.
         for (unsigned i = 0; i < count_; ++i) {
             nic::Client query;
-            if (!query.open(6 + i, nullptr, 0, 0, nic::min_entries) || query.groups > worker_count_)
+            if (!query.open(6 + i, nullptr, 0, 0, nic::min_entries))
                 _exit(1);
             groups_[i] = query.groups;
+            if (query.groups > worker_count_)
+                worker_count_ = query.groups;
             const auto identity = query.lanes[0].identity();
             attachments_[i] = {1, i + 2, identity.attachment};
             macs_[i] = query.mac;
             if (!query.close_clean())
                 _exit(1);
         }
+        if (!input_.initialize(worker_count_) ||
+            !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
+            !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||
+            !errors_.initialize(worker_count_) ||
+            !frames_.initialize(worker_count_) || dispatcher_event_.initialize(true) ||
+            refiller_event_.initialize(true))
+            _exit(1);
         // Stable MAC-derived labels survive driver/process restart. Duplicate
         // labels are refused, never silently matched by changing enumeration order.
-        configuration_.records[0] = {};
-        auto& loop = configuration_.records[configuration_.count++];
+        tunix_net_record loop{};
         loop.kind = TU_NET_LINK;
         loop.interface_id = loop.attachment = 1;
         loop.flags = TUNIX_NET_UP | TUNIX_NET_LOOPBACK;
         loop.mtu = 65535;
         memcpy(loop.name, "lo", 3);
-        auto& local = configuration_.records[configuration_.count++];
+        tunix_net_record local{};
         local.kind = TU_NET_ADDRESS;
         local.interface_id = local.attachment = 1;
         local.address = 0x7f000001;
         local.prefix = 8;
+        if (!configuration_.records.append(loop) || !configuration_.records.append(local))
+            _exit(1);
         for (unsigned i = 0; i < count_; ++i) {
             for (unsigned other = 0; other < i; ++other)
                 if (macs_[i] == macs_[other])
                     _exit(1);
-            auto& link = configuration_.records[configuration_.count++];
+            tunix_net_record link{};
             link.kind = TU_NET_LINK;
             link.interface_id = i + 2;
             link.attachment = attachments_[i].generation;
@@ -3093,29 +3219,33 @@ public:
             }
 #if TUNIX_NIC_MULTI_TEST || TUNIX_NETWORK_BENCHMARK
             // Existing isolated peer fixtures keep their established addresses.
-            auto& address = configuration_.records[configuration_.count++];
+            if (!configuration_.records.append(link))
+                _exit(1);
+            tunix_net_record address{};
             address.kind = TU_NET_ADDRESS;
             address.interface_id = link.interface_id;
             address.attachment = link.attachment;
             address.address = 0x0a000b01u + (i << 8);
             address.prefix = 24;
-            auto& route = configuration_.records[configuration_.count++];
+            tunix_net_record route{};
             route.kind = TU_NET_ROUTE;
             route.interface_id = link.interface_id;
             route.attachment = link.attachment;
             route.address = address.address & 0xffffff00;
             route.prefix = 24;
+            if (!configuration_.records.append(address) || !configuration_.records.append(route))
+                _exit(1);
 #else
             link.flags = 0; // Persistent policy enables physical interfaces.
+            if (!configuration_.records.append(link))
+                _exit(1);
 #endif
         }
-        tunix_net_message initial{};
-        initial.count = configuration_.count;
-        memcpy(initial.records, configuration_.records, sizeof(initial.records));
-        management::Configuration prepared;
-        if (management::Configuration::prepare(initial, configuration_, count_, prepared))
+        if (management::Configuration::prepare(configuration_.records.entries,
+                                               configuration_.records.count, configuration_,
+                                               count_, configured_) ||
+            management::with_leases(configured_, leases_.begin(), count_, configuration_))
             _exit(1);
-        configuration_ = configured_ = prepared;
         for (unsigned i = 0; i < worker_count_; ++i) {
             workers_[i] = allocate<Worker>(*this, i);
             if (!workers_[i] || workers_[i]->event.initialize(true))

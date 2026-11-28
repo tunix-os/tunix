@@ -1,5 +1,6 @@
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
+#include <new>
 
 namespace kernel::service_binding {
 /** All group operations hold the backend authority gate. Membership controls
@@ -7,22 +8,16 @@ namespace kernel::service_binding {
  * The same-process peers share lanes, not file rights or attachment identities.
  */
 bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
-    Group* selected = nullptr;
-    for (auto& g : groups_)
-        if (g.process == b.process && g.incarnation == b.incarnation) {
-            if (g.lanes != lanes || g.issued == group_members || g.uncertain)
-                return false;
-            selected = &g;
-            break;
-        }
+    const auto identity = key(uintptr_t(b.process), b.incarnation);
+    auto* node = admitting_groups_.find(identity);
+    auto* selected = node ? static_cast<Group*>(node->object) : nullptr;
+    if (selected && selected->lanes != lanes)
+        return false;
     if (!selected) {
-        for (auto& g : groups_)
-            if (!g.process) {
-                selected = &g;
-                break;
-            }
-        if (!selected)
+        auto* storage = memory::allocate(sizeof(Group), alignof(Group));
+        if (!storage)
             return false;
+        selected = new (storage) Group{};
         auto& g = *selected;
         g.process = b.process;
         g.client = b.client;
@@ -63,9 +58,14 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
             destroy_group(g); // Nothing was exposed; prepared regions can disappear.
             return false;
         }
+        if (!admitting_groups_.insert(g.admitting, identity, &g))
+            debug::panic("service-binding", "duplicate admitting group");
+        g.accepts = true;
     }
     auto& g = *selected;
     const unsigned control_offset = g.issued++ * control_stride;
+    if (g.issued == group_members)
+        stop_group_admission(g);
     ++g.members;
     b.group = &g;
     b.lane = lane;
@@ -83,12 +83,24 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
 
 void Pool::drop_group(Binding& b, bool detached) {
     auto& g = *b.group;
-    g.uncertain |= !detached;
+    if (!detached) {
+        g.uncertain = true;
+        stop_group_admission(g);
+    }
     if (!--g.members)
         destroy_group(g);
 }
 
+void Pool::stop_group_admission(Group& g) {
+    if (g.accepts) {
+        if (!admitting_groups_.remove(g.admitting))
+            debug::panic("service-binding", "lost admitting group");
+        g.accepts = false;
+    }
+}
+
 void Pool::destroy_group(Group& g) {
+    stop_group_admission(g);
     for (unsigned i = 0; i < 3; ++i) {
         if (g.server_address[i]) {
             const bool okay =
@@ -107,6 +119,7 @@ void Pool::destroy_group(Group& g) {
     }
     if (g.physical)
         memory::pages.release(g.physical, control_pages + 2 * g.lanes);
-    g = {};
+    g.~Group();
+    memory::deallocate(&g);
 }
 }

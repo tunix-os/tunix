@@ -1,3 +1,5 @@
+#include <tunix/nic_queue.h>
+
 static void network_management_live(int scope) {
     check(!tunix_network_context(scope), "management context");
     const int reader = tunix_network_management_open(TUNIX_NET_INSPECT);
@@ -75,12 +77,13 @@ static void network_management_live(int scope) {
               "window update policy checkpoint");
     }
     const char* credit_names[]{"net.nic.rx_credits", "net.nic.tx_credits"};
-    const unsigned credit_values[]{0, 17, 64, 4097, 1};
+    const unsigned credit_values[]{0, 17, 64, TU_NIC_QUEUE_MAX_ENTRIES,
+                                   TU_NIC_QUEUE_MAX_ENTRIES + 1, 1};
     for (const auto* name : credit_names) {
         for (unsigned value : credit_values) {
             prepare_tune(TU_SYSCTL_WRITE, value);
             strcpy(tune.tuning.name, name);
-            if (value > 4096)
+            if (value > TU_NIC_QUEUE_MAX_ENTRIES)
                 check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
                       "NIC posting credit bounds");
             else {
@@ -191,9 +194,26 @@ static void network_management_live(int scope) {
             alias.attachment = snapshot.records[i].attachment;
     alias.address = 0x0a000b09;
     alias.prefix = 24;
+    constexpr uint32_t last_alias = 0x0a000b18;
+    for (uint32_t address = alias.address + 1; address <= last_alias; ++address) {
+        auto& extra = snapshot.records[snapshot.count++];
+        extra = alias;
+        extra.address = address;
+    }
     check(!tunix_network_management(writer, &snapshot) &&
               snapshot.generation == original.generation + 1,
-          "generation-checked secondary address commit");
+          "generation-checked commit of sixteen IPv4 aliases");
+    auto continuation = snapshot;
+    continuation.operation = TU_NET_SNAPSHOT;
+    continuation.cursor = original.count;
+    continuation.count = 0;
+    check(!tunix_network_management(reader, &continuation) && continuation.count == 16 &&
+              !continuation.cursor && continuation.records[15].address == last_alias,
+          "IPv4 snapshot resumes at the exact record");
+    continuation.cursor = original.count;
+    continuation.generation = original.generation;
+    check(tunix_network_management(reader, &continuation) == -1 && errno == EAGAIN,
+          "IPv4 continuation refuses a changed generation");
     auto stale = original;
     stale.operation = TU_NET_REPLACE;
     check(tunix_network_management(writer, &stale) == -1 && errno == EAGAIN,
@@ -202,7 +222,7 @@ static void network_management_live(int scope) {
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(35731);
-    address.sin_addr.s_addr = htonl(0x0a000b09);
+    address.sin_addr.s_addr = htonl(last_alias);
     check(socket_fd >= 0 &&
               !bind(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)),
           "bind secondary address");
@@ -224,7 +244,7 @@ static void network_management_live(int scope) {
         bool moved = false;
         for (unsigned n = 0; n < move.count; ++n) {
             auto& record = move.records[n];
-            if (record.kind == TU_NET_ADDRESS && record.address == 0x0a000b09) {
+            if (record.kind == TU_NET_ADDRESS && record.address == last_alias) {
                 record.interface_id = link.interface_id;
                 record.attachment = link.attachment;
                 moved = true;
@@ -312,6 +332,55 @@ static void network_management_live(int scope) {
         check(waitpid(utility, &status, 0) == utility && WIFEXITED(status) && !WEXITSTATUS(status),
               "installed ip address mutation");
     }
+    tunix_net_message dump{};
+    dump.version = TUNIX_NET_VERSION;
+    dump.size = sizeof(dump);
+    dump.operation = TU_NET_CONFIG_DUMP;
+    network_admin::Records saved;
+    check(network_admin::inventory(reader, dump, saved), "IPv4 static policy dump");
+    const auto* link = network_admin::link(saved, device);
+    check(link, "IPv4 bulk fixture link");
+    network_admin::Records expanded;
+    for (const auto& record : saved)
+        check(expanded.append(record), "copy IPv4 static policy");
+    tunix_net_record extra{};
+    extra.interface_id = link->interface_id;
+    extra.attachment = link->attachment;
+    extra.kind = TU_NET_ADDRESS;
+    extra.prefix = 24;
+    constexpr unsigned aliases = 128;
+    for (unsigned i = 0; i < aliases; ++i) {
+        extra.address = 0x0a000b40 + i;
+        check(expanded.append(extra), "allocate IPv4 alias fixture");
+    }
+    tunix_net_vector vector{TUNIX_NET_VERSION, sizeof(vector), TU_NET_VECTOR_IPV4, 0,
+                            dump.provider, dump.generation, 0, 0, 0, -1, 0};
+    check(!network_admin::replace(reader, vector, expanded) && errno == EPERM,
+          "IPv4 vector requires configure rights");
+    const int object = tunix_shm_create(4096, 0);
+    check(object >= 0, "IPv4 unsealed vector fixture");
+    vector.records_fd = object;
+    vector.count = 1;
+    check(tunix_network_replace_vector(writer, &vector) == -1 && errno == EINVAL,
+          "IPv4 vector requires a write seal");
+    close(object);
+    auto& tail = expanded[expanded.count - 1];
+    tail.mtu = 1;
+    check(!network_admin::replace(writer, vector, expanded) && errno == EINVAL,
+          "IPv4 vector validates records beyond the first page before publication");
+    tail.mtu = 0;
+    check(network_admin::replace(writer, vector, expanded), "oversized IPv4 atomic replacement");
+    check(!network_admin::replace(writer, vector, saved) && errno == EAGAIN,
+          "stale IPv4 vector cannot overwrite a new generation");
+
+    dump.cursor = dump.generation = dump.count = 0;
+    network_admin::Records observed;
+    check(network_admin::inventory(reader, dump, observed) && observed.count == expanded.count &&
+              observed[observed.count - 1].address == extra.address,
+          "IPv4 paged static dump includes all records");
+    vector.generation = dump.generation;
+    check(network_admin::replace(writer, vector, saved), "restore original IPv4 policy");
+    puts("network IPv4 capacity: 128 atomic aliases, paged policy and restore passed");
     close(reader);
     close(writer);
     puts(

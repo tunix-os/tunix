@@ -39,6 +39,7 @@ private:
 };
 
 /// Called after publishing a UTC anchor and before admitting another clock step.
+bool prepare_realtime_waiters(size_t aps); // Before APs may register wall-clock waits.
 void recheck_realtime_waiters(uint64_t generation, bool previous_valid, uint64_t previous,
                               uint64_t replacement);
 
@@ -103,10 +104,13 @@ public:
     void unlock();
     /// Acquire a read lease and return the token needed for migration-safe release.
     bool lock_shared(unsigned& token);
+    /// Acquire using a caller-selected stripe, for ordered multi-lock leases.
+    bool lock_shared_on(unsigned token) { return lock_shared_impl(token, true); }
     bool try_lock_shared(unsigned& token); ///< Nonblocking read admission; never queues.
     void unlock_shared(unsigned token);
 
 private:
+    bool lock_shared_impl(unsigned&, bool fixed);
     SpinLock state_lock_;
     bool blocked_ = false;
 

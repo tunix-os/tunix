@@ -134,7 +134,8 @@ public:
     }
 
     bool open(int scope, uint64_t* tokens = nullptr, unsigned index = 0, unsigned group = 0,
-              unsigned entries = TUNIX_NIC_QUEUE_ENTRIES, bool discover = true) {
+              unsigned entries = TUNIX_NIC_QUEUE_ENTRIES, bool discover = true,
+              bool shared = TUNIX_NIC_SHARED_EVENTS) {
         tunix_service_endpoint provider{};
         if (tunix_service_query(scope, &provider)) {
             dprintf(2, "network-srv: query scope=%d errno=%d\n", scope, errno);
@@ -160,7 +161,7 @@ public:
             // Legacy peer closed an unknown opening command. No mapping or
             // queue operation has been published on this connection.
             close(fd); fd = -1;
-            return open(scope, tokens, index, group, entries, false);
+            return open(scope, tokens, index, group, entries, false, shared);
         }
         if (bytes <= 0 || !raw_nic::decode(wire, size_t(bytes), query) || query.error ||
             query.operation != (opening | raw_nic::reply) || query.instance != provider.instance ||
@@ -186,7 +187,7 @@ public:
                 return false;
             }
             Setup setup{
-                depth, i + 1, 1514, depth, (!i && TUNIX_NIC_SHARED_EVENTS ? shared_notifications : 0) |
+                depth, i + 1, 1514, depth, (!i && shared ? shared_notifications : 0) |
                 (!i && tso ? tcp4_segmentation : 0),
                 0};
             if (tokens && !i) {
@@ -214,7 +215,7 @@ public:
                 return false;
             }
         }
-        if (TUNIX_NIC_SHARED_EVENTS)
+        if (shared)
             notification_.bind(lanes[0].notice(1), lanes[0].notice(2));
         return true;
     }

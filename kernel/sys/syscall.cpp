@@ -253,10 +253,6 @@ long dispatch(x86::InterruptFrame& frame) {
         if (socket_backend(int(a)) == SocketBackend::pathname)
             return local_socket::address(int(a), unsigned(frame.rax), b, c);
         return network_socket::address(int(a), frame.rax == TU_GETSOCKNAME ? 9 : 10, b, c);
-    case TU_SETSOCKOPT:
-        if (socket_backend(int(a)) == SocketBackend::pathname)
-            return local_socket::option(int(a), int(b), int(c), d, e, true);
-        return network_socket::option(int(a), int(b), int(c), d, e, true);
     case TU_SENDMSG:
     case TU_RECVMSG: {
         const auto backend = socket_backend(int(a));
@@ -289,13 +285,15 @@ long dispatch(x86::InterruptFrame& frame) {
             return local_socket::shutdown(int(a), int(b));
         return ipc::socket_shutdown(int(a), int(b));
     }
-    case TU_GETSOCKOPT: {
+    case TU_GETSOCKOPT:
+    case TU_SETSOCKOPT: {
         const auto backend = socket_backend(int(a));
+        const bool set = frame.rax == TU_SETSOCKOPT;
         if (backend == SocketBackend::internet)
-            return network_socket::option(int(a), int(b), int(c), d, e, false);
+            return network_socket::option(int(a), int(b), int(c), d, e, set);
         if (backend == SocketBackend::pathname)
-            return local_socket::option(int(a), int(b), int(c), d, e, false);
-        return ipc::socket_option(int(a), int(b), int(c), d, e);
+            return local_socket::option(int(a), int(b), int(c), d, e, set);
+        return ipc::socket_option(int(a), int(b), int(c), d, e, set);
     }
     case TU_CHANNEL_PAIR:
         return ipc::create_pair(a, unsigned(b), ipc::TransportKind::channel);

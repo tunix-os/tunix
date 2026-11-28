@@ -34,7 +34,7 @@ bool publish_input() {
     description.report_bytes = sizeof(descriptor);
     for (unsigned i = 0; i < sizeof(descriptor); ++i)
         description.descriptor[i] = descriptor[i];
-    return usb::runtime::publish(64, description, input_handle);
+    return usb::runtime::publish_ps2(description, input_handle);
 }
 
 void input_snapshot() {

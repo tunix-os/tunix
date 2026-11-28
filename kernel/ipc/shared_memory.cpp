@@ -1,6 +1,5 @@
 #include <kernel/ipc.hpp>
 #include <tunix/nic_queue.h>
-#include <kernel/shared_limits.hpp>
 #include <kernel/heap.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
@@ -59,10 +58,7 @@ long shared_create(size_t bytes, unsigned flags) {
     auto& process = *user::current_task()->process;
     const auto credentials = user::credentials(process);
     long error;
-    auto* object = user::create_shared(
-        bytes, credentials.user.real, error,
-        user::active_service_role(process) == service_image::Role::network
-            ? user::shared_limits::network_objects : user::shared_limits::ordinary_objects);
+    auto* object = user::create_shared(bytes, credentials.user.real, error);
     if (!object)
         return error;
     auto* file = shared_file(*object, credentials.user.effective, credentials.group.effective,
@@ -133,6 +129,36 @@ long nic_buffer_map(int descriptor, bool write, uint64_t& address, uint64_t& ide
     }
     vfs::put(description.file);
     return error;
+}
+
+long map_sealed_shared(int descriptor, user::Space& target, size_t bytes, uint64_t& identity) {
+    auto& process = *user::current_task()->process;
+    vfs::File* file;
+    const auto error = vfs::get(*process.files, descriptor, TU_RIGHT_MAP_READ, file);
+    if (error)
+        return error;
+    long result = -TU_EINVAL;
+    if (file->operations == &operations) {
+        auto& shared = *static_cast<SharedFile*>(file->context);
+        if (!shared.resizable && bytes <= user::shared_size(*shared.object) &&
+            (user::shared_seals(*shared.object) & TU_SHM_SEAL_WRITE)) {
+            identity = user::shared_identity(*shared.object);
+            result = user::map_shared(target, 0, bytes, user::read, *shared.object, 0, user::read);
+            // Populate before publication so memory pressure is reported to
+            // the caller instead of faulting the provider while it validates.
+            if (result >= 0)
+                for (size_t offset = 0; offset < bytes; offset += 4096) {
+                    unsigned char value;
+                    if (!user::copy_from(target, &value, uintptr_t(result) + offset, 1)) {
+                        user::unmap_shared_if(target, result, bytes, identity);
+                        result = -TU_ENOMEM;
+                        break;
+                    }
+                }
+        }
+    }
+    vfs::put(file);
+    return result;
 }
 
 long shared_map(int descriptor, uintptr_t hint, size_t bytes, unsigned permissions, size_t offset) {

@@ -480,7 +480,7 @@ $(BUILD_DIR)/userspace/network-srv.elf: $(BUILD_DIR)/userspace/services/network/
 
 $(BUILD_DIR)/userspace/tests/network_internet.o: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp $(wildcard userspace/services/network/internet/*.hpp) $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(USER_FLAGS) -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/tests/network_internet.d
 
 $(BUILD_DIR)/userspace/tests/network_udp.o: tests/network_udp_test.cpp $(wildcard userspace/services/network/udp/*.hpp) $(BUILD_DIR)/userspace/flags

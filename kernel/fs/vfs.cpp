@@ -557,6 +557,11 @@ void release_branches(DescriptorBranch<Child>& parent) {
 // the available prefix when the caller has reached its resource limit.
 long reserve_slots(Files& files, unsigned count, Reservation& result, bool partial) {
     const auto limit = user::descriptor_limit(files);
+    if (!partial && count > limit)
+        return -TU_EMFILE;
+    if (!result.prepare(count))
+        return -TU_ENOMEM;
+    auto* slots = result.slots();
     for (;;) {
         unsigned missing;
         {
@@ -566,13 +571,13 @@ long reserve_slots(Files& files, unsigned count, Reservation& result, bool parti
                 first = files.find(first, false);
                 if (first >= limit || !files.slot(first))
                     break;
-                result.slots[found++] = int(first++);
+                slots[found++] = int(first++);
             }
             if (found == count || first >= limit) {
                 if (!partial && found != count)
                     return -TU_EMFILE;
                 for (unsigned i = 0; i < found; ++i)
-                    files.set(result.slots[i], {.reserved = true});
+                    files.set(slots[i], {.reserved = true});
                 result.count = found;
                 return 0;
             }
@@ -588,7 +593,7 @@ long install(Files& files, File* file, bool cloexec) {
     if (const auto error = reserve_slots(files, 1, reservation, false))
         return error;
     LockedIrq guard(files.lock);
-    const auto fd = reservation.slots[0];
+    const auto fd = reservation.slots()[0];
     if (!add_slot(*file)) {
         files.set(fd, {});
         return -TU_EBADF;
@@ -697,11 +702,19 @@ Path root() {
 }
 
 long boot_mount_snapshot(BootMount* output, unsigned capacity, unsigned& count) {
-    if (!output || count || capacity < 3 || !initialized)
+    if (count || !initialized)
         return -TU_EINVAL;
     NamespaceRead topology;
+    const bool embedded = root()->node->mount == &root_mount;
+    const unsigned base = embedded ? 2 : 3;
+    if (!output) {
+        count = base;
+        return append_legacy_mounts_locked(nullptr, 0, count);
+    }
+    if (capacity < base)
+        return -TU_EAGAIN;
     output[count++].root = root();
-    if (output[0].root->node->mount != &root_mount) {
+    if (!embedded) {
         output[count].root = Path(root_mount.root);
         output[count++].covered = Path(root_mount.covered);
     }
@@ -790,13 +803,73 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         return status.st_uid == 0 && !(status.st_mode & 0022);
     };
 
-    // Allocate expansion buffers only on the first link. Alternating buffers
-    // keep unread suffixes stable while composing the next bounded pathname.
+    // Follow each link as a separate pathname fragment. Unconsumed suffixes
+    // stay in place, so a legal target plus a legal suffix can exceed PATH_MAX.
     struct Expansion {
-        char* buffers = nullptr;
+        struct Fragment {
+            Fragment* previous;
+            const char* remainder;
+
+            char* target() {
+                return reinterpret_cast<char*>(this + 1);
+            }
+        };
+
+        Fragment* current = nullptr;
 
         ~Expansion() {
-            memory::deallocate(buffers);
+            while (current)
+                pop();
+        }
+
+        const char* pop() {
+            auto* fragment = current;
+            auto* remainder = fragment->remainder;
+            current = fragment->previous;
+            memory::deallocate(fragment);
+            return remainder;
+        }
+
+        bool has_remainder() const {
+            return current && current->remainder;
+        }
+
+        long follow(const Node& link, const char*& name) {
+            auto readlink = link.mount->filesystem->readlink;
+            if (!readlink)
+                return -TU_EIO;
+            tunix_stat info;
+            stat(link, info);
+            if (info.st_size <= 0)
+                return -TU_EIO;
+            if (info.st_size >= TU_PATH_MAX)
+                return -TU_ENAMETOOLONG;
+            const auto size = size_t(info.st_size);
+            auto* fragment = static_cast<Fragment*>(
+                memory::allocate(sizeof(Fragment) + size + 1, alignof(Fragment)));
+            if (!fragment)
+                return -TU_ENOMEM;
+            new (fragment) Fragment{};
+            auto* target = fragment->target();
+            const auto bytes = readlink(link, target, size);
+            if (bytes <= 0 || size_t(bytes) > size) {
+                memory::deallocate(fragment);
+                return bytes < 0 ? bytes : -TU_EIO;
+            }
+            for (long i = 0; i < bytes; ++i)
+                if (!target[i]) {
+                    memory::deallocate(fragment);
+                    return -TU_EIO;
+                }
+            target[bytes] = 0;
+            // A tail link replaces the exhausted fragment and inherits its
+            // suffix. Retain a fragment only while some of it remains unread.
+            const auto* remainder = *name ? name : current ? pop() : nullptr;
+            fragment->remainder = remainder;
+            fragment->previous = current;
+            current = fragment;
+            name = target;
+            return 0;
         }
     } expansion;
 
@@ -804,7 +877,11 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
     auto node = *name == '/' ? (views ? views->root() : root()) : base;
     if (!node)
         return -TU_ENOENT;
-    while (*name) {
+    for (;;) {
+        if (name && !*name && expansion.current)
+            name = expansion.pop();
+        if (!name || !*name)
+            break;
         if (secure && !trusted(*node->node))
             return -TU_EACCES;
         if (!directory(*node))
@@ -814,7 +891,7 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         while (*name == '/')
             ++name;
         if (!*name)
-            break;
+            continue;
         char component[TU_NAME_MAX + 1];
         unsigned used = 0;
         while (*name && *name != '/') {
@@ -836,7 +913,8 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         Path child;
         const auto error = node->node->mount->filesystem->lookup(*node, component, child);
         if (error) {
-            if (error == -TU_ENOENT && !*name && missing_parent && leaf) {
+            if (error == -TU_ENOENT && !*name && !expansion.has_remainder() &&
+                missing_parent && leaf) {
                 *missing_parent = node;
                 for (unsigned i = 0; (leaf[i] = component[i]); ++i) {
                 }
@@ -855,41 +933,18 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
         const auto type = child->node->mode & TU_S_IFMT;
         if (secure && (!trusted(*child->node) || type == TU_S_IFLNK))
             return -TU_EACCES;
-        if (type == TU_S_IFLNK && (follow_final || *name)) {
+        if (type == TU_S_IFLNK && (follow_final || *name || expansion.has_remainder())) {
             if (++links > 40)
                 return -TU_ELOOP;
-            auto readlink = child->node->mount->filesystem->readlink;
-            if (!readlink)
-                return -TU_EIO;
-            if (!expansion.buffers) {
-                expansion.buffers = static_cast<char*>(memory::allocate(2 * TU_PATH_MAX, 1));
-                if (!expansion.buffers)
-                    return -TU_ENOMEM;
-            }
-            char* expanded = expansion.buffers + ((links & 1) ? 0 : TU_PATH_MAX);
-            const auto bytes = readlink(*child->node, expanded, TU_PATH_MAX - 1);
-            if (bytes < 0)
-                return bytes;
-            if (!bytes || bytes >= TU_PATH_MAX)
-                return -TU_EIO;
-            for (long i = 0; i < bytes; ++i)
-                if (!expanded[i])
-                    return -TU_EIO;
-            size_t used = size_t(bytes);
-            while (*name) {
-                if (used == TU_PATH_MAX - 1)
-                    return -TU_ENAMETOOLONG;
-                expanded[used++] = *name++;
-            }
-            expanded[used] = 0;
-            if (expanded[0] == '/') {
+            if (auto error = expansion.follow(*child->node, name))
+                return error;
+            if (*name == '/') {
                 if (confined)
                     return -TU_EPERM;
                 node = views ? views->root() : root();
             }
             // Relative targets start in the containing directory. The ordinary
             // component loop applies search permissions and confinement again.
-            name = expanded;
             continue;
         }
         if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK &&
@@ -1197,7 +1252,7 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
     if (const auto error = reserve_slots(files, 2, reservation, false))
         return error;
     const Descriptor entries[]{{&first, TU_RIGHT_ALL, cloexec}, {&second, TU_RIGHT_ALL, cloexec}};
-    if (transfer.out(transfer.context, 0, reservation.slots, 2 * sizeof(int)) &&
+    if (transfer.out(transfer.context, 0, reservation.slots(), 2 * sizeof(int)) &&
         commit_descriptors(files, reservation, entries))
         return 0;
     cancel_descriptors(files, reservation);
@@ -1262,13 +1317,11 @@ void drop_transfer(Descriptor& descriptor) {
 
 long install_received(Files& files, const Descriptor* descriptions, unsigned count, bool cloexec,
                       bool (*copyout)(void*, const int*, unsigned), void* context) {
-    if (count > max_transfer_descriptors)
-        return -TU_EINVAL;
     Reservation reservation{};
     if (const auto error = reserve_slots(files, count, reservation, true))
         return error;
     const auto found = reservation.count;
-    const auto* slots = reservation.slots;
+    const auto* slots = reservation.slots();
     bool copied = copyout(context, slots, found);
     {
         LockedIrq guard(files.lock);
@@ -1298,7 +1351,7 @@ long install_received(Files& files, const Descriptor* descriptions, unsigned cou
 }
 
 long reserve_descriptors(Files& files, unsigned count, Reservation& result) {
-    if (!count || count > max_transfer_descriptors || result.count) {
+    if (!count || result.count) {
         return -TU_EINVAL;
     }
     return reserve_slots(files, count, result, false);
@@ -1321,7 +1374,7 @@ bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor
         return false;
     }
     for (unsigned i = 0; i < reservation.count; ++i) {
-        auto& target = *files.slot(reservation.slots[i]);
+        auto& target = *files.slot(reservation.slots()[i]);
         if (!target.reserved || target.file) {
             debug::panic("vfs", "lost descriptor reservation");
         }
@@ -1329,7 +1382,7 @@ bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor
         entry.reserved = false;
         entry.close_on_exec |= entry.file->operations->mandatory_cloexec;
         retain_file(*entry.file);
-        files.set(reservation.slots[i], entry);
+        files.set(reservation.slots()[i], entry);
     }
     reservation.count = 0;
     return true;
@@ -1338,11 +1391,11 @@ bool commit_descriptors(Files& files, Reservation& reservation, const Descriptor
 void cancel_descriptors(Files& files, Reservation& reservation) {
     LockedIrq guard(files.lock);
     for (unsigned i = 0; i < reservation.count; ++i) {
-        auto& target = *files.slot(reservation.slots[i]);
+        auto& target = *files.slot(reservation.slots()[i]);
         if (!target.reserved || target.file) {
             debug::panic("vfs", "lost descriptor reservation");
         }
-        files.set(reservation.slots[i], {});
+        files.set(reservation.slots()[i], {});
     }
     reservation.count = 0;
 }
@@ -1435,7 +1488,7 @@ static long publish_alias(Files& files, int alias, unsigned flags, Reservation& 
     copy.close_on_exec = (flags & TU_O_CLOEXEC) || copy.file->operations->mandatory_cloexec;
     copy_slot(*copy.file);
     retain_file(*copy.file);
-    const int dest = reservation.slots[0];
+    const int dest = reservation.slots()[0];
     files.set(dest, copy);
     reservation.count = 0;
     return dest;
@@ -1589,7 +1642,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     }
     if (!error && file->operations->open_unlocked)
         error = file->operations->open_unlocked(*file, flags, authority);
-    const auto fd = reservation.slots[0];
+    const auto fd = reservation.slots()[0];
     const uint64_t rights = exec_only ? TU_RIGHT_EXEC | TU_RIGHT_STAT | TU_RIGHT_TRANSFER :
                                       TU_RIGHT_ALL;
     Descriptor description{file, rights, bool(flags & TU_O_CLOEXEC)};

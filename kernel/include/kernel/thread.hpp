@@ -4,6 +4,8 @@
 #include <kernel/object_index.hpp>
 #include <tunix/abi.h>
 
+namespace kernel::x86 { class CpuBitmap; }
+
 namespace kernel::thread {
 struct Thread;
 
@@ -12,7 +14,6 @@ struct Id {
 };
 
 using Function = void (*)(void*);
-using CpuMask = uint64_t;
 constexpr x86::CpuId automatic_cpu{UINT32_MAX};
 // Explicit CPU selects singleton affinity; the default allows all online CPUs.
 Thread* create(Function function, void* context, x86::CpuId cpu = automatic_cpu);
@@ -61,6 +62,11 @@ void notify(Thread& thread); // IRQ-safe reschedule kick; caller owns its lifeti
 // CPU-local deferred workers reject affinity changes. Other driver/background
 // threads use the ordinary affinity rules. Callers must own a live reference.
 bool set_affinity(Thread& thread, CpuMask mask);
+bool set_affinity(Thread& thread, const x86::CpuBitmap& mask);
+void requested_affinity(Thread& thread, x86::CpuBitmap& snapshot);
+/// Initialize a private suspended task before publication. Snapshot the creator's requested
+/// placement under its lock, including during a temporary BSP override.
+bool inherit_affinity(Thread& child, Thread* creator, const x86::CpuBitmap& ceiling);
 // Caller owns the thread lifetime. Sleepable context, no locks held. The slow
 // path pins placement only while the target is running, then samples via RPC.
 bool usage_times(Thread&, account::Usage&, bool force_rpc = false);
@@ -127,6 +133,7 @@ bool sleep_until(uint64_t deadline);
 bool finished(const Thread& thread);
 // Success immediately invalidates the pointer, including object metadata.
 bool reap(Thread& thread);
+bool prepare_secondary_schedulers(size_t count); // BSP, before constructing AP tasks.
 void prepare_cpu_shadows(x86::CpuLocal& cpu); // BSP, before AP startup.
 void initialize_local();
 void initialize_domains(); // BSP after immutable topology publication, before persistent workers.

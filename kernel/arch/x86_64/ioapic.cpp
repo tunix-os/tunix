@@ -15,13 +15,14 @@ struct Controller {
     uint32_t base, count;
 };
 
-Controller controllers[acpi::Platform::max_io_apics];
+Controller* controllers;
 size_t controller_count;
 
 // The I/O APIC uses a selector/data register window. Serialize the pair so
 // one CPU cannot redirect another's register access between the two writes.
 SpinLock window_lock;
-Route routes[64];
+Route* routes;
+size_t route_capacity;
 size_t route_count;
 Remap remap;
 void* remap_context;
@@ -113,16 +114,24 @@ void entry(x86::InterruptFrame& frame) {
 // with remote IRR set is still in service and cannot be safely retargeted.
 bool program(Route& route, uint32_t destination, bool enabled) {
     auto* c = controller(route.gsi);
-    if (!c || destination > 255)
-        return false; // Current destination bank uses eight-bit APIC IDs.
+    if (!c || (!remap && destination > 255))
+        return false; // Compatibility-format redirection has an eight-bit destination.
     route.prepared = false;
+    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
+    if (remap) {
+        // A mutable IRTE takes effect before the redirection entry is committed.
+        // Recheck quiescence before publishing the replacement destination.
+        LockedIrq guard(window_lock);
+        const auto old = read(*c, reg);
+        if ((old & ((1u << 16) | (1u << 14))) != (1u << 16))
+            return false;
+    }
     PreparedRoute prepared;
     if (remap && !remap(remap_context, c - controllers, route.gsi.value - c->base, destination, route.vector,
                         route.level, prepared)) {
         return false;
     }
     LockedIrq guard(window_lock);
-    const auto reg = 0x10 + 2 * (route.gsi.value - c->base);
     const auto old = read(*c, reg);
     write(*c, reg, old | (1u << 16));
     if (old & (1u << 14))
@@ -179,12 +188,20 @@ bool remapping_quiescent() {
     return true;
 }
 
-bool install_remapper(Remap formatter, void* context, bool sleepable) {
+bool valid_gsi(acpi::Gsi gsi) {
+    return controller(gsi) != nullptr;
+}
+
+unsigned controller_pins(size_t index) {
+    return index < controller_count ? controllers[index].count : 0;
+}
+
+bool install_remapper(Remap formatter, void* context, bool directed_eoi) {
     x86::IrqGuard guard;
     if (!formatter || !remapping_quiescent()) {
         return false;
     }
-    if (sleepable) {
+    if (directed_eoi) {
         // AMD's table index differs from the delivered vector. Directed EOI
         // avoids clearing another pin whose index matches that vector.
         for (size_t i = 0; i < controller_count; ++i)
@@ -209,7 +226,7 @@ bool install_remapper(Remap formatter, void* context, bool sleepable) {
     }
     remap_context = context;
     remap = formatter;
-    remap_sleepable = sleepable;
+    remap_sleepable = true;
     return true;
 }
 
@@ -315,6 +332,12 @@ bool retire_message(Message& message) {
 
 bool initialize() {
     const auto& platform = acpi::platform();
+    if (controllers || !platform.io_apic_count)
+        return false;
+    controllers = static_cast<Controller*>(memory::allocate_zeroed(platform.io_apic_count,
+                                                                   sizeof(Controller)));
+    if (!controllers)
+        return false;
     for (size_t i = 0; i < platform.io_apic_count; ++i) {
         const auto& source = platform.io_apics[i];
         const auto mapping = memory::map_device({source.address}, 1);
@@ -344,6 +367,7 @@ bool initialize() {
              source.address, uint64_t(c.base), uint64_t(c.count), uint64_t(source.id));
         for (uint32_t pin = 0; pin < c.count; ++pin)
             write(c, 0x10 + pin * 2, 1u << 16);
+        route_capacity += c.count;
         ++controller_count;
     }
     // Global NMI sources are reserved; ordinary route allocation excludes them.
@@ -360,7 +384,18 @@ bool initialize() {
               0x400 | ((n.flags & 3) == 3 ? 1u << 13 : 0) |
                   (((n.flags >> 2) & 3) == 3 ? 1u << 15 : 0));
     }
-    return controller_count != 0;
+    // A GSI has one stable Route, including while its vector is being moved.
+    routes = static_cast<Route*>(memory::allocate_zeroed(route_capacity, sizeof(Route)));
+    return routes != nullptr;
+}
+
+// Published I/O APIC routes and their EOI tombstones have boot lifetime.
+// The target CPU's architectural vector table already records every reservation.
+static uint8_t reserved_vector(const x86::CpuLocal& cpu, const Route& route) {
+    for (unsigned vector = 0x30; vector < 0xe0; ++vector)
+        if (cpu.handlers[vector] == entry && cpu.irq_routes[vector] == &route)
+            return vector;
+    return 0;
 }
 
 Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* context) {
@@ -368,17 +403,18 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
     if (!guard)
         return nullptr;
     auto& cpu = x86::current_cpu();
-    if (cpu.id.value || !handler || !controller(gsi) || route_count == 64 ||
-        cpu.apic_id.value > 255)
+    if (cpu.id.value || !handler || !controller(gsi) ||
+        (!remap && cpu.apic_id.value > 255))
         return nullptr;
     for (size_t i = 0; i < route_count; ++i)
         if (routes[i].gsi.value == gsi.value) {
             auto& route = routes[i];
-            if (route.handler || route.enabled || !route.vectors[0])
+            const auto reserved = reserved_vector(cpu, route);
+            if (route.handler || route.enabled || !reserved)
                 return nullptr;
             Changing transaction(route);
             route.cpu = {0};
-            route.vector = route.vectors[0];
+            route.vector = reserved;
             route.level = level;
             route.low = low;
             route.handler = handler;
@@ -398,7 +434,7 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
     for (vector = 0x30; vector < 0xe0; ++vector)
         if (!cpu.vector_used[vector] && !cpu.handlers[vector])
             break;
-    if (vector == 0xe0)
+    if (vector == 0xe0 || route_count == route_capacity)
         return nullptr;
     auto& route = routes[route_count];
     route = {gsi, cpu.id, uint8_t(vector), level, low, false, handler, context, 0};
@@ -407,7 +443,6 @@ Route* create(acpi::Gsi gsi, bool level, bool low, Handler handler, void* contex
     cpu.vector_used[vector] = true;
     cpu.irq_routes[vector] = &route;
     cpu.handlers[vector] = entry;
-    route.vectors[cpu.id.value] = vector;
     ++route_count;
     if (!program(route, cpu.apic_id.value, false)) {
         route.handler = nullptr;
@@ -471,7 +506,7 @@ bool migrate(Route& route, x86::CpuId target) {
     if (!exclusion)
         return false;
     if (x86::current_cpu().id.value || target.value >= smp::online_count() ||
-        x86::cpu_at(target).apic_id.value > 255 || !mask(route))
+        (!remap && x86::cpu_at(target).apic_id.value > 255) || !mask(route))
         return false;
     if (target.value == route.cpu.value)
         return true;
@@ -501,7 +536,7 @@ bool migrate(Route& route, x86::CpuId target) {
             [](void* p) {
                 auto& change = *static_cast<Change*>(p);
                 auto& cpu = x86::current_cpu();
-                const auto reserved = change.route->vectors[cpu.id.value];
+                const auto reserved = reserved_vector(cpu, *change.route);
                 if (reserved) {
                     if (apic::pending(reserved))
                         return;
@@ -515,7 +550,6 @@ bool migrate(Route& route, x86::CpuId target) {
                         cpu.vector_used[v] = true;
                         cpu.irq_routes[v] = change.route;
                         cpu.handlers[v] = entry;
-                        change.route->vectors[cpu.id.value] = v;
                         change.vector = v;
                         change.ok = true;
                         break;

@@ -31,12 +31,12 @@ bool inspect(device::ControllerReader io, Capability& output) {
     c.extended = (capability >> 16) * 4;
     c.doorbells = doors & ~3u;
     c.runtime = runtime & ~31u;
-    // Support the reviewed xHCI 1.0–1.2 register layout. All arithmetic is
-    // bounded before an adapter can form an MMIO pointer from these offsets.
+    // Require the xHCI 1.0 baseline and validate each register span before
+    // forming MMIO pointers. Later revisions can implement the same layout.
     const auto op_bytes = 0x400u + c.ports * 16u;
     const auto rt_bytes = 0x20u + c.interrupters * 32u;
     const auto db_bytes = (c.slots + 1u) * 4u;
-    if (c.version < 0x100 || c.version > 0x120 || c.operation < 0x20 || (c.operation & 3) ||
+    if (c.version < 0x100 || c.operation < 0x20 || (c.operation & 3) ||
         !c.slots || !c.ports || !c.interrupters || !within(c.operation, op_bytes, io.bytes) ||
         c.runtime < c.operation || !within(c.runtime, rt_bytes, io.bytes) ||
         c.doorbells < c.operation || !within(c.doorbells, db_bytes, io.bytes) ||

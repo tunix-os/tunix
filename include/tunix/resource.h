@@ -13,6 +13,7 @@ enum tunix_resource {
     TU_RLIMIT_NOFILE = 7,
     TU_RLIMIT_MEMLOCK = 8,
     TU_RLIMIT_SIGPENDING = 11,
+    TU_RLIMIT_MSGQUEUE = 12, ///< POSIX queue reservation bytes charged to the real UID.
     TU_RLIMIT_THREADS = 64,
     TU_RLIMIT_TASK_BYTES = 65,
     TU_RLIMIT_UID_TASK_BYTES = 66

@@ -10,16 +10,14 @@ const char* error_name(Error error) {
     switch (error) {
     case Error::none:
         return "none";
-    case Error::too_large:
-        return "file exceeds 16 KiB";
+    case Error::memory:
+        return "out of memory";
     case Error::syntax:
         return "invalid syntax";
     case Error::unsupported:
         return "unsupported directive or method";
     case Error::duplicate:
         return "duplicate declaration";
-    case Error::capacity:
-        return "configuration quota exceeded";
     case Error::address:
         return "invalid address or prefix";
     case Error::incomplete:
@@ -68,24 +66,14 @@ int network_config_main(int argc, char** argv) {
         fputs("ifquery: --json and --list are mutually exclusive\n", stderr);
         return 2;
     }
-    FILE* file = fopen(path, "r");
-    if (!file) {
-        perror("ifquery: open");
-        return 1;
-    }
-    char input[16385];
-    const auto bytes = fread(input, 1, sizeof(input), file);
-    const bool failed = ferror(file);
-    fclose(file);
-    if (failed) {
-        fputs("ifquery: configuration read failed\n", stderr);
-        return 1;
-    }
-    Interfaces configuration{};
-    Diagnostic diagnostic{};
-    if (!parse_interfaces(input, bytes, configuration, diagnostic)) {
-        fprintf(stderr, "ifquery: %s:%zu: %s\n", path, diagnostic.line,
-                error_name(diagnostic.error));
+    Interfaces configuration;
+    Diagnostic diagnostic;
+    if (!read_interfaces(path, configuration, diagnostic)) {
+        if (diagnostic.error == Error::none)
+            perror(path);
+        else
+            fprintf(stderr, "ifquery: %s:%zu: %s\n", path, diagnostic.line,
+                    error_name(diagnostic.error));
         return 1;
     }
     if (selected) {
@@ -116,7 +104,7 @@ int network_config_main(int argc, char** argv) {
             printf("%s{\"name\":\"%s\",\"family\":\"%s\",\"auto\":%s,\"method\":\"%s\",\"addresses\":[",
                    first ? "" : ",", entry.name, entry.ipv6 ? "inet6" : "inet", entry.automatic ? "true" : "false",
                    entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : entry.autoconf6 ? "auto" : entry.information6 ? "dhcp-info" : "static");
-            for (unsigned n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
+            for (size_t n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
                 printf("%s\"", n ? "," : "");
                 if (entry.ipv6) address(entry.addresses6[n].address);
                 else address(entry.addresses[n].address);
@@ -136,7 +124,7 @@ int network_config_main(int argc, char** argv) {
             printf("iface %s %s %s\n", entry.name, entry.ipv6 ? "inet6" : "inet",
                    entry.loopback ? "loopback" : entry.dhcp ? "dhcp" : entry.autoconf6 ? "auto" : entry.information6 ? "dhcp-info" : "static");
             if (!entry.loopback) {
-                for (unsigned n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
+                for (size_t n = 0; n < (entry.ipv6 ? entry.address6_count : entry.address_count); ++n) {
                     printf("    address ");
                     if (entry.ipv6) address(entry.addresses6[n].address); else address(entry.addresses[n].address);
                     printf("/%u\n", entry.ipv6 ? entry.addresses6[n].prefix : entry.addresses[n].prefix);

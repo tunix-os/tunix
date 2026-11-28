@@ -31,14 +31,16 @@ bool read(void*, Address a, uint16_t offset, unsigned, uint32_t& value) {
 
 void setup() {
     discovery = {};
+    assert(discovery.roots.ensure(1));
     discovery.state = DiscoveryState::complete;
     discovery.count = 1;
     discovery.roots[0] = {{0, 0, 8}, DiscoveryState::complete, {}, {}, 0, 0, 5, 2};
+    assert(discovery.inventory.functions.ensure(5));
     discovery.inventory.count = 5;
     for (unsigned i = 0; i < 5; ++i) {
         auto& f = discovery.inventory.functions[i];
         f.address = {0, uint8_t(i ? 1 : 0), uint8_t(i < 3 ? 0 : i - 2), uint8_t(i == 2)};
-        f.parent = i ? 0 : UINT16_MAX;
+        f.parent = i ? 0 : SIZE_MAX;
         f.capabilities[pcie] = 0x40;
     }
     auto& bridge = discovery.inventory.functions[0];

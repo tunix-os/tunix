@@ -121,7 +121,7 @@ void Pool::self_test() {
                   state.server->live_service_mappings == 3);
             // Retirement must use prepaid storage, including uncertain detach.
             user::test_vm_allocations(0, 0);
-            const auto identity = pool.bindings_[0].identity;
+            const auto identity = binding(pool.identities_.lower_bound(0))->identity;
             check(pool.release(*process, UINT64_MAX) == -TU_ENOENT);
             check(pool.release(*process, identity) == 0);
             check(pool.release(*process, identity) == -TU_ENOENT);
@@ -141,9 +141,8 @@ void Pool::self_test() {
               state.server->service_reservations == server_regions &&
               state.server->service_bytes == (server_regions ? retained_bytes : 0) &&
               state.server->regions.count() == server_regions);
-        for (const auto& binding : pool.bindings_)
-            check(!binding.client && !binding.server && !binding.file && !binding.physical &&
-                  !binding.control && !binding.charged);
+        check(!pool.identities_.count() && !pool.descriptors_.count() &&
+              !pool.by_provider_.count() && !pool.admitting_groups_.count());
         vfs::put(file);
         vfs::release(process->files);
         user::release_space(*process->space);

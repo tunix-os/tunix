@@ -5,8 +5,8 @@ process-bound socket context. It loads optional `/etc/network/network-srv.conf`
 tuning and [static DNS policy](network-dns.md), then applies
 `/etc/network/interfaces` with `ifup -a` before launching the shell. Children
 inherit socket use. Configuration authority requires a separate grant.
-Without NICs the service provides loopback. The initial provider admits up to
-two NICs. Init delegates its one optional NIC. Live interface configuration
+Without NICs the service provides loopback. Init queries the boot-admitted NIC
+count, starts the signed drivers and passes the ready scopes as one vector. Live interface configuration
 supports static and DHCPv4 address policy, plus independent
 [IPv6 SLAAC/static/DHCPv6 policy](network-ipv6.md).
 
@@ -121,10 +121,10 @@ iface en525400123456 inet static
 ```
 
 `address` accepts a CIDR prefix or a following `netmask`. Repeated addresses preserve
-primary/secondary ordering. The parser validates the entire file before applying
-anything: at most 16 KiB, 16 named stanzas and eight addresses per interface in the
-current internal profile. Shell hooks, includes and unsupported directives fail.
-These implementation quotas are not public address-array ABI sizes.
+primary/secondary ordering. The parser grows its file buffer and stanza storage
+as it reads and validates the full policy before applying changes. IPv4 and IPv6
+address lists grow with the file. The installed tools submit atomic replacements
+as sealed record vectors. Live inspection is paged. Shell hooks, includes and unsupported directives fail.
 
 - `ifquery [--interfaces FILE] [--list|--json] [--auto] [NAME]` inspects persistent policy.
 - `ifup|ifdown [--interfaces FILE] NAME|-a` applies selected or automatic stanzas in
@@ -154,12 +154,39 @@ rights. READ is required for queries; mutation also requires WRITE and the origi
 configure grant. These are capability checks, not repeated UID checks. Dead-provider
 handles fail and cannot reconnect to a replacement service.
 
-SNAPSHOT returns links, addresses and routes at one nonrecycled configuration generation.
-REPLACE supplies the complete proposed record set and that exact generation; stale
-requests return EAGAIN without changes. Immutable attachment/MAC/name/MTU fields,
-reserved bytes, routes, duplicates and bounds are validated before owner coordination.
-The initial envelope holds 64 records and replacement must fit one envelope; excess
-capacity fails without partial publication. This transport bound is not an address quota.
+SNAPSHOT returns links, addresses and routes in pages identified by one
+nonrecycled configuration generation. Resume with the returned cursor and
+generation until the cursor is zero. Counters are sampled on each page.
+CONFIG_DUMP pages the static IPv4 records at the same generation. The tools
+pass that exact generation to `tunix_network_replace_vector`. A vector replaces
+the full static IPv4 policy or one IPv6 link's manual set and DHCP mode. Stale
+generations and attachment stamps return EAGAIN. The IPv4 validator checks
+immutable link properties, reserved fields and route relationships before
+owner coordination. The existing inline REPLACE and CONFIG_SNAPSHOT calls
+remain available for one-page clients.
+
+The vector backing is a nonresizable Tunix shared object with a write seal.
+The kernel checks management and mapping rights, then maps the required
+prefix read-only into the exact provider's address space. It prefaults the
+pages before delivering the request. The provider borrows the mapping only
+until it replies. The kernel drops a completed request's mapping. If the
+provider times out, the broker retires that incarnation and the mapping may
+remain until its address space exits. No application pointer crosses into the
+provider. Vector size uses the existing shared-memory resource budgets
+(16 MiB per real UID and 64 MiB system-wide).
+
+Live interface, address and route storage and DHCP lease composition grow
+independently. Route readers share immutable snapshots. Configuration
+preparation funds stable per-source fragment ID history before publication.
+
+Controlled network launch accepts the original inline request or a version 2
+descriptor vector. The kernel copies the vector, validates each supervisor
+scope and rejects duplicate PCI device identities before publishing the child.
+The child receives contiguous, mandatory close-on-exec descriptors starting at
+FD 6. The service allocates per-interface state from that count and sizes
+workers using the requested socket owners and negotiated NIC queue groups.
+Interfaces beyond the combined shared-wait word budget use socket readiness
+hints. The management envelope and protocol resource budgets still apply.
 
 Owners pause only at callback boundaries. The dispatcher checks bound UDP/TCP sockets
 and pending TCP handshakes: disabling their local address or moving it to another

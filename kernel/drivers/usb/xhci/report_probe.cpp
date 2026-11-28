@@ -10,16 +10,13 @@ bool report_probe(Controller& c, Controller::Device& d, const Configuration& con
     const EndpointDescription* endpoint = nullptr;
     for (unsigned i = 0; i < config.alternate_count; ++i) {
         const auto& a = config.alternates[i];
-        if (a.alternate || a.device_class != 3 || a.subclass != 1 || a.protocol != 1)
+        if (!supported_hid(a) || a.subclass != 1 || a.protocol != 1)
             continue;
-        for (unsigned e = 0; e < a.endpoint_count; ++e) {
-            const auto& candidate = a.endpoints[e];
-            if ((candidate.address & 128) && (candidate.attributes & 3) == 3) {
-                if (keyboard)
-                    return false;
-                keyboard = &a;
-                endpoint = &candidate;
-            }
+        // This diagnostic samples one pipe before Disable Slot. A composite
+        // device can expose more boot keyboards; runtime enrolls each interface.
+        if ((endpoint = a.interrupt_endpoint(true))) {
+            keyboard = &a;
+            break;
         }
     }
     if (!keyboard)

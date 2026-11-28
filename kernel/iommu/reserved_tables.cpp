@@ -10,7 +10,7 @@ TablePage* ReservedTables::find(uint64_t physical) {
 
 TablePage* ReservedTables::allocate(TableAllocator allocator, const ReservedMemory* ranges,
                                     size_t ranges_count, uint64_t limit) {
-    if (count_ == capacity)
+    if (count_ == pages_.size)
         return nullptr;
     TablePage page;
     if (!allocator.allocate(allocator.context, page))
@@ -38,21 +38,27 @@ bool ReservedTables::build(TableAllocator allocator, const ReservedMemory* range
     if (attempted_)
         return false;
     attempted_ = true;
-    if (!allocator.allocate || !ranges || !count || count > 8 || (levels != 3 && levels != 4))
+    if (!allocator.allocate || !ranges || !count || (levels != 3 && levels != 4))
         return false;
-    // Initial physical provider needs only low stolen memory. Bound total
-    // backing and fragmentation; do not round ranges out to large-page edges.
-    uint64_t total = 0;
+    // The handoff provider established requester ownership and selected these
+    // exact firmware ranges. Count distinct table prefixes at each level so
+    // disjoint ranges sharing a parent only fund that parent once.
+    const auto limit = 1ull << (12 + 9 * levels);
+    size_t tables = 1;
     for (size_t i = 0; i < count; ++i) {
         const auto& r = ranges[i];
-        if (r.begin < 0x100000 || r.begin >= r.end || r.end > (1ull << 32) || (r.begin & 4095) ||
+        if (r.begin < 0x100000 || r.begin >= r.end || r.end > limit || (r.begin & 4095) ||
             (r.end & 4095) || (i && ranges[i - 1].end > r.begin))
             return false;
-        total += r.end - r.begin;
-        if (total > (128ull << 20))
-            return false;
+        for (unsigned level = 1; level < levels; ++level) {
+            const unsigned shift = 12 + 9 * level;
+            const auto first = r.begin >> shift, last = (r.end - 1) >> shift;
+            const bool shared = i && ((ranges[i - 1].end - 1) >> shift) == first;
+            tables += last - first + (shared ? 0 : 1);
+        }
     }
-    const auto limit = 1ull << (12 + 9 * levels);
+    if (!pages_.allocate(tables))
+        return false;
     auto* root = allocate(allocator, ranges, count, limit);
     if (!root)
         return false;

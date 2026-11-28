@@ -1,8 +1,11 @@
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdio.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* text) {
@@ -12,6 +15,91 @@ void check(bool ok, const char* text) {
         write(2, "\n", 1);
         _exit(90);
     }
+}
+
+void discovery_growth() {
+    int scopes[80];
+    for (auto& fd : scopes) {
+        fd = tunix_service_scope(O_CLOEXEC);
+        check(fd >= 0, "scope beyond former count limits");
+    }
+    const int scope = scopes[0];
+
+    int listeners[96];
+    for (unsigned i = 0; i < sizeof(listeners) / sizeof(*listeners); ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "endpoint-%u", i);
+        listeners[i] = tunix_service_listen(scope, name, SOCK_SEQPACKET, 1);
+        check(listeners[i] >= 0, "listener beyond former count limits");
+    }
+    const int last = tunix_service_connect(scope, "endpoint-95", SOCK_NONBLOCK);
+    const int peer = tunix_service_accept(listeners[95], 0);
+    check(last >= 0 && peer >= 0, "lookup high-index listener");
+    close(peer);
+    close(last);
+
+    // Use the Linux single-component name limit and exercise removal and reuse.
+    char name[257];
+    memset(name, 'x', sizeof(name));
+    name[256] = 0;
+    check(tunix_service_listen(scope, name, SOCK_SEQPACKET, 1) == -1 &&
+              errno == ENAMETOOLONG, "oversized service name refused");
+    name[255] = 0;
+
+    tunix_sysctl_request limit{};
+    limit.version = TUNIX_SYSCTL_VERSION;
+    limit.bytes = sizeof(limit);
+    limit.operation = TU_SYSCTL_READ;
+    strcpy(limit.name, "net.core.somaxconn");
+    check(!tunix_sysctl(&limit) && limit.value == 4096, "read Linux backlog default");
+    const auto saved = limit.value;
+    constexpr unsigned backlog = 48;
+    limit.operation = TU_SYSCTL_WRITE;
+    limit.flags = 0;
+    limit.value = backlog;
+    check(!tunix_sysctl(&limit), "set backlog ceiling");
+    const int listener = tunix_service_listen(scope, name, SOCK_SEQPACKET | SOCK_NONBLOCK,
+                                               backlog + 1);
+    check(listener >= 0, "post large FIFO under long service name");
+    limit.flags = 0;
+    limit.value = saved;
+    check(!tunix_sysctl(&limit), "restore backlog ceiling");
+    int queued[backlog];
+    for (unsigned i = 0; i < backlog; ++i) {
+        queued[i] = tunix_service_connect(scope, name, SOCK_NONBLOCK);
+        const uint8_t byte = uint8_t(i);
+        check(queued[i] >= 0 && send(queued[i], &byte, 1, 0) == 1, "queue service peer");
+    }
+    check(tunix_service_connect(scope, name, SOCK_NONBLOCK) == -1 && errno == EAGAIN,
+          "full listener follows captured backlog limit");
+    rlimit saved_files;
+    check(!getrlimit(RLIMIT_NOFILE, &saved_files), "get descriptors for failed accept test");
+    const rlimit no_new_files{0, saved_files.rlim_max};
+    check(!setrlimit(RLIMIT_NOFILE, &no_new_files), "refuse new descriptors during accept");
+    check(tunix_service_accept(listener, SOCK_NONBLOCK) == -1 && errno == EMFILE,
+          "accept without a descriptor leaves the head queued");
+    check(!setrlimit(RLIMIT_NOFILE, &saved_files), "restore descriptor limit");
+    for (unsigned i = 0; i < backlog / 2; ++i) {
+        const int accepted = tunix_service_accept(listener, SOCK_NONBLOCK);
+        uint8_t byte;
+        check(accepted >= 0 && recv(accepted, &byte, 1, 0) == 1 && byte == i,
+              "large listener preserves arrival order");
+        close(accepted);
+        close(queued[i]);
+    }
+    close(listener);
+    for (unsigned i = backlog / 2; i < backlog; ++i) {
+        uint8_t byte;
+        check(recv(queued[i], &byte, 1, 0) == 0, "close retires large pending queue");
+        close(queued[i]);
+    }
+    const int reused = tunix_service_listen(scope, name, SOCK_SEQPACKET, 1);
+    check(reused >= 0, "reuse long name");
+    close(reused);
+    for (auto fd : listeners)
+        close(fd);
+    for (auto fd : scopes)
+        close(fd);
 }
 
 struct Request {
@@ -185,14 +273,7 @@ extern "C" void service_tests() {
     check(recv(resumed.connection, &byte, 1, 0) == 0, "replacement retirement");
     close(resumed.connection);
     close(scope);
-    int scopes[4];
-    for (auto& fd : scopes) {
-        fd = tunix_service_scope(0);
-        check(fd >= 0, "scope quota reclamation");
-    }
-    check(tunix_service_scope(0) == -1 && errno == ENFILE, "scope quota bound");
-    for (auto fd : scopes)
-        close(fd);
+    discovery_growth();
     const char done[] = "userspace: scoped services/recovery passed\n";
     write(1, done, sizeof(done) - 1);
 }

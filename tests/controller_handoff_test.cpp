@@ -5,9 +5,9 @@
 using namespace kernel::device;
 
 struct Fixture {
-    uint32_t words[1024]{};
+    uint32_t words[(0x100 + 32 * 0x80) / 4]{};
     std::vector<unsigned> writes;
-    uint64_t time = 0;
+    uint64_t time = 0, tick = 100000;
     unsigned calls = 0, fail_read = 0, fail_write = 0;
     bool nvme = true, stuck = false, frozen = false, bios_stuck = false;
 
@@ -16,7 +16,10 @@ struct Fixture {
         assert(at < sizeof(f.words) && !(at & 3));
         if (++f.calls == f.fail_read)
             return false;
-        value = f.words[at / 4];
+        if (f.nvme && at == 0x1c && f.tick == 1 && f.time < 110000)
+            value = 1; // Controller still processing a normal shutdown.
+        else
+            value = f.words[at / 4];
         return true;
     }
 
@@ -43,7 +46,7 @@ struct Fixture {
     static void pause(void* p) {
         auto& f = *static_cast<Fixture*>(p);
         if (!f.frozen)
-            f.time += 100000;
+            f.time += f.tick;
     }
 
     ControllerControl io() {
@@ -146,7 +149,65 @@ void test_hpet() {
     assert(!stop_hpet_interrupts(io, short_out) && !short_map.writes);
 }
 
+static void test_ahci() {
+    Fixture f;
+    f.nvme = false;
+    f.words[1] = 0x80000002;
+    f.words[3] = 1;
+    f.words[0x118 / 4] = 0x11;
+    ControllerStop stopped;
+    assert(stop_ahci(f.io(), stopped) && stopped.state == StopState::stopped);
+    assert(f.words[1] == 0x80000000 && !f.words[0x118 / 4]);
+    assert((f.writes == std::vector<unsigned>{4, 0x114, 0x118, 0x118}));
+
+    Fixture busy = f;
+    busy.words[0x138 / 4] = 1;
+    ControllerStop retained;
+    assert(!stop_ahci(busy.io(), retained) && retained.state == StopState::retained &&
+           retained.error == StopError::timeout);
+
+    Fixture full = f;
+    full.words[3] = UINT32_MAX;
+    full.writes.clear();
+    full.words[0x134 / 4] = UINT32_MAX;
+    full.words[0x138 / 4] = UINT32_MAX;
+    auto full_io = full.io();
+    full_io.pause = [](void* p) {
+        Fixture::pause(p);
+        auto& f = *static_cast<Fixture*>(p);
+        f.words[(f.time == f.tick ? 0x138 : 0x134) / 4] = 0;
+    };
+    ControllerStop all_ports;
+    assert(stop_ahci(full_io, all_ports) && full.time == 2 * full.tick);
+    assert(full.writes.size() == 1 + 3 * 32 && full.writes.back() == 0x1098);
+
+    full.words[1] = UINT32_MAX;
+    full.writes.clear();
+    ControllerStop missing;
+    assert(!stop_ahci(full.io(), missing) && full.writes.empty());
+
+    Fixture short_bar = f;
+    short_bar.words[3] = 1u << 6; // Port six lies beyond the chipset's 1-KiB BAR.
+    ControllerStop refused;
+    auto io = short_bar.io();
+    io.registers.bytes = 1024;
+    assert(!stop_ahci(io, refused) && !refused.published);
+
+    Fixture bios = f;
+    bios.words[9] = 1;
+    bios.words[10] = 0x11;
+    ControllerStop ownership;
+    assert(!stop_ahci(bios.io(), ownership) && ownership.error == StopError::timeout);
+    assert(bios.writes.back() == 0x28);
+}
+
 int main() {
+    Fixture fast_poll;
+    fast_poll.words[2] = 0x30000;
+    fast_poll.tick = 1;
+    ControllerStop normal;
+    assert(stop_nvme(fast_poll.io(), normal) && fast_poll.time == 110000);
+    test_ahci();
     test_hpet();
     for (bool nvme : {true, false}) {
         Fixture good;
@@ -186,28 +247,23 @@ int main() {
                    r.state == StopState::retained);
         }
     }
+    Fixture chain;
+    chain.xhci();
+    chain.words[0] = (0x130u << 16) | (chain.words[0] & 255);
+    chain.words[4] = 128u << 16;
+    for (unsigned i = 128; i < 512; ++i)
+        chain.words[i] = 0x1fe;
+    XhciState inventory{};
+    assert(inspect_xhci(chain.io().registers, inventory) && inventory.legacy == 0x800);
+
     Fixture released;
     released.xhci();
     released.words[0x800 / 4] = 1;
     released.words[0x804 / 4] = 0;
     released.words[0x40 / 4] = 8;
     released.words[0x44 / 4] = 0x11;
-    for (const auto& [offset, bit] : {std::pair{0x40, 1u}, {0x800, 1u << 16},
-                                     {0x804, 1u << 13}, {0x44, 1u << 11}}) {
-        auto f = released;
-        f.words[offset / 4] |= bit;
-        ControllerStop r;
-        assert(!claim_halted_xhci(f.io(), r) && f.writes.empty());
-    }
-    for (unsigned n : {1u, 2u}) {
-        auto f = released;
-        f.fail_write = n;
-        ControllerStop r;
-        assert(!claim_halted_xhci(f.io(), r) && r.state == StopState::retained);
-    }
     ControllerStop owned;
-    assert(claim_halted_xhci(released.io(), owned) && owned.state == StopState::stopped);
-    assert((released.writes == std::vector<unsigned>{0x800, 0x40}));
+    assert(stop_xhci(released.io(), owned) && owned.state == StopState::stopped);
     assert(released.words[0x800 / 4] == ((1u << 24) | 1) && released.words[0x40 / 4] == 0);
     Fixture bios;
     bios.xhci();

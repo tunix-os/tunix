@@ -31,18 +31,25 @@ def copy_range(source, target, first, offset, size):
         f'seek={offset}', f'count={size}', 'conv=notrunc,sparse', 'status=none')
 
 
-def make_stick(esp, root, stick):
+def make_stick(esp, root, stick, sector):
     first = root_image.FIRST
     esp_bytes = esp.stat().st_size - first
     root_bytes = root.stat().st_size - first
+    if sector != 512:
+        # The separate firmware LUN provides the 512-byte-sector ESP.
+        esp_bytes = 0
     root_offset = first + esp_bytes
     root_end = root_offset + root_bytes
     with stick.open('wb') as image:
         image.truncate(root_end + first)
-    run('sgdisk', '-o', '-n', f'1:{first // 512}:{root_offset // 512 - 1}', '-t', '1:ef00',
-        '-n', f'2:{root_offset // 512}:{root_end // 512 - 1}', '-t', '2:8300',
-        '-u', f'2:{PARTUUID}', stick)
-    copy_range(esp, stick, first, first, esp_bytes)
+    layout = 'label: gpt\nunit: sectors\n'
+    if esp_bytes:
+        layout += f'1 : start={first // sector}, size={esp_bytes // sector}, type=U\n'
+    layout += f'2 : start={root_offset // sector}, size={root_bytes // sector}, type=L, uuid={PARTUUID}\n'
+    subprocess.run(['sfdisk', '--sector-size', str(sector), str(stick)], input=layout,
+                   text=True, stdout=subprocess.DEVNULL, check=True)
+    if esp_bytes:
+        copy_range(esp, stick, first, first, esp_bytes)
     copy_range(root, stick, first, root_offset, root_bytes)
     return root_offset, root_bytes
 
@@ -64,6 +71,16 @@ def boot(args, work, stick, number, check, peer=None):
                '-drive', f'file={stick},format=raw,if=none,id=stick',
                '-device', 'usb-storage,id=stickusb,bus=usb.0,port=1,drive=stick,bootindex=1',
                *iommu_flags(args.vendor), *uefi.flags(args, work)]
+    if args.high_speed:
+        # Load GRUB from the EFI image on LUN 0 and mount the root on LUN 1.
+        # A successful persistence check proves reads, writes
+        # and flushes continue addressing that LUN after initial discovery.
+        at = command.index('usb-storage,id=stickusb,bus=usb.0,port=1,drive=stick,bootindex=1')
+        command[at:at + 1] = ['usb-bot,id=stickusb,bus=usb.0,port=1',
+                              '-drive', f'file={args.disk},format=raw,if=none,id=efi,readonly=on',
+                              '-device', 'scsi-hd,bus=stickusb.0,scsi-id=0,lun=0,drive=efi,bootindex=1',
+                              '-device', f'scsi-hd,bus=stickusb.0,scsi-id=0,lun=1,drive=stick,'
+                                         f'logical_block_size={args.root_sector},physical_block_size={args.root_sector}']
     if peer:
         command += ['-object', 'throttle-group,id=peerlimit,x-bps-read=4194304',
                     '-blockdev', f'driver=file,filename={peer},node-name=peerfile,read-only=on',
@@ -102,7 +119,7 @@ def boot(args, work, stick, number, check, peer=None):
             wait_for('disk-root: disk executable, devfs, recovery and persistent write passed')
             wait_for('tunix$ ')
             speed = 3 if args.high_speed else 4
-            if f'writable=1 speed={speed}' not in transcript():
+            if f'sector-bytes={args.root_sector} writable=1 speed={speed}' not in transcript():
                 raise RuntimeError(f'Unexpected USB speed or write protection. See {serial}.')
             def check_placement():
                 if affinity is not None:
@@ -139,11 +156,15 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--qemu', type=Path, default=LOCAL_QEMU)
     parser.add_argument('--vendor', choices=('amd', 'intel'), required=True)
+    parser.add_argument('--root-sector', type=int, choices=(512, 1024, 2048, 4096), default=512)
+    parser.add_argument('--peer-sector', type=int, choices=(512, 1024, 2048, 4096), default=4096)
     parser.add_argument('--high-speed', action='store_true')
     parser.add_argument('--vcpu-pins', type=cpu_list)
     parser.add_argument('--helper-cpus', type=cpu_list)
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.root_sector != 512 and not args.high_speed:
+        parser.error('non-512 root sectors require the split firmware/root LUN fixture (--high-speed)')
     if not args.uefi:
         parser.error('the removable stick fixture requires UEFI')
     if args.vcpu_pins or args.helper_cpus:
@@ -164,7 +185,7 @@ def main():
         root_image.create(root, args.programs, 'busybox', size_mb=512, login='autologin',
                           fixture_files=[(payload, 'var/usb-source')])
         stick = work / 'stick.img'
-        offset, size = make_stick(args.disk, root, stick)
+        offset, size = make_stick(args.disk, root, stick, args.root_sector)
 
         def stats(qmp):
             values = qmp.command('query-blockstats')
@@ -190,9 +211,10 @@ def main():
                 first = len(transcript())
                 qmp.command('device_add', {'driver': 'usb-storage', 'id': 'peerusb',
                                            'bus': 'usb.0', 'port': '2', 'drive': 'peer',
-                                           'logical_block_size': 4096, 'physical_block_size': 4096})
+                                           'logical_block_size': args.peer_sector,
+                                           'physical_block_size': args.peer_sector})
                 text = wait(f'usb-storage: unit={unit} ', first)
-                if 'sector-bytes=4096 writable=0' not in text[first:]:
+                if f'sector-bytes={args.peer_sector} writable=0' not in text[first:]:
                     raise RuntimeError('USB peer geometry or write protection differs')
 
             add(2)
@@ -254,11 +276,10 @@ def main():
 
         boot(args, work, stick, 1, write)
         if not args.high_speed:
-            # The peer uses 4 KiB logical sectors. Its MBR describes the same
-            # ext2 byte extent in those sectors.
+            # Express the same ext2 byte extent in the peer’s logical sectors.
             with root.open('r+b') as file:
                 file.seek(454)
-                file.write(struct.pack('<II', root_image.FIRST // 4096, size // 4096))
+                file.write(struct.pack('<II', root_image.FIRST // args.peer_sector, size // args.peer_sector))
         boot(args, work, stick, 2, read, None if args.high_speed else root)
         volume = work / 'volume'
         copy_range(stick, volume, offset, 0, size)

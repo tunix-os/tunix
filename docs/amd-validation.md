@@ -79,8 +79,8 @@ stays masked across migration, and a failed preparation cannot be unmasked.
 Stable reserved vectors retain EOI metadata after migration and retirement.
 Because the AMD table index differs from the delivered vector, activation requires
 LAPIC EOI-broadcast suppression and IOAPIC directed EOI support. Hardware lacking
-those capabilities is refused by this bounded backend. Intel retains its immutable
-IOAPIC destination/vector bank through the same preparation interface.
+those capabilities is refused by this bounded backend. Intel uses the same preparation interface with a stable IRTE per discovered
+I/O APIC pin and ordinary vector EOI.
 
 AMD fault interrupts use the architected XT event-control register, requiring
 XTSup. The intake worker rechecks event production after unmasking; an event

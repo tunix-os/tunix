@@ -171,6 +171,17 @@ void io_tables() {
     f.seal();
     assert(f.parse(p) == Error::none && p.io.ecam_count == 1);
     assert(p.io.ecam[0].base == 0xb0000000 && !p.io.dmar.length && !p.io.ivrs.length);
+    const auto one_segment = f.io;
+    f.io.resize(44 + 33 * 16);
+    put(f.io, 4, f.io.size());
+    for (size_t i = 0; i < 33; ++i) {
+        put(f.io, 44 + 16 * i, 0x100000000ull + (i << 20), 8);
+        put(f.io, 52 + 16 * i, i, 2);
+        f.io[55 + 16 * i] = 0;
+    }
+    f.seal();
+    assert(f.parse(p) == Error::none && p.io.ecam_count == 33 && p.io.ecam[32].segment == 32);
+    f.io = one_segment;
     put(f.root, 44, Fixture::io_address, 8);
     f.seal();
     assert(f.parse(p) == Error::duplicate && !p.io.ecam_count && !p.io.mcfg.length);
@@ -229,7 +240,7 @@ void bad_tables() {
     reject(f, Error::malformed);
     f = Fixture();
     put(f.madt, 4, 256 * 1024 + 1);
-    reject(f, Error::limit);
+    reject(f, Error::inaccessible);
     f = Fixture();
     f.madt[45] = 0;
     f.seal();
@@ -278,24 +289,49 @@ void bad_tables() {
     f.seal();
     reject(f, Error::missing_madt);
     f = Fixture();
-    for (unsigned i = 0; i < Platform::max_nmis; ++i)
+    for (unsigned i = 0; i < 65; ++i)
         f.add({4, 6, 1, 0, 0, 1});
     f.seal();
-    reject(f, Error::limit);
+    assert(f.parse(p) == Error::none && p.nmi_count > 64);
     f = Fixture();
-    for (unsigned i = 0; i < Platform::max_processors; ++i) {
+    for (unsigned i = 0; i < 257; ++i) {
         const auto offset = f.madt.size();
         f.add({9, 16, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0});
         put(f.madt, offset + 4, 0x1000 + i);
         put(f.madt, offset + 12, 0x2000 + i);
     }
     f.seal();
-    reject(f, Error::limit);
+    assert(f.parse(p) == Error::none && p.processor_count == 259);
+    f = Fixture();
+    for (unsigned i = 0; i < 33; ++i) {
+        const auto offset = f.madt.size();
+        f.add({1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        f.madt[offset + 2] = 10 + i;
+        put(f.madt, offset + 4, 0xfec01000 + 4096 * i);
+        put(f.madt, offset + 8, 64 + 24 * i);
+    }
+    f.seal();
+    assert(f.parse(p) == Error::none && p.io_apic_count == 34);
+    f = Fixture();
+    f.io = table("TEST", 256 * 1024 + 1);
+    put(f.root, 52, Fixture::io_address, 8);
+    f.seal();
+    assert(f.parse(p) == Error::none);
     f = Fixture();
     f.root.resize(36 + 257 * 8);
+    // Put the required MADT last so success proves the entire root was visited.
+    auto opaque = table("TEST", 36);
+    checksum(opaque);
+    for (size_t i = 0; i < 254; ++i) {
+        put(f.root, 36 + i * 8, Fixture::io_address + f.io.size(), 8);
+        f.io.insert(f.io.end(), opaque.begin(), opaque.end());
+    }
+    put(f.root, 36 + 254 * 8, Fixture::fadt_address, 8);
+    put(f.root, 36 + 255 * 8, Fixture::hpet_address, 8);
+    put(f.root, 36 + 256 * 8, Fixture::madt_address, 8);
     put(f.root, 4, f.root.size());
     f.seal();
-    reject(f, Error::limit);
+    assert(f.parse(p) == Error::none && p.processor_count == 2);
     f = Fixture();
     f.root.push_back(0);
     put(f.root, 4, f.root.size());
@@ -309,7 +345,7 @@ void bad_tables() {
     f.rsdp.resize(4097);
     put(f.rsdp, 20, f.rsdp.size());
     f.seal();
-    reject(f, Error::limit);
+    assert(f.parse(p) == Error::none);
     f = Fixture();
     for (size_t size = 0; size < 36; ++size) {
         const auto error = discover({f.rsdp.data(), size}, {&f, Fixture::read}, p);

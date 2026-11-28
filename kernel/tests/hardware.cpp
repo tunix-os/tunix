@@ -1,3 +1,4 @@
+#include <kernel/cpu_bitmap.hpp>
 #include <kernel/x86_features.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/clock.hpp>
@@ -24,11 +25,15 @@ void verify(bool ok, unsigned line) {
 // common epoch and the thread-local monotonic floor across actual handoffs.
 void clocks() {
     const auto count = smp::online_count();
+    CpuBitmap destination;
+    check(destination.configure(count));
     const auto reference_start = clock::reference_now(), start = clock::now();
     auto previous = start;
     for (unsigned round = 0; round < count * 8; ++round) {
         const auto target = round % count;
-        check(thread::set_affinity(*thread::current(), 1ull << target));
+        destination.set(target);
+        check(thread::set_affinity(*thread::current(), destination));
+        destination.clear(target);
         thread::yield();
         check(current_cpu().id.value == target);
         for (unsigned sample = 0; sample < 1024; ++sample) {

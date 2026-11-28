@@ -1,14 +1,16 @@
 #include <kernel/ipc.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
 #include <kernel/nic_queue_layout.hpp>
-#include <kernel/shared_limits.hpp>
 #include <tunix/nic_queue.h>
 #include "../proc/user_internal.hpp"
+#include <new>
 
 namespace kernel::ipc {
 namespace {
-// A table entry owns backing references, not processes or file tables. Mappings
-// independently pin their objects: peer death never frees bytes under a reader.
+// A bundle owns backing references. Mappings independently pin their objects,
+// so peer death never frees pages under a surviving reader.
 struct Owner {
     uint64_t incarnation{}, image{};
 
@@ -19,6 +21,8 @@ struct Owner {
 };
 
 struct Bundle {
+    ObjectNode identity_node, network_node, driver_node;
+    Bundle* retired_next = nullptr;
     uint64_t identity{};
     Owner network{}, driver{};
     uint32_t entries{}, direction{};
@@ -27,10 +31,12 @@ struct Bundle {
 };
 
 thread::Mutex gate;
-// Two simultaneously retained network instances, each with two 16-group
-// devices and a TX/RX lane per group. Backing bytes have independent VM quotas.
-Bundle bundles[128]{};
+ObjectIndex bundles, network_bundles, driver_bundles;
 uint64_t next_identity = 1;
+
+unsigned __int128 owner_key(uint64_t incarnation, uint64_t bundle = 0) {
+    return (static_cast<unsigned __int128>(incarnation) << 64) | bundle;
+}
 
 struct Guard {
     Guard() {
@@ -47,11 +53,56 @@ size_t extent(const Bundle& b, unsigned i) {
     return nic_layout::extent(b.entries, i);
 }
 
-void clear(Bundle& b) {
-    for (auto* object : b.objects)
-        if (object)
-            user::release_shared(*object);
-    b = {};
+void destroy(Bundle* b) {
+    while (b) {
+        auto* next = b->retired_next;
+        for (auto* object : b->objects)
+            if (object)
+                user::release_shared(*object);
+        memory::deallocate(b);
+        b = next;
+    }
+}
+
+// Each open side is indexed separately. The final side to close withdraws the
+// ID, while detached mapping aliases keep their own backing references.
+void close_side(Bundle& b, bool driver, Bundle*& retired) {
+    auto& closed = driver ? b.driver_closed : b.network_closed;
+    if (closed)
+        return;
+    closed = true;
+    auto& index = driver ? driver_bundles : network_bundles;
+    auto& node = driver ? b.driver_node : b.network_node;
+    if (!index.remove(node))
+        debug::panic("nic-queues", "missing peer membership");
+    if (b.attached && !(b.network_closed && b.driver_closed))
+        return;
+    if ((!b.network_closed && !network_bundles.remove(b.network_node)) ||
+        (!b.driver_closed && !driver_bundles.remove(b.driver_node)) ||
+        !bundles.remove(b.identity_node))
+        debug::panic("nic-queues", "missing retiring bundle");
+    b.retired_next = retired;
+    retired = &b;
+}
+
+void retire_side(user::Process& process, bool driver, Bundle*& retired) {
+    auto& index = driver ? driver_bundles : network_bundles;
+    auto cursor = owner_key(process.incarnation);
+    while (auto* node = index.lower_bound(cursor)) {
+        if (node->key >> 64 != process.incarnation)
+            break;
+        cursor = node->key + 1;
+        auto& b = *static_cast<Bundle*>(node->object);
+        if ((driver ? b.driver : b.network).matches(process))
+            close_side(b, driver, retired);
+    }
+}
+
+void register_bundle(Bundle& b) {
+    if (!bundles.insert(b.identity_node, b.identity, &b) ||
+        !network_bundles.insert(b.network_node, owner_key(b.network.incarnation, b.identity), &b) ||
+        !driver_bundles.insert(b.driver_node, owner_key(b.driver.incarnation, b.identity), &b))
+        debug::panic("nic-queues", "duplicate bundle identity");
 }
 
 long publish(Bundle& b, user::Process& process, bool driver, uintptr_t output, int fd) {
@@ -89,18 +140,13 @@ long publish(Bundle& b, user::Process& process, bool driver, uintptr_t output, i
 }
 
 void nic_queues_retire(user::Process& process) {
-    Guard lock;
-    for (auto& b : bundles) {
-        if (!b.identity)
-            continue;
-        if (b.network.matches(process))
-            b.network_closed = true;
-        if (b.driver.matches(process))
-            b.driver_closed = true;
-        if ((b.network_closed && (!b.attached || b.driver_closed)) ||
-            (b.driver_closed && !b.attached))
-            clear(b);
+    Bundle* retired = nullptr;
+    {
+        Guard lock;
+        retire_side(process, false, retired);
+        retire_side(process, true, retired);
     }
+    destroy(retired);
 }
 
 long nic_queue_control(unsigned operation, uintptr_t output) {
@@ -154,35 +200,45 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
             return error;
         const Owner driver{provider->incarnation,
                            __atomic_load_n(&provider->image_epoch, __ATOMIC_ACQUIRE)};
-        user::put(*provider);
-        Guard lock;
-        Bundle* free = nullptr;
-        unsigned owned = 0;
-        for (auto& b : bundles) {
-            if (!b.identity)
-                free = &b;
-            else if (b.network.matches(process))
-                ++owned;
+        const Owner network{process.incarnation,
+                            __atomic_load_n(&process.image_epoch, __ATOMIC_ACQUIRE)};
+        auto* storage = memory::allocate(sizeof(Bundle), alignof(Bundle));
+        auto* b = storage ? new (storage) Bundle{} : nullptr;
+        if (!b) {
+            user::put(*provider);
+            return -TU_ENOMEM;
         }
-        if (!free || owned >= 64 || next_identity == UINT64_MAX)
-            return -TU_ENOSPC;
-        auto& b = *free;
-        b.identity = next_identity++;
-        b.network = {process.incarnation, process.image_epoch};
-        b.driver = driver;
-        b.entries = request.entries;
-        b.direction = request.direction;
-        for (unsigned i = 0; i < 2; ++i) {
-            b.objects[i] = user::create_shared(nic_layout::bytes(b.entries),
-                user::credentials(process).user.real, error, user::shared_limits::network_objects);
-            if (!b.objects[i]) {
-                clear(b);
-                return error;
+        b->network = network;
+        b->driver = driver;
+        b->entries = request.entries;
+        b->direction = request.direction;
+        const auto uid = user::credentials(process).user.real;
+        for (auto& object : b->objects) {
+            object = user::create_shared(nic_layout::bytes(b->entries), uid, error);
+            if (!object)
+                break;
+        }
+        if (!error) {
+            Guard lock;
+            // Allocation can sleep past exec or service revocation. Recheck
+            // under the retirement gate before exposing a new identity.
+            if (!network.matches(process) || user::active_service_role(process) != role)
+                error = -TU_EPERM;
+            else if (!driver.matches(*provider) ||
+                     user::active_service_role(*provider) != service_image::Role::nic_driver)
+                error = -TU_ECONNREFUSED;
+            else if (next_identity == UINT64_MAX)
+                error = -TU_EOVERFLOW;
+            else {
+                b->identity = next_identity++;
+                error = publish(*b, process, false, output, request.descriptor);
+                if (!error)
+                    register_bundle(*b);
             }
         }
-        error = publish(b, process, false, output, request.descriptor);
+        user::put(*provider);
         if (error)
-            clear(b);
+            destroy(b);
         return error;
     }
     tunix_service_peer peer{};
@@ -194,33 +250,34 @@ long nic_queue_control(unsigned operation, uintptr_t output) {
             return error;
     } else if (operation != TU_NIC_QUEUE_RELEASE)
         return -TU_EINVAL;
-    Guard lock;
-    for (auto& b : bundles) {
-        if (!request.identity || b.identity != request.identity)
-            continue;
+    Bundle* retired = nullptr;
+    long error = 0;
+    {
+        Guard lock;
+        auto* node = bundles.find(request.identity);
+        if (!node)
+            return -TU_ENOENT;
+        auto& b = *static_cast<Bundle*>(node->object);
         const bool driver = b.driver.matches(process);
         if (!driver && !b.network.matches(process))
             return -TU_EPERM;
         if (operation == TU_NIC_QUEUE_RELEASE) {
-            if (driver)
-                b.driver_closed = true;
-            else
-                b.network_closed = true;
-            if (b.network_closed && (!b.attached || b.driver_closed))
-                clear(b);
-            return 0;
+            close_side(b, driver, retired);
+        } else {
+            if (!driver || peer.role != TU_ROLE_NETWORK ||
+                peer.flags != TUNIX_SERVICE_PEER_DELEGATED ||
+                peer.incarnation != b.network.incarnation || peer.image != b.network.image ||
+                peer.provider != b.driver.incarnation ||
+                user::active_service_role(process) != role)
+                return -TU_EPERM;
+            if (b.attached || b.network_closed || b.driver_closed)
+                return -TU_EBUSY;
+            error = publish(b, process, true, output, request.descriptor);
+            if (!error)
+                b.attached = true;
         }
-        if (!driver || peer.role != TU_ROLE_NETWORK || peer.flags != TUNIX_SERVICE_PEER_DELEGATED ||
-            peer.incarnation != b.network.incarnation || peer.image != b.network.image ||
-            peer.provider != b.driver.incarnation)
-            return -TU_EPERM;
-        if (b.attached || b.network_closed || b.driver_closed)
-            return -TU_EBUSY;
-        const auto error = publish(b, process, true, output, request.descriptor);
-        if (!error)
-            b.attached = true;
-        return error;
     }
-    return -TU_ENOENT;
+    destroy(retired);
+    return error;
 }
 }

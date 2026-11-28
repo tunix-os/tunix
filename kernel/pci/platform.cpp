@@ -7,15 +7,17 @@
 #include <kernel/device_contract.hpp>
 #include <kernel/device_admission.hpp>
 #include <kernel/console.hpp>
+#include <kernel/clock.hpp>
+#include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
 
 extern "C" char kernel_phys_start[], kernel_phys_end[];
 
 namespace kernel::pci {
 namespace {
-Discovery discovery;
-Inventory scratch;
-Catalog catalog;
+constinit Discovery discovery{};
+constinit Inventory scratch{};
+constinit Catalog catalog{};
 
 bool aperture_safe(const acpi::Ecam& e) {
     uint64_t begin, end;
@@ -146,7 +148,9 @@ bool discover_platform() {
     if (!allocate_boot_resources()) {
         debug::panic("pci-allocate", "reviewed boot allocation refused; claims retained");
     }
-    Root roots[acpi::NamespaceRoots::capacity];
+    OwnedArray<Root> roots;
+    if (!roots.allocate(namespace_roots.count))
+        return false;
     for (size_t i = 0; i < namespace_roots.count; ++i) {
         const auto& r = namespace_roots.roots[i];
         roots[i] = {r.segment, r.first_bus, r.last_bus};
@@ -158,8 +162,11 @@ bool discover_platform() {
         TUNIX_PCI_DISCOVERY == 2 || (TUNIX_PCI_DISCOVERY == 3 && !io.mcfg.length);
     PlatformTransport transport{
         {io.ecam, io.ecam_count}, want_legacy && legacy_available(), TUNIX_PCI_DISCOVERY == 2};
-    const Config config{&transport, PlatformTransport::read, 4096, PlatformTransport::size};
-    discover_roots(config, roots, namespace_roots.count, discovery, scratch);
+    const Config config{&transport, PlatformTransport::read, 4096, PlatformTransport::size,
+                        [](void*, unsigned milliseconds) {
+                            return thread::sleep_until(clock::now() + uint64_t(milliseconds) * 1000000);
+                        }};
+    discover_roots(config, roots.data, namespace_roots.count, discovery, scratch);
     if (!build_catalog(discovery, config, 1, catalog)) {
         KLOG(warning, "pci", "catalog unavailable; no assignment eligibility");
     }
@@ -178,7 +185,7 @@ bool discover_platform() {
 
 bool finalize_boot_catalog(Config config) {
     static bool finalized;
-    static Catalog prepared;
+    Catalog prepared{};
     if (finalized || device::platform_group_claims().started() ||
         !build_catalog(discovery, config, catalog.epoch, prepared) ||
         prepared.count != catalog.count)
@@ -186,7 +193,7 @@ bool finalize_boot_catalog(Config config) {
     for (size_t i = 0; i < catalog.count; ++i)
         if (!(prepared.records[i].address == catalog.records[i].address))
             return false;
-    catalog = prepared;
+    catalog = static_cast<Catalog&&>(prepared);
     finalized = true;
     return true;
 }

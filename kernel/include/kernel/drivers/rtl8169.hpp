@@ -1,7 +1,14 @@
 #pragma once
 #include <kernel/drivers/handoff.hpp>
+#include <kernel/pci.hpp>
 
 namespace kernel::device::rtl8169 {
+/// RTL8168H firmware handoff covers these BARs before accessing the live MAC.
+inline bool matches_mac(const pci::Function& f) {
+    return f.vendor == 0x10ec && f.device_id == 0x8168 && f.class_revision == 0x02000015;
+}
+inline constexpr uint32_t bar_bytes[]{256, 0, 4096, 0, 16384, 0};
+
 /** Trusted register transport. Widths are explicit: ChipCmd is an 8-bit register
  * adjacent to unrelated controls; widening its store is not permitted. The
  * caller owns all BAR/config/group resources and has withdrawn software access.

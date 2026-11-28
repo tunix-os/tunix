@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/cpu.hpp>
+#include <kernel/cpu_bitmap.hpp>
 
 namespace kernel::smp {
 using Function = void (*)(void*);
@@ -18,7 +19,7 @@ bool sample_tsc(x86::CpuId target, uint64_t limit, uint64_t& before, uint64_t& r
 // No page-table locks held. Pins its sender and services incoming IPIs while
 // waiting; supports simultaneous senders. The default invalidates the full CR3.
 void shootdown(const uintptr_t* addresses = nullptr, size_t length = 0, bool full = true,
-               uint32_t cpu_mask = UINT32_MAX);
+               const x86::CpuBitmap* active = nullptr);
 uint64_t shootdown_count();
 bool self_test();
 }

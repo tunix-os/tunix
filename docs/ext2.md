@@ -44,16 +44,19 @@ mke2fs -t ext2 -F -b 1024 -I 256 \
 The command is a format example, not an ordinary Tunix build step. Tests create
 throwaway images; normal builds never format a user's persistent image.
 
-Geometry is capped at 1024 block groups. Group metadata must fit in its own group,
+Mount geometry is allocated from the validated on-disk block-group count.
+Group metadata must fit in its own group,
 exclude primary/backup superblock and descriptor extents, avoid overlap, and be
 marked allocated. File maps cannot reference those structural metadata extents
 or unallocated blocks. Direct, single-, double- and triple-indirect reads check
 each visited pointer and reject cycles along that path. Holes return zeroes only
 for regular files; directory/symlink holes fail. Inode flags and sizes must fit
-the supported representation. Directories are limited to 16 MiB; record sizes,
+the supported representation. The directory size follows the 32-bit on-disk
+length and the addressable block tree. Record sizes,
 boundaries, names, inode references and type agreement are checked. Linear lookup scans
 the whole directory; indexed lookup searches the checked hash bucket and its
-collision continuation. Both refuse duplicate matching names.
+collision continuation. Both refuse duplicate matching names. HTree validation
+uses a bitmap sized to the checked logical block count.
 
 This reader is not fsck. It does not exhaustively walk unused indirect branches,
 prove global single ownership of all data blocks, or reconcile every free-space
@@ -180,8 +183,10 @@ including devfs and recovery on the disk root. The ext2 root can be mounted over
 Only regular files, directories and symlinks are admitted. Special disk nodes do
 not grant device access and are refused rather than dynamically instantiated.
 
-Symlinks may store their targets inline or in ordinary blocks. The shared resolver
-allows at most 40 expansions and a 4095-byte expanded pathname. Relative targets
+New symlinks keep the target and its terminator within one filesystem block,
+matching [Linux ext2](https://github.com/torvalds/linux/blob/v6.12/fs/ext2/namei.c#L147-L180).
+Short targets fit inline. The shared resolver allows at most 40 expansions and
+walks each target independently of the unconsumed suffix. Relative targets
 start at the containing directory; absolute targets start at the VFS root.
 Each expanded component receives the normal search-permission check. O_NOFOLLOW
 rejects a final link with ELOOP; fstatat/faccessat support AT_SYMLINK_NOFOLLOW.
@@ -330,7 +335,10 @@ preparation, ordered-group retry and workspace reuse. No staged proof enters the
 committed inode range cache. Group descriptors share disk blocks, while leases
 cover individual groups. On first access under a new group lease, a transaction
 refreshes that descriptor if a neighbour previously staged the block. Both its
-edit and comparison baseline then include any intervening allocation.
+edit and comparison baseline then include any intervening allocation. Staged
+blocks track sampled descriptors locally. Only writable mounts allocate lock
+and locality state. A session records only the groups it visits, grows its
+lease list between attempts and reacquires in ascending order.
 
 A write cursor discards its missing/leaf path before
 allocating pointers; existing mapped blocks use the already-validated result
@@ -341,6 +349,9 @@ reads, sparse/triple-indirect maps, failed lookahead and cyclic pointers. Mutati
 and concurrent group tests retain offline fsck and retry/failure coverage. Live
 VM cache tests cover range reuse, changed physical mappings and invalidation even
 when retirement fails because a page remains pinned.
+`test-ext2-large-geometry` crosses 1,024 groups, and
+`test-ext2-large-directory` looks up and inserts entries in a standard-tool HTree
+larger than 16 MiB. Both verify the resulting image with e2fsck.
 
 
 ## Canonical data publication

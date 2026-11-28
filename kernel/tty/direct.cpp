@@ -62,7 +62,6 @@ const service_binding::Backend backend{
         return pty::matches(file) ? pty::activate(file, incarnation, open)
                                   : service::activate_direct(incarnation, open);
     },
-    true,
     [](const vfs::File& file) {
         return pty::matches(file) ? instance(file).authority.device_id : wire(instance(file));
     },

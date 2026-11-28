@@ -1,21 +1,20 @@
 // Included in thread.cpp's private adapter namespace. Keep Thread locks outside
 // domain locks; no domain lock spans a switch, allocation or synchronous RPC.
 static_assert(x86::max_cpus <= sched::SharedPolicy::max_cpus);
-static_assert(task_resource::thread_limit <= sched::SharedPolicy::max_tasks);
 static_assert(TUNIX_SCHED_PROTECT_NS >= 0 && TUNIX_SCHED_PROTECT_NS <= 1000000000);
 
 struct alignas(64) SharedDomain {
     QueuedSpinLock lock;
     sched::SharedPolicy policy;
-    unsigned index = 0, active_hint = 0, mobile_hint = 0, mobile = 0, cursor = 0;
+    unsigned index = 0, active_hint = 0, mobile_hint = 0, mobile = 0;
     uint64_t cpus_hint = 0, clock = 0, balance_due = UINT64_MAX;
-    sched::TaskMask mobile_members = 0;
+    Thread* next_candidate = nullptr;
 };
 
-constinit SharedDomain shared_domains[x86::max_cpus]{};
-unsigned shared_map[x86::max_cpus]{};
+BootCpuArray<SharedDomain> shared_domains;
+BootCpuArray<unsigned> shared_map;
 // IRQ exclusion and the one-domain-at-a-time contract pin each node.
-constinit QueuedSpinLock::Node shared_nodes[x86::max_cpus];
+BootCpuArray<QueuedSpinLock::Node> shared_nodes;
 constexpr uint64_t shared_balance_interval = 5000000;
 
 void shared_check(bool ok) {
@@ -72,7 +71,7 @@ public:
             if (shared_index(cpu) != d_.index)
                 continue;
             const unsigned ready = d_.policy.claimable(cpu);
-            auto& hint = schedulers[cpu].shared_work;
+            auto& hint = scheduler_for(cpu).shared_work;
             if (__atomic_load_n(&hint, __ATOMIC_RELAXED) != ready)
                 __atomic_store_n(&hint, ready, __ATOMIC_RELEASE);
         }
@@ -108,13 +107,20 @@ private:
 #endif
 };
 
-void shared_initialize() {
-    for (unsigned cpu = 0; cpu < x86::max_cpus; ++cpu) {
-        shared_domains[cpu].index = cpu;
-        shared_check(shared_domains[cpu].policy.configure(1ull << cpu));
-        __atomic_store_n(&shared_domains[cpu].cpus_hint, 1ull << cpu, __ATOMIC_RELEASE);
-        __atomic_store_n(&shared_map[cpu], cpu, __ATOMIC_RELEASE);
-    }
+void shared_initialize(unsigned cpu) {
+    auto& domain = shared_domains[cpu];
+    domain.index = cpu;
+    shared_check(domain.policy.configure(1ull << cpu));
+    __atomic_store_n(&domain.cpus_hint, 1ull << cpu, __ATOMIC_RELEASE);
+    __atomic_store_n(&shared_map[cpu], cpu, __ATOMIC_RELEASE);
+}
+
+bool prepare_shared_domains(size_t aps) {
+    if (!shared_domains.prepare(aps) || !shared_map.prepare(aps) || !shared_nodes.prepare(aps))
+        return false;
+    for (unsigned cpu = 1; cpu <= aps; ++cpu)
+        shared_initialize(cpu);
+    return true;
 }
 
 void shared_finalize() {
@@ -125,10 +131,12 @@ void shared_finalize() {
             // Singleton bootstrap domains use the closed-form rate path.
             // Permanent flow scratch is needed only by real multi-CPU LLCs;
             // prepare it outside every domain lock before publishing topology.
-            auto* storage = memory::allocate(sizeof(sched::SharedRates::Workspace),
-                                             alignof(sched::SharedRates::Workspace));
+            using Workspace = sched::SharedRates::Workspace;
+            const unsigned processors = __builtin_popcountll(mask);
+            auto* storage = memory::allocate(sizeof(Workspace), alignof(Workspace));
             shared_check(storage != nullptr);
-            workspace = new (storage) sched::SharedRates::Workspace;
+            workspace = new (storage) Workspace;
+            shared_check(workspace->prepare(processors, task_resource::thread_limit));
         }
         SharedGuard guard(shared_domains[cpu]);
         shared_check(shared_domains[cpu].policy.owned() == 0);
@@ -146,36 +154,41 @@ void shared_finalize() {
 }
 
 uint64_t shared_allowed(Thread& t) {
-    return t.migration_pins ? 1ull << t.cpu.value : t.affinity;
+    return t.migration_pins ? 1ull << t.cpu.value : t.affinity.load(0);
 }
 
 void shared_mobile(SharedDomain& d, Thread& t, bool ready) {
     const bool mobile = ready && !__atomic_load_n(&t.migration_pins, __ATOMIC_RELAXED) &&
-                        (__atomic_load_n(&t.affinity, __ATOMIC_RELAXED) & ~d.policy.cpus());
-    if (mobile != t.shared_mobile) {
-        if (mobile)
-            ++d.mobile;
-        else {
-            shared_check(d.mobile != 0);
-            --d.mobile;
+                        (t.affinity.load(0) & ~d.policy.cpus());
+    if (mobile == (t.mobile_next != nullptr))
+        return;
+    if (mobile) {
+        // Insert behind the rotating cursor; a fresh arrival cannot displace
+        // a ready candidate that has already waited for its turn.
+        if (auto* head = d.next_candidate) {
+            t.mobile_next = head;
+            t.mobile_prev = head->mobile_prev;
+            t.mobile_prev->mobile_next = &t;
+            head->mobile_prev = &t;
+        } else {
+            d.next_candidate = t.mobile_next = t.mobile_prev = &t;
         }
-        t.shared_mobile = mobile;
-        const auto bit = sched::task_bit(t.shared.index());
-        if (mobile)
-            d.mobile_members |= bit;
-        else
-            d.mobile_members &= ~bit;
+        ++d.mobile;
+    } else {
+        shared_check(d.mobile != 0);
+        if (d.next_candidate == &t)
+            d.next_candidate = t.mobile_next == &t ? nullptr : t.mobile_next;
+        t.mobile_next->mobile_prev = t.mobile_prev;
+        t.mobile_prev->mobile_next = t.mobile_next;
+        t.mobile_next = t.mobile_prev = nullptr;
+        --d.mobile;
     }
 }
 
-Thread* shared_candidate(SharedDomain& d, sched::TaskMask& remaining) {
-    if (!remaining)
-        return nullptr;
-    const auto higher = remaining & (~sched::TaskMask(0) << d.cursor);
-    const auto index = sched::task_first(higher ? higher : remaining);
-    remaining &= ~sched::task_bit(index);
-    d.cursor = (index + 1) % sched::SharedPolicy::max_tasks;
-    return shared_thread(d.policy.member(index));
+Thread* shared_candidate(SharedDomain& d) {
+    auto* next = d.next_candidate;
+    d.next_candidate = next->mobile_next;
+    return next;
 }
 
 void shared_enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
@@ -195,7 +208,7 @@ void shared_enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
             shared_check(
                 old.policy.publish(t.shared, shared_time(old), allowed & old.policy.cpus()));
             shared_mobile(old, t, true);
-            __atomic_add_fetch(&schedulers[t.cpu.value].load, 1u, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&scheduler_for(t.cpu.value).load, 1u, __ATOMIC_RELAXED);
             return;
         }
         {
@@ -216,7 +229,7 @@ void shared_enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
         __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
         shared_check(d.policy.admit(t.shared, shared_time(d), allowed & d.policy.cpus()));
         shared_mobile(d, t, true);
-        __atomic_add_fetch(&schedulers[t.cpu.value].load, 1u, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&scheduler_for(t.cpu.value).load, 1u, __ATOMIC_RELAXED);
     }
 }
 
@@ -258,18 +271,18 @@ void shared_pull() {
         if (d.policy.active() * destination_cpus <
             destination_load * source_cpus + source_cpus + destination_cpus)
             return;
-        auto remaining = d.mobile_members;
-        for (unsigned scan = 0; scan < 4 && remaining; ++scan) {
-            auto* t = shared_candidate(d, remaining);
+        const unsigned candidates = d.mobile;
+        for (unsigned scan = 0; scan < 4 && scan < candidates; ++scan) {
+            auto* t = shared_candidate(d);
 #if TUNIX_PERF_TESTS
             ++scheduler().statistics.assist_threads;
 #endif
-            if (!t || !t->shared_mobile || now < t->shared_after ||
-                !(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) & (1ull << cpu)))
+            if (now < t->shared_after ||
+                !t->affinity.contains(cpu))
                 continue;
             shared_mobile(d, *t, false);
             shared_check(d.policy.extract(t->shared, now));
-            __atomic_sub_fetch(&schedulers[t->cpu.value].load, 1u, __ATOMIC_RELAXED);
+            __atomic_sub_fetch(&scheduler_for(t->cpu.value).load, 1u, __ATOMIC_RELAXED);
             t->shared_after = now + shared_balance_interval;
             selected = t;
             break;
@@ -296,7 +309,7 @@ Thread* shared_take() {
         t = shared_thread(selected);
         if (t) {
             shared_mobile(d, *t, false);
-            __atomic_sub_fetch(&schedulers[t->cpu.value].load, 1u, __ATOMIC_RELAXED);
+            __atomic_sub_fetch(&scheduler_for(t->cpu.value).load, 1u, __ATOMIC_RELAXED);
         }
     }
     if (!t)
@@ -328,16 +341,16 @@ void shared_assist() {
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.assist_attempts;
 #endif
-        auto remaining = d.mobile_members;
-        for (unsigned scan = 0; scan < 4 && remaining; ++scan) {
-            auto* t = shared_candidate(d, remaining);
+        const unsigned candidates = d.mobile;
+        for (unsigned scan = 0; scan < 4 && scan < candidates; ++scan) {
+            auto* t = shared_candidate(d);
 #if TUNIX_PERF_TESTS
             ++scheduler().statistics.assist_threads;
 #endif
-            if (!t || !t->shared_mobile || now < t->shared_after)
+            if (now < t->shared_after)
                 continue;
             auto outside =
-                __atomic_load_n(&t->affinity, __ATOMIC_RELAXED) & online_mask() & ~d.policy.cpus();
+                t->affinity.load(0) & online_mask() & ~d.policy.cpus();
             if (!outside)
                 continue;
             const auto peer = sched::next_peer(outside, t->shared_peers.remote);
@@ -352,7 +365,7 @@ void shared_assist() {
             if (d.policy.active() * other_cpus >= load * local_cpus + local_cpus + other_cpus) {
                 shared_mobile(d, *t, false);
                 shared_check(d.policy.extract(t->shared, now));
-                __atomic_sub_fetch(&schedulers[t->cpu.value].load, 1u, __ATOMIC_RELAXED);
+                __atomic_sub_fetch(&scheduler_for(t->cpu.value).load, 1u, __ATOMIC_RELAXED);
                 selected = t;
                 target = {peer};
             }
@@ -396,7 +409,7 @@ bool shared_preempt() {
         preempt = decision.preempt || balance || forced ||
                   (!worker_started() && x86::current_cpu().deferred.pending());
         if (s.current && !s.current->migration_pins &&
-            !(__atomic_load_n(&s.current->affinity, __ATOMIC_RELAXED) & (1ull << cpu)))
+            !s.current->affinity.contains(cpu))
             preempt = true;
 #if TUNIX_PERF_TESTS
         ++s.statistics.policy_checks;
@@ -415,7 +428,7 @@ void shared_notify(Thread& t) {
         if (t.shared.owner() && t.shared.state() == sched::SharedState::running)
             cpu = {t.shared.cpu()};
     }
-    __atomic_store_n(&schedulers[cpu.value].force_reschedule, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&scheduler_for(cpu.value).force_reschedule, true, __ATOMIC_RELEASE);
     kick(cpu);
 }
 
@@ -437,12 +450,12 @@ void shared_affinity(Thread& t) {
         } else if (t.shared.state() == sched::SharedState::ready) {
             shared_mobile(d, t, false);
             shared_check(d.policy.extract(t.shared, shared_time(d)));
-            __atomic_sub_fetch(&schedulers[t.cpu.value].load, 1u, __ATOMIC_RELAXED);
+            __atomic_sub_fetch(&scheduler_for(t.cpu.value).load, 1u, __ATOMIC_RELAXED);
             move = true;
         }
         if (t.shared.state() == sched::SharedState::running) {
             const x86::CpuId cpu{t.shared.cpu()};
-            __atomic_store_n(&schedulers[cpu.value].force_reschedule, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&scheduler_for(cpu.value).force_reschedule, true, __ATOMIC_RELEASE);
             kick(cpu);
         }
     }

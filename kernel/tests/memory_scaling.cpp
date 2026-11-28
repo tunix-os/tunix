@@ -1,3 +1,5 @@
+#include <kernel/cpu_bitmap.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/heap.hpp>
@@ -24,8 +26,11 @@ void require(bool ok, unsigned line = __builtin_LINE()) {
 struct Shared {
     thread::Completion start;
     unsigned ready[8]{};
-    void* objects[x86::max_cpus]{};
-    void* remote[x86::max_cpus][16]{};
+    struct Cpu {
+        void* object = nullptr;
+        void* remote[16]{};
+    };
+    OwnedArray<Cpu> cpus;
     unsigned heap_ready[3]{}, heap_done[3]{};
 };
 
@@ -46,7 +51,7 @@ void concurrent(void* pointer) {
     auto& test = *static_cast<Shared*>(pointer);
     require(test.start.wait() == thread::WaitResult::ready);
     const auto cpu = x86::current_cpu().id.value;
-    auto* object = static_cast<uint64_t*>(test.objects[cpu]);
+    auto* object = static_cast<uint64_t*>(test.cpus[cpu].object);
     require(*object == 0x11223344 + cpu && deallocate(object) && !deallocate(object));
     for (unsigned round = 0; round < 8; ++round) {
         __atomic_add_fetch(&test.ready[round], 1u, __ATOMIC_RELEASE);
@@ -77,11 +82,15 @@ void concurrent(void* pointer) {
         require(free_pages(allocation));
         drain_frame_caches(); // Race remote refills and drains without RPCs.
         // Independent PML4 branches and contended shared ancestors both retire.
-        // Keep shared leaves separate from CPU 31's private branch-base leaf.
+        // Place private leaves in the public mapping window. CPUs beyond its
+        // branch count reuse a branch at a distinct page offset.
         const auto frame = pages.allocate();
         require(frame != 0);
-        const uintptr_t aliases[] = {mapping_base + (uintptr_t(cpu) << 39),
-                                     mapping_base + (31ull << 39) + (2ull << 20) + cpu * page_size};
+        constexpr auto branches = (device_mapping_base - mapping_base) >> 39;
+        const uintptr_t aliases[] = {
+            mapping_base + ((cpu % branches) << 39) + (cpu / branches) * page_size,
+            device_mapping_base - (uintptr_t(cpu) + 1) * page_size,
+        };
         for (const auto va : aliases) {
             require(map_page({va}, {frame}, Access::read_write));
             *reinterpret_cast<volatile uint64_t*>(va) = cpu + round;
@@ -95,13 +104,13 @@ void concurrent(void* pointer) {
         for (unsigned i = 0; i < 16; ++i) {
             auto* p = allocate(64 + (i % 4) * 700, (i & 1) ? 4096 : 16);
             require(p != nullptr);
-            test.remote[cpu][i] = p;
+            test.cpus[cpu].remote[i] = p;
             *static_cast<uint64_t*>(p) = cpu * 16 + i;
         }
         barrier(test.heap_ready[round]);
         const auto owner = (cpu + 1) % smp::online_count();
         for (unsigned i = 0; i < 16; ++i) {
-            auto* p = test.remote[owner][i];
+            auto* p = test.cpus[owner].remote[i];
             require(*static_cast<uint64_t*>(p) == owner * 16 + i);
             require(deallocate(p) && !deallocate(p));
         }
@@ -123,7 +132,7 @@ void concurrent(void* pointer) {
 bool scaling_self_test() {
     trim_scratch();
     auto scratch = acquire_scratch(137);
-    require(scratch.base && scratch.slot != UINT32_MAX);
+    require(scratch.base && scratch.slot != SIZE_MAX);
     auto stale = scratch;
     require(trim_scratch() == 0); // Borrowed buffers cannot be reclaimed.
     require(release_scratch(scratch));
@@ -140,10 +149,10 @@ bool scaling_self_test() {
     // Earlier small I/O sizes cannot permanently crowd a later workspace out.
     for (unsigned i = 1; i < 20; ++i) {
         auto small = acquire_scratch(i);
-        require(small.base && small.slot != UINT32_MAX && release_scratch(small));
+        require(small.base && small.slot != SIZE_MAX && release_scratch(small));
     }
     auto bulk = acquire_scratch(137);
-    require(bulk.base && bulk.slot != UINT32_MAX && release_scratch(bulk));
+    require(bulk.base && bulk.slot != SIZE_MAX && release_scratch(bulk));
     scratch_deny_backing(true);
     bulk = acquire_scratch(137); // A warm mapping works even when growth fails.
     require(bulk.base && release_scratch(bulk));
@@ -167,7 +176,7 @@ bool scaling_self_test() {
         setting.name[i] = name[i];
     require(tuning::control(setting) == 0);
     auto uncached = acquire_scratch(16);
-    require(uncached.base && uncached.slot == UINT32_MAX && !scratch_metric(2));
+    require(uncached.base && uncached.slot == SIZE_MAX && !scratch_metric(2));
     require(release_scratch(uncached));
     setting.flags = 0;
     setting.value = setting.initial;
@@ -183,8 +192,11 @@ bool scaling_self_test() {
                 *static_cast<uint64_t*>(scratch.base) = 0x99887766;
                 const auto source = x86::current_cpu().id.value;
                 const auto target = (source + 1) % smp::online_count();
+                x86::CpuBitmap destination;
+                require(destination.configure(smp::online_count()));
+                destination.set(target);
                 MemoryPin pin;
-                require(thread::set_affinity(*thread::current(), 1ull << target));
+                require(thread::set_affinity(*thread::current(), destination));
                 preempt::request();
                 auto* object = allocate(129 * page_size);
                 require(object && x86::current_cpu().id.value == target);
@@ -238,11 +250,12 @@ bool scaling_self_test() {
     require(deallocate(single) && smp::shootdown_count() == single_requests);
     KLOG(info, "mm-test", "scratch reuse/retirement/fallback passed");
     Shared test;
-    thread::Thread* tasks[x86::max_cpus]{};
+    OwnedArray<thread::Thread*> tasks;
+    require(tasks.allocate(smp::online_count()) && test.cpus.allocate(smp::online_count()));
     for (unsigned i = 0; i < smp::online_count(); ++i) {
-        test.objects[i] = allocate(64);
-        require(test.objects[i] != nullptr);
-        *static_cast<uint64_t*>(test.objects[i]) = 0x11223344 + i;
+        test.cpus[i].object = allocate(64);
+        require(test.cpus[i].object != nullptr);
+        *static_cast<uint64_t*>(test.cpus[i].object) = 0x11223344 + i;
         tasks[i] = thread::create(concurrent, &test, {i});
         require(tasks[i] != nullptr);
     }
@@ -251,6 +264,8 @@ bool scaling_self_test() {
         require(thread::join(*tasks[i], clock::now() + 5000000000) == thread::WaitResult::ready);
         require(thread::reap(*tasks[i]));
     }
+    tasks.reset();
+    test.cpus.reset();
     trim_heap();
     drain_frame_caches();
     // New thread shadows can split a previously untouched direct-map huge

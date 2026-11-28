@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <kernel/iommu_takeover.hpp>
 #include <kernel/amd_iommu_control.hpp>
 #include <cassert>
@@ -55,13 +56,20 @@ bool function(void*, size_t i, const pci::Function&, const iommu::Scope&) {
 iommu::TakeoverProvider provider{nullptr, platform, function};
 
 void reset() {
-    firmware = {};
+    firmware.reset();
+    for (auto* table : {&firmware.dmar, &firmware.ivrs}) {
+        table->bytes = static_cast<uint8_t*>(memory::allocate_zeroed(1, 512));
+        table->records = static_cast<acpi::IoTable::Record*>(memory::allocate_zeroed(8, sizeof(acpi::IoTable::Record)));
+        assert(table->bytes && table->records);
+    }
     discovery = {};
+    assert(discovery.roots.ensure(1));
     catalog = {};
     visited = platforms = 0;
     reject = SIZE_MAX;
     restart = false;
     discovery.state = pci::DiscoveryState::complete;
+    assert(discovery.inventory.functions.ensure(4) && catalog.records.ensure(4));
     discovery.inventory.count = catalog.count = 4;
     catalog.epoch = 8;
     catalog.groups = 2;
@@ -70,7 +78,7 @@ void reset() {
         f.address = {uint16_t(i < 2 ? 7 : 9), uint8_t(i == 1 ? 33 : 32), uint8_t(i), 0};
         f.vendor = 0xabcd;
         f.device_id = i;
-        f.parent = i == 1 ? 0 : UINT16_MAX;
+        f.parent = i == 1 ? 0 : SIZE_MAX;
         catalog.records[i].address = f.address;
         catalog.records[i].group = i < 2 ? 1 : 2;
         catalog.records[i].requester = i == 1 ? 0x2000 : 0x2000 + i * 8;
@@ -311,11 +319,20 @@ int main() {
     assert(!host.preserved(0));
     allow_fixed=false;
     assert(!host.consume(0,scope));
+    reset();
+    allow_fixed = true;
+    auto gated = fixed;
+    gated.block_requester = [](const pci::Function& f) { return f.device_id == 0; };
+    iommu::TakeoverPlan blocked;
+    assert(blocked.prepare_physical(firmware, discovery, catalog, config, gated));
+    assert(blocked.quiesce(0, keep_host) && blocked.quiesce(1, keep_host));
+    assert(blocked.consume(0, scope) && (commands[0] & 4));
+    assert(!blocked.covers(0, catalog.records[0].requester));
     // A physical AMD provider uses strict IVRS routing. IVMD records still
     // require separate support, even if the provider would approve the device.
     reset();
     discovery.inventory.count = catalog.count = catalog.groups = 1;
-    firmware.dmar = {};
+    firmware.dmar.reset();
     auto& ivrs = firmware.ivrs;
     ivrs.understood = true;
     ivrs.length = 92;
@@ -329,6 +346,22 @@ int main() {
     assert(physical_amd.prepare_physical(firmware, discovery, catalog, config, fixed));
     assert(physical_amd.quiesce(0, provider) && physical_amd.consume(0, scope));
     assert(scope.vendor == iommu::Vendor::amd && !physical_amd.preserved(0));
+    // The same configuration function outside the device range is still
+    // quiesced and verified, but can never receive a DMA domain.
+    ivrs.bytes[88] = 2;
+    put(ivrs.bytes + 89, UINT16_MAX, 2);
+    auto root_only = fixed;
+    root_only.platform_function = [](const pci::Function& f, iommu::Scope& source) {
+        source = {iommu::Vendor::amd, 0xf7600000, f.address.segment,
+                  static_cast<uint16_t>(f.address.bus << 8 | f.address.device << 3 | f.address.function),
+                  2, 4};
+        return true;
+    };
+    iommu::TakeoverPlan control_only;
+    assert(control_only.prepare_physical(firmware, discovery, catalog, config, root_only));
+    assert(control_only.quiesce(0, provider) && control_only.consume(0, scope));
+    assert(!control_only.covers(0, scope.requester));
+    ivrs.bytes[88] = 1;
     ivrs.records[1] = {92, 32, 0x20};
     ivrs.count++;
     ivrs.length += 32;

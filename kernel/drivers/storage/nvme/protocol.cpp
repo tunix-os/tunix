@@ -28,18 +28,14 @@ bool page(uint64_t address) {
 }
 
 bool capability(uint64_t cap, uint32_t version, uint64_t bar_bytes, Capability& out) {
-    // NVMe 1.4c core register profile also exists on NVM-capable 2.x devices.
-    // Require 4-KiB pages and the conventional NVM CSS; extended features remain off.
-    if ((version >> 16) < 1 || (version >> 16) > 2 ||
-        ((version >> 16) == 1 && ((version >> 8) & 255) < 1) || !(cap & (1ull << 37)) ||
-        ((cap >> 48) & 15))
+    // Select the conventional NVM register and command profile by capability.
+    // An inaccessible VS reads all ones; a newer major version alone is valid.
+    if (version < 0x10100 || version == UINT32_MAX || !(cap & (1ull << 37)) || ((cap >> 48) & 15))
         return false;
     Capability next;
     next.queue_entries = uint32_t(cap & 65535) + 1;
     if (next.queue_entries < 2)
         return false;
-    if (next.queue_entries > max_queue_depth)
-        next.queue_entries = max_queue_depth;
     next.doorbell_stride = 4u << ((cap >> 32) & 15);
     // Queue zero is the admin pair. Admit only complete SQ/CQ pairs; the
     // host may negotiate fewer I/O queues than the BAR can address.
@@ -63,7 +59,7 @@ bool identify_controller(const uint8_t* p, size_t size, ControllerIdentity& out)
     next.namespaces = u32(p + 516);
     next.transfer_bytes = max_transfer;
     // MDTS=0 is unlimited by this field. Saturate before shifting hostile bytes.
-    if (p[77] && p[77] < 6)
+    if (p[77] && p[77] < __builtin_ctz(max_transfer / page_bytes))
         next.transfer_bytes = page_bytes << p[77];
     next.volatile_cache = p[525] & 1;
     out = next;
@@ -73,11 +69,15 @@ bool identify_controller(const uint8_t* p, size_t size, ControllerIdentity& out)
 bool identify_namespace(const uint8_t* p, size_t size, const ControllerIdentity& controller,
                         NamespaceIdentity& out) {
     if (!p || size != page_bytes || controller.transfer_bytes < page_bytes ||
-        controller.transfer_bytes > max_transfer || (p[26] & 0xf0) || p[25] > 15 ||
-        (p[26] & 15) > p[25] || (p[29] & 7) || (p[30] & 1))
-        return false; // No metadata, extended LBA indices, protection or shared namespaces.
-    const auto* format = p + 128 + (p[26] & 15) * 4;
-    if (u16(format) || (format[2] != 9 && format[2] != 12))
+        controller.transfer_bytes > max_transfer || (p[26] & 0x90) || p[25] >= 64 ||
+        (p[29] & 7) || (p[30] & 1))
+        return false; // No extended metadata, protection or shared namespaces.
+    // FLBAS bit 4 selects metadata placement. Bits 6:5 extend the LBA format index.
+    const unsigned index = (p[26] & 15) | ((p[26] & 0x60) >> 1);
+    if (index > p[25])
+        return false;
+    const auto* format = p + 128 + index * 4;
+    if (u16(format) || format[2] >= 32 || !block::supported_sector_bytes(1u << format[2]))
         return false;
     const uint64_t sectors = u64(p), capacity = u64(p + 8), used = u64(p + 16);
     const uint32_t bytes = 1u << format[2];
@@ -117,28 +117,33 @@ bool namespace_list(const uint8_t* p, size_t size, uint32_t after, uint32_t* ids
     return true;
 }
 
-bool prps(const uint64_t* pages, size_t count, uint32_t bytes, uint64_t list_iova, Prps& out) {
-    if (!pages || !bytes || bytes > max_transfer || count != (bytes + page_bytes - 1) / page_bytes)
+bool prps(uint64_t window, uint64_t* lists, unsigned limit, unsigned bytes, Prps& out) {
+    if (!page(window) || !bytes || bytes > limit || limit > max_transfer)
         return false;
-    for (size_t i = 0; i < count; ++i) {
-        if (!page(pages[i]))
-            return false;
-        for (size_t j = 0; j < i; ++j)
-            if (pages[i] == pages[j])
-                return false;
-        if (count > 2 && pages[i] == list_iova)
-            return false;
-    }
-    Prps next;
-    next.first = pages[0];
-    if (count == 2)
-        next.second = pages[1];
-    if (count > 2) {
-        if (!page(list_iova))
-            return false;
-        next.second = list_iova;
-        for (size_t i = 1; i < count; ++i)
-            next.list[i - 1] = pages[i];
+    const unsigned reserved = list_pages(limit);
+    const uint64_t offset = uint64_t(reserved) * page_bytes;
+    if (window > UINT64_MAX - offset - (bytes - 1) || (list_pages(bytes) && !lists))
+        return false;
+
+    Prps next{window + offset, 0};
+    unsigned remaining = (bytes - 1) / page_bytes;
+    if (remaining == 1) {
+        next.second = next.first + page_bytes;
+    } else if (remaining) {
+        next.second = window;
+        uint64_t address = next.first;
+        constexpr unsigned entries = page_bytes / sizeof(uint64_t);
+        for (unsigned n = 0; remaining; ++n) {
+            const unsigned data = remaining > entries ? entries - 1 : remaining;
+            for (unsigned i = 0; i < data; ++i) {
+                address += page_bytes;
+                lists[i] = address;
+            }
+            remaining -= data;
+            if (remaining)
+                lists[entries - 1] = window + (n + 1) * page_bytes;
+            lists += entries;
+        }
     }
     out = next;
     return true;
@@ -174,8 +179,28 @@ bool encode_io(uint32_t nsid, uint16_t cid, const block::Geometry& geometry,
 }
 
 namespace kernel::nvme {
+QueueLayout queue_layout(unsigned mqes_entries, unsigned slot_pages, uint64_t budget_pages) {
+    QueueLayout best;
+    unsigned lo = 2, hi = mqes_entries;
+    if (hi > UINT16_MAX + 1u || !slot_pages)
+        return best;
+    while (lo <= hi) {
+        const unsigned depth = lo + (hi - lo) / 2;
+        const unsigned sq = (depth * sizeof(Command) + page_bytes - 1) / page_bytes;
+        const unsigned cq = (depth * sizeof(Completion) + page_bytes - 1) / page_bytes;
+        const uint64_t pages = sq + cq + uint64_t(depth) * slot_pages;
+        if (pages <= budget_pages && pages <= UINT32_MAX) {
+            best = {depth, sq, sq + cq, unsigned(pages)};
+            lo = depth + 1;
+        } else {
+            hi = depth - 1;
+        }
+    }
+    return best;
+}
+
 bool QueueState::initialize(unsigned depth, uint16_t qid) {
-    if (depth_ || depth < 2 || depth > max_queue_depth)
+    if (depth_ || depth < 2 || depth > UINT16_MAX + 1u || !entries_.allocate(depth))
         return false;
     depth_ = depth;
     qid_ = qid;
@@ -183,13 +208,13 @@ bool QueueState::initialize(unsigned depth, uint16_t qid) {
 }
 
 bool QueueState::reserve(uint16_t cid, uint16_t& at) {
-    if (!depth_ || failed_ || cid >= depth_ || live_[cid] || (tail_ + 1) % depth_ == sq_head_)
+    if (!depth_ || failed_ || cid >= depth_ || entries_[cid].live || (tail_ + 1) % depth_ == sq_head_)
         return false;
     at = tail_;
-    slot_cid_[tail_] = cid;
-    consumed_[cid] = false;
+    entries_[tail_].slot_cid = cid;
+    entries_[cid].consumed = false;
     tail_ = (tail_ + 1) % depth_;
-    live_[cid] = true;
+    entries_[cid].live = true;
     ++outstanding_;
     return true;
 }
@@ -199,22 +224,22 @@ bool QueueState::complete(const Completion& entry) {
     if (!depth_ || failed_ || bool(entry.status & 1) != phase_)
         return false;
     if (entry.reserved || entry.sq_id != qid_ || entry.sq_head >= depth_ || entry.cid >= depth_ ||
-        !live_[entry.cid] ||
+        !entries_[entry.cid].live ||
         (entry.sq_head + depth_ - sq_head_) % depth_ > (tail_ + depth_ - sq_head_) % depth_) {
         failed_ = true;
         return false;
     }
-    bool consumed = consumed_[entry.cid];
+    bool consumed = entries_[entry.cid].consumed;
     for (unsigned at = sq_head_; at != entry.sq_head; at = (at + 1) % depth_)
-        consumed |= slot_cid_[at] == entry.cid;
+        consumed |= entries_[at].slot_cid == entry.cid;
     if (!consumed) {
         failed_ = true;
         return false;
     }
     for (unsigned at = sq_head_; at != entry.sq_head; at = (at + 1) % depth_)
-        consumed_[slot_cid_[at]] = true;
+        entries_[entries_[at].slot_cid].consumed = true;
     sq_head_ = entry.sq_head;
-    live_[entry.cid] = false;
+    entries_[entry.cid].live = false;
     --outstanding_;
     if (++cq_head_ == depth_) {
         cq_head_ = 0;

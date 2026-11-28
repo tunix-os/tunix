@@ -139,6 +139,14 @@ void credits() {
 }
 
 void adaptive_receive_target() {
+    ReceiveTarget shallow_rx(min_entries);
+    TransmitTarget shallow_tx(min_entries);
+    assert(shallow_rx.slots() == min_entries && shallow_tx.slots() == min_entries);
+    shallow_rx.configure(1);
+    shallow_rx.configure(0);
+    shallow_rx.observe(0, min_entries, min_entries, true);
+    assert(shallow_rx.slots() == min_entries && shallow_rx.deadline() == UINT64_MAX);
+
     ReceiveTarget rx(256);
     rx.observe(1, 7, 8, true);
     rx.observe(1, 8, 8, false); // Cancelled surplus posts create no demand.
@@ -168,15 +176,16 @@ void adaptive_receive_target() {
 }
 
 void negotiated_depth() {
-    const unsigned depths[]{32, 64, 256, max_entries};
+    const unsigned depths[]{min_entries, 32, 64, 256, max_entries};
     for (const unsigned depth : depths) {
         Registry buffers(depth);
         Ledger ledger(identity, Operation::transmit, 1514, buffers, depth, UINT64_MAX - 8);
-        for (unsigned first = 1; first <= depth; first += 32)
-            assert(buffers.add_bank({first, 32}, 1, first));
+        const unsigned slots_per_bank = depth < 32 ? depth : 32;
+        for (unsigned first = 1; first <= depth; first += slots_per_bank)
+            assert(buffers.add_bank({first, slots_per_bank}, 1, first));
         for (unsigned id = 1; id <= depth; ++id)
             assert(ledger.admit(submission(id, id)) == Admission::accepted);
-        const Bank tail{depth - 31, 32};
+        const Bank tail{depth - slots_per_bank + 1, slots_per_bank};
         assert(buffers.remove_bank(tail) == EBUSY);
         Completion result{};
         uint64_t cursor{};

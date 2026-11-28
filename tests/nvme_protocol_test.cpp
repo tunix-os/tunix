@@ -13,7 +13,12 @@ int main() {
     nvme::Capability limits;
     const uint64_t cap = 63 | (1ull << 37) | (3ull << 24);
     assert(nvme::capability(cap, 0x10400, 16384, limits));
+    assert(nvme::capability(cap, 0x30000, 16384, limits));
+    assert(!nvme::capability(cap, UINT32_MAX, 16384, limits));
+    assert(!nvme::capability(cap, 0x10000, 16384, limits));
     assert(limits.queue_entries == 64 && limits.doorbell_stride == 4);
+    assert(nvme::capability(cap | 65535, 0x10400, 16384, limits));
+    assert(limits.queue_entries == 65536);
     assert(limits.transition_ns == 2000000000ull);
     assert(nvme::capability(cap, 0x10400, 0x1010, limits) && limits.io_doorbell_pairs == 1);
     assert(!nvme::capability(cap, 0x10400, 0x100f, limits));
@@ -38,7 +43,7 @@ int main() {
     for (unsigned mdts = 4; mdts <= 7; ++mdts) {
         bytes[77] = mdts;
         assert(nvme::identify_controller(bytes, sizeof(bytes), controller));
-        assert(controller.transfer_bytes == (mdts < 6 ? 4096u << mdts : nvme::max_transfer));
+        assert(controller.transfer_bytes == (4096u << mdts));
     }
     bytes[77] = 255; // Saturation must not shift by untrusted input.
     assert(nvme::identify_controller(bytes, sizeof(bytes), controller));
@@ -52,10 +57,23 @@ int main() {
     nvme::NamespaceIdentity ns;
     assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
     assert(ns.geometry.sector_bytes == 512 && ns.geometry.max_sectors == nvme::max_transfer / 512);
+    for (unsigned shift = 10; shift <= 11; ++shift) {
+        bytes[130] = shift;
+        assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
+        assert(ns.geometry.sector_bytes == (1u << shift));
+    }
     bytes[130] = 12;
     bytes[99] = 1;
     assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
     assert(ns.geometry.sector_bytes == 4096 && !ns.geometry.writable);
+    bytes[25] = 63;
+    bytes[26] = 0x6f;
+    bytes[130 + 63 * 4] = 10;
+    assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
+    assert(ns.geometry.sector_bytes == 1024);
+    bytes[25] = 62;
+    assert(!nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
+    bytes[25] = bytes[26] = 0;
     bytes[30] = 1;
     assert(!nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
     bytes[30] = 0;
@@ -90,25 +108,36 @@ int main() {
                                  nvme::namespace_ids_per_page, count));
     assert(count == nvme::namespace_ids_per_page && full_page[0] == 91);
 
-    uint64_t pages[nvme::max_transfer / 4096];
-    for (unsigned i = 0; i < nvme::max_transfer / 4096; ++i)
-        pages[i] = 0x100000000ull + i * 8192;
+    static_assert(nvme::list_pages(2 * 4096) == 0);
+    static_assert(nvme::list_pages(2 * 4096 + 1) == 1);
+    static_assert(nvme::list_pages(513 * 4096) == 1);
+    static_assert(nvme::list_pages(513 * 4096 + 1) == 2);
+    constexpr auto window = 0x100000000ull;
+    uint64_t lists[nvme::list_pages(nvme::max_transfer) * 512]{};
     nvme::Prps data;
-    assert(nvme::prps(pages, 1, 512, 0, data) && !data.second);
-    assert(nvme::prps(pages, 2, 8192, 0, data) && data.second == pages[1]);
-    assert(nvme::prps(pages, 64, nvme::max_transfer, 0x1000, data));
-    assert(data.list[62] == pages[63] && !data.list[63]);
-    assert(!nvme::prps(pages, 65, nvme::max_transfer + 4096, 0x1000, data));
-    assert(nvme::prps(pages, 16, 65536, 0x1000, data));
-    assert(data.second == 0x1000 && data.list[14] == pages[15] && !data.list[15]);
-    assert(!nvme::prps(pages, 16, 65536, pages[7], data));
-    assert(!nvme::prps(pages, 16, UINT32_MAX, 0x1000, data));
+    assert(nvme::prps(window, nullptr, 8192, 512, data) && !data.second);
+    assert(nvme::prps(window, nullptr, 8192, 8192, data) && data.second == window + 4096);
+    assert(nvme::prps(window, lists, nvme::max_transfer, nvme::max_transfer, data));
+    assert(data.second == window && data.first == window + sizeof(lists));
+    unsigned page = 1;
+    for (unsigned i = 0; i < sizeof(lists) / sizeof(*lists) && page < nvme::max_transfer / 4096; ++i) {
+        if (i % 512 == 511 && page + 1 < nvme::max_transfer / 4096)
+            assert(lists[i] == window + (i / 512 + 1) * 4096);
+        else {
+            assert(lists[i] == data.first + page * 4096);
+            ++page;
+        }
+    }
+    assert(page == nvme::max_transfer / 4096);
+    assert(!nvme::prps(window, lists, nvme::max_transfer, nvme::max_transfer + 1, data));
+    assert(!nvme::prps(UINT64_MAX - 4095, lists, 8192, 8192, data));
+    assert(nvme::prps(window, lists, 65536, 65536, data));
     nvme::Command cmd;
     block::Geometry geometry{1ull << 40, 512, 128, true, true};
     assert(nvme::encode_io(91, 0x1234, geometry,
                            {block::Operation::write, 0x123456789ull, 128, 65536}, data, cmd));
     assert(cmd.words[0] == 0x12340001 && cmd.words[1] == 91);
-    assert(cmd.words[6] == 0 && cmd.words[7] == 1 && cmd.words[8] == 0x1000);
+    assert(cmd.words[6] == 4096 && cmd.words[7] == 1 && cmd.words[8] == 0 && cmd.words[9] == 1);
     assert(cmd.words[10] == 0x23456789 && cmd.words[11] == 1 && cmd.words[12] == 127);
     assert(!nvme::encode_io(UINT32_MAX, 1, geometry, {block::Operation::flush, 0, 0, 0}, {}, cmd));
     assert(nvme::encode_io(91, 1, geometry, {block::Operation::flush, 0, 0, 0}, {}, cmd));
@@ -133,6 +162,15 @@ int main() {
     assert(queue.complete({0, 0, 1, 3, 0, 0}));
     assert(!queue.complete({0, 0, 1, 3, 0, 0}) && queue.failed());
     assert(!queue.reserve(1, at));
+    // At depth 257 the SQ needs five pages and the CQ needs two.
+    const auto layout = nvme::queue_layout(65536, 2, 521);
+    assert(layout.depth == 257 && layout.cq_page == 5 && layout.staging_page == 7 &&
+           layout.pages == 521);
+    assert(nvme::queue_layout(65536, 2, 520).depth == 256);
+    assert(nvme::queue_layout(64, 2, 521).depth == 64);
+    nvme::QueueState large;
+    assert(!large.initialize(65537, 1) && large.initialize(65536, 1));
+    assert(large.reserve(UINT16_MAX, at) && large.complete({0, 0, 1, 1, UINT16_MAX, 1}));
     nvme::QueueState unconsumed;
     assert(unconsumed.initialize(4, 1) && unconsumed.reserve(0, at));
     assert(!unconsumed.complete({0, 0, 0, 1, 0, 1}) && unconsumed.failed());

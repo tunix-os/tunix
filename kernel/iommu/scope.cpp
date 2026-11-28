@@ -25,10 +25,11 @@ bool ancestor(const pci::Inventory& inv, size_t child, size_t parent) {
 }
 
 // Walk each hop rather than treating the last path component as an absolute BDF.
-bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t& index) {
+bool path(const pci::Inventory& inv, uint16_t segment, const uint8_t* s, size_t& index, bool omit_leaf = false) {
     uint8_t bus = s[5];
-    uint16_t parent = UINT16_MAX;
-    for (unsigned p = 6; p < s[1]; p += 2) {
+    size_t parent = SIZE_MAX;
+    const unsigned end = s[1] - (omit_leaf ? 2 : 0);
+    for (unsigned p = 6; p < end; p += 2) {
         index = inv.count;
         for (size_t i = 0; i < inv.count; ++i) {
             if (inv.functions[i].address == pci::Address{segment, bus, s[p], s[p + 1]}) {
@@ -201,7 +202,7 @@ ScopeError amd(const acpi::IoTable& table, const pci::Inventory& inv, size_t tar
                    address.segment,
                    alias,
                    static_cast<uint16_t>(get(p + 4, 2)),
-                   4};
+                   4, p[1]};
             matched = true;
         }
     }
@@ -316,6 +317,8 @@ ScopeError inspect_intel_route(const acpi::IoFirmware& fw, const pci::Inventory&
                        reserved_route.requester == route.requester);
         }
         if (needed) {
+            if (!ranges)
+                return ScopeError::reserved;
             if (used == capacity)
                 return ScopeError::unsupported;
             ranges[used++] = {begin, inclusive_end + 1};
@@ -329,6 +332,63 @@ ScopeError inspect_intel_route(const acpi::IoFirmware& fw, const pci::Inventory&
 }
 
 namespace kernel::iommu {
+ScopeError resolve_unreserved(const acpi::IoFirmware& fw, const pci::Inventory& inv,
+                              pci::Config config, size_t index, Scope& output) {
+    if (!fw.dmar.length)
+        return resolve(fw, inv, config, index, output);
+    size_t count;
+    return inspect_intel_route(fw, inv, config, index, output, nullptr, 0, count);
+}
+
+ScopeError check_amd_endpoint(const acpi::IoTable& table, const Scope& unit, uint16_t requester) {
+    if (!table.understood || unit.vendor != Vendor::amd)
+        return ScopeError::unsupported;
+    for (size_t i = 0; i < table.count; ++i) {
+        const auto& record = table.records[i];
+        if (record.type != 0x10 && record.type != 0x11)
+            return ScopeError::unsupported;
+        const auto* p = table.bytes + record.offset;
+        if (get(p + 16, 2) != unit.segment)
+            continue;
+        for (size_t at = record.type == 0x10 ? 24 : 40; at < record.length;) {
+            const auto* entry = p + at;
+            const size_t bytes = size_t(4) << (entry[0] >> 6);
+            if (bytes > record.length - at)
+                return ScopeError::topology;
+            if (entry[0] == 0x48 && get(entry + 5, 2) == requester)
+                return ScopeError::ambiguous;
+            at += bytes;
+        }
+    }
+    return ScopeError::none;
+}
+
+bool identify_amd_unit(const acpi::IoTable& table, size_t index, pci::Config config, Scope& out) {
+    if (!table.understood || index >= table.count || !config.read)
+        return false;
+    const auto& record = table.records[index];
+    if ((record.type != 0x10 && record.type != 0x11) ||
+        record.length < (record.type == 0x10 ? 24 : 40) ||
+        record.offset > table.length || record.length > table.length - record.offset)
+        return false;
+    const auto* p = table.bytes + record.offset;
+    const uint16_t id = get(p + 4, 2), cap = get(p + 6, 2), segment = get(p + 16, 2);
+    const uint64_t base = get(p + 8, 8);
+    if (!base || (base & 0x3fff) || cap < 0x40 || cap > 0xf4 || (cap & 3))
+        return false;
+    const pci::Address unit{segment, uint8_t(id >> 8), uint8_t((id >> 3) & 31), uint8_t(id & 7)};
+    auto read = [&](unsigned offset, uint32_t& value) {
+        return config.read(config.context, unit, offset, 4, value);
+    };
+    uint32_t cls, header, low, high;
+    if (!read(8, cls) || (cls >> 8) != 0x080600 || !read(cap, header) ||
+        (header & 255) != 0x0f || !read(cap + 4, low) || low != (uint32_t(base) | 1) ||
+        !read(cap + 8, high) || high != uint32_t(base >> 32))
+        return false;
+    out = {Vendor::amd, base, segment, 0, id, 4, p[1]};
+    return true;
+}
+
 ScopeError inspect_amd_special(const acpi::IoFirmware& firmware, const Scope& unit,
                                AmdSpecial device, uint8_t id, uint16_t& requester, uint8_t& settings) {
     if (unit.vendor != Vendor::amd)
@@ -383,7 +443,7 @@ ScopeError inspect_amd_special(const acpi::IoFirmware& firmware, const Scope& un
 }
 
 ScopeError inspect_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, uint8_t id,
-                          uint16_t& requester, uint8_t& settings) {
+                          uint16_t& requester, uint8_t& settings, const pci::Inventory* inventory) {
     if (unit.vendor == Vendor::amd)
         return inspect_amd_special(firmware, unit, AmdSpecial::ioapic, id, requester, settings);
     const auto& table = firmware.dmar;
@@ -407,13 +467,18 @@ ScopeError inspect_ioapic(const acpi::IoFirmware& firmware, const Scope& unit, u
             if (found) {
                 return ScopeError::ambiguous;
             }
-            // Initial platform scope accepts a direct pseudo-BDF only. More
-            // complex paths need explicit bridge traversal, never last-hop guessing.
-            if (e[1] != 8) {
-                return ScopeError::topology;
+            // The leaf can be a pseudo-BDF with no PCI function. Resolve the
+            // bridge prefix through enumeration and take the final devfn from DMAR.
+            const unsigned leaf = e[1] - 2;
+            uint8_t bus = e[5];
+            if (leaf != 6) {
+                size_t bridge;
+                if (!inventory || !path(*inventory, get(p + 6, 2), e, bridge, true))
+                    return ScopeError::topology;
+                bus = inventory->functions[bridge].secondary;
             }
             owned = get(p + 6, 2) == unit.segment && get(p + 8, 8) == unit.registers;
-            source = (uint16_t(e[5]) << 8) | (e[6] << 3) | e[7];
+            source = (uint16_t(bus) << 8) | (e[leaf] << 3) | e[leaf + 1];
             found = true;
         }
     }

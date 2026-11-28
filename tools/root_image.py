@@ -16,7 +16,7 @@ import busybox_manifest
 import recovery_manifest
 
 FIRST = 2048 * 512
-SIZE = 128 * 1024 * 1024
+MIB = 1024 * 1024
 
 
 def regular(path):
@@ -214,11 +214,10 @@ def enable_demo_sshd(tree, image, work):
     (service / 'down').unlink()
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=128, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False):
     """Caller holds the image lock; replacement publishes only after verification."""
-    if not 128 <= size_mb <= 32768:
-        raise ValueError("root size must be 128..32768 MiB")
-    size = size_mb * 1024 * 1024
+    if size_mb is not None and (size_mb < 128 or FIRST + size_mb * MIB > (1 << 32) * 512):
+        raise ValueError("root must be at least 128 MiB and fit in the MBR sector range")
     path = Path(path)
     if os.path.lexists(path):
         regular(path)
@@ -244,6 +243,17 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             if mode:
                 permissions, = mode
                 target.chmod(permissions)
+        if size_mb is None:
+            # Allow space for block rounding, indirect blocks, inode tables and
+            # writes by the fixture. Many small files may need more inodes than
+            # their byte count alone would provision at mke2fs's default density.
+            entries = [p.lstat() for p in tree.rglob('*')]
+            payload = sum((st.st_size + 4095) // 4096 * 4096 for st in entries)
+            required = max(payload * 5 // 4, len(entries) * 16384) + 16 * MIB
+            size_mb = max(128, (required + MIB - 1) // MIB)
+        size = size_mb * MIB
+        if FIRST + size > (1 << 32) * 512:
+            raise ValueError("staged root exceeds the MBR sector range")
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)
@@ -397,7 +407,7 @@ def main():
     parser.add_argument('--image',type=Path,required=True)
     parser.add_argument('--programs',type=Path)
     parser.add_argument('--include-bash', action='store_true')
-    parser.add_argument('--size-mb', type=int, default=128)
+    parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')

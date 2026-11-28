@@ -3,7 +3,6 @@
 
 namespace kernel::block::observation {
 namespace {
-constinit Registry registry;
 constinit SpinLock lock;
 }
 
@@ -13,8 +12,11 @@ uint64_t publish(const Device& device, const partition::Catalog& catalog, bool w
         ++index;
     if (index == device_count())
         return 0;
+    OwnedArray<tunix_partition_record> prepared;
+    if (!prepared.ensure(catalog.count))
+        return 0;
     LockedIrq guard(lock);
-    return registry.publish(index, device.geometry, catalog, writable);
+    return registry.publish(index, device.geometry, catalog, prepared, writable);
 }
 
 bool retain(uint64_t lease) {
@@ -25,8 +27,9 @@ bool retain(uint64_t lease) {
 void withdraw(uint64_t lease) {
     if (!lease)
         return;
+    OwnedArray<tunix_partition_record> retired;
     LockedIrq guard(lock);
-    registry.withdraw(lease);
+    registry.withdraw(lease, retired);
 }
 
 uint64_t select(uint64_t lease, const partition::Entry& entry) {

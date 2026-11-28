@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/owned_array.hpp>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -7,9 +8,8 @@ struct WritePage;
 }
 
 namespace kernel::partition {
-constexpr unsigned capacity = 128;
 enum class Format { mbr, gpt };
-enum class Error { none, invalid, absent, unsupported, corrupt, range, io };
+enum class Error { none, invalid, absent, unsupported, corrupt, range, io, no_memory };
 
 // Checked byte transport. The caller keeps geometry and media contents stable
 // throughout discovery; neither a table nor a GUID grants device authority.
@@ -58,7 +58,9 @@ struct Catalog {
     Format format;
     unsigned count;
     uint8_t disk_guid[16];
-    Entry entries[capacity];
+    uint64_t first_data, end_data; ///< Sectors between GPT metadata, end exclusive.
+    uint32_t gpt_checksum; ///< Validated checksum of the complete entry array.
+    OwnedArray<Entry> entries;
 };
 
 // Caller-owned scratch, not a large kernel stack allocation. Discovery builds
@@ -68,7 +70,11 @@ struct Workspace {
     uint8_t primary[4096], backup[4096];
 };
 
-Error discover(const Reader&, Workspace&, Catalog& output);
+// Image mode bounds both GPT copies and every partition by the extent of a
+// complete raw image recorded in its protective MBR. Partition editors always
+// use the physical disk geometry.
+enum class GeometryPolicy { whole_disk, raw_image };
+Error discover(const Reader&, Workspace&, Catalog& output, GeometryPolicy = GeometryPolicy::whole_disk);
 
 // Checked byte extent shared by cached views and host tests. Output is unchanged
 // on failure. An empty read is allowed exactly at EOF, never beyond it.

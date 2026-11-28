@@ -14,12 +14,17 @@ int main() {
     assert(!budget.accept(109, 10, 2));
     assert(!budget.accept(111, 0, 2));
     assert(!budget.accept(111, 10, 0));
-    OwnershipLedger bus_ownership;
+    struct Fixture : OwnershipLedger {
+        bool reserve(Space space, Range range, uint64_t owner) {
+            return prepare(count()) && OwnershipLedger::reserve(space, range, owner);
+        }
+    };
+    Fixture bus_ownership;
     assert(bus_ownership.reserve({SpaceKind::bus, 1}, {1, 16}, 10));
     assert(!bus_ownership.reserve({SpaceKind::bus, 1}, {15, 20}, 11));
     assert(bus_ownership.reserve({SpaceKind::bus, 2}, {1, 16}, 11));
     assert(!bus_ownership.reserve({SpaceKind::bus, 1}, {255, 257}, 10));
-    OwnershipLedger ownership;
+    Fixture ownership;
     const Space mem{SpaceKind::memory, 0}, cfg{SpaceKind::configuration, 3};
     assert(ownership.reserve(mem, {0x1000, 0x2000}, 0));
     assert(ownership.reserve(mem, {0x1800, 0x1900}, 0) && ownership.count() == 1);
@@ -34,15 +39,23 @@ int main() {
     assert(!ownership.reserve({SpaceKind::io, 0}, {65535, 65537}, 0));
     assert(!ownership.reserve({SpaceKind(99), 0}, {0, 1}, 0));
     assert(!ownership.reserve(mem, {5, 5}, 0));
+    bool transferred;
+    assert(ownership.take_configuration(3, 256, 7, transferred) && transferred);
+    assert(!ownership.owns(cfg, {256, 257}, 0));
+    assert(!ownership.reserve(cfg, {256, 257}, 0));
+    assert(!ownership.take_configuration(3, 256, 8, transferred));
+    assert(ownership.reserve(cfg, {258, 260}, 0));
+    assert(!ownership.take_configuration(3, 259, 7, transferred));
+    assert(ownership.owns(cfg, {258, 260}, 0));
     Resource copied[2];
     size_t copied_count;
     assert(ownership.firmware_resources(copied, 2, copied_count) && copied_count == 1);
     assert(copied[0].space == mem && copied[0].range.begin == 0x1000);
     assert(!ownership.firmware_resources(nullptr, 0, copied_count) && copied_count == 0);
-    for (size_t i = ownership.count(); i < OwnershipLedger::capacity; ++i) {
+    for (size_t i = ownership.count(); i < 2049; ++i) {
         assert(ownership.reserve(mem, {0x10000 + 2 * i, 0x10001 + 2 * i}, 0));
     }
-    assert(!ownership.reserve(mem, {0x8000, 0x8001}, 0));
+    assert(ownership.reserve(mem, {0x8000, 0x8001}, 0));
     assert(ownership.reserve(mem, {0x1800, 0x1900}, 0));
 
     ResourceRegistry registry;

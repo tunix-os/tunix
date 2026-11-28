@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include <tunix/mount.h>
 #include <tunix/mount_namespace.h>
+#include <tunix/storage.h>
 #include <sys/statvfs.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -64,6 +65,63 @@ void command(const char* path, const char* option, bool success = true) {
               ((!WEXITSTATUS(status)) == success),
           path);
 }
+void wide_storage_test() {
+    constexpr unsigned device = 3, partition = 130;
+    auto request = [](unsigned operation, int fd = -1) {
+        tunix_storage_request value{};
+        value.version = TUNIX_STORAGE_VERSION;
+        value.size = sizeof(value);
+        value.operation = operation;
+        value.handle = fd;
+        return value;
+    };
+    auto control = request(TU_STORAGE_OPEN);
+    control.device = device;
+    control.rights = TU_STORAGE_PROBE | TU_STORAGE_READ | TU_STORAGE_WRITE | TU_STORAGE_DELEGATE;
+    control.sectors = (16u << 20) / 512;
+    const int whole = tunix_storage_control(&control);
+    check(whole >= 0, "wide GPT whole handle");
+    control = request(TU_STORAGE_INSPECT, whole);
+    int snapshot = tunix_storage_control(&control);
+    struct {
+        tunix_storage_info info;
+        tunix_storage_partition first;
+    } header;
+    check(snapshot >= 0 && read(snapshot, &header, sizeof(header)) == sizeof(header) &&
+              header.info.count == partition && header.first.number == 1,
+          "wide GPT snapshot across record boundary");
+    tunix_storage_partition row{};
+    for (unsigned i = 2; i <= partition; ++i)
+        check(read(snapshot, &row, sizeof(row)) == sizeof(row) && row.number == i,
+              "wide GPT snapshot record");
+    check(read(snapshot, &row, sizeof(row)) == 0 && !close(snapshot), "snapshot EOF");
+    control = request(TU_STORAGE_NARROW, whole);
+    control.device = device;
+    control.partition = partition;
+    control.rights = TU_STORAGE_READ | TU_STORAGE_WRITE;
+    control.sectors = row.sectors;
+    const int scoped = tunix_storage_control(&control);
+    check(scoped >= 0, "wide GPT partition delegation");
+    control = request(TU_STORAGE_IO, scoped);
+    control.flags = TU_STORAGE_READ | TU_STORAGE_WRITE;
+    int data = tunix_storage_control(&control);
+    constexpr char marker[] = "high partition\n";
+    char bytes[sizeof(marker) - 1];
+    check(data >= 0 && read(data, bytes, sizeof(bytes)) == sizeof(bytes) &&
+              !memcmp(bytes, marker, sizeof(bytes)) &&
+              pwrite(data, bytes, sizeof(bytes), 0) == sizeof(bytes) && !fsync(data) &&
+              !close(data) && !close(scoped),
+          "wide GPT partition-relative read and write");
+    control = request(TU_STORAGE_IO, whole);
+    control.flags = TU_STORAGE_WRITE;
+    data = tunix_storage_control(&control);
+    check(data >= 0 && pwrite(data, bytes, sizeof(bytes), 40 * 512) == -1 && errno == EPERM,
+          "wide GPT primary table write fence");
+    check(pwrite(data, bytes, sizeof(bytes), (32768 - 40) * 512) == -1 && errno == EPERM,
+          "wide GPT backup table write fence");
+    check(!close(data) && !close(whole), "wide GPT retirement");
+    puts("mount-test: wide GPT snapshot, partition I/O and metadata fence passed");
+}
 }
 
 extern "C" void mount_capability_tests() {
@@ -119,6 +177,7 @@ extern "C" void mount_capability_tests() {
 extern "C" void mount_storage_tests() {
     if (access("/etc/mount-test", F_OK))
         return;
+    wide_storage_test();
     mount_capability_tests();
     struct statvfs initial, unmounted;
     check(!statvfs("/mnt/startup", &initial) && !strcmp(initial.f_fstypename, "fat32"),

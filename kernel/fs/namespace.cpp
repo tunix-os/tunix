@@ -220,13 +220,19 @@ Entry* make_entry(const char* name, Dentry* parent, Node& node) {
 
 long append_legacy_mounts_locked(BootMount* output, unsigned capacity, unsigned& count) {
     for (auto* mount = published_mounts; mount; mount = mount->legacy_next) {
+        if (!output) {
+            if (count == UINT32_MAX)
+                return -TU_EOVERFLOW;
+            ++count; // Upper bound, including aliases filtered by the capture.
+            continue;
+        }
         bool duplicate = false;
         for (unsigned i = 0; i < count; ++i)
             duplicate |= output[i].root.get() == mount->root;
         if (duplicate)
             continue;
         if (count == capacity)
-            return -TU_ENOSPC;
+            return -TU_EAGAIN;
         output[count].root = Path(mount->root);
         output[count++].covered = Path(mount->covered);
     }

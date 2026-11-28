@@ -338,8 +338,7 @@ domains. Queued domain locks, accepted dispatch commitments, occupied movable
 member scans, useful-event timers and affected-assignment IPIs are implemented.
 Compact preallocated scratch serves multi-CPU domains; no scratch is needed for
 singletons. See the model document for integer rates, lock order and event floors.
-H2 remains bounded to 128 members; H1/FIFO admission defaults and scaling limits
-are specified in [task scalability](task-scalability-plan.md).
+Task admission defaults are specified in [task scalability](task-scalability-plan.md).
 
 `SCHED_EXTENDED=1` adds weighted/sustained compute, shared data, sequential
 streaming, affinity churn and many-producer fan-in. Weighted tests use internal

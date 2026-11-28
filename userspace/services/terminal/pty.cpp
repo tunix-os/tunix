@@ -3,6 +3,7 @@
 #include "pty_status.hpp"
 #include <tunix/terminal_direct.h>
 #include <tunix/pty_service.h>
+#include <tunix/internal/object_index.hpp>
 #include "../../libc/wait_internal.hpp"
 #include <pthread.h>
 #include <stdlib.h>
@@ -13,9 +14,6 @@
 
 namespace terminal_service {
 namespace {
-const tunix_pty_watch* watches;
-tunix_pty_status* statuses;
-
 uint64_t now() {
     timespec time{};
     if (clock_gettime(CLOCK_MONOTONIC, &time))
@@ -34,7 +32,8 @@ struct Client {
 };
 
 struct Endpoint {
-    Endpoint* next = nullptr;
+    tunix::internal::ObjectNode index;
+    Endpoint *direct_previous = nullptr, *direct_next = nullptr;
     uint64_t identity = 0;
     Line line;
     Transactions master;
@@ -42,7 +41,8 @@ struct Endpoint {
     Client* cursor = nullptr;
     unsigned client_count = 0;
     tunix_winsize size{25, 80, 0, 0};
-    unsigned slot = 0;
+    const tunix_pty_watch* watch = nullptr;
+    tunix_pty_status* status = nullptr;
     PtyPublication publication;
 
     Endpoint() {
@@ -94,7 +94,7 @@ struct Endpoint {
     bool publish() {
         const auto state = ready();
         const auto settings = line.exported();
-        if (!publication.update(watches[slot], statuses[slot], state, settings.c_lflag))
+        if (!publication.update(*watch, *status, state, settings.c_lflag))
             return true;
         tunix_terminal_message m{};
         m.terminal = identity;
@@ -322,10 +322,37 @@ struct Endpoint {
 };
 
 struct Owner {
-    unsigned lane;
-    Endpoint* endpoints = nullptr;
+    unsigned lane = 0;
+    tunix::internal::ObjectIndex endpoints;
+    Endpoint* direct = nullptr;
     Endpoint* cursor = nullptr;
-    unsigned count = 0;
+    size_t direct_count = 0;
+
+    Endpoint* find(uint64_t identity) const {
+        auto* node = endpoints.find(identity);
+        return node ? static_cast<Endpoint*>(node->object) : nullptr;
+    }
+
+    void add_direct(Endpoint& endpoint) {
+        endpoint.direct_next = direct;
+        if (direct)
+            direct->direct_previous = &endpoint;
+        direct = &endpoint;
+        ++direct_count;
+    }
+
+    void remove_direct(Endpoint& endpoint) {
+        if (endpoint.direct_previous)
+            endpoint.direct_previous->direct_next = endpoint.direct_next;
+        else
+            direct = endpoint.direct_next;
+        if (endpoint.direct_next)
+            endpoint.direct_next->direct_previous = endpoint.direct_previous;
+        if (cursor == &endpoint)
+            cursor = endpoint.direct_next ? endpoint.direct_next : direct;
+        endpoint.direct_next = endpoint.direct_previous = nullptr;
+        --direct_count;
+    }
 };
 
 Owner owners[TU_TERMINAL_PTY_LANES]{};
@@ -334,12 +361,12 @@ void* worker(void* pointer) {
     auto& owner = *static_cast<Owner*>(pointer);
     unsigned idle = 0;
     for (;;) {
-        bool progress = false, has_clients = false;
+        bool progress = false;
+        const bool has_clients = owner.direct != nullptr;
         unsigned budget = 64;
-        for (unsigned visited = 0; visited < owner.count && budget; ++visited) {
-            auto* e = owner.cursor ? owner.cursor : owner.endpoints;
-            owner.cursor = e->next ? e->next : owner.endpoints;
-            has_clients = has_clients || e->client_count;
+        for (size_t visited = 0; visited < owner.direct_count && budget; ++visited) {
+            auto* e = owner.cursor ? owner.cursor : owner.direct;
+            owner.cursor = e->direct_next ? e->direct_next : owner.direct;
             if (!e->direct_work(progress, budget))
                 _exit(14);
         }
@@ -353,7 +380,7 @@ void* worker(void* pointer) {
             // Arm before the final sequence check. A publication racing that check
             // either gets scanned here or latches its lane wake through binding WAIT.
             bool legacy = false, pending = false;
-            for (auto* e = owner.endpoints; e; e = e->next)
+            for (auto* e = owner.direct; e; e = e->direct_next)
                 for (auto* c = e->clients; c; c = c->next) {
                     if (c->token && (!m.token || c->deadline < m.token))
                         m.token = c->deadline;
@@ -370,7 +397,7 @@ void* worker(void* pointer) {
         }
         const long fetched = tunix_terminal_service(operation, &m);
         if (parking)
-            for (auto* e = owner.endpoints; e; e = e->next)
+            for (auto* e = owner.direct; e; e = e->direct_next)
                 for (auto* c = e->clients; c; c = c->next)
                     __atomic_store_n(&c->response->owner_armed, 0u, __ATOMIC_RELEASE);
         if (fetched < 0) {
@@ -381,7 +408,7 @@ void* worker(void* pointer) {
                     ++idle;
                 // Same pthread wait backend as other services, never a CPU pin.
                 bool waited = false;
-                for (auto* e = owner.endpoints; e && !waited; e = e->next)
+                for (auto* e = owner.direct; e && !waited; e = e->direct_next)
                     if (auto* c = e->clients) {
                         auto* word = const_cast<uint32_t*>(&c->request->sequence);
                         tunix::sync::brief_wait(word, __atomic_load_n(word, __ATOMIC_ACQUIRE));
@@ -392,51 +419,62 @@ void* worker(void* pointer) {
             _exit(15);
         }
         idle = 0;
-        Endpoint** link = &owner.endpoints;
-        while (*link && (*link)->identity != m.terminal)
-            link = &(*link)->next;
+        auto* endpoint = owner.find(m.terminal);
         m.result = 0;
         if (m.operation == TU_TERMINAL_CREATE) {
-            if (m.argument >= TU_PTY_RECORDS ||
-                __atomic_load_n(&watches[m.argument].identity, __ATOMIC_ACQUIRE) != m.terminal)
+            tunix_pty_records records{};
+            if (m.size == sizeof(records))
+                memcpy(&records, m.data, sizeof(records));
+            auto* watch = reinterpret_cast<const tunix_pty_watch*>(records.watch);
+            auto* status = reinterpret_cast<tunix_pty_status*>(records.status);
+            if (!watch || !status || records.watch % alignof(tunix_pty_watch) ||
+                records.status % alignof(tunix_pty_status) ||
+                __atomic_load_n(&watch->identity, __ATOMIC_ACQUIRE) != m.terminal)
                 m.result = -TU_EINVAL;
-            else if (*link)
+            else if (endpoint)
                 m.result = -TU_EEXIST;
             else {
-                auto* e = static_cast<Endpoint*>(malloc(sizeof(Endpoint)));
-                if (!e)
+                void* storage = malloc(sizeof(Endpoint));
+                if (!storage)
                     m.result = -TU_ENOMEM;
                 else {
-                    new (e) Endpoint{};
-                    e->identity = m.terminal;
-                    e->slot = m.argument;
-                    *link = e;
-                    ++owner.count;
+                    endpoint = new (storage) Endpoint{};
+                    endpoint->identity = m.terminal;
+                    endpoint->watch = watch;
+                    endpoint->status = status;
+                    if (!owner.endpoints.insert(endpoint->index, endpoint->identity, endpoint))
+                        _exit(19);
                 }
             }
         } else if (m.operation == TU_TERMINAL_DESTROY) {
-            if (*link) {
-                auto* e = *link;
-                *link = e->next;
-                if (owner.cursor == e)
-                    owner.cursor = e->next ? e->next : owner.endpoints;
-                --owner.count;
-                e->~Endpoint();
-                free(e);
+            if (endpoint) {
+                if (endpoint->client_count)
+                    owner.remove_direct(*endpoint);
+                if (!owner.endpoints.remove(endpoint->index))
+                    _exit(19);
+                endpoint->~Endpoint();
+                free(endpoint);
+                endpoint = nullptr;
             }
         } else if (m.operation != TU_TERMINAL_DIRECT_POLL) {
-            if (!*link)
+            if (!endpoint)
                 m.result = -TU_EIO;
-            else
-                (*link)->request(m);
+            else {
+                const bool had_clients = endpoint->client_count != 0;
+                endpoint->request(m);
+                if (had_clients && !endpoint->client_count)
+                    owner.remove_direct(*endpoint);
+                else if (!had_clients && endpoint->client_count)
+                    owner.add_direct(*endpoint);
+            }
         }
-        if (*link) {
-            if (!(*link)->drain())
+        if (endpoint) {
+            if (!endpoint->drain())
                 _exit(16);
-            if (!(*link)->publish())
+            if (!endpoint->publish())
                 _exit(18);
-            m.readable = (*link)->ready();
-            m.settings = (*link)->line.exported();
+            m.readable = endpoint->ready();
+            m.settings = endpoint->line.exported();
         }
         if (tunix_terminal_service(TU_TERMINAL_REPLY, &m) < 0)
             _exit(17);
@@ -445,12 +483,6 @@ void* worker(void* pointer) {
 }
 
 bool start_pty_workers() {
-    tunix_pty_plane mapping{};
-    if (tunix_terminal_service(TU_TERMINAL_PTY_STATE,
-                               reinterpret_cast<tunix_terminal_message*>(&mapping)) < 0)
-        return false;
-    watches = reinterpret_cast<const tunix_pty_watch*>(mapping.watches);
-    statuses = reinterpret_cast<tunix_pty_status*>(mapping.statuses);
     for (unsigned i = 0; i < TU_TERMINAL_PTY_LANES; ++i) {
         owners[i].lane = i + 1;
         pthread_t thread{};
@@ -459,6 +491,6 @@ bool start_pty_workers() {
         if (pthread_detach(thread))
             return false;
     }
-    return true;
+    return tunix_terminal_service(TU_TERMINAL_PTY_REGISTER, nullptr) == 0;
 }
 }

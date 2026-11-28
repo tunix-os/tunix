@@ -20,6 +20,9 @@ struct ControllerControl {
     void (*pause)(void*);   // Ordinary-thread bounded wait; no external locks.
 };
 
+/// Adapt an owned, mapped register range to the sleepable retirement protocols.
+ControllerControl mapped_controller(void* base, uint32_t bytes);
+
 struct NvmeState {
     uint32_t capability_low = 0, capability_high = 0, version = 0;
     uint32_t command = 0, status = 0;
@@ -46,14 +49,11 @@ struct ControllerStop {
 // Single-use records. Publication is latched BEFORE a write callback, including
 // failed writes. Failure never rolls back semaphores/queues or releases backing.
 // No force-takeover on BIOS refusal, abrupt NVMe shutdown, or reset of media.
+/// Drain implemented AHCI ports while preserving media and link state.
+bool stop_ahci(ControllerControl, ControllerStop&);
 bool stop_nvme(ControllerControl, ControllerStop&);
 bool stop_xhci(ControllerControl, ControllerStop&);
 
-// Narrow boot handoff for an already halted, firmware-released endpoint.
-// Caller owns its BAR/configuration and excludes AML/software submissions.
-// Only latch OS ownership and mask local IRQ enables. No reset, DMA startup,
-// bridge write or transfer of isolation-group authority.
-bool claim_halted_xhci(ControllerControl, ControllerStop&);
 
 // Platform-owned HPET block, with firmware event ownership already retired.
 // Disables all timer interrupts without stopping the shared main counter.

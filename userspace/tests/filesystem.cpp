@@ -975,6 +975,40 @@ extern "C" void filesystem_tests() {
     REQUIRE(!symlink("/mnt/work", "/mnt/work/absolute"));
     REQUIRE(realpath("/mnt/work/absolute/../work/dangling", canonical) &&
             !strcmp(canonical, "/mnt/work/created"));
+    // Both the supplied name and each link target fit PATH_MAX. Following the
+    // nested targets and their stacked suffixes exceeds it.
+    char link_target[4097], supplied[3672];
+    REQUIRE(!stat("/mnt/work", &status));
+    const size_t block_bytes = status.st_blksize;
+    REQUIRE(block_bytes >= 1024 && block_bytes < sizeof(link_target));
+    memset(link_target, 'a', block_bytes);
+    link_target[block_bytes] = 0;
+    REQUIRE(symlink(link_target, "/mnt/work/oversized") == -1 && errno == ENAMETOOLONG);
+    link_target[block_bytes - 1] = 0;
+    REQUIRE(!symlink(link_target, "/mnt/work/maximum"));
+    REQUIRE(!lstat("/mnt/work/maximum", &status) &&
+            size_t(status.st_size) == block_bytes - 1);
+    REQUIRE(!unlink("/mnt/work/maximum"));
+
+    memset(link_target, '.', sizeof(link_target));
+    constexpr size_t padding = 3600, target_padding = 900;
+    for (size_t i = 1; i < target_padding; i += 2)
+        link_target[i] = '/';
+    link_target[target_padding] = 0;
+    REQUIRE(!symlink(link_target, "/mnt/work/inner"));
+    memcpy(link_target + target_padding, "inner/.", sizeof("inner/."));
+    REQUIRE(!symlink(link_target, "/mnt/work/outer"));
+    strcpy(supplied, "/mnt/work/outer/");
+    const size_t prefix = strlen(supplied);
+    for (size_t i = 0; i < padding; i += 2) {
+        supplied[prefix + i] = '.';
+        supplied[prefix + i + 1] = '/';
+    }
+    strcpy(supplied + prefix + padding, "dangling");
+    REQUIRE(!lstat(supplied, &status) && S_ISLNK(status.st_mode));
+    REQUIRE(!stat(supplied, &status) && S_ISREG(status.st_mode));
+    REQUIRE(!unlink("/mnt/work/outer") && !unlink("/mnt/work/inner"));
+    puts("userspace: nested symlink expansion beyond PATH_MAX passed");
     REQUIRE(!symlink("loop", "/mnt/work/loop"));
     REQUIRE(!realpath("/mnt/work/loop", canonical) && errno == ELOOP);
     REQUIRE(!unlink("/mnt/work/loop"));

@@ -1,5 +1,7 @@
 #pragma once
 #include <kernel/usb/xhci.hpp>
+#include <kernel/owned_array.hpp>
+#include <new>
 #include <kernel/usb/xhci_context.hpp>
 #include <kernel/usb/xhci_ring.hpp>
 #include <kernel/usb/xhci_start.hpp>
@@ -13,12 +15,22 @@
 
 namespace kernel::usb::xhci::detail {
 struct Disk;
-constexpr unsigned max_controllers = 2, max_scratchpads = 64, max_slots = 8, max_hids = 4,
-                   device_pages = 4 + max_hids * 4 + 2;
-static_assert(max_controllers == inventory::Registry::controllers &&
-              max_slots == inventory::Registry::slots);
+// Apply the HID report-descriptor ABI at driver binding. Other interfaces on
+// the same configuration can still supply boot storage or keyboard input.
+inline bool supported_hid(const AlternateDescription& alt) {
+    return alt.initial && alt.device_class == 3 && alt.report_bytes &&
+           alt.report_bytes <= runtime::descriptor_capacity;
+}
+// EP1..15 IN are the possible HID inputs per USB device. Reserve IOVA
+// using wire geometry; only mapped pages consume RAM.
+constexpr unsigned input_endpoints = 15, base_pages = 6;
+constexpr unsigned slot_stride = base_pages + 4 * input_endpoints;
+// Each HID or BOT interface consumes a distinct IN endpoint. HID pages grow
+// from the start and extra bulk-ring pairs from the end of this same range.
+constexpr unsigned bulk_offset(unsigned pages) { return slot_stride - pages; }
 
 struct Controller {
+    Controller* next = nullptr; // Boot-owned list, frozen before enrollment.
     size_t index = 0, pages = 0;
     uint64_t physical = 0;
     memory::DeviceMapping mmio{}, config{};
@@ -35,7 +47,7 @@ struct Controller {
     ControllerStart transition;
     unsigned device_page = 0, ordinal = 0;
     bool persistent = false;
-    unsigned storage_page = 0, next_disk_unit = 0, disk_cursor = 0;
+    unsigned payload_page = 0, next_disk_unit = 0, unit_stride = 0, disk_cursor = 0;
     uint64_t storage_work = 0;
     thread::WaitQueue wake;
 
@@ -59,19 +71,27 @@ struct Controller {
             unsigned page = 0;
             bool active = false;
             uint64_t reports = 0;
-        } hid[max_hids];
+        };
+        OwnedArray<Hid> hid;
+        memory::PageAllocation base_dma{}, hid_dma{}, extra_bulk_dma{};
 
         struct Bulk {
             TransferRing ring;
             uint8_t address = 0; // USB endpoint address, not the xHCI context index.
             unsigned index() const { return (address & 15) * 2 + (address >> 7); }
-        } bulk[2]; // OUT then IN.
-
-        Disk* disk = nullptr;
-        storage::BulkOnly bot;
+        };
+        struct StorageInterface {
+            Bulk bulk[2]; // OUT then IN.
+            OwnedArray<Disk*> luns;
+            unsigned next_lun = 0;
+            storage::BulkOnly bot;
+        };
+        OwnedArray<StorageInterface> storage_interfaces;
+        unsigned next_interface = 0;
         unsigned page = 0;
         uint16_t packet = 0;
-    } devices[max_slots];
+    };
+    OwnedArray<Device> devices;
 };
 
 uint32_t read(Controller&, unsigned);
@@ -99,13 +119,25 @@ bool probe_device(Controller&, DeviceRoute, Speed, unsigned depth, unsigned& cou
 bool hub_probe(Controller&, Controller::Device&, const Configuration&, unsigned depth,
                unsigned& count);
 bool report_probe(Controller&, Controller::Device&, const Configuration&);
-bool control(Controller&, Controller::Device&, Setup, size_t& actual);
+bool control(Controller&, Controller::Device&, Setup, size_t& actual, bool* stalled = nullptr);
+
+bool allocate_dma(Controller&, memory::PageAllocation&, unsigned first, unsigned pages);
+bool release_slot_dma(Controller&, Controller::Device&);
 
 inline uint64_t iova(unsigned page) {
     return 0x1000 + uint64_t(page) * 4096;
 }
 
 inline uint8_t* page(Controller& c, unsigned number) {
-    return static_cast<uint8_t*>(c.dma.base) + number * 4096;
+    if (number < c.device_page)
+        return static_cast<uint8_t*>(c.dma.base) + number * 4096;
+    auto& d = c.devices[(number - c.device_page) / slot_stride];
+    const unsigned offset = number - d.page;
+    if (offset < base_pages)
+        return static_cast<uint8_t*>(d.base_dma.base) + offset * 4096;
+    const unsigned bulk = bulk_offset(d.extra_bulk_dma.count);
+    if (offset >= bulk)
+        return static_cast<uint8_t*>(d.extra_bulk_dma.base) + (offset - bulk) * 4096;
+    return static_cast<uint8_t*>(d.hid_dma.base) + (offset - base_pages) * 4096;
 }
 }

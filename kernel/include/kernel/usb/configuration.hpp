@@ -10,15 +10,46 @@ struct EndpointDescription {
 
 struct AlternateDescription {
     uint8_t number = 0, alternate = 0, device_class = 0, subclass = 0, protocol = 0;
+    bool initial = false; ///< Effective setting after SET_CONFIGURATION.
     uint8_t endpoint_count = 0;
     uint16_t report_bytes = 0;
-    EndpointDescription endpoints[16]{};
+    EndpointDescription* endpoints = nullptr; ///< Slice owned by the configuration snapshot.
+
+    const EndpointDescription* find_endpoint(unsigned transfer_type, bool input) const {
+        for (unsigned i = 0; i < endpoint_count; ++i) {
+            const auto& ep = endpoints[i];
+            if ((ep.attributes & 3) == transfer_type && bool(ep.address & 128) == input)
+                return &ep;
+        }
+        return nullptr;
+    }
+
+    const EndpointDescription* interrupt_endpoint(bool input) const {
+        return find_endpoint(3, input);
+    }
+
+    // Transparent SCSI over Bulk-Only Transport needs one pipe in each
+    // direction. An additional endpoint has no bearing on those pipes.
+    bool bulk_only_pipes(const EndpointDescription*& out, const EndpointDescription*& in) const {
+        if (!initial || device_class != 8 || subclass != 6 || protocol != 0x50)
+            return false;
+        out = find_endpoint(2, false);
+        in = find_endpoint(2, true);
+        return out && in;
+    }
 };
 
 struct Configuration {
-    static constexpr unsigned max_alternates = 32;
-    uint8_t value = 0, interfaces = 0, alternate_count = 0;
-    AlternateDescription alternates[max_alternates]{};
+    Configuration() = default;
+    ~Configuration();
+    Configuration(const Configuration&) = delete;
+    Configuration& operator=(const Configuration&) = delete;
+
+    uint8_t value = 0;
+    unsigned interfaces = 0; ///< Distinct interface numbers in the descriptor stream.
+    size_t alternate_count = 0;
+    // Owned snapshot: class probes can reuse the controller's DMA staging page.
+    AlternateDescription* alternates = nullptr;
 };
 
 // Validate the complete configuration before publishing any interface. Unknown

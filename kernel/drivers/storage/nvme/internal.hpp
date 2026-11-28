@@ -19,8 +19,11 @@
 
 namespace kernel::nvme::detail {
 constexpr uint64_t command_timeout = 5000000000ull;
-constexpr unsigned io_depth = 32, slot_pages = 1 + max_transfer / 4096;
-constexpr unsigned dma_leaf_pages = 4; // Eight MiB, negotiated across hardware queues.
+// Per-CPU DMA target. Larger MDTS windows need room for two ring entries.
+constexpr unsigned target_dma_pages = 2 + 32 * (1 + 256 * 1024 / page_bytes);
+constexpr unsigned queue_budget_pages(unsigned slot) {
+    return target_dma_pages > 2 + 2 * slot ? target_dma_pages : 2 + 2 * slot;
+}
 struct Controller;
 struct Namespace;
 
@@ -38,7 +41,8 @@ struct Pending {
 struct Lane {
     block::Queue* ledger = nullptr;
     thread::Mutex mutex;
-    Pending pending[block::Queue::capacity]{};
+    OwnedArray<block::Queue::Slot> slots;
+    OwnedArray<Pending> pending;
     memory::PageAllocation reserve[block::Queue::reserve]{};
 };
 
@@ -48,7 +52,7 @@ struct Namespace {
     uint32_t id = 0;
     NamespaceIdentity identity;
     WriteWindow writes; ///< Closed until the explicit persistence probe verifies its partition.
-    Lane lanes[max_io_queues];
+    Lane* lanes = nullptr;
     SpinLock ordering;
     block::Order order; ///< Short cross-lane fence; never covers payload copies or waits.
     thread::WaitQueue changed;
@@ -69,7 +73,7 @@ struct Flight {
 struct Queue {
     Controller* controller = nullptr;
     uint16_t id = 0;
-    unsigned depth = 0;
+    QueueLayout layout;
     QueueState ring;
     memory::PageAllocation dma{}; ///< SQ/CQ, then prepaid per-CID PRP lists and data windows.
     uint64_t iova = 0;
@@ -78,10 +82,10 @@ struct Queue {
     uint64_t sequence = 0;
     uint32_t table_offset = 0;
     uint64_t interrupts = 0;     ///< IRQ evidence, independent of software wakeups.
-    uint64_t interrupt_cpus = 0; ///< Actual interrupt CPU mask, updated only by IRQ intake.
+    bool misrouted = false; ///< Sticky evidence of delivery outside this queue’s target CPU.
     unsigned remap_slot = 0;
     unsigned cpu = 0; ///< Worker and MSI-X destination use the same logical CPU.
-    Flight flights[max_queue_depth]{};
+    OwnedArray<Flight> flights;
 };
 
 /** Boot-long resources. Failure never implies permission to free or reassign them. */
@@ -89,7 +93,8 @@ struct Controller {
     size_t index = 0, ordinal = 0, bar_bytes = 0;
     uint64_t physical = 0, next_iova = 4096;
     memory::DeviceMapping mmio{}, config{};
-    device::ResourceToken resource;
+    device::RegisterRegion region;
+    device::DevicePolicy policy;
     power::Controller power;
     device::GroupLease group;
     device::Lifecycle lifetime{{0x4e564d45, 1}};
@@ -100,22 +105,23 @@ struct Controller {
     iommu::Domain domain;
     Capability capability;
     ControllerIdentity identity;
-    Queue admin, io[max_io_queues];
+    Queue admin;
+    Queue* io = nullptr;
     Namespace* namespaces = nullptr; ///< Stable storage sized to admitted identities.
     memory::PageAllocation identify{};
     uint64_t identify_iova = 0;
     unsigned namespace_count = 0, queue_count = 0;
-    unsigned slot_pages = detail::slot_pages; ///< PRP page plus negotiated MDTS data window.
+    unsigned slot_pages = 0; ///< PRP page plus negotiated MDTS data window.
     bool failed = false, live = false, stopping = false;
     bool physical_readonly =
-        false; ///< Exact-board authority; writes require the explicit probe window.
+        false; ///< Firmware-retained controller; writes require the explicit probe window.
 #if TUNIX_NVME_TEST
     bool deny_staging = false;
     bool corrupt_completion = false;
 #endif
 };
 
-extern Controller* controllers[max_controllers];
+extern Controller** controllers;
 extern unsigned controller_count;
 uint32_t read(Controller&, uint32_t);
 void write(Controller&, uint32_t, uint32_t);

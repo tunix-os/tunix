@@ -1,10 +1,10 @@
 #include <kernel/scratch.hpp>
+#include <kernel/boot_cpu_array.hpp>
 #include <kernel/memory_lock.hpp>
 #include <kernel/tuning.hpp>
 
 namespace kernel::memory {
 namespace {
-constexpr unsigned shard_count = x86::max_cpus;
 constexpr unsigned slots_per_shard = 8;
 
 struct Slot {
@@ -19,7 +19,7 @@ struct alignas(64) Shard {
     uint64_t hits = 0, misses = 0;
 };
 
-Shard shards[shard_count];
+BootCpuArray<Shard> shards;
 uint64_t retained = 0; // Includes busy and preparing pooled backing.
 #if TUNIX_SELF_TESTS
 bool deny_backing = false;
@@ -46,11 +46,13 @@ bool charge(size_t count) {
 
 ScratchAllocation token(unsigned shard, unsigned index, const Slot& slot) {
     ScratchAllocation result(slot.pages);
-    result.slot = shard * slots_per_shard + index;
+    result.slot = size_t(shard) * slots_per_shard + index;
     result.generation = slot.generation;
     return result;
 }
 }
+
+bool prepare_scratch_shards(size_t aps) { return shards.prepare(aps); }
 
 ScratchAllocation acquire_scratch(size_t count) {
     if (!count || !allocation_context())
@@ -60,11 +62,12 @@ ScratchAllocation acquire_scratch(size_t count) {
         x86::IrqGuard guard;
         home = x86::current_cpu().id.value;
     }
+    const size_t shard_count = shards.size();
     unsigned vacant = slots_per_shard, victim = slots_per_shard;
     // First try the local shard. A migrated owner may reuse another CPU's idle
     // backing; locks are never nested, and a token remembers its original shard.
-    for (unsigned n = 0; n < shard_count; ++n) {
-        const auto id = (home + n) % shard_count;
+    for (size_t n = 0; n < shard_count; ++n) {
+        const auto id = (size_t(home) + n) % shard_count;
         auto& shard = shards[id];
         LockedIrq guard(shard.lock);
         for (unsigned i = 0; i < slots_per_shard; ++i) {
@@ -136,10 +139,10 @@ bool release_scratch(ScratchAllocation& allocation) {
     if (!allocation.base)
         return true;
     PageAllocation retire;
-    if (allocation.slot == UINT32_MAX) {
+    if (allocation.slot == SIZE_MAX) {
         retire = allocation;
     } else {
-        if (allocation.slot >= shard_count * slots_per_shard)
+        if (allocation.slot / slots_per_shard >= shards.size())
             return false;
         auto& shard = shards[allocation.slot / slots_per_shard];
         LockedIrq guard(shard.lock);
@@ -162,7 +165,8 @@ size_t trim_scratch() {
     if (!allocation_context())
         return 0;
     size_t reclaimed = 0;
-    for (auto& shard : shards)
+    for (unsigned cpu = 0, online = smp::online_count(); cpu < online; ++cpu) {
+        auto& shard = shards[cpu];
         for (auto& slot : shard.slots) {
             PageAllocation retire;
             {
@@ -176,6 +180,7 @@ size_t trim_scratch() {
             if (retire.base && free_pages(retire))
                 reclaimed += retire.count;
         }
+    }
     return reclaimed;
 }
 
@@ -189,7 +194,8 @@ uint64_t scratch_metric(unsigned index) {
     if (index == 2)
         return __atomic_load_n(&retained, __ATOMIC_RELAXED);
     uint64_t total = 0;
-    for (auto& shard : shards) {
+    for (unsigned cpu = 0, online = smp::online_count(); cpu < online; ++cpu) {
+        auto& shard = shards[cpu];
         LockedIrq guard(shard.lock);
         total += index ? shard.misses : shard.hits;
     }

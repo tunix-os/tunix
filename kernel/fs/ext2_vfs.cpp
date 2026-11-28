@@ -56,7 +56,7 @@ struct State {
     thread::RwLock io;       ///< Lifecycle reader for sessions, writer for structural edits.
     thread::Mutex mutations; ///< Legacy domain reservation; acquired after lifecycle exclusion.
     file_pages::Domain files;
-    thread::Mutex groups[group_limit];
+    thread::Mutex* groups = nullptr; ///< One lease per writable block group.
     thread::Mutex accounting;
     uint32_t free_blocks = 0, free_inodes = 0, reserved_blocks = 0;
     bool counts_valid = false; // Lifecycle exclusion protects invalidation.
@@ -83,6 +83,7 @@ struct State {
                     state.writer.poison(error);
         });
         memory::deallocate(mutation_workspace);
+        memory::deallocate(groups);
     }
 
     thread::Mutex mutex;
@@ -212,12 +213,13 @@ void publish(CachedInode& node, const Inode& disk) {
     node.pages.size = disk.size;
 }
 
-long enter_data(void* context, bool writer, unsigned& token) {
+long enter_data(void* context, bool writer, uint64_t& token) {
     auto& node = *static_cast<CachedInode*>(context);
     auto& s = state(node.node);
     if (writer && !node.writes.lock())
         return -TU_EINTR;
-    if (writer ? !s.io.lock() : !s.io.lock_shared(token)) {
+    unsigned filesystem_token = 0;
+    if (writer ? !s.io.lock() : !s.io.lock_shared(filesystem_token)) {
         if (writer)
             node.writes.unlock();
         return -TU_EINTR;
@@ -228,29 +230,29 @@ long enter_data(void* context, bool writer, unsigned& token) {
             s.io.unlock();
             node.writes.unlock();
         } else
-            s.io.unlock_shared(token);
+            s.io.unlock_shared(filesystem_token);
         return -TU_EINTR;
     }
-    static_assert(x86::max_cpus <= 256);
-    token |= inode_token << 8; // Both reader tokens survive CPU migration.
+    token = (uint64_t(inode_token) << 32) | filesystem_token; // Both reader tokens survive CPU migration.
     return 0;
 }
 
-long try_enter_read(void* context, unsigned& token) {
+long try_enter_read(void* context, uint64_t& token) {
     auto& node = *static_cast<CachedInode*>(context);
     auto& s = state(node.node);
-    if (!s.io.try_lock_shared(token))
+    unsigned filesystem_token;
+    if (!s.io.try_lock_shared(filesystem_token))
         return -TU_EAGAIN;
     unsigned inode_token;
     if (!node.access.try_lock_shared(inode_token)) {
-        s.io.unlock_shared(token);
+        s.io.unlock_shared(filesystem_token);
         return -TU_EAGAIN;
     }
-    token |= inode_token << 8;
+    token = (uint64_t(inode_token) << 32) | filesystem_token;
     return 0;
 }
 
-void leave_data(void* context, bool writer, unsigned token) {
+void leave_data(void* context, bool writer, uint64_t token) {
     auto& node = *static_cast<CachedInode*>(context);
     auto& s = state(node.node);
     if (writer) {
@@ -259,14 +261,14 @@ void leave_data(void* context, bool writer, unsigned token) {
         s.io.unlock();
         node.writes.unlock();
     } else {
-        node.access.unlock_shared(token >> 8);
-        s.io.unlock_shared(token & 255);
+        node.access.unlock_shared(unsigned(token >> 32));
+        s.io.unlock_shared(uint32_t(token));
     }
 }
 
 struct DataRead {
     CachedInode& node;
-    unsigned token;
+    uint64_t token;
 
     explicit DataRead(const vfs::Node& n) : node(cached(n)) {
         if (enter_data(&node, false, token))
@@ -421,7 +423,7 @@ struct ConcurrentWrite {
 
     explicit ConcurrentWrite(State& s)
         : state(s),
-          leases(
+          leases(s.mutator.groups(),
               {&s,
                [](void* p, unsigned group) { return static_cast<State*>(p)->groups[group].lock(); },
                [](void* p, unsigned group) { static_cast<State*>(p)->groups[group].unlock(); }}) {}
@@ -698,7 +700,7 @@ long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint
             }
             auto& operation = *session.operation;
             if (!(error = operation.initialize())) {
-                for (unsigned attempt = 0; attempt <= group_limit; ++attempt) {
+                for (;;) {
                     if ((error = operation.leases.begin()))
                         break;
                     s.files.lock();
@@ -727,6 +729,7 @@ long write_transfer(vfs::File& file, vfs::Transfer* transfer, size_t bytes, uint
                     s.files.lock();
                     publish(node, changed); // Privilege removal may precede a preparation retry.
                     s.files.unlock();
+                    // A restart adds a group or grows the saved lease list.
                     if (operation.leases.restart())
                         continue;
                     if (error == -TU_E2BIG && amount > 4096) {
@@ -801,7 +804,7 @@ long read_at(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint64_t of
             // The inode read lease stabilizes size/layout against writers. A
             // resident lease pins and locks the actual bytes. Neither lookup
             // needs the mount-wide alias/fill workspace.
-            unsigned token;
+            uint64_t token;
             if (enter_data(&node, false, token))
                 return done ? long(done) : -TU_EINTR;
             const auto at = offset + done;
@@ -1203,7 +1206,7 @@ long readlink(const vfs::Node& node, char* out, size_t capacity) {
 // canonical page owner while retaining the source path and filesystem domain.
 long image_read(const vfs::Node& node, uint64_t offset, void* out, size_t bytes) {
     auto& inode = cached(node);
-    unsigned token;
+    uint64_t token;
     if (auto error = enter_data(&inode, false, token))
         return error;
     auto error = inode.pages.read_resident(offset, out, bytes, true);
@@ -1624,8 +1627,18 @@ long Filesystem::open_writable(const block::Device& device, unsigned number, boo
              [](void* p) { static_cast<State*>(p)->replacement.finish(); }},
             s->workspace, *s->mutation_workspace);
     }
-    if (!error)
+    if (!error) {
         s->writable = true;
+        stage = "allocation-group leases";
+        const auto count = s->mutator.groups();
+        s->groups = static_cast<thread::Mutex*>(
+            memory::allocate(sizeof(thread::Mutex) * count, alignof(thread::Mutex)));
+        if (!s->groups)
+            error = -TU_ENOMEM;
+        else
+            for (unsigned i = 0; i < count; ++i)
+                new (&s->groups[i]) thread::Mutex{};
+    }
     Inode root;
     if (!error) {
         stage = "root inode";

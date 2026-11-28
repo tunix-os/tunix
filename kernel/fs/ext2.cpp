@@ -1,9 +1,60 @@
+#include <kernel/block.hpp>
 #if !__STDC_HOSTED__
+#include <kernel/heap.hpp>
 #include <kernel/storage_profile.hpp>
+#else
+#include <cstdlib>
 #endif
 #include <kernel/ext2.hpp>
+#include <new>
 
 namespace kernel::ext2 {
+namespace detail {
+void* allocate(size_t bytes, size_t alignment) {
+#if __STDC_HOSTED__
+    if (alignment > alignof(max_align_t))
+        return nullptr;
+    return std::malloc(bytes);
+#else
+    return memory::allocate(bytes, alignment);
+#endif
+}
+
+void deallocate(void* pointer) {
+#if __STDC_HOSTED__
+    std::free(pointer);
+#else
+    memory::deallocate(pointer);
+#endif
+}
+}
+
+Workspace::~Workspace() {
+    detail::deallocate(reservations);
+    detail::deallocate(groups);
+}
+
+bool Workspace::prepare_geometry(unsigned count) {
+    auto* storage = static_cast<Group*>(detail::allocate(sizeof(Group) * count, alignof(Group)));
+    if (!storage)
+        return false;
+    detail::deallocate(groups);
+    groups = storage;
+    return true;
+}
+
+bool Workspace::prepare_reservations(unsigned count) {
+    auto* storage = static_cast<AllocationWindows*>(
+        detail::allocate(sizeof(AllocationWindows) * count, alignof(AllocationWindows)));
+    if (!storage)
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        new (&storage[i]) AllocationWindows{};
+    detail::deallocate(reservations);
+    reservations = storage;
+    return true;
+}
+
 namespace {
 uint16_t u16(const uint8_t* p) {
     return uint16_t(p[0]) | uint16_t(p[1]) << 8;
@@ -35,7 +86,7 @@ long Volume::bytes(uint64_t offset, void* out, size_t count) const {
 long Volume::open(partition::Reader reader, Workspace& work, bool inspect_unclean) {
     if (reader_.read)
         return -TU_EBUSY;
-    if (!reader.read || (reader.sector_bytes != 512 && reader.sector_bytes != 4096) ||
+    if (!reader.read || !block::supported_sector_bytes(reader.sector_bytes) ||
         !reader.sectors || reader.sectors > UINT64_MAX / reader.sector_bytes)
         return -TU_EINVAL;
     Volume v;
@@ -87,13 +138,19 @@ long Volume::open(partition::Reader reader, Workspace& work, bool inspect_unclea
         u32(s + 12) > v.blocks_ || u32(s + 16) > v.inodes_ || u32(s + 232))
         return -TU_EINVAL;
     v.group_count_ = uint32_t((uint64_t(v.blocks_ - v.first_) + v.per_group_ - 1) / v.per_group_);
-    if (v.group_count_ > group_limit ||
-        (uint64_t(v.inodes_) + v.inodes_per_group_ - 1) / v.inodes_per_group_ != v.group_count_)
+    if ((uint64_t(v.inodes_) + v.inodes_per_group_ - 1) / v.inodes_per_group_ != v.group_count_)
         return -TU_ENOTSUP;
     v.bytes_ = uint64_t(v.blocks_) * v.block_bytes_;
     v.table_blocks_ = uint32_t(
         (uint64_t(v.inodes_per_group_) * v.inode_bytes_ + v.block_bytes_ - 1) / v.block_bytes_);
-    const uint32_t descriptors = (v.group_count_ * 32 + v.block_bytes_ - 1) / v.block_bytes_;
+    const auto descriptors = v.descriptor_blocks();
+    // Reject an impossible primary metadata prefix before funding geometry
+    // from a potentially corrupt group count.
+    const uint64_t prefix_blocks = uint64_t(1) + descriptors + v.reserved_gdt_;
+    if (prefix_blocks >= v.per_group_ || prefix_blocks >= v.blocks_ - v.first_)
+        return -TU_EIO;
+    if (!work.prepare_geometry(v.group_count_))
+        return -TU_ENOMEM;
     v.groups_ = work.groups;
     for (uint32_t i = 0; i < v.group_count_; ++i) {
         uint8_t descriptor[32];
@@ -101,16 +158,18 @@ long Volume::open(partition::Reader reader, Workspace& work, bool inspect_unclea
             return -TU_EIO;
         const uint64_t start = v.first_ + uint64_t(i) * v.per_group_;
         const uint64_t end = start + v.per_group_ < v.blocks_ ? start + v.per_group_ : v.blocks_;
-        Group g{
-            u32(descriptor), u32(descriptor + 4), u32(descriptor + 8),
-            uint32_t(start + (backup(i, v.readonly_ & 1) ? 1 + descriptors + v.reserved_gdt_ : 0))};
+        const auto prefix =
+            start + (backup(i, v.readonly_ & 1) ? 1 + descriptors + v.reserved_gdt_ : 0);
+        if (prefix >= end)
+            return -TU_EIO;
+        Group g{u32(descriptor), u32(descriptor + 4), u32(descriptor + 8), uint32_t(prefix)};
         if (g.prefix_end >= end || g.block_bitmap < g.prefix_end || g.block_bitmap >= end ||
             g.inode_bitmap < g.prefix_end || g.inode_bitmap >= end || g.table < g.prefix_end ||
             uint64_t(g.table) + v.table_blocks_ > end || g.block_bitmap == g.inode_bitmap ||
             (g.block_bitmap >= g.table && g.block_bitmap - g.table < v.table_blocks_) ||
             (g.inode_bitmap >= g.table && g.inode_bitmap - g.table < v.table_blocks_))
             return -TU_EIO;
-        work.groups[i] = g;
+        new (&work.groups[i]) Group(g);
         if (v.bytes(uint64_t(g.block_bitmap) * v.block_bytes_, s, v.block_bytes_))
             return -TU_EIO;
         // A metadata extent must be marked allocated as well as in range.
@@ -163,7 +222,7 @@ long Volume::resize_layout() {
     if (bytes(uint64_t(indirect) * block_bytes_, pointers, block_bytes_))
         return -TU_EIO;
     const unsigned count = block_bytes_ / 4;
-    const unsigned descriptors = (group_count_ * 32 + block_bytes_ - 1) / block_bytes_;
+    const auto descriptors = descriptor_blocks();
     unsigned copies = 0;
     for (unsigned g = 1; g < group_count_; ++g)
         copies += backup(g, readonly_ & 1);
@@ -360,11 +419,9 @@ long Volume::inode(uint32_t number, Inode& output) const {
         node.size |= uint64_t(u32(data + 108)) << 32;
     } else if (u32(data + 108))
         return -TU_ENOTSUP;
-    const uint64_t addresses = block_bytes_ / 4;
-    if (node.size > (12 + addresses + addresses * addresses + addresses * addresses * addresses) *
-                        block_bytes_ ||
+    if (node.size > max_file_size() ||
         (type == TU_S_IFDIR &&
-         (!node.size || node.size % block_bytes_ || node.size > directory_limit)) ||
+         (!node.size || node.size % block_bytes_ || node.size > max_directory_size())) ||
         (type == symlink && (!node.size || node.size >= TU_PATH_MAX)))
         return -TU_EIO;
     const auto attribute = u32(data + 104);

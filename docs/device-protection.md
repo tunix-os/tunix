@@ -685,7 +685,10 @@ coverage and completion evidence, not on a driver's diagnosis:
 | No reliable containment path | Stop the platform with resources retained |
 
 Reserve cleanup storage, bounded fault records and command capacity for containment
-before hardware publication. Ordinary work cannot consume that reserve. A stalled
+before hardware publication. Each runtime fault consumer reserves room for its
+unit's complete hardware log (VT-d CAP.NFR or the configured AMD event ring).
+A short read leaves additional records pending for attribution. Actual hardware
+overflow still triggers unit containment. Ordinary work cannot consume that reserve. A stalled
 hardware queue can defeat even reserved capacity; deadlines then escalate rather
 than falsely certifying completion. An overflowed log cannot establish that the
 records still present identify every affected requester. Unit containment includes

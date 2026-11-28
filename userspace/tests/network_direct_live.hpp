@@ -1,6 +1,7 @@
 #pragma once
 #include <tunix/network_direct.hpp>
 #include <sched.h>
+#include <sys/resource.h>
 #include <time.h>
 
 static tunix_service_control_page* network_enroll(int fd) {
@@ -113,6 +114,90 @@ static void network_group_fixture() {
     puts("network direct: grouped owner lanes, 40 members and independent revocation passed");
 }
 
+static void network_group_growth() {
+    const int socket_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    check(socket_fd >= 0, "direct growth socket");
+
+    int ready[2], release[2];
+    check(!pipe(ready) && !pipe(release), "direct group growth gates");
+    pid_t children[36];
+    for (auto& child : children) {
+        child = fork();
+        check(child >= 0, "fork direct group tenant");
+        if (child == 0) {
+            close(ready[0]);
+            close(release[1]);
+            auto* control = network_enroll(socket_fd);
+            char byte;
+            check(control->open && write(ready[1], "r", 1) == 1 &&
+                      read(release[0], &byte, 1) == 1 && control->open,
+                  "retain independent direct group");
+            _exit(0);
+        }
+    }
+    close(ready[1]);
+    close(release[0]);
+    char byte;
+    for (size_t i = 0; i < sizeof(children) / sizeof(*children); ++i)
+        check(read(ready[0], &byte, 1) == 1, "all direct groups enrolled");
+    close(ready[0]);
+    char tokens[sizeof(children) / sizeof(*children)]{};
+    check(write(release[1], tokens, sizeof(tokens)) == sizeof(tokens), "release direct group tenants");
+    close(release[1]);
+    for (const auto child : children) {
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "collect direct group tenant");
+    }
+
+    rlimit original;
+    check(!getrlimit(RLIMIT_NOFILE, &original), "read direct fixture descriptor limit");
+    const rlimit grown{4096, original.rlim_max < 4096 ? 4096 : original.rlim_max};
+    check(!setrlimit(RLIMIT_NOFILE, &grown), "extend direct fixture descriptor limit");
+    const int receiver = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    check(receiver >= 0 && !bind(receiver, reinterpret_cast<sockaddr*>(&address), length) &&
+              !getsockname(receiver, reinterpret_cast<sockaddr*>(&address), &length) &&
+              !connect(socket_fd, reinterpret_cast<sockaddr*>(&address), length),
+          "connect direct growth socket");
+    constexpr unsigned count = 2112;
+    int aliases[count];
+    tunix_service_control_page* members[count];
+    unsigned lanes = 0;
+    uintptr_t last_lane = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        aliases[i] = dup(socket_fd);
+        check(aliases[i] >= 0, "duplicate direct socket for large membership ledger");
+        members[i] = network_enroll(aliases[i]);
+        check(members[i]->open && (!i || members[i]->identity > members[i - 1]->identity),
+              "direct controls use fresh identities");
+        if (members[i]->request_address != last_lane) {
+            ++lanes;
+            last_lane = members[i]->request_address;
+        }
+    }
+    check(lanes == 5, "fresh cohorts after full control mappings");
+    const unsigned endpoints[]{0, count - 1};
+    for (unsigned i : endpoints) {
+        auto* response = reinterpret_cast<const network::direct::Response*>(members[i]->response_address);
+        const auto before = response->sequence;
+        pollfd readable{receiver, POLLIN, 0};
+        check(send(aliases[i], "d", 1, 0) == 1 && response->sequence > before &&
+                  response->identity == members[i]->identity && poll(&readable, 1, 5000) == 1 &&
+                  recv(receiver, &byte, 1, 0) == 1 && byte == 'd',
+              "old and new cohorts both carry direct data");
+    }
+    for (unsigned i = 0; i < count; ++i)
+        check(!close(aliases[i]) && !members[i]->open, "individual retirement in large direct ledger");
+    close(socket_fd);
+    close(receiver);
+    check(!setrlimit(RLIMIT_NOFILE, &original), "restore direct fixture descriptor limit");
+    puts("network direct: 36 tenants and 2112 simultaneous memberships passed");
+}
+
 static int network_signal_fd;
 static volatile sig_atomic_t network_signal_result;
 
@@ -128,6 +213,7 @@ static void network_direct_live(int scope, pid_t provider) {
     check(child >= 0, "direct fixture fork");
     if (!child) {
         close(stopped[0]);
+        network_group_growth();
         network_group_fixture();
         const int a = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         const int b = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);

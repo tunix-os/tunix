@@ -124,9 +124,36 @@ def disk(directory, executables=None, tools=None, indexed=False, block=1024):
     return prefix + data
 
 
+def large_directory(directory):
+    root = directory / 'root'
+    entries = root / 'large'
+    entries.mkdir(parents=True)
+    fd = os.open(entries, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for n in range(68000):
+            name = f'{n:05d}-' + 'x' * 240
+            os.close(os.open(name, os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
+    finally:
+        os.close(fd)
+    path = directory / 'large.raw'
+    with path.open('wb') as image:
+        image.truncate(512 * 1024 * 1024)
+    run('mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-N', '75000',
+        '-O', 'none,filetype,ext_attr,sparse_super,large_file,dir_index', '-d', str(root),
+        str(path))
+    result = subprocess.run(['e2fsck', '-fyD', str(path)], capture_output=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr.decode())
+    run('e2fsck', '-fn', str(path))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--large-directory', action='store_true')
     args = parser.parse_args()
-    for block in [1024, 2048, 4096]: volume(args.output / str(block), block)
-    volume(args.output / "128", 1024, 128)
+    if args.large_directory:
+        large_directory(args.output)
+    else:
+        for block in [1024, 2048, 4096]: volume(args.output / str(block), block)
+        volume(args.output / "128", 1024, 128)

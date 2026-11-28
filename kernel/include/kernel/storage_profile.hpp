@@ -54,7 +54,7 @@ enum class Phase : unsigned {
     file_write_complete, ///< Completion collection and version publication CPU.
     count
 };
-constexpr unsigned banks = 9, cpus = 32, phases = unsigned(Phase::count);
+constexpr unsigned banks = 9, phases = unsigned(Phase::count);
 
 /** Completed scope/event counters. Inclusive rows overlap their descendants. */
 struct Row {
@@ -71,13 +71,17 @@ struct QueueRow {
 };
 
 struct Data {
-    uint64_t magic = 0x545553544f523137, version = 1, cpu_count = cpus;
+    uint64_t magic = 0x545553544f523137, version = 2, cpu_count = 0;
     uint64_t bank_count = banks, phase_count = phases, row_bytes = sizeof(Row);
     uint64_t invalid = 0, queue_row_bytes = sizeof(QueueRow);
-    alignas(64) Row rows[cpus][banks][phases]{};
-    QueueRow queues[cpus][banks][4]{};
+    uint64_t root = 0; ///< Kernel CR3 for the stopped-guest fixture's virtual reads.
+    Row (*rows)[banks][phases] = nullptr;
+    QueueRow (*queues)[banks][4] = nullptr;
 };
 
+/// First nonzero bank selection, serialized by the sysctl writer. Backing remains
+/// available after disable so in-flight scopes can finish and tools can sample.
+bool prepare();
 extern Data data; ///< Read only with CPUs stopped; private debug-fixture layout.
 unsigned bank();  ///< Zero disables profiling; nonzero selects the global collection bank.
 /// Observe SQ occupancy after publication; queue indices aggregate controllers.

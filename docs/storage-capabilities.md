@@ -15,7 +15,9 @@ a sector extent and editable partition-slot mask. Derivation can only narrow
 these. Outer FD attenuation also survives derivation and SCM_RIGHTS. Returned
 handles are mandatory CLOEXEC. Namespace-scoped mount authority remains separate.
 
-A probe returns an immutable geometry/partition snapshot. Existing hardware
+A probe returns an immutable geometry/partition snapshot. The catalog determines
+the number of rows and the snapshot's metadata charge. The broker reads rows in
+batches when it needs a numbered partition's extent. Existing hardware
 queries remain passive and do not acquire media ownership. Probe data is bounded
 metadata, not arbitrary partition contents. Raw data descriptors use direct
 kernel VFS/cache/block operations, with no service RPC for each read or write.
@@ -28,6 +30,8 @@ the writer advances bounded writeback before dirtying more pages. Read-only prob
 canonical epoch; no media admission lock survives a userspace copy.
 
 Raw-write authority cannot overwrite partition-table regions or boot code.
+A whole-disk writer derives both fences from the validated GPT array sizes and
+locations. A partition writer is confined to its already validated extent.
 A data FD is neither a device/MMIO grant nor a file-backed mmap source. Closing
 its last reference retires the backing owner; uncertain cleanup follows the
 existing retained-owner containment policy.
@@ -48,10 +52,11 @@ permits explicit retry. Once publication can have effects, the session is consum
 failures may be partial and are never automatically replayed. Successful commit
 flushes the admitted metadata. This is not a crash-atomic partition update.
 
-The initial editable profile is four primary MBR slots or canonical GPT 1.0 with
+The v1 editable profile is four primary MBR slots or canonical GPT 1.0 with
 128 entries at LBA2 and the trailing reserved array. Sector sizes are 512/4096.
-Unknown/corrupt layouts and noncanonical GPT placement are refused explicitly;
-extended/hybrid MBR and larger GPT variants remain unsupported.
+The table-byte view has the same layout constraints. Numbered partition opens
+and typed probes support larger GPT arrays through ordinary partition discovery.
+Extended and hybrid MBR tables are outside the supported format.
 
 Layout generations never wrap. Whole-device grants retain their exact physical
 extent authority across layout edits. Partition grants and open partition readers
@@ -68,6 +73,8 @@ exercises production syscalls against a disposable mounted root and scratch disk
 including planning without exclusivity, bounded data IO, busy admission, stale
 references and confined descriptor transfer. Host inspection checks persisted
 metadata and partition-relative bytes. No test opens a host block device.
+`test-mount-fs[-uefi]` also checks 130 rows on a 256-slot GPT, scoped I/O on
+slot 130 and write refusal inside both table arrays.
 
 The broker and utility adapter are covered by the live fixture separately from
 the pure layout validator. Physical N100 testing remains deferred.

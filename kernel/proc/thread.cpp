@@ -1,10 +1,12 @@
 #include "internal.hpp"
 #include <kernel/interactive_profile.hpp>
+#include <kernel/boot_cpu_array.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/queued_spinlock.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/irq_state.hpp>
@@ -53,7 +55,13 @@ struct Scheduler {
 #if TUNIX_SCHED_TOPOLOGY
     uint64_t running_owner = 0; // Nonrecycled identity; zero for idle/common kernel owner.
 #endif
-    uint64_t running_mask = 0; // Remote idle CPUs only read placement hints.
+    x86::CpuBitmap running_mask;
+    // Remote idle CPUs read one destination bit as a hint. Source ownership
+    // revalidates the task before a requested move can take effect.
+    void publish_running_mask(const x86::CpuBitmap* allowed) {
+        for (size_t word = 0; word < running_mask.words(); ++word)
+            running_mask.store(word, allowed ? (*allowed)[word] : 0);
+    }
     unsigned requested_cpu = UINT32_MAX;
     unsigned donor_cursor = 0; // Keep the ordinary pull cursor independent.
     bool probed_idle = false;
@@ -80,7 +88,12 @@ struct Scheduler {
 #endif
 };
 
-constinit Scheduler schedulers[x86::max_cpus]{};
+constinit Scheduler boot_scheduler{};
+OwnedArray<Scheduler> secondary_schedulers;
+
+Scheduler& scheduler_for(unsigned cpu) {
+    return cpu ? secondary_schedulers[cpu - 1] : boot_scheduler;
+}
 unsigned irq_probe_ok;
 
 void preemption_probe(x86::InterruptFrame&) {
@@ -94,7 +107,7 @@ void preemption_probe(x86::InterruptFrame&) {
 }
 
 Scheduler& scheduler() {
-    return schedulers[x86::current_cpu().id.value];
+    return scheduler_for(x86::current_cpu().id.value);
 }
 
 #if TUNIX_SCHED_EEVDF
@@ -128,7 +141,7 @@ constexpr uint64_t balance_interval = 5000000;
 
 void update_mobile(Scheduler& s, Thread& t) {
     const bool mobile = !__atomic_load_n(&t.migration_pins, __ATOMIC_RELAXED) &&
-                        (__atomic_load_n(&t.affinity, __ATOMIC_RELAXED) & ~(1ull << t.fair_cpu));
+                        t.affinity.single_cpu() != t.fair_cpu;
     if (mobile != t.fair_mobile) {
         if (mobile)
             __atomic_add_fetch(&s.mobile_ready, 1u, __ATOMIC_RELAXED);
@@ -228,7 +241,7 @@ private:
 #endif
 };
 
-uint64_t online_mask() {
+[[maybe_unused]] uint64_t online_mask() {
     return x86::cpu_bits(smp::online_count());
 }
 
@@ -244,7 +257,7 @@ void kick(x86::CpuId cpu) {
     }
     if (!__atomic_load_n(&x86::cpu_at(cpu).online, __ATOMIC_ACQUIRE))
         return;
-    if (!__atomic_exchange_n(&schedulers[cpu.value].ipi_pending, true, __ATOMIC_ACQ_REL)) {
+    if (!__atomic_exchange_n(&scheduler_for(cpu.value).ipi_pending, true, __ATOMIC_ACQ_REL)) {
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.remote_ipis;
 #endif
@@ -260,21 +273,31 @@ void kick(x86::CpuId cpu) {
     }
 }
 
+#if TUNIX_SCHED_EEVDF
+template <class Matches>
+bool sibling_matches(unsigned cpu, Matches matches) {
+    return sched::any_sibling(cpu, smp::online_count(),
+                              [](unsigned i, unsigned word) {
+                                  return x86::topology::get(i, word).siblings;
+                              }, matches);
+}
+
+bool busy_sibling(unsigned cpu) {
+    return sibling_matches(cpu, [](unsigned peer) {
+        return __atomic_load_n(&scheduler_for(peer).load, __ATOMIC_RELAXED) != 0;
+    });
+}
+#endif
+
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST && TUNIX_SCHED_TOPOLOGY
 bool pairing_enabled() {
     return tuning::get(tuning::scheduler_smt) && tuning::get(tuning::scheduler_smt_process);
 }
 
 bool matching_sibling(unsigned cpu, uint64_t owner) {
-    const auto topology = x86::topology::get(cpu);
-    auto peers = topology.siblings & ~(1ull << cpu);
-    while (owner && topology.core_known && peers) {
-        const unsigned peer = __builtin_ctzll(peers);
-        if (__atomic_load_n(&schedulers[peer].running_owner, __ATOMIC_RELAXED) == owner)
-            return true;
-        peers &= peers - 1;
-    }
-    return false;
+    return owner && sibling_matches(cpu, [owner](unsigned peer) {
+        return __atomic_load_n(&scheduler_for(peer).running_owner, __ATOMIC_RELAXED) == owner;
+    });
 }
 #endif
 
@@ -283,23 +306,36 @@ bool matching_sibling(unsigned cpu, uint64_t owner) {
 x86::CpuId placement(Thread& t) {
     if (t.migration_pins)
         return t.cpu;
+    const auto only = t.affinity.single_cpu();
+    if (only != UINT32_MAX)
+        return {only};
 #if TUNIX_SCHED_TOPOLOGY
-    sched::PlacementCpu cpus[x86::max_cpus];
-    for (unsigned i = 0; i < x86::max_cpus; ++i)
-        cpus[i] = {__atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED),
-                   x86::topology::get(i).siblings};
-    auto preferred = process::preferred_cpus(*t.process);
-    if (!preferred && t.cpu.value < smp::online_count())
-        preferred = x86::topology::get(t.cpu.value).llc;
-    auto best = sched::place(cpus, x86::max_cpus, t.affinity, preferred, t.cpu.value);
+    // Multi-CPU masks only include published CPUs. A CPU-specific boot
+    // worker can target a prepared AP before it is counted as online.
+    const auto count = smp::online_count();
+    // Loads are independent scheduling hints. Sample them on demand so a
+    // wakeup needs no per-CPU snapshot on the kernel stack.
+    struct QueueLoads {
+        sched::PlacementCpu operator[](unsigned cpu) const {
+            return {__atomic_load_n(&scheduler_for(cpu).load, __ATOMIC_RELAXED), 0};
+        }
+    } cpus;
+    auto siblings = [](unsigned cpu, unsigned word) { return x86::topology::get(cpu, word).siblings; };
+    struct CacheMask {
+        unsigned cpu;
+        uint64_t operator[](unsigned word) const { return x86::topology::get(cpu, word).llc; }
+    };
+    const auto hint = process::preferred_cache_cpu(*t.process);
+    const CacheMask preferred{hint < count ? hint : t.cpu.value};
+    auto best = sched::place(cpus, count, t.affinity, preferred, t.cpu.value, siblings);
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
-    if (best < x86::max_cpus && best != t.cpu.value && (t.affinity & (t.affinity - 1))) {
+    if (best < count && best != t.cpu.value) {
         const auto group = x86::topology::get(best);
         const auto owner = process::id(*t.process).value;
-        if (owner && group.cache_known && group.core_known &&
-            (group.siblings & ~(1ull << best)) && pairing_enabled())
-            best = sched::pair_on_tie(cpus, x86::max_cpus, t.affinity, group.llc,
-                                      t.cpu.value, best, [owner](unsigned cpu) {
+        if (owner && group.cache_known && group.core_known && pairing_enabled() &&
+            (count > 64 || (group.siblings & ~(uint64_t(1) << (best % 64)))))
+            best = sched::pair_on_tie(cpus, count, t.affinity, CacheMask{best},
+                                      t.cpu.value, best, siblings, [owner](unsigned cpu) {
                                           return matching_sibling(cpu, owner);
                                       });
     }
@@ -308,13 +344,14 @@ x86::CpuId placement(Thread& t) {
 #else
     auto best = t.cpu;
     unsigned minimum = UINT32_MAX;
-    for (unsigned i = 0; i < x86::max_cpus; ++i) {
-        if (!(t.affinity & (1ull << i)))
-            continue;
-        const auto load = __atomic_load_n(&schedulers[i].load, __ATOMIC_RELAXED);
-        if (load < minimum || (load == minimum && i == t.cpu.value)) {
-            minimum = load;
-            best = {i};
+    for (size_t word = 0; word < t.affinity.words(); ++word) {
+        for (auto eligible = t.affinity.load(word); eligible; eligible &= eligible - 1) {
+            const unsigned i = word * 64 + __builtin_ctzll(eligible);
+            const auto load = __atomic_load_n(&scheduler_for(i).load, __ATOMIC_RELAXED);
+            if (load < minimum || (load == minimum && i == t.cpu.value)) {
+                minimum = load;
+                best = {i};
+            }
         }
     }
     return best;
@@ -356,7 +393,7 @@ void apply_schedule_offstack(Thread& task) {
         fair_check(task.realtime.deactivate());
     } else {
         if (task.fair.owner()) {
-            auto& source = schedulers[task.fair_cpu];
+            auto& source = scheduler_for(task.fair_cpu);
             QueueGuard queue(source);
             fair_check(source.fair.extract(task.fair, fair_time(source), task.fair_lag));
         }
@@ -391,9 +428,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 #else
 #if TUNIX_SCHED_EEVDF
     if (t.realtime.priority()) {
-        if (!t.migration_pins && !(t.affinity & (1ull << t.cpu.value)))
+        if (!t.migration_pins && !t.affinity.contains(t.cpu.value))
             t.cpu = placement(t);
-        auto& target = schedulers[t.cpu.value];
+        auto& target = scheduler_for(t.cpu.value);
         {
             QueueGuard guard(target);
             const auto where = t.state == State::yielding && !t.realtime_yield
@@ -409,13 +446,13 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     }
     const auto target =
         destination.value < smp::online_count() && !t.migration_pins &&
-                (t.affinity & (1ull << destination.value))
+                t.affinity.contains(destination.value)
             ? destination
-        : t.fair.owner() && (t.migration_pins || (t.affinity & (1ull << t.fair_cpu)))
+        : t.fair.owner() && (t.migration_pins || t.affinity.contains(t.fair_cpu))
             ? x86::CpuId{t.fair_cpu}
             : placement(t);
     if (t.fair.owner()) {
-        auto& old = schedulers[t.fair_cpu];
+        auto& old = scheduler_for(t.fair_cpu);
         {
             QueueGuard guard(old);
             const auto now = fair_time(old);
@@ -445,7 +482,7 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     (void)destination;
     t.cpu = placement(t);
 #endif
-    auto& s = schedulers[t.cpu.value];
+    auto& s = scheduler_for(t.cpu.value);
     {
         QueueGuard guard(s);
         __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
@@ -470,24 +507,29 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 }
 
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+// Read the immutable topology in place. Each search snapshots the online count
+// once so its final word and cursor wrap describe the same eligible population.
+sched::Peers topology_peers(unsigned cpu, sched::PeerCursor& cursor,
+                            const x86::CpuBitmap* allowed = nullptr) {
+    const unsigned count = smp::online_count();
+    const size_t words = count / 64 + bool(count % 64);
+    return sched::peers(cpu, words, cursor, [&](size_t word, bool nearby) {
+        const auto online = x86::cpu_bits(count - word * 64);
+        const auto llc = x86::topology::get(cpu, word).llc;
+        const auto eligible = allowed ? online & (*allowed)[word] : online;
+        return eligible & (nearby ? llc : ~llc);
+    });
+}
+
 sched::Peers assistance_peers() {
     auto& s = scheduler();
     const auto cpu = x86::current_cpu().id.value;
-    return sched::peers(cpu, online_mask(), x86::topology::get(cpu).llc, s.peers);
-}
-
-bool any_loaded(uint64_t mask) {
-    while (mask) {
-        if (__atomic_load_n(&schedulers[__builtin_ctzll(mask)].load, __ATOMIC_RELAXED))
-            return true;
-        mask &= mask - 1;
-    }
-    return false;
+    return topology_peers(cpu, s.peers);
 }
 
 bool empty_core(unsigned cpu) {
-    const auto& topology = x86::topology::get(cpu);
-    return topology.core_known && !any_loaded(topology.siblings);
+    return x86::topology::get(cpu).core_known &&
+           !__atomic_load_n(&scheduler_for(cpu).load, __ATOMIC_RELAXED) && !busy_sibling(cpu);
 }
 
 // One bounded search on entry to whole-core idle. The source owns its current
@@ -496,27 +538,28 @@ void request_smt_move(unsigned cpu, Scheduler& s) {
     if (s.probed_idle || tuning::get(tuning::scheduler_smt) != 2)
         return;
     const auto& home = x86::topology::get(cpu);
-    if (!home.cache_known || !(home.siblings & ~(1ull << cpu)) || !empty_core(cpu))
+    if (!home.cache_known || !sibling_matches(cpu, [](unsigned) { return true; }) || !empty_core(cpu))
         return;
     s.probed_idle = true;
     const auto now = clock::now();
     if (now - s.last_probe < balance_interval)
         return;
     s.last_probe = now;
-    auto donors = home.llc & ~home.siblings & online_mask();
-    for (unsigned n = 0; donors && n < 4; ++n) {
-        const unsigned donor = sched::next_peer(donors, s.donor_cursor);
-        const auto siblings = x86::topology::get(donor).siblings & ~(1ull << donor);
-        if (__atomic_load_n(&schedulers[donor].load, __ATOMIC_RELAXED) != 1 ||
-            !(__atomic_load_n(&schedulers[donor].running_mask, __ATOMIC_ACQUIRE) & (1ull << cpu)) ||
-            !any_loaded(siblings))
-            continue;
+    const unsigned online = smp::online_count();
+    unsigned remaining = 4;
+    sched::visit_peers(online / 64 + bool(online % 64), s.donor_cursor, [&](size_t word) {
+        const auto group = x86::topology::get(cpu, word);
+        return group.llc & ~group.siblings & x86::cpu_bits(online - word * 64);
+    }, [&](unsigned donor) {
+        if (__atomic_load_n(&scheduler_for(donor).load, __ATOMIC_RELAXED) != 1 ||
+            !scheduler_for(donor).running_mask.contains(cpu) || !busy_sibling(donor))
+            return --remaining != 0;
         unsigned expected = UINT32_MAX;
-        if (__atomic_compare_exchange_n(&schedulers[donor].requested_cpu, &expected, cpu,
+        if (__atomic_compare_exchange_n(&scheduler_for(donor).requested_cpu, &expected, cpu,
                                         false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
             kick({donor});
-        break;
-    }
+        return false;
+    });
 }
 
 // Source-owned push: bounded hint reads and one source queue lock. Never hold
@@ -551,28 +594,30 @@ void assist_push() {
                 // cursor: independent periods can repeatedly miss a restricted
                 // task's only destination. Inspect one mobile candidate per pass.
                 const auto cpu = x86::current_cpu().id.value;
-                const auto peers =
-                    sched::peers(cpu, online_mask(), x86::topology::get(cpu).llc, t->balance_peers);
+                // Spend the load-sampling budget on eligible destinations, even
+                // when the only remote candidate is in a higher affinity word.
+                const auto peers = topology_peers(cpu, t->balance_peers, &t->affinity);
 #if TUNIX_PERF_TESTS
                 s.statistics.assist_peers += peers.count;
 #endif
                 unsigned best = UINT32_MAX;
-                const auto allowed = __atomic_load_n(&t->affinity, __ATOMIC_RELAXED);
                 for (size_t i = 0; i < peers.count; ++i) {
                     const auto load =
-                        __atomic_load_n(&schedulers[peers.cpus[i]].load, __ATOMIC_RELAXED);
+                        __atomic_load_n(&scheduler_for(peers.cpus[i]).load, __ATOMIC_RELAXED);
                     const auto peer = peers.cpus[i];
-                    if (!(allowed & (1ull << peer)))
+                    if (!t->affinity.contains(peer))
                         continue;
-                    const auto llc = x86::topology::get(cpu).llc;
+                    const auto local = [cpu](unsigned target) {
+                        return x86::topology::get(cpu, target / 64).llc & (1ull << (target % 64));
+                    };
                     const bool better_core = load == 0 && best == 0 &&
                         tuning::get(tuning::scheduler_smt) &&
                         x86::topology::get(destination.value).core_known &&
-                        sched::prefer_idle_core(peer, destination.value, llc, empty_core);
+                        local(peer) && local(destination.value) && empty_core(peer) && !empty_core(destination.value);
                     bool better_pair = false;
 #if TUNIX_SCHED_TOPOLOGY
                     if (load == best && destination.value != UINT32_MAX && !better_core &&
-                        (llc & (1ull << peer)) && (llc & (1ull << destination.value)) &&
+                        local(peer) && local(destination.value) &&
                         x86::topology::get(destination.value).core_known && pairing_enabled()) {
                         const auto owner = process::id(*t->process).value;
                         better_pair = matching_sibling(peer, owner) &&
@@ -608,10 +653,10 @@ void assist_push() {
         enqueue(*selected, destination);
 #if TUNIX_PERF_TESTS
         ++s.statistics.assist_pushes;
-        const auto source = x86::topology::get(x86::current_cpu().id.value);
+        const auto source = x86::topology::get(x86::current_cpu().id.value, selected->cpu.value / 64);
         const auto target = x86::topology::get(selected->cpu.value);
         s.statistics.assist_cross_llc += source.cache_known && target.cache_known &&
-                                         !(source.llc & (1ull << selected->cpu.value));
+                                         !(source.llc & (1ull << (selected->cpu.value % 64)));
 #endif
     }
 }
@@ -621,7 +666,7 @@ void assist_push() {
 // Drop the run-queue lock before validating a selected thread's state.
 // Taking a thread lock here would invert enqueue's established lock order.
 Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
-    auto& s = schedulers[cpu];
+    auto& s = scheduler_for(cpu);
 #if TUNIX_SCHED_EEVDF
     Thread* t = nullptr;
     {
@@ -650,8 +695,7 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
                     ++scheduler().statistics.assist_threads;
 #endif
                     if (t->fair_mobile && now >= t->balance_after &&
-                        (__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
-                         (1ull << x86::current_cpu().id.value))) {
+                        t->affinity.contains(x86::current_cpu().id.value)) {
                         t->balance_after = now + balance_interval;
                         break;
                     }
@@ -665,8 +709,7 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
 #else
             (void)scan_budget;
             for (t = s.ready_head; t; t = t->next)
-                if ((__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
-                     (1ull << x86::current_cpu().id.value)) &&
+                if (t->affinity.contains(x86::current_cpu().id.value) &&
                     !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED))
                     break;
 #endif
@@ -767,8 +810,7 @@ bool fair_preempt(bool dispatch = false) {
                                __atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE) != UINT32_MAX);
 #endif
         if (t && !__atomic_load_n(&t->migration_pins, __ATOMIC_RELAXED) &&
-            !(__atomic_load_n(&t->affinity, __ATOMIC_RELAXED) &
-              (1ull << x86::current_cpu().id.value)))
+            !t->affinity.contains(x86::current_cpu().id.value))
             preempt = true;
     }
     timer::refresh();
@@ -809,8 +851,27 @@ void reschedule_interrupt(x86::InterruptFrame&) {
 
 // BSP prepares AP mappings before SIPI: AP startup cannot wait for a TLB
 // acknowledgment from the BSP while it is polling with interrupts masked.
+bool prepare_secondary_schedulers(size_t count) {
+#if TUNIX_SCHED_SHARED
+    if (!prepare_shared_domains(count))
+        return false;
+#endif
+#if TUNIX_SCHED_WAKE_PROFILE
+    if (!interactive::prepare(count))
+        return false;
+#endif
+    if (!prepare_realtime_waiters(count) || (count && !secondary_schedulers.allocate(count)))
+        return false;
+#if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
+    for (size_t cpu = 0; cpu <= count; ++cpu)
+        if (!scheduler_for(cpu).running_mask.configure(count + 1))
+            return false;
+#endif
+    return true;
+}
+
 void prepare_cpu_shadows(x86::CpuLocal& cet_cpu) {
-    auto& s = schedulers[cet_cpu.id.value];
+    auto& s = scheduler_for(cet_cpu.id.value);
     if (s.idle_shadow.base)
         return;
     for (unsigned i = 0; i < 5; ++i) {
@@ -848,7 +909,7 @@ void initialize_local() {
     const auto& caps = cpu.capabilities;
 #if TUNIX_SCHED_SHARED
     if (!cpu.id.value)
-        shared_initialize();
+        shared_initialize(0);
 #endif
     KLOG(info, "scheduler", "policy=%s protect-ns=%u",
          TUNIX_SCHED_SHARED  ? "eevdf-shared"
@@ -913,13 +974,14 @@ static Thread* prepare(process::Process& owner, Function function, void* context
         return nullptr;
     const bool automatic = cpu.value == UINT32_MAX;
     if (!automatic &&
-        (cpu.value >= x86::max_cpus || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
+        (cpu.value > secondary_schedulers.size || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
         return nullptr;
     task_resource::Ticket charge;
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
     auto failure =
         task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
-                               sizeof(Thread) + (24 + state_pages + 3) * 4096);
+                               sizeof(Thread) + secondary_schedulers.size / 64 * (2 * sizeof(uint64_t)) +
+                               (24 + state_pages + 3) * 4096);
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -939,7 +1001,8 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     t.shared.thread = &t;
     shared_check(t.shared.initialize(t.identity.value, 1024, 5000000));
 #endif
-    if (!fail(2))
+    if (t.affinity.configure(secondary_schedulers.size + 1) &&
+        t.affinity_restore.configure(secondary_schedulers.size + 1) && !fail(2))
         t.allocation = memory::allocate_pages(16, true);
     if (t.allocation.base && !fail(3))
         t.extended_state = memory::allocate_pages((x86::xstate::bytes() + 4095) / 4096);
@@ -980,7 +1043,15 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     t.function = function;
     t.context = context;
     t.cpu = automatic ? x86::current_cpu().id : cpu;
-    t.affinity = automatic ? online_mask() : 1ull << cpu.value;
+    t.affinity.store(0, 0);
+    if (automatic) {
+        unsigned remaining = smp::online_count();
+        for (size_t word = 0; remaining; ++word) {
+            t.affinity.store(word, x86::cpu_bits(remaining));
+            remaining -= remaining < 64 ? remaining : 64;
+        }
+    } else
+        t.affinity.set(cpu.value);
     auto* stack = reinterpret_cast<uintptr_t*>(static_cast<uint8_t*>(t.allocation.base) +
                                                t.allocation.count * 4096);
 
@@ -1028,7 +1099,7 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
     auto& s = scheduler();
     if (s.current != &task || !task.on_cpu || task.state != State::running ||
         task.schedule_pending ||
-        (!task.migration_pins && !(task.affinity & (1ull << task.cpu.value))))
+        (!task.migration_pins && !task.affinity.contains(task.cpu.value)))
         return false;
 
     bool refresh_timer;
@@ -1067,8 +1138,7 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
         s.deadline = UINT64_MAX;
 #if TUNIX_SCHED_LLC_ASSIST
         s.balance_due = UINT64_MAX;
-        __atomic_store_n(&s.running_mask, task.migration_pins || requested.priority ? 0 : task.affinity,
-                         __ATOMIC_RELEASE);
+        s.publish_running_mask(task.migration_pins || requested.priority ? nullptr : &task.affinity);
 #endif
     }
     if (refresh_timer)
@@ -1083,7 +1153,7 @@ static void request_schedule_locked(Thread& task, sched::RealtimeChange order) {
     task.schedule_pending = true;
     task.schedule_order = order;
 
-    auto& source = schedulers[task.cpu.value];
+    auto& source = scheduler_for(task.cpu.value);
     if (task.on_cpu) {
         // Apply on the owner CPU after accounting stops on the old class.
         __atomic_store_n(&source.force_reschedule, true, __ATOMIC_RELEASE);
@@ -1261,7 +1331,7 @@ void notify(Thread& t) {
     return;
 #endif
 #if TUNIX_SCHED_EEVDF
-    __atomic_store_n(&schedulers[t.cpu.value].force_reschedule, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&scheduler_for(t.cpu.value).force_reschedule, true, __ATOMIC_RELEASE);
 #endif
     kick(t.cpu); // Running CPU-bound users need an IPI even with no timer due.
 }
@@ -1326,32 +1396,23 @@ void reschedule_if_needed() {
     reschedule();
 }
 
-#if TUNIX_SCHED_WAKE_PROFILE
-// Written by the notifying CPU with interrupts disabled. Read by the host only
-// while all vCPUs are stopped. Load and topology are hints, never placement authority.
-struct alignas(64) WakePlacement {
-    struct Sample { uint64_t total, movable, busy_owner, idle_core; } wait[2];
-};
-extern "C" {
-[[gnu::used]] WakePlacement tunix_wake_placement[x86::max_cpus]{};
-}
-#endif
 
 #if TUNIX_SCHED_EEVDF || TUNIX_SCHED_WAKE_PROFILE
 // Load is a routing hint. The caller holds the thread lock and enqueue revalidates affinity.
 static bool cpu_has_runnable(unsigned cpu) {
-    return __atomic_load_n(&schedulers[cpu].load, __ATOMIC_RELAXED) != 0;
+    return __atomic_load_n(&scheduler_for(cpu).load, __ATOMIC_RELAXED) != 0;
 }
 
 static x86::CpuId idle_wake_target(const Thread& t) {
     const auto home = x86::topology::get(t.cpu.value);
     if (!home.core_known || !home.cache_known)
         return automatic_cpu;
-    const auto online = smp::online_count();
-    const auto candidates = t.affinity & home.llc & ~home.siblings & ((uint64_t(1) << online) - 1);
-    return {sched::idle_peer_core(candidates,
-                                  [](unsigned i) { return x86::topology::get(i).siblings; },
-                                  cpu_has_runnable)};
+    return {sched::idle_peer_core(smp::online_count(), [&](unsigned word) {
+                const auto group = x86::topology::get(t.cpu.value, word);
+                return t.affinity[word] & group.llc & ~group.siblings;
+            }, [](unsigned cpu, unsigned word) {
+                return x86::topology::get(cpu, word).siblings;
+            }, cpu_has_runnable)};
 }
 #endif
 
@@ -1375,7 +1436,7 @@ void wake_locked(Thread& t) {
         const bool busy = movable && cpu_has_runnable(t.cpu.value);
         const auto idle = busy ? idle_wake_target(t) : automatic_cpu;
 #if TUNIX_SCHED_WAKE_PROFILE
-        auto& row = tunix_wake_placement[x86::current_cpu().id.value].wait[t.timed_park];
+        auto& row = interactive::wake_sample(t.timed_park);
         ++row.total;
         row.movable += movable;
         row.busy_owner += busy;
@@ -1387,9 +1448,8 @@ void wake_locked(Thread& t) {
         if (mode == 2 && movable && !busy) {
             // An idle logical CPU can still share a core with runnable work.
             const auto home = x86::topology::get(t.cpu.value);
-            const auto siblings = home.siblings & ~(1ull << t.cpu.value);
             if (home.core_known && home.cache_known &&
-                sched::any_cpu_busy(siblings, cpu_has_runnable)) {
+                busy_sibling(t.cpu.value)) {
                 const auto now = clock::now();
                 if (now >= t.smt_wake_after) {
                     target = idle_wake_target(t);
@@ -1461,7 +1521,7 @@ bool run_one() {
 #if TUNIX_PERF_TESTS
             ++s.statistics.assist_peers;
 #endif
-            if (!__atomic_load_n(&schedulers[cpu].mobile_ready, __ATOMIC_RELAXED))
+            if (!__atomic_load_n(&scheduler_for(cpu).mobile_ready, __ATOMIC_RELAXED))
                 continue;
 #if TUNIX_PERF_TESTS
             ++s.statistics.steal_probes;
@@ -1518,7 +1578,7 @@ bool run_one() {
             return true;
         }
 #endif
-        if (!(t->affinity & (1ull << x86::current_cpu().id.value)) && !t->migration_pins) {
+        if (!t->affinity.contains(x86::current_cpu().id.value) && !t->migration_pins) {
 #if TUNIX_SCHED_SHARED
             shared_stop(*t, sched::SharedStop::ready);
 #elif TUNIX_SCHED_EEVDF
@@ -1561,8 +1621,7 @@ bool run_one() {
         __atomic_store_n(&s.running_owner, process::id(*t->process).value, __ATOMIC_RELAXED);
 #endif
         s.probed_idle = false;
-        __atomic_store_n(&s.running_mask, t->migration_pins || t->realtime.priority() ? 0 : t->affinity,
-                         __ATOMIC_RELEASE);
+        s.publish_running_mask(t->migration_pins || t->realtime.priority() ? nullptr : &t->affinity);
 #endif
         t->on_cpu = true;
         __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
@@ -1588,8 +1647,8 @@ bool run_one() {
     const auto execution_cpu = x86::current_cpu().id.value;
 #if TUNIX_PERF_TESTS
     if (t->dispatches && t->last_execution_cpu != execution_cpu) {
-        const auto previous = x86::topology::get(t->last_execution_cpu);
-        if (previous.cache_known && !(previous.llc & (1ull << execution_cpu)))
+        const auto previous = x86::topology::get(t->last_execution_cpu, execution_cpu / 64);
+        if (previous.cache_known && !(previous.llc & (1ull << (execution_cpu % 64))))
             ++t->run_stats.cross_llc_migrations;
     }
 #endif
@@ -1673,7 +1732,7 @@ bool run_one() {
 #if TUNIX_SCHED_TOPOLOGY
         __atomic_store_n(&s.running_owner, 0ull, __ATOMIC_RELAXED);
 #endif
-        __atomic_store_n(&s.running_mask, 0ull, __ATOMIC_RELEASE);
+        s.publish_running_mask(nullptr);
         auto requested = __atomic_load_n(&s.requested_cpu, __ATOMIC_ACQUIRE);
         if (requested != UINT32_MAX)
             requested = __atomic_exchange_n(&s.requested_cpu, UINT32_MAX, __ATOMIC_ACQ_REL);
@@ -1713,12 +1772,13 @@ bool run_one() {
             (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == State::sleeping && t->wake_pending)) {
             t->wake_pending = false;
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
-            const auto& home = x86::topology::get(t->cpu.value);
+            const auto home = x86::topology::get(t->cpu.value, requested / 64);
             if (!t->realtime.priority() && requested < smp::online_count() &&
                 t->state == State::yielding &&
-                !t->migration_pins && (t->affinity & home.llc & ~home.siblings & (1ull << requested)) &&
+                !t->migration_pins && t->affinity.contains(requested) &&
+                (home.llc & ~home.siblings & (1ull << (requested % 64))) &&
                 tuning::get(tuning::scheduler_smt) == 2 && clock::now() >= t->balance_after &&
-                any_loaded(home.siblings & ~(1ull << t->cpu.value)) && empty_core(requested)) {
+                busy_sibling(t->cpu.value) && empty_core(requested)) {
                 // A brief interactive wake on the destination can otherwise
                 // pull the same worker back to its sibling on every frame.
                 t->balance_after = clock::now() + 10 * balance_interval;
@@ -1875,7 +1935,12 @@ void diagnose_scheduler() {
 #if TUNIX_SCHED_SHARED
     struct Sample {
         uint64_t id, state, cpu, allowed, rate, remaining, debt, lag;
-    } samples[sched::SharedPolicy::max_tasks];
+    };
+    OwnedArray<Sample> samples;
+    if (!samples.allocate(task_resource::thread_limit)) {
+        KLOG(error, "sched-dump", "unable to allocate task snapshot");
+        return;
+    }
 
     uint64_t running[x86::max_cpus], selected[x86::max_cpus];
     for (unsigned leader = 0; leader < smp::online_count(); ++leader) {
@@ -1893,10 +1958,7 @@ void diagnose_scheduler() {
                 running[cpu] = r ? r->identity() : 0;
                 selected[cpu] = s ? s->identity() : 0;
             }
-            for (unsigned i = 0; i < sched::SharedPolicy::max_tasks; ++i) {
-                const auto* t = policy.member(i);
-                if (!t)
-                    continue;
+            for (auto* t = policy.first_member(); t; t = t->next_member()) {
                 const auto lag = t->lag() / sched::SharedPolicy::scale;
                 samples[count++] = {
                     t->identity(), uint64_t(t->state()), t->cpu(), t->allowed(),
@@ -2020,7 +2082,7 @@ void initialize_domains() {
 }
 
 CpuMask affinity(const Thread& t) {
-    return __atomic_load_n(&t.affinity, __ATOMIC_RELAXED);
+    return t.affinity.load(0);
 }
 
 x86::CpuId assigned_cpu(Thread& t) {
@@ -2100,9 +2162,9 @@ bool usage_times(Thread& t, account::Usage& out, bool force_rpc) {
 #if TUNIX_SCHED_SHARED
         shared_affinity(t);
 #elif TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
-        QueueGuard queue(schedulers[t.fair_cpu]);
+        QueueGuard queue(scheduler_for(t.fair_cpu));
         if (t.fair_linked)
-            update_mobile(schedulers[t.fair_cpu], t);
+            update_mobile(scheduler_for(t.fair_cpu), t);
 #endif
     }
     if (called && !request.valid)
@@ -2117,19 +2179,20 @@ bool usage_times(Thread& t, account::Usage& out, bool force_rpc) {
 namespace {
 // t.lock held; all scheduler publication follows the same path for explicit
 // requests and restoration after a temporary control scope.
-void apply_affinity(Thread& t, CpuMask mask) {
-    __atomic_store_n(&t.affinity, mask, __ATOMIC_RELAXED);
+void apply_affinity(Thread& t, const x86::CpuBitmap& mask) {
+    for (size_t word = 0; word < t.affinity.words(); ++word)
+        t.affinity.store(word, mask[word]);
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
     if (t.on_cpu && !t.realtime.priority())
-        __atomic_store_n(&schedulers[t.cpu.value].running_mask, t.migration_pins ? 0 : mask, __ATOMIC_RELEASE);
+        scheduler_for(t.cpu.value).publish_running_mask(t.migration_pins ? nullptr : &t.affinity);
 #endif
 #if TUNIX_SCHED_SHARED
     shared_affinity(t);
 #endif
 #if TUNIX_SCHED_EEVDF
-    if (t.realtime.priority() && !t.migration_pins && !(mask & (1ull << t.cpu.value))) {
+    if (t.realtime.priority() && !t.migration_pins && !mask.contains(t.cpu.value)) {
         const auto previous = t.cpu;
-        auto& source = schedulers[previous.value];
+        auto& source = scheduler_for(previous.value);
         bool removed;
         {
             QueueGuard queue(source);
@@ -2148,37 +2211,75 @@ void apply_affinity(Thread& t, CpuMask mask) {
 #endif
 #if TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST
     {
-        QueueGuard queue(schedulers[t.fair_cpu]);
+        QueueGuard queue(scheduler_for(t.fair_cpu));
         if (t.fair_linked)
-            update_mobile(schedulers[t.fair_cpu], t);
+            update_mobile(scheduler_for(t.fair_cpu), t);
     }
 #endif
     kick(t.cpu);
     // Wake idle CPUs so newly eligible queued work can be stolen.
     for (unsigned i = 0; i < smp::online_count(); ++i)
-        if (mask & (1ull << i))
+        if (mask.contains(i))
             kick({i});
 }
 }
 
+bool inherit_affinity(Thread& child, Thread* creator, const x86::CpuBitmap& ceiling) {
+    // The child is private. Its prepaid restore buffer can hold the snapshot
+    // across unlocking the creator and taking the child's placement lock.
+    auto& snapshot = child.affinity_restore;
+    if (creator) {
+        LockedIrq guard(creator->lock);
+        const auto& source = creator->bsp_scopes ? creator->affinity_restore : creator->affinity;
+        for (size_t word = 0; word < snapshot.words(); ++word)
+            snapshot.store(word, source[word] & ceiling[word]);
+    } else {
+        for (size_t word = 0; word < snapshot.words(); ++word)
+            snapshot.store(word, ceiling[word]);
+    }
+    if (!snapshot.any())
+        return false;
+    LockedIrq guard(child.lock);
+    apply_affinity(child, snapshot);
+    return true;
+}
+
 bool set_affinity(Thread& t, CpuMask mask) {
-    if (!mask || (mask & ~online_mask()))
+    return set_affinity(t, x86::CpuBitmap{mask});
+}
+
+bool set_affinity(Thread& t, const x86::CpuBitmap& mask) {
+    const auto count = smp::online_count();
+    for (size_t word = 0; word < mask.words(); ++word) {
+        const auto valid = word * 64 < count ? x86::cpu_bits(count - word * 64) : 0;
+        if ((mask[word] & ~valid) || (word >= t.affinity.words() && mask[word]))
+            return false;
+    }
+    if (!mask.any())
         return false;
     LockedIrq guard(t.lock);
     if (t.worker || __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::dead ||
         __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::retired ||
         __atomic_load_n(&t.state, __ATOMIC_ACQUIRE) == State::free)
         return false;
-    if (t.bsp_scopes)
-        t.affinity_restore = mask;
-    else
+    if (t.bsp_scopes) {
+        for (size_t word = 0; word < t.affinity_restore.words(); ++word)
+            t.affinity_restore.store(word, mask[word]);
+    } else
         apply_affinity(t, mask);
     return true;
 }
 
+void requested_affinity(Thread& t, x86::CpuBitmap& snapshot) {
+    LockedIrq guard(t.lock);
+    const auto& source = t.bsp_scopes ? t.affinity_restore : t.affinity;
+    for (size_t word = 0; word < snapshot.words(); ++word)
+        snapshot.store(word, source[word]);
+}
+
 CpuMask requested_affinity(Thread& t) {
     LockedIrq guard(t.lock);
-    return t.bsp_scopes ? t.affinity_restore : t.affinity;
+    return t.bsp_scopes ? t.affinity_restore.load(0) : t.affinity.load(0);
 }
 
 BspControlScope::BspControlScope() : thread_(current()) {
@@ -2187,8 +2288,9 @@ BspControlScope::BspControlScope() : thread_(current()) {
     {
         LockedIrq guard(thread_->lock);
         if (!thread_->bsp_scopes) {
-            thread_->affinity_restore = thread_->affinity;
-            apply_affinity(*thread_, 1);
+            for (size_t word = 0; word < thread_->affinity.words(); ++word)
+                thread_->affinity_restore.store(word, thread_->affinity.load(word));
+            apply_affinity(*thread_, x86::CpuBitmap{1});
         }
         if (thread_->bsp_scopes == UINT32_MAX)
             debug::panic("irq-control", "BSP scope nesting overflow");
@@ -2202,11 +2304,8 @@ BspControlScope::~BspControlScope() {
     LockedIrq guard(thread_->lock);
     if (current() != thread_ || !thread_->bsp_scopes)
         debug::panic("irq-control", "invalid BSP scope release");
-    if (!--thread_->bsp_scopes) {
-        const auto mask = thread_->affinity_restore;
-        thread_->affinity_restore = 0;
-        apply_affinity(*thread_, mask);
-    }
+    if (!--thread_->bsp_scopes)
+        apply_affinity(*thread_, thread_->affinity_restore);
 }
 
 bool in_deferred() {
@@ -2238,12 +2337,19 @@ void wake_worker() {
 #if TUNIX_WORKER_MIGRATION_TEST
 void verify_migratable_worker(const char* role) {
     auto& task = *current();
-    const auto mask = affinity(task);
-    if (mask != online_mask())
-        debug::panic("worker-migration", "ordinary worker has restricted affinity");
+    const auto cpus = smp::online_count();
+    x86::CpuBitmap mask, destination_mask;
+    if (!mask.configure(cpus) || !destination_mask.configure(cpus))
+        debug::panic("worker-migration", "cannot allocate CPU masks");
+    requested_affinity(task, mask);
+    for (size_t word = 0; word < mask.words(); ++word)
+        if (mask[word] != x86::cpu_bits(cpus - word * 64))
+            debug::panic("worker-migration", "ordinary worker has restricted affinity");
     auto move = [&](unsigned cpu) {
-        if (!set_affinity(task, 1ull << cpu))
+        destination_mask.set(cpu);
+        if (!set_affinity(task, destination_mask))
             debug::panic("worker-migration", "affinity update failed");
+        destination_mask.clear(cpu);
         const auto limit = clock::now() + 2000000000;
         while (x86::current_cpu().id.value != cpu) {
             if (clock::now() >= limit)
@@ -2269,7 +2375,7 @@ void verify_migratable_worker(const char* role) {
 // publication, early boot drains the queue directly instead.
 bool start_workers() {
     for (unsigned i = 0; i < smp::online_count(); ++i) {
-        if (__atomic_load_n(&schedulers[i].worker, __ATOMIC_ACQUIRE))
+        if (__atomic_load_n(&scheduler_for(i).worker, __ATOMIC_ACQUIRE))
             return false;
         auto* t = create(
             [](void*) {
@@ -2288,7 +2394,7 @@ bool start_workers() {
             nullptr, {i});
         if (!t)
             return false;
-        __atomic_store_n(&schedulers[i].worker, t, __ATOMIC_RELEASE);
+        __atomic_store_n(&scheduler_for(i).worker, t, __ATOMIC_RELEASE);
     }
     return true;
 }
@@ -2304,6 +2410,12 @@ static bool allocation_self_test() {
                now.processes.count() == baseline.processes.count() && !now.threads.reserved &&
                !now.threads.retiring;
     };
+    // The first CPU beyond prepared storage must fail before indexing CPU-local state.
+    task_resource::Error invalid_cpu_error;
+    const x86::CpuId missing{unsigned(secondary_schedulers.size + 1)};
+    if (prepare(process::kernel_process(), [](void*) {}, nullptr, missing, false,
+                &invalid_cpu_error) || invalid_cpu_error != task_resource::Error::invalid || !balanced())
+        return false;
     for (unsigned step = 1; step <= 5; ++step) {
         task_resource::Error error;
         if (prepare(

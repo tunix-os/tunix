@@ -5,6 +5,8 @@
 #include <kernel/heap.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/tuning.hpp>
 #include <tunix/pty.h>
 #include <tunix/pty_service.h>
 #include "../proc/user_internal.hpp"
@@ -12,26 +14,35 @@
 
 namespace kernel::terminal::pty {
 namespace {
-// Quotas include retired objects retained by paths, mappings or session pins.
-constexpr unsigned pair_limit = TU_PTY_RECORDS, uid_limit = 64;
-constexpr size_t plane_bytes = pair_limit * sizeof(tunix_pty_watch);
+constexpr size_t status_page_bytes = memory::page_size;
+constexpr size_t records_per_slab = status_page_bytes / sizeof(tunix_pty_watch);
+static_assert(records_per_slab == 64 && sizeof(tunix_pty_watch) == sizeof(tunix_pty_status));
 
-/** Exact provider incarnation's observation backing. Root and pairs retain it;
- * final release closes provider aliases before returning frames to the allocator. */
-struct Plane {
-    unsigned references = 1;
-    user::Space* space = nullptr;
-    uint64_t incarnation = 0, physical = 0;
+/** Paired watch/status pages. A record is reused after its last pair pin and
+ * any uncertain provider ownership retire. Index lock protects free slots. */
+struct Slab {
+    uint64_t physical[2]{};
+    uint64_t available = UINT64_MAX;
     uintptr_t addresses[2]{};
-    bool prepared[2]{}, exposed = false;
+    bool exposed = false;
+    Slab *next = nullptr, *available_next = nullptr;
 
     tunix_pty_watch* watches() const {
-        return reinterpret_cast<tunix_pty_watch*>(memory::direct_base + physical);
+        return reinterpret_cast<tunix_pty_watch*>(memory::direct_base + physical[0]);
     }
 
     tunix_pty_status* statuses() const {
-        return reinterpret_cast<tunix_pty_status*>(memory::direct_base + physical + plane_bytes);
+        return reinterpret_cast<tunix_pty_status*>(memory::direct_base + physical[1]);
     }
+};
+
+/** One provider incarnation owns its slabs. The root and each pair pin it.
+ * Retired incarnations retain separate pages until their last pair is gone. */
+struct Provider {
+    unsigned references = 1;
+    user::Space* space = nullptr;
+    uint64_t incarnation = 0;
+    Slab *slabs = nullptr, *available = nullptr;
 };
 
 /** One pair's kernel policy/lifetime. State protects open/close admission;
@@ -39,7 +50,9 @@ struct Plane {
  * Never hold either leaf lock across RPC, mapping retirement or allocation. */
 struct Pair {
     Instance tty{};         ///< Session association pins are independent of file slots.
-    Plane* plane = nullptr; ///< Retained; replacement services never reuse this backing.
+    Provider* provider = nullptr;
+    Slab* slab = nullptr;
+    ObjectNode identity;
     unsigned slot = 0;      ///< Stable status-record index for this retained pair.
     unsigned references = 1;
     uint32_t number = 0, uid = 0, gid = 0;
@@ -67,7 +80,7 @@ struct Context {
     bool master = false, counted = false;
 };
 
-/** Boot devpts backing and bounded weak registry. Allocation serializes setup;
+/** Boot devpts backing and weak registry. Allocation serializes setup;
  * index protects only short publication/reference transactions. */
 struct Root {
     vfs::Path path;
@@ -75,12 +88,12 @@ struct Root {
     vfs::MountBinding publication;
     thread::Mutex allocation;
     SpinLock index;
-    Pair* pairs[pair_limit]{};
+    ObjectIndex pairs;
     uint64_t next_number = 0;
     Pair* retire = nullptr;
     thread::WaitQueue work;
     bool worker = false;
-    Plane* plane = nullptr;
+    Provider* provider = nullptr;
 };
 
 Root* root;
@@ -95,23 +108,58 @@ template <class T> void destroy(T* value) {
     memory::deallocate(value);
 }
 
-void release_plane(Plane* plane) {
-    if (!plane || __atomic_sub_fetch(&plane->references, 1u, __ATOMIC_ACQ_REL))
-        return;
-    for (unsigned i = 0; i < 2; ++i)
-        if (plane->addresses[i]) {
-            const bool closed =
-                plane->exposed && plane->prepared[i]
-                    ? user::close_service_mapping(*plane->space, plane->addresses[i], plane)
-                    : user::revoke_service_mapping(*plane->space, plane->addresses[i], plane);
+void release_slab(Provider& provider, Slab& slab) {
+    for (unsigned i = 0; i < 2; ++i) {
+        if (slab.addresses[i]) {
+            const bool closed = slab.exposed
+                ? user::close_service_mapping(*provider.space, slab.addresses[i], &slab)
+                : user::revoke_service_mapping(*provider.space, slab.addresses[i], &slab);
             if (!closed)
-                debug::panic("pty", "lost provider status plane");
+                debug::panic("pty", "lost provider status slab");
         }
-    if (plane->physical)
-        memory::pages.release(plane->physical, 2 * plane_bytes / 4096);
-    if (plane->space)
-        user::release_space(*plane->space);
-    destroy(plane);
+        if (slab.physical[i])
+            memory::pages.release(slab.physical[i]);
+    }
+    destroy(&slab);
+}
+
+Slab* prepare_slab(Provider& provider) {
+    auto* slab = make<Slab>();
+    if (!slab)
+        return nullptr;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto physical = memory::pages.allocate();
+        if (physical) {
+            slab->physical[i] = physical;
+            __builtin_memset(reinterpret_cast<void*>(memory::direct_base + physical), 0,
+                             status_page_bytes);
+            const auto address = user::reserve_service_mapping(*provider.space, physical,
+                                                               status_page_bytes, slab);
+            slab->addresses[i] = address;
+            const unsigned permissions = i ? user::read | user::write : user::read;
+            if (address && user::prepare_service_mapping_close(*provider.space, address, slab) &&
+                user::activate_service_mapping(*provider.space, address, slab, permissions))
+                continue;
+        }
+        release_slab(provider, *slab);
+        return nullptr;
+    }
+    return slab;
+}
+
+void retain_provider(Provider& provider) {
+    __atomic_add_fetch(&provider.references, 1u, __ATOMIC_RELAXED);
+}
+
+void release_provider(Provider* provider) {
+    if (!provider || __atomic_sub_fetch(&provider->references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    while (auto* slab = provider->slabs) {
+        provider->slabs = slab->next;
+        release_slab(*provider, *slab);
+    }
+    user::release_space(*provider->space);
+    destroy(provider);
 }
 
 void retain_pair(Pair& pair) {
@@ -125,15 +173,18 @@ void release_pair(Pair& pair) {
         // publisher can never resurrect a zero-reference object.
         LockedIrq guard(root->index);
         final = !__atomic_sub_fetch(&pair.references, 1u, __ATOMIC_ACQ_REL);
-        if (final)
-            for (auto& slot : root->pairs)
-                if (slot == &pair) {
-                    slot = nullptr;
-                    break;
-                }
+        if (final) {
+            if (!root->pairs.remove(pair.identity))
+                debug::panic("pty", "lost pair membership");
+            if (!pair.slab->available) {
+                pair.slab->available_next = pair.provider->available;
+                pair.provider->available = pair.slab;
+            }
+            pair.slab->available |= uint64_t(1) << pair.slot;
+        }
     }
     if (final) {
-        release_plane(pair.plane);
+        release_provider(pair.provider);
         destroy(&pair);
     }
 }
@@ -225,7 +276,7 @@ void worker(void*) {
             if (result < 0) {
                 LockedIrq guard(root->index);
                 // An uncertain live worker may retain this status slot. Keep
-                // its pair/plane quota until exact provider death, never reuse
+                // its pair and status slot until exact provider death, never reuse
                 // the slot merely because its namespace name was removed.
                 retain_quota = service::active_incarnation(target->incarnation);
                 target->quarantined = retain_quota;
@@ -354,25 +405,56 @@ long prepare_master(vfs::File& file, unsigned flags, const security::Credentials
     owner->tty.owner = owner;
     owner->tty.retain_owner = [](void* p) { retain_pair(*static_cast<Pair*>(p)); };
     owner->tty.release_owner = [](void* p) { release_pair(*static_cast<Pair*>(p)); };
-    bool admitted = false;
+    Provider* provider;
+    bool need_slab = false;
+    long admission = 0;
     {
         LockedIrq guard(root->index);
-        unsigned same_uid = 0;
-        Pair** free = nullptr;
-        for (auto& slot : root->pairs) {
-            if (slot && slot->uid == credentials.user.real)
-                ++same_uid;
-            if (!slot && !free)
-                free = &slot;
+        provider = root->provider;
+        if (!provider)
+            admission = -TU_EIO;
+        else if (root->pairs.count() >= tuning::get(tuning::pty_max))
+            admission = -TU_ENOSPC;
+        else if (root->next_number > UINT32_MAX)
+            admission = -TU_EOVERFLOW;
+        if (!admission) {
+            retain_provider(*provider);
+            need_slab = !provider->available;
         }
-        if (free && same_uid < uid_limit && root->next_number <= UINT32_MAX && root->plane) {
+    }
+    if (admission) {
+        destroy(owner);
+        return admission;
+    }
+    auto* prepared = need_slab ? prepare_slab(*provider) : nullptr;
+    {
+        LockedIrq guard(root->index);
+        if (root->provider != provider || !service::active_incarnation(provider->incarnation))
+            admission = -TU_EIO;
+        else if (root->pairs.count() >= tuning::get(tuning::pty_max))
+            admission = -TU_ENOSPC;
+        else if (!provider->available && !prepared)
+            admission = -TU_ENOMEM;
+        if (!admission) {
+            if (!provider->available) {
+                prepared->next = provider->slabs;
+                provider->slabs = provider->available = prepared;
+                prepared = nullptr;
+            }
+            auto* slab = provider->available;
+            owner->slot = __builtin_ctzll(slab->available);
+            slab->available &= slab->available - 1;
+            if (!slab->available) {
+                provider->available = slab->available_next;
+                slab->available_next = nullptr;
+            }
+            slab->exposed = true;
             owner->number = uint32_t(root->next_number++);
             owner->uid = credentials.user.real;
             owner->gid = credentials.group.real;
-            owner->slot = unsigned(free - root->pairs);
-            owner->plane = root->plane;
-            __atomic_add_fetch(&owner->plane->references, 1u, __ATOMIC_RELAXED);
-            owner->incarnation = owner->plane->incarnation;
+            owner->slab = slab;
+            owner->provider = provider; // Transfer the admission pin to this pair.
+            owner->incarnation = provider->incarnation;
             auto value = owner->number;
             char reversed[11];
             unsigned digits = 0;
@@ -386,13 +468,16 @@ long prepare_master(vfs::File& file, unsigned flags, const security::Credentials
             __builtin_memcpy(owner->display_name + 4, owner->name, digits);
             owner->tty.authority = {
                 nullptr, nullptr, 1, uint64_t(owner->number) + 2, owner->display_name, &owner->tty};
-            *free = owner; // Publish only fully initialized immutable lookup fields.
-            admitted = true;
+            if (!root->pairs.insert(owner->identity, owner->tty.authority.device_id, owner))
+                debug::panic("pty", "duplicate pair identity");
         }
     }
-    if (!admitted) {
+    if (prepared)
+        release_slab(*provider, *prepared);
+    if (admission) {
+        release_provider(provider);
         destroy(owner);
-        return -TU_ENOSPC;
+        return admission;
     }
     auto* ctx = make<Context>();
     if (!ctx) {
@@ -412,8 +497,8 @@ long prepare_master(vfs::File& file, unsigned flags, const security::Credentials
     user::release_space(*space);
     if (owner->incarnation != generation)
         return -TU_EAGAIN;
-    owner->plane->statuses()[owner->slot] = {};
-    auto& watch = owner->plane->watches()[owner->slot];
+    owner->slab->statuses()[owner->slot] = {};
+    auto& watch = owner->slab->watches()[owner->slot];
     watch = {};
     __atomic_store_n(&watch.identity, owner->tty.authority.device_id, __ATOMIC_RELEASE);
     owner->poll.waiter_counter(&watch.waiters);
@@ -448,7 +533,11 @@ long prepare_master(vfs::File& file, unsigned flags, const security::Credentials
     ctx->slave_path = original_root.within(created.get());
     tunix_terminal_message message{};
     message.operation = TU_TERMINAL_CREATE;
-    message.argument = owner->slot;
+    const auto offset = owner->slot * sizeof(tunix_pty_watch);
+    const tunix_pty_records records{owner->slab->addresses[0] + offset,
+                                   owner->slab->addresses[1] + offset};
+    message.size = sizeof(records);
+    __builtin_memcpy(message.data, &records, sizeof(records));
     return call(owner->tty, message);
 }
 
@@ -483,7 +572,7 @@ unsigned readiness(vfs::File& file) {
     auto& owner = *ctx.pair;
     const bool dead = __atomic_load_n(&owner.closed, __ATOMIC_ACQUIRE) || !service::online();
     unsigned ready =
-        (__atomic_load_n(&owner.plane->statuses()[owner.slot].readable, __ATOMIC_ACQUIRE) >>
+        (__atomic_load_n(&owner.slab->statuses()[owner.slot].readable, __ATOMIC_ACQUIRE) >>
          (ctx.master ? 4 : 0)) &
         5u;
     if (dead)
@@ -510,7 +599,7 @@ long io(vfs::File& file, vfs::Transfer& transfer, size_t bytes, bool writing) {
         if (!owner.tty.gate.lock_shared(token))
             return -TU_EIO;
         const auto epoch = __atomic_load_n(&owner.epoch, __ATOMIC_ACQUIRE);
-        auto& watch = owner.plane->watches()[owner.slot];
+        auto& watch = owner.slab->watches()[owner.slot];
 
         struct Observed {
             uint32_t& count;
@@ -531,7 +620,7 @@ long io(vfs::File& file, vfs::Transfer& transfer, size_t bytes, bool writing) {
                    (result = user::terminal_access(
                         owner.tty.authority,
                         writing ? user::TerminalAccess::write : user::TerminalAccess::read,
-                        !writing || (__atomic_load_n(&owner.plane->statuses()[owner.slot].lflag,
+                        !writing || (__atomic_load_n(&owner.slab->statuses()[owner.slot].lflag,
                                                      __ATOMIC_ACQUIRE) &
                                      TU_TOSTOP)))) {
             // Access check may queue SIGTTIN/SIGTTOU; never wait under this gate.
@@ -689,23 +778,21 @@ bool initialize(const vfs::Path& covered) {
     return !root->publication.attach(covered, root->path);
 }
 
-bool plane_ready() {
+bool provider_ready() {
     if (!root)
         return false;
     LockedIrq guard(root->index);
-    return root->plane != nullptr;
+    return root->provider != nullptr;
 }
 
-long enroll_plane(user::Process& process, uintptr_t output) {
-    if (!root->allocation.lock())
-        return -TU_EIO;
+size_t retained_pairs() {
+    if (!root)
+        return 0;
+    LockedIrq guard(root->index);
+    return root->pairs.count();
+}
 
-    struct Unlock {
-        ~Unlock() {
-            root->allocation.unlock();
-        }
-    } unlock;
-
+long register_provider(user::Process& process) {
     uint64_t generation;
     auto* space = service::pin_owner(generation);
     if (!space)
@@ -714,69 +801,29 @@ long enroll_plane(user::Process& process, uintptr_t output) {
         user::release_space(*space);
         return -TU_EPERM;
     }
-    bool duplicate;
-    {
-        LockedIrq guard(root->index);
-        duplicate = root->plane && root->plane->incarnation == generation;
-    }
-    if (duplicate) {
-        user::release_space(*space);
-        return -TU_EBUSY;
-    }
-    auto* plane = make<Plane>();
-    if (!plane) {
+    auto* provider = make<Provider>();
+    if (!provider) {
         user::release_space(*space);
         return -TU_ENOMEM;
     }
-    plane->space = space;
-    plane->incarnation = generation;
-    plane->physical = memory::pages.allocate(2 * plane_bytes / 4096);
-    if (!plane->physical) {
-        release_plane(plane);
-        return -TU_ENOMEM;
-    }
-    __builtin_memset(plane->watches(), 0, 2 * plane_bytes);
-    for (unsigned i = 0; i < 2; ++i) {
-        plane->addresses[i] = user::reserve_service_mapping(
-            *space, plane->physical + i * plane_bytes, plane_bytes, plane);
-        if (!plane->addresses[i]) {
-            release_plane(plane);
-            return -TU_ENOMEM;
-        }
-        plane->prepared[i] =
-            user::prepare_service_mapping_close(*space, plane->addresses[i], plane);
-        if (!plane->prepared[i] ||
-            !user::activate_service_mapping(*space, plane->addresses[i], plane,
-                                            user::read | (i ? unsigned(user::write) : 0))) {
-            release_plane(plane);
-            return -TU_ENOMEM;
-        }
-    }
-    const tunix_pty_plane result{plane->addresses[0], plane->addresses[1]};
-    plane->exposed = true;
-    if (!user::copy_to(*space, output, &result, sizeof(result))) {
-        release_plane(plane);
-        return -TU_EFAULT;
-    }
-    Plane* old = nullptr;
-    bool admitted;
+    provider->space = space;
+    provider->incarnation = generation;
+    Provider* retired = nullptr;
+    long result = 0;
     {
-        // Index -> broker for this short final admission only. Broker disconnect
-        // drops its lock before provider_lost takes the index, so a racing death
-        // either refuses publication or observes/removes this exact plane.
+        // Broker disconnect drops its lock before provider_lost takes the index.
         LockedIrq guard(root->index);
-        admitted = service::active_incarnation(generation);
-        if (admitted) {
-            old = root->plane;
-            root->plane = plane;
+        if (!service::active_incarnation(generation))
+            result = -TU_EIO;
+        else if (root->provider && root->provider->incarnation == generation)
+            result = -TU_EBUSY;
+        else {
+            retired = root->provider;
+            root->provider = provider;
         }
     }
-    if (!admitted) {
-        release_plane(plane);
-        return -TU_EIO;
-    }
-    release_plane(old); // Old pairs retain their exact provider incarnation/backing.
-    return 0;
+    release_provider(result ? provider : retired);
+    return result;
 }
 
 bool matches(const vfs::File& file) {
@@ -848,7 +895,7 @@ long open_peer(vfs::File& file, unsigned flags, uint64_t rights) {
         result = prepare_slave(*peer, flags, credentials);
         const vfs::Descriptor description{peer, rights & ~uint64_t(TU_RIGHT_PTY_PEER),
                                           bool(flags & TU_O_CLOEXEC)};
-        const auto fd = reservation.slots[0];
+        const auto fd = reservation.slots()[0];
         if (!result && !vfs::commit_descriptors(*process.files, reservation, &description, &file))
             result = -TU_EBADF;
         if (!result) {
@@ -899,23 +946,21 @@ long call(Instance& tty, tunix_terminal_message& message) {
     return service::call(message, pair(tty).incarnation);
 }
 
+static Pair* pin_pair(uint64_t identity) {
+    LockedIrq guard(root->index);
+    const auto* record = root->pairs.find(identity);
+    auto* pair = record ? static_cast<Pair*>(record->object) : nullptr;
+    if (pair)
+        retain_pair(*pair);
+    return pair;
+}
+
 void publish(const tunix_terminal_message& message) {
-    Pair* target = nullptr;
-    {
-        LockedIrq guard(root->index);
-        for (auto* slot : root->pairs)
-            if (slot && slot->tty.authority.device_id == message.terminal) {
-                target = slot;
-                retain_pair(*target);
-                break;
-            }
-    }
+    auto* target = pin_pair(message.terminal);
     if (!target)
         return;
     // The owner already filters state transitions against its shared status.
-    // Kernel-side deduplication would compare stale state after an unobserved
-    // transition and could suppress a later armed poller's only wakeup. Copied
-    // EAGAIN replies are the sole exclusion: they must not wake their own wait.
+    // Copied EAGAIN replies must not wake their own wait.
     if (!message.id || message.result >= 0)
         notify(*target);
     release_pair(*target);
@@ -924,47 +969,48 @@ void publish(const tunix_terminal_message& message) {
 void provider_lost(uint64_t generation) {
     if (!root)
         return;
-    Pair* retained[pair_limit];
-    Pair* abandoned[pair_limit];
-    unsigned count = 0, abandoned_count = 0;
-    Plane* retired = nullptr;
+    Provider* retired = nullptr;
+    uint64_t end;
     {
         LockedIrq guard(root->index);
-        if (root->plane && root->plane->incarnation == generation) {
-            retired = root->plane;
-            root->plane = nullptr;
+        if (root->provider && root->provider->incarnation == generation) {
+            retired = root->provider;
+            root->provider = nullptr;
         }
-        for (auto* target : root->pairs)
-            if (target && target->incarnation == generation) {
-                if (target->quarantined) {
-                    target->quarantined = false;
-                    abandoned[abandoned_count++] = target; // Transfer the quarantine reference.
-                } else if (!target->retired) {
-                    retain_pair(*target);
-                    retained[count++] = target;
-                }
-            }
+        end = root->next_number + 2;
     }
-    for (unsigned i = 0; i < count; ++i) {
-        close_master(*retained[i]);
-        release_pair(*retained[i]);
+    // Identity never recycles. The provider has disconnected, so admissions
+    // cannot insert another pair in this incarnation behind the cursor.
+    uint64_t next = 0;
+    for (;;) {
+        Pair* target;
+        bool abandoned = false;
+        {
+            LockedIrq guard(root->index);
+            const auto* record = root->pairs.lower_bound(next);
+            if (!record || record->key >= end)
+                break;
+            next = uint64_t(record->key) + 1;
+            target = static_cast<Pair*>(record->object);
+            if (target->incarnation != generation)
+                continue;
+            if (target->quarantined) {
+                target->quarantined = false;
+                abandoned = true; // Consume the quarantine's owning reference.
+            } else if (target->retired)
+                continue;
+            else
+                retain_pair(*target);
+        }
+        if (!abandoned)
+            close_master(*target);
+        release_pair(*target);
     }
-    for (unsigned i = 0; i < abandoned_count; ++i)
-        release_pair(*abandoned[i]);
-    release_plane(retired);
+    release_provider(retired);
 }
 
 void signal(uint64_t identity, int signo) {
-    Pair* target = nullptr;
-    {
-        LockedIrq guard(root->index);
-        for (auto* candidate : root->pairs)
-            if (candidate && candidate->tty.authority.device_id == identity) {
-                target = candidate;
-                retain_pair(*target);
-                break;
-            }
-    }
+    auto* target = pin_pair(identity);
     if (!target)
         return;
     user::terminal_signal(target->tty.authority, signo);

@@ -67,7 +67,7 @@ extern "C" void fast_clock_tests() {
     const auto* page =
         reinterpret_cast<const tunix::clock::Page*>(getauxval(tunix::clock::auxiliary));
     check(page && !(uintptr_t(page) & 4095) && page->version == 1 && page->bytes == 4096 &&
-              page->cpus && page->cpus <= 32,
+              page->cpus,
           "clock auxv");
     const bool enabled = page->flags & tunix::clock::qualified_tsc;
     timespec sample{};

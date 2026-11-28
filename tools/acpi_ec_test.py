@@ -18,6 +18,7 @@ def run(args, early, global_lock, stuck=False):
     serial = (args.output / (label + '.serial')).resolve()
     serial.unlink(missing_ok=True)
     observations = {}
+    repeats = 65 if early and global_lock else 1
     with tempfile.TemporaryDirectory(prefix='tunix-ec-') as work:
         qmp = Path(work) / 'qmp'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
@@ -26,7 +27,7 @@ def run(args, early, global_lock, stuck=False):
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                    '-boot', 'c', '-snapshot', '-no-reboot', '-no-shutdown',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
-                   '-device', f'tunix-ec,id=ec0,ecdt={"on" if early else "off"},global-lock={"on" if global_lock else "off"},stuck={"on" if stuck else "off"}',
+                   '-device', f'tunix-ec,id=ec0,query-repeat={repeats},ecdt={"on" if early else "off"},global-lock={"on" if global_lock else "off"},stuck={"on" if stuck else "off"}',
                    *iommu_flags(args.vendor), *uefi.flags(args, work)]
         (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2) + '\n')
         with (args.output / (label + '.qemu.log')).open('w') as log:
@@ -52,7 +53,7 @@ def run(args, early, global_lock, stuck=False):
                             raise RuntimeError('EC _REG/_INI transaction mismatch: ' + repr(observations))
                         qmp_commands(qmp, [('qom-set', {'path': '/machine/peripheral/ec0', 'property': 'query', 'value': 0x42})])
                         injected = True
-                    if injected and 'acpi-ec: query _Q42 completed' in text:
+                    if injected and text.count('acpi-ec: query _Q42 completed') >= repeats:
                         observations['after'] = qmp_commands(qmp, [('qom-get', {'path': '/machine/peripheral/ec0', 'property': prop}) for prop in ['value', 'reads', 'errors']])
                         if observations['after'][0] != 0x87654321 or observations['after'][2]:
                             raise RuntimeError('EC query AML did not update actual controller bytes')

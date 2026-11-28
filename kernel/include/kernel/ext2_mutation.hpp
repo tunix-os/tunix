@@ -23,6 +23,7 @@ struct MutationWorkspace {
         uint64_t logical; ///< Regular-file block index, UINT64_MAX for metadata.
         bool dirty;
         bool fresh; ///< Newly allocated block; legacy synchronous mode persists it before links.
+        uint64_t descriptor_seen[4096 / 32 / 64]; ///< Records sampled under their group leases.
         uint8_t data[4096];
         /// Private baseline; packed metadata publishes whole changed records.
         uint8_t original[4096];
@@ -62,7 +63,6 @@ struct MutationWorkspace {
 
     unsigned metadata_next = 0;
     uint8_t page_index[128]{}; ///< Open-addressed block -> staged slot+1; reset per edit.
-    uint64_t descriptor_seen[(group_limit + 63) / 64]; ///< Records sampled under their group lease.
     // Attribute reconstruction stays off the small kernel stack.
     uint8_t attribute_old[4096], attribute_new[4096];
 };
@@ -179,7 +179,6 @@ private:
     bool mounted_ = false, active_ = false;
     uint64_t dirty_epoch_ = 0, clean_epoch_ = 0;
     uint32_t allocation_group_ = 0, allocation_preferred_ = UINT32_MAX;
-    uint32_t allocation_hint_[group_limit]{}; // Advisory only; bitmap always revalidated.
     long read(uint64_t, void*, size_t) const;
     long stage(uint32_t, uint8_t*&, bool dirty = false, bool initialize = false,
                bool replace = false);

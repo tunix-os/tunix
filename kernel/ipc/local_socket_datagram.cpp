@@ -8,29 +8,25 @@
 #include <new>
 
 namespace kernel::local_socket::detail {
+size_t Packet::queued_charge() const {
+    return allocation() + (rights ? rights->allocation() : 0);
+}
+
 namespace {
-constexpr size_t control_bytes = 64;
-struct Rights {
-    unsigned count = 0;
-    vfs::Descriptor descriptors[vfs::max_transfer_descriptors]{};
-
-    ~Rights() {
-        for (unsigned i = 0; i < count; ++i)
-            vfs::drop_transfer(descriptors[i]);
-    }
-};
-
 long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
-               const Address* address, Rights* rights) {
-    if (bytes > INT64_MAX || bytes > SIZE_MAX - sizeof(Packet))
+                      const Address* address, ipc::SocketRights*& rights) {
+    const size_t metadata = sizeof(Packet) + (rights ? rights->allocation() : 0);
+    if (bytes > INT64_MAX || bytes > SIZE_MAX - metadata)
         return -TU_EMSGSIZE;
     auto& socket = *static_cast<Socket*>(file.context);
     Peer destination;
     Address source;
     bool broken;
+    unsigned send_bytes;
     {
         LockedIrq guard(socket.lock);
         broken = socket.closed || socket.write_shutdown;
+        send_bytes = socket.send_bytes;
         source = socket.address;
         if (!socket.inode)
             source.length = 0;
@@ -45,6 +41,8 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
             user::signal_send(task.process->pid, TU_SIGPIPE, task.tid);
         return -TU_EPIPE;
     }
+    if (bytes > send_bytes - 32)
+        return -TU_EMSGSIZE;
     if (address)
         if (auto error = find_peer(*address, destination))
             return error;
@@ -54,7 +52,8 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
     auto& peer = *destination.socket;
     if (peer.type != TU_SOCK_DGRAM)
         return -TU_EPROTOTYPE;
-    const size_t reserved = sizeof(Packet) + bytes;
+    const size_t allocation = sizeof(Packet) + bytes;
+    const size_t reserved = metadata + bytes;
     struct Admission {
         Socket& peer;
         const Socket& sender;
@@ -92,8 +91,8 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
     // An admission that faults or loses the peer returns both exactly once.
     long result = -TU_ENOBUFS;
     Packet* packet = nullptr;
-    if (charge(reserved)) {
-        if (auto* memory = memory::allocate(reserved, alignof(Packet))) {
+    if (ipc::local_socket_accounting.charge(allocation)) {
+        if (auto* memory = memory::allocate(allocation, alignof(Packet))) {
             const auto credentials = user::credentials(caller());
             packet = new (memory) Packet{nullptr, bytes, source,
                                           {int32_t(caller().pid), credentials.user.real,
@@ -107,12 +106,8 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
                 else if (peer.peer && peer.peer != &socket)
                     result = -TU_EPERM;
                 else {
-                    if (rights) {
-                        packet->descriptors = rights->count;
-                        for (unsigned i = 0; i < rights->count; ++i)
-                            packet->rights[i] = rights->descriptors[i];
-                        rights->count = 0;
-                    }
+                    packet->rights = rights;
+                    rights = nullptr;
                     if (peer.tail)
                         peer.tail->next = packet;
                     else
@@ -125,7 +120,7 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
                 }
             }
         } else {
-            uncharge(reserved);
+            ipc::local_socket_accounting.uncharge(allocation);
             result = -TU_ENOMEM;
         }
     }
@@ -147,7 +142,8 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
 
 long send_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                const Address* address) {
-    return send_with_rights(file, transfer, bytes, flags, address, nullptr);
+    ipc::SocketRights* rights = nullptr;
+    return send_with_rights(file, transfer, bytes, flags, address, rights);
 }
 
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t size, unsigned flags,
@@ -202,7 +198,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t size, unsigned f
             if (!socket.head)
                 socket.tail = nullptr;
             packet.next = nullptr;
-            socket.queued_bytes -= sizeof(Packet) + packet.bytes;
+            socket.queued_bytes -= packet.queued_charge();
         }
         socket.reader_busy = false;
         if (socket.closed || socket.read_shutdown)
@@ -227,7 +223,6 @@ struct Message {
     tunix_msghdr header{};
     user::IoVectors vectors;
     unsigned flags;
-    unsigned char control[control_bytes]{};
 
     bool copy(size_t offset, void* bytes, size_t size, bool to_user) {
         auto* buffer = static_cast<uint8_t*>(bytes);
@@ -249,15 +244,6 @@ struct Message {
         }
         return !size;
     }
-
-    bool control_item(unsigned offset, unsigned type, const void* payload, unsigned bytes) {
-        const tunix_cmsghdr name{sizeof(tunix_cmsghdr) + bytes, TU_SOL_SOCKET, int32_t(type)};
-        if (offset + name.length > sizeof(control))
-            return false;
-        x86::copy_ram(control + offset, &name, sizeof(name));
-        x86::copy_ram(control + offset + sizeof(name), payload, bytes);
-        return true;
-    }
 };
 
 long deliver_message(void* context, Packet& packet, size_t count, bool credentials) {
@@ -269,46 +255,39 @@ long deliver_message(void* context, Packet& packet, size_t count, bool credentia
     const size_t offset = include_cred ? cred_space : 0;
     const size_t room = capacity >= offset + sizeof(tunix_cmsghdr)
                             ? (capacity - offset - sizeof(tunix_cmsghdr)) / sizeof(int) : 0;
-    const unsigned wanted = room < packet.descriptors ? unsigned(room) : packet.descriptors;
+    const unsigned offered = packet.rights ? packet.rights->count : 0;
+    const unsigned wanted = room < offered ? unsigned(room) : offered;
     struct Output {
         Message& msg;
         Packet& packet;
-        size_t count, offset;
+        size_t count;
+        unsigned offered;
         bool credentials, include_cred;
-    } output{msg, packet, count, offset, credentials, include_cred};
+    } output{msg, packet, count, offered, credentials, include_cred};
     return vfs::install_received(
-        *caller().files, packet.rights, wanted, msg.flags & TU_MSG_CMSG_CLOEXEC,
+        *caller().files, packet.rights ? packet.rights->descriptors() : nullptr, wanted, msg.flags & TU_MSG_CMSG_CLOEXEC,
         [](void* context, const int* fds, unsigned count) {
             auto& out = *static_cast<Output*>(context);
             auto& message = out.msg;
             auto& packet = out.packet;
             auto header = message.header;
             header.flags = out.count < packet.bytes ? TU_MSG_TRUNC : 0;
-            if (count < packet.descriptors || (out.credentials && !out.include_cred))
+            if (count < out.offered || (out.credentials && !out.include_cred))
                 header.flags |= TU_MSG_CTRUNC;
             header.controllen = 0;
-            if (out.include_cred) {
-                if (!message.control_item(0, TU_SCM_CREDENTIALS, &packet.sender, sizeof(packet.sender)))
-                    return false;
-                header.controllen = cred_size;
-            }
-            if (count) {
-                const size_t size = sizeof(int) * count;
-                if (!message.control_item(unsigned(out.offset), TU_SCM_RIGHTS, fds, unsigned(size)))
-                    return false;
-                header.controllen = out.offset + sizeof(tunix_cmsghdr) + size;
-            }
-            if (header.controllen) {
-                const auto aligned = (header.controllen + 7) & ~uint64_t(7);
-                if (aligned <= message.header.controllen)
-                    header.controllen = aligned;
-            }
+            auto& space = *caller().space;
+            if (out.include_cred &&
+                !ipc::copy_socket_control(space, header, message.header.controllen,
+                                          TU_SCM_CREDENTIALS, &packet.sender, sizeof(packet.sender)))
+                return false;
+            if (count &&
+                !ipc::copy_socket_control(space, header, message.header.controllen,
+                                          TU_SCM_RIGHTS, fds, count * sizeof(int)))
+                return false;
             if (header.name && !copy_address(packet.source, header.name, header.namelen))
                 return false;
             header.namelen = header.name ? packet.source.length : 0;
             return message.copy(0, packet.payload(), out.count, true) &&
-                   (!header.controllen || user::copy_to(*caller().space, header.control,
-                                                         message.control, header.controllen)) &&
                    user::copy_to(*caller().space, message.address, &header, sizeof(header));
         }, &output);
 }
@@ -343,10 +322,13 @@ long datagram_message(vfs::File& file, uintptr_t address, unsigned flags, bool s
     if (msg.header.name)
         if (auto error = decode(space, msg.header.name, msg.header.namelen, destination))
             return error;
-    Rights attached;
+    ipc::SocketRights* attached = nullptr;
     if (auto error = ipc::collect_socket_rights(caller(), msg.header.control, msg.header.controllen,
-                                                attached.descriptors, attached.count))
+                                              attached))
         return error;
-    return send_with_rights(file, transfer, size, flags, msg.header.name ? &destination : nullptr, &attached);
+    const auto result = send_with_rights(file, transfer, size, flags,
+                                         msg.header.name ? &destination : nullptr, attached);
+    ipc::release_socket_rights(attached);
+    return result;
 }
 }

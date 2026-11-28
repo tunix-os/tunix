@@ -20,13 +20,6 @@ bool zero(const uint8_t* p, size_t n) {
     return true;
 }
 
-void clear(IoTable& out) {
-    auto* p = reinterpret_cast<volatile uint8_t*>(&out);
-    for (size_t i = 0; i < sizeof(out); ++i) {
-        p[i] = 0;
-    }
-}
-
 bool range(uint64_t base, uint64_t size, uint64_t alignment) {
     return base && size && !(base % alignment) && size <= UINT64_MAX - base;
 }
@@ -244,7 +237,24 @@ Error validate(IoKind kind, IoTable& out) {
             return Error::malformed;
         }
     }
-    for (size_t pos = kind == IoKind::mcfg ? 44 : 48; pos < out.length;) {
+    // Count only complete records before allocating their index. Offsets are
+    // as wide as the ACPI table length, even though each record length is u16.
+    const size_t first = kind == IoKind::mcfg ? 44 : 48;
+    size_t records = 0;
+    for (size_t pos = first; pos < out.length; ++records) {
+        if (out.length - pos < 4)
+            return Error::malformed;
+        const size_t length = kind == IoKind::mcfg ? 16 : value(p + pos + 2, 2);
+        if (length < 4 || length > out.length - pos)
+            return Error::malformed;
+        pos += length;
+    }
+    if (records) {
+        out.records = static_cast<IoTable::Record*>(memory::allocate_zeroed(records, sizeof(IoTable::Record)));
+        if (!out.records)
+            return Error::limit;
+    }
+    for (size_t pos = first; pos < out.length;) {
         if (out.length - pos < 4) {
             return Error::malformed;
         }
@@ -253,9 +263,6 @@ Error validate(IoKind kind, IoTable& out) {
         const size_t length = kind == IoKind::mcfg ? 16 : value(r + 2, 2);
         if (length < 4 || length > out.length - pos) {
             return Error::malformed;
-        }
-        if (out.count == IoTable::max_records) {
-            return Error::limit;
         }
         Error error = Error::none;
         if (kind == IoKind::dmar) {
@@ -271,7 +278,9 @@ Error validate(IoKind kind, IoTable& out) {
         }
         // A unit may have alternative AMD formats, but duplicate definitions
         // within one format (or two Intel include-all units) are ambiguous.
-        for (size_t i = 0; i < out.count; ++i) {
+        const bool unit = (kind == IoKind::dmar && type == 0) ||
+                          (kind == IoKind::ivrs && (type == 0x10 || type == 0x11 || type == 0x40));
+        for (size_t i = 0; unit && i < out.count; ++i) {
             const auto& prior = out.records[i];
             const auto* q = p + prior.offset;
             if (kind == IoKind::dmar && type == 0 && prior.type == 0 &&
@@ -286,7 +295,7 @@ Error validate(IoKind kind, IoTable& out) {
                 return Error::duplicate;
             }
         }
-        out.records[out.count++] = {uint16_t(pos), uint16_t(length), uint16_t(type)};
+        out.records[out.count++] = {uint32_t(pos), uint16_t(length), uint16_t(type)};
         pos += length;
     }
     return Error::none;
@@ -294,21 +303,24 @@ Error validate(IoKind kind, IoTable& out) {
 }
 
 Error read_io_table(Reader reader, uint64_t address, IoKind kind, IoTable& output) {
-    clear(output);
+    output.reset();
     if (!address || address > UINT64_MAX - 36 || !reader.copy) {
         return Error::malformed;
     }
     Error error = Error::none;
-    if (!reader.copy(reader.context, address, output.bytes, 36)) {
+    uint8_t header[36];
+    if (!reader.copy(reader.context, address, header, sizeof(header))) {
         error = Error::inaccessible;
     } else {
-        const auto length = value(output.bytes + 4, 4);
+        const auto length = value(header + 4, 4);
         if (length < 36 || length > UINT64_MAX - address) {
             error = Error::malformed;
-        } else if (length > IoTable::capacity) {
+        } else if (!(output.bytes = static_cast<uint8_t*>(memory::allocate(length)))) {
             error = Error::limit;
         } else {
             output.length = length;
+            for (unsigned i = 0; i < sizeof(header); ++i)
+                output.bytes[i] = header[i];
             for (size_t pos = 36; pos < length;) {
                 const size_t amount = length - pos < 256 ? length - pos : 256;
                 if (!reader.copy(reader.context, address + pos, output.bytes + pos, amount)) {
@@ -323,7 +335,7 @@ Error read_io_table(Reader reader, uint64_t address, IoKind kind, IoTable& outpu
         }
     }
     if (error != Error::none) {
-        clear(output);
+        output.reset();
     }
     return error;
 }

@@ -149,6 +149,39 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     assert(transport.packets.size() == 1 && transport.packets[0].flags == (syn | ack));
     assert(flow->configuration_allowed([](uint32_t) { return true; }));
     assert(!flow->configuration_allowed([](uint32_t) { return false; }));
+    if (abandon == 6) {
+        auto syn_for = [&](const Tuple& target) {
+            syn_packet.header.source = target.peer_port;
+            flow->input(id, target, syn_packet, 1);
+        };
+        auto ack_for = [&](const Tuple& target, uint64_t now) {
+            Segment final_ack;
+            final_ack.header = {target.peer_port, target.local_port, 201, 101, 32768, 0, ack};
+            flow->input(id, target, final_ack, now);
+        };
+        auto second = tuple;
+        auto third = tuple;
+        ++second.peer_port;
+        third.peer_port += 2;
+        syn_for(second);
+        ack_for(tuple, 2);
+        syn_for(third); // A completed child no longer occupies a SYN slot.
+        ack_for(second, 2);
+        ack_for(third, 2);
+        assert(directory.lookup(third, found) && found.endpoint == id);
+        auto accept = request(Op::accept, id);
+        accept.request.argument[0] = 88;
+        server->request(accept, 3);
+        assert(!accept.reply.error && accept.reply.outcome == socket::Outcome::offered);
+        commit = request(Op::acknowledge, id);
+        commit.request.argument[0] = accept.reply.request;
+        commit.request.argument[1] = accept.reply.token;
+        server->request(commit, 3);
+        assert(!commit.reply.error);
+        ack_for(third, 4); // Promotion uses the original ISS/options/cache entry.
+        assert(directory.lookup(third, found) && found.endpoint != id);
+        return;
+    }
     auto close_unaccepted = [&] {
         auto close = request(Op::release, id);
         server->request(close, 2);
@@ -421,7 +454,7 @@ int main() {
         scenario<true>(false, phase);
         scenario<true>(true, phase);
     }
-    for (unsigned phase = 4; phase <= 5; ++phase) {
+    for (unsigned phase = 4; phase <= 6; ++phase) {
         scenario(false, phase);
         scenario(true, phase);
     }

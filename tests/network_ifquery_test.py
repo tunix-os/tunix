@@ -1,4 +1,4 @@
-"""Exercise the production command against bounded persistent configuration."""
+"""Exercise the production command against persistent configuration."""
 import json
 from pathlib import Path
 import subprocess
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='tunix-ifquery-') as directory:
     path.write_text(normalized + 'pre-up /bin/false\n')
     assert not run('--json', 'lo', success=False).stdout
     path.write_bytes(b'#' * 16385)
-    assert not run('--json', success=False).stdout
+    assert json.loads(run('--json').stdout)['interfaces'] == []
     path.unlink()
     run(success=False)
 print('ifquery: persistent selection, JSON, roundtrip and failure boundaries passed')

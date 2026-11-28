@@ -24,12 +24,13 @@ enum class Operation : uint16_t {
     detach_direct = 17,
     management = 18, ///< Copied administrative descriptor; never accepted by direct lanes.
     attach_receive_window = 19, ///< Kernel-only extension of an existing read binding.
-    attach_transmit_window = 20 ///< Kernel-admitted client-writable TCP staging area.
+    attach_transmit_window = 20, ///< Kernel-admitted client-writable TCP staging area.
+    management_vector = 21 ///< Kernel-pinned read-only administrative record vector.
 };
 
 /** Internal broker envelope, never a caller-selected replacement for FD rights.
  * Broker stamps endpoint and incarnation from the pinned open-file description.
- * No native pointers or numeric file descriptors cross the service boundary.
+ * No application pointers or numeric file descriptors cross the service boundary.
  */
 struct Request {
     uint32_t abi_version;
@@ -113,7 +114,8 @@ static_assert(sizeof(Address) == 8);
 namespace network::socket {
 /** Copied kernel/provider channel. Only an authenticated network role can bind,
  * fetch, reply or publish readiness. uid/cookie/incarnation are kernel stamps.
- * No application pointer, PID-selected authority or shared mapping is accepted. */
+ * Applications supply no pointers, provider addresses or PID-selected authority
+ * in broker envelopes. The kernel stamps any mapping admitted to a request. */
 constexpr unsigned maximum_payload = 8192;
 enum class Control : unsigned {
     bind_provider,  ///< Signed role enrolls exact incarnation; scope=1/2/4/8/16 owners (0=legacy two).
@@ -131,9 +133,17 @@ enum class Control : unsigned {
     families,       ///< Read configured non-loopback families in the selected context.
     publish_families, ///< Exact signed provider publishes its configured family mask.
     direct_complete,  ///< Response sequences are published; wake shared-I/O waiters.
-    take_work        ///< Capture pending direct owner hints and copied-work availability.
+    take_work,       ///< Capture pending direct owner hints and copied-work availability.
+    management_vector
 };
 inline constexpr unsigned copied_work = 1u << 16; // Lower bits select logical socket owners.
+
+/** Valid only until the provider replies. The address is a broker-created
+ * read-only alias of a sealed object in the exact provider's address space. */
+struct ManagementVector {
+    uint64_t address, generation, interface_id, attachment, count;
+    uint32_t kind, mode;
+};
 
 struct Message {
     Request request{};

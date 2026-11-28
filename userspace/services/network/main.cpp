@@ -28,9 +28,8 @@ void check(bool okay, const char* why) {
 
 void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
 #if TUNIX_NIC_MULTI_TEST
-    // Each failed export prepares two writer-separated backing objects. More
-    // than the signed role's 512-object UID budget would accumulate even if
-    // rollback leaked only one object per attempt. Nothing is published.
+    // Repeatedly exercise rollback after creating the two writer-separated
+    // backing objects but before the bundle can be published to this peer.
     for (unsigned attempt = 0; attempt < 513; ++attempt) {
         auto* output = static_cast<tunix_nic_queue*>(
             mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
@@ -43,7 +42,9 @@ void probe(int scope, uint64_t* tokens = nullptr, unsigned index = 0) {
     }
 #endif
     network::nic::Client client;
-    check(client.open(scope, tokens, index, 0, network::nic::min_entries), "protected queue enrollment");
+    // The qualification probe deliberately fills a 16-slot ring. Production
+    // protocol owners negotiate their own depths after this enrollment probe.
+    check(client.open(scope, tokens, index, 0, 16), "protected queue enrollment");
 #if TUNIX_NIC_MULTI_TEST
     network::nic::qualify(client);
 #endif
@@ -65,7 +66,7 @@ struct Probe {
     unsigned index;
 };
 
-void* probe_thread(void* scope) {
+[[maybe_unused]] void* probe_thread(void* scope) {
     auto& request = *static_cast<Probe*>(scope);
     probe(request.scope, request.tokens, request.index);
     return nullptr;
@@ -74,6 +75,7 @@ void* probe_thread(void* scope) {
 struct ControlWorker {
     int fd = -1, completion = -1;
     pthread_t thread{};
+    unsigned startup_scopes = 0;
     bool done = false;
 };
 
@@ -89,7 +91,7 @@ void* control_worker(void* argument) {
         network_runtime->stop();
     } else if (request.operation == 1) {
         probe(request.descriptor);
-        if (request.descriptor != 6 && request.descriptor != 7)
+        if (request.descriptor < 6 || unsigned(request.descriptor - 6) >= worker.startup_scopes)
             close(request.descriptor);
 #if TUNIX_NIC_MULTI_TEST
     } else if (request.operation == 2) {
@@ -162,8 +164,11 @@ extern "C" int main(int argc, char** argv, char** env) {
     check(argc == 3 && !strcmp(argv[1], "--service-provider") && env && !*env && geteuid() == 7 &&
               strtoull(argv[2], nullptr, 10),
           "controlled context");
-    // Snapshot the inherited layout before opening anything that can reuse FD 7.
-    const unsigned inherited = fcntl(6, F_GETFD) < 0 ? 0u : (fcntl(7, F_GETFD) < 0 ? 1u : 2u);
+    // No other descriptors have been opened since the controlled launch.
+    unsigned inherited = 0;
+    while (inherited < INT32_MAX - 6 && fcntl(6 + inherited, F_GETFD) >= 0)
+        ++inherited;
+    check(inherited < INT32_MAX - 6 && errno == EBADF, "delegated directory set");
     const int listener = tunix_service_listen(3, "network", SOCK_SEQPACKET | SOCK_NONBLOCK, 2);
     check(listener >= 0, "supervisor control listener");
     close(3);
@@ -175,55 +180,84 @@ extern "C" int main(int argc, char** argv, char** env) {
     check(tunix_service_start_device(TU_ROLE_NIC, &forbidden) == -1 && errno == EPERM,
           "no hardware launch authority");
 #endif
-    unsigned count = 0;
-    Probe probes[2]{{6, nullptr, 0}, {7, nullptr, 1}};
+    const unsigned count = inherited;
 #if TUNIX_NIC_MULTI_TEST
-    uint64_t tokens[2]{};
-    if (inherited == 2)
-        probes[0].tokens = probes[1].tokens = tokens;
-#endif
-    pthread_t workers[2]{};
-    for (int fd = 6; fd < int(6 + inherited); ++fd) {
-        if (fcntl(fd, F_GETFD) < 0) {
-            check(fd == 7 && errno == EBADF, "delegated directory set");
-            break;
-        }
-        check(!pthread_create(&workers[count], nullptr, probe_thread, &probes[count]),
-              "NIC owner thread");
-        ++count;
+    // The paired traffic fixture drives its first two explicit peers. Larger
+    // topologies exercise the same runtime enrollment below without fixture traffic.
+    if (count == 2) {
+        uint64_t tokens[2]{};
+        Probe probes[]{{6, tokens, 0}, {7, tokens, 1}};
+        pthread_t workers[2]{};
+        for (unsigned i = 0; i < 2; ++i)
+            check(!pthread_create(&workers[i], nullptr, probe_thread, &probes[i]),
+                  "NIC owner thread");
+        for (auto worker : workers)
+            check(!pthread_join(worker, nullptr), "NIC owner join");
+    } else if (count == 1) {
+        probe(6);
     }
+#else
     for (unsigned i = 0; i < count; ++i)
-        check(!pthread_join(workers[i], nullptr), "NIC owner join");
+        probe(6 + i);
+#endif
 #if TUNIX_NIC_MULTI_TEST
-    {
-        // Reserve the full advertised lane budget without attaching a device
-        // worker. The next enrollment must fail before publishing any aliases.
-        network::nic::Mappings lanes[64];
-        for (unsigned i = 0; i < 64; ++i)
-            check(!lanes[i].create(6 + (i % count), 1 + (i & 1)), "NIC lane capacity");
-        network::nic::Mappings excess;
-        check(excess.create(6, 1) == -1 && errno == ENOSPC && !excess.value.identity,
-              "NIC lane capacity refusal");
-        for (auto& lane : lanes) lane.release();
-        check(!excess.create(6, 1), "NIC lane capacity recovery");
-        excess.release();
-        dprintf(2, "network-srv: 64-lane admission, refusal and recovery passed\n");
+    if (count) {
+        // Keep more bundles live than the former global and per-owner ceilings.
+        network::nic::Mappings lanes[144];
+        for (unsigned i = 0; i < sizeof(lanes) / sizeof(*lanes); ++i)
+            check(!lanes[i].create(6 + (i % count), 1 + (i & 1)), "NIC bundle growth");
+        auto stale = lanes[0].value;
+        const auto retired_id = stale.identity;
+        for (auto& lane : lanes)
+            lane.release();
+        network::nic::Mappings fresh;
+        check(!fresh.create(6, 1) && fresh.value.identity > retired_id, "fresh NIC bundle identity");
+        check(tunix_nic_queue_control(TU_NIC_QUEUE_RELEASE, &stale) == -1 && errno == ENOENT,
+              "old NIC bundle identity stays retired");
+        fresh.release();
+        dprintf(2, "network-srv: 144 live bundles and stale identity recovery passed\n");
+
+        using namespace network::nic;
+        check(fresh.create(6, 1, max_entries * 2) == -1 && errno == EINVAL &&
+                  !fresh.value.identity,
+              "NIC depth beyond the v1 wire format refused");
+        Client shallow;
+        check(shallow.open(6, nullptr, 0, 0, min_entries) && shallow.close_clean(),
+              "minimum NIC ring enrollment and retirement");
+        Client deep;
+        check(deep.open(6, nullptr, 0, 0, max_entries) &&
+                  deep.lanes[1].value.entries == max_entries &&
+                  !deep.lanes[1].submissions()[max_entries - 1].cookie,
+              "maximum NIC ring enrollment and tail mapping");
+        const int object = tunix_shm_create(128 * 1024, O_CLOEXEC);
+        check(object >= 0, "wide packet backing");
+        const RegisterBuffer region{1, 2, 96 * 1024, 4096, 0};
+        check(!deep.rpc(1, ControlOperation::register_buffer, &region, sizeof(region), object),
+              "packet region beyond the former 64 KiB ceiling");
+        close(object);
+        const RegisterBuffer remove{1, 0, 0, 0, 0};
+        check(!deep.rpc(1, ControlOperation::unregister_buffer, &remove, sizeof(remove)) &&
+                  deep.close_clean(),
+              "wide packet backing and ring retirement");
+        dprintf(2, "network-srv: v1 NIC depth range and wide packet backing passed\n");
     }
 #endif
 #if TUNIX_NIC_MULTI_TEST
-    // The signed network UID has a bounded 96-object copied-transport allowance;
-    // ordinary callers keep 16. Allocate backing through production socketpair,
-    // reject the next object, then release and prove new admission works again.
-    int pairs[96][2];
+    // Cross the old per-role and system counts in the signed service process.
+    int pairs[224][2];
     for (auto& pair : pairs)
-        check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), "network transport quota admission");
-    int excess[2];
-    check(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, excess) == -1 && errno == ENFILE,
-          "network transport quota refusal");
-    for (auto& pair : pairs) { close(pair[0]); close(pair[1]); }
-    check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, excess), "network transport quota recovery");
-    close(excess[0]); close(excess[1]);
-    dprintf(2, "network-srv: 96-transport quota, refusal and recovery passed\n");
+        check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair),
+              "network copied transport growth");
+    for (auto& pair : pairs) {
+        close(pair[0]);
+        close(pair[1]);
+    }
+    int reopened[2];
+    check(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, reopened),
+          "network copied transport reuse");
+    close(reopened[0]);
+    close(reopened[1]);
+    dprintf(2, "network-srv: copied transport growth and reuse passed\n");
 #endif
     dprintf(2, "network-srv: %u delegated NIC probes passed; starting protocol owners\n", count);
     network_runtime = network::allocate<network::Runtime>(count, TUNIX_NETWORK_OWNERS);
@@ -285,6 +319,7 @@ extern "C" int main(int argc, char** argv, char** env) {
         }
         slot->fd = control;
         slot->completion = completion[1];
+        slot->startup_scopes = inherited;
         slot->done = false;
         check(!pthread_create(&slot->thread, nullptr, control_worker, slot), "supervisor worker");
     }

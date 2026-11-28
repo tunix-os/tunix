@@ -1364,6 +1364,52 @@ watch and may return `ENOMEM`; a failed set leaves the previous limits in place.
 privilege changes, default and caught warnings, and process-wide hard-limit
 termination.
 
+## POSIX and System V IPC sizing
+
+POSIX message queues accept a 255-byte name component after the leading slash.
+The kernel allocates name entries and actual messages on demand. Messages of
+the same priority retain FIFO order. Failed receive copyout leaves the message
+available to a later caller.
+
+New queues default to ten messages and 8 KiB per message. Set the defaults
+through `fs.mqueue.msg_default` and `fs.mqueue.msgsize_default`. Ordinary
+creation is bounded by `fs.mqueue.queues_max` (256), `fs.mqueue.msg_max` and
+`fs.mqueue.msgsize_max`. Machine administrators can exceed ordinary ceilings
+up to 65,536 messages per queue and 16 MiB per message. All creators remain
+subject to `RLIMIT_MSGQUEUE`, which defaults to 819,200 bytes per real UID.
+The reservation covers the configured payload capacity and one ordering record
+per potential message. An unlinked queue retains this reservation until its
+last descriptor or notification reference retires.
+
+System V message queues use a demand-allocated ID and key registry and index
+actual messages by type. Unqualified receives use arrival order. Qualified
+receives preserve FIFO order within a type, including when selecting the lowest
+type below a negative selector. Failed copyout leaves the message queued.
+
+`kern.sysv.msgmni`, `kern.sysv.msgmax` and `kern.sysv.msgmnb` select the
+live queue limit, maximum message size and initial per-queue byte limit.
+Defaults are 32,000 queues, 8 KiB messages and 16 KiB per queue. As on Linux,
+the queue byte limit also bounds its number of messages, including empty ones.
+Queue owners can change `msg_qbytes` with `IPC_SET`; exceeding the current
+system default requires machine-administrator authority. `IPC_RMID` withdraws
+both registry keys and wakes waiters. Outstanding operations keep the old queue
+alive until they release it.
+
+System V semaphore registries and sets allocate on demand. Tunix uses Linux's
+defaults of 32,000 sets, 32,000 members per set, 1,024,000,000 members in total,
+and 500 operations per atomic batch. The corresponding tunables are
+`kern.sysv.semmni`, `kern.sysv.semmsl`, `kern.sysv.semmns`, and
+`kern.sysv.semopm`. Tunix bounds the set-size tuning range by the 16-bit
+`sem_num` field, which can address up to 65,536 members.
+
+Batches journal only their own operations and replay that journal in reverse
+when a submission fails or must wait. The set lock covers tentative changes
+and rollback. Scratch and newly needed undo records are prepared outside that
+lock. `SEM_UNDO` tracks touched members in sparse per-process records.
+Fork starts without undo records, exec retains them, and process exit visits
+only its own records. Removal withdraws the ID and key, wakes waiters, and
+detaches undo records without applying adjustments to the removed set.
+
 Timers, message queues and asynchronous file I/O share a private
 `SIGEV_THREAD` delivery queue. The
 kernel enqueues an image-bound token using storage reserved at registration.

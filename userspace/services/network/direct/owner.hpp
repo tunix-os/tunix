@@ -3,7 +3,9 @@
 #include <tunix/network_receive.hpp>
 #include <tunix/abi.h>
 #include <string.h>
-#include "../../owner_storage.hpp"
+#include <tunix/internal/object_index.hpp>
+#include <new>
+#include <stdlib.h>
 
 namespace network::direct {
 /** Owner-local mapping ledger. Only copied kernel ATTACH commands admit pointers.
@@ -13,16 +15,39 @@ namespace network::direct {
  */
 class Owner {
     struct Binding {
+        tunix::internal::ObjectNode index;
+        Binding *previous{}, *next{};
         Attachment mapping{};
         uint64_t endpoint{}, cookie{}, incarnation{}, offer{}, offered_request{}, expires{};
         const uint8_t* transmit{};
         unsigned transmit_bytes{};
-        bool used{}, poisoned{};
+        bool poisoned{};
     };
 
-    service::OwnerStorage<Binding, 32, 512> bindings_;
+    tunix::internal::ObjectIndex bindings_;
+    Binding *first_{}, *last_{}, *poll_cursor_{};
 
-    unsigned poll_cursor_{}; // Round-robin requests; expiry still visits every binding.
+    Binding* find(uint64_t identity) const {
+        const auto* node = bindings_.find(identity);
+        return node ? static_cast<Binding*>(node->object) : nullptr;
+    }
+
+    void erase(Binding& b) {
+        bindings_.remove(b.index);
+        if (b.previous)
+            b.previous->next = b.next;
+        else
+            first_ = b.next;
+        if (b.next)
+            b.next->previous = b.previous;
+        else
+            last_ = b.previous;
+        if (poll_cursor_ == &b)
+            poll_cursor_ = b.next ? b.next : first_;
+        b.~Binding();
+        free(&b);
+    }
+
     uint64_t next_request_ = uint64_t(1) << 63;
     socket::Message message_;
     Request snapshot_;
@@ -227,6 +252,11 @@ public:
     /** Kernel commands are serialized on this owner alongside socket operations.
      * Detach consumes an exposed read before dropping every pointer; its successful
      * reply is the kernel's proof that server virtual addresses may be reclaimed. */
+    ~Owner() {
+        while (first_)
+            erase(*first_);
+    }
+
     template <class Run> bool control(socket::Message& m, Run& run) {
         const auto r = m.request;
         if (r.operation != socket::Operation::attach_direct &&
@@ -247,16 +277,14 @@ public:
         if (r.operation == socket::Operation::attach_transmit_window) {
             receive::Attachment a{};
             if (r.payload_bytes == sizeof(a)) memcpy(&a, m.data, sizeof(a));
-            for (auto& b : bindings_) {
-                if (!b.used || b.mapping.identity != a.identity || b.endpoint != r.endpoint ||
-                    b.cookie != r.cookie || b.incarnation != r.incarnation) continue;
-                if (a.cursor && !a.data && !a.reserved && !b.transmit &&
-                    (b.mapping.kind == 1 || b.mapping.kind == 5) &&
-                    a.pages && a.pages <= receive::maximum_pages) {
-                    b.transmit = reinterpret_cast<const uint8_t*>(a.cursor);
-                    b.transmit_bytes = a.pages * receive::page;
-                    return true;
-                }
+            auto* b = find(a.identity);
+            if (b && b->endpoint == r.endpoint && b->cookie == r.cookie &&
+                b->incarnation == r.incarnation && a.cursor && !a.data && !a.reserved &&
+                !b->transmit && (b->mapping.kind == 1 || b->mapping.kind == 5) &&
+                a.pages && a.pages <= receive::maximum_pages) {
+                b->transmit = reinterpret_cast<const uint8_t*>(a.cursor);
+                b->transmit_bytes = a.pages * receive::page;
+                return true;
             }
             m.reply.error = TU_EBUSY;
             return true;
@@ -273,40 +301,35 @@ public:
                 m.reply.error = TU_EINVAL;
                 return true;
             }
-            for (const auto& b : bindings_)
-                if (b.used && b.mapping.identity == a.identity) {
-                    m.reply.error = TU_EBUSY;
-                    return true;
-                }
-            Binding* selected = nullptr;
-            for (auto& b : bindings_)
-                if (!b.used) {
-                    selected = &b;
-                    break;
-                }
-            if (!selected)
-                selected = bindings_.grow();
-            if (!selected) {
-                m.reply.error = TU_ENOBUFS;
+            if (find(a.identity)) {
+                m.reply.error = TU_EBUSY;
                 return true;
             }
-            auto& b = *selected;
-            b = {};
-            b.used = true;
+            auto* storage = malloc(sizeof(Binding));
+            if (!storage) {
+                m.reply.error = TU_ENOMEM;
+                return true;
+            }
+            auto& b = *new (storage) Binding{};
             b.mapping = a;
             b.endpoint = r.endpoint;
             b.cookie = r.cookie;
             b.incarnation = r.incarnation;
-            return true;
+            bindings_.insert(b.index, a.identity, &b);
+            b.previous = last_;
+            if (last_)
+                last_->next = &b;
+            else
+                first_ = &b;
+            last_ = &b;
         } else {
-            for (auto& b : bindings_)
-                if (b.used && b.mapping.identity == r.argument[0] && b.endpoint == r.endpoint &&
-                    b.cookie == r.cookie && b.incarnation == r.incarnation) {
-                    if (b.offer)
-                        (void)finish(b, true, run);
-                    b = {};
-                    return true;
-                }
+            auto* b = find(r.argument[0]);
+            if (b && b->endpoint == r.endpoint && b->cookie == r.cookie &&
+                b->incarnation == r.incarnation) {
+                if (b->offer)
+                    (void)finish(*b, true, run);
+                erase(*b);
+            }
             // An attach may have failed before publication: absence proves no pointers.
         }
         return true;
@@ -314,9 +337,9 @@ public:
 
     uint64_t next_deadline() const {
         uint64_t result = UINT64_MAX;
-        for (const auto& b : bindings_)
-            if (b.used && b.offer && b.expires < result)
-                result = b.expires;
+        for (const auto* b = first_; b; b = b->next)
+            if (b->offer && b->expires < result)
+                result = b->expires;
         return result;
     }
 
@@ -327,12 +350,13 @@ public:
               bool* wake_waiters = nullptr) {
         bool progress = false;
         unsigned serviced = 0;
-        const auto size = bindings_.size(), start = poll_cursor_ % size;
-        auto slot = start;
-        for (unsigned scanned = 0; scanned < size; ++scanned, slot = slot + 1 == size ? 0 : slot + 1) {
-            auto& b = bindings_[slot];
-            if (!b.used)
-                continue;
+        if (!first_)
+            return false;
+        auto* slot = poll_cursor_ ? poll_cursor_ : first_;
+        const auto size = bindings_.count();
+        for (size_t scanned = 0; scanned < size; ++scanned) {
+            auto& b = *slot;
+            slot = b.next ? b.next : first_;
             if (b.offer && clock() >= b.expires) {
                 (void)finish(b, true, run);
                 publish(message_);
@@ -382,7 +406,7 @@ public:
             }
             progress = true;
             ++serviced;
-            poll_cursor_ = slot + 1;
+            poll_cursor_ = slot;
         }
         return progress;
     }

@@ -1,4 +1,5 @@
 #include <kernel/frame_cache.hpp>
+#include <kernel/boot_cpu_array.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/memory_lock.hpp>
 #include <kernel/debug.hpp>
@@ -14,7 +15,11 @@ struct alignas(64) Cache {
     size_t count = 0;
 };
 
-Cache caches[x86::max_cpus];
+BootCpuArray<Cache> caches;
+}
+
+bool prepare_frame_caches(size_t aps) {
+    return caches.prepare(aps);
 }
 
 // Use a CPU-local cache hit first; refill in a batch outside the cache lock
@@ -77,7 +82,8 @@ size_t drain_frame_caches() {
     if (!allocation_context())
         return 0;
     size_t total = 0;
-    for (auto& cache : caches) {
+    for (unsigned i = 0, online = smp::online_count(); i < online; ++i) {
+        auto& cache = caches[i];
         uint64_t frames[32];
         size_t count;
         {
@@ -96,7 +102,8 @@ size_t drain_frame_caches() {
 
 size_t cached_frames() {
     size_t total = 0;
-    for (auto& cache : caches) {
+    for (unsigned i = 0, online = smp::online_count(); i < online; ++i) {
+        auto& cache = caches[i];
         LockedIrq guard(cache.lock);
         total += cache.count;
     }

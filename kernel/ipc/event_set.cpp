@@ -310,7 +310,7 @@ long event_set_create(unsigned flags) {
     vfs::Reservation slot;
     auto result = vfs::reserve_descriptors(files, 1, slot);
     if (!result) {
-        result = slot.slots[0];
+        result = slot.slots()[0];
         if (!vfs::commit_descriptors(files, slot, &description)) {
             vfs::cancel_descriptors(files, slot);
             result = -TU_EIO;

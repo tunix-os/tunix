@@ -39,7 +39,7 @@ long hardware_query(uintptr_t address) {
     const auto cursor = request.cursor;
     const bool blocks = kind == TU_HARDWARE_BLOCK || kind == TU_HARDWARE_BLOCK_DETAIL;
     const auto disk_count = blocks ? block::device_count() : 0;
-    const auto generation = disk_count + 1;
+    const uint64_t generation = uint64_t(disk_count) + 1;
     if (request.generation && request.generation != generation)
         return blocks ? -TU_EAGAIN : -TU_EINVAL;
     request = {};

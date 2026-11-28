@@ -21,10 +21,10 @@ void wake_workers(Controller& c) {
 }
 
 Lane* decode(Namespace& ns, block::Ticket& ticket) {
-    const auto lane = ticket.slot / block::Queue::capacity;
+    const auto lane = ticket.slot / ns.lanes[0].ledger->slots();
     if (!ticket.generation || lane >= ns.controller->queue_count)
         return nullptr;
-    ticket.slot %= block::Queue::capacity;
+    ticket.slot %= ns.lanes[0].ledger->slots();
     return &ns.lanes[lane];
 }
 
@@ -79,7 +79,7 @@ block::Error submit(void* context, const block::Request& request, const void* so
             // The lane excludes its worker until this snapshot is complete.
             // Other lanes can submit/retire while a reserved payload is copied.
             if (reserved) {
-                staging = lane.reserve[ticket.slot - block::Queue::ordinary_capacity];
+                staging = lane.reserve[ticket.slot - lane.ledger->ordinary_slots()];
                 if (request.operation == block::Operation::write)
                     copy(staging.base, source, request.bytes);
             }
@@ -93,7 +93,7 @@ block::Error submit(void* context, const block::Request& request, const void* so
             memory::release_scratch(staging);
         return failed(c) ? block::Error::uncertain : block::Error::busy;
     }
-    ticket.slot += selected * block::Queue::capacity;
+    ticket.slot += selected * lane.ledger->slots();
     wake(c.io[selected]);
     return block::Error::none;
 }
@@ -193,7 +193,7 @@ bool publish_devices(Controller& c) {
                 staging = lane->pending[ticket.slot].staging;
                 lane->pending[ticket.slot] = {};
             }
-            return ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
+            return ticket.slot >= lane->ledger->ordinary_slots() || !staging.base ||
                    memory::release_scratch(staging);
         },
         poll,
@@ -227,7 +227,7 @@ void worker(void* context) {
     thread::verify_migratable_worker("nvme");
     auto& q = *static_cast<Queue*>(context);
     auto& c = *q.controller;
-    const unsigned depth = q.depth;
+    const unsigned depth = q.layout.depth;
     unsigned next_namespace = q.id - 1;
     for (;;) {
         const auto sequence = __atomic_load_n(&q.sequence, __ATOMIC_ACQUIRE);
@@ -244,7 +244,7 @@ void worker(void* context) {
                 auto& ns = c.namespaces[n];
                 auto& lane = ns.lanes[q.id - 1];
                 Lock lock(lane.mutex);
-                for (unsigned s = 0; s < block::Queue::capacity; ++s)
+                for (unsigned s = 0; s < lane.pending.size; ++s)
                     if (lane.ledger->cancel({s, lane.pending[s].generation}))
                         finish_order(ns, lane.pending[s], true);
                 notify(ns);
@@ -252,7 +252,7 @@ void worker(void* context) {
             return; // Flight records and every hardware-visible allocation retained.
         }
         bool completed = false, barrier_progress = false;
-        auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) + 4096);
+        auto* cq = reinterpret_cast<volatile Completion*>(uintptr_t(q.dma.base) + q.layout.cq_page * page_bytes);
         for (unsigned n = 0; n < depth; ++n) {
             const auto& entry = cq[q.ring.head()];
             if (bool(entry.status & 1) != q.ring.phase())
@@ -295,7 +295,7 @@ void worker(void* context) {
                     flight.request.operation == block::Operation::read)
                     copy(lane.pending[flight.ticket.slot].staging.base,
                          reinterpret_cast<void*>(uintptr_t(q.dma.base) +
-                                                 (3 + result.cid * c.slot_pages) * 4096),
+                                                 (q.layout.staging_page + list_pages(c.identity.transfer_bytes) + result.cid * c.slot_pages) * uint64_t(page_bytes)),
                          flight.request.bytes);
                 LockedIrq guard(c.state);
                 if (!failed(c) && c.lifetime.finish(flight.publication)) {
@@ -364,23 +364,19 @@ void worker(void* context) {
             if (flight.profile_bank)
                 storage_profile::event(storage_profile::Phase::nvme_queue, flight.profile_bank,
                                        flight.request.bytes, clock::now() - pending.profile_queued);
-            uint64_t pages[max_transfer / 4096];
-            const uint64_t list = q.iova + (2 + cid * c.slot_pages) * 4096;
-            for (unsigned page = 0; page < max_transfer / 4096; ++page)
-                pages[page] = list + (page + 1) * 4096;
+            const uint64_t offset = (q.layout.staging_page + cid * c.slot_pages) * uint64_t(page_bytes);
+            auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + offset;
             Prps data;
             Command cmd;
-            if ((flight.request.bytes && !prps(pages, (flight.request.bytes + 4095) / 4096,
-                                               flight.request.bytes, list, data)) ||
+            if ((flight.request.bytes && !prps(q.iova + offset, reinterpret_cast<uint64_t*>(area),
+                                               c.identity.transfer_bytes, flight.request.bytes, data)) ||
                 !encode_io(flight.ns->id, cid, flight.ns->identity.geometry, flight.request, data,
                            cmd)) {
                 contain(c.engine);
                 break;
             }
-            auto* area = reinterpret_cast<uint8_t*>(q.dma.base) + (2 + cid * c.slot_pages) * 4096;
-            copy(area, data.list, sizeof(data.list));
             if (flight.request.operation == block::Operation::write)
-                copy(area + 4096,
+                copy(area + list_pages(c.identity.transfer_bytes) * page_bytes,
                      flight.ns->lanes[q.id - 1].pending[flight.ticket.slot].staging.base,
                      flight.request.bytes);
             bool published = false;

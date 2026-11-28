@@ -14,7 +14,7 @@
 namespace kernel::pci {
 namespace {
 using namespace device;
-constexpr uint16_t root_parent = UINT16_MAX;
+constexpr size_t root_parent = SIZE_MAX;
 
 struct Acquisition {
     DeviceAcquisition device;
@@ -198,7 +198,7 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, cons
     }
     // Verify negative admission against the actual boot catalog, without writes
     // or inserting temporary nodes. Parent selection tests nested exclusions.
-    const auto rejects = [](Space space, Range range, uint16_t bridge) {
+    const auto rejects = [](Space space, Range range, size_t bridge) {
         return platform_resources().conflicts(space, range, bridge);
     };
     const auto& framebuffer = memory::boot_information().framebuffer();

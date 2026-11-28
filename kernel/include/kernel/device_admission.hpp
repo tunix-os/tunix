@@ -45,7 +45,7 @@ bool within(const DeviceLimits& requested, const DeviceLimits& ceiling);
  */
 struct GroupAuthority {
     uint64_t epoch = 0, manager = 0;
-    uint16_t group = 0;
+    uint32_t group = 0;
     const DevicePolicy* policy = nullptr; ///< Borrowed immutable reviewed profile.
     DeviceLimits limits{};
 };
@@ -148,7 +148,7 @@ private:
     uint64_t epoch_ = 0;
     size_t count_ = 0, groups_ = 0;
     bool attempted_ = false;
-    GroupLease* owners_[pci::Inventory::capacity]{};
+    OwnedArray<GroupLease*> owners_;
     bool current() const;
     bool owns(const GroupLease&) const;
     AdmissionError review(const GroupAuthority&, uint64_t, const DeviceLimits&, AdmissionProvider,

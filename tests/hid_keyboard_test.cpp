@@ -23,6 +23,17 @@ constexpr uint8_t linkr[]{
 
 int main() {
     auto keyboard = std::make_unique<Keyboard>();
+    std::vector<uint8_t> many;
+    for (unsigned i = 0; i < 40; ++i)
+        many.insert(many.end(), {0xa1, 1});
+    for (unsigned i = 1; i <= 40; ++i) {
+        many.insert(many.end(), {0x85, uint8_t(i)});
+        many.insert(many.end(), boot, boot + sizeof(boot));
+    }
+    many.insert(many.end(), 40, 0xc0);
+    assert(keyboard->parse(many.data(), many.size()));
+    uint8_t last_led[2]{};
+    assert(keyboard->leds(40, 3, last_led, sizeof(last_led)) == 2 && last_led[1] == 3);
     Keys keys;
     uint8_t report[8]{2, 0, 4};
     assert(keyboard->parse(boot, sizeof(boot)));
@@ -61,6 +72,36 @@ int main() {
     uint8_t b = 0x48;
     assert(keyboard->report(&b, 1, keys) == Result::changed && keys.contains(4) &&
            keys.contains(7));
+    // A long explicit usage list may repeat keys beyond the keyboard bitmap width.
+    std::vector<uint8_t> explicit_usages(bitmap, bitmap + sizeof(bitmap) - 7);
+    for (unsigned i = 0; i < 300; ++i)
+        explicit_usages.insert(explicit_usages.end(), {9, 4});
+    explicit_usages.insert(explicit_usages.end(), {0x81, 2, 0xc0});
+    assert(keyboard->parse(explicit_usages.data(), explicit_usages.size()));
+    // More elements than distinct keys is valid. Only the final element is
+    // set, beyond the old 256-element ceiling and beyond the usage range.
+    constexpr uint8_t wide[]{5, 7, 0xa1, 1, 0x15, 0, 0x25, 1, 0x75, 1,
+                             0x96, 0x2c, 1, 0x19, 4, 0x29, 5, 0x81, 2, 0xc0};
+    uint8_t wide_report[38]{};
+    wide_report[37] = 8;
+    assert(keyboard->parse(wide, sizeof(wide)));
+    assert(keyboard->report(wide_report, sizeof(wide_report), keys) == Result::changed &&
+           keys.contains(5) && !keys.contains(4));
+    // All 255 numbered keyboard reports can contribute the same key.
+    std::vector<uint8_t> all_ids{5, 7, 0xa1, 1, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 1};
+    for (unsigned id = 1; id <= 255; ++id)
+        all_ids.insert(all_ids.end(), {0x85, uint8_t(id), 9, 4, 0x81, 2});
+    all_ids.push_back(0xc0);
+    assert(keyboard->parse(all_ids.data(), all_ids.size()));
+    uint8_t key_event[]{255, 1};
+    assert(keyboard->report(key_event, 2, keys) == Result::changed && keys.contains(4));
+    key_event[0] = 1;
+    assert(keyboard->report(key_event, 2, keys) == Result::unchanged && keys.contains(4));
+    key_event[1] = 0;
+    assert(keyboard->report(key_event, 2, keys) == Result::unchanged && keys.contains(4));
+    keyboard->reset();
+    key_event[0] = 255;
+    assert(keyboard->report(key_event, 2, keys) == Result::unchanged && !keys.contains(4));
     // Malformed global stack, long item and oversized field bounds.
     for (auto bad :
          {std::vector<uint8_t>{0xb4}, std::vector<uint8_t>{0xfe, 0, 0},

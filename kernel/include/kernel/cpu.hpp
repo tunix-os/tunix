@@ -2,7 +2,9 @@
 #include <kernel/interrupts.hpp>
 #include <kernel/deferred.hpp>
 #include <kernel/timer.hpp>
+#include <kernel/vm_batch.hpp>
 #include <kernel/cpu_topology.hpp>
+#include <kernel/cpu_affinity_mask.hpp>
 #include <stddef.h>
 
 namespace kernel::user {
@@ -10,7 +12,7 @@ struct Space;
 }
 
 namespace kernel::x86 {
-constexpr uint32_t max_cpus = 32; // Dense CPU masks and TLB acknowledgements are audited to 32.
+constexpr uint32_t max_cpus = thread::affinity_bits;
 
 // CpuId is a dense kernel-array index. ApicId is a hardware destination ID;
 // the two may differ, especially with sparse firmware topology.
@@ -51,9 +53,10 @@ struct [[gnu::packed]] Tss {
 
 static_assert(sizeof(Tss) == 104 && offsetof(Tss, ist) == 36 && offsetof(Tss, iomap_base) == 102);
 
-struct alignas(4096) EmergencyStack {
-    uint8_t guard[4096];
-    uint8_t storage[16384];
+struct EmergencyStack {
+    static constexpr size_t bytes = 16384;
+    uint8_t* storage = nullptr;
+    uintptr_t guard() const { return uintptr_t(storage) - 4096; }
 };
 
 // Storage and hot state are private to one CPU. Index by dense CpuId, never by
@@ -114,6 +117,9 @@ struct alignas(4096) CpuLocal {
     uint64_t timer_programs = 0, timer_reuses = 0, timer_handler_max_ns = 0;
 #endif
     bool online = false;
+    unsigned memory_pins = 0;
+    uint64_t memory_checkpoints = 0;
+    memory::VmBatch vm_batch;
     alignas(4096) Tss tss{};
     alignas(16) uint64_t gdt[7]{};
     EmergencyStack emergency[3]{};
@@ -128,6 +134,8 @@ static_assert(offsetof(CpuLocal, self) == 0 && offsetof(CpuLocal, entry_stack) =
               offsetof(CpuLocal, entry_shadow_top) == 72 &&
               offsetof(CpuLocal, interrupt_ssp) == 80 && offsetof(CpuLocal, user_space) == 4096);
 CpuLocal& bootstrap_cpu();
+bool prepare_cpu_locals(unsigned secondary_count);
+uintptr_t cpu_directory(size_t& bytes); // Boot-long, page-exclusive KPTI lookup by TSC_AUX.
 CpuLocal& cpu_at(CpuId id);
 void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.
 void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack);

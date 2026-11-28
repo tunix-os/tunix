@@ -9,13 +9,14 @@ public:
     static constexpr unsigned initial = Initial;
     static constexpr uint64_t quiet_ns = 1000000000;
 
-    explicit CreditTarget(unsigned capacity) : capacity_(capacity) {}
+    explicit CreditTarget(unsigned capacity)
+        : capacity_(capacity), floor_(capacity < initial ? capacity : initial), slots_(floor_) {}
 
     void configure(unsigned requested) {
         if (requested)
             slots_ = requested < capacity_ ? requested : capacity_;
         else if (!automatic_)
-            slots_ = initial;
+            slots_ = floor_;
         automatic_ = !requested;
     }
 
@@ -28,7 +29,7 @@ public:
     }
 
     void tick(uint64_t now) {
-        if (automatic_ && slots_ > initial && now >= decay_at_) {
+        if (automatic_ && slots_ > floor_ && now >= decay_at_) {
             slots_ /= 2;
             decay_at_ = now + quiet_ns;
         }
@@ -39,11 +40,11 @@ public:
     }
 
     uint64_t deadline() const {
-        return automatic_ && slots_ > initial ? decay_at_ : UINT64_MAX;
+        return automatic_ && slots_ > floor_ ? decay_at_ : UINT64_MAX;
     }
 
 private:
-    unsigned capacity_, slots_ = initial;
+    unsigned capacity_, floor_, slots_;
     bool automatic_ = true;
     uint64_t decay_at_{};
 };

@@ -41,15 +41,15 @@ struct SharedTask {
         return cpu_;
     }
 
-    unsigned index() const {
-        return index_;
-    }
+    const SharedTask* next_member() const { return next_; }
 
 private:
     friend class SharedPolicy;
     SharedPolicy* owner_ = nullptr;
     SharedState state_ = SharedState::detached;
-    unsigned index_ = 0, cpu_ = UINT32_MAX;
+    SharedTask *previous_ = nullptr, *next_ = nullptr;
+    bool committed_ = false; // Rebuilt from CPU dispatch commitments during plan().
+    unsigned cpu_ = UINT32_MAX;
     uint32_t weight_ = 0;
     uint64_t identity_ = 0, allowed_ = 0, request_ = 0, remaining_ = 0, rate_ = 0;
     uint64_t protection_ = 0;
@@ -68,7 +68,7 @@ struct SharedDecision {
 // All owned states require a lifetime lease, including sleeping and pending.
 class SharedPolicy {
 public:
-    static constexpr unsigned max_tasks = SharedRates::max_tasks, max_cpus = SharedRates::max_cpus;
+    static constexpr unsigned max_cpus = SharedRates::max_cpus;
     static constexpr uint64_t scale = SharedRates::scale;
     static constexpr __int128 lag_limit = __int128(1) << 90;
 
@@ -99,9 +99,7 @@ public:
     }
 #endif
 
-    SharedTask* member(unsigned index) const {
-        return index < max_tasks ? tasks_[index] : nullptr;
-    }
+    const SharedTask* first_member() const { return first_; }
 
     uint64_t cpus() const {
         return cpus_;
@@ -139,12 +137,11 @@ private:
     static bool before(const SharedTask&, const SharedTask&);
     static bool deadline_before(const SharedTask&, const SharedTask&);
     SharedRates allocator_;
-    SharedTask* tasks_[max_tasks]{};
+    SharedTask* first_ = nullptr;
     SharedTask* running_[max_cpus]{};
     SharedTask* selected_[max_cpus]{};
     SharedTask* dispatch_[max_cpus]{};
     uint64_t cpus_ = 0, observed_ = 0, notify_ = 0;
-    TaskMask members_ = 0;
 #if __STDC_HOSTED__ || TUNIX_PERF_TESTS
     uint64_t rebuilds_ = 0;
 #endif

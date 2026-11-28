@@ -96,6 +96,18 @@ int main() {
         assert(t.complete(terminal) && !t.pending());
         assert(!t.complete(terminal) && !t.owns(terminal));
     }
+    // The link and the empty slot are the only capacity reservations.
+    alignas(64) Trb wider[64]{}, batch[63]{};
+    TransferRing large;
+    assert(large.initialize(wider, 0x4000, 64));
+    for (auto& item : batch)
+        item.control = 1u << 10;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        assert(!large.submit(batch, 63, pointer));
+        assert(large.submit(batch, 62, pointer));
+        assert(large.owns(large.pointer(0)) && large.pointer(61) == pointer);
+        assert(large.complete(pointer));
+    }
     // Replay the native N100 ordering: owned error completion arrives before
     // the worker observes port removal. Classification must retain the TD.
     Trb normal{0x6000, 64, (1u << 10) | (1u << 5)};

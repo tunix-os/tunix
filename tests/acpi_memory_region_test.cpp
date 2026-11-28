@@ -121,6 +121,8 @@ static void detach(void* p) {
 
 int main() {
     auto& io = platform_data.io;
+    io.ecam = static_cast<acpi::Ecam*>(memory::allocate_zeroed(2, sizeof(acpi::Ecam)));
+    assert(io.ecam);
     io.ecam_count = 1;
     io.ecam[0] = {0xc0000000, 0, 0, 255};
     pci::Address a;

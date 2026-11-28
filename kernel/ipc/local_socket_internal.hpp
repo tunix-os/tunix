@@ -6,6 +6,8 @@ struct Process;
 struct Space;
 }
 
+namespace kernel::ipc { struct SocketRights; }
+
 namespace kernel::local_socket {
 namespace detail {
 constexpr unsigned default_receive_bytes = 256 * 1024;
@@ -24,8 +26,10 @@ struct Packet {
     size_t bytes;
     Address source;
     tunix_ucred sender;
-    unsigned descriptors = 0;
-    vfs::Descriptor rights[vfs::max_transfer_descriptors]{};
+    ipc::SocketRights* rights = nullptr;
+
+    size_t allocation() const { return sizeof(*this) + bytes; }
+    size_t queued_charge() const;
 
     void* payload() {
         return this + 1;
@@ -41,6 +45,7 @@ struct Socket {
     bool read_shutdown = false, write_shutdown = false, passcred = false;
     bool credit_waited = false;
     unsigned receive_bytes = detail::default_receive_bytes;
+    unsigned send_bytes = 0; ///< Outbound policy before a connected lane is published.
     unsigned type;
     uint32_t uid, gid;
     size_t queued_bytes = 0, reserved_bytes = 0;
@@ -92,8 +97,6 @@ struct Delivery {
 
 user::Process& caller();
 void retain(Socket*);
-bool charge(size_t);
-void uncharge(size_t);
 void discard(Packet*);
 Packet* detach_input(Socket&);
 void notify_writers(Socket&);

@@ -1,6 +1,8 @@
 #include <kernel/usb/runtime.hpp>
 #include <kernel/interactive_profile.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <tunix/abi.h>
 
 namespace kernel::usb::runtime {
@@ -21,37 +23,93 @@ void notify_change() {
     changed.wake_all();
 }
 
-bool publish(unsigned index, const Description& description, Handle& handle) {
-    {
-        LockedIrq held(lock);
-        if (!registry.publish(index, description, handle))
-            return false;
+void release_events(EventBlock* blocks) {
+    while (blocks) {
+        auto* next = blocks->next;
+        memory::deallocate(blocks);
+        blocks = next;
+    }
+}
+
+// Reports originate in workers. Prepare a new block only at a boundary,
+// outside IRQ exclusion, then recheck the live handle in the operation.
+template<class Operation>
+static bool publish_event(Operation operation) {
+    bool attempted = false;
+    EventBlock* prepared = nullptr;
+    for (;;) {
+        EventBlock* retired = nullptr;
+        bool ready, okay = false;
+        {
+            LockedIrq held(lock);
+            if (prepared)
+                registry.offer_block(*prepared);
+            ready = attempted || !registry.needs_block();
+            if (ready) {
+                okay = operation();
+                retired = registry.retired_blocks();
+            }
+        }
+        if (ready) {
+            release_events(retired);
+            return okay;
+        }
+        attempted = true;
+        auto* storage = memory::allocate(sizeof(EventBlock), alignof(EventBlock));
+        prepared = storage ? new (storage) EventBlock{} : nullptr;
+    }
+}
+
+static bool publish(bool ps2, OutputRoute route, const Description& description, Handle& handle) {
+    auto* storage = memory::allocate(sizeof(Interface), alignof(Interface));
+    if (!storage)
+        return false;
+    auto* item = new (storage) Interface{{}, description, 0, route};
+    const bool published = publish_event([&] {
+        return ps2 ? registry.publish(ps2_index, *item, handle) : registry.publish_usb(*item, handle);
+    });
+    if (!published) {
+        memory::deallocate(item);
+        return false;
     }
     notify_change();
     return true;
 }
 
+bool publish_ps2(const Description& description, Handle& handle) {
+    return publish(true, {}, description, handle);
+}
+
+bool publish_usb(OutputRoute route, const Description& description, Handle& handle) {
+    return publish(false, route, description, handle);
+}
+
 void withdraw(Handle handle) {
-    {
-        LockedIrq held(lock);
+    Interface* retired = nullptr;
+    if (!publish_event([&] {
         if (!registry.live(handle))
-            return;
+            return false;
         outputs.withdraw(handle, -TU_ENODEV);
-        if (!registry.withdraw(handle))
+        retired = registry.withdraw(handle);
+        if (!retired)
             debug::panic("usb", "report sequence exhausted");
-    }
+        return true;
+    }))
+        return;
+    memory::deallocate(retired);
     notify_change();
 }
 
 bool report(Handle handle, const uint8_t* bytes, size_t size) {
-    {
-        LockedIrq held(lock);
+    if (!publish_event([&] {
         if (!registry.report(handle, bytes, size))
             return false;
 #if TUNIX_SCHED_WAKE_PROFILE
         thread::interactive::event(registry.last_sequence(), thread::interactive::report);
 #endif
-    }
+        return true;
+    }))
+        return false;
     notify_change();
     return true;
 }
@@ -67,13 +125,21 @@ bool next_interface(unsigned& cursor, Description& description) {
 }
 
 bool next(Event& event) {
-    LockedIrq held(lock);
-    return registry.next(event);
+    bool found;
+    EventBlock* retired;
+    {
+        LockedIrq held(lock);
+        found = registry.next(event);
+        retired = registry.retired_blocks();
+    }
+    release_events(retired);
+    return found;
 }
 
-void discard_events() {
+EventBlock* discard_events() {
     LockedIrq held(lock);
     registry.discard_events();
+    return registry.retired_blocks();
 }
 
 thread::WaitQueue& waiters() {
@@ -84,42 +150,67 @@ bool pending(void*) {
     return registry.pending();
 }
 
-long output_submit(uint64_t owner, const Output& request, uint64_t& ticket) {
+long output_submit(uint64_t owner, Outputs::Slot& slot, uint64_t& ticket) {
+    if (slot.output.interface.index == ps2_index)
+        return -TU_ENOTSUP;
     LockedIrq held(lock);
-    if (request.interface.index == 64) return -TU_ENOTSUP; // Kernel PS/2 transport has no HID output endpoint.
-    if (!registry.live(request.interface))
+    auto* interface = registry.lookup(slot.output.interface);
+    if (!interface)
         return -TU_ENODEV;
-    return outputs.submit(owner, request, ticket) ? 0 : -TU_EAGAIN;
+    // Use Linux usbhid FIFO depths for interrupt OUT and control SET_REPORT.
+    // Each live interface pays
+    // for its own outstanding requests and releases the charge on collection.
+    slot.output.route = interface->route;
+    const unsigned capacity = interface->route.interrupt ? 64 : 256;
+    if (interface->outstanding_outputs >= capacity || !outputs.submit(owner, slot, ticket))
+        return -TU_EAGAIN;
+    ++interface->outstanding_outputs;
+    return 0;
 }
 
-bool output_take(unsigned first, unsigned end, Output& request) {
+bool output_take(unsigned controller, Output& request) {
     LockedIrq held(lock);
-    return outputs.take(first, end, request);
+    return outputs.take(controller, request);
+}
+
+static void release_charge(const Outputs::Slot& slot) {
+    if (auto* interface = registry.lookup(slot.output.interface))
+        --interface->outstanding_outputs;
 }
 
 void output_complete(uint64_t ticket, long result) {
+    Outputs::Slot* retired;
     {
         LockedIrq held(lock);
-        if (!outputs.complete(ticket, result))
+        if (!outputs.complete(ticket, result, retired))
             debug::panic("usb", "unknown output completion");
+        if (retired)
+            release_charge(*retired);
     }
+    if (retired)
+        memory::deallocate(retired);
     notify_change();
 }
 
 bool output_collect(uint64_t owner, uint64_t ticket, long& result) {
+    Outputs::Slot* retired;
     {
         LockedIrq held(lock);
-        if (!outputs.collect(owner, ticket, result))
+        retired = outputs.collect(owner, ticket, result);
+        if (!retired)
             return false;
+        release_charge(*retired);
     }
-    // A different interface may have been waiting for this ledger slot.
+    memory::deallocate(retired);
     notify_change();
     return true;
 }
 
-void output_retire(uint64_t owner) {
+Outputs::Slot* output_retire(uint64_t owner) {
     LockedIrq held(lock);
-    outputs.retire(owner);
+    auto* retired = outputs.retire(owner);
+    for (auto* p = retired; p; p = p->retired_next)
+        release_charge(*p);
+    return retired;
 }
-
 }

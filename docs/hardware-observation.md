@@ -5,12 +5,15 @@
 and zero all other fields. Successful requests return at most eight typed records,
 a boot-local generation and continuation cursor. Repeat the returned query until
 count=0. Reset generation and cursor to zero to begin another traversal. A cursor
-is opaque: USB continuation can skip empty slots and need not equal the number
-of records returned.
+is opaque. USB resumes after the last published device identity in its index.
+Withdrawn devices can leave gaps between identities.
 
-CPU, CPU_DETAIL, PCI, PCI_DETAIL, BLOCK and BLOCK_DETAIL inventories are immutable after boot
-publication and use generation 1. USB and BLOCK_MEDIA/PARTITION are copied mutable
-registries; publication, state changes and withdrawal advance their generations.
+CPU and PCI inventories and their details use generation 1 after boot publication.
+BLOCK and BLOCK_DETAIL share a generation that advances when a new disk identity
+is registered. USB has its own generation. BLOCK_MEDIA and PARTITION share a
+separate generation for changes to medium and partition state. PARTITION groups
+records in medium order, with each group containing the corresponding medium
+record's partition count. This lets lsblk join both snapshots in one pass.
 A changed mutable traversal
 returns EAGAIN without copying an inconsistent page. Restart with generation and
 cursor zero. Identities are boot-local observations, never persistent identities
@@ -106,8 +109,8 @@ is presented as a current table.
 retrying changes up to four times. JSON nests partition records under each disk
 and distinguishes `partitions_known:false` from a known empty table. Human output
 shows `disk0p1`, filesystem kind and `/` for the actual boot root. Names remain
-observational labels, not device nodes. The command supports up to 16 disks and
-2048 partition records; exceeding its bounds fails rather than truncating output.
+observational labels, not device nodes. The command sizes its snapshots from the reported inventory and checks identities
+before emitting output.
 
 USB reports validated device descriptors from managed xHCI transports,
 independently of the privileged HID report interface. Hubs and devices without
@@ -127,10 +130,9 @@ operations, allocation, waits or userspace copies under it.
 
 The query covers **managed xHCI transports**, including directly attached
 SuperSpeed devices. With zero enrolled controllers it reports unavailable.
-`lsusb` prints this scope, gathers up to 64
-records before output, and retries a generation change up to four times. Repeated
-churn fails without printing a mixed listing. The kernel's current registry has
-two controllers and eight slots each, checked against xHCI's bounds at build time.
+`lsusb` prints this scope, allocates its snapshot from the observed count, and retries a generation change up to four times. Repeated
+churn fails without printing a mixed listing. The kernel sizes the observation registry from the enrolled controller count.
+Each controller currently supplies eight transport slots.
 
 ## Commands and validation
 

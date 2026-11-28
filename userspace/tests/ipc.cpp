@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* message) {
@@ -19,6 +20,99 @@ void check(bool ok, const char* message) {
 void collect(pid_t child) {
     int status;
     check(child > 0 && waitpid(child, &status, 0) == child && status == 0, "child completion");
+}
+
+void pipe_resize_checks() {
+    constexpr unsigned page = 4096;
+    int pipefd[2];
+    check(!pipe2(pipefd, O_NONBLOCK), "open resizable pipe");
+    check(fcntl(pipefd[0], F_GETPIPE_SZ) == 16 * page, "Linux default pipe capacity");
+    check(fcntl(pipefd[1], F_SETPIPE_SZ, page + 1) == 2 * page, "round pipe capacity up");
+    uint8_t block[page];
+    for (unsigned value = 0x41; value <= 0x42; ++value) {
+        memset(block, value, sizeof(block));
+        check(write(pipefd[1], block, sizeof(block)) == sizeof(block), "fill resized pipe");
+    }
+    check(write(pipefd[1], block, 1) == -1 && errno == EAGAIN, "resized capacity backpressure");
+    check(read(pipefd[0], block, sizeof(block)) == sizeof(block) && block[0] == 0x41,
+          "retire first page");
+    memset(block, 0x43, sizeof(block));
+    check(write(pipefd[1], block, sizeof(block)) == sizeof(block), "write across ring wrap");
+    check(read(pipefd[0], block, 1) == 1 && block[0] == 0x42, "partial head page");
+    check(fcntl(pipefd[0], F_SETPIPE_SZ, page) == -1 && errno == EBUSY,
+          "shrink refuses live wrapped pages");
+    check(fcntl(pipefd[0], F_SETPIPE_SZ, 4 * page) == 4 * page &&
+              fcntl(pipefd[1], F_GETPIPE_SZ) == 4 * page,
+          "grow wrapped contents and share capacity across endpoints");
+    check(read(pipefd[0], reinterpret_cast<void*>(1), page) == -1 && errno == EFAULT,
+          "failed copyout preserves relocated pages");
+    check(read(pipefd[0], block, page - 1) == page - 1, "read beginning after relocation");
+    for (unsigned i = 0; i < page - 1; ++i)
+        check(block[i] == 0x42, "preserve partial head bytes");
+    check(read(pipefd[0], block, page) == page, "read wrapped page after relocation");
+    for (auto byte : block)
+        check(byte == 0x43, "preserve wrapped bytes");
+    check(fcntl(pipefd[1], F_SETPIPE_SZ, 0) == page, "drained pipe shrinks to one page");
+    close(pipefd[0]);
+    close(pipefd[1]);
+}
+
+uint64_t pipe_limit(const char* name, uint64_t value) {
+    tunix_sysctl_request control{};
+    control.version = TUNIX_SYSCTL_VERSION;
+    control.bytes = sizeof(control);
+    control.operation = TU_SYSCTL_READ;
+    strcpy(control.name, name);
+    check(!tunix_sysctl(&control), "read pipe page policy");
+    const auto previous = control.value;
+    control.operation = TU_SYSCTL_WRITE;
+    control.flags = 0;
+    control.value = value;
+    check(!tunix_sysctl(&control), "write pipe page policy");
+    return previous;
+}
+
+void pipe_account_checks() {
+    const auto soft = pipe_limit("fs.pipe-user-pages-soft", 16);
+    const auto hard = pipe_limit("fs.pipe-user-pages-hard", 18);
+    const auto child = fork();
+    check(child >= 0, "pipe limit client fork");
+    if (!child) {
+        check(!setgid(24000) && !setuid(24000), "ordinary pipe owner");
+        int first[2], fallback[2], refused[2];
+        check(!pipe(first) && fcntl(first[0], F_GETPIPE_SZ) == 65536,
+              "full default capacity under soft budget");
+        check(!pipe(fallback) && fcntl(fallback[0], F_GETPIPE_SZ) == 8192,
+              "new pipe uses two pages above soft budget");
+        check(pipe(refused) == -1 && errno == ENFILE, "hard page budget rejects new pipe");
+        check(fcntl(fallback[1], F_SETPIPE_SZ, 16384) == -1 && errno == EPERM,
+              "growth respects soft and hard budgets");
+        close(first[0]);
+        close(first[1]);
+        check(fcntl(fallback[1], F_SETPIPE_SZ, 16384) == 16384, "retirement returns page credits");
+        close(fallback[0]);
+        close(fallback[1]);
+        _exit(0);
+    }
+    collect(child);
+
+    const auto max_size = pipe_limit("fs.pipe-max-size", 4096);
+    pipe_limit("fs.pipe-user-pages-soft", 1);
+    const auto constrained = fork();
+    check(constrained >= 0, "one-page pipe policy fork");
+    if (!constrained) {
+        check(!setgid(24000) && !setuid(24000), "ordinary pipe owner with one-page limit");
+        int first[2], fallback[2];
+        check(!pipe(first) && fcntl(first[0], F_GETPIPE_SZ) == 4096,
+              "one-page configured capacity below soft budget");
+        check(!pipe(fallback) && fcntl(fallback[0], F_GETPIPE_SZ) == 8192,
+              "Linux soft fallback still supplies two slots under a one-page maximum");
+        _exit(0);
+    }
+    collect(constrained);
+    pipe_limit("fs.pipe-max-size", max_size);
+    pipe_limit("fs.pipe-user-pages-hard", hard);
+    pipe_limit("fs.pipe-user-pages-soft", soft);
 }
 
 struct Writer {
@@ -83,10 +177,22 @@ extern "C" void ipc_tests() {
           "receive copyout rollback");
     check(read(pair[0], &received, sizeof(received)) == sizeof(received) && received == value,
           "record retained");
+    static uint8_t large_record[32000], received_record[sizeof(large_record)];
+    for (unsigned i = 0; i < sizeof(large_record); ++i)
+        large_record[i] = uint8_t(i ^ (i >> 8));
+    check(write(pair[1], large_record, sizeof(large_record)) == sizeof(large_record),
+          "native channel carries a multi-page record");
+    check(read(pair[0], &received, sizeof(received)) == -1 && errno == EMSGSIZE,
+          "short native channel read preserves large record");
+    check(read(pair[0], received_record, sizeof(received_record)) == sizeof(received_record) &&
+              !memcmp(large_record, received_record, sizeof(large_record)),
+          "native channel reads the complete large record");
     unsigned messages = 0;
-    while (write(pair[1], &value, sizeof(value)) == sizeof(value))
+    while (write(pair[1], &value, sizeof(value)) == sizeof(value)) {
         ++messages;
-    check(messages == 64 && errno == EAGAIN, "bounded message quota/backpressure");
+        check(messages < 1u << 20, "channel eventually applies byte backpressure");
+    }
+    check(messages > 64 && errno == EAGAIN, "channel capacity follows queued bytes");
     close(pair[1]);
     events[0].events = POLLIN;
     check(poll(events, 1, 1000) == 1 &&
@@ -152,11 +258,17 @@ extern "C" void ipc_tests() {
     unsigned write_count = 0;
     while (write(pair[1], bytes, sizeof(bytes)) == sizeof(bytes))
         ++write_count;
-    check(write_count == 4 && errno == EAGAIN, "pipe capacity");
+    check(write_count == unsigned(fcntl(pair[0], F_GETPIPE_SZ)) / sizeof(bytes) &&
+              errno == EAGAIN, "pipe capacity");
     check(read(pair[0], bytes, 1) == 1, "make partial space");
     check(write(pair[1], bytes, 2) == -1 && errno == EAGAIN, "small nonblocking write atomicity");
     uint8_t large[4097]{};
-    check(write(pair[1], large, sizeof(large)) == 1, "large nonblocking partial write");
+    check(write(pair[1], large, sizeof(large)) == -1 && errno == EAGAIN,
+          "partially drained page still owns its ring slot");
+    check(read(pair[0], bytes, sizeof(bytes) - 1) == sizeof(bytes) - 1,
+          "release a complete page slot");
+    check(write(pair[1], large, sizeof(large)) == sizeof(bytes),
+          "large nonblocking partial write");
     close(pair[0]);
     close(pair[1]);
 
@@ -235,7 +347,6 @@ extern "C" void ipc_tests() {
     close(pair[1]);
 
     // Termination must wake the registered queue and release the syscall's pin.
-    // Repeated complete object-quota admission below detects leaked endpoints.
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         check(!pipe(pair), "termination pipe");
         const auto blocked = fork();
@@ -358,6 +469,11 @@ extern "C" void ipc_tests() {
     type_size = sizeof(type);
     check(!getsockopt(pair[0], SOL_SOCKET, SO_TYPE, &type, &type_size) && type == SOCK_DGRAM,
           "datagram type");
+    check(send(pair[0], large_record, sizeof(large_record), 0) == sizeof(large_record) &&
+              recv(pair[1], received_record, sizeof(received_record), 0) ==
+                  sizeof(received_record) &&
+              !memcmp(large_record, received_record, sizeof(large_record)),
+          "datagram pair carries one multi-page record");
     check(send(pair[0], nullptr, 0, 0) == 0 && recv(pair[1], nullptr, 0, 0) == 0, "empty datagram");
     check(send(pair[0], &value, sizeof(value), 0) == sizeof(value) &&
               recv(pair[1], &prefix, 1, MSG_TRUNC) == sizeof(value),
@@ -387,24 +503,35 @@ extern "C" void ipc_tests() {
     for (unsigned i = 0; i < occupied_count; ++i)
         close(occupied[i]);
 
-    int quota[16][2];
-    for (auto& descriptors : quota)
-        check(!tunix_channel_pair(descriptors, 0), "quota admission");
-    check(tunix_channel_pair(pair, 0) == -1 && errno == ENFILE, "per-user object quota");
-    int pipeline[32][2];
-    for (auto& descriptors : pipeline)
-        check(!pipe(descriptors), "parallel pipelines while channel quota is full");
-    for (auto& descriptors : pipeline) {
-        close(descriptors[0]);
-        close(descriptors[1]);
+    pipe_resize_checks();
+    pipe_account_checks();
+
+    // Both native channels and socket pairs used the same fixed pool.
+    // Repeat above its old system ceiling, then exercise both directions.
+    for (unsigned round = 0; round < 2; ++round) {
+        int peers[224][2];
+        for (unsigned i = 0; i < sizeof(peers) / sizeof(*peers); ++i) {
+            const auto result = i % 2 ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK,
+                                                  0, peers[i])
+                                      : tunix_channel_pair(peers[i], O_NONBLOCK);
+            check(!result, "copied pair admission follows available resources");
+        }
+        for (unsigned i = 0; i < sizeof(peers) / sizeof(*peers); ++i) {
+            auto& descriptors = peers[i];
+            for (unsigned direction = 0; direction < 2; ++direction) {
+                const unsigned data = i + direction + round;
+                unsigned result = 0;
+                check(write(descriptors[direction], &data, sizeof(data)) == sizeof(data) &&
+                          read(descriptors[1 - direction], &result, sizeof(result)) ==
+                              sizeof(result) && result == data,
+                      "on-demand copied pair backing in both directions");
+            }
+        }
+        for (auto& descriptors : peers) {
+            close(descriptors[0]);
+            close(descriptors[1]);
+        }
     }
-    for (auto& descriptors : quota) {
-        close(descriptors[0]);
-        close(descriptors[1]);
-    }
-    check(!tunix_channel_pair(pair, 0), "quota reclamation");
-    close(pair[0]);
-    close(pair[1]);
     const char message[] = "userspace: channels/pipes/poll passed\n";
     write(1, message, sizeof(message) - 1);
 }

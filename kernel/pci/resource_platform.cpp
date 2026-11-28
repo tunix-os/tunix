@@ -1,4 +1,5 @@
 #include <kernel/pci_resource_plan.hpp>
+#include <kernel/pci_catalog.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -9,14 +10,14 @@ extern "C" char kernel_phys_start[], kernel_phys_end[];
 namespace kernel::pci {
 namespace {
 constinit ResourcePlan plan;
-constinit device::Resource exclusions[ResourcePlan::max_exclusions]{};
+constinit OwnedArray<device::Resource> exclusions;
 size_t excluded;
 
 bool add(device::SpaceKind kind, uint64_t base, uint64_t bytes) {
     if (!bytes)
         return true;
     device::Range range;
-    if (excluded == ResourcePlan::max_exclusions || !device::Range::from_size(base, bytes, range))
+    if (!device::Range::from_size(base, bytes, range) || !exclusions.ensure(excluded + 1))
         return false;
     exclusions[excluded++] = {{kind, 0}, range, 1, device::ClaimKind::exclusive};
     return true;
@@ -37,7 +38,8 @@ ResourcePlan& platform_resources() {
 bool prepare_platform_resources(Config config) {
     using device::SpaceKind;
     if (platform_discovery().state != DiscoveryState::complete ||
-        !device::firmware_resources(exclusions, ResourcePlan::max_exclusions, excluded))
+        !exclusions.ensure(device::ownership_reservations()) ||
+        !device::firmware_resources(exclusions.data, exclusions.size, excluded))
         return false;
     const auto& boot = memory::boot_information();
     // Architectural low memory contains boot/trampoline/ROM/VGA backing. E820
@@ -100,9 +102,10 @@ bool prepare_platform_resources(Config config) {
             !add(SpaceKind::memory, address(bytes + 8), 16384))
             return false;
     }
-    if (!plan.initialize(acpi::namespace_roots(), platform_inventory(), config, exclusions,
+    if (!plan.initialize(acpi::namespace_roots(), platform_inventory(), config, exclusions.data,
                          excluded))
         return false;
+    exclusions.reset();
     KLOG(info, "pci", "firmware resource tree ready nodes=%u", uint64_t(plan.count()));
     return true;
 }
@@ -122,5 +125,91 @@ bool reserve_platform_resource(size_t index, device::SpaceKind kind, device::Ran
     if (reason)
         *reason = result;
     return result == ResourceRefusal::none;
+}
+namespace {
+bool measure_stopped_resources(size_t index, Config config, unsigned bar,
+                               size_t prefix_bytes, size_t& bytes) {
+    const auto& inventory = platform_inventory();
+    if (index >= inventory.count)
+        return false;
+    const auto& f = inventory.functions[index];
+    const auto owner = index + 2;
+    const uint64_t rid = (f.address.bus << 8) | (f.address.device << 3) | f.address.function;
+    uint64_t base = 0;
+    if (prefix_bytes && (!assigned_memory_bar(f, bar, base) || base > UINT64_MAX - prefix_bytes ||
+                         !plan.owns_memory(owner, {base, base + prefix_bytes})))
+        return false;
+    if (!device::owns_resource({device::SpaceKind::configuration, f.address.segment},
+                               {rid, rid + 1}, owner) ||
+        !verify_catalog_path(platform_catalog(), inventory, config, platform_catalog().epoch, index + 1))
+        return false;
+    const auto& fw = acpi::platform().io;
+    auto* ecam = ecam_for_bus(fw.ecam, fw.ecam_count, f.address.segment, f.address.bus);
+    uint64_t address;
+    if (!ecam || !ecam_address(*ecam, f.address, 0, 4, address))
+        return false;
+    auto mapping = memory::map_device({address}, 1);
+    if (!mapping.base)
+        return false;
+    // Expose just this function's command word and six BARs to the probe.
+    struct Window {
+        Address function;
+        uintptr_t base;
+        Config input;
+    } window{f.address, uintptr_t(mapping.base), config};
+    ConfigWriter writer{{&window, [](void* p, Address a, uint16_t o, unsigned w, uint32_t& v) {
+                             auto& window = *static_cast<Window*>(p);
+                             return a == window.function &&
+                                    window.input.read(window.input.context, a, o, w, v);
+                         }, 4096},
+                        [](void* p, Address a, uint16_t o, unsigned w, uint32_t v) {
+                            auto& window = *static_cast<Window*>(p);
+                            if (!(a == window.function))
+                                return false;
+                            if (o == 4 && w == 2)
+                                *reinterpret_cast<volatile uint16_t*>(window.base + o) = v;
+                            else if (o >= 0x10 && o <= 0x24 && !(o & 3) && w == 4)
+                                *reinterpret_cast<volatile uint32_t*>(window.base + o) = v;
+                            else
+                                return false;
+                            return true;
+                        }};
+    BarProbe probe;
+    bool okay = probe_quiescent(writer, f.address, probe) == ProbeError::none;
+    size_t measured = 0;
+    for (unsigned i = 0; okay && i < 6; ++i)
+        okay = f.bars[i] == probe.saved[i];
+    for (size_t i = 0; okay && i < probe.count; ++i) {
+        const auto& observed = probe.bars[i];
+        auto range = observed.range;
+        if (prefix_bytes && observed.index == bar) {
+            if (observed.io || range.begin != base || range.end - base < prefix_bytes) {
+                okay = false;
+                break;
+            }
+            measured = range.end - base;
+            range.begin += prefix_bytes;
+        }
+        device::ResourceToken token;
+        if (range.end > range.begin)
+            okay = reserve_platform_resource(index, observed.io ? device::SpaceKind::io : device::SpaceKind::memory,
+                                            range, owner, token);
+    }
+    okay = okay && (!prefix_bytes || measured) && restore_decoding(writer, probe);
+    if (!memory::unmap_device(mapping))
+        debug::panic("pci", "BAR probe configuration mapping retirement failed");
+    if (okay)
+        bytes = measured;
+    return okay;
+}
+}
+bool measure_stopped_bar(size_t index, Config config, unsigned bar, size_t prefix_bytes,
+                         size_t& bytes) {
+    return prefix_bytes && bar < 6 && measure_stopped_resources(index, config, bar, prefix_bytes, bytes);
+}
+
+bool claim_stopped_bars(size_t index, Config config) {
+    size_t unused = 0;
+    return measure_stopped_resources(index, config, 0, {}, unused);
 }
 }

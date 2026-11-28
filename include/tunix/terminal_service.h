@@ -23,7 +23,7 @@ enum {
     TU_TERMINAL_CELLS = 12,
     TU_TERMINAL_PTY_NEXT = 13, // argument selects a logical owner lane (1..2).
     TU_TERMINAL_PTY_NOWAIT = 14,
-    TU_TERMINAL_PTY_STATE = 15, // Signed owner: output is a tunix_pty_plane.
+    TU_TERMINAL_PTY_REGISTER = 15, // Signed owner: register PTY workers for pair creation.
     TU_TERMINAL_PTY_BLOCK = 16, // token is an absolute monotonic deadline in ns, or zero to park indefinitely.
     TU_TERMINAL_VT_SELECT = 18, // Signed terminal owner: argument=physical VT index.
     TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
@@ -46,7 +46,7 @@ enum {
     TU_TERMINAL_DIRECT_POLL = 12,
     TU_TERMINAL_SIZE = 13,  // Reply data is a tunix_winsize; no pixel-size claim.
     TU_TERMINAL_DRAIN = 14, // Owner drains accepted output before replying.
-    TU_TERMINAL_CREATE = 15,
+    TU_TERMINAL_CREATE = 15, // data contains tunix_pty_records.
     TU_TERMINAL_DESTROY = 16,
     TU_TERMINAL_RESIZE = 17,
     TU_TERMINAL_TRANSFER = 256

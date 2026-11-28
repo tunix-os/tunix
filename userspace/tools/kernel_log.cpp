@@ -62,7 +62,7 @@ void escaped(FILE* output, const char* text, unsigned bytes) {
 }
 
 bool valid(const tunix_log_record& r) {
-    return r.version == TU_LOG_VERSION && r.bytes == sizeof(r) && !r.reserved && r.ring <= 32 &&
+    return r.version == TU_LOG_VERSION && r.bytes == sizeof(r) && !r.reserved &&
            r.component_bytes <= sizeof(r.component) && r.text_bytes <= sizeof(r.text) &&
            r.level <= 4 &&
            !(r.flags & ~(TU_LOG_TIMESTAMP | TU_LOG_TRUNCATED | TU_LOG_LOSS | TU_LOG_EARLY));
@@ -175,9 +175,9 @@ struct Pager {
     }
 };
 
-bool emit(Entry* entries, unsigned count, uint64_t& watermark, FILE* output, bool recording, bool color, HumanTime* human) {
+bool emit(Entry* entries, size_t count, uint64_t& watermark, FILE* output, bool recording, bool color, HumanTime* human) {
     qsort(entries, count, sizeof(*entries), compare);
-    for (unsigned i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         // The worst escaped native record fits within 2048 bytes. Stop before
         // exceeding the file budget; never truncate or recycle another boot log.
         if (recording) {
@@ -251,7 +251,7 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
         bool owned;
         ~OutputCleanup() { if (owned) fclose(stream); }
     } output_cleanup{output, destination != nullptr};
-    const unsigned capacity = follow ? 256 : 8192;
+    size_t capacity = 256;
     auto* entries = static_cast<Entry*>(malloc(capacity * sizeof(Entry)));
     if (!entries) {
         close(fd);
@@ -269,7 +269,7 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
         }
     } cleanup{fd, entries};
 
-    unsigned count = 0;
+    size_t count = 0;
     uint64_t ordinal = 0, watermark = 0, started = 0;
     constexpr uint64_t reorder_ns = 10000000;
     for (;;) {
@@ -284,15 +284,20 @@ int dump(bool follow, const char* destination, FILE* output, bool color, HumanTi
                 return 1;
             }
             if (count == capacity) {
-                if (!follow) {
-                    fputs("dmesg: snapshot capacity exceeded\n", stderr);
-                    return 1;
+                if (follow) {
+                    if (!emit(entries, count, watermark, output, destination != nullptr, color, human))
+                        return 1;
+                    count = 0;
+                } else {
+                    auto* larger = capacity <= SIZE_MAX / sizeof(Entry) / 2 ?
+                        static_cast<Entry*>(realloc(entries, 2 * capacity * sizeof(Entry))) : nullptr;
+                    if (!larger) {
+                        fputs("dmesg: insufficient memory for snapshot\n", stderr);
+                        return 1;
+                    }
+                    capacity *= 2;
+                    cleanup.memory = entries = larger;
                 }
-                if (!emit(entries, count, watermark, output, destination != nullptr, color, human)) {
-                    fputs("dmesg: recording/output stopped (limit or I/O error)\n", stderr);
-                    return 1;
-                }
-                count = 0;
             }
             if (!count)
                 started = now();

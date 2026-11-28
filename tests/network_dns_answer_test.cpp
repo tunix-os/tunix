@@ -127,6 +127,34 @@ void positive_and_aliases() {
            result.answer.targets[0] == name("target.example") && result.answer.ttl == 70);
 }
 
+void large_response() {
+    Packet packet("large.example");
+    packet.a(0, "large.example", 93, 45);
+    const uint8_t empty_text = 0;
+    for (unsigned index = 0; index < 1000; ++index)
+        packet.rr(2, ".", Type(16), 1, &empty_text, 1);
+
+    Response response;
+    assert(Response::parse({packet.bytes, packet.size}, packet.q, response) == Match::okay);
+    assert(response.record_count() == 1001);
+    AnswerWorkspace workspace;
+    Selection selection;
+    assert(select_answer(response, workspace, selection) == SelectionStatus::okay);
+    assert(selection.answer.count == 1 && selection.answer.ttl == 45 &&
+           selection.answer.addresses[0][3] == 93);
+
+    // A short response can reuse the same workspace without visiting stale records.
+    Packet small("large.example");
+    small.a(0, "large.example", 19, 10);
+    assert(Response::parse({small.bytes, small.size}, small.q, response) == Match::okay);
+    assert(select_answer(response, workspace, selection) == SelectionStatus::okay);
+    assert(selection.answer.count == 1 && selection.answer.addresses[0][3] == 19);
+
+    // Long replies still require valid framing through the final declared RR.
+    assert(Response::parse({packet.bytes, packet.size - 1}, packet.q, response) == Match::malformed);
+    assert(response.record_count() == 1);
+}
+
 void negatives_and_proofs() {
     Selection out;
     Packet nx("www.child.example", Type::a, 3);
@@ -380,6 +408,7 @@ void collision_pressure() {
 
 extern "C" int tunix_network_dns_answer_test() {
     positive_and_aliases();
+    large_response();
     negatives_and_proofs();
     hostile_and_capacity();
     cache_expiry_and_views();

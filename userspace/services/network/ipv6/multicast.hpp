@@ -12,13 +12,14 @@ inline constexpr Address mld_routers{{0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 class Multicast {
     struct Group {
         Address address;
-        bool active{}, desired{};
+        bool active{}, desired{}, seen{};
         unsigned changes{};
         uint64_t change_at = UINT64_MAX, query_at = UINT64_MAX;
-    } groups_[32]{};
+    };
+    network::configuration::Buffer<Group> groups_;
 
     static constexpr uint64_t second = Configuration::second, never = UINT64_MAX;
-    uint64_t v1_until_{};
+    uint64_t v1_until_{}, retry_at_ = never;
     unsigned robustness_ = 2;
     uint64_t query_interval_ = 125 * second;
 
@@ -33,34 +34,38 @@ class Multicast {
 public:
     template <class Random>
     void synchronize(const Configuration& config, uint64_t now, Random random) {
-        bool seen[32]{};
+        retry_at_ = never;
+        for (auto& group : groups_)
+            group.seen = false;
         config.visit([&](const Configuration::Local& local) {
             if (local.state != Configuration::State::tentative && !local.usable())
                 return;
             const auto address = local.address.solicited_node();
-            unsigned at = 32;
-            for (unsigned i = 0; i < 32; ++i)
-                if (groups_[i].active && groups_[i].address == address) {
-                    at = i;
+            Group* match = nullptr;
+            Group* spare = nullptr;
+            for (auto& group : groups_) {
+                if (group.active && group.address == address) {
+                    match = &group;
                     break;
                 }
-            if (at == 32)
-                for (unsigned i = 0; i < 32; ++i)
-                    if (!groups_[i].active) {
-                        at = i;
-                        break;
-                    }
-            if (at == 32)
-                return;
-            auto& group = groups_[at];
-            if (!group.active || !group.desired) {
-                group = {address, true, true, robustness_, now + random() % second, never};
+                if (!group.active && !spare)
+                    spare = &group;
             }
-            seen[at] = true;
+            if (!match)
+                match = spare;
+            if (!match) {
+                if (!groups_.append({})) {
+                    retry_at_ = now + second / 10;
+                    return;
+                }
+                match = &groups_[groups_.count - 1];
+            }
+            if (!match->active || !match->desired)
+                *match = {address, true, true, true, robustness_, now + random() % second, never};
+            match->seen = true;
         });
-        for (unsigned i = 0; i < 32; ++i) {
-            auto& group = groups_[i];
-            if (!group.active || !group.desired || seen[i])
+        for (auto& group : groups_) {
+            if (!group.active || !group.desired || group.seen)
                 continue;
             group.desired = false;
             group.changes = robustness_;
@@ -170,7 +175,7 @@ public:
     }
 
     uint64_t deadline() const {
-        uint64_t out = never;
+        uint64_t out = retry_at_;
         for (const auto& group : groups_) {
             if (!group.active)
                 continue;

@@ -306,15 +306,20 @@ extern "C" void user_service_tests() {
     tool(users.scope(), "/usr/sbin/groupdel", "tooluser");
     tool(users.scope(), "/usr/sbin/groupdel", "toolgroup");
     check(!users.stop(), "account provider retirement");
-    // A separate directory pins its own retired scope. Two generations fill
-    // the user-role reserve even after the provider processes have exited.
+    // Retired directories still pin their exact incarnations. Keep several
+    // live while admitting a fresh provider with its own directory.
     service::Supervisor fresh(TU_ROLE_USER);
     {
         service::Supervisor retained(TU_ROLE_USER);
+        service::Supervisor another(TU_ROLE_USER);
         check(!retained.start(10000) && !retained.stop(), "pin second user scope");
-        check(fresh.start(10000) == -1 && errno == ENFILE, "bound retained generations");
+        check(!another.start(10000) && !another.stop(), "pin third user scope");
+        check(!fresh.start(10000), "admit user provider with three retained scopes");
+        Client stale;
+        check(stale.connect(retained.scope(), 100) == -1 &&
+                  stale.connect(another.scope(), 100) == -1,
+              "old directories cannot access the live provider");
     }
-    check(!fresh.start(10000), "recover role charge on final directory release");
     Client old;
     check(old.connect(users.scope(), 100) == -1,
           "retired directory cannot connect to independent provider");

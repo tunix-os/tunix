@@ -198,15 +198,14 @@ capabilities advertised. Physical AMD scope inspection retains the strict
 IVRS reservation gates. The Linux [USB PCI handoff](https://github.com/torvalds/linux/blob/master/drivers/usb/host/pci-quirks.c)
 is a reference for the firmware ownership exchange.
 
-For the next F34 boot the survey samples AMD-Vi control and the device table
-register, the USB command/status and accessible legacy ownership/SMI controls
-before namespace load. It matches ECAM identity, decode registers and the IVHD
-before reading MMIO. A compact F34 line reappears in the fatal band or at root
-admission refusal. All-ones placeholders indicate unavailable samples. Once
-discovery succeeds, the report also lists PCI functions with bus mastering
-enabled. Capture the final screen when ext2 is unavailable.
+Before namespace load the survey cross-checks each supported IVHD's segment,
+requester, PCI capability location and MMIO base against the live remapper.
+It records the control, device table and EFR; the fatal band retains the last
+observed unit. USB register access belongs to PCI discovery and controller
+handoff after namespace initialization. Capture the final screen when ext2
+is unavailable.
 
-The physical activation provider remains outstanding. The first ordinary
+The first ordinary
 requester in F34's IVHD is 00:00.3; the host bridge and IOMMU function are
 outside that range. Whole-platform handoff must account for them, the HPET and
 SMBus sharing 00:14.0, live firmware DMA, and the display. Linux's runtime
@@ -250,10 +249,10 @@ reads no keystrokes; qualify USB input separately after physical xHCI handoff.
 
 ### F34 endpoint handoff trial
 
-The native survey entry now attempts firmware retirement of 0d:00.0 on
-the captured x2APIC IVRS profile. It runs in a BSP worker with AML delivery
+The early F34 trial targeted the observed controller at 0d:00.0. Current
+survey images discover all xHCs. Controller retirement runs in a BSP worker with AML delivery
 paused. Admission rechecks the PCI identity, upstream route, power state,
-MSI-X layout, resource claims and the AMD-Vi control/status registers.
+PCI capability identities, assigned BAR and resource claims and the AMD-Vi control/status registers.
 A halted xHC with both firmware semaphores clear and SMIs disabled can
 transfer ownership without a bridge reset. Tunix sets the OS semaphore,
 masks endpoint interrupt sources, clears bus mastering and waits for PCIe
@@ -266,12 +265,6 @@ captured PCI0 resource windows and live bridge decoders admit the 32-KiB
 USB BAR in a resource-plan replay before boot-specific exclusions. Linux
 group 23 is useful topology evidence; Tunix retains its own grouping.
 Dormant endpoint retirement confers no group delegation or DMA authority.
-
-The final screen reports firmware retirement and read-only observations of
-the other three xHCs, NVMe, GOP and the shared HPET/I/O APIC requester. Record
-that screen for the whole-unit provider. This stage leaves the AMD-Vi engine
-and upstream forwarding untouched. USB enumeration, report writes and USB
-keyboard input on this board still depend on protected controller startup.
 
 The eighth physical boot reached survey init and displayed the root admission
 failure. Endpoint retirement stopped at the AMD-Vi idle check, before the first
@@ -286,18 +279,6 @@ USBSTS 1. The internal NVMe controller was enabled and ready (CC.EN and
 CSTS.RDY set). The Radeon GOP occupied 8,294,400 bytes starting at BAR0,
 0xfce0000000. HPET 0 and I/O APIC 32 reported the same requester 0x00a0,
 with firmware flags 0 and 0xd7 respectively. These are pre-handoff readings.
-
-The bundled F34 survey runs the boot controller retirement, driver capability
-and supported-protocol checks, and a connected-root-port snapshot in one boot.
-After boot controller retirement succeeds, it attempts the three on-die xHCs
-in turn. Each requires its own PCI route, full BAR claim, dormant controller,
-firmware-released legacy semaphore, IRQ masking, bus-master disable and
-transaction drain. Peers on the same multifunction device keep their own
-configuration and the parent bridge stays untouched. A pre-write refusal on
-one peer allows the others to be checked. Uncertain retirement after a write
-stops the machine. The final screen lists PCI bus-master state for outstanding
-non-bridge endpoints even after an initial preflight refusal. This inventory
-does not prove quiescence of the display, NVMe, or non-PCI platform sources.
 
 The ninth boot passed the AMD-Vi stable-idle check (control
 `0x220000000400`, status zero). It reached the combined ECAM/configuration/BAR
@@ -316,6 +297,66 @@ Linux distinguishes unimplemented decoders by probing register writability.
 See [Linux PCI bridge probing](https://github.com/torvalds/linux/blob/v6.12/drivers/pci/probe.c).
 Neither the replay nor the bridge regression establishes that an all-zero
 decoder caused the photographed refusal.
+
+Photo 10 reached PID 1 and reported PCI configuration ownership at the boot
+xHC. ECAM selection and PCI tree publication had passed. AML opens reserve
+the function for firmware. The survey now claims the BAR first, then transfers
+an exact configuration reservation while AML delivery is paused. Each firmware
+PCI access checks current ownership under the same gate as the transfer.
+Broader reservations and competing owners still refuse handoff. Photo 11 tested the resulting controller retirement.
+
+Photo 11 confirms the AML configuration transfer and completed retirement on
+all four xHCs. The boot xHC reported 18 port registers, 127 slots, 31
+scratchpads and connected ports 2, 10, 11, 12 and 14. Linux exposes 12 USB 2
+and five USB 3 ports for this function. The Tunix parser previously required
+a protocol for every port register. It now leaves holes unavailable while
+retaining range, overlap and capability-chain checks.
+
+On the F34 image the survey now proceeds from controller retirement to the
+normal protected USB runtime. Tunix checks the complete PCI inventory and
+claims configuration while ACPI callbacks are paused. SATA drains its command
+lists and FIS engines, and NVMe uses normal controller shutdown. Upstream
+bridges retain forwarding. The root complex and IOMMU lie outside the IVHD
+device range and participate in handoff without becoming assignable requesters.
+The firmware GPU goes through ordinary PCI bus-master containment. The console
+continues using the GOP aperture; no display registers or graphics mappings
+are needed by the USB driver.
+
+The HPET timers are masked while the main counter continues. For I/O APIC 32
+the AMD device table carries the special-source settings alongside its interrupt
+table. Each retired xHC supported by the transport receives a domain on its owning
+unit. It must complete a command and deliver a remapped MSI before enumeration.
+The volume identity selects the survey disk across all enrolled controllers. Survey init checks the results
+partition and marker before writing. Survey USB partition discovery bounds its
+reads by the protective MBR's image length and validates the primary and backup
+GPT there, including both entry arrays. This accommodates raw copies to larger
+flash drives without relocating a GPT or using the extra space. The native USB write and continued display
+output across this transition still require a physical boot.
+
+Photo 12 reached checkpoint 19 with the AMD-Vi unit idle and ACPI callbacks
+paused. The handoff refused RID `00a3` with scope error zero. Linux identifies
+this as the AMD FCH LPC bridge (`00:14.3`, `1022:790e`, revision 51), with
+PCI command `000f` and LPC control `1c`. The prior planning replay masked
+bus mastering on this function. The subsequent experimental image tried clearing
+both gates. Photo 14 below records the outcome and the replacement policy.
+
+Photo 13 reached checkpoint 19 with AMD-Vi still idle. The last successful
+operation was SCI retirement. The next inventory check silently required all
+four xHC addresses; the photo does not identify a missing function. The running
+Linux system sees all four and reports physical x2APIC routing with AMD-Vi
+interrupt remapping enabled. The Tunix refusal precedes IRQ remapping.
+
+The Linux host reports header type 0x80 at 10:00.0, advertising the higher
+USB functions through ordinary multifunction enumeration. There is no verified
+firmware exception to the function-zero scan rule.
+The handoff selects xHCI from the standard PCI class interface and
+revalidates their catalog paths. The transport enrolls controllers with a usable
+64-bit MSI capability, regardless of enumeration order.
+AHCI and NVMe retirement select standard PCI class interfaces and assigned
+BARs. AHCI claims port registers according to PI; NVMe retirement uses the
+controller registers through CSTS. MADT IDs and ACPI HPET block numbers select
+their IVRS special-source records. See [hardware discovery migration](hardware-discovery.md)
+for ownership rules and remaining hardware coverage.
 
 ### Planned Tunix routing and TLB shootdown work
 
@@ -336,3 +377,31 @@ decoder caused the photographed refusal.
    xAPIC logical clusters (four selectable CPUs per cluster) only if subset
    shootdowns frequently share a cluster and measurements justify the setup.
    Keep device interrupts physically addressed during any such IPI experiment.
+
+Photo 14 confirmed FCH LPC LegacyDmaEn cleared (0x1c to 0x18), but PCI
+command read back 0x000f after writing 0x000b. The AMD USB handoff now leaves ISA bridge configuration to firmware and
+excludes its requester from assignable DMA domains. Linux's
+[early_enable_iommu](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/amd/init.c#L2738-L2752)
+programs the remapper independently of LPC command and legacy DMA bits.
+The photo records the former Tunix procedure.
+
+
+Photo 15 reached active AMD-Vi DMA translation and interrupt remapping,
+enrolled four xHCs, and completed a command with a remapped IRQ on the first.
+The failure followed on USB enumeration. Linux maps that controller's second
+port to the composite USB Audio device 0414:a014. Its 3,007-byte configuration
+contains six interfaces and 64 alternate settings. Replaying the Linux-captured
+bytes reproduced rejection by the former 32-entry parser. The survey also
+needs HID publication on controllers beyond the former global handle array.
+The parser and report registry now allocate for discovered interfaces.
+Successful USB report persistence on this board still needs physical validation.
+
+### Discovery capacity qualification
+
+On the Ryzen host, the UEFI/KVM survey booted with 36 and 64 logical CPUs.
+A 72-vCPU guest retained all MADT records, reported the scheduler ceiling and
+booted with 64 CPUs online. The 64-vCPU fixture used nine xHCI controllers, with the results disk and
+eight hub-attached keyboards on one controller. Tunix saved the report, Linux
+verified it on ext2, and the refusal cases left the results filesystem intact.
+These are virtual results. A successful native write on the 9950X is still
+unverified. See [the capacity audit](capacity-audit.md) for remaining limits.

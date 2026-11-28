@@ -15,7 +15,7 @@ void memory_checkpoint() {
         x86::irq_restore(flags);
         return;
     }
-    auto& count = memory_nesting[cpu.id.value].checkpoints;
+    auto& count = cpu.memory_checkpoints;
     __atomic_store_n(&count, __atomic_load_n(&count, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
     local_memory_pins() = 0;
     cpu.preempt_count = 0;
@@ -34,8 +34,8 @@ void memory_checkpoint() {
 
 uint64_t memory_checkpoints() {
     uint64_t total = 0;
-    for (const auto& cpu : memory_nesting)
-        total += __atomic_load_n(&cpu.checkpoints, __ATOMIC_RELAXED);
+    for (unsigned i = 0, count = smp::online_count(); i < count; ++i)
+        total += __atomic_load_n(&x86::cpu_at({i}).memory_checkpoints, __ATOMIC_RELAXED);
     return total;
 }
 }

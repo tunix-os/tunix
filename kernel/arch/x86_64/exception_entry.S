@@ -86,7 +86,7 @@ interrupt_common:
      * exit window after SWAPGS. Arbitrary user GS (even a negative address)
      * makes sign tests unsafe. RDTSCP supplies our programmed CPU index. */
     rdtscp
-    lea x86_cpu_bases(%rip), %rdi
+    mov x86_cpu_bases(%rip), %rdi
     mov (%rdi,%rcx,8), %rdi
     mov $0xc0000101, %ecx
     rdmsr

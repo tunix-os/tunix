@@ -8,8 +8,7 @@ bool inspect_nvme(ControllerReader io, NvmeState& output) {
     if (!read(io, 0, s.capability_low) || !read(io, 4, s.capability_high) ||
         !read(io, 8, s.version) || !read(io, 0x14, s.command) || !read(io, 0x1c, s.status))
         return false;
-    const auto major = s.version >> 16;
-    if (!s.capability_low || (major != 1 && major != 2))
+    if (!s.capability_low || s.version < 0x10000)
         return false;
     output = s;
     return true;

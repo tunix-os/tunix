@@ -86,13 +86,13 @@ bool initialize_laboratory_interrupts(Engine* engines, size_t count, const Takeo
         return false;
     }
     if (units[0] != units[1]) {
-        uint64_t entry = 0;
+        irq::PreparedRoute entry;
         uint16_t source;
         const bool first_owns =
             resolve_ioapic(acpi::platform().io, plan.unit(0)->scope,
                            acpi::platform().io_apics[0].id, source) == ScopeError::none;
         auto* pci_only = first_owns ? &engines[1] : &engines[0];
-        if (pci_only->ioapic_entry(x86::current_cpu().apic_id.value, 0x40, false, entry) ||
+        if (pci_only->prepare_ioapic(0, 0, x86::current_cpu().apic_id.value, 0x40, false, entry) ||
             units[0]->interrupt(7, scopes[1], x86::current_cpu().apic_id.value, 0x40) ||
             units[1]->interrupt(7, scopes[0], x86::current_cpu().apic_id.value, 0x40) ||
             !units[0]->healthy() || !units[1]->healthy()) {
@@ -218,7 +218,7 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
         *s.control &= ~1u;
         (void)*s.control;
         s.registers[0x64 / 4] = ~0u;
-        if (!units[i]->remove_interrupt(i) || !irq::retire_message(s.message)) {
+        if (!units[i]->remove_interrupt(i, scopes[i].requester) || !irq::retire_message(s.message)) {
             return false;
         }
         auto* command =

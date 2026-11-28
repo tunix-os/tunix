@@ -50,7 +50,8 @@ group; zero rows/columns are valid. The physical display remains fixed at 80x25.
 
 Two migratable logical PTY owners run alongside the physical console owner in
 `terminal-srv`. There is no per-pair process, thread or CPU affinity. Endpoints
-and clients are owner-confined. Each turn rotates endpoints and clients, admitting
+and clients are owner-confined. Copied requests look up exact pair identities.
+Each turn rotates endpoints with direct clients, admitting
 at most 64 direct requests, with at most eight from one endpoint, before checking
 copied controls. Notifications target only the owning lane. Without shared clients,
 owners park indefinitely on copied requests; active bindings retain bounded
@@ -66,9 +67,12 @@ authority. Last-slave close preserves master offers so accepted tail output
 drains before mediated EIO. READ/ACK offers preserve failed copyout;
 uncertain exposed deliveries expire without replaying bytes to another reader.
 
-A provider-wide status plane publishes readiness and termios control flags. Its
-kernel-written identity/waiter plane is read-only to the service. Status is
-observation, never authority. Direct operations publish state before their
+The kernel allocates status slabs as pairs arrive. Each slab contains one
+read-only identity/waiter page and one provider-writable status page, with
+64 records per page. CREATE passes the exact record addresses and identity.
+The provider reuses free records and retains slab mappings through its incarnation.
+An unconfirmed DESTROY quarantines the record until provider retirement.
+Direct operations publish readiness and termios flags before their
 completion; a kernel notification is needed only for active pollers/mediated
 waiters. The publisher and waiter enrollment use full store/load ordering to
 prevent missed wakes. Kernel notification handling must not deduplicate against
@@ -99,14 +103,15 @@ alive. Master writes can still queue input during that interval. Master close
 makes slave reads EOF and writes EIO. Provider loss hangs up every old pair;
 a restarted `terminal-srv` cannot retarget retained descriptors or mappings.
 
-Limits are 256 retained pairs system-wide, 64 per creator UID and 2048 live
-terminal bindings. Descriptor admission separately uses RLIMIT_NOFILE. Pair quotas include retained, unlinked
-objects, including uncertain live-provider retirement quarantines. Binding storage
-grows in stable chunks of 32. Protected service mappings
-share an address-space budget of 8192 regions and 64 MiB, including closed and
-fork-inert aliases. Both budgets survive until exec/exit; exhaustion preserves
-mediated I/O. Provider status uses two 16-KiB mappings per incarnation. These
-budgets are distinct from FD rights, pair quotas and service-role authority.
+A pair consumes one `kernel.pty.max` credit until its final reference retires.
+The tunable defaults to 4,096, matching Linux's system-wide default for UNIX98
+PTYs. `kernel.pty.nr` reports retained pairs, including unlinked and quarantined
+objects. Lowering the limit gates new allocation with ENOSPC. Descriptor
+admission uses RLIMIT_NOFILE and binding records allocate on demand.
+The [VM page budget](service-dispatch.md#kernel-lifetime-and-locking) includes closed and
+fork-inert aliases until address-space teardown. Exhaustion preserves mediated
+I/O for direct bindings. Status slab allocation can fail ENOMEM when the
+provider runs out of VM backing. [Linux devpts limits and admission](https://github.com/torvalds/linux/blob/v6.12/fs/devpts/inode.c#L480-L504)
 
 Line processing shares the console's bounded engine: 256-byte canonical lines,
 4096 input tokens and 8192 output bytes, with bounded master-side buffering.
@@ -140,7 +145,12 @@ The native PTY tests cover binary data, backpressure, copyout cancellation,
 slave reopen, dup/queued-transfer close semantics, resize/signals, foreground handoff, provider
 restart, confinement and shared namespace backing. Forty-eight live masters
 verify growth beyond the former binding/mapping limits and assert actual shared
-completions. Run required/AUTO/masked service profiles after mapping or wait changes.
+completions. A separate test keeps 320 pairs open under one UID, checks data and
+readiness at status-page boundaries, lowers the live admission limit and verifies
+slot reuse after retirement. Run required/AUTO/masked service profiles after
+mapping or wait changes. The provider-loss fixture retains 270 additional pairs
+across restart and checks that the replacement can serve a fresh pair while old
+descriptors continue to report hangup.
 Functional KVM results do not constitute physical-hardware performance evidence.
 
 The 2026-11-13 Ryzen 9950X/KVM qualification passed native BIOS and UEFI tests,

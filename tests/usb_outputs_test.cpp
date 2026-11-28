@@ -1,38 +1,46 @@
 #include <kernel/usb/outputs.hpp>
 #include <cassert>
 #include <cstdio>
+#include <vector>
 using namespace kernel::usb::runtime;
 
 int main() {
     Outputs queue;
-    Output request;
-    request.interface = {2, 3};
-    request.bytes = 1;
-    request.data[0] = 7;
-    uint64_t ticket, second;
-    assert(!queue.submit(0, request, ticket));
-    assert(queue.submit(9, request, ticket));
+    std::vector<Outputs::Slot> slots(257);
+    for (auto& slot : slots) {
+        slot.output.interface = {2, 3};
+        slot.output.bytes = 1;
+        slot.output.data[0] = 7;
+        slot.output.route.controller = 70001;
+    }
+    uint64_t ticket;
+    assert(!queue.submit(0, slots[0], ticket));
+    assert(queue.submit(9, slots[0], ticket));
     Output running;
-    assert(!queue.take(3, 4, running) && queue.take(0, 3, running));
+    assert(!queue.take(70000, running) && queue.take(70001, running));
     assert(running.ticket == ticket && running.data[0] == 7);
     long result;
     assert(!queue.collect(9, ticket, result));
-    queue.retire(9);
-    for (unsigned i = 0; i < 15; ++i)
-        assert(queue.submit(10, request, second));
-    assert(!queue.submit(10, request, second)); // Running orphan still holds its slot.
-    assert(queue.complete(ticket, 0) && !queue.collect(9, ticket, result));
-    assert(queue.submit(10, request, second) && second > ticket);
+    assert(!queue.retire(9)); // Running orphan remains owned by the controller.
+    for (unsigned i = 1; i < slots.size(); ++i) {
+        uint64_t next;
+        slots[i].output.route.controller = 2 + i % 2;
+        assert(queue.submit(10, slots[i], next) && next > ticket);
+    }
+    Outputs::Slot* retired;
+    assert(queue.complete(ticket, 0, retired) && retired == &slots[0]);
+    assert(!queue.complete(ticket, 0, retired) && !retired);
+    assert(queue.take(2, running) && running.ticket == slots[2].output.ticket);
+    assert(queue.complete(running.ticket, -5, retired) && !retired);
+    assert(!queue.collect(12, running.ticket, result));
+    assert(queue.collect(10, running.ticket, result) == &slots[2] && result == -5);
     queue.withdraw({2, 2}, -19);
-    assert(!queue.collect(10, second, result));
+    assert(!queue.collect(10, slots[1].output.ticket, result));
     queue.withdraw({2, 3}, -19);
-    assert(queue.collect(10, second, result) && result == -19);
-    assert(!queue.collect(10, second, result));
-    queue.retire(10);
-    assert(queue.submit(11, request, ticket) && queue.take(0, 3, running));
-    assert(queue.complete(ticket, -5) && !queue.complete(ticket, 0));
-    assert(!queue.collect(12, ticket, result));
-    assert(queue.collect(11, ticket, result) && result == -5);
-    puts(
-        "PASS: USB output generations, owner isolation, queue bounds and running-orphan retention");
+    assert(queue.collect(10, slots[1].output.ticket, result) == &slots[1] && result == -19);
+    unsigned count = 0;
+    for (auto* p = queue.retire(10); p; p = p->retired_next)
+        ++count;
+    assert(count == slots.size() - 3 && !queue.take(3, running));
+    puts("PASS: USB output growth, controller FIFO, generation, owner and orphan retirement");
 }

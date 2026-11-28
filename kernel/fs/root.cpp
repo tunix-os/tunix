@@ -13,7 +13,7 @@ const block::Device* boot_root_candidate(unsigned& partition) {
 #if TUNIX_ROOT_DISK
     static_assert(!TUNIX_ROOT_NVME || TUNIX_ROOT_UNIT > 0);
     static_assert(TUNIX_ROOT_UNIT >= 0 && TUNIX_ROOT_UNIT < UINT32_MAX);
-    static_assert(TUNIX_ROOT_PARTITION > 0 && TUNIX_ROOT_PARTITION <= 128);
+    static_assert(TUNIX_ROOT_PARTITION > 0 && TUNIX_ROOT_PARTITION <= UINT32_MAX);
     static_assert(TUNIX_ROOT_SEGMENT >= 0 && TUNIX_ROOT_SEGMENT <= 65535);
     static_assert(TUNIX_ROOT_BUS >= -1 && TUNIX_ROOT_BUS <= 255);
     static_assert(TUNIX_ROOT_SLOT >= 0 && TUNIX_ROOT_SLOT < 32);

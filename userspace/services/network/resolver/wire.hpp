@@ -188,7 +188,7 @@ public:
     }
 };
 
-enum class Match { okay, unrelated, malformed, truncated, capacity, unsupported };
+enum class Match { okay, unrelated, malformed, truncated, unsupported };
 
 /** Validated message envelope, not a trusted DNS answer/cache entry.
  * Parsing verifies ID, exact canonical question and IN class before honoring TC.
@@ -196,12 +196,22 @@ enum class Match { okay, unrelated, malformed, truncated, capacity, unsupported 
  * treated as authentication. The message backing remains borrowed.
  */
 struct Response {
-    static constexpr unsigned maximum_records = 256;
+    static constexpr size_t maximum_message_bytes = UINT16_MAX;
     View packet;
     size_t answer_offset{};
     unsigned answers{}, authority{}, additional{}, rcode{};
     bool authoritative{}, authenticated_bit{};
     Question question; ///< Exact canonical question bound during successful parsing.
+
+    unsigned record_count() const {
+        return answers + authority + additional;
+    }
+
+    // Even an empty RR uses a root label and ten bytes of fixed fields.
+    bool records_fit() const {
+        return packet.size <= maximum_message_bytes && answer_offset <= packet.size &&
+               record_count() <= (packet.size - answer_offset) / 11;
+    }
 
     Records records() const {
         return {packet, answer_offset, answers, authority, additional};
@@ -238,7 +248,7 @@ struct Response {
     }
 
     static Match parse(View packet, const Question& question, Response& result) {
-        if (!packet.data || packet.size < 12 || packet.size > 65535)
+        if (!packet.data || packet.size < 12 || packet.size > maximum_message_bytes)
             return Match::malformed;
         const auto* p = packet.data;
         if (read16(p) != question.id)
@@ -266,8 +276,8 @@ struct Response {
                           bool(flags & 0x0400),
                           bool(flags & 0x0020),
                           question};
-        if (prepared.answers + prepared.authority + prepared.additional > maximum_records)
-            return Match::capacity;
+        if (!prepared.records_fit())
+            return Match::malformed;
         auto records = prepared.records();
         bool opt = false;
         while (!records.done()) {

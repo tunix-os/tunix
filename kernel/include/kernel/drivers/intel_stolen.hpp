@@ -2,8 +2,18 @@
 #include <kernel/iommu_survey.hpp>
 #include <kernel/iommu_scope.hpp>
 
-namespace kernel::platform::azw_n100 {
+namespace kernel::device::intel_gop {
 using iommu::RegisterReader;
+
+/// Alder Lake-N register layout consumed by the stolen-memory and GGTT reader.
+inline bool matches_gpu(const pci::Function& f) {
+    return f.vendor == 0x8086 && f.device_id == 0x46d1 && (f.class_revision >> 8) == 0x030000;
+}
+inline bool matches_host(const pci::Function& f) {
+    return f.vendor == 0x8086 && f.device_id == 0x461c && (f.class_revision >> 8) == 0x060000;
+}
+inline constexpr uint32_t bar_bytes[]{16u << 20, 0, 256u << 20, 0, 64, 0};
+
 
 // Read-only adapter for the reviewed N100 graphics identity (8086:46d1).
 // Config-space evidence only: no GGTT walk, MMIO reads, BAR sizing or writes.

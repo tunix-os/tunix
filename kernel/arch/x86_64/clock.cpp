@@ -1,4 +1,5 @@
 #include <kernel/clock.hpp>
+#include <new>
 #include <kernel/posix_timer.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/apic.hpp>
@@ -31,6 +32,8 @@ uint64_t tsc_hz;
 uint64_t reference_origin, common_cycles, common_ns;
 bool common_ready = false;
 tunix::clock::Page published;
+uint64_t extra_physical = 0;
+tunix::clock::Floor* extra_floors = nullptr;
 SpinLock publication_lock;
 
 bool unreliable_hpet() {
@@ -289,8 +292,6 @@ bool initialize_local(CalibrationProgress progress) {
     return true;
 }
 
-static_assert(x86::max_cpus == tunix::clock::maximum_cpus);
-
 void configure_userspace(bool enabled) {
     LockedIrq guard(publication_lock);
     const auto wall = __atomic_load_n(&published.flags, __ATOMIC_RELAXED) &
@@ -382,10 +383,29 @@ const tunix::clock::Page& user_page() {
     return published;
 }
 
+bool prepare_cpu_floors(unsigned cpus) {
+    if (cpus <= tunix::clock::maximum_cpus)
+        return true;
+    const size_t bytes = size_t(cpus - tunix::clock::maximum_cpus) * sizeof(tunix::clock::Floor);
+    const auto pages = (bytes + memory::page_size - 1) / memory::page_size;
+    extra_physical = memory::pages.allocate(pages);
+    if (!extra_physical)
+        return false;
+    extra_floors = static_cast<tunix::clock::Floor*>(memory::physical_pointer({extra_physical}));
+    // Every mapped byte is userspace-readable, including trailing page padding.
+    for (size_t i = 0; i < pages * memory::page_size / sizeof(*extra_floors); ++i)
+        new (extra_floors + i) tunix::clock::Floor{};
+    published.extra_floor_bytes = pages * memory::page_size;
+    return true;
+}
+
+uint64_t extra_floors_physical() { return extra_physical; }
+
 uint64_t clamp_cpu_floor(unsigned cpu, uint64_t candidate) {
     // This is the canonical CPU floor, not a periodically copied approximation.
     // Cache-line ownership stays local; readers in userspace have no write alias.
-    auto& floor = published.floors[cpu].ns;
+    auto& floor = cpu < tunix::clock::maximum_cpus ? published.floors[cpu].ns
+                                                   : extra_floors[cpu - tunix::clock::maximum_cpus].ns;
     const auto previous = __atomic_load_n(&floor, __ATOMIC_RELAXED);
     if (candidate < previous)
         candidate = previous;

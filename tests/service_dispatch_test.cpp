@@ -54,8 +54,7 @@ const Adapter* const adapters[]{&a, &b};
 int main() {
     Dispatcher<2> cache;
     current = &cache;
-    for (int fd : {-1, TU_OPEN_MAX})
-        assert(cache.invoke(adapters, fd, nullptr, nullptr, 8, false).fallback());
+    assert(cache.invoke(adapters, -1, nullptr, nullptr, 8, false).fallback());
     assert(cache.invoke(adapters, 4, nullptr, nullptr, 0, false).fallback());
     assert(cache.invoke(adapters, 4, nullptr, nullptr, SIZE_MAX, false).fallback());
     assert(!probes[0] && !probes[1]);
@@ -111,5 +110,19 @@ int main() {
     cache.reset(-1);
     assert(cache.invoke(adapters, 4, nullptr, nullptr, 8, false).fallback());
     assert(probes[0] == before + 1);
+    constexpr int high = 200000;
+    constexpr int collision = high + 4096;
+    const auto start = probes[0];
+    fresh.open = true;
+    reenter = true;
+    assert(!cache.binding(0, high, a)); // Reentrant probe falls back.
+    eligible = true;
+    assert(!cache.binding(0, high, a) && probes[0] == start + 1);
+    cache.reset(high);
+    assert(cache.binding(0, high, a) == &fresh && probes[0] == start + 2);
+    old.open = true;
+    offered = &old;
+    assert(cache.binding(0, collision, a) == &old && probes[0] == start + 3);
+    assert(cache.binding(0, high, a) == &old && probes[0] == start + 4);
     puts("service-dispatch: cache, reentry, stale bindings and no-replay result routing passed");
 }

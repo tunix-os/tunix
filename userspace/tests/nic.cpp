@@ -19,6 +19,8 @@
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
 #include <tunix/network_management.h>
+#include "../tools/network_inventory.hpp"
+#include "../tools/network_replace.hpp"
 #include <netdb.h>
 #include <tunix/dns_text.hpp>
 #include <tunix/network_direct.hpp>
@@ -196,7 +198,10 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         input.scopes[1] = count == 2 ? second : -1;
         int result = -1;
         for (unsigned i = 0; i < 5000; ++i) {
-            result = tunix_service_start_network(&input, &service);
+            const tunix_network_launch_vector vector{TUNIX_NETWORK_LAUNCH_VECTOR_VERSION,
+                sizeof(vector), count, 0, uintptr_t(input.scopes), 0};
+            result = count == 2 ? tunix_service_start_network_vector(&vector, &service)
+                                : tunix_service_start_network(&input, &service);
             if (!result || errno != EAGAIN)
                 break;
             const timespec delay{0, 1000000};
@@ -235,6 +240,8 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         const int old_management = tunix_network_management_open(TUNIX_NET_INSPECT);
         check(old_management >= 0, "retain administrative incarnation");
         network_direct_live(service.scope, service.pid);
+        if (count == 2)
+            copied_broker_burst(service.pid);
         const int old_socket = udp_live(service.scope, count);
         tcp_live(count);
         ipv6_live(count);
@@ -322,6 +329,22 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
         close(service.ready);
         close(service.scope);
     }
+    // Purposely lose a loopback-only provider with pending calls. Its test can
+    // exercise broker retirement without invalidating the NIC owners needed
+    // by the following raw-traffic and restart checks.
+    const tunix_network_launch local{
+        TUNIX_NETWORK_LAUNCH_VERSION, sizeof(local), 0, 0, {-1, -1}, 0};
+    check(!tunix_service_start_network(&local, &service), "start loopback RPC loss fixture");
+    pollfd ready{service.ready, POLLIN, 0};
+    char byte;
+    check(poll(&ready, 1, 10000) == 1 && read(service.ready, &byte, 1) == 1 &&
+              byte == 1 && !tunix_network_context(service.scope), "loopback RPC loss fixture ready");
+    copied_broker_burst(service.pid, true);
+    check(waitpid(service.pid, &status, 0) == service.pid && WIFSIGNALED(status) &&
+              WTERMSIG(status) == SIGKILL, "collect loopback provider after loss");
+    close(service.stop);
+    close(service.ready);
+    close(service.scope);
     puts("nic-test: process-bound delegation, UID forgery and launch rollback passed");
 }
 
@@ -331,6 +354,66 @@ void multi_nic_tests() {
     check(!first.start(5000) && !second.start(5000), "two independent NIC drivers");
     const auto a = device_mac(first), b = device_mac(second);
     check(a != b, "distinct device identities");
+    {
+        service::Supervisor third(TU_ROLE_NIC);
+        if (!third.start(5000)) {
+            const auto c = device_mac(third);
+            check(c != a && c != b, "third distinct NIC");
+            int32_t scopes[]{first.scope(), second.scope(), third.scope()};
+            tunix_network_launch_vector vector{TUNIX_NETWORK_LAUNCH_VECTOR_VERSION,
+                sizeof(vector), 3, 0, uintptr_t(scopes), 0};
+            tunix_service_launch pending{};
+            scopes[2] = scopes[0];
+            check(tunix_service_start_network_vector(&vector, &pending) == -1 && errno == EINVAL,
+                  "third scope cannot repeat the first device");
+            scopes[2] = third.scope();
+            auto* readonly = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            check(readonly != MAP_FAILED, "read-only vector launch result");
+            check(tunix_service_start_network_vector(
+                      &vector, static_cast<tunix_service_launch*>(readonly)) == -1 && errno == EFAULT,
+                  "three admitted scopes reach copyout and roll back");
+            check(!munmap(readonly, 4096), "release vector launch result");
+            int launched = -1;
+            for (unsigned i = 0; i < 5000; ++i) {
+                launched = tunix_service_start_network_vector(&vector, &pending);
+                if (!launched || errno != EAGAIN)
+                    break;
+                const timespec delay{0, 1000000};
+                nanosleep(&delay, nullptr);
+            }
+            check(!launched, "three-scope live launch");
+            pollfd ready{pending.ready, POLLIN, 0};
+            char marker;
+            check(poll(&ready, 1, 10000) == 1 && read(ready.fd, &marker, 1) == 1 &&
+                      marker == 1 && !tunix_network_context(pending.scope),
+                  "three-scope network ready");
+            const int socket_fd = socket(AF_INET, SOCK_DGRAM, 0);
+            sockaddr_in peer{};
+            peer.sin_family = AF_INET;
+            peer.sin_addr.s_addr = htonl(0x0a000d02);
+            peer.sin_port = htons(9000);
+            check(socket_fd >= 0 && sendto(socket_fd, "third", 5, 0,
+                                           reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) == 5,
+                  "UDP send on third NIC");
+            pollfd input{socket_fd, POLLIN, 0};
+            char payload[5]{};
+            check(poll(&input, 1, 5000) == 1 && recv(socket_fd, payload, sizeof(payload), 0) == 5 &&
+                      !memcmp(payload, "third", sizeof(payload)),
+                  "UDP echo on third NIC");
+            close(socket_fd);
+            puts("nic-test: third NIC UDP round trip passed");
+            int status;
+            check(write(pending.stop, "x", 1) == 1 && waitpid(pending.pid, &status, 0) == pending.pid &&
+                      WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                  "retire three-interface network");
+            close(pending.scope);
+            close(pending.stop);
+            close(pending.ready);
+            check(!third.stop(), "third NIC retires independently");
+            puts("nic-test: three-scope vector validation and rollback passed");
+            puts("nic-test: third signed driver started and retired");
+        }
+    }
     delegation_tests(first, second);
     int scopes[]{first.scope(), second.scope()};
     pthread_t workers[2];

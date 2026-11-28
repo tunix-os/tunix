@@ -18,7 +18,10 @@
 #include <kernel/timer.hpp>
 
 namespace kernel::storage { struct Volume; }
-namespace kernel::ipc { struct PosixQueueNotification; }
+namespace kernel::ipc {
+struct PosixQueueNotification;
+struct SemaphoreUndo;
+}
 
 namespace kernel::user {
 struct Process;
@@ -204,7 +207,7 @@ struct Process {
     process::AddressSpace descriptor{process::AddressSpace::Kind::user};
     Space* space = nullptr;
     /// Immutable scheduling ceiling, inherited across fork and retained by exec.
-    thread::CpuMask allowed_cpus = 0;
+    x86::CpuBitmap allowed_cpus;
     thread::Mutex image_lock;
     SpinLock tasks_lock; // Membership, pending signals, wait status only.
     Task* tasks = nullptr;
@@ -236,6 +239,7 @@ struct Process {
     RealTimer real_timer;
     Files* files = nullptr;
     ipc::PosixQueueNotification* queue_notifications = nullptr;
+    ipc::SemaphoreUndo* semaphore_undo = nullptr; ///< Process-owned SEM_UNDO memberships.
     thread::Mutex timer_gate; ///< Process-local timer ID publication.
     ObjectIndex timers;
     uint64_t next_timer = 1; ///< Never recycled within this process lifetime.
@@ -379,6 +383,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                    bool from_fd = false, cap_profile::Generation* = nullptr);
 long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
+/// Boot only, before publishing device workers or service processes.
+bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
                            const device::DeviceLimits&,
                            service_instance::Charge&);
@@ -441,6 +447,9 @@ void robust_retire(Task&, Space&);
 long priority_mutex(Task&, uint64_t operation, uintptr_t address, uint64_t flags, uint64_t value,
                     uintptr_t timeout);
 void retire_priority_mutexes(Task&);
+#if TUNIX_PERF_TESTS
+bool prepare_futex_statistics(size_t cpus);
+#endif
 bool futex_statistics(tunix_futex_stats&);
 long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);

@@ -6,11 +6,12 @@ records current contracts, qualification methods and remaining limits. The
 [2026-10-17 AMD capacity results](historical_notes.md#amd-task-capacity-qualification)
 are historical evidence, not N100 capacity or a million-task performance claim.
 
-H1/FIFO default to 4,096 threads, 1,024 kernel process owners and 1,024 MiB of
-charged storage. H2 retains 128 threads/owners and 64 MiB. `TASK_THREAD_LIMIT`,
-`TASK_PROCESS_LIMIT` and `TASK_MEMORY_MIB` select budgets, not array sizes; current
-ranges permit up to 2^20 threads/owners and 64 GiB of charged bytes outside H2's
-smaller bound. The hardware CPU limit is independently 32.
+All scheduler policies default to 4,096 threads, 1,024 kernel process owners
+and 1,024 MiB of charged storage. `TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT` and
+`TASK_MEMORY_MIB` select the budgets. Multi-CPU H2 domains use the thread
+budget to size their solver scratch before publication. CPU-local policies
+use discovered CPUs; H2 still uses a single 64-bit CPU mask.
+
 
 ## Allocation, admission and lifetime
 
@@ -119,8 +120,7 @@ therefore fit 36 bits, attach/reweight denominators fit 52 bits, and relative
 weighted placement products fit 112 bits. Absolute epochs are bounded by 2^88,
 leaving signed-128 headroom for aggregate sums; a full uint64 nanosecond lifetime
 at the largest virtual rate consumes at most 2^80 ticks. Existing checked x86
-DIVQ operations and fractional service carry remain unchanged. H2 keeps 128-task
-admission and its separate accounting implementation.
+DIVQ operations and fractional service carry remain unchanged. H2 uses a separate accounting implementation.
 
 Managed kernel VA now occupies sixteen PML4 branches (8 TiB), one per allocation
 arena. Permanent PDPT ancestors are published before private roots exist; lower

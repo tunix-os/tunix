@@ -67,8 +67,6 @@ public:
         m_.work_->metadata_next = 0;
         for (auto& slot : m_.work_->page_index)
             slot = 0;
-        if (m_.concurrent_.group)
-            __builtin_memset(m_.work_->descriptor_seen, 0, sizeof(m_.work_->descriptor_seen));
         m_.work_->retired_count = m_.work_->retired_blocks = 0;
         m_.block_delta_ = m_.inode_delta_ = 0;
         m_.reserved_allocation_ = false;
@@ -166,8 +164,7 @@ long Mutator::session(Mutator& destination, Writer writer, MutationWorkspace& sc
 
 unsigned Mutator::shared_record(uint32_t block) const {
     const auto first = volume_.first_ + 1;
-    if (block >= first && block - first < (volume_.group_count_ * 32 + volume_.block_bytes_ - 1) /
-                                              volume_.block_bytes_)
+    if (block >= first && block - first < volume_.descriptor_blocks())
         return 32;
     if (block < volume_.first_ || block >= volume_.blocks_)
         return 0;
@@ -194,10 +191,6 @@ long Mutator::admission(uint64_t offset, size_t bytes) const {
                 return error;
             if (!active_)
                 continue;
-            auto& seen = work_->descriptor_seen[group / 64];
-            const auto bit = uint64_t(1) << (group % 64);
-            if (seen & bit)
-                continue;
             // A neighbouring descriptor may have staged the block before this
             // lease was acquired. Rebase this record before applying our delta.
             const auto record = descriptors + uint64_t(group) * 32;
@@ -205,11 +198,16 @@ long Mutator::admission(uint64_t offset, size_t bytes) const {
             if (index >= 0) {
                 auto& page = work_->pages[index];
                 const auto within = record % volume_.block_bytes_;
+                const auto local = within / 32;
+                auto& seen = page.descriptor_seen[local / 64];
+                const auto bit = uint64_t(1) << (local % 64);
+                if (seen & bit)
+                    continue;
                 if (!writer_.reader.read(writer_.reader.context, record, page.data + within, 32))
                     return -TU_EIO;
                 __builtin_memcpy(page.original + within, page.data + within, 32);
+                seen |= bit;
             }
-            seen |= bit;
         }
         return 0;
     }
@@ -283,8 +281,7 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
         return -TU_E2BIG;
     auto& page = work_->pages[work_->used];
     const auto descriptor_first = volume_.first_ + 1;
-    const auto descriptor_blocks =
-        (volume_.group_count_ * 32 + volume_.block_bytes_ - 1) / volume_.block_bytes_;
+    const auto descriptor_blocks = volume_.descriptor_blocks();
     if (block < descriptor_first || block - descriptor_first >= descriptor_blocks)
         if (auto error = admission(uint64_t(block) * volume_.block_bytes_, volume_.block_bytes_))
             return error;
@@ -301,6 +298,8 @@ long Mutator::stage(uint32_t block, uint8_t*& output, bool dirty, bool initializ
     page.dirty = dirty;
     page.fresh = initialize;
     page.logical = UINT64_MAX;
+    for (auto& word : page.descriptor_seen)
+        word = 0;
     unsigned slot = (block * 2654435761u) & 127;
     while (work_->page_index[slot])
         slot = (slot + 1) & 127;
@@ -317,11 +316,19 @@ long Mutator::patch(uint64_t offset, const void* input, size_t count) {
     const auto* source = static_cast<const uint8_t*>(input);
     while (count) {
         uint8_t* data;
-        if (auto error = stage(uint32_t(offset / volume_.block_bytes_), data, true))
+        const auto block = uint32_t(offset / volume_.block_bytes_);
+        if (auto error = stage(block, data, true))
             return error;
         const auto within = offset % volume_.block_bytes_;
         const auto amount =
             count < volume_.block_bytes_ - within ? count : volume_.block_bytes_ - within;
+        if (concurrent_.group && shared_record(block) == 32) {
+            // If stage() just sampled the block, the touched records already
+            // had their leases. Future admissions must preserve their edits.
+            auto& page = work_->pages[staged(block)];
+            for (auto record = within / 32; record <= (within + amount - 1) / 32; ++record)
+                page.descriptor_seen[record / 64] |= uint64_t(1) << (record % 64);
+        }
         for (size_t i = 0; i < amount; ++i)
             data[within + i] = source[i];
         offset += amount;
@@ -553,8 +560,10 @@ long Mutator::open(Writer writer, Workspace& geometry, MutationWorkspace& scratc
         return -TU_EINVAL;
     if (auto error = volume_.open(writer.reader, geometry))
         return error;
-    for (unsigned i = 0; i < volume_.group_count_; ++i)
-        geometry.reservations[i] = {};
+    if (!geometry.prepare_reservations(volume_.group_count_)) {
+        volume_ = {};
+        return -TU_ENOMEM;
+    }
     writer_ = writer;
     work_ = &scratch;
     volume_.reader_ = {this, writer.reader.sectors, writer.reader.sector_bytes,
@@ -687,7 +696,7 @@ long Mutator::allocate_run(uint32_t preferred, uint32_t& output, unsigned& reque
             return error;
         auto& windows = volume_.work_->reservations[group];
         auto* own = owner && window_size ? &windows.slots[owner % 8] : nullptr;
-        uint32_t hint = allocation_hint_[group] < limit ? allocation_hint_[group] : 0;
+        uint32_t hint = windows.hint < limit ? windows.hint : 0;
         if (own && own->inode == owner && own->next < own->end && own->end <= limit)
             hint = own->next;
         auto protected_bit = [&](uint32_t bit) {
@@ -765,7 +774,7 @@ long Mutator::allocate_run(uint32_t preferred, uint32_t& output, unsigned& reque
                 }
                 allocation_group_ = group;
                 allocation_preferred_ = preferred;
-                allocation_hint_[group] = bit + count < limit ? bit + count : 0;
+                windows.hint = bit + count < limit ? bit + count : 0;
                 requested = count;
                 output = uint32_t(start + bit);
                 return 0;
@@ -811,7 +820,7 @@ long Mutator::free_block(uint32_t block) {
         work_->retired[work_->retired_count++] = {block, 1};
     ++work_->retired_blocks;
     allocation_preferred_ = UINT32_MAX;
-    allocation_hint_[group] = bit;
+    volume_.work_->reservations[group].hint = bit;
     return counts(group, 1, 0);
 }
 
@@ -1325,7 +1334,7 @@ long Mutator::add_entry(Inode& directory, const char* name, const Inode& node) {
                 return error;
             return indexed_add(directory, name, node);
         }
-        if (directory.size >= directory_limit)
+        if (directory.size >= volume_.max_directory_size())
             return -TU_ENOSPC;
         slot = directory.size;
         span = volume_.block_bytes_;
@@ -1388,8 +1397,10 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
     if (type == TU_S_IFLNK) {
         if (!target)
             return -TU_EINVAL;
+        // Linux ext2 requires the target and its terminating NUL to fit one
+        // filesystem block, regardless of the VFS pathname input limit.
         while (target[length])
-            if (++length >= TU_PATH_MAX)
+            if (++length >= volume_.block_bytes_)
                 return -TU_ENAMETOOLONG;
         if (!length)
             return -TU_ENOENT;
@@ -1426,22 +1437,17 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
         ++directory.links;
     } else if (type == TU_S_IFLNK) {
         node.size = length;
-        node.fast_link = length <= 60;
+        node.fast_link = length < sizeof(node.inline_link);
         if (node.fast_link)
             for (size_t i = 0; i < length; ++i)
                 node.inline_link[i] = target[i];
-        else
-            for (size_t done = 0; done < length;) {
-                uint32_t block;
-                if (auto error = ensure(node, done / volume_.block_bytes_, block, true))
-                    return error;
-                const auto amount =
-                    length - done < volume_.block_bytes_ ? length - done : volume_.block_bytes_;
-                if (auto error =
-                        patch(uint64_t(block) * volume_.block_bytes_, target + done, amount))
-                    return error;
-                done += amount;
-            }
+        else {
+            uint32_t block;
+            if (auto error = ensure(node, 0, block, true))
+                return error;
+            if (auto error = patch(uint64_t(block) * volume_.block_bytes_, target, length))
+                return error;
+        }
     }
     if (type != TU_S_IFLNK) {
         if (parent.defaults.count) {

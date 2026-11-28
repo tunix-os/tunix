@@ -1,3 +1,4 @@
+#include <kernel/cpu_bitmap.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/xstate.hpp>
 #include <kernel/clock.hpp>
@@ -30,8 +31,9 @@ struct Probe {
 };
 
 static_assert(offsetof(Probe, features) == 40 && offsetof(Probe, mmx) == 64);
-constinit Probe probes[x86::max_cpus * 2]{};
-Thread* workers[x86::max_cpus * 2];
+OwnedArray<Probe> probes;
+OwnedArray<Thread*> workers;
+OwnedArray<x86::CpuBitmap> destinations;
 extern "C" bool x86_simd_probe(Probe*);
 
 void store16(uint8_t* p, uint16_t n) {
@@ -126,9 +128,13 @@ void run(void* pointer) {
 
 bool extended_state_self_test(bool migrate) {
     const auto cpus = smp::online_count();
-    for (auto& p : probes) {
-        p.counters[0] = 0;
-        p.counters[1] = 0;
+    if (!probes.allocate(size_t(cpus) * 2) || !workers.allocate(size_t(cpus) * 2) ||
+        !destinations.allocate(cpus))
+        return false;
+    for (unsigned cpu = 0; cpu < cpus; ++cpu) {
+        if (!destinations[cpu].configure(cpus))
+            return false;
+        destinations[cpu].set(cpu);
     }
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         if (!smp::call(
@@ -141,7 +147,7 @@ bool extended_state_self_test(bool migrate) {
                         [](x86::InterruptFrame&) {
                             const auto next =
                                 (x86::current_cpu().id.value + 1) % smp::online_count();
-                            if (!set_affinity(*current(), 1ull << next))
+                            if (!set_affinity(*current(), destinations[next]))
                                 debug::panic("xstate", "migration request failed");
                         },
                         x86::HandlerState::simd);
@@ -239,6 +245,9 @@ bool extended_state_self_test(bool migrate) {
         info, "xstate",
         "CPUs=%u migration=%u non-yielding x87/MMX/SIMD, nested IRQ, TLS and compiled FP tests passed",
         uint64_t(cpus), uint64_t(migrate));
+    destinations.reset();
+    workers.reset();
+    probes.reset();
     return true;
 }
 }

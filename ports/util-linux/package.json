@@ -36,6 +36,9 @@
     "--disable-makeinstall-chown",
     "--disable-makeinstall-setuid",
     "--disable-bash-completion",
+    "--disable-widechar",
+    "--without-ncursesw",
+    "--with-ncurses",
     "--enable-fdisks"
   ],
   "install_commands": [

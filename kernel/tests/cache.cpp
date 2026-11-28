@@ -146,7 +146,7 @@ void self_test() {
         require(thread::join(*b) == thread::WaitResult::ready && thread::reap(*b));
         select(saved);
         uint64_t outer_calls = 0, inner_calls = 0, inner_wall = 0;
-        for (unsigned cpu = 0; cpu < storage_profile::cpus; ++cpu) {
+        for (unsigned cpu = 0; cpu < storage_profile::data.cpu_count; ++cpu) {
             const auto& outer =
                 storage_profile::data.rows[cpu][8][unsigned(storage_profile::Phase::ext2_group)];
             const auto& inner =
@@ -690,14 +690,14 @@ void self_test() {
     // this fixture pauses there to exercise the otherwise tiny generation race.
     backing.entered.reset();
     backing.resume.reset();
-    object.enter_read_ahead = [](void* p, uint64_t, uint64_t, unsigned, unsigned& token) -> long {
+    object.enter_read_ahead = [](void* p, uint64_t, uint64_t, unsigned, uint64_t& token) -> long {
         auto& b = *static_cast<Backing*>(p);
         b.entered.signal();
         require(b.resume.wait() == thread::WaitResult::ready);
-        token = 42;
+        token = UINT64_C(0x123456789abcdef0);
         return 0;
     };
-    object.leave_read_ahead = [](void*, unsigned token) { require(token == 42); };
+    object.leave_read_ahead = [](void*, uint64_t token) { require(token == UINT64_C(0x123456789abcdef0)); };
     require(prefetch(object, 30, 2));
     auto* selected_reader = thread::create([](void*) { require(readahead_step()); }, nullptr);
     require(selected_reader && backing.entered.wait() == thread::WaitResult::ready);
@@ -706,10 +706,10 @@ void self_test() {
     require(thread::join(*selected_reader) == thread::WaitResult::ready &&
             thread::reap(*selected_reader));
     require(backing.reads == prefetched && object.references == retained_refs);
-    object.enter_read_ahead = [](void*, uint64_t, uint64_t, unsigned, unsigned&) -> long {
+    object.enter_read_ahead = [](void*, uint64_t, uint64_t, unsigned, uint64_t&) -> long {
         return -TU_EAGAIN;
     };
-    object.leave_read_ahead = [](void*, unsigned) { require(false); };
+    object.leave_read_ahead = [](void*, uint64_t) { require(false); };
     require(prefetch(object, 32, 2) && readahead_step());
     require(backing.reads == prefetched && object.references == retained_refs);
     object.enter_read_ahead = nullptr;

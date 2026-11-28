@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/owned_array.hpp>
 #include <kernel/usb/xhci_capability.hpp>
 
 namespace kernel::usb::xhci {
@@ -11,10 +12,10 @@ struct PortProtocol {
 };
 
 struct Protocols {
-    PortProtocol ports[255]{};
+    OwnedArray<PortProtocol> ports; // One entry per advertised root port.
 };
 
 // Read-only, bounded extended-capability chain walk. Duplicate port ownership,
-// overlapping/truncated records and incomplete coverage refuse publication.
+// overlapping/truncated records refuse publication. Unassigned ports stay unavailable.
 bool protocols(device::ControllerReader, const Capability&, Protocols&);
 }

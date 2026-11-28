@@ -4,6 +4,8 @@
 #include <tunix/terminal_direct.h>
 #include <poll.h>
 #include <pty.h>
+#include <fcntl.h>
+#include <stdlib.h>
 
 #if TUNIX_SELF_TESTS
 namespace {
@@ -44,6 +46,12 @@ extern "C" void terminal_service_tests(pid_t* service) {
 
     int old_master, old_slave;
     check(!openpty(&old_master, &old_slave, nullptr, nullptr, nullptr), "PTY before provider loss");
+    // Keep multiple status slabs occupied across provider death and replacement.
+    int retired_masters[270];
+    for (auto& fd : retired_masters) {
+        fd = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        check(fd >= 0, "populate PTY slabs before provider loss");
+    }
     int started[2];
     check(!pipe(started), "blocked reader pipe");
     const auto reader = fork();
@@ -109,6 +117,19 @@ extern "C" void terminal_service_tests(pid_t* service) {
     check(read(old_master, &stale, 1) == -1 && errno == EIO && read(old_slave, &stale, 1) == 0 &&
               write(old_slave, "x", 1) == -1 && errno == EIO,
           "old PTY never retargets replacement provider");
+    int fresh_master, fresh_slave;
+    check(!openpty(&fresh_master, &fresh_slave, nullptr, nullptr, nullptr) &&
+          write(fresh_slave, "f", 1) == 1 && read(fresh_master, &stale, 1) == 1 && stale == 'f',
+          "fresh provider admits an independent status slab");
+    for (auto fd : retired_masters) {
+        pollfd event{fd, POLLIN, 0};
+        check(poll(&event, 1, 0) == 1 && (event.revents & POLLHUP) &&
+              read(fd, &stale, 1) == -1 && errno == EIO,
+              "every retained old PTY stays closed across replacement");
+        close(fd);
+    }
+    close(fresh_slave);
+    close(fresh_master);
     close(old_master);
     close(old_slave);
     const char passed[] = "userspace: terminal service authority/hangup/restart passed\n";

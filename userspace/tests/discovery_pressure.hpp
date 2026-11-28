@@ -15,20 +15,19 @@ public:
             close(control[1]);
             close(ready[0]);
             check(!setuid(uid), "ordinary discovery principal");
-            int scopes[4];
+            // Keep more ordinary descriptors live than the old system-wide
+            // quotas while signed providers start and replace their scopes.
+            int scopes[40];
             for (int& fd : scopes) {
                 fd = tunix_service_scope(O_CLOEXEC);
                 check(fd >= 0, "ordinary scope charge");
             }
-            for (unsigned i = 0; i < 16; ++i) {
+            for (unsigned i = 0; i < 72; ++i) {
                 char name[16];
                 snprintf(name, sizeof(name), "listener%u", i);
                 check(tunix_service_listen(scopes[0], name, SOCK_SEQPACKET, 1) >= 0,
                       "ordinary listener charge");
             }
-            check(tunix_service_scope(O_CLOEXEC) < 0 && errno == ENFILE &&
-                      tunix_service_listen(scopes[1], "full", SOCK_SEQPACKET, 1) < 0 &&
-                      errno == ENFILE, "ordinary discovery budgets exhausted");
             char byte;
             check(write(ready[1], "r", 1) == 1 && read(control[0], &byte, 1) == 1,
                   "hold discovery objects through replacement");
@@ -38,7 +37,7 @@ public:
         close(ready[1]);
         stop_ = control[1];
         char byte;
-        check(read(ready[0], &byte, 1) == 1, "discovery quotas filled");
+        check(read(ready[0], &byte, 1) == 1, "large ordinary directory ready");
         close(ready[0]);
     }
     ~DiscoveryPressure() {

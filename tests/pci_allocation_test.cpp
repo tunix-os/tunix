@@ -71,5 +71,17 @@ int main() {
     nodes[2].bridge = true;
     nodes[2].parent = 0;
     assert(!plan_allocation(0, 0, 1, 15, nodes, 3, apertures, 3, nullptr, 0, out));
+    AllocationNode dense[80]{};
+    AllocationAperture many_windows[65]{}, many_exclusions[257]{};
+    for (unsigned i = 0; i < 80; ++i) {
+        dense[i].device = i / 8;
+        dense[i].function = i % 8;
+    }
+    for (auto& window : many_windows)
+        window = apertures[0];
+    for (auto& excluded : many_exclusions)
+        excluded = exclusions[0];
+    assert(plan_allocation(0, 0, 1, 15, dense, 80, many_windows, 65, many_exclusions, 257, out));
+    assert(out.count == 80);
     puts("PCI allocation alignment, containment, exclusions, width and topology passed");
 }

@@ -10,6 +10,15 @@ authorized caller explicitly reapplies policy.
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
 | `kern.fast_clock` | 1; 0–1 | Next libc clock read; never overrides common-TSC qualification |
+| `net.core.somaxconn` | 4096; 0–2147483647 pending connections | Clamp at scoped listener creation or pathname Unix/TCP `listen()`, with a minimum effective backlog of one |
+| `net.broker_rpc_pending` | Read-only requests | Copied network RPCs awaiting a reply or kernel retirement across providers |
+| `vm.service_mapping_system_limit` | 0 (1/16 of managed RAM); pages | Admission of protected service aliases and fork-inert copies system-wide |
+| `vm.service_mapping_space_limit` | 0 (1/64 of managed RAM); pages | New service aliases per address space. Lower values leave existing aliases and their charges intact |
+| `vm.service_mapping_pages_used` | Read-only pages | Total prepaid and retained inert backing obligation across address spaces |
+| `kernel.pty.max` | 4096; 0–2147483647 pairs | New PTY pairs in the boot devpts backing. Existing pairs retain their credits |
+| `kernel.pty.nr` | Read-only pairs | Retained PTY pairs, including unlinked and quarantined pairs |
+| `user.max_mnt_namespaces` | RAM-derived; 0–2147483647 namespaces | New mount namespaces per creator effective UID. Existing namespaces retain their charges until final release |
+| `fs.mount-max` | 100000; 1–2147483647 mounts | New mounts per namespace, including each recipient of a propagation event |
 | `vm.file_cache_pages` | 0 (automatic); optional cap of at least 32 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
 | `vm.page_batch_pages` | 32; 1–64 pages | Replacement-index reservation chunks and contiguous retirement/reclaim ranges; sampled per operation. Setting 1 retains grouped publication, ownership and read-fill admission |
 | `vm.cache_max_pages` | 0 (automatic); optional cap of at least 128 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
@@ -76,8 +85,8 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
-| `net.nic.rx_credits` | 0; 0–4096 buffers | Zero adapts to burst pressure per queue. Positive values request a fixed posting target, clamped to the negotiated queue depth |
-| `net.nic.tx_credits` | 0; 0–4096 buffers | Automatic starts at four and grows when pending output exhausts funded credits. Positive values select a fixed posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
+| `net.nic.rx_credits` | 0; 0–32768 buffers | Zero adapts to burst pressure per queue. Positive values request a fixed posting target, clamped to the negotiated queue depth |
+| `net.nic.tx_credits` | 0; 0–32768 buffers | Automatic starts at four or the negotiated depth, whichever is smaller, and grows when pending output exhausts funded credits. Positive values select a fixed posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
 | `net.work.cross_items` | 96; 1–4096 items | Total cross-owner callbacks per turn, shared across all sources/classes |
 | `net.work.cross_us` | 1000; 1–100000 us | Cross-owner time target, checked at timer checkpoints; no callback preemption |
@@ -237,7 +246,7 @@ reads back the requested policy; each queue applies it within its geometry.
 
 Queue depth is negotiated at enrollment. The driver recommends one page of
 records (64 entries) per direction, or 256 RX entries on the N100 Realtek.
-`NIC_QUEUE_ENTRIES=N` selects an explicit power of two from 16 through 4096
+`NIC_QUEUE_ENTRIES=N` selects an explicit power of two from 2 through 32,768
 at build time; zero uses each driver's recommendation.
 
 TCP ingress profiling counts accepted-owner data segments (`net.profile_tcp_data`),

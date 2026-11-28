@@ -52,7 +52,7 @@ bool command(Controller& c, Trb request, Trb& completion) {
             }
             if (type == 32) {
                 const unsigned slot = event.control >> 24;
-                if (!slot || slot > max_slots)
+                if (!slot || slot > c.devices.size)
                     return false;
                 const auto& d = c.devices[slot - 1];
                 const unsigned endpoint = (event.control >> 16) & 31;
@@ -97,9 +97,13 @@ bool command(Controller& c, Trb request, Trb& completion) {
     return false;
 }
 
-bool control(Controller& c, Controller::Device& device, Setup setup, size_t& actual) {
+bool control(Controller& c, Controller::Device& device, Setup setup, size_t& actual, bool* stalled) {
+    if (stalled)
+        *stalled = false;
     actual = 0;
-    if (setup.length > 4096 || !device.slot)
+    const bool large_configuration = setup.type == 128 && setup.request == 6 &&
+                                     (setup.value >> 8) == 2 && setup.length > 4096;
+    if ((!large_configuration && setup.length > 4096) || !device.slot)
         return false;
     const bool in = setup.type & 128;
     const uint64_t packet = setup.type | (uint64_t(setup.request) << 8) |
@@ -110,7 +114,7 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
     Trb trbs[3]{{packet, 8, (2u << 10) | (1u << 6) | (setup.length ? (in ? 3u : 2u) << 16 : 0)}};
     unsigned count = 1;
     if (setup.length)
-        trbs[count++] = {iova(device.page + 3), setup.length,
+        trbs[count++] = {iova(large_configuration ? c.payload_page : device.page + 3), setup.length,
                          (3u << 10) | (in ? 1u << 16 : 0) | (1u << 5) | (1u << 2)};
     trbs[count++] = {0, 0, (4u << 10) | (1u << 5) | ((!setup.length || !in) ? 1u << 16 : 0)};
     uint64_t terminal;
@@ -135,6 +139,20 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
             if (retire_disconnected_transfer(c, device, event, device.ep0, 1))
                 return false; // Caller sees retiring; pending DMA remains pinned.
             const auto code = event.status >> 24;
+            // A single-LUN BOT device may STALL GET_MAX_LUN. Fence the entire
+            // control submission before the caller reuses EP0 or its DMA page.
+            if (stalled && type == 32 && code == 6 && (event.control >> 24) == device.slot &&
+                ((event.control >> 16) & 31) == 1 && !(event.control & 4) &&
+                device.ep0.owns(event.parameter)) {
+                const uint32_t target = (uint32_t(device.slot) << 24) | (1u << 16);
+                Trb done;
+                if (!command(c, {0, 0, target | (14u << 10)}, done) ||
+                    !command(c, {device.ep0.next_dequeue(), 0, target | (16u << 10)}, done) ||
+                    !device.ep0.complete(terminal))
+                    return false;
+                *stalled = true;
+                return true;
+            }
             if (type != 32 || (event.control >> 24) != device.slot ||
                 ((event.control >> 16) & 31) != 1 || (event.control & 4) ||
                 !device.ep0.owns(event.parameter) || (code != 1 && code != 13)) {

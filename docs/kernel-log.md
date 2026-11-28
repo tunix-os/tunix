@@ -23,7 +23,7 @@ before user access; no ring or descriptor-table lock survives copyout/wait.
 A worker coalesces readiness notifications. Appending a record never walks poll
 subscribers or takes their locks. Readers may overrun: report overwritten records
 and contention losses explicitly, including after snapshot creation. Opening a
-view does not pin ring slots or stop writers. Reader/view counts are bounded.
+view does not pin ring slots or stop writers. Each open funds its own cursors under normal descriptor admission.
 
 Native dmesg gathers a bounded snapshot and sorts timestamped records with stable
 CPU/sequence tie breaks. Unknown-time early records retain ring order. Follow uses
@@ -35,9 +35,8 @@ terminal control instructions. There is no destructive clear/write-log API.
 ## Bounds and operation
 
 `include/tunix/kernel_log.h` defines the fixed record and `tunix_log_open`.
-Each of 32 possible CPUs has 128 slots, plus a 128-slot early ring. A record
-holds up to 32 component bytes and 384 message bytes. There are at most 32 open
-views system-wide. Readers get one complete record per read; short buffers fail
+Each online CPU has 128 slots, plus a 128-slot early ring. A record
+holds up to 32 component bytes and 384 message bytes. Readers get one complete record per read; short buffers fail
 with EMSGSIZE, and nonblocking empty follow reads fail with EAGAIN. A snapshot's
 ends are captured independently, not as one global atomic instant. Duplicated
 or inherited descriptors share consumption; new opens have independent cursors.
@@ -58,7 +57,7 @@ contended loss accounting uses an atomic saturating update. Per-ring sequence
 numbers never wrap. Timestamps use qualified common-TSC nanoseconds; otherwise
 they remain explicitly unknown.
 
-`dmesg` sorts a snapshot in a bounded 8192-record buffer. `dmesg -w` (also
+`dmesg` grows its sorting buffer to hold the snapshot. `dmesg -w` (also
 `--follow`) uses at most 256 records and a 10-ms reorder interval. Capacity flushes
 may shorten that interval. Loss/unknown-time records sort before timestamped
 records; timestamp ties use ring/sequence/arrival order. Later batches below the

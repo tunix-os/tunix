@@ -1,3 +1,4 @@
+#include <kernel/owned_array.hpp>
 #include <kernel/performance.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/thread.hpp>
@@ -17,7 +18,7 @@ struct alignas(64) Result {
     uint64_t cycles = 0;
 };
 
-Result clocks[x86::max_cpus];
+
 thread::Completion start;
 bool success;
 
@@ -69,14 +70,16 @@ void vm_cost() {
     auto* space = user::create_space();
     const auto cpus = smp::online_count();
     const auto base =
-        space ? user::map_anonymous(*space, 0, cpus * 4096, user::read | user::write) : 0;
+        space ? user::map_anonymous(*space, 0, size_t(cpus) * 4096, user::read | user::write) : 0;
     if (!base)
         debug::panic("perf", "VM sample allocation failed");
     thread::Completion gate;
-    VmSample samples[x86::max_cpus]{};
-    thread::Thread* tasks[x86::max_cpus]{};
+    OwnedArray<VmSample> samples;
+    OwnedArray<thread::Thread*> tasks;
+    if (!samples.allocate(cpus) || !tasks.allocate(cpus))
+        debug::panic("perf", "VM sample storage unavailable");
     for (unsigned cpu = 0; cpu < cpus; ++cpu) {
-        samples[cpu] = {space, base + cpu * 4096, &gate};
+        samples[cpu] = {space, base + size_t(cpu) * 4096, &gate};
         tasks[cpu] = thread::create(
             [](void* pointer) {
                 auto& sample = *static_cast<VmSample*>(pointer);
@@ -115,20 +118,22 @@ void run(void*) {
     auto fast = irq_cost(false);
     auto simd = irq_cost(true);
     KLOG(info, "perf", "IRQ average TSC ticks: GPR=%u full-state=%u", fast, simd);
-    thread::Thread* tasks[x86::max_cpus]{};
+    OwnedArray<thread::Thread*> tasks;
+    OwnedArray<Result> clocks;
+    if (!tasks.allocate(smp::online_count()) || !clocks.allocate(smp::online_count()))
+        debug::panic("perf", "clock sample storage unavailable");
     for (unsigned cpu = 0; cpu < smp::online_count(); ++cpu) {
         tasks[cpu] = thread::create(
-            [](void*) {
+            [](void* output) {
                 if (start.wait() != thread::WaitResult::ready)
                     debug::panic("perf", "clock rendezvous failed");
                 preempt::Guard pin;
-                const auto cpu = x86::current_cpu().id.value;
                 const auto begin = clock::tsc();
                 for (unsigned i = 0; i < 10000; ++i)
                     (void)clock::now();
-                clocks[cpu].cycles = clock::tsc() - begin;
+                static_cast<Result*>(output)->cycles = clock::tsc() - begin;
             },
-            nullptr, {cpu});
+            &clocks[cpu], {cpu});
         if (!tasks[cpu])
             debug::panic("perf", "clock task allocation failed");
     }

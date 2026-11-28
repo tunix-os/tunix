@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <kernel/iommu_scope.hpp>
 #include <kernel/device_event.hpp>
 #include <kernel/iommu_queue.hpp>
@@ -26,12 +27,18 @@ void put(uint8_t* p, uint64_t v, unsigned size) {
 }
 
 void reset() {
-    firmware = {};
+    firmware.reset();
+    for (auto* table : {&firmware.dmar, &firmware.ivrs}) {
+        table->bytes = static_cast<uint8_t*>(memory::allocate_zeroed(1, 512));
+        table->records = static_cast<acpi::IoTable::Record*>(memory::allocate_zeroed(8, sizeof(acpi::IoTable::Record)));
+        assert(table->bytes && table->records);
+    }
     inventory = {};
+    assert(inventory.functions.ensure(3));
     inventory.count = 2;
     inventory.functions[0].address = {0, 1, 0, 0};
     inventory.functions[0].header = 1;
-    inventory.functions[0].parent = UINT16_MAX;
+    inventory.functions[0].parent = SIZE_MAX;
     inventory.functions[0].secondary = 2;
     inventory.functions[0].subordinate = 2;
     inventory.functions[0].capabilities[pci::pcie] = 0x40;
@@ -67,7 +74,30 @@ void ivrs() {
 }
 
 int main() {
+    reset();
     iommu::Scope result;
+    ivrs();
+    auto* header = firmware.ivrs.bytes + 48;
+    put(header + 4, 0x532b, 2);
+    put(header + 6, 0x70, 2);
+    put(header + 8, 0x230008000ull, 8);
+    put(header + 16, 9, 2);
+    pci::Config relocated{nullptr, [](void*, pci::Address addr, uint16_t at, unsigned width,
+                                       uint32_t& value) {
+        if (addr != pci::Address{9, 0x53, 5, 3} || width != 4)
+            return false;
+        switch (at) {
+        case 8: value = 0x08060001; return true;
+        case 0x70: value = 0x0f; return true;
+        case 0x74: value = 0x30008001; return true;
+        case 0x78: value = 2; return true;
+        default: return false;
+        }
+    }, 4096};
+    assert(iommu::identify_amd_unit(firmware.ivrs, 0, relocated, result));
+    assert(result.registers == 0x230008000ull && result.segment == 9 && result.unit_id == 0x532b);
+    header[12] ^= 1;
+    assert(!iommu::identify_amd_unit(firmware.ivrs, 0, relocated, result));
     reset();
     assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::absent);
     dmar();
@@ -182,6 +212,20 @@ int main() {
     e[1] = 10; // Unsupported multihop IOAPIC path cannot become local absence.
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::topology);
 
+    e[5] = 1;
+    e[6] = e[7] = 0;
+    e[8] = 31;
+    e[9] = 2;
+    table.records[0].length = 26;
+    result.registers = 0xfed90000;
+    uint8_t io_flags;
+    assert(iommu::inspect_ioapic(firmware, result, 0, source, io_flags, &inventory) ==
+           iommu::ScopeError::none);
+    assert(source == 0x2fa);
+    inventory.functions[0].header = 0;
+    assert(iommu::inspect_ioapic(firmware, result, 0, source, io_flags, &inventory) ==
+           iommu::ScopeError::topology);
+
     // AMD special-device entries name the IOAPIC requester explicitly. A
     // consistent legacy/extended pair is one owner; duplicates are ambiguous.
     reset();
@@ -194,6 +238,8 @@ int main() {
     special[4] = 3;
     put(special + 5, 0x14, 2);
     special[7] = 1;
+    assert(iommu::check_amd_endpoint(amd, result, 0x14) == iommu::ScopeError::ambiguous);
+    assert(iommu::check_amd_endpoint(amd, result, 0x15) == iommu::ScopeError::none);
     source = 0xdead;
     assert(iommu::resolve_ioapic(firmware, result, 0, source) == iommu::ScopeError::absent);
     assert(source == 0xdead);
@@ -255,18 +301,20 @@ int main() {
     assert(result.requester == 0x200 && result.registers == 0xfed90000);
     assert(iommu::resolve(firmware, inventory, config, 1, result) == iommu::ScopeError::reserved);
     assert(iommu::inspect_intel_route(firmware, inventory, config, 1, result,
-                                    nullptr, 0, ranges_count) == iommu::ScopeError::unsupported);
+                                    nullptr, 0, ranges_count) == iommu::ScopeError::reserved);
     assert(ranges_count == 0 && !result.registers);
     inventory.count = 3;
     inventory.functions[2] = inventory.functions[1];
     inventory.functions[2].address.device = 2;
     assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
                                     ranges, 2, ranges_count) == iommu::ScopeError::none);
+    assert(iommu::resolve_unreserved(firmware, inventory, config, 2, result) == iommu::ScopeError::reserved);
     assert(ranges_count == 1); // Same conventional-bus requester alias.
     bridge_type = 4 << 4; // Native PCIe path: no requester alias.
     assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
                                     ranges, 2, ranges_count) == iommu::ScopeError::none);
     assert(ranges_count == 0);
+    assert(iommu::resolve_unreserved(firmware, inventory, config, 2, result) == iommu::ScopeError::none);
     rmrr[30] = 5; // A missing scoped requester blocks inspection.
     assert(iommu::inspect_intel_route(firmware, inventory, config, 2, result,
                                     ranges, 2, ranges_count) == iommu::ScopeError::topology);

@@ -4,10 +4,10 @@
 
 namespace kernel::ahci {
 /**
- * Reviewed, isolated additional Q35 controller only. Firmware boot controller
+ * Reviewed, isolated additional Q35 controllers. Firmware boot controller
  * stays blocked. All storage objects and hardware-visible backing are boot-owned.
  */
-bool claim(size_t function, uint64_t registers);
+bool claim(size_t function, uint64_t registers, size_t register_bytes);
 bool enroll(iommu::Engine*, size_t, const iommu::TakeoverPlan&, pci::Config);
 bool start();
 bool owns_engine(const iommu::Engine&);

@@ -16,7 +16,7 @@ Interface IDs identify wire contracts, not authority.
 
 `TU_INTERFACE_NETWORK` enrolls an existing Internet socket description. The
 kernel publishes its kind, rights, flags and addresses in a read-only control
-record. A process/provider group shares one request/response lane per logical
+record. A mapping cohort shares one request/response lane per logical
 socket owner. The client writes requests; the provider writes responses.
 Neither side can change the other's page or replace the control metadata.
 The shared protocol is defined in `include/tunix/network_direct.hpp`.
@@ -94,27 +94,27 @@ batch with a waiting client needs the completion-wake syscall.
 
 ## Lifetime and authority
 
-The kernel retains at most 32 application/provider groups and 2048 live network
-memberships, with member records allocated in 32-entry segments. Each group has
-up to 512 append-only control records and 1/2/4/8/16 owner lanes, fixed by the signed
-provider's startup declaration. It consumes three VM regions per peer: 32 KiB of
-read-only control storage plus separate request and response arrays of one page
-per lane. Only the kernel publishes the record and lane addresses. Owners admit
-up to 512 direct memberships in dynamically allocated 32-entry ledger segments.
+The kernel and provider allocate membership records as sockets enroll. Each
+application/provider pair can have several mapping cohorts. A cohort contains
+512 append-only control records and 1/2/4/8/16 owner lanes, fixed by the signed
+provider's startup declaration. It consumes three VM regions per peer: 32 KiB
+of read-only controls plus separate request and response arrays of one page per
+lane. The kernel publishes all addresses. A full cohort continues serving its
+members while subsequent enrollments use fresh addresses, subject to retained
+VM mapping budgets.
 
 Closing or attenuating one socket closes its control record and coordinates its
 individual service detach. The record never reopens or names another socket;
 other memberships retain their rights. The last membership retires all group
 mappings with the common prepaid inert-backing protocol. An uncertain detach
-also refuses new membership in that group. Exhausted control records or retained
-regions select copied I/O rather than reuse an exposed address.
+also closes that cohort to new members. VM admission failures select copied I/O.
 
 Warm direct I/O and retirement allocate nothing. A published unknown operation
 retains its lane's busy credit: other members of that lane fall back before
 publication. Releasing one membership does not reset this shared credit. Once
-all group memberships retire, a fresh group has fresh lanes. No request is
-replayed to recover capacity. Lifecycle RPC uses a prepaid message envelope;
-broker capacity is separately bounded.
+all cohort memberships retire, the kernel retires its mappings. Later cohorts
+start with fresh lanes. No request is replayed to recover capacity. Lifecycle
+RPC uses a prepaid message envelope and calling-task request records.
 
 FD close/replacement, attenuation, exec and process retirement use the common
 revocation registry. Socket F_SETFL updates the read-only flags on every live
@@ -129,7 +129,7 @@ A caller cannot restore authority by rewriting a shared page or retaining a poin
 Provider loss closes only that incarnation's controls. Old descriptions never
 retarget a replacement. Runtime shutdown joins workers and explicitly unbinds the
 provider before destroying owner ledgers; unbinding permanently rejects that
-incarnation's later enrollment. Its provider slot remains claimed until actual
+incarnation's later enrollment. Its provider record remains claimed until actual
 role retirement, preventing slot reuse from resurrecting an old provider. Kernel readiness follows direct changes through
 ordered owner publications coalesced per batch, preserving poll/select and copied/direct interoperability.
 

@@ -2,6 +2,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace kernel::pci {
+struct Address;
+}
+
 namespace kernel::acpi {
 // Kernel callers only, ordinary thread context. The copied namespace inventory
 // remains separate from this boot-owned interpreter. No userspace AML API.
@@ -22,6 +26,9 @@ bool finalize_runtime_events();
 // it makes no claim that firmware devices or DMA are quiescent.
 bool pause_runtime_delivery();
 bool resume_runtime_delivery();
+/// During a reviewed boot handoff with AML drained, take one PCI function.
+/// Existing AML handles lose access and future opens are refused.
+bool handoff_pci_configuration(pci::Address, uint64_t owner, bool& from_firmware);
 bool close_evaluation_admission();
 void open_evaluation_admission();
 void defer_runtime_log(const char* message);

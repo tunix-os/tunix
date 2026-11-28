@@ -197,21 +197,22 @@ void dispatch_commitment() {
 }
 
 void full_admission() {
-    static_assert(task_bits(128) == ~TaskMask(0));
-    assert(task_first(task_bit(63)) == 63 && task_first(task_bit(64)) == 64 &&
-           task_first(task_bit(127)) == 127);
+    constexpr unsigned capacity = 257;
     auto p = std::make_unique<SharedPolicy>();
+    SharedRates::Workspace scratch;
+    assert(scratch.prepare(32, capacity));
+    p->provide(scratch);
     assert(p->configure(UINT32_MAX));
-    SharedTask tasks[128], overflow;
-    for (unsigned i = 0; i < 128; ++i)
+    SharedTask tasks[capacity], overflow;
+    for (unsigned i = 0; i < capacity; ++i)
         assert(tasks[i].initialize(i + 1, 1024, 5000000) && p->admit(tasks[i], 0, UINT32_MAX));
-    assert(overflow.initialize(129, 1024, 5000000) && !p->admit(overflow, 0, UINT32_MAX));
-    TaskMask selected = 0;
+    assert(overflow.initialize(capacity + 1, 1024, 5000000) && !p->admit(overflow, 0, UINT32_MAX));
+    bool selected[capacity]{};
     for (unsigned cpu = 0; cpu < 32; ++cpu) {
         SharedTask* t;
         assert(p->begin(cpu, 0, 50000, t) && t);
-        assert(!(selected & task_bit(t->identity() - 1)));
-        selected |= task_bit(t->identity() - 1);
+        assert(!selected[t->identity() - 1]);
+        selected[t->identity() - 1] = true;
     }
     for (unsigned cpu = 0; cpu < 32; ++cpu)
         assert(p->stop(cpu, 100000, SharedStop::ready));

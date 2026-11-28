@@ -1,4 +1,5 @@
 #include <kernel/partition_media.hpp>
+#include <kernel/stable_index.hpp>
 #include <kernel/partition_view.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
@@ -16,7 +17,7 @@ struct Slot {
     Medium* medium = nullptr;
 };
 
-constinit Slot slots[block::max_devices];
+constinit StableIndex<Slot> slots;
 
 template <class T> T* make() {
     void* p = memory::allocate(sizeof(T), alignof(T));
@@ -37,16 +38,13 @@ struct Medium {
     cache::Object* backing = nullptr;
     uint64_t epoch = 0, observation = 0;
     Catalog catalog{};
-    VolumeLease* leases[capacity]{};
+    OwnedArray<VolumeLease*> leases;
     unsigned count = 0;
     bool ready = false, retiring = false;
 };
 
 Slot* locate(const block::Device& device) {
-    for (unsigned i = 0; i < block::device_count(); ++i)
-        if (block::device(i) == &device)
-            return &slots[i];
-    return nullptr;
+    return block::device(device.index) == &device ? slots.prepare(device.index) : nullptr;
 }
 
 struct Guard {
@@ -166,10 +164,12 @@ long create(Slot& slot, const block::Device& device) {
                                 auto& m = *static_cast<Medium*>(p);
                                 return !cache::read(*m.backing, offset, data, bytes, m.epoch);
                             }};
-        if (discover(reader, *scratch, medium->catalog) != Error::none)
+        if (discover(reader, *scratch, medium->catalog, volume_geometry(device)) != Error::none)
             error = -TU_EINVAL;
         destroy(scratch);
     }
+    if (!error && !medium->leases.ensure(medium->catalog.count))
+        error = -TU_ENOMEM;
     if (!error) {
         medium->observation = block::observation::publish(device, medium->catalog);
         if (!medium->observation)
@@ -226,8 +226,6 @@ long acquire_volume(const block::Device& device, unsigned number, bool writable,
     long error = !entry                                                      ? -TU_ENOENT
                  : partition::extent(geometry, *entry, range) != Error::none ? -TU_EINVAL
                                                                              : 0;
-    if (!error && medium.count == capacity)
-        error = -TU_ENOSPC;
     for (unsigned i = 0; i < medium.count && !error; ++i) {
         const auto& old = medium.leases[i]->extent;
         if (range.offset < old.offset + old.bytes && old.offset < range.offset + range.bytes)

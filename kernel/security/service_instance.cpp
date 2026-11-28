@@ -17,10 +17,32 @@ unsigned index(Role role) {
 }
 }
 
+bool Ledger::prepare_devices(uint64_t epoch, size_t records, size_t nics) {
+    if (catalog_epoch_ || !epoch || nics > records || nics > UINT32_MAX / instances_per_device)
+        return false;
+    const auto* profile = service_policy::lookup(Role::nic_driver);
+    if (!profile)
+        return false;
+    const auto instances = uint32_t(nics * instances_per_device);
+    for (auto field : fields)
+        if (instances && profile->per_instance.*field > UINT64_MAX / instances)
+            return false;
+    if (!devices_.allocate(records))
+        return false;
+    nic_instances_ = instances;
+    // The per-instance profile fixes the cost of a reviewed NIC. The aggregate
+    // reserve scales with enrolled devices, including their replacement slots.
+    for (auto field : fields)
+        nic_total_.*field = profile->per_instance.*field * nic_instances_;
+    catalog_epoch_ = epoch;
+    return true;
+}
+
 bool Ledger::reserve(Lease& lease, Role role, uint64_t incarnation, uint64_t image) {
     const auto* profile = service_policy::lookup(role);
     if (lease.owner_ || !profile || index(role) >= service_image::role_count || !incarnation ||
-        !image || !service_policy::instance_fits(retained_[index(role)], *profile)) {
+        !image || (role == Role::nic_driver ? retained_[index(role)] >= nic_instances_
+                                           : !service_policy::instance_fits(retained_[index(role)], *profile))) {
         return false;
     }
     ++retained_[index(role)];
@@ -62,17 +84,10 @@ bool Ledger::reclaim(Lease& lease) {
         return false;
     }
     if (lease.device_.valid()) {
-        DeviceRetention* partition = nullptr;
-        for (auto& entry : devices_)
-            if (entry.retained && entry.identity == lease.device_ &&
-                entry.role == lease.profile_->role) {
-                partition = &entry;
-                break;
-            }
-        if (!partition)
+        auto& retained = devices_[lease.device_.record - 1].retained[index(lease.profile_->role)];
+        if (!retained)
             return false;
-        if (!--partition->retained)
-            *partition = {};
+        --retained;
         lease.device_ = {};
     }
     --retained_[index(lease.profile_->role)];
@@ -88,7 +103,8 @@ bool Ledger::charge(Lease& lease, uint64_t incarnation, uint64_t image, const Bu
     const auto current = role(lease, incarnation, image);
     if (current == Role::none || charge.owner_ || empty(amount) ||
         !service_policy::fits(lease.used_, amount, lease.profile_->per_instance) ||
-        !service_policy::fits(used_[index(current)], amount, lease.profile_->total)) {
+        !service_policy::fits(used_[index(current)], amount,
+                              current == Role::nic_driver ? nic_total_ : lease.profile_->total)) {
         return false;
     }
     for (auto field : fields) {
@@ -111,23 +127,12 @@ bool Ledger::charge_device(Lease& lease, uint64_t incarnation, uint64_t image,
     if (!identity.valid() || current == Role::none || !lease.device_.empty() ||
         !lease.profile_->device_count || amount.device_grants != 1)
         return false;
-    DeviceRetention* partition = nullptr;
-    for (auto& entry : devices_) {
-        if (entry.retained && entry.role == current && entry.identity == identity) {
-            partition = &entry;
-            break;
-        }
-        if (!entry.retained)
-            partition = &entry;
-    }
-    if (!partition || partition->retained == instances_per_device ||
-        !charge(lease, incarnation, image, amount, resource))
+    if (identity.epoch != catalog_epoch_ || identity.record > devices_.size)
         return false;
-    // No fallible operation follows the resource charge. Both publications are
-    // under the caller's service ledger lock, including preparation rollback.
-    partition->identity = identity;
-    partition->role = current;
-    ++partition->retained;
+    auto& retained = devices_[identity.record - 1].retained[index(current)];
+    if (retained == instances_per_device || !charge(lease, incarnation, image, amount, resource))
+        return false;
+    ++retained;
     lease.device_ = identity;
     return true;
 }

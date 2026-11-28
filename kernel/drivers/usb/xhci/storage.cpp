@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include <kernel/block_growing_queue.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
@@ -17,7 +18,6 @@ struct Disk {
 
     Controller& controller;
     const block::Device* identity = nullptr;
-    block::Queue queue;
     thread::Mutex mutex;
     thread::WaitQueue changed;
     uint64_t sequence = 0;
@@ -27,7 +27,8 @@ struct Disk {
         block::Ticket ticket{};
         block::Request request{};
         memory::ScratchAllocation data{};
-    } pending[block::Queue::capacity]{};
+    };
+    block::GrowingQueue<Pending> queue;
 
     memory::PageAllocation reserve[block::Queue::reserve]{};
     unsigned pending_count = 0;
@@ -37,6 +38,7 @@ struct Disk {
     void take_unused_reserve(memory::PageAllocation (&out)[block::Queue::reserve]) {
         if (online || pending_count)
             return;
+        queue.detach();
         for (unsigned i = 0; i < block::Queue::reserve; ++i) {
             out[i] = reserve[i];
             reserve[i] = {};
@@ -84,23 +86,27 @@ Error submit(void* context, const block::Request& request, const void* source,
         if (request.operation == block::Operation::write)
             x86::copy_ram(staging.base, source, request.bytes);
     }
-    bool accepted;
+    bool accepted, funded = true;
     {
         Guard lock(disk.mutex);
-        accepted = online(&disk) && disk.queue.submit(request, ticket);
+        if (online(&disk) && !reserved && disk.queue.needs_ordinary_slot())
+            funded = disk.queue.grow_ordinary();
+        accepted = funded && online(&disk) && disk.queue.submit(request, ticket);
         if (accepted) {
             if (reserved && request.bytes) {
-                staging = disk.reserve[ticket.slot - block::Queue::ordinary_capacity];
+                staging = disk.reserve[disk.queue.reserve_index(ticket.slot)];
                 if (request.operation == block::Operation::write)
                     x86::copy_ram(staging.base, source, request.bytes);
             }
-            disk.pending[ticket.slot] = {ticket, request, staging};
+            disk.queue[ticket.slot] = {ticket, request, staging};
             ++disk.pending_count;
         }
     }
     if (!accepted) {
         if (staging.base)
             memory::release_scratch(staging);
+        if (!funded)
+            return Error::no_memory;
         return online(&disk) ? Error::busy : Error::io;
     }
     auto& c = disk.controller;
@@ -136,7 +142,7 @@ Error wait(void* p, block::Ticket ticket, void* data, size_t capacity) {
                 return Error::invalid;
             if (state == block::Lifecycle::State::complete ||
                 state == block::Lifecycle::State::quarantined) {
-                const auto& pending = disk.pending[ticket.slot];
+                const auto& pending = disk.queue[ticket.slot];
                 if (result == Error::none && pending.request.operation == block::Operation::read) {
                     if (!data || capacity < pending.request.bytes)
                         return Error::invalid;
@@ -171,15 +177,15 @@ const block::Operations operations{
             Guard lock(disk.mutex);
             if (!disk.queue.release(ticket))
                 return false;
-            staging = disk.pending[ticket.slot].data;
-            disk.pending[ticket.slot] = {};
+            staging = disk.queue[ticket.slot].data;
+            disk.queue[ticket.slot] = {};
             --disk.pending_count;
             disk.take_unused_reserve(unused);
         }
         for (auto entry : unused)
             if (entry.base)
                 memory::free_pages(entry);
-        return ticket.slot >= block::Queue::ordinary_capacity || !staging.base ||
+        return disk.queue.reserved(ticket.slot) || !staging.base ||
                memory::release_scratch(staging);
     },
     [](void* p, block::Ticket ticket, block::Lifecycle::State& state, Error& error) {
@@ -193,14 +199,17 @@ const block::Operations operations{
     observe, activity, online
 };
 
+using StorageInterface = Controller::Device::StorageInterface;
+
 struct Session {
     Controller& controller;
     Controller::Device& device;
+    StorageInterface& interface;
     bool unknown_event = false;
     bool lost = false;
 
-    BulkOnly::Link link() {
-        return {this, page(controller, device.page + 3), page(controller, controller.storage_page),
+    BulkOnly::Link link(unsigned lun) {
+        return {uint8_t(lun), this, page(controller, device.page + 3), page(controller, controller.payload_page),
                 transfer, clear_halt};
     }
 
@@ -209,20 +218,42 @@ struct Session {
         auto& self = *static_cast<Session*>(p);
         auto& c = self.controller;
         auto& d = self.device;
-        auto& endpoint = d.bulk[in];
+        const uint64_t base = iova(payload ? c.payload_page : d.page + 3);
+        actual = 0;
+        if (length > (payload ? BulkOnly::payload_bytes : 4096u))
+            return BulkOnly::Transfer::lost;
+        // A BOT data phase may span several xHCI transfer descriptors. End each
+        // full-size chunk on a packet boundary and stop on the first short IN.
+        while (actual < length) {
+            const uint64_t address = base + actual;
+            const unsigned room = 65536 - (address & 65535);
+            const unsigned chunk = length - actual < room ? length - actual : room;
+            unsigned completed = 0;
+            const auto status = self.transfer_chunk(in, address, chunk, completed);
+            actual += completed;
+            if (status != BulkOnly::Transfer::complete || completed < chunk)
+                return status;
+        }
+        return BulkOnly::Transfer::complete;
+    }
+
+    BulkOnly::Transfer transfer_chunk(bool in, uint64_t address, unsigned length, unsigned& actual) {
+        auto& c = controller;
+        auto& d = device;
+        auto& endpoint = interface.bulk[in];
         const auto index = endpoint.index();
         const auto portsc = c.capability.operation + 0x400 + (d.port - 1) * 16;
         actual = 0;
         if (d.retiring || !(read(c, portsc) & 1)) {
             close_root(c, d.port);
-            self.lost = true;
+            lost = true;
             return BulkOnly::Transfer::lost;
         }
-        const Trb request{iova(payload ? c.storage_page : d.page + 3), length,
+        const Trb request{address, length,
                           (1u << 10) | (1u << 5) | (in ? 1u << 2 : 0)};
         uint64_t ticket;
         if (!endpoint.ring.submit(&request, 1, ticket)) {
-            self.unknown_event = true;
+            unknown_event = true;
             return BulkOnly::Transfer::lost;
         }
         asm volatile("sfence" ::: "memory");
@@ -244,17 +275,17 @@ struct Session {
                     const bool known = runtime_event(c, event);
                     if (known && !d.retiring)
                         continue;
-                    self.unknown_event = !known;
-                    self.lost = true;
+                    unknown_event = !known;
+                    lost = true;
                     return BulkOnly::Transfer::lost;
                 }
                 if (retire_disconnected_transfer(c, d, event, endpoint.ring, index)) {
-                    self.lost = true;
+                    lost = true;
                     return BulkOnly::Transfer::lost;
                 }
                 const unsigned code = event.status >> 24, residual = event.status & 0xffffff;
                 if ((event.control & 4) || event.parameter != ticket) {
-                    self.unknown_event = true;
+                    unknown_event = true;
                     return BulkOnly::Transfer::lost;
                 }
                 if (residual <= length) {
@@ -266,7 +297,7 @@ struct Session {
                 }
                 KLOG(error, "usb-storage", "bulk transfer failed endpoint=%u code=%u residual=%u",
                      uint64_t(index), uint64_t(code), uint64_t(residual));
-                self.lost = true;
+                lost = true;
                 return BulkOnly::Transfer::lost;
             }
             if (!(read(c, portsc) & 1)) {
@@ -279,7 +310,7 @@ struct Session {
                 wait_interrupt(c, observed, check_port < deadline ? check_port : deadline);
             }
         }
-        self.lost = true;
+        lost = true;
         return BulkOnly::Transfer::lost;
     }
 
@@ -287,7 +318,7 @@ struct Session {
         auto& self = *static_cast<Session*>(p);
         auto& c = self.controller;
         auto& d = self.device;
-        auto& ep = d.bulk[in];
+        auto& ep = self.interface.bulk[in];
         const uint32_t control_bits = (uint32_t(d.slot) << 24) | (ep.index() << 16);
         Trb completion;
         size_t actual;
@@ -304,7 +335,7 @@ struct Session {
     }
 };
 
-bool register_disk(Controller& c, Controller::Device& d, block::Geometry geometry,
+bool register_disk(Controller& c, StorageInterface& interface, unsigned lun, block::Geometry geometry,
                    block::Metadata metadata) {
     auto* allocation = memory::allocate(sizeof(Disk), alignof(Disk));
     if (!allocation)
@@ -321,7 +352,7 @@ bool register_disk(Controller& c, Controller::Device& d, block::Geometry geometr
         Guard lock(disk_publication);
         disk->identity = block::register_device(geometry, disk, operations, metadata);
         if (disk->identity) {
-            d.disk = disk;
+            interface.luns[lun] = disk;
             return true;
         }
     }
@@ -334,27 +365,11 @@ bool register_disk(Controller& c, Controller::Device& d, block::Geometry geometr
 }
 }
 
-bool prepare_storage(Controller& c, Controller::Device& d, const Configuration& config) {
-    if (d.hub)
-        return true;
-    const EndpointDescription* endpoints[2]{};
-    for (unsigned a = 0; a < config.alternate_count; ++a) {
-        const auto& interface = config.alternates[a];
-        if (interface.alternate || interface.device_class != 8 || interface.subclass != 6 ||
-            interface.protocol != 0x50 || interface.endpoint_count != 2)
-            continue;
-        for (unsigned i = 0; i < 2; ++i) {
-            const auto& e = interface.endpoints[i];
-            if (e.attributes == 2)
-                endpoints[e.address >> 7] = &e;
-        }
-        break; // One transparent SCSI BOT interface and LUN zero per device.
-    }
-    if (!endpoints[0] || !endpoints[1])
-        return true;
+static bool prepare_interface(Controller& c, Controller::Device& d, StorageInterface& interface,
+                              unsigned first_page, unsigned number, const EndpointDescription* endpoints[2]) {
     for (unsigned i = 0; i < 2; ++i) {
-        const auto ring_page = d.page + device_pages - 2 + i;
-        auto& ep = d.bulk[i];
+        const auto ring_page = first_page + i;
+        auto& ep = interface.bulk[i];
         ep.address = endpoints[i]->address;
         if (!bulk_context(page(c, d.page), 4096, c.capability.context64, page(c, d.page + 1),
                           d.rate, *endpoints[i], iova(ring_page)) ||
@@ -365,7 +380,12 @@ bool prepare_storage(Controller& c, Controller::Device& d, const Configuration& 
             return false;
     }
 
-    if (!set_configuration(c, d, config.value))
+    size_t actual;
+    bool stalled;
+    if (!control(c, d, {0xa1, 0xfe, 0, uint16_t(number), 1}, actual, &stalled))
+        return false;
+    const unsigned last = stalled || !actual ? 0 : page(c, d.page + 3)[0];
+    if (last > 15 || !interface.luns.allocate(last + 1))
         return false;
     block::Geometry geometry;
     block::Metadata metadata;
@@ -376,38 +396,68 @@ bool prepare_storage(Controller& c, Controller::Device& d, const Configuration& 
     metadata.bus = address.bus;
     metadata.slot = address.device;
     metadata.function = address.function;
-    metadata.unit = c.ordinal + max_controllers * c.next_disk_unit;
-    Session session{c, d};
-    if (!d.bot.identify(session.link(), geometry, metadata.model)) {
-        KLOG(warning, "usb-storage", "media probe refused port=%u", uint64_t(d.port));
-        if (session.unknown_event)
+    for (unsigned lun = 0; lun <= last; ++lun) {
+        if (c.next_disk_unit > (UINT32_MAX - c.ordinal) / c.unit_stride)
             return false;
-        if (session.lost)
-            return retire(c, d);
-        return true;
+        metadata.unit = c.ordinal + c.unit_stride * c.next_disk_unit;
+        Session session{c, d, interface};
+        if (!interface.bot.identify(session.link(lun), geometry, metadata.model)) {
+            KLOG(warning, "usb-storage", "media probe refused port=%u", uint64_t(d.port));
+            if (session.unknown_event)
+                return false;
+            if (session.lost)
+                return retire(c, d);
+            continue;
+        }
+        if (!register_disk(c, interface, lun, geometry, metadata)) {
+            KLOG(warning, "usb-storage", "disk registration refused port=%u", uint64_t(d.port));
+            continue;
+        }
+        ++c.next_disk_unit;
+        KLOG(info, "usb-storage", "unit=%u sectors=%u sector-bytes=%u writable=%u speed=%u",
+             uint64_t(metadata.unit), geometry.sectors, uint64_t(geometry.sector_bytes),
+             uint64_t(geometry.writable), uint64_t(d.rate));
     }
-    if (!register_disk(c, d, geometry, metadata)) {
-        KLOG(warning, "usb-storage", "disk registration refused port=%u", uint64_t(d.port));
-        return true;
-    }
-    ++c.next_disk_unit;
-    KLOG(info, "usb-storage", "unit=%u sectors=%u sector-bytes=%u writable=%u speed=%u",
-         uint64_t(metadata.unit), geometry.sectors, uint64_t(geometry.sector_bytes),
-         uint64_t(geometry.writable), uint64_t(d.rate));
     return true;
 }
 
-void close_storage(Controller::Device& d) {
-    if (!d.disk || !online(d.disk))
-        return;
-    auto& disk = *d.disk;
+bool prepare_storage(Controller& c, Controller::Device& d, const Configuration& config) {
+    if (d.hub)
+        return true;
+    const EndpointDescription* pipes[2]{};
+    unsigned count = 0;
+    for (size_t i = 0; i < config.alternate_count; ++i)
+        count += config.alternates[i].bulk_only_pipes(pipes[0], pipes[1]);
+    if (!count)
+        return true;
+    const unsigned extra_pages = 2 * (count - 1);
+    const unsigned extra_first = bulk_offset(extra_pages);
+    if (!d.storage_interfaces.allocate(count) ||
+        (count > 1 && !allocate_dma(c, d.extra_bulk_dma, d.page + extra_first, extra_pages)) ||
+        !set_configuration(c, d, config.value))
+        return false;
+    unsigned index = 0;
+    for (size_t i = 0; i < config.alternate_count; ++i) {
+        const auto& alt = config.alternates[i];
+        if (!alt.bulk_only_pipes(pipes[0], pipes[1]))
+            continue;
+        const unsigned page = d.page + (index ? extra_first + 2 * (index - 1) : 4);
+        if (!prepare_interface(c, d, d.storage_interfaces[index++], page, alt.number, pipes))
+            return false;
+        if (!d.slot)
+            break; // Transport loss retired the entire slot during Identify.
+    }
+    return true;
+}
+
+static void close_disk(Disk& disk) {
     memory::PageAllocation unused[block::Queue::reserve]{};
     {
         Guard lock(disk.mutex);
         __atomic_store_n(&disk.online, false, __ATOMIC_RELEASE);
-        for (const auto& pending : disk.pending)
-            if (pending.ticket.generation)
-                disk.queue.cancel(pending.ticket);
+        for (unsigned i = 0; i < disk.queue.slots(); ++i)
+            if (disk.queue[i].ticket.generation)
+                disk.queue.cancel(disk.queue[i].ticket);
         disk.take_unused_reserve(unused);
     }
     for (auto entry : unused)
@@ -417,33 +467,59 @@ void close_storage(Controller::Device& d) {
     disk.notify();
 }
 
+void close_storage(Controller::Device& d) {
+    for (auto& interface : d.storage_interfaces)
+        for (auto* disk : interface.luns)
+            if (disk && online(disk))
+                close_disk(*disk);
+}
+
 bool service_storage(Controller& c, bool& worked) {
     worked = false;
-    for (unsigned n = 0; n < max_slots; ++n) {
-        const unsigned index = (c.disk_cursor + n) % max_slots;
+    for (unsigned n = 0; n < c.devices.size; ++n) {
+        const unsigned index = (c.disk_cursor + n) % c.devices.size;
         auto& d = c.devices[index];
-        if (!d.disk || d.retiring || !online(d.disk))
+        if (d.retiring)
             continue;
 
-        auto& disk = *d.disk;
         block::Ticket ticket;
         block::Request request;
-        void* staging;
-        {
-            Guard lock(disk.mutex);
-            if (!disk.queue.start(ticket, request))
-                continue;
-            staging = disk.pending[ticket.slot].data.base;
+        void* staging = nullptr;
+        Disk* selected = nullptr;
+        unsigned lun = 0;
+        StorageInterface* owner = nullptr;
+        const auto first = d.next_interface;
+        for (unsigned i = 0; !selected && i < d.storage_interfaces.size; ++i) {
+            const unsigned at = (first + i) % d.storage_interfaces.size;
+            auto& interface = d.storage_interfaces[at];
+            for (unsigned offset = 0; offset < interface.luns.size; ++offset) {
+                lun = (interface.next_lun + offset) % interface.luns.size;
+                auto* disk = interface.luns[lun];
+                if (!disk || !online(disk))
+                    continue;
+                Guard lock(disk->mutex);
+                if (disk->queue.start(ticket, request)) {
+                    selected = disk;
+                    owner = &interface;
+                    d.next_interface = (at + 1) % d.storage_interfaces.size;
+                    staging = disk->queue[ticket.slot].data.base;
+                    interface.next_lun = (lun + 1) % interface.luns.size;
+                    break;
+                }
+            }
         }
+        if (!selected)
+            continue;
+        auto& disk = *selected;
         worked = true;
-        c.disk_cursor = (index + 1) % max_slots;
-        Session session{c, d};
-        auto link = session.link();
+        c.disk_cursor = (index + 1) % c.devices.size;
+        Session session{c, d, *owner};
+        auto link = session.link(lun);
         if (request.operation == block::Operation::write)
             x86::copy_ram(link.payload, staging, request.bytes);
-        auto result = d.bot.execute(link, request);
+        auto result = owner->bot.execute(link, request);
         if (result == BulkOnly::Result::command_failed)
-            result = d.bot.check_failure(link);
+            result = owner->bot.check_failure(link);
         if (result == BulkOnly::Result::complete && request.operation == block::Operation::read)
             x86::copy_ram(staging, link.payload, request.bytes);
 

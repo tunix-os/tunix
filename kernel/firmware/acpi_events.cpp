@@ -1,6 +1,7 @@
 #include <kernel/acpi_runtime.hpp>
 #if TUNIX_ACPI_NAMESPACE
 #include <kernel/irq.hpp>
+#include <kernel/stable_index.hpp>
 #include <kernel/apic.hpp>
 #include <kernel/acpi_event_budget.hpp>
 #include <kernel/irq_state.hpp>
@@ -29,9 +30,10 @@ struct Interrupt {
     acpi::EventBudget budget;
 };
 
-// Match the interrupt core's route admission bound. Storage and vector
-// tombstones survive retirement; no callback ever refers to freed adapter data.
-Interrupt sources[64];
+// Firmware control is serialized on the BSP. Callback addresses must remain
+// stable through retirement and remapper transitions.
+StableIndex<Interrupt> sources;
+size_t source_count;
 
 void deliver(void* pointer) {
     auto& source = *static_cast<Interrupt*>(pointer);
@@ -77,7 +79,8 @@ bool resume_runtime_delivery() {
     if (x86::current_cpu().id.value) {
         return false;
     }
-    for (auto& source : sources) {
+    for (size_t i = 0; i < source_count; ++i) {
+        auto& source = *sources.find(i);
         if (!source.route) {
             continue;
         }
@@ -115,7 +118,8 @@ bool pause_runtime_delivery() {
             continue;
         }
         bool ok = true;
-        for (auto& source : sources) {
+        for (size_t i = 0; i < source_count; ++i) {
+            auto& source = *sources.find(i);
             if (source.route && !source.retired) {
                 source.retired = retire(source);
                 ok &= source.retired;
@@ -217,30 +221,33 @@ uacpi_status uacpi_kernel_install_interrupt_handler(uacpi_u32 interrupt,
         level = trigger == 0 || trigger == 3;
         break;
     }
-    for (auto& source : sources) {
-        if (source.route) {
-            continue;
-        }
-        source.handler = handler;
-        source.context = context;
-        source.route = irq::create(gsi, level, low, deliver, &source);
-        if (!source.route) {
-            source = {};
-            return UACPI_STATUS_OUT_OF_MEMORY;
-        }
-        if (!irq::unmask(*source.route)) {
-            if (!retire(source)) {
-                debug::panic("acpi", "interrupt installation rollback could not drain");
-            }
-            source = {};
-            return UACPI_STATUS_INTERNAL_ERROR;
-        }
-        *out = &source;
-        KLOG(info, "acpi", "interrupt GSI=%u polarity=%s trigger=%s BSP route ready",
-             uint64_t(gsi.value), low ? "low" : "high", level ? "level" : "edge");
-        return UACPI_STATUS_OK;
+    size_t slot = 0;
+    while (slot < source_count && sources.find(slot)->route)
+        ++slot;
+    auto* record = sources.prepare(slot);
+    if (!record)
+        return UACPI_STATUS_OUT_OF_MEMORY;
+    if (slot == source_count)
+        ++source_count;
+    auto& source = *record;
+    source.handler = handler;
+    source.context = context;
+    source.route = irq::create(gsi, level, low, deliver, &source);
+    if (!source.route) {
+        source = {};
+        return UACPI_STATUS_OUT_OF_MEMORY;
     }
-    return UACPI_STATUS_OUT_OF_MEMORY;
+    if (!irq::unmask(*source.route)) {
+        if (!retire(source)) {
+            debug::panic("acpi", "interrupt installation rollback could not drain");
+        }
+        source = {};
+        return UACPI_STATUS_INTERNAL_ERROR;
+    }
+    *out = &source;
+    KLOG(info, "acpi", "interrupt GSI=%u polarity=%s trigger=%s BSP route ready",
+         uint64_t(gsi.value), low ? "low" : "high", level ? "level" : "edge");
+    return UACPI_STATUS_OK;
 }
 
 uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler handler,
@@ -248,7 +255,8 @@ uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler ha
     if (x86::current_cpu().id.value) {
         debug::panic("acpi", "interrupt removal outside BSP control plane");
     }
-    for (auto& source : sources) {
+    for (size_t i = 0; i < source_count; ++i) {
+        auto& source = *sources.find(i);
         if (&source != handle || !source.route || source.handler != handler) {
             continue;
         }

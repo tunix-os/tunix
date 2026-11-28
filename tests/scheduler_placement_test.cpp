@@ -14,6 +14,23 @@ int main() {
     assert(place(cpus, 4, 15, 12, 3) == 3);
     cpus[2].load = cpus[3].load = 3;
     assert(place(cpus, 4, 15, 12, 3) == 0);
+    // CPU 65 shares a core with CPU 0. CPU 128 is on a wholly idle core.
+    PlacementCpu wide[129]{};
+    wide[0].load = 1;
+    const uint64_t eligible[]{0, 2, 1}, locality[]{0, 2, 0};
+    auto wide_siblings = [](unsigned cpu, unsigned word) -> uint64_t {
+        if (cpu == 65 && word == 0)
+            return 1;
+        return word == cpu / 64 ? 1ull << (cpu % 64) : 0;
+    };
+    assert(place(wide, 129, eligible, locality, 65, wide_siblings) == 128);
+    wide[0].load = 0;
+    assert(place(wide, 129, eligible, locality, 65, wide_siblings) == 65);
+    auto high_partner = [](unsigned cpu) { return cpu == 128; };
+    wide[65].load = wide[128].load = 2;
+    assert(pair_on_tie(wide, 129, eligible, eligible, 0, 65, wide_siblings, high_partner) == 128);
+    assert(pair_on_tie(wide, 129, eligible, locality, 0, 65, wide_siblings, high_partner) == 65);
+    assert(pair_on_tie(wide, 129, locality, eligible, 0, 65, wide_siblings, high_partner) == 65);
     // Four busy physical cores, each with an open sibling. Process 42 is
     // running on CPU 4, so a new partner should select CPU 5 among the ties.
     PlacementCpu cores[8]{};
@@ -44,6 +61,16 @@ int main() {
     auto siblings = [&](unsigned cpu) { return cpus[cpu].siblings; };
     auto busy = [&](unsigned cpu) { return cpus[cpu].load > 0; };
     cpus[1].load = cpus[2].load = 0;
+    // CPU 1 and CPU 129 share a core. Ignore self and offline padding.
+    auto split_core = [](unsigned, unsigned word) -> uint64_t {
+        return word == 0 ? 2 : word == 2 ? 6 : 0;
+    };
+    assert(any_sibling(1, 130, split_core, [](unsigned cpu) { return cpu == 129; }));
+    assert(any_sibling(129, 130, split_core, [](unsigned cpu) { return cpu == 1; }));
+    assert(!any_sibling(1, 130, split_core, [](unsigned cpu) { return cpu != 129; }));
+    auto high_only = [](unsigned word) -> uint64_t { return word == 2 ? 2 : 0; };
+    assert(idle_peer_core(130, high_only, split_core, [](unsigned) { return false; }) == 129);
+    assert(idle_peer_core(130, high_only, split_core, [](unsigned i) { return i == 1; }) == UINT32_MAX);
     // Both eligible logical CPUs have a busy sibling outside the allowed mask.
     assert(!busy(1) && any_cpu_busy(siblings(1) & ~(1ull << 1), busy));
     assert(!any_cpu_busy(siblings(0) & ~(1ull << 0), busy));
@@ -69,16 +96,24 @@ int main() {
     // Prepared APs are eligible before the online prefix reaches them.
     PlacementCpu prepared[32]{};
     assert(place(prepared, 32, 1ull << 31, 0, 0) == 31);
-    CacheGroup<4> group;
-    const auto llcs = [](unsigned cpu) -> uint64_t { return cpu < 2 ? 3 : 12; };
-    assert(!group.preferred());
-    group.observe(2, 100000000, 50000000, llcs);
-    assert(group.preferred() == 12);
-    group.observe(0, 300000000, 50000000, llcs);
-    assert(group.preferred() == 3); // Old LLC observations expired.
+    CacheGroup group;
+    CacheGroup::Sample samples[4]{};
+    auto sample = [&](unsigned cpu) -> auto& { return samples[cpu]; };
+    const auto llcs = [](unsigned cpu, unsigned) -> uint64_t { return cpu < 2 ? 3 : 12; };
+    assert(group.preferred_cpu() == UINT32_MAX);
+    group.observe(2, 100000000, 50000000, 4, sample, llcs);
+    assert(group.preferred_cpu() == 2);
+    group.observe(0, 300000000, 50000000, 4, sample, llcs);
+    assert(group.preferred_cpu() == 0); // Old LLC observations expired.
     group.reset();
-    assert(!group.preferred());
-    group.observe(3, 500000000, 50000000, llcs);
-    assert(group.preferred() == 12);
+    assert(group.preferred_cpu() == UINT32_MAX);
+    group.observe(3, 500000000, 50000000, 4, sample, llcs);
+    assert(group.preferred_cpu() == 2);
+    CacheGroup::Sample large_samples[129]{};
+    group.reset();
+    group.observe(128, 700000000, 50000000, 129,
+                  [&](unsigned i) -> auto& { return large_samples[i]; },
+                  [](unsigned i, unsigned w) { return i / 64 == w ? 1ull << (i % 64) : 0ull; });
+    assert(group.preferred_cpu() == 128);
     puts("Placement: idle cores, affinity, bounded locality penalty and group decay/reset passed");
 }

@@ -3,6 +3,7 @@
 #include <sched.h>
 #include <sys/socket.h>
 #include <tunix/capability.h>
+#include <tunix/sysctl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,42 @@ void collect(pid_t pid) {
     int status;
     check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status),
           "child exit");
+}
+
+uint64_t namespace_limit(const uint64_t* value = nullptr) {
+    tunix_sysctl_request request{};
+    request.version = TUNIX_SYSCTL_VERSION;
+    request.bytes = sizeof(request);
+    request.operation = value ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
+    request.value = value ? *value : 0;
+    strcpy(request.name, "user.max_mnt_namespaces");
+    check(!tunix_sysctl(&request), "namespace limit sysctl");
+    return request.value;
+}
+
+void uid_accounting(int home) {
+    const auto prior = namespace_limit();
+    const uint64_t one = 1;
+    check(namespace_limit(&one) == 1, "lower per-UID namespace limit");
+    const auto child = fork();
+    check(child >= 0, "UID accounting test child");
+    if (!child) {
+        check(!seteuid(412), "first creator identity");
+        const int first = tunix_namespace_clone(home, 0);
+        check(first >= 0 && tunix_namespace_clone(home, 0) == -1 && errno == ENOSPC,
+              "creator's namespace charge reaches the limit");
+        check(!seteuid(0) && !seteuid(413), "second creator identity");
+        const int second = tunix_namespace_clone(home, 0);
+        check(second >= 0 && !close(first), "different UID has independent credit");
+        check(!seteuid(0) && !seteuid(412), "return to first creator");
+        const int recovered = tunix_namespace_clone(home, 0);
+        check(recovered >= 0 && !close(recovered) && !close(second),
+              "final close returns credit to the original UID");
+        _exit(0);
+    }
+    collect(child);
+    check(namespace_limit(&prior) == prior, "restore per-UID namespace limit");
+    puts("userspace: mount namespace effective-UID quotas passed");
 }
 
 unsigned ready, stop;
@@ -155,20 +192,22 @@ extern "C" void mount_namespace_tests() {
     check(child >= 0, "clone new namespace");
     collect(child);
     munmap(stack, 65536);
-    int handles[40];
-    unsigned count = 0;
-    while (count < 40) {
-        const int fd = tunix_namespace_clone(home, 0);
-        if (fd < 0)
-            break;
-        handles[count++] = fd;
+    int handles[96];
+    auto last = uint64_t(0);
+    for (auto& fd : handles) {
+        fd = tunix_namespace_clone(home, 0);
+        check(fd >= 0, "retain more namespaces than the former system limit");
+        const auto current = identity(fd);
+        check(current > last, "distinct nonrecycled namespace identities");
+        last = current;
     }
-    check(count && count < 32 && identity() == original, "bounded retained namespace quota");
-    while (count)
-        close(handles[--count]);
+    check(identity() == original, "cloning does not switch membership");
+    for (auto fd : handles)
+        close(fd);
     const int recovered = tunix_namespace_clone(home, 0);
-    check(recovered >= 0, "quota reclaimed after final handle close");
+    check(recovered >= 0 && identity(recovered) > last, "reopen after final handle close");
     close(recovered);
+    uid_accounting(home);
     close(isolated);
     close(inspect);
     close(home);

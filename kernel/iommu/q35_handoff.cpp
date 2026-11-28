@@ -1,5 +1,6 @@
 #include <kernel/q35_handoff.hpp>
 #include <kernel/ahci.hpp>
+#include <kernel/ahci_protocol.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/device_provider.hpp>
 #include <kernel/nic_policy.hpp>
@@ -8,19 +9,20 @@
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/console.hpp>
 #include <kernel/usb/xhci.hpp>
+#include <kernel/usb/xhci_retirement.hpp>
 #include <kernel/drivers/handoff.hpp>
 #include <kernel/clock.hpp>
 
 namespace kernel::iommu {
 namespace {
-bool nvme_fixture(const pci::Function& f) {
-    return TUNIX_NVME_BOOT && f.vendor == 0x1b36 && f.device_id == 0x0010 &&
+bool nvme_controller(const pci::Function& f) {
+    return TUNIX_NVME_BOOT &&
            (f.class_revision >> 8) == 0x010802 && (f.header & 0x7f) == 0 &&
            f.capabilities[pci::msix] && !f.ambiguous_capabilities;
 }
 
-bool usb_fixture(const pci::Function& f) {
-    return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && f.vendor == 0x1b36 && f.device_id == 0x000d &&
+bool usb_controller(const pci::Function& f) {
+    return (TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
            (f.class_revision >> 8) == 0x0c0330 && (f.header & 0x7f) == 0 &&
            f.capabilities[pci::msi] && !f.ambiguous_capabilities;
 }
@@ -67,7 +69,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !nvme_fixture(f) && !usb_fixture(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
+            !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
             return false;
         }
     }
@@ -78,8 +80,17 @@ bool q35_handoff_platform(void* context, const Scope&) {
     const auto& work = *static_cast<Q35Handoff*>(context);
     // Explicit emulator proof only: this fixture has no SMM/autonomous platform
     // DMA. Keep the identity check here, never in the general takeover planner.
-    uint32_t host;
-    return work.config.read(work.config.context, {0, 0, 0, 0}, 0, 4, host) && host == 0x29c08086;
+    for (size_t i = 0; i < work.inventory->count; ++i) {
+        const auto& host = work.inventory->functions[i];
+        if (host.parent != SIZE_MAX || (host.class_revision >> 8) != 0x060000 ||
+            host.vendor != 0x8086 || host.device_id != 0x29c0)
+            continue;
+        uint32_t identity;
+        if (work.config.read(work.config.context, host.address, 0, 4, identity) &&
+            identity == (uint32_t(host.device_id) << 16 | host.vendor))
+            return true;
+    }
+    return false;
 }
 
 bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const Scope& scope) {
@@ -129,113 +140,101 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !stopped) {
             return false;
         }
-    } else if (nvme_fixture(f)) {
-        const uint64_t base = (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u);
-        const uint64_t rid = (uint64_t(f.address.bus) << 8) |
-                             (uint64_t(f.address.device) << 3) | f.address.function;
-        if ((f.bars[0] & 15) != 4 || !base || (base & 16383) ||
+    } else if (nvme_controller(f)) {
+        uint64_t base, prefix;
+        const auto rid = (uint64_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;
+        if (!pci::assigned_memory_bar(f, 0, base) ||
+            !pci::bootstrap_bar_span(work.config, f, 0, 4096, prefix) || prefix > UINT32_MAX ||
+            !pci::exclusive_bar_start(inventory, i, 0, base, prefix) ||
             !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
-                                      {rid, rid + 1}, i + 2) || !nvme::claim(i, base, 16384))
+                                       {rid, rid + 1}, i + 2) ||
+            !claim_controller(inventory, i, base, prefix))
             return false;
-        // Mask MSI-X in PCI configuration before quiescing the firmware queue.
         const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
-                                           f.address.segment, f.address.bus);
+                                             f.address.segment, f.address.bus);
         uint64_t physical;
         if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
             return false;
         auto cfg = memory::map_device({physical}, 1);
-        auto map = memory::map_device({base}, 4);
-        if (!cfg.base || !map.base)
+        if (!cfg.base)
             return false;
         auto* msix = reinterpret_cast<volatile uint16_t*>(uintptr_t(cfg.base) + f.capabilities[pci::msix] + 2);
         *msix = (*msix | 0x4000) & ~0x8000;
-        if ((*msix & 0xc000) != 0x4000)
+        const bool masked = (*msix & 0xc000) == 0x4000;
+        if (!memory::unmap_device(cfg) || !masked)
+            return false;
+        auto map = memory::map_device({base}, 1);
+        if (!map.base)
             return false;
         device::ControllerStop stopped;
-        device::ControllerControl control{
-            {map.base, 16384, [](void* p, uint32_t at, uint32_t& value) {
-                value = *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at);
-                return true;
-            }}, [](void* p, uint32_t at, uint32_t value) {
-                *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at) = value;
-                return true;
-            }, [](void*) { return clock::now(); },
-            [](void*) { thread::sleep_until(clock::now() + 100000); }};
-        if (!device::stop_nvme(control, stopped) || !stop_bus_master(*work.io, f) ||
-            !memory::unmap_device(cfg) || !memory::unmap_device(map))
+        const bool halted = device::stop_nvme(device::mapped_controller(map.base, 4096), stopped);
+        size_t bytes;
+        if (!memory::unmap_device(map) || !halted || !stop_bus_master(*work.io, f) ||
+            !pci::measure_stopped_bar(i, work.config, 0, prefix, bytes) ||
+            !nvme::claim(i, base, bytes))
             return false;
-    } else if (usb_fixture(f)) {
-        // Exact QEMU device extent (XHCI_LEN_REGS), not a class-wide physical
-        // policy. Retain configuration and BAR ownership before stopping it.
-        const uint64_t base = (uint64_t(f.bars[1]) << 32) | (f.bars[0] & ~15u);
+    } else if (usb_controller(f)) {
+        // Claim the initial registers for firmware retirement. PCI supplies
+        // the complete runtime aperture once the controller has stopped DMA.
+        uint64_t base, bootstrap;
         const uint64_t rid = (uint64_t(f.address.bus) << 8) |
                              (uint64_t(f.address.device) << 3) | f.address.function;
-        if ((f.bars[0] & 15) != 4 || !base || (base & 16383) ||
+        device::ResourceToken prefix;
+        if (!pci::assigned_memory_bar(f, 0, base) ||
+            !pci::bootstrap_bar_span(work.config, f, 0, 4096, bootstrap) || bootstrap > UINT32_MAX ||
             !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                       {rid, rid + 1}, i + 2) ||
-            !claim_controller(inventory, i, base, 16384))
+            !pci::reserve_platform_resource(i, device::SpaceKind::memory, {base, base + bootstrap},
+                                            i + 2, prefix))
             return false;
-        auto mapping = memory::map_device({base}, 4);
-        if (!mapping.base)
-            return false;
-        device::ControllerStop stopped;
-        const device::ControllerControl control{
-            {mapping.base, 16384, [](void* p, uint32_t at, uint32_t& value) {
-                value = *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at);
-                return true;
-            }}, [](void* p, uint32_t at, uint32_t value) {
-                *reinterpret_cast<volatile uint32_t*>(uintptr_t(p) + at) = value;
-                return true;
-            }, [](void*) {return clock::now();},
-            [](void*) {thread::sleep_until(clock::now() + 100000);}};
-        if (!device::stop_xhci(control, stopped) || !stop_bus_master(*work.io, f))
-            return false; // Retain uncertain hardware/mapping state.
         const auto* ecam = pci::ecam_for_bus(work.io->ecam, work.io->ecam_count,
-                                           f.address.segment, f.address.bus);
+                                             f.address.segment, f.address.bus);
         uint64_t physical;
         if (!ecam || !pci::ecam_address(*ecam, f.address, 0, 4, physical))
             return false;
-        auto configuration = memory::map_device({physical}, 1);
-        if (!configuration.base)
-            return false;
-        if (f.capabilities[pci::msix]) {
-            auto* control = reinterpret_cast<volatile uint16_t*>(
-                uintptr_t(configuration.base) + f.capabilities[pci::msix] + 2);
-            *control = (*control | 0x4000) & ~0x8000;
-            if ((*control & 0xc000) != 0x4000)
-                return false;
-        }
-        auto* msi = reinterpret_cast<volatile uint16_t*>(uintptr_t(configuration.base) +
-                                                        f.capabilities[pci::msi] + 2);
-        *msi = *msi & ~1u;
-        if ((*msi & 1) || !memory::unmap_device(configuration) ||
-            !memory::unmap_device(mapping) || !usb::xhci::retain(i, base, 16384))
+        size_t bytes;
+        if (!usb::xhci::claim_firmware_registers(i, base, bootstrap) ||
+            usb::xhci::retire_firmware_xhci(physical, base, bootstrap, rid, f.capabilities[pci::msi],
+                                           f.capabilities[pci::msix], f.capabilities[pci::pcie]) ||
+            !pci::measure_stopped_bar(i, work.config, 0, bootstrap, bytes) ||
+            !usb::xhci::retain(i, base, bytes))
             return false;
     } else if (sata) {
         // QEMU ICH9 AHCI: boot firmware must have no queued commands. This
         // is a bounded handoff check, not a storage driver or reset claim.
-        const uint64_t base = f.bars[5] & ~15u;
-        if (!base || (base & 4095) ||
-            !(TUNIX_AHCI_BOOT && f.parent != UINT16_MAX
-                  ? ahci::claim(i, base)
-                  : claim_controller(inventory, i, base, 4096))) {
+        uint64_t base;
+        constexpr size_t prefix = memory::page_size;
+        if (!pci::assigned_memory_bar(f, 5, base) ||
+            !pci::exclusive_bar_start(inventory, i, 5, base, prefix) ||
+            !claim_controller(inventory, i, base, prefix))
             return false;
-        }
         auto mapping = memory::map_device({base}, 1);
-        if (!mapping.base) {
+        if (!mapping.base)
             return false;
-        }
         auto* reg = static_cast<volatile uint32_t*>(mapping.base);
         const auto ports = reg[0xc / 4];
-        bool idle = !(reg[4 / 4] & 1); // HBA reset not in progress.
-        for (unsigned p = 0; p < 6; ++p) {
+        const size_t pages = (ahci::port_register_bytes(ports) + prefix - 1) / prefix;
+        const size_t bytes = pages * prefix;
+        if (pages > 1) {
+            if (!memory::unmap_device(mapping) ||
+                !pci::exclusive_bar_start(inventory, i, 5, base, bytes) ||
+                !claim_controller(inventory, i, base + prefix, bytes - prefix))
+                return false;
+            mapping = memory::map_device({base}, pages);
+            if (!mapping.base)
+                return false;
+            reg = static_cast<volatile uint32_t*>(mapping.base);
+        }
+        const auto span = ahci::port_span(ports, bytes);
+        bool idle = span && !(reg[4 / 4] & 1); // HBA reset not in progress.
+        for (unsigned p = 0; p < span; ++p) {
             if (ports & (1u << p)) {
                 const unsigned offset = (0x100 + p * 0x80) / 4;
                 idle &= reg[offset + 0x34 / 4] == 0 && reg[offset + 0x38 / 4] == 0;
             }
         }
-        idle &= !(ports & ~63u);
-        if (!memory::unmap_device(mapping) || !idle) {
+        if (!memory::unmap_device(mapping) || !idle ||
+            (TUNIX_AHCI_BOOT && f.parent != SIZE_MAX && !ahci::claim(i, base, bytes))) {
             return false;
         }
     } else if (!chipset && !bridge && !display && !unit &&
@@ -255,7 +254,7 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
     // grantable. Reusing the acquisition owner preserves prior EDU claims.
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
-    if ((bridge || (TUNIX_AHCI_BOOT && sata && f.parent != UINT16_MAX) ||
+    if ((bridge || (TUNIX_AHCI_BOOT && sata && f.parent != SIZE_MAX) ||
          ((work.laboratory && q35_target(f)) || device::nic::reviewed(f))) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {

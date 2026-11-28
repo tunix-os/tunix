@@ -453,6 +453,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return vfs::duplicate(files, int(a), 0, int(b), false);
     }
     if (operation == TU_FCNTL) {
+        if (b == TU_F_GETPIPE_SZ || b == TU_F_SETPIPE_SZ) {
+            const bool resize = b == TU_F_SETPIPE_SZ;
+            Pin pin{};
+            if (const auto error = vfs::get(files, int(a), resize ? TU_RIGHT_SETFL : TU_RIGHT_STAT,
+                                            pin.file))
+                return error;
+            return ipc::pipe_capacity(*pin.file, resize, c, resize && may_administer_machine(process));
+        }
         if (b != TU_F_GETLK && b != TU_F_SETLK && b != TU_F_SETLKW)
             return vfs::fcntl(files, int(a), int(b), c);
         Pin pin{};

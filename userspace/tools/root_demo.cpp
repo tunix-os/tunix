@@ -75,7 +75,8 @@ int main() {
         for (unsigned i = 0; i < disks.count; ++i) {
             const auto& disk = disks.records.blocks[i];
             if (disk.identity == disk_identity)
-                found = disk.sectors && (disk.sector_bytes == 512 || disk.sector_bytes == 4096);
+                found = disk.sectors && disk.sector_bytes >= 512 && disk.sector_bytes <= 4096 &&
+                        !(disk.sector_bytes & (disk.sector_bytes - 1));
         }
     } while (disks.count);
     if (!found)

@@ -32,6 +32,11 @@ int main() {
     assert(usb::xhci::inspect(f.io(), c));
     assert(c.slots == 32 && c.ports == 12 && c.interrupters == 8);
     assert(c.scratchpads == 67 && c.context64 && c.address64 && c.extended == 0x8400);
+    f.words[0] = (0x130u << 16) | 0x80;
+    assert(usb::xhci::inspect(f.io(), c) && c.version == 0x130);
+    f.words[0] = (0x96u << 16) | 0x80;
+    assert(!usb::xhci::inspect(f.io(), c));
+    f.words[0] = (0x130u << 16) | 0x80;
     for (unsigned reg : {0u, 1u, 4u, 5u, 6u, 0x88u / 4}) {
         Fixture bad;
         bad.words[reg] = UINT32_MAX;

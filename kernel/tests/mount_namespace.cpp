@@ -7,6 +7,7 @@
 
 #if TUNIX_SELF_TESTS
 namespace kernel::vfs {
+void mount_view_test_budget(size_t);
 namespace {
 void require(bool okay, unsigned line = __builtin_LINE()) {
     if (!okay) {
@@ -172,27 +173,27 @@ void policy_test() {
     release(files);
 }
 
-void namespace_quota_test() {
+void namespace_growth_test() {
     auto backing = namespace_root(84);
-    MountNamespace* spaces[max_mount_namespaces]{};
+    constexpr unsigned population = 96;
+    MountNamespace* spaces[population]{};
     for (auto& space : spaces)
         require(!create_mount_namespace(backing, space));
     MountNamespace* excess = nullptr;
-    require(create_mount_namespace(backing, excess) == -TU_ENOMEM && !excess);
     auto retained = namespace_root(*spaces[0]);
     const auto old_id = namespace_identity(*spaces[0]);
     release(spaces[0]);
     spaces[0] = nullptr;
     require(!create_mount_namespace(backing, excess) && namespace_identity(*excess) > old_id);
-    require(mount_namespace_usage().namespaces == max_mount_namespaces &&
-            mount_namespace_usage().views == max_mount_namespaces + 1);
+    require(mount_namespace_usage().namespaces == population &&
+            mount_namespace_usage().views == population + 1);
     for (auto* space : spaces)
         release(space);
     release(excess);
     require(mount_namespace_usage().namespaces == 0 && mount_namespace_usage().views == 1);
 }
 
-void retained_quota_test() {
+void retained_growth_test() {
     auto a = namespace_root(85), b = namespace_root(86);
     auto slot = directory_at(a, a, "slot", 2);
     auto temporary = directory_at(a, a, "temporary", 3);
@@ -203,35 +204,29 @@ void retained_quota_test() {
     require(!namespace_resolve(*source, root, "slot", cover));
     require(!namespace_attach(*source, cover, b, active));
     require(!namespace_resolve(*source, root, "temporary", cover));
-    auto* paths = static_cast<Path*>(
-        memory::allocate(sizeof(Path) * max_retained_mount_views, alignof(Path)));
+    constexpr unsigned retained = 2100;
+    auto* paths = static_cast<Path*>(memory::allocate(sizeof(Path) * retained, alignof(Path)));
     require(paths);
-    for (unsigned i = 0; i < max_retained_mount_views; ++i)
+    for (unsigned i = 0; i < retained; ++i)
         new (&paths[i]) Path{};
-    const auto retained = max_retained_mount_views - 3;
     for (unsigned i = 0; i < retained; ++i) {
         require(!namespace_attach(*source, cover, b, paths[i]));
         require(!namespace_detach(*source, paths[i]));
     }
-    require(mount_namespace_usage().views == max_retained_mount_views - 1);
+    require(mount_namespace_usage().views == retained + 2);
     // Two-view clone has room to stage its first view only. OOM must drop that
     // staged graph and namespace without changing source or publishing outputs.
     MountNamespace* failed = nullptr;
     Path failed_root, failed_cwd;
-    require(clone_mount_namespace(*source, root, active, failed, failed_root, failed_cwd) ==
-            -TU_ENOMEM);
+    mount_view_test_budget(1);
+    const auto error =
+        clone_mount_namespace(*source, root, active, failed, failed_root, failed_cwd);
+    mount_view_test_budget(SIZE_MAX);
+    require(error == -TU_ENOMEM);
     require(!failed && !failed_root && !failed_cwd);
     require(mount_namespace_usage().namespaces == 1 &&
-            mount_namespace_usage().views == max_retained_mount_views - 1);
-    require(!namespace_attach(*source, cover, b, paths[retained]));
-    require(!namespace_detach(*source, paths[retained]));
-    Path excess;
-    require(namespace_attach(*source, cover, b, excess) == -TU_ENOMEM && !excess);
-    paths[0].reset();
-    require(!namespace_attach(*source, cover, b, excess));
-    require(!namespace_detach(*source, excess));
-    excess.reset();
-    for (unsigned i = 0; i < max_retained_mount_views; ++i)
+            mount_namespace_usage().views == retained + 2);
+    for (unsigned i = 0; i < retained; ++i)
         paths[i].~Path();
     memory::deallocate(paths);
     require(mount_namespace_usage().views == 2);
@@ -258,14 +253,14 @@ void mount_namespace_test() {
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     policy_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
-    namespace_quota_test();
+    namespace_growth_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
-    retained_quota_test();
+    retained_growth_test();
     require(!mount_namespace_usage().namespaces && !mount_namespace_usage().views);
     const auto after = namespace_statistics();
     require(before.mounts == after.mounts && before.inodes == after.inodes &&
             before.dentries == after.dentries);
-    console::write("vfs: namespace cloning, identity remap, retained quotas and rollback passed\n");
+    console::write("vfs: namespace cloning, identity remap, retained growth and rollback passed\n");
 }
 }
 #endif

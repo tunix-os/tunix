@@ -99,7 +99,7 @@ void udp_socket() {
 }
 
 void tcp_socket() {
-    tcp::Directory<16, 64, 1024, IPv6Family> directory(1);
+    tcp::Directory<16, IPv6Family> directory(1);
     Transport transport;
     socket::Tokens tokens;
     auto server =

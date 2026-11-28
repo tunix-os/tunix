@@ -15,7 +15,6 @@ struct Route {
     Handler handler = nullptr;
     void* context = nullptr;
     uint64_t deliveries = 0;
-    uint8_t vectors[x86::max_cpus]{}; // Reserved for this source, even across migration.
     bool prepared = false, changing = false, directed_eoi = false;
     uint8_t eoi_vector = 0;
 };
@@ -32,7 +31,9 @@ struct PreparedRoute {
 
 using Remap = bool (*)(void*, size_t controller, unsigned pin, uint32_t, uint8_t, bool, PreparedRoute&);
 bool remapping_quiescent();
-bool install_remapper(Remap, void*, bool sleepable = false);
+bool valid_gsi(acpi::Gsi);
+unsigned controller_pins(size_t controller);
+bool install_remapper(Remap, void*, bool directed_eoi);
 void finish_eoi(uint8_t vector); // IRQ core, after LAPIC EOI; never sleeps.
 
 struct Message {

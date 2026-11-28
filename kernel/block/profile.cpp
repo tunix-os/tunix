@@ -2,10 +2,34 @@
 #include <kernel/thread.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/smp.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/virtual_memory.hpp>
 
 namespace kernel::storage_profile {
-static_assert(x86::max_cpus <= cpus, "storage profiler CPU shards need expansion");
 Data data;
+static_assert(sizeof(Data) == 88);
+
+bool prepare() {
+    if (data.rows)
+        return true;
+    const auto count = smp::online_count();
+    auto* rows = static_cast<decltype(data.rows)>(
+        memory::allocate_zeroed(count, sizeof(*data.rows), 64));
+    if (!rows)
+        return false;
+    auto* queues = static_cast<decltype(data.queues)>(
+        memory::allocate_zeroed(count, sizeof(*data.queues), 64));
+    if (!queues) {
+        memory::deallocate(rows);
+        return false;
+    }
+    data.root = memory::kernel_root();
+    data.cpu_count = count;
+    data.queues = queues;
+    data.rows = rows;
+    return true;
+}
 
 namespace {
 void record(Phase phase, unsigned bank, uint64_t bytes, uint64_t wall, uint64_t cpu,

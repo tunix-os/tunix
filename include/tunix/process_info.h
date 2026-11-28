@@ -88,6 +88,25 @@ struct tunix_system_info_v3 {
     uint64_t managed_pages, file_cache_pages, available_pages;
 };
 
+/** One v4 CPU row. Validity bits describe independently sampled counters. */
+struct tunix_cpu_sample {
+    struct tunix_cpu_info info;
+    struct tunix_cpu_times times;
+};
+
+/** Set version=4, bytes=sizeof(query). A zero capacity reads the summary only.
+ * Otherwise rows points to capacity writable samples starting at first_cpu.
+ * count receives the number written. first_cpu at or past online_cpus yields zero.
+ */
+struct tunix_system_info_v4 {
+    uint32_t version, bytes;
+    uint32_t first_cpu, capacity;
+    uint64_t rows;
+    uint32_t count, online_cpus, page_bytes, reserved;
+    uint64_t sampled_ns, free_pages, cached_pages;
+    uint64_t managed_pages, file_cache_pages, available_pages;
+};
+
 // V3 carries bounded observation metadata; v1/v2 layouts remain unchanged.
 #define TU_PROCESS_INFO_VERSION_3 3
 #define TU_PROCESS_INFO_ARGS 512
@@ -149,6 +168,7 @@ int tunix_process_query_v3(struct tunix_process_query_v3*);
 int tunix_process_query_v4(struct tunix_process_query_v4*);
 int tunix_system_query_v2(struct tunix_system_info_v2*);
 int tunix_system_query_v3(struct tunix_system_info_v3*);
+int tunix_system_query_v4(struct tunix_system_info_v4*);
 #ifdef __cplusplus
 }
 #endif

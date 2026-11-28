@@ -121,11 +121,18 @@ void efi_tests() {
             bad.bytes[frame + 34] = 16; // Overlapping channels.
         if (mode == 5)
             bad.bytes[frame + 33] = 9; // Unsupported channel width.
-        if (mode == 6)
-            bad.put32(frame + 24, UINT32_MAX);
+        if (mode == 6) {
+            bad.put32(frame + 16, UINT32_MAX);
+            bad.put32(frame + 24, UINT32_MAX); // Exceeds the framebuffer virtual range.
+        }
         assert(!bad.parse(info));
         assert(!info.efi() && !info.framebuffer().bytes && !info.region_count());
     }
+    auto high_resolution = f;
+    high_resolution.put32(frame + 16, 8192 * 4);
+    high_resolution.put32(frame + 20, 8192);
+    high_resolution.put32(frame + 24, 4320);
+    assert(high_resolution.parse(info) && info.framebuffer().bytes == 8192ull * 4 * 4320);
     auto high = f;
     high.put64(frame + 8, 0x120000000ull);
     assert(high.parse(info) && info.framebuffer().address == 0x120000000ull);

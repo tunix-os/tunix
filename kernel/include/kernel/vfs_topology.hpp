@@ -2,7 +2,7 @@
 #include <kernel/vfs_nodes.hpp>
 
 namespace kernel::vfs {
-struct TopologySnapshot;
+struct MountNamespace;
 
 // Attachment index for one namespace. This layer owns publication pins, not
 // filesystem contents. It deliberately has no allocator or backend callbacks.
@@ -14,18 +14,20 @@ struct TopologySnapshot;
 // a topology transaction. Views have one publication lifetime, even after detach.
 class MountTopology {
 public:
-    static constexpr unsigned capacity = 64;
-    MountTopology() = default;
+    explicit MountTopology(MountNamespace* owner = nullptr) : owner_(owner) {}
     ~MountTopology();
     MountTopology(const MountTopology&) = delete;
     MountTopology& operator=(const MountTopology&) = delete;
 
-    MountView* borrow(unsigned slot) const; // Borrow only under the topology lease.
+    /// Borrow the parent-before-child publication list under the topology lease.
+    MountView* first() const { return root_; }
+    Mount* backing_at_least(uintptr_t) const;
+    Mount* backing_at_most(uintptr_t) const;
+
     bool leaf(const MountView&) const;
     bool can_advance(unsigned changes) const;
     long touch();
-    long capture(TopologySnapshot&) const;
-    unsigned drain(MountView** retired); // Destruction only; caller provides capacity slots.
+    MountView* drain(); // Transfers all publication pins in a retirement list.
     long insert(MountView&);
     long remove(MountView&, MountView*& retired, bool final_retirement = false);
     bool contains(const MountView*) const;
@@ -38,39 +40,26 @@ public:
         return revision_;
     }
 
+    /// Borrowed under global publication admission. Legacy tables have no owner.
+    MountNamespace* owner() const {
+        return owner_;
+    }
+
     Path root() const;
     bool may_cover_child(const Path& parent, uint64_t inode) const;
     Path cross(const Path&) const;
     Path parent(const Path&) const;
     Path visible(const Path&) const; // Covered name for a published mount root.
+    /// Check visible ancestry under the topology and backing ancestry leases.
+    bool beneath(const Path& boundary, const Path& target) const;
 
 private:
-    static constexpr unsigned buckets = 128;
-
-    struct Slot {
-        MountView* view = nullptr;
-        int next = -1;
-    } slots_[capacity]{};
-
-    // Store index + 1 so constant initialization gives empty buckets.
-    unsigned heads_[buckets]{};
-    MountView* root_ = nullptr;
+    ObjectIndex identities_, covers_, covered_inodes_, backings_;
+    MountNamespace* const owner_;
+    MountView *root_ = nullptr, *tail_ = nullptr;
     unsigned count_ = 0;
     uint64_t revision_ = 1;
-    static unsigned hash(const Path&);
     MountView* covering(const Path&) const;
-};
-
-// Snapshot order is parent-before-child even after index holes are reused.
-// Declaration must precede lock guards: its destructor drops pins outside locks.
-struct TopologySnapshot {
-    TopologySnapshot() = default;
-    ~TopologySnapshot();
-    TopologySnapshot(const TopologySnapshot&) = delete;
-    TopologySnapshot& operator=(const TopologySnapshot&) = delete;
-    unsigned count = 0;
-    uint64_t revision = 0;
-    MountView* views[MountTopology::capacity]{};
 };
 
 // Relative descriptor walks retain the original published attachment tree.

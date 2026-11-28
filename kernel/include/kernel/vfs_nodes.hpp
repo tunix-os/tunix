@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/vfs_path.hpp>
+#include <kernel/object_index.hpp>
 #include <stddef.h>
 #include <tunix/abi.h>
 #include <tunix/fs_info.h>
@@ -112,6 +113,10 @@ struct MountView {
     unsigned references = 1;
     void (*destroy)(MountView*) = nullptr;
     const MountTopology* publication = nullptr; ///< Borrowed while indexed; cleared before retirement.
+    ObjectNode identity_index, cover_index, inode_index, backing_index; ///< Topology-owned.
+    MountView *published_previous = nullptr, *published_next = nullptr; ///< Topology order.
+    unsigned published_children = 0; ///< Checked under the topology lease.
+    MountView* retirement_next = nullptr; ///< Private batch link after publication is withdrawn.
     uint64_t propagation = 0; ///< Active group token, ancestry writer protected; cleared on detach.
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
 };

@@ -101,7 +101,7 @@ Error ReadOnlyView::discover(Workspace& scratch, Catalog& output) {
     if (!backing_ || volume_ || extent_.offset ||
         extent_.bytes != device_->geometry.sectors * sector_bytes_)
         return Error::invalid; // A slice is not the whole-disk discovery source.
-    const auto error = partition::discover(reader(), scratch, output);
+    const auto error = partition::discover(reader(), scratch, output, volume_geometry(*device_));
     uint64_t next = 0;
     if (error == Error::none)
         next = block::observation::publish(*device_, output, false);
@@ -217,7 +217,7 @@ Error WritableView::discover(Workspace& scratch, Catalog& output) {
         return Error::invalid;
     block::observation::withdraw(observation_);
     observation_ = 0;
-    const auto error = partition::discover(reader(), scratch, output);
+    const auto error = partition::discover(reader(), scratch, output, volume_geometry(*device_));
     if (error == Error::none)
         observation_ = block::observation::publish(*device_, output);
     return error;

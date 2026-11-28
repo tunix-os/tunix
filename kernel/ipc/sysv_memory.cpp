@@ -1,5 +1,9 @@
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/tuning.hpp>
+#include <kernel/memory.hpp>
+#include <kernel/debug.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/sysv.h>
 #include <new>
@@ -7,18 +11,21 @@
 namespace kernel::ipc {
 namespace {
 struct Segment {
+    ObjectNode id_index, key_index;
     unsigned references = 1;
     int id, key, creator, last;
     tunix_ipc_perm permission;
     user::SharedObject* object;
     SpinLock lock;
     unsigned attachments = 0;
+    size_t pages = 0;
     bool removed = false, listed = false;
 };
 
 SpinLock registry_lock;
-Segment* segments[64];
+ObjectIndex segments_by_id, segments_by_key;
 int next_id = 1;
+size_t registered_pages = 0;
 
 void put(Segment& segment) {
     if (__atomic_sub_fetch(&segment.references, 1u, __ATOMIC_ACQ_REL))
@@ -31,13 +38,13 @@ struct Lease {
     Segment* segment = nullptr;
 
     explicit Lease(int id) {
+        if (id <= 0)
+            return;
         LockedIrq guard(registry_lock);
-        for (auto* entry : segments)
-            if (entry && entry->id == id) {
-                segment = entry;
-                __atomic_add_fetch(&segment->references, 1u, __ATOMIC_RELAXED);
-                break;
-            }
+        if (auto* node = segments_by_id.find(unsigned(id))) {
+            segment = static_cast<Segment*>(node->object);
+            __atomic_add_fetch(&segment->references, 1u, __ATOMIC_RELAXED);
+        }
     }
 
     ~Lease() {
@@ -46,17 +53,36 @@ struct Lease {
     }
 };
 
-// Caller holds the segment lock. Registry lookup never holds that lock while
-// acquiring a segment lock. Removal only drops its owning reference afterward.
-bool retire(Segment& segment) {
-    if (!segment.removed || segment.attachments || !segment.listed)
+// Caller holds the segment lock. Registry readers never hold it while
+// acquiring a segment lock. Each listed ID owns one reference.
+bool retire(Segment& segment, bool mark_removed = false) {
+    if ((!mark_removed && (!segment.removed || segment.attachments)) || !segment.listed)
         return false;
     LockedIrq guard(registry_lock);
-    for (auto& entry : segments)
-        if (entry == &segment)
-            entry = nullptr;
+    if (mark_removed && !segment.removed) {
+        if (segment.key != TU_IPC_PRIVATE && !segments_by_key.remove(segment.key_index))
+            debug::panic("sysv-shm", "missing live key");
+        segment.removed = true;
+    }
+    if (segment.attachments)
+        return false;
+    if (!segments_by_id.remove(segment.id_index))
+        debug::panic("sysv-shm", "missing registered ID");
     segment.listed = false;
+    registered_pages -= segment.pages;
     return true;
+}
+
+// Retain under the registry lock before a concurrent IPC_RMID can unlink it.
+Segment* find_key(int key) {
+    if (key == TU_IPC_PRIVATE)
+        return nullptr;
+    auto* node = segments_by_key.find(uint32_t(key));
+    if (!node)
+        return nullptr;
+    auto* segment = static_cast<Segment*>(node->object);
+    __atomic_add_fetch(&segment->references, 1u, __ATOMIC_RELAXED);
+    return segment;
 }
 
 void retain_attachment(void* context) {
@@ -83,52 +109,67 @@ bool allowed(const Segment& segment, const security::Credentials& credentials, u
     return credentials.allows(segment.permission.mode, segment.permission.uid,
                               segment.permission.gid, mode);
 }
+
+long observe(Segment& segment, const security::Credentials& credentials,
+             size_t bytes, unsigned flags) {
+    LockedIrq guard(segment.lock);
+    if ((flags & (TU_IPC_CREAT | TU_IPC_EXCL)) == (TU_IPC_CREAT | TU_IPC_EXCL))
+        return -TU_EEXIST;
+    if (segment.removed)
+        return -TU_EIDRM;
+    if (bytes > user::shared_size(*segment.object))
+        return -TU_EINVAL;
+    if (!allowed(segment, credentials, ((flags >> 6) | (flags >> 3) | flags) & 6))
+        return -TU_EACCES;
+    return segment.id;
+}
 }
 
 long sysv_memory_get(int key, size_t bytes, unsigned flags) {
     auto& process = *user::current_task()->process;
     if (user::capability_mode(process))
         return -TU_EPERM;
-    if ((flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL)) || bytes > 16 * 1024 * 1024)
+    if (flags & ~(0777u | TU_IPC_CREAT | TU_IPC_EXCL))
         return -TU_EINVAL;
     const auto credentials = user::credentials(process);
-    Segment* candidate = nullptr;
-    long creation_error = -TU_ENOENT;
-    if (key == TU_IPC_PRIVATE || (flags & TU_IPC_CREAT)) {
-        creation_error = -TU_EINVAL;
-        if (bytes) {
-            auto* storage = memory::allocate(sizeof(Segment), alignof(Segment));
-            creation_error = -TU_ENOMEM;
-            if (storage) {
-                candidate = new (storage) Segment{};
-                candidate->object =
-                    user::create_shared(bytes, credentials.user.real, creation_error, 16, true);
-                if (!candidate->object) {
-                    memory::deallocate(candidate);
-                    candidate = nullptr;
-                }
-            }
-        }
-    }
-    Segment* found = nullptr;
-    long result = creation_error;
+    Segment* found;
     {
         LockedIrq guard(registry_lock);
-        unsigned empty = 64;
-        for (unsigned i = 0; i < 64; ++i) {
-            if (!segments[i])
-                empty = i;
-            else if (key != TU_IPC_PRIVATE && segments[i]->key == key &&
-                     !__atomic_load_n(&segments[i]->removed, __ATOMIC_ACQUIRE)) {
-                found = segments[i];
-                __atomic_add_fetch(&found->references, 1u, __ATOMIC_RELAXED);
-                break;
-            }
+        found = find_key(key);
+    }
+    if (found) {
+        const auto result = observe(*found, credentials, bytes, flags);
+        put(*found);
+        return result;
+    }
+    if (key != TU_IPC_PRIVATE && !(flags & TU_IPC_CREAT))
+        return -TU_ENOENT;
+    if (!bytes || bytes > INT64_MAX || bytes > tuning::get(tuning::sysv_shmmax))
+        return -TU_EINVAL;
+    const auto pages = (bytes + memory::page_size - 1) / memory::page_size;
+
+    long result = -TU_ENOMEM;
+    Segment* candidate = nullptr;
+    if (auto* storage = memory::allocate(sizeof(Segment), alignof(Segment))) {
+        candidate = new (storage) Segment{};
+        candidate->object = user::create_shared(bytes, credentials.user.real, result, true);
+        if (!candidate->object) {
+            memory::deallocate(candidate);
+            candidate = nullptr;
         }
+    }
+    {
+        LockedIrq guard(registry_lock);
+        found = find_key(key); // Another creator may have published during preparation.
         if (!found && candidate) {
-            if (empty == 64 || next_id == INT32_MAX)
-                result = -TU_ENOSPC;
-            else {
+            const auto limit = tuning::get(tuning::sysv_shmall);
+            if (bytes > tuning::get(tuning::sysv_shmmax)) {
+                result = -TU_EINVAL;
+            } else if (next_id != INT32_MAX &&
+                       segments_by_id.count() < tuning::get(tuning::sysv_shmmni) &&
+                       registered_pages <= limit && pages <= limit - registered_pages) {
+                registered_pages += pages;
+                candidate->pages = pages;
                 candidate->id = next_id++;
                 candidate->key = key;
                 candidate->creator = candidate->last = process.pid;
@@ -136,30 +177,22 @@ long sysv_memory_get(int key, size_t bytes, unsigned flags) {
                                          credentials.user.effective, credentials.group.effective,
                                          flags & 0777};
                 candidate->listed = true;
-                segments[empty] = candidate;
-                result = candidate->id;
-                candidate = nullptr;
+                if (!segments_by_id.insert(candidate->id_index, unsigned(candidate->id), candidate) ||
+                    (key != TU_IPC_PRIVATE &&
+                     !segments_by_key.insert(candidate->key_index, uint32_t(key), candidate)))
+                    debug::panic("sysv-shm", "duplicate segment registration");
+                return candidate->id;
+            } else {
+                result = -TU_ENOSPC;
             }
         }
     }
     if (candidate)
         put(*candidate);
-    if (found) {
-        {
-            LockedIrq guard(found->lock);
-            if ((flags & (TU_IPC_CREAT | TU_IPC_EXCL)) == (TU_IPC_CREAT | TU_IPC_EXCL))
-                result = -TU_EEXIST;
-            else if (found->removed)
-                result = -TU_EIDRM;
-            else if (bytes > user::shared_size(*found->object))
-                result = -TU_EINVAL;
-            else if (!allowed(*found, credentials, ((flags >> 6) | (flags >> 3) | flags) & 6))
-                result = -TU_EACCES;
-            else
-                result = found->id;
-        }
+    if (found)
+        result = observe(*found, credentials, bytes, flags);
+    if (found)
         put(*found);
-    }
     return result;
 }
 
@@ -231,8 +264,7 @@ long sysv_memory_control(int id, int command, uintptr_t address) {
                 credentials.user.effective != segment.permission.cuid)
                 return -TU_EPERM;
             if (command == TU_IPC_RMID) {
-                __atomic_store_n(&segment.removed, true, __ATOMIC_RELEASE);
-                retired = retire(segment);
+                retired = retire(segment, true);
             } else {
                 if (credentials.user.effective && (status.shm_perm.uid != segment.permission.uid ||
                                                    (status.shm_perm.gid != segment.permission.gid &&

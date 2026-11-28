@@ -1,3 +1,4 @@
+#include <kernel/cpu_bitmap.hpp>
 #include "../proc/internal.hpp"
 #include <kernel/preempt.hpp>
 #include <kernel/wait.hpp>
@@ -103,7 +104,9 @@ void await_sleep(Thread& task) {
     }
 }
 
-void rw_tests(unsigned cpus) {
+void rw_tests(unsigned cpus, const x86::CpuBitmap& online) {
+    x86::CpuBitmap destination;
+    check(destination.configure(cpus));
     RwProbe probe;
     unsigned token;
     check(probe.lock.try_lock());
@@ -152,12 +155,13 @@ void rw_tests(unsigned cpus) {
     await_sleep(*late);
     if (cpus > 1) {
         const auto origin = x86::current_cpu().id.value;
-        check(set_affinity(*current(), 1ull << ((origin + 1) % cpus)));
+        destination.set((origin + 1) % cpus);
+        check(set_affinity(*current(), destination));
         yield();
         check(x86::current_cpu().id.value != origin);
     }
     probe.lock.unlock_shared(token);
-    check(set_affinity(*current(), (1ull << cpus) - 1));
+    check(set_affinity(*current(), online));
     // The first reader still owns a lease; releasing it must wake the writer.
     probe.release.signal();
     Thread* tasks[] = {reader, writer, late};
@@ -287,7 +291,7 @@ void wait_tests(unsigned cpus) {
 
 // Keep the local consumer excluded so another CPU must steal the queued
 // thread. Explicit affinity then broadening distinguishes placement from stealing.
-void steal_test(unsigned cpus) {
+void steal_test(unsigned cpus, const x86::CpuBitmap& online) {
     if (cpus < 2)
         return;
     unsigned observed = 0;
@@ -299,7 +303,7 @@ void steal_test(unsigned cpus) {
                              __ATOMIC_RELEASE);
         },
         &observed, {0});
-    check(task && set_affinity(*task, (1ull << cpus) - 1));
+    check(task && set_affinity(*task, online));
     const auto limit = clock::now() + 1000000000;
     // The source CPU is intentionally prevented from processing its balance
     // deadline. Idle HLT peers inspect only bounded rotating candidates, so a
@@ -329,25 +333,29 @@ void busy_assistance_test(unsigned cpus, bool restricted) {
         return;
 
     struct Load {
-        uint64_t entered = 0;
+        unsigned entered = 0;
         bool stop = false, escaped = false;
     } load;
 
-    Thread* pinned[x86::max_cpus]{};
+    OwnedArray<Thread*> pinned;
+    x86::CpuBitmap mask;
+    check(pinned.allocate(cpus) && mask.configure(cpus));
+    for (unsigned cpu = 0; cpu < cpus; ++cpu)
+        if (!restricted || !cpu || cpu == cpus - 1)
+            mask.set(cpu);
     Thread* mobile[4]{};
     for (unsigned cpu = 1; cpu < cpus; ++cpu) {
         pinned[cpu] = create(
             [](void* pointer) {
                 auto& data = *static_cast<Load*>(pointer);
-                __atomic_fetch_or(&data.entered, 1ull << x86::current_cpu().id.value,
-                                  __ATOMIC_RELEASE);
+                __atomic_add_fetch(&data.entered, 1u, __ATOMIC_RELEASE);
                 while (!__atomic_load_n(&data.stop, __ATOMIC_ACQUIRE))
                     x86::pause();
             },
             &load, {cpu});
         check(pinned[cpu]);
     }
-    const auto all = x86::cpu_bits(cpus) & ~1ull;
+    const auto all = cpus - 1;
     const auto started = clock::now() + 1000000000;
     while (__atomic_load_n(&load.entered, __ATOMIC_ACQUIRE) != all && clock::now() < started)
         x86::pause();
@@ -370,7 +378,6 @@ void busy_assistance_test(unsigned cpus, bool restricted) {
                     }
                 },
                 &load, {0});
-            const auto mask = restricted ? 1ull | (1ull << (cpus - 1)) : x86::cpu_bits(cpus);
             check(task && set_affinity(*task, mask));
         }
     }
@@ -449,11 +456,11 @@ void bsp_control_test(unsigned cpus) {
                 check(affinity(*current()) == 1);
                 check(requested_affinity(*current()) == probe.requested);
             }
-            for (unsigned n = 0; !(probe.requested & (1ull << x86::current_cpu().id.value)) &&
+            for (unsigned n = 0; x86::current_cpu().id.value != unsigned(__builtin_ctzll(probe.requested)) &&
                                  n < 1000; ++n)
                 yield();
             check(affinity(*current()) == probe.requested &&
-                  (probe.requested & (1ull << x86::current_cpu().id.value)));
+                  x86::current_cpu().id.value == unsigned(__builtin_ctzll(probe.requested)));
         }, &probe);
     check(task && probe.entered.wait(clock::now() + 2000000000) == WaitResult::ready);
     // A sibling's SET cannot move an in-flight control operation or be lost
@@ -467,8 +474,12 @@ void bsp_control_test(unsigned cpus) {
 
 void orchestrate(void*) {
     Test test;
-    Thread* tasks[x86::max_cpus]{};
+    OwnedArray<Thread*> tasks;
     const auto cpus = smp::online_count();
+    x86::CpuBitmap online, destination;
+    check(tasks.allocate(cpus) && online.configure(cpus) && destination.configure(cpus));
+    for (unsigned cpu = 0; cpu < cpus; ++cpu)
+        online.set(cpu);
     bsp_control_test(cpus);
     for (unsigned i = 0; i < cpus; ++i) {
         tasks[i] = create(stress, &test, {i});
@@ -505,21 +516,21 @@ void orchestrate(void*) {
             check(usage_times(*target, sampled, true));
             check(sampled.kernel >= previous.kernel);
             previous = sampled;
-            check(set_affinity(*target, cpus == 64 ? UINT64_MAX : (1ull << cpus) - 1));
+            check(set_affinity(*target, online));
         }
         __atomic_store_n(&probe.stop, 1u, __ATOMIC_RELEASE);
         check(join(*target, clock::now() + 2000000000) == WaitResult::ready);
         check(reap(*target));
     }
     check(memory::scaling_self_test());
-    steal_test(cpus);
+    steal_test(cpus, online);
 #if (TUNIX_SCHED_EEVDF && TUNIX_SCHED_LLC_ASSIST) || TUNIX_SCHED_SHARED
     busy_assistance_test(cpus, false);
     busy_assistance_test(cpus, true);
 #endif
     timer_population_test();
     wait_tests(cpus);
-    rw_tests(cpus);
+    rw_tests(cpus, online);
     {
         preempt::Guard pin;
         check(!memory::allocate(32) && !memory::allocate_pages(1).base &&
@@ -534,7 +545,9 @@ void orchestrate(void*) {
     auto previous = clock::now();
     for (unsigned i = 0; i < cpus * 3; ++i) {
         const unsigned target = i % cpus;
-        check(set_affinity(*current(), 1ull << target));
+        destination.set(target);
+        check(set_affinity(*current(), destination));
+        destination.clear(target);
         yield();
         check(x86::current_cpu().id.value == target && clock::now() >= previous);
         value = value * 2.0 + 0.5;
@@ -542,7 +555,7 @@ void orchestrate(void*) {
         previous = clock::now();
     }
     check(value > 1.0);
-    check(set_affinity(*current(), (1ull << cpus) - 1));
+    check(set_affinity(*current(), online));
     KLOG(info, "scheduler", "SMP waits/mutex/join/migration/allocation self-test passed CPUs=%u",
          uint64_t(cpus));
 }
@@ -557,7 +570,10 @@ bool multitasking_self_test() {
     if (!test)
         return false;
     x86::enable_interrupts();
-    const auto limit = clock::now() + 15000000000ull;
+    // The orchestrator creates and joins one stress worker per online CPU and
+    // performs three serial migrations per CPU. Keep an overall watchdog
+    // proportional to that work; each individual wait retains its own deadline.
+    const auto limit = clock::now() + 15000000000ull + uint64_t(smp::online_count()) * 1000000000;
     while (!finished(*test) && clock::now() < limit) {
         if (!run_one())
             x86::pause();

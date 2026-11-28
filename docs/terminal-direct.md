@@ -60,16 +60,17 @@ it or replaying the operation. Subsequent calls can still use the mediated path.
 
 ## Bounds and discovery
 
-The terminal pool grows in chunks of 32 to 2048 live connections, three 4-KiB
-pages each. An address space can retain at most 8192 live/closed service regions
-and 64 MiB of service mappings (three regions per ungrouped connection). Closed mappings survive
-until VM teardown, so repeated enroll/withdraw eventually selects mediated I/O.
-Fork inherits that bound and closed reservations; exec starts with a fresh VM.
+The common pool allocates one kernel record per live terminal connection, with
+three 4-KiB pages of shared backing. The [VM page budget](service-dispatch.md#kernel-lifetime-and-locking)
+covers live and inert aliases. Closed mappings survive until VM teardown, so
+repeated enrollment and withdrawal can exhaust the budget and select mediated
+I/O. Fork funds its own closed reservations. Exec starts with a fresh VM.
 Confirmed service detach makes its reservations reusable; uncertain detach
 retains inert server reservations. Prepared retirement pages on both sides make
 withdrawal allocation-free.
 
-The libc cache is per thread, indexed by the low 1,024 descriptor numbers. Failed
+The libc cache is per thread, using dense indexing for the low 1,024 descriptor
+numbers and tagged slots for larger descriptors. Failed
 enrollment is cached to avoid probing every nonterminal I/O. Normal open/dup,
 fork and terminal-control wrappers clear negative probes. Raw descriptor changes
 or another thread's updates can leave a negative cache on the mediated path;
