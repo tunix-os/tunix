@@ -1,5 +1,6 @@
 #pragma once
 #include "answer.hpp"
+#include <new>
 
 namespace network::resolver {
 /** Trusted resolver-policy identity, never a capability supplied by an app.
@@ -19,30 +20,23 @@ struct ResolverView {
 };
 
 struct CachePolicy {
-    unsigned entries = 256, reclaim_steps = 16;
+    // Match the systemd-resolved unicast cache entry default.
+    unsigned entries = 4096, reclaim_steps = 16;
     uint64_t bytes = 4 * 1024 * 1024;
     uint32_t positive_ttl = 86400, negative_ttl = 900;
 };
 
-/** Owner-confined four-way result cache over caller-owned prepaid backing.
- * No packet pointers, locks, allocation or cross-owner callbacks. Result copies
- * remain valid through eviction; dropping a cache entry does not clear/copy its
- * large private payload. Storage construction/replacement is outside packet work.
+/** Owner-confined DNS result cache. The hash index and records grow on
+ * insertion. An intrusive LRU list bounds pressure work independently of size.
+ * Answer copies retain their own backing even after the record is retired.
  */
 class Cache {
 public:
-    static constexpr unsigned ways = 4;
-
     struct Entry {
         ResolverView view;
         Answer answer;
-        uint64_t expires{};
-        bool used{}, referenced{};
-    };
-
-    struct Set {
-        Entry entries[ways];
-        unsigned hand{};
+        uint64_t expires{}, hash{};
+        Entry *hash_next{}, *older{}, *newer{};
     };
 
     struct Statistics {
@@ -50,16 +44,17 @@ public:
     };
 
 private:
-    Set* sets_;
-    unsigned count_, live_{}, hand_{};
+    Entry** buckets_{};
+    size_t bucket_count_{};
+    Entry *oldest_{}, *newest_{};
+    unsigned live_{};
     uint64_t seed_;
     uint64_t charged_{};
     CachePolicy policy_;
     Statistics statistics_;
 
-    unsigned bucket(const ResolverView& view, const Name& name) const {
-        // Seeded distribution, not authentication; probes remain bounded to four
-        // entries even for adversarial collisions. Exclude type for NXDOMAIN reuse.
+    uint64_t hash(const ResolverView& view, const Name& name) const {
+        // Exclude type so a name-wide NXDOMAIN can invalidate every RR type.
         uint64_t value = 14695981039346656037ull ^ seed_;
         auto byte = [&](uint8_t b) { value = (value ^ b) * 1099511628211ull; };
         const uint64_t identities[]{view.provider, view.view, view.generation};
@@ -68,57 +63,84 @@ private:
                 byte(uint8_t(v >> (i * 8)));
         for (unsigned i = 0; i < name.size(); ++i)
             byte(name.data()[i]);
-        value ^= value >> 32;
-        return unsigned(value) & (count_ - 1);
+        return value ^ (value >> 32);
+    }
+
+    Entry* lookup_bucket(uint64_t value) const {
+        return bucket_count_ ? buckets_[value & (bucket_count_ - 1)] : nullptr;
+    }
+
+    bool resize_index(size_t count) {
+        auto** buckets = static_cast<Entry**>(calloc(count, sizeof(Entry*)));
+        if (!buckets)
+            return false;
+        for (auto* e = oldest_; e; e = e->newer) {
+            auto*& head = buckets[e->hash & (count - 1)];
+            e->hash_next = head;
+            head = e;
+        }
+        free(buckets_);
+        buckets_ = buckets;
+        bucket_count_ = count;
+        return true;
     }
 
     static bool wildcard(const Answer& answer) {
         return answer.kind == AnswerKind::nxdomain && !answer.aliases;
     }
 
-    unsigned limit() const {
-        const auto by_bytes = policy_.bytes / sizeof(Entry);
-        return by_bytes < policy_.entries ? unsigned(by_bytes) : policy_.entries;
+    void unlink_age(Entry& e) {
+        if (e.older)
+            e.older->newer = e.newer;
+        else
+            oldest_ = e.newer;
+        if (e.newer)
+            e.newer->older = e.older;
+        else
+            newest_ = e.older;
     }
 
-    void drop(Entry& entry) {
-        if (entry.used) {
-            charged_ -= sizeof(Entry) + entry.answer.addresses.backing_bytes();
-            entry.answer.addresses.clear();
-            entry.used = false;
-            --live_;
+    void append(Entry& e) {
+        e.older = newest_;
+        e.newer = nullptr;
+        if (newest_)
+            newest_->newer = &e;
+        else
+            oldest_ = &e;
+        newest_ = &e;
+    }
+
+    void drop(Entry& e) {
+        auto** link = &buckets_[e.hash & (bucket_count_ - 1)];
+        while (*link != &e)
+            link = &(*link)->hash_next;
+        *link = e.hash_next;
+        unlink_age(e);
+        charged_ -= sizeof(Entry) + e.answer.addresses.backing_bytes();
+        e.~Entry();
+        free(&e);
+        --live_;
+    }
+
+    void trim_index() {
+        if (!live_) {
+            free(buckets_);
+            buckets_ = nullptr;
+            bucket_count_ = 0;
+        } else if (bucket_count_ > 16 && live_ <= bucket_count_ / 4) {
+            size_t count = bucket_count_ / 2;
+            while (count > 16 && live_ <= count / 4)
+                count /= 2;
+            resize_index(count); // An allocation failure leaves the old index intact.
         }
     }
 
-    bool usable(Entry& entry, uint64_t now) {
-        if (entry.used && now >= entry.expires) {
-            drop(entry);
+    void reclaim(uint64_t now) {
+        if (now >= oldest_->expires)
             ++statistics_.expired;
-        }
-        return entry.used;
-    }
-
-    bool reclaim(unsigned& remaining, uint64_t now, bool age) {
-        while (remaining) {
-            --remaining;
-            auto& entry = sets_[hand_ / ways].entries[hand_ % ways];
-            hand_ = (hand_ + 1) & (capacity() - 1);
-            if (!entry.used)
-                continue;
-            if (age && now >= entry.expires) {
-                drop(entry);
-                ++statistics_.expired;
-                return true;
-            }
-            if (entry.referenced) {
-                entry.referenced = false;
-                continue;
-            }
-            drop(entry);
+        else
             ++statistics_.evicted;
-            return true;
-        }
-        return false;
+        drop(*oldest_);
     }
 
     static bool supported(Type type) {
@@ -145,24 +167,11 @@ private:
     }
 
 public:
-    /** Storage must be value-initialized and exclusive for this Cache lifetime.
-     * Power-of-two sets and the 1024-set profile cap bound indexes/accounting.
-     */
-    Cache(Set* storage, unsigned sets, uint64_t seed) : sets_(storage), count_(sets), seed_(seed) {
-        if (!storage || !sets || (sets & (sets - 1)) || sets > 1024) {
-            sets_ = nullptr;
-            count_ = 0;
-        }
-        if (policy_.entries > capacity())
-            policy_.entries = capacity();
-    }
+    explicit Cache(uint64_t seed) : seed_(seed) {}
+    ~Cache() { clear(); }
 
     Cache(const Cache&) = delete;
     Cache& operator=(const Cache&) = delete;
-
-    unsigned capacity() const {
-        return count_ * ways;
-    }
 
     unsigned entries() const {
         return live_;
@@ -172,113 +181,119 @@ public:
         return charged_;
     }
 
-    uint64_t backing_bytes() const {
-        return uint64_t(count_) * sizeof(Set);
+    uint64_t index_bytes() const {
+        return uint64_t(bucket_count_) * sizeof(Entry*);
     }
 
     const Statistics& statistics() const {
         return statistics_;
     }
 
-    /** Owner-boundary update. Reducing limits evicts cached values, never live
-     * application results. This does not resize/free the caller's backing.
-     */
+    /** Owner-boundary update. Shrinking evicts only cached copies. */
     bool configure(const CachePolicy& policy) {
-        if (!count_ || policy.entries > capacity() || !policy.reclaim_steps ||
-            policy.reclaim_steps > 8192 || policy.positive_ttl > 0x7fffffffu ||
-            policy.negative_ttl > 0x7fffffffu)
+        if (!policy.reclaim_steps || policy.reclaim_steps > 8192 ||
+            policy.positive_ttl > 0x7fffffffu || policy.negative_ttl > 0x7fffffffu)
             return false;
         policy_ = policy;
-        auto steps = capacity() * 2;
-        while (live_ > limit() || charged_ > policy_.bytes)
-            if (!reclaim(steps, 0, false))
-                return false;
+        while (live_ > policy.entries || charged_ > policy.bytes)
+            reclaim(0);
+        trim_index();
         return true;
     }
 
     void clear() {
-        for (unsigned i = 0; i < count_; ++i)
-            for (auto& e : sets_[i].entries)
-                drop(e);
+        while (oldest_)
+            drop(*oldest_);
+        trim_index();
     }
 
     bool get(const ResolverView& view, const Name& name, Type type, uint64_t now, Answer& result) {
-        if (!count_ || !view.valid() || !limit() || !supported(type)) {
+        if (!bucket_count_ || !view.valid() || !supported(type)) {
             ++statistics_.misses;
             return false;
         }
-        for (auto& e : sets_[bucket(view, name)].entries) {
-            if (!usable(e, now) || !(e.view == view) || e.answer.queried != name ||
-                (e.answer.type != type && !wildcard(e.answer)))
-                continue;
-            e.referenced = true;
-            ++statistics_.hits;
-            result = e.answer;
-            result.type = type;
-            result.ttl = uint32_t((e.expires - now) / 1000000000ull);
-            return true;
+        const auto value = hash(view, name);
+        const auto before = live_;
+        for (auto* e = lookup_bucket(value); e;) {
+            auto* next = e->hash_next;
+            if (now >= e->expires) {
+                drop(*e);
+                ++statistics_.expired;
+            } else if (e->hash == value && e->view == view && e->answer.queried == name &&
+                       (e->answer.type == type || wildcard(e->answer))) {
+                if (e != newest_) {
+                    unlink_age(*e);
+                    append(*e);
+                }
+                result = e->answer;
+                result.type = type;
+                result.ttl = uint32_t((e->expires - now) / 1000000000ull);
+                ++statistics_.hits;
+                if (before != live_)
+                    trim_index();
+                return true;
+            }
+            e = next;
         }
         ++statistics_.misses;
+        if (before != live_)
+            trim_index();
         return false;
     }
 
     bool put(const ResolverView& view, const Answer& answer, uint64_t now) {
-        if (!count_ || !view.valid() || !shape(answer)) {
+        if (!view.valid() || !shape(answer)) {
             ++statistics_.uncacheable;
             return false;
         }
-        auto& set = sets_[bucket(view, answer.queried)];
-        for (auto& e : set.entries) {
-            if (!usable(e, now) || !(e.view == view) || e.answer.queried != answer.queried)
-                continue;
-            if (e.answer.type == answer.type || wildcard(e.answer) || wildcard(answer)) {
-                drop(e);
+        const auto value = hash(view, answer.queried);
+        for (auto* e = lookup_bucket(value); e;) {
+            auto* next = e->hash_next;
+            if (now >= e->expires) {
+                drop(*e);
+                ++statistics_.expired;
+            } else if (e->hash == value && e->view == view && e->answer.queried == answer.queried &&
+                       (e->answer.type == answer.type || wildcard(e->answer) || wildcard(answer))) {
+                drop(*e);
                 ++statistics_.invalidated;
             }
+            e = next;
         }
         const bool positive = answer.kind == AnswerKind::positive;
-        uint32_t ttl = lesser(received_ttl(answer.ttl),
-                              positive ? policy_.positive_ttl : policy_.negative_ttl);
+        const uint32_t ttl = lesser(received_ttl(answer.ttl),
+                                    positive ? policy_.positive_ttl : policy_.negative_ttl);
         const auto charge = sizeof(Entry) + answer.addresses.backing_bytes();
-        if (!limit() || charge > policy_.bytes || !ttl || (!positive && !answer.negative_proof) ||
-            now >= UINT64_MAX - 1) {
+        if (!policy_.entries || charge > policy_.bytes || !ttl ||
+            (!positive && !answer.negative_proof) || now >= UINT64_MAX - 1) {
             ++statistics_.uncacheable;
+            trim_index();
             return false;
         }
-        Entry* chosen = nullptr;
-        for (auto& e : set.entries)
-            if (!usable(e, now)) {
-                chosen = &e;
-                break;
-            }
-        if (!chosen) {
-            // Local second chance bounds collision eviction to at most eight probes.
-            for (unsigned i = 0; i < ways * 2; ++i) {
-                auto& e = set.entries[set.hand++ % ways];
-                if (e.referenced) {
-                    e.referenced = false;
-                    continue;
-                }
-                chosen = &e;
-                drop(e);
-                ++statistics_.evicted;
-                break;
-            }
-        }
         auto steps = policy_.reclaim_steps;
-        while (chosen && (live_ >= limit() || charged_ > policy_.bytes - charge))
-            if (!reclaim(steps, now, true))
-                chosen = nullptr;
-        if (!chosen) {
+        while (steps && (live_ >= policy_.entries || charged_ > policy_.bytes - charge)) {
+            --steps;
+            reclaim(now);
+        }
+        if (live_ >= policy_.entries || charged_ > policy_.bytes - charge ||
+            (live_ == bucket_count_ &&
+             (bucket_count_ > SIZE_MAX / (2 * sizeof(Entry*)) ||
+              !resize_index(bucket_count_ ? bucket_count_ * 2 : 16)))) {
             ++statistics_.pressure;
+            trim_index();
+            return false;
+        }
+        auto* backing = malloc(sizeof(Entry));
+        if (!backing) {
+            ++statistics_.pressure;
+            trim_index();
             return false;
         }
         const auto duration = uint64_t(ttl) * 1000000000ull;
         const auto expiry = duration >= UINT64_MAX - now ? UINT64_MAX - 1 : now + duration;
-        chosen->view = view;
-        chosen->answer = answer;
-        chosen->expires = expiry;
-        chosen->referenced = chosen->used = true;
+        auto*& head = buckets_[value & (bucket_count_ - 1)];
+        auto* entry = new (backing) Entry{view, answer, expiry, value, head};
+        head = entry;
+        append(*entry);
         ++live_;
         charged_ += charge;
         return true;

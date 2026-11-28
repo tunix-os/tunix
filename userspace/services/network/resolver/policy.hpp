@@ -61,7 +61,7 @@ public:
         c.scan_steps = 64;
         c.completions = 16;
         c.stops = 4;
-        c.cache_entries = 64;
+        c.cache_entries = CachePolicy{}.entries;
         c.reclaim_steps = 16;
         c.positive_ttl = 86400;
         c.negative_ttl = 900;
@@ -186,7 +186,7 @@ public:
         if (c.count > 8 || c.reserved || !r.valid() || !s.valid() ||
             !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
             c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
-            c.completions > 256 || !c.stops || c.stops > 8 || c.cache_entries > 64 ||
+            c.completions > 256 || !c.stops || c.stops > 8 ||
             !c.reclaim_steps || c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||
             c.negative_ttl > 0x7fffffffu)
             return false;

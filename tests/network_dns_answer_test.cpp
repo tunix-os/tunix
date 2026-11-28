@@ -260,8 +260,7 @@ Answer positive(const char* query, unsigned last = 1, unsigned ttl = 60) {
 }
 
 void cache_expiry_and_views() {
-    Cache::Set storage[4]{};
-    Cache cache(storage, 4, 23);
+    Cache cache(23);
     const ResolverView v{1, 2, 3}, changed{1, 2, 4}, foreign{1, 3, 3}, replaced{2, 2, 3};
     const auto a = positive("www.example", 7, 5);
     Answer result;
@@ -282,8 +281,7 @@ void cache_expiry_and_views() {
 }
 
 void negative_cache_and_policy() {
-    Cache::Set storage[4]{};
-    Cache cache(storage, 4, 23);
+    Cache cache(23);
     const ResolverView v{1, 2, 3};
     Packet nx("www.example", Type::a, 3);
     nx.soa("example", 100, 30);
@@ -316,15 +314,12 @@ void negative_cache_and_policy() {
     policy.bytes = sizeof(Cache::Entry) * 2;
     policy.positive_ttl = 2;
     assert(cache.configure(policy) && cache.entries() <= 2);
-    if (!cache.put(v, a, 100)) {
-        assert(cache.statistics().pressure);
-        assert(cache.put(v, a, 100)); // Bounded second-chance scan made partial progress.
-    }
+    assert(cache.put(v, a, 100));
     assert(!cache.get(v, a.queried, a.type, 2000000100ull, out));
     policy.entries = 0;
     assert(cache.configure(policy) && cache.entries() == 0);
     assert(!cache.put(v, a, 10) && !cache.get(v, a.queried, a.type, 11, out));
-    policy.entries = 17;
+    policy.reclaim_steps = 0;
     assert(!cache.configure(policy));
 }
 
@@ -375,8 +370,7 @@ void cross_packet_aliases() {
 }
 
 void cold_expiry_reclaim() {
-    Cache::Set storage[2]{};
-    Cache cache(storage, 2, 91);
+    Cache cache(91);
     const ResolverView v{1, 1, 1};
     CachePolicy policy;
     policy.entries = 1;
@@ -390,22 +384,37 @@ void cold_expiry_reclaim() {
     assert(!cache.put(v, invalid, 2000000001ull) && !cache.entries());
 }
 
-void collision_pressure() {
-    Cache::Set storage[1]{};
-    Cache cache(storage, 1, 2);
+void cache_growth_and_pressure() {
+    Cache cache(2);
     const ResolverView v{1, 1, 1};
-    for (unsigned i = 0; i < 20; ++i) {
+    assert(!cache.index_bytes());
+    constexpr unsigned count = 160;
+    for (unsigned i = 0; i < count; ++i) {
         char query[32];
         snprintf(query, sizeof(query), "n%u.example", i);
         assert(cache.put(v, positive(query, i), 0));
-        assert(cache.entries() <= 4);
     }
-    assert(cache.statistics().evicted == 16 && cache.charged_bytes() == 4 * sizeof(Cache::Entry));
-    assert(cache.backing_bytes() == sizeof(storage));
+    assert(cache.entries() == count && !cache.statistics().evicted);
+    const auto index_bytes = cache.index_bytes();
+    for (unsigned i = 0; i < count; ++i) {
+        char query[32];
+        snprintf(query, sizeof(query), "n%u.example", i);
+        Answer found;
+        assert(cache.get(v, name(query), Type::a, 1, found) && found.addresses[0][3] == i);
+    }
+    Answer retained;
+    assert(cache.get(v, name("n0.example"), Type::a, 1, retained));
+    CachePolicy policy;
+    policy.entries = 4;
+    assert(cache.configure(policy));
+    assert(cache.statistics().evicted == count - 4 &&
+           cache.charged_bytes() == 4 * sizeof(Cache::Entry) && cache.index_bytes() < index_bytes);
     Answer copy;
-    assert(cache.get(v, name("n19.example"), Type::a, 1, copy));
+    assert(cache.get(v, name("n0.example"), Type::a, 1, copy));
+    assert(!cache.get(v, name("n1.example"), Type::a, 1, copy));
     cache.clear();
-    assert(copy.addresses[0][3] == 19 && cache.entries() == 0);
+    assert(!cache.entries() && !cache.index_bytes() && !cache.charged_bytes());
+    assert(retained.addresses[0][3] == 0);
 }
 
 void large_address_set() {
@@ -425,8 +434,7 @@ void large_address_set() {
     assert(snapshot.append(extra, sizeof(extra)) && snapshot.size() == 101 &&
            answer.addresses.size() == 100);
 
-    Cache::Set set{};
-    Cache cache(&set, 1, 15);
+    Cache cache(15);
     const ResolverView view{1, 1, 1};
     const auto charge = sizeof(Cache::Entry) + answer.addresses.backing_bytes();
     CachePolicy policy;
@@ -453,7 +461,7 @@ extern "C" int tunix_network_dns_answer_test() {
     cache_expiry_and_views();
     negative_cache_and_policy();
     cold_expiry_reclaim();
-    collision_pressure();
+    cache_growth_and_pressure();
     cross_packet_aliases();
     puts(
         "network DNS answers/cache: alias ownership, negative proofs, view isolation, TTL and eviction passed");

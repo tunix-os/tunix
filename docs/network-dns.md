@@ -148,11 +148,10 @@ The coordinator must retain the original resolver view and lookup deadline too.
 
 ## Private result cache
 
-`Cache` is owner-confined and four-way set associative. The caller supplies
-value-initialized prepaid sets and owns their lifetime; no allocation or IPC occurs
-on lookup/insertion. Keys include provider incarnation, resolver view, configuration
+`Cache` is owner-confined. It allocates result records and hash buckets as
+answers arrive. Keys include provider incarnation, resolver view, configuration
 generation, canonical query and type. Classes are IN only. Hashing distributes
-keys but does not authenticate them; lookup probes at most four entries.
+names but does not authenticate them.
 
 Positive results and SOA-backed negatives expire without extending received TTLs.
 NXDOMAIN without an alias path can satisfy another query type for the same name;
@@ -161,22 +160,21 @@ hide the CNAME itself. There is no descendant NXDOMAIN inference. TTLs returned
 from hits are rounded down from remaining absolute lifetime. A result copy remains
 valid through eviction, policy changes and cache clearing.
 
-`CachePolicy` parameters cover active entries/charged bytes, positive/negative
-TTL caps and bounded global reclamation steps. Defaults are 256 entries, 4 MiB,
-86400/900 seconds and 16 reclaim probes; entry count is clamped to supplied backing.
-Zero entry/byte admission disables caching. TTL caps affect new insertions;
-`clear` discards existing values. Zero TTL is never raised to a minimum.
-Reducing admission limits evicts cached values at an owner boundary.
-`charged_bytes` includes the live entries and their address backing.
-`backing_bytes` reports the caller-owned set allocation. Both exclude allocator
-rounding, workspaces and other service memory.
-The service exposes these controls through scoped DNS policy.
+`CachePolicy` controls entries, charged bytes, positive/negative TTL and the
+number of evictions allowed on one insertion. The default entry allowance is
+4,096, matching [systemd-resolved's unicast cache](https://github.com/systemd/systemd/blob/v258/src/resolve/resolved-dns-cache.c#L18-L20).
+Tunix also defaults to a 4 MiB logical byte allowance, TTL caps of 86400/900
+seconds and 16 evictions per insertion. Either a zero entry or byte allowance
+disables caching. TTL caps affect new insertions. Zero TTL is never raised to a
+minimum. Shrinking the allowances evicts cached values at the owner boundary.
+`charged_bytes` includes live entries and their address backing. `index_bytes`
+reports hash backing separately. Both exclude allocator rounding, workspaces
+and other service memory.
 
-Collision eviction uses local second chance with at most eight probes. A soft
-quota below allocated capacity can require bounded global reclamation; if its
-probe budget is exhausted, insertion may be skipped after making partial clock
-progress. The current DNS result still goes to clients: cache pressure is not a
-lookup failure. Read-only statistics count hits/misses, expiry, eviction,
+Under pressure, the cache reclaims the least recently used entries. It drops
+observed expired entries as it walks their hash bucket. If reclamation or
+allocation cannot make room, the current DNS result still goes to clients.
+Read-only statistics count hits/misses, expiry, eviction,
 invalidation, uncacheable replies and insertion pressure. No stale-serving policy,
 packet pointer, global cache lock or learned cache entry grants authority.
 
@@ -230,8 +228,8 @@ drives the adapter without a separate resolver thread or self-RPC.
 `resolver::Owner` composes the native transport, transactions, answer workspace,
 alias continuation, result cache and pending registry on an existing logical
 socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Jobs
-and waiters allocate on admission and retire with their requests. Cache sets
-are prepaid. Trusted `Lookup` snapshots carry the exact
+and waiters allocate on admission and retire with their requests. Cache records
+allocate on insertion. Trusted `Lookup` snapshots carry the exact
 resolver view/epoch, upstreams, retry and result-selection policy. Equal keys with
 conflicting live snapshots are rejected. Neither view numbers nor upstream
 addresses replace network-context admission. Group IDs are shard-local; routing
@@ -260,8 +258,8 @@ without compounding age across different waiters. Shutdown rejects new admission
 queues producer cancellation and drains existing completion/discard credits.
 Destroy the coordinator and socket engines only after `drained()`.
 
-The private default profile admits eight groups with 32 waiters each and
-prepays 16 four-way cache sets (64 entries). Per turn it visits up to four jobs,
+The private default profile admits eight groups with 32 waiters each.
+Per turn it visits up to four jobs,
 scans at most four attempts per transport poll and returns up to four wire events.
 It uses the pending registry's bounded scanning/
 completion/stop budgets. Persistent cursors rotate work; queued frames and ready
@@ -449,13 +447,13 @@ inspect each lease's DNS list.
 Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
 cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, the DNS
 wire extent for addresses, and eight targets; eight groups, 32 waiters/group;
-four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 64 cache entries, 4-MiB logical
+four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 4,096 cache entries, 4-MiB logical
 cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
 The header names units explicitly. Snapshot before editing; retry/selection limits
 use their existing validation. The address policy is per IP family, with zero
 selecting the DNS wire extent. Group and waiter admission limits are tunable
 independently of per-turn work. Maximum quanta are 8 jobs/turn and 4 wire
-events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
+events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entry and byte allowances are separately tunable. Reclaim steps are 1–8192.
 TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
 jobs. Each descriptor supplies one pending-client identity and at most two

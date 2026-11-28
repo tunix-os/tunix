@@ -3,7 +3,7 @@
 
 namespace {
 using namespace dns_test;
-using Resolver = network::resolver::Owner<Fixture, 4, 4, 4, 2>;
+using Resolver = network::resolver::Owner<Fixture, 4, 4, 2>;
 constexpr uint64_t second = 1000000000ull;
 
 struct Clients {

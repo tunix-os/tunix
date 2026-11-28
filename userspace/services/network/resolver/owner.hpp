@@ -48,7 +48,8 @@ struct Lookup {
 
 /** One resolver shard on an existing logical socket owner, not a new thread.
  * Backend has SocketTransport's native-engine interface and a CSPRNG random().
- * Cache, waiters, packet parsing and jobs are prepaid and confined to this owner.
+ * Cache entries, waiters and jobs allocate on demand. Packet parsing shares one
+ * owner-local workspace.
  * Group IDs are shard-local: admission must retain owner/provider identity.
  * Only callbacks reply(client, request, Resolution, const Answer*) and
  * discard(client, request) cross the admission/completion boundary; they copy
@@ -59,10 +60,9 @@ struct Lookup {
  * FD publication. Shutdown must drain completions and producer registrations
  * before this object or the native socket engines are destroyed.
  */
-template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Sets = 16,
-          unsigned Wires = 4>
+template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Wires = 4>
 class Owner {
-    static_assert(Jobs && Sets && !(Sets & (Sets - 1)) && Sets <= 1024);
+    static_assert(Jobs);
     using Registry = Pending<Jobs, Waiters>;
 
     struct Job {
@@ -81,7 +81,6 @@ class Owner {
     Backend& backend_;
     SocketTransport<Backend> transport_;
     Registry pending_;
-    Cache::Set sets_[Sets]{};
     Cache cache_;
     AnswerWorkspace workspace_;
     uint64_t now_{};
@@ -219,7 +218,7 @@ private:
 public:
     explicit Owner(Backend& backend, uint64_t cache_seed, uint64_t first_group = 1)
         : backend_(backend), transport_(backend), pending_(first_group),
-          cache_(sets_, Sets, cache_seed) {}
+          cache_(cache_seed) {}
 
     Owner(const Owner&) = delete;
     Owner& operator=(const Owner&) = delete;
