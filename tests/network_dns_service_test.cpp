@@ -45,12 +45,12 @@ struct Setup {
         m.request.incarnation = 19;
         m.request.cookie = request;
         m.request.request = request++;
-        m.request.argument[0] = type == TU_RESOLVE_ADDRESSES ? 4 : 3;
         tunix_resolve_query q{};
         q.version = TUNIX_RESOLVE_VERSION;
         q.size = sizeof(q);
         q.type = uint16_t(type);
         q.flags = uint16_t(flags);
+        m.request.argument[0] = socket::resolver_kind(q);
         Name name;
         assert(Name::parse(text, strlen(text), name));
         q.name_bytes = name.size();

@@ -10,8 +10,8 @@ enum class ContinuationStatus { followup, complete, invalid, capacity };
  * Alias expiry is absolute: a slow follow-up cannot reset an earlier CNAME TTL.
  */
 class Continuation {
-    Name visited_[Answer::maximum_aliases + 1];
-    unsigned count_{}, maximum_{};
+    ResultList<Name, 2> visited_;
+    unsigned maximum_{};
     Type type_{};
     uint64_t alias_expiry_ = UINT64_MAX, received_{};
     bool done_{};
@@ -19,11 +19,11 @@ class Continuation {
 public:
     bool begin(const Name& name, Type type, uint64_t now,
                unsigned maximum = Answer::maximum_aliases) {
-        if (count_ || !maximum || maximum > Answer::maximum_aliases || now == UINT64_MAX ||
+        if (visited_.size() || !maximum || maximum > Answer::maximum_aliases || now == UINT64_MAX ||
             (type != Type::a && type != Type::aaaa && type != Type::ptr && type != Type::cname))
             return false;
-        visited_[0] = name;
-        count_ = 1;
+        if (!visited_.append(name))
+            return false;
         maximum_ = maximum;
         type_ = type;
         received_ = now;
@@ -31,7 +31,7 @@ public:
     }
 
     const Name& next_name() const {
-        return visited_[count_ ? count_ - 1 : 0];
+        return visited_[visited_.size() ? visited_.size() - 1 : 0];
     }
 
     bool done() const {
@@ -45,16 +45,16 @@ public:
     ContinuationStatus consume(const Selection& selection, uint64_t received, Answer& result) {
         const auto& local = selection.answer;
         const auto& path = selection.path;
-        if (!count_ || done_ || received < received_ || received == UINT64_MAX ||
+        const auto points = path.visited.size();
+        if (!visited_.size() || done_ || received < received_ || received == UINT64_MAX ||
             local.type != type_ || local.queried != next_name() ||
-            path.count != local.aliases + 1 || path.count > Answer::maximum_aliases + 1 ||
-            !path.count || path.visited[0] != local.queried ||
-            path.visited[path.count - 1] != local.canonical)
+            !points || points != local.aliases + 1 || points > Answer::maximum_aliases + 1 ||
+            path.visited[0] != local.queried || path.visited[points - 1] != local.canonical)
             return ContinuationStatus::invalid;
-        if (local.aliases > maximum_ - (count_ - 1))
+        if (local.aliases > maximum_ - (visited_.size() - 1))
             return ContinuationStatus::capacity;
-        for (unsigned i = 1; i < path.count; ++i) {
-            for (unsigned j = 0; j < count_; ++j)
+        for (unsigned i = 1; i < points; ++i) {
+            for (unsigned j = 0; j < visited_.size(); ++j)
                 if (path.visited[i] == visited_[j])
                     return ContinuationStatus::invalid;
             for (unsigned j = 1; j < i; ++j)
@@ -74,17 +74,20 @@ public:
                 duration >= UINT64_MAX - received ? UINT64_MAX - 1 : received + duration;
             if (until < expiry)
                 expiry = until;
+            // Prepare the expanded history before modifying the live path.
+            auto visited = visited_;
+            for (unsigned i = 1; i < points; ++i)
+                if (!visited.append(path.visited[i]))
+                    return ContinuationStatus::capacity;
+            visited_ = visited;
         }
-        // No fallible operations remain after this publication boundary.
-        for (unsigned i = 1; i < path.count; ++i)
-            visited_[count_++] = path.visited[i];
         alias_expiry_ = expiry;
         received_ = received;
         if (follow)
             return ContinuationStatus::followup;
         Answer completed = local;
         completed.queried = visited_[0];
-        completed.aliases = count_ - 1;
+        completed.aliases = visited_.size() - 1;
         if (completed.aliases) {
             const auto seconds = expiry <= received ? 0 : (expiry - received) / 1000000000ull;
             completed.ttl = lesser(completed.ttl, uint32_t(seconds));

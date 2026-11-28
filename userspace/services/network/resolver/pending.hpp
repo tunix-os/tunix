@@ -180,7 +180,7 @@ private:
             return answer->count &&
                    ((answer->type == Type::a || answer->type == Type::aaaa)
                        ? answer->count == answer->addresses.size()
-                       : answer->count <= Answer::maximum_targets);
+                       : answer->count == answer->targets.size());
         return (answer->kind == AnswerKind::nodata || answer->kind == AnswerKind::nxdomain) &&
                !answer->count;
     }

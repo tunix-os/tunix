@@ -122,15 +122,18 @@ Conflicting CNAME targets, cycles, CNAME/data coexistence and NXDOMAIN/data
 contradictions fail without publishing partial results. DNSSEC metadata is ignored,
 not authenticated. Unsynthesized DNAME is unsupported rather than cached as NODATA.
 
-The selector allocates address storage as records arrive. Small sets stay inline
-and larger sets share immutable backing across cache and pending results.
-`SelectionPolicy` can request a smaller address budget. Duplicates contribute
-to the minimum TTL and occupy one result slot. Alias traversal and PTR targets
-have separate eight-entry defaults. Explicit CNAME queries return their direct
+The selector allocates address and name storage as records arrive. Small sets
+stay inline and larger sets share immutable backing across cache and pending
+results. `SelectionPolicy` can request smaller address or target budgets.
+Duplicates contribute to the minimum TTL and occupy one result slot. Alias
+history grows on demand under the same 16-redirect policy as systemd-resolved,
+including across follow-up queries. Explicit CNAME queries return their direct
 target. Exceeding a selected bound reports capacity.
+[systemd-resolved answer allocation](https://github.com/systemd/systemd/blob/v257/src/resolve/resolved-dns-answer.c)
+[systemd-resolved redirect policy](https://github.com/systemd/systemd/blob/v257/src/resolve/resolved-dns-query.c)
 
-Legacy fixed-size result reads hold up to 32 addresses per family.
-`TUNIX_RESOLVE_PAGED` exposes larger address sets without changing those layouts.
+Legacy fixed-size result reads hold up to 32 addresses per family or eight
+name targets. `TUNIX_RESOLVE_PAGED` exposes complete sets with separate page layouts.
 
 NOERROR/no-data and NXDOMAIN are distinct. Negative cache lifetime requires an
 authority SOA enclosing the final canonical name; the closest applicable zone
@@ -411,6 +414,11 @@ all pages. An unsuccessful lookup returns one empty page with its status.
 Successful copyout commits that page; a failed copy leaves it available for
 retry. The last page is followed by EOF. Libc `getaddrinfo()` uses this format.
 
+PTR and CNAME queries with the same flag read `tunix_resolve_target_page`
+records, with the same copy and EOF rules. Each page carries up to eight
+distinct names in wire order. `getnameinfo()` follows glibc's single-name
+behavior using the first PTR result. [glibc PTR result selection](https://github.com/bminor/glibc/blob/glibc-2.41/resolv/nss_dns/dns-host.c)
+
 Final close detaches that waiter; coalesced peers continue. Detached endpoint IDs
 never recycle, so late completions cannot reach a new handle. Jobs remain charged
 until producer registration retires, and TCP orphans/DMA have independent lifetime
@@ -459,8 +467,8 @@ Management snapshots and edits contain static policy. Use `ip dhcp show` to
 inspect each lease's DNS list.
 
 Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
-cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, the DNS
-wire extent for addresses, and eight targets; eight groups, 32 waiters/group;
+cap, 10-ms backpressure retry, three rounds, EDNS 1232; 16 aliases and the DNS
+wire extent for addresses and name targets; eight groups, 32 waiters/group;
 four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 4,096 cache entries, 4-MiB logical
 cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
 The header names units explicitly. Snapshot before editing; retry/selection limits

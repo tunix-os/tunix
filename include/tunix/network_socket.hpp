@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <tunix/resolver.h>
 
 namespace network::socket {
 constexpr uint32_t version = 1;
@@ -121,6 +122,22 @@ inline constexpr unsigned ipv4_udp_payload = UINT16_MAX - 20 - 8;
 inline constexpr unsigned ipv6_udp_payload = UINT16_MAX - 8; // Ordinary, non-jumbo IPv6.
 inline constexpr unsigned maximum_datagram_record = ipv6_udp_payload + sizeof(Datagram6);
 inline constexpr unsigned resolver_paged_kind = 7;
+inline constexpr unsigned resolver_target_pages_kind = 8;
+
+constexpr bool resolver_names(unsigned type) {
+    return type == TU_RESOLVE_CNAME || type == TU_RESOLVE_PTR;
+}
+
+constexpr unsigned resolver_kind(const tunix_resolve_query& query) {
+    if (query.flags & TUNIX_RESOLVE_PAGED)
+        return resolver_names(query.type) ? resolver_target_pages_kind : resolver_paged_kind;
+    return query.type == TU_RESOLVE_ADDRESSES ? 4 : 3;
+}
+
+constexpr bool resolver_endpoint(uint64_t kind) {
+    return kind == 3 || kind == 4 || kind == resolver_paged_kind ||
+           kind == resolver_target_pages_kind;
+}
 
 /** Kernel socket defaults delivered with a public UDP CREATE. */
 struct DatagramBuffers {

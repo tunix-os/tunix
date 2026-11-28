@@ -5,8 +5,7 @@
  * These descriptors grant lookup/result access, not network administration or NIC
  * access. See docs/network-dns.md. All name buffers are uncompressed DNS wire
  * labels with a terminal zero, not presentation strings. Unused output bytes are
- * zero. Legacy reads have fixed capacities. Address queries can select the
- * paged format without changing the legacy result layouts.
+ * zero. Paged reads publish complete RRsets without changing legacy layouts.
  */
 #define TUNIX_RESOLVE_VERSION 1u
 #define TUNIX_RESOLVE_NONBLOCK 1u
@@ -90,6 +89,18 @@ struct tunix_resolve_address_page {
     uint32_t total, ipv6_total, offset, count, canonical_bytes, queried_bytes;
     uint8_t canonical[TUNIX_RESOLVE_NAME_BYTES], queried[TUNIX_RESOLVE_NAME_BYTES];
     uint8_t addresses[TUNIX_RESOLVE_PAGE_ADDRESSES][16];
+};
+
+/** PTR or CNAME with TUNIX_RESOLVE_PAGED. Each successful read advances one
+ * bounded page in wire order. An empty result is published once before EOF.
+ * ttl is aged at the time of each read. Unused name bytes are zero.
+ */
+struct tunix_resolve_target_page {
+    uint32_t version, size, status, kind;
+    uint32_t ttl, aliases, total, offset, count, canonical_bytes;
+    uint8_t canonical[TUNIX_RESOLVE_NAME_BYTES];
+    uint16_t targets_bytes[TUNIX_RESOLVE_TARGETS];
+    uint8_t targets[TUNIX_RESOLVE_TARGETS][TUNIX_RESOLVE_NAME_BYTES];
 };
 
 /** Scoped upstream identity; interface/attachment both zero selects ordinary routing. */
@@ -183,7 +194,8 @@ extern "C" {
  * DNS completion (including asynchronous resource/upstream failure) comes from
  * read. poll/select report readiness. Read one complete tunix_resolve_result,
  * or tunix_resolve_addresses_result for TU_RESOLVE_ADDRESSES. With PAGED,
- * read tunix_resolve_address_page records instead. Each successful read commits
+ * read tunix_resolve_address_page or tunix_resolve_target_page records instead.
+ * Each successful read commits
  * its page or legacy result. Reads after the last record return EOF. Failed
  * copyout preserves the current record.
  * Final close cancels this waiter without cancelling other shared lookups.
@@ -196,6 +208,7 @@ static_assert(sizeof(tunix_resolve_query) == 280);
 static_assert(sizeof(tunix_resolve_result) == 2872);
 static_assert(sizeof(tunix_resolve_addresses_result) == 1576);
 static_assert(sizeof(tunix_resolve_address_page) == 1576);
+static_assert(sizeof(tunix_resolve_target_page) == 2360);
 static_assert(sizeof(tunix_dns_options) == 120);
 static_assert(sizeof(tunix_dns_policy_header) == 136);
 static_assert(sizeof(tunix_dns_upstream) == 48);

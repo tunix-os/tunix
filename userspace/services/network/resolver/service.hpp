@@ -19,6 +19,7 @@ template <class Backend> class Service {
         tunix_resolve_query query{};
         tunix_resolve_result result{};
         tunix_resolve_addresses_result addresses{};
+        ResultList<Name, 1> targets;
         unsigned page_offset{};
 
         struct Leg {
@@ -84,11 +85,14 @@ template <class Backend> class Service {
 
     static bool paged(const Session& s) { return s.query.flags & TUNIX_RESOLVE_PAGED; }
 
+    static bool paged_targets(const Session& s) {
+        return paged(s) && socket::resolver_names(s.query.type);
+    }
+
     static bool name(const tunix_resolve_query& q, Name& out) {
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
             (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH | TUNIX_RESOLVE_PAGED)) ||
-            ((q.flags & TUNIX_RESOLVE_PAGED) && q.type != TU_RESOLVE_A &&
-             q.type != TU_RESOLVE_AAAA && q.type != TU_RESOLVE_ADDRESSES) || !q.name_bytes ||
+            !q.name_bytes ||
             q.name_bytes > 255 ||
             (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
              q.type != TU_RESOLVE_ADDRESSES) ||
@@ -130,7 +134,7 @@ template <class Backend> class Service {
     }
 
     void result(Session& s, unsigned status, const Answer* a = nullptr) {
-        if (s.query.type == TU_RESOLVE_ADDRESSES || paged(s)) {
+        if (s.query.type == TU_RESOLVE_ADDRESSES || (paged(s) && !paged_targets(s))) {
             s.addresses = {};
             s.addresses.version = TUNIX_RESOLVE_VERSION;
             s.addresses.size = sizeof(s.addresses);
@@ -173,7 +177,13 @@ template <class Backend> class Service {
                 r.addresses_count = a->count;
                 for (unsigned i = 0; i < a->count; ++i)
                     memcpy(r.addresses[i], a->addresses[i], a->type == Type::a ? 4 : 16);
+            } else if (paged_targets(s)) {
+                s.targets = a->targets;
             } else {
+                if (a->count > TUNIX_RESOLVE_TARGETS) {
+                    result(s, TU_RESOLVE_RESOURCE);
+                    return;
+                }
                 r.targets_count = a->count;
                 for (unsigned i = 0; i < a->count; ++i) {
                     r.targets_bytes[i] = a->targets[i].size();
@@ -334,9 +344,35 @@ template <class Backend> class Service {
         complete(s);
     }
 
+    static unsigned page_total(const Session& s) {
+        return paged_targets(s) ? s.targets.size() : s.addresses.count;
+    }
+
     static unsigned page_count(const Session& s) {
-        const auto left = s.addresses.count - s.page_offset;
-        return left < TUNIX_RESOLVE_PAGE_ADDRESSES ? left : TUNIX_RESOLVE_PAGE_ADDRESSES;
+        const auto left = page_total(s) - s.page_offset;
+        const auto width = paged_targets(s) ? TUNIX_RESOLVE_TARGETS : TUNIX_RESOLVE_PAGE_ADDRESSES;
+        return left < width ? left : width;
+    }
+
+    unsigned ttl(const Session& s) const {
+        const auto elapsed = now_ >= s.completed_at
+                                 ? (now_ - s.completed_at) / 1000000000
+                                 : UINT64_MAX;
+        return elapsed < s.result.ttl ? s.result.ttl - uint32_t(elapsed) : 0;
+    }
+
+    void target_page(const Session& s, void* output) const {
+        const auto& r = s.result;
+        tunix_resolve_target_page page{TUNIX_RESOLVE_VERSION, sizeof(page), r.status, r.kind,
+            ttl(s), r.aliases, page_total(s), s.page_offset, page_count(s), r.canonical_bytes,
+            {}, {}, {}};
+        memcpy(page.canonical, r.canonical, r.canonical_bytes);
+        for (unsigned i = 0; i < page.count; ++i) {
+            const auto& target = s.targets[s.page_offset + i];
+            page.targets_bytes[i] = target.size();
+            memcpy(page.targets[i], target.data(), target.size());
+        }
+        memcpy(output, &page, sizeof(page));
     }
 
     static void page(const Session& s, void* output) {
@@ -442,9 +478,7 @@ public:
                 error = EINVAL;
             else {
                 memcpy(&query, m.data, sizeof(query));
-                const auto kind = query.flags & TUNIX_RESOLVE_PAGED ? socket::resolver_paged_kind
-                                : query.type == TU_RESOLVE_ADDRESSES ? 4u : 3u;
-                if (!name(query, parsed) || r.argument[0] != kind)
+                if (!name(query, parsed) || r.argument[0] != socket::resolver_kind(query))
                     error = EINVAL;
             }
             if (!error) {
@@ -501,10 +535,12 @@ public:
                 } else if (commit) {
                     if (paged(*s)) {
                         s->page_offset += page_count(*s);
-                        s->consumed = s->page_offset == s->addresses.count;
-                        if (s->consumed)
+                        s->consumed = s->page_offset == page_total(*s);
+                        if (s->consumed) {
+                            s->targets.clear();
                             for (auto& leg : s->legs)
                                 leg.bytes.clear();
+                        }
                     } else
                         s->consumed = true;
                 }
@@ -513,7 +549,8 @@ public:
             error = EAGAIN;
         else if (r.operation == Op::receive) {
             const bool coupled = s->query.type == TU_RESOLVE_ADDRESSES;
-            const auto size = paged(*s) ? sizeof(tunix_resolve_address_page)
+            const auto size = paged_targets(*s) ? sizeof(tunix_resolve_target_page)
+                            : paged(*s) ? sizeof(tunix_resolve_address_page)
                             : coupled ? sizeof(s->addresses) : sizeof(s->result);
             if (r.payload_bytes || r.argument[1] != 1 || r.argument[0] != size)
                 error = EINVAL;
@@ -525,7 +562,9 @@ public:
                 else {
                     const socket::Datagram d{{}, uint32_t(size), 0};
                     memcpy(m.data, &d, sizeof(d));
-                    if (paged(*s))
+                    if (paged_targets(*s))
+                        target_page(*s, m.data + sizeof(d));
+                    else if (paged(*s))
                         page(*s, m.data + sizeof(d));
                     else if (coupled)
                         memcpy(m.data + sizeof(d), &s->addresses, size);
@@ -533,11 +572,7 @@ public:
                         memcpy(m.data + sizeof(d), &s->result, size);
                         auto& returned =
                             *reinterpret_cast<tunix_resolve_result*>(m.data + sizeof(d));
-                        const auto elapsed = now >= s->completed_at
-                                                 ? (now - s->completed_at) / 1000000000
-                                                 : UINT64_MAX;
-                        returned.ttl =
-                            elapsed < returned.ttl ? returned.ttl - uint32_t(elapsed) : 0;
+                        returned.ttl = ttl(*s);
                     }
                     m.reply.result = size;
                     m.reply.payload_bytes = sizeof(d) + size;

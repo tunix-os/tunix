@@ -789,6 +789,7 @@ long write(vfs::File& f, vfs::Transfer& t, size_t n) {
 long resolver_read(vfs::File& f, vfs::Transfer& t, size_t n) {
     const auto& e = *static_cast<Endpoint*>(f.context);
     const auto bytes = e.type == wire::resolver_paged_kind ? sizeof(tunix_resolve_address_page)
+                     : e.type == wire::resolver_target_pages_kind ? sizeof(tunix_resolve_target_page)
                      : e.type == 4 ? sizeof(tunix_resolve_addresses_result) : sizeof(tunix_resolve_result);
     if (n < bytes)
         return -TU_EMSGSIZE;
@@ -1301,8 +1302,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             return -TU_EFAULT;
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
             (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH | TUNIX_RESOLVE_PAGED)) ||
-            ((q.flags & TUNIX_RESOLVE_PAGED) && q.type != TU_RESOLVE_A &&
-             q.type != TU_RESOLVE_AAAA && q.type != TU_RESOLVE_ADDRESSES) || !q.name_bytes ||
+            !q.name_bytes ||
             q.name_bytes > 255 ||
             (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
              q.type != TU_RESOLVE_ADDRESSES) ||
@@ -1322,10 +1322,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         }
         if (!terminated || at != q.name_bytes)
             return -TU_EINVAL;
-        const unsigned kind = q.flags & TUNIX_RESOLVE_PAGED ? wire::resolver_paged_kind
-                            : q.type == TU_RESOLVE_ADDRESSES ? 4 : 3;
         return create_endpoint(
-            kind,
+            wire::resolver_kind(q),
             TU_O_CLOEXEC | ((q.flags & TUNIX_RESOLVE_NONBLOCK) ? TU_O_NONBLOCK : 0), &q);
     }
     if (command == unsigned(wire::Control::management_open)) {

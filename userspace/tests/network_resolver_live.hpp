@@ -146,6 +146,18 @@ static int network_resolver_live() {
                       packet[at++] = uint8_t(length);
                       memcpy(packet + at, data, length);
                       at += length;
+                      if (type == TU_RESOLVE_PTR) {
+                          const auto rr_bytes = at - question_end;
+                          constexpr unsigned records = 19;
+                          check(question_end + records * rr_bytes <= sizeof(packet),
+                                "DNS PTR fixture size");
+                          packet[7] = records;
+                          for (unsigned i = 1; i < records; ++i) {
+                              memcpy(packet + at, packet + question_end, rr_bytes);
+                              at += rr_bytes;
+                              packet[at - 2] = uint8_t(i < 10 ? '0' + i : 'k' + i - 10);
+                          }
+                      }
                       if (!strcmp(question_name, "many.example") &&
                           (type == TU_RESOLVE_A || type == TU_RESOLVE_AAAA)) {
                           const unsigned records = type == TU_RESOLVE_A ? 75 : 90;
@@ -236,6 +248,33 @@ static int network_resolver_live() {
               "DNS libc IPv4/IPv6 PTR lookup");
     freeaddrinfo(list);
     auto paged = q;
+    paged.type = TU_RESOLVE_PTR;
+    paged.flags = TUNIX_RESOLVE_PAGED;
+    check(tunix::dns::encode("42.2.0.192.in-addr.arpa", paged.name, paged.name_bytes),
+          "DNS PTR page name");
+    const int ptr_fd = tunix_resolve_start(&paged);
+    tunix_resolve_target_page ptr{};
+    check(ptr_fd >= 0 && read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) &&
+              ptr.offset == 0 && ptr.count == 8 && ptr.total == 19 &&
+              ptr.status == TU_RESOLVE_SUCCESS &&
+              tunix::dns::decode(ptr.targets[0], ptr.targets_bytes[0],
+                                 reverse_name, sizeof(reverse_name)) &&
+              !strcmp(reverse_name, "native.example"),
+          "DNS first PTR page");
+    check(read(ptr_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(ptr)) == -1 && errno == EFAULT &&
+              read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) && ptr.offset == 8 && ptr.count == 8 &&
+              read(ptr_fd, &ptr, sizeof(ptr)) == sizeof(ptr) && ptr.offset == 16 && ptr.count == 3 &&
+              tunix::dns::decode(ptr.targets[2], ptr.targets_bytes[2],
+                                 reverse_name, sizeof(reverse_name)) &&
+              !strcmp(reverse_name, "native.exampls") && read(ptr_fd, &ptr, sizeof(ptr)) == 0,
+          "DNS remaining PTR pages survive failed copyout");
+    close(ptr_fd);
+    paged.flags = 0;
+    const auto legacy_ptr = tunix_resolve_start(&paged);
+    check(legacy_ptr >= 0 && read(legacy_ptr, &result, sizeof(result)) == sizeof(result) &&
+              result.status == TU_RESOLVE_RESOURCE && !result.targets_count,
+          "DNS legacy PTR does not truncate large result");
+    close(legacy_ptr);
     paged.type = TU_RESOLVE_ADDRESSES;
     paged.flags = TUNIX_RESOLVE_PAGED;
     check(tunix::dns::encode("many.example", paged.name, paged.name_bytes), "DNS paged name");

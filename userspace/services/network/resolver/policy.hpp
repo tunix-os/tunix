@@ -110,9 +110,9 @@ public:
         c.backpressure_ns = 10000000;
         c.rounds = 3;
         c.udp_payload = 1232;
-        c.aliases = 8;
+        c.aliases = Answer::maximum_aliases;
         c.addresses = 0; // DNS wire extent. The legacy result ABI is bounded separately.
-        c.targets = 8;
+        c.targets = 0;
         c.groups = 8;
         c.waiters = 32;
         c.jobs_per_turn = c.events_per_turn = 4;

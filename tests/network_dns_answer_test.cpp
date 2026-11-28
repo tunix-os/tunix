@@ -104,7 +104,7 @@ void positive_and_aliases() {
     assert(result.answer.kind == AnswerKind::positive && result.answer.aliases == 2 &&
            result.answer.count == 1);
     assert(result.answer.canonical == name("last.other") && result.answer.ttl == 20);
-    assert(result.answer.addresses[0][3] == 7 && result.path.count == 3);
+    assert(result.answer.addresses[0][3] == 7 && result.path.visited.size() == 3);
     memset(p.bytes, 0xcc, sizeof(p.bytes));
     assert(result.answer.canonical == name("last.other") && result.answer.addresses[0][3] == 7);
 
@@ -186,7 +186,7 @@ void negatives_and_proofs() {
     Packet follow("www.example");
     follow.alias("www.example", "elsewhere.other", 9);
     assert(follow.select(out) == SelectionStatus::okay && out.answer.kind == AnswerKind::followup);
-    assert(out.answer.canonical == name("elsewhere.other") && out.path.count == 2 &&
+    assert(out.answer.canonical == name("elsewhere.other") && out.path.visited.size() == 2 &&
            out.answer.ttl == 9);
     Packet zero("www.example");
     zero.a(0, "www.example", 1, 0x80000001);
@@ -237,15 +237,15 @@ void hostile_and_capacity() {
            unchanged.answer.count == 17);
     Packet chain("n0.example");
     char from[32], to[32];
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < Answer::maximum_aliases; ++i) {
         snprintf(from, sizeof(from), "n%u.example", i);
         snprintf(to, sizeof(to), "n%u.example", i + 1);
         chain.alias(from, to);
     }
-    chain.a(0, "n8.example");
-    assert(chain.select(unchanged) == SelectionStatus::okay && unchanged.answer.aliases == 8);
+    chain.a(0, "n16.example");
+    assert(chain.select(unchanged) == SelectionStatus::okay && unchanged.answer.aliases == 16);
     SelectionPolicy shorter;
-    shorter.aliases = 7;
+    shorter.aliases = 15;
     assert(chain.select(unchanged, shorter) == SelectionStatus::capacity);
     shorter.aliases = 0;
     assert(chain.select(unchanged, shorter) == SelectionStatus::invalid);

@@ -293,7 +293,7 @@ struct Request {
         }
     }
 
-    int finish(tunix_resolve_result& r) {
+    int finish(tunix_resolve_target_page& r) {
         if (error) {
             if (error == EAI_SYSTEM)
                 errno = system_error;
@@ -303,7 +303,8 @@ struct Request {
         if (n < 0)
             return EAI_SYSTEM;
         if (n != sizeof(r) || r.version != TUNIX_RESOLVE_VERSION || r.size != sizeof(r) ||
-            r.type != type || r.flags || r.addresses_count > 32 || r.targets_count > 8)
+            r.offset || r.total > UINT16_MAX || r.count > TUNIX_RESOLVE_TARGETS ||
+            r.count != (r.total < TUNIX_RESOLVE_TARGETS ? r.total : TUNIX_RESOLVE_TARGETS))
             return EAI_FAIL;
         const int error = status(r.status);
         if (error)
@@ -451,12 +452,12 @@ inline int reverse(const Address& value, char (&host)[NI_MAXHOST]) {
         strcpy(name + at, "ip6.arpa");
     }
     Request request;
-    request.start(name, TU_RESOLVE_PTR);
-    tunix_resolve_result r{};
+    request.start(name, TU_RESOLVE_PTR, true);
+    tunix_resolve_target_page r{};
     error = request.finish(r);
     if (error)
         return error;
-    if (!r.targets_count || r.addresses_count ||
+    if (!r.count || r.targets_bytes[0] > TUNIX_RESOLVE_NAME_BYTES ||
         !tunix::dns::decode(r.targets[0], r.targets_bytes[0], host, sizeof(host)))
         return EAI_FAIL;
     return 0;
