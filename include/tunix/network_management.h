@@ -27,7 +27,8 @@ enum tunix_net_operation {
     TU_NET_DHCP4 = 8, ///< DHCP client inspection and asynchronous commands.
     TU_NET_IPV6 = 9, ///< Additive IPv6 configuration, observation and DHCPv6 control.
     TU_NET_RESOLVER6 = 10, ///< Dual-family DNS policy; existing v1 operation stays intact.
-    TU_NET_CONFIG_DUMP = 11 ///< Paginated static policy for sealed-vector edits.
+    TU_NET_CONFIG_DUMP = 11, ///< Paginated static policy for sealed-vector edits.
+    TU_NET_RESOLVER_DUMP = 12 ///< Variable-length DNS policy observation.
 };
 
 enum tunix_net_dhcp4_operation {
@@ -114,6 +115,23 @@ struct tunix_net_record {
     uint64_t received, transmitted;
 };
 
+enum tunix_dns_dump_kind {
+    TU_NET_DNS_HEADER, TU_NET_DNS_UPSTREAMS, TU_NET_DNS_SUFFIXES, TU_NET_DNS_MEMBERS
+};
+
+/** Obtain the header at cursor/generation zero. Read each remaining kind at
+ * the exact returned generation, with count and cursor carrying one page.
+ * Each kind has its own zero-based cursor and returns zero on the final page. */
+struct tunix_dns_dump {
+    uint32_t kind, reserved;
+    union {
+        struct tunix_dns_policy_header header;
+        struct tunix_dns_upstream upstreams[64];
+        struct tunix_dns_suffix suffixes[20];
+        uint32_t members[64];
+    };
+};
+
 /** One bounded transport envelope, not an interface/address quota. SNAPSHOT starts
  * with cursor/generation zero and continues with both values from each reply.
  * CONFIG_SNAPSHOT fails with E2BIG if the static policy will not fit one page.
@@ -136,15 +154,20 @@ struct tunix_net_message {
         struct tunix_net_dhcp4 dhcp4;
         struct tunix_net_ipv6 ipv6;
         struct tunix_dns_config6 resolver6;
+        struct tunix_dns_dump resolver_dump;
     };
 };
 
-enum tunix_net_vector_kind { TU_NET_VECTOR_IPV4 = 4, TU_NET_VECTOR_IPV6 = 6 };
+enum tunix_net_vector_kind {
+    TU_NET_VECTOR_IPV4 = 4, TU_NET_VECTOR_IPV6 = 6, TU_NET_VECTOR_DNS = 53
+};
 
 /** Atomic replacement from a sealed Tunix shared object. IPv4 replaces the
  * complete static policy and requires zero interface/attachment/mode. IPv6
  * replaces one link's manual policy using the given DHCP mode. Count is in
- * records, beginning at offset zero of a nonresizable shared object.
+ * records for IP and in bytes for DNS, beginning at offset zero of a
+ * nonresizable shared object. DNS carries a complete tunix_dns_policy_header
+ * and its referenced arrays, with zero interface, attachment and mode.
  * Supply -1 as records_fd for an empty IPv6 replacement. */
 struct tunix_net_vector {
     uint32_t version, size, kind, mode;

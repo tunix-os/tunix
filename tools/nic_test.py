@@ -414,6 +414,8 @@ def run(args):
                                 raise RuntimeError('missing scoped DNS qualification')
                             if text.count('network-dns-live: PASS') != 2:
                                 raise RuntimeError('missing live resolver descriptor qualification')
+                            if text.count('network DNS policy: sealed replacement, paged observations and ordinal 71 passed') != 2:
+                                raise RuntimeError('missing variable-length static DNS qualification')
                             if text.count('network DNS pages: 165 addresses, failed-copy replay and EOF passed') != 2:
                                 raise RuntimeError('missing paged resolver qualification')
                             if text.count('network DNS handles: 144 live descriptors on one owner passed') != 2:

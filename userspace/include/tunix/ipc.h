@@ -7,7 +7,8 @@
  * @see [Transport and rights contracts](ipc.md)
  */
 #pragma once
-#include <tunix.h>
+#include <stddef.h>
+#include <tunix/abi.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

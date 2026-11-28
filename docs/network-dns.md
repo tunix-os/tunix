@@ -59,8 +59,8 @@ TCP connection or retry state machine.
 
 ## Asynchronous transactions
 
-`Transaction` owns one immutable question, up to eight IPv4 server identities,
-retry policy and absolute deadline. It is confined to one logical owner; it does
+`Transaction` owns one immutable question, the admitted IPv4/IPv6 server
+identities, retry policy and absolute deadline. It is confined to one logical owner; it does
 not create a thread or call libc sockets. `begin` only admits values. `drive`
 performs at most one nonblocking backend submission per turn. Zero from
 `next_deadline` means runnable local work; idle/done returns `UINT64_MAX`.
@@ -421,20 +421,26 @@ in [Internet address APIs](network-addresses.md).
 
 ## Scoped DNS policy
 
-Use `TU_NET_RESOLVER` on an existing network management FD. `resolver.operation=0`
-snapshots `tunix_dns_config`; operation 1 replaces at its exact generation and
-requires CONFIGURE plus FD write rights. Outer cursor/count/generation are zero.
-Stale generations return EAGAIN and never partially apply. A successful replacement
-returns the new snapshot. Provider incarnation comes from the management FD, not
-from an application-supplied identity. Normal lookup never opens this descriptor.
+Use `TU_NET_RESOLVER_DUMP` on an existing network management FD. Read the policy
+header and its generation first, then page upstreams, suffixes and server
+membership indices at that generation. A `TU_NET_VECTOR_DNS` edit supplies the
+complete policy in a sealed shared object. It requires CONFIGURE plus FD write
+rights. The provider validates all offsets, values and attachment identities
+before publication, and returns EAGAIN for a stale edit or observation.
+Provider incarnation comes from the management FD. Normal lookup never opens it.
+`TU_NET_RESOLVER` and `TU_NET_RESOLVER6` retain their v1/v2 layouts. Legacy
+observations return E2BIG when the current policy exceeds their array sizes.
 
-The initial policy has no upstreams. Up to eight static IPv4 address/port pairs
-may be configured; an optional interface/attachment pair restricts attempt
+The initial policy has no upstreams. Centrally configured policy allocates up to
+256 upstreams and 256 suffixes, matching systemd-resolved's manager counts.
+Learned link contributions use a separate publication. An optional
+interface/attachment pair restricts attempt
 admission to that current route. Zero pairs use ordinary routing. Upstream identity
 is not an additional capability. Scoped servers bind an eligible source on their exact interface/attachment,
 including when a globally preferred route uses another link. Stale/down or
 unroutable scopes fail instead of borrowing another link. Network configuration
 cannot move a bound source to another attachment while its socket remains live.
+[systemd-resolved manager admission counts](https://github.com/systemd/systemd/blob/v257/src/resolve/resolved-manager.h)
 Each admitted transaction sizes its retry and EDNS downgrade state from its
 selected upstream list. The legacy management request's array size does not
 limit that internal state.
@@ -486,7 +492,7 @@ and [RRset/TTL clarification](https://www.rfc-editor.org/rfc/rfc2181).
 
 `ip dns show` inspects this exact provider. `set IP_ENDPOINT...` replaces its
 upstream list and clears domain rules; `clear` removes upstreams and rules.
-`option NAME VALUE` changes one `tunix_dns_config` parameter. Names match header
+`option NAME VALUE` changes one `tunix_dns_options` parameter. Names match header
 fields, including `_ns` units; the provider validates related limits atomically.
 `set` creates unscoped entries; use `bind` or `load` to configure their links.
 
@@ -496,8 +502,8 @@ whole file, then replaces one exact-generation snapshot. Supported lines are
 `search DOMAIN [SERVER_INDEX...]` and `option NAME VALUE`, with whitespace/#
 comments. Server indices are zero-based nameserver declaration order. A scoped
 interface name is resolved through the same retained management FD.
-The file caps at 64 KiB and lines at 4095 bytes. Unknown directives, malformed
-values or provider validation errors leave the previous policy unchanged. A load
+The parser reads complete lines with demand-allocated storage. Unknown directives,
+malformed values or provider validation errors leave the previous policy unchanged. A load
 replaces all servers/domain rules and retains snapshot options unless overridden.
 It is not a live file watcher. Init loads the optional file after selecting the
 provider and before interface setup; service restart requires reapplication.
@@ -505,7 +511,7 @@ provider and before interface setup; service restart requires reapplication.
 IPv4 endpoints use `IPv4[:PORT]`; IPv6 uses `IPv6` or `[IPv6]:PORT`.
 Link-local upstreams require `dev INTERFACE` in a file, or a `%INTERFACE`/
 `%interface-id` endpoint zone (inside brackets when a port is present). Both families share one policy
-and scope-selection transaction through the additive version-2 management API.
+and scope-selection transaction through the variable-length management API.
 
 `ip dns import-resolv [FILE]` explicitly imports nameserver-only IPv4/IPv6 policy from
 `/etc/resolv.conf`; unsupported search/domain/options directives fail.
@@ -539,11 +545,11 @@ separate qualification work.
 
 The selected, equally longest label-aware suffix determines the complete upstream
 set. A failed/unavailable matched scope never falls through to less-specific or
-general servers. An empty server mask deliberately makes a suffix unavailable.
-Rule masks select bits 0..7 of the eight-entry server pool; duplicate canonical
-suffix rules are rejected, so put equal-scope servers in one mask. There are up
-to 16 rules, six of which may be SEARCH rules. SEARCH includes routing as well as
-suffix expansion; zero flags makes a rule route-only.
+general servers. An empty membership list deliberately makes a suffix unavailable.
+Server ordinals reference the policy's ordered upstreams. Duplicate canonical
+suffix rules are rejected, so put equal-scope servers in one member list.
+SEARCH includes routing as well as suffix expansion. Zero flags makes a rule
+route-only.
 
 Unreferenced servers form the general pool when no rule matches. A `.` rule is
 an explicit default and is recommended when defaults should remain independent

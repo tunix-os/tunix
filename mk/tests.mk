@@ -2745,9 +2745,9 @@ test-netdb-lookup:
 test: test-network-dns-tool
 test-network-dns-tool: $(BUILD_DIR)/tests/network_dns_tool_test
 	$<
-$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp userspace/tools/network_inventory.hpp userspace/services/network/configuration/buffer.hpp include/tunix/resolver.h include/tunix/dns_text.hpp
+$(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp userspace/tools/network_dns.cpp userspace/tools/network_inventory.hpp userspace/tools/network_replace.hpp $(wildcard userspace/services/network/configuration/*.hpp) $(wildcard userspace/services/network/resolver/*.hpp) include/tunix/resolver.h include/tunix/network_management.h include/tunix/dns_text.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -idirafter userspace/include -pthread -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-dns-domains
 test: test-network-dns-domains

@@ -1,4 +1,5 @@
 #include "network_inventory.hpp"
+#include "network_replace.hpp"
 #include <tunix/network_management.h>
 #include <tunix/dns_text.hpp>
 #include <netdb.h>
@@ -11,13 +12,126 @@
 #include <stddef.h>
 
 namespace {
+using network::configuration::Buffer;
+
+struct Policy {
+    tunix_dns_options options{};
+    uint64_t generation{};
+    Buffer<tunix_dns_upstream> upstreams;
+    Buffer<tunix_dns_suffix> routes;
+    Buffer<uint32_t> members;
+
+    void clear_routes() {
+        routes.clear();
+        members.clear();
+    }
+
+    void clear() {
+        upstreams.clear();
+        clear_routes();
+    }
+
+    bool replace(int fd) const {
+        const tunix_dns_policy_header header{options, uint32_t(upstreams.count),
+                                            uint32_t(routes.count), uint32_t(members.count), 0};
+        const size_t used = sizeof(header) + upstreams.count * sizeof(tunix_dns_upstream) +
+                            routes.count * sizeof(tunix_dns_suffix) + members.count * sizeof(uint32_t);
+        Buffer<uint8_t> bytes;
+        if (!bytes.reserve(used)) {
+            errno = ENOMEM;
+            return false;
+        }
+        auto pack = [&](const void* source, size_t size) {
+            if (!size)
+                return;
+            memcpy(bytes.entries + bytes.count, source, size);
+            bytes.count += size;
+        };
+        pack(&header, sizeof(header));
+        pack(upstreams.entries, upstreams.count * sizeof(tunix_dns_upstream));
+        pack(routes.entries, routes.count * sizeof(tunix_dns_suffix));
+        pack(members.entries, members.count * sizeof(uint32_t));
+        tunix_net_vector request{};
+        request.version = TUNIX_NET_VERSION;
+        request.size = sizeof(request);
+        request.kind = TU_NET_VECTOR_DNS;
+        request.generation = generation;
+        return network_admin::replace(fd, request, bytes);
+    }
+};
+
+template<class T, size_t N>
+bool pages(int fd, unsigned kind, T (tunix_dns_dump::*data)[N], unsigned total,
+           uint64_t generation, Buffer<T>& out) {
+    if (!out.reserve(total)) {
+        errno = ENOMEM;
+        return false;
+    }
+    while (out.count < total) {
+        tunix_net_message page{};
+        page.version = TUNIX_NET_VERSION;
+        page.size = sizeof(page);
+        page.operation = TU_NET_RESOLVER_DUMP;
+        page.generation = generation;
+        page.cursor = out.count;
+        page.resolver_dump.kind = kind;
+        if (tunix_network_management(fd, &page))
+            return false;
+        const auto next = out.count + page.count;
+        if (page.generation != generation || !page.count || page.count > N || next > total ||
+            page.cursor != (next == total ? 0 : next)) {
+            errno = EIO;
+            return false;
+        }
+        const auto& records = page.resolver_dump.*data;
+        for (unsigned i = 0; i < page.count; ++i)
+            out.append(records[i]);
+    }
+    return true;
+}
+
+bool snapshot(int fd, Policy& out) {
+    tunix_net_message page{};
+    page.version = TUNIX_NET_VERSION;
+    page.size = sizeof(page);
+    page.operation = TU_NET_RESOLVER_DUMP;
+    if (tunix_network_management(fd, &page))
+        return false;
+    const auto& header = page.resolver_dump.header;
+    if (!page.generation || page.cursor || page.count || header.reserved ||
+        header.server_count > TUNIX_DNS_STATIC_SERVERS_MAX ||
+        header.route_count > TUNIX_DNS_STATIC_ROUTES_MAX ||
+        header.member_count > size_t(header.server_count) * header.route_count) {
+        errno = EIO;
+        return false;
+    }
+    Policy next;
+    next.generation = page.generation;
+    next.options = header.options;
+    if (!pages(fd, TU_NET_DNS_UPSTREAMS, &tunix_dns_dump::upstreams, header.server_count,
+               next.generation, next.upstreams) ||
+        !pages(fd, TU_NET_DNS_SUFFIXES, &tunix_dns_dump::suffixes, header.route_count,
+               next.generation, next.routes) ||
+        !pages(fd, TU_NET_DNS_MEMBERS, &tunix_dns_dump::members, header.member_count,
+               next.generation, next.members))
+        return false;
+    for (const auto& route : next.routes)
+        if (route.first_member > next.members.count ||
+            route.member_count > next.members.count - route.first_member) {
+            errno = EIO;
+            return false;
+        }
+    out = static_cast<Policy&&>(next);
+    return true;
+}
+
 struct Option {
     const char* name;
     size_t offset;
     bool wide;
 };
 
-#define FIELD(name, wide) {#name, offsetof(tunix_dns_config, name), wide}
+#define FIELD(name, wide) {#name, offsetof(tunix_dns_options, name), wide}
 constexpr Option options[]{FIELD(timeout_ns, true),       FIELD(retry_ns, true),
                            FIELD(retry_cap_ns, true),     FIELD(backpressure_ns, true),
                            FIELD(rounds, false),          FIELD(udp_payload, false),
@@ -31,7 +145,7 @@ constexpr Option options[]{FIELD(timeout_ns, true),       FIELD(retry_ns, true),
                            FIELD(cache_bytes, true),      FIELD(ndots, false)};
 #undef FIELD
 
-bool option(tunix_dns_config& c, const char* name, const char* value) {
+bool option(tunix_dns_options& c, const char* name, const char* value) {
     if (!*value || *value == '-' || *value == '+')
         return false;
     char* end;
@@ -59,11 +173,12 @@ bool scope(int fd, tunix_dns_server& server, const char* device);
 
 /** Parse a native DNS endpoint. IPv6 ports require brackets; dev bindings
  * resolve later through the retained management FD, never pathname state. */
-bool server(int fd, tunix_dns_config6& config, const char* text) {
-    auto& c = config.policy;
-    if (c.count == 8 || strlen(text) >= 80)
+bool server(int fd, Policy& config, const char* text) {
+    // Printable IPv6 address, scope (decimal interface ID or interface name),
+    // brackets, colon and a five-digit port.
+    char copy[INET6_ADDRSTRLEN + 1 + 20 + 3 + 5];
+    if (config.upstreams.count >= TUNIX_DNS_STATIC_SERVERS_MAX || strlen(text) >= sizeof(copy))
         return false;
-    char copy[80];
     strcpy(copy, text);
     char* address = copy;
     char* port_text = nullptr;
@@ -94,21 +209,19 @@ bool server(int fd, tunix_dns_config6& config, const char* text) {
         if (!*zone || strchr(zone, '%'))
             return false;
     }
-    const auto at = c.count;
+    tunix_dns_upstream endpoint{};
     in_addr ip{};
-    c.servers[at] = {};
     if (inet_pton(AF_INET, address, &ip) == 1) {
-        c.servers[at].address = ntohl(ip.s_addr);
-        config.families[at] = AF_INET;
-    } else if (inet_pton(AF_INET6, address, config.addresses6[at]) == 1) {
-        config.families[at] = AF_INET6;
+        endpoint.scope.address = ntohl(ip.s_addr);
+        endpoint.family = AF_INET;
+    } else if (inet_pton(AF_INET6, address, endpoint.address6) == 1) {
+        endpoint.family = AF_INET6;
     } else
         return false;
-    if (zone && (config.families[at] != AF_INET6 || !scope(fd, c.servers[at], zone)))
+    if (zone && (endpoint.family != AF_INET6 || !scope(fd, endpoint.scope, zone)))
         return false;
-    c.servers[at].port = uint16_t(port);
-    ++c.count;
-    return true;
+    endpoint.scope.port = uint16_t(port);
+    return config.upstreams.append(endpoint);
 }
 
 char* word(char*& at) {
@@ -126,20 +239,39 @@ char* word(char*& at) {
     return start;
 }
 
-bool domain(tunix_dns_config& c, const char* text, char* first, char*& rest, bool search = false) {
-    if (c.domain_count == 16 || !text)
+bool server_index(const char* text, unsigned& value) {
+    if (!text || *text < '0' || *text > '9')
         return false;
-    tunix_dns_domain d{};
-    d.flags = search ? TUNIX_DNS_DOMAIN_SEARCH : 0;
-    if (!tunix::dns::encode(text, d.name, d.name_bytes))
+    char* end;
+    errno = 0;
+    const auto n = strtoul(text, &end, 10);
+    if (errno || *end || n >= TUNIX_DNS_STATIC_SERVERS_MAX)
         return false;
-    for (char* index = first; index; index = word(rest)) {
-        if (index[0] < '0' || index[0] > '7' || index[1])
-            return false;
-        d.servers |= uint64_t(1) << unsigned(index[0] - '0');
-    }
-    c.domains[c.domain_count++] = d;
+    value = n;
     return true;
+}
+
+template<class Next>
+bool domain(Policy& config, const char* text, bool search, Next next) {
+    if (config.routes.count >= TUNIX_DNS_STATIC_ROUTES_MAX || !text)
+        return false;
+    tunix_dns_suffix route{};
+    route.flags = search ? TUNIX_DNS_DOMAIN_SEARCH : 0;
+    if (!tunix::dns::encode(text, route.name, route.name_bytes))
+        return false;
+    bool selected[TUNIX_DNS_STATIC_SERVERS_MAX]{};
+    while (const auto* argument = next()) {
+        unsigned ordinal;
+        if (!server_index(argument, ordinal))
+            return false;
+        selected[ordinal] = true;
+    }
+    route.first_member = config.members.count;
+    for (unsigned i = 0; i < TUNIX_DNS_STATIC_SERVERS_MAX; ++i)
+        if (selected[i] && !config.members.append(i))
+            return false;
+    route.member_count = config.members.count - route.first_member;
+    return config.routes.append(route);
 }
 
 bool scope(int fd, tunix_dns_server& s, const char* device) {
@@ -178,60 +310,48 @@ bool scope(int fd, tunix_dns_server& s, const char* device) {
 
 /** Preflight the whole file into a snapshot; only one later management request
  * can mutate the provider. Unknown compatibility directives fail explicitly. */
-bool load(int fd, tunix_dns_config6& config, const char* path, bool compatibility) {
-    auto& c = config.policy;
-    FILE* f = fopen(path, "r");
-    if (!f)
+bool load(int fd, Policy& config, const char* path, bool compatibility) {
+    FILE* file = fopen(path, "r");
+    if (!file)
         return false;
-    c.count = c.domain_count = 0;
-    memset(config.families, 0, sizeof(config.families));
-    memset(config.addresses6, 0, sizeof(config.addresses6));
-    memset(c.servers, 0, sizeof(c.servers));
-    memset(c.domains, 0, sizeof(c.domains));
-    char line[4096];
-    size_t count = 0;
-    unsigned n = 0;
+    config.clear();
+    char* line = nullptr;
+    size_t capacity = 0;
     bool ok = true;
-    for (;;) {
-        const int byte = fgetc(f);
-        if (byte != EOF && ++count > 65536) {
+    for (ssize_t length; ok && (length = getline(&line, &capacity, file)) >= 0;) {
+        if (memchr(line, 0, size_t(length))) {
             ok = false;
             break;
         }
-        if (byte == EOF || byte == '\n') {
-            line[n] = 0;
-            char* at = line;
-            char* kind = word(at);
-            if (kind) {
-                char* key = word(at);
-                char* value = word(at);
-                if (!strcmp(kind, "nameserver")) {
-                    ok = key && server(fd, config, key);
-                    if (ok && value) {
-                        char* device = word(at);
-                        ok = !compatibility && !strcmp(value, "dev") && device && !word(at) &&
-                             scope(fd, c.servers[c.count - 1], device);
-                    }
-                } else if (!compatibility && (!strcmp(kind, "route") || !strcmp(kind, "search")))
-                    ok = domain(c, key, value, at, !strcmp(kind, "search"));
-                else if (!compatibility && !strcmp(kind, "option"))
-                    ok = key && value && !word(at) && option(c, key, value);
-                else
-                    ok = false;
+        if (length && line[length - 1] == '\n')
+            line[length - 1] = 0;
+        char* at = line;
+        const auto* kind = word(at);
+        if (!kind)
+            continue;
+        const auto* key = word(at);
+        const auto* value = word(at);
+        if (!strcmp(kind, "nameserver")) {
+            ok = key && server(fd, config, key);
+            if (ok && value) {
+                const auto* device = word(at);
+                ok = !compatibility && !strcmp(value, "dev") && device && !word(at) &&
+                     scope(fd, config.upstreams[config.upstreams.count - 1].scope, device);
             }
-            n = 0;
-            if (!ok || byte == EOF)
-                break;
-        } else {
-            if (!byte || n + 1 == sizeof(line)) {
-                ok = false;
-                break;
-            }
-            line[n++] = char(byte);
-        }
+        } else if (!compatibility && (!strcmp(kind, "route") || !strcmp(kind, "search"))) {
+            ok = domain(config, key, !strcmp(kind, "search"), [&] {
+                const auto* current = value;
+                value = word(at);
+                return current;
+            });
+        } else if (!compatibility && !strcmp(kind, "option"))
+            ok = key && value && !word(at) && option(config.options, key, value);
+        else
+            ok = false;
     }
-    const int saved = ferror(f) ? (errno ? errno : EIO) : ok ? 0 : EINVAL;
-    fclose(f);
+    const int saved = !ok ? EINVAL : feof(file) ? 0 : (errno ? errno : EIO);
+    free(line);
+    fclose(file);
     if (saved) {
         errno = saved;
         return false;
@@ -253,42 +373,35 @@ int network_dns_main(int argc, char** argv) {
         perror("ip dns: management");
         return 1;
     }
-    tunix_net_message m{};
-    m.version = TUNIX_NET_VERSION;
-    m.size = sizeof(m);
-    m.operation = TU_NET_RESOLVER6;
-    m.resolver6.version = 2;
-    m.resolver6.size = sizeof(m.resolver6);
-    if (tunix_network_management(fd, &m)) {
+    Policy config;
+    if (!snapshot(fd, config)) {
         perror("ip dns: snapshot");
         close(fd);
         return 1;
     }
-    auto& config = m.resolver6;
-    auto& c = config.policy;
     int result = 0;
     if ((show || export_file) && argc <= 2) {
-        if (export_file && c.domain_count) {
+        if (export_file && config.routes.count) {
             fputs("ip dns: resolv.conf cannot represent domain routing\n", stderr);
             close(fd);
             return 1;
         }
         if (export_file)
-            for (unsigned i = 0; i < c.count; ++i)
-                if (c.servers[i].port != 53 || c.servers[i].interface_id) {
+            for (const auto& server : config.upstreams)
+                if (server.scope.port != 53 || server.scope.interface_id) {
                     fputs("ip dns: resolv.conf cannot represent scoped/nonstandard-port policy\n",
                           stderr);
                     close(fd);
                     return 1;
                 }
         if (show)
-            printf("DNS generation %llu\n", (unsigned long long)c.generation);
-        for (unsigned i = 0; i < c.count; ++i) {
-            const auto& s = c.servers[i];
+            printf("DNS generation %llu\n", (unsigned long long)config.generation);
+        for (const auto& endpoint : config.upstreams) {
+            const auto& s = endpoint.scope;
             printf("nameserver ");
-            if (config.families[i] == AF_INET6) {
+            if (endpoint.family == AF_INET6) {
                 char text[INET6_ADDRSTRLEN];
-                if (!inet_ntop(AF_INET6, config.addresses6[i], text, sizeof(text))) {
+                if (!inet_ntop(AF_INET6, endpoint.address6, text, sizeof(text))) {
                     close(fd);
                     return 1;
                 }
@@ -301,64 +414,46 @@ int network_dns_main(int argc, char** argv) {
             putchar('\n');
         }
         if (show)
-            for (unsigned i = 0; i < c.domain_count; ++i) {
+            for (const auto& r : config.routes) {
                 char text[NI_MAXHOST];
-                const auto& r = c.domains[i];
                 if (!tunix::dns::decode(r.name, r.name_bytes, text, sizeof(text))) {
                     close(fd);
                     return 1;
                 }
                 printf("%s %s", (r.flags & TUNIX_DNS_DOMAIN_SEARCH) ? "search" : "route", text);
-                for (unsigned n = 0; n < c.count; ++n)
-                    if (r.servers & (uint64_t(1) << n))
-                        printf(" %u", n);
+                for (unsigned n = 0; n < r.member_count; ++n)
+                    printf(" %u", config.members[r.first_member + n]);
                 putchar('\n');
             }
         if (show)
             for (const auto& o : options) {
                 uint64_t number = 0;
-                memcpy(&number, reinterpret_cast<const unsigned char*>(&c) + o.offset,
+                memcpy(&number, reinterpret_cast<const unsigned char*>(&config.options) + o.offset,
                        o.wide ? 8 : 4);
                 printf("option %s %llu\n", o.name, (unsigned long long)number);
             }
     } else {
         bool ok = false;
         if ((!strcmp(action, "set") && argc >= 3) || (!strcmp(action, "clear") && argc == 2)) {
-            c.count = c.domain_count = 0;
-            memset(config.families, 0, sizeof(config.families));
-            memset(config.addresses6, 0, sizeof(config.addresses6));
-            memset(c.servers, 0, sizeof(c.servers));
-            memset(c.domains, 0, sizeof(c.domains));
+            config.clear();
             ok = true;
             for (int i = 2; ok && i < argc; ++i)
                 ok = server(fd, config, argv[i]);
         } else if ((!strcmp(action, "route") || !strcmp(action, "search")) && argc >= 3) {
-            char indices[32]{};
-            unsigned used = 0;
-            ok = true;
-            for (int i = 3; i < argc; ++i) {
-                if (strlen(argv[i]) != 1 || used + 2 >= sizeof(indices)) {
-                    ok = false;
-                    break;
-                }
-                indices[used++] = argv[i][0];
-                indices[used++] = ' ';
-            }
-            char* rest = indices;
-            char* first = word(rest);
-            if (ok)
-                ok = domain(c, argv[2], first, rest, !strcmp(action, "search"));
-        } else if (!strcmp(action, "bind") && argc == 5 && !strcmp(argv[3], "dev") &&
-                   strlen(argv[2]) == 1 && argv[2][0] >= '0' && argv[2][0] <= '7' &&
-                   unsigned(argv[2][0] - '0') < c.count) {
-            ok = scope(fd, c.servers[unsigned(argv[2][0] - '0')], argv[4]);
+            int at = 3;
+            ok = domain(config, argv[2], !strcmp(action, "search"), [&]() -> const char* {
+                return at < argc ? argv[at++] : nullptr;
+            });
+        } else if (!strcmp(action, "bind") && argc == 5 && !strcmp(argv[3], "dev")) {
+            unsigned ordinal;
+            ok = server_index(argv[2], ordinal) && ordinal < config.upstreams.count &&
+                 scope(fd, config.upstreams[ordinal].scope, argv[4]);
         } else if (!strcmp(action, "routes-clear") && argc == 2) {
-            c.domain_count = 0;
-            memset(c.domains, 0, sizeof(c.domains));
+            config.clear_routes();
             ok = true;
-        } else if (!strcmp(action, "option") && argc == 4)
-            ok = option(c, argv[2], argv[3]);
-        else if ((!strcmp(action, "load") || !strcmp(action, "import-resolv")) && argc <= 3)
+        } else if (!strcmp(action, "option") && argc == 4) {
+            ok = option(config.options, argv[2], argv[3]);
+        } else if ((!strcmp(action, "load") || !strcmp(action, "import-resolv")) && argc <= 3)
             ok = load(fd, config,
                       argc == 3                 ? argv[2]
                       : !strcmp(action, "load") ? "/etc/network/resolver.conf"
@@ -367,12 +462,9 @@ int network_dns_main(int argc, char** argv) {
         if (!ok) {
             fputs("ip dns: invalid policy/command\n", stderr);
             result = 2;
-        } else {
-            c.operation = 1;
-            if (tunix_network_management(fd, &m)) {
-                perror("ip dns: replace");
-                result = 1;
-            }
+        } else if (!config.replace(fd)) {
+            perror("ip dns: replace");
+            result = 1;
         }
     }
     close(fd);

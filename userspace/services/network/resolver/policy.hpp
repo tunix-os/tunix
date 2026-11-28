@@ -1,6 +1,7 @@
 #pragma once
 #include "owner.hpp"
-#include "domains.hpp"
+#include "static_policy.hpp"
+#include <tunix/network_management.h>
 #include <tunix/resolver.h>
 #include <pthread.h>
 #include <errno.h>
@@ -19,13 +20,68 @@ public:
     };
 private:
     pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
-    tunix_dns_config config_{};
-    uint64_t revision_ = 1;
+    tunix_dns_options options_{};
+    StaticPolicy static_;
+    uint64_t generation_ = 1, revision_ = 1;
     configuration::SharedArray<Server> learned_, learned6_;
     configuration::SharedArray<LearnedSuffix> suffixes6_;
     bool learned6_available_ = true;
-    bool ipv6_[8]{};
-    network::ipv6::Address addresses6_[8]{};
+    static constexpr auto scalar_bytes = offsetof(tunix_dns_config, servers) -
+                                         offsetof(tunix_dns_config, timeout_ns);
+    static_assert(scalar_bytes == offsetof(tunix_dns_options, ndots));
+
+    static tunix_dns_options options(const tunix_dns_config& c) {
+        tunix_dns_options out{};
+        memcpy(&out, &c.timeout_ns, scalar_bytes);
+        out.ndots = c.ndots;
+        return out;
+    }
+
+    unsigned legacy_locked(tunix_dns_config& out, tunix_dns_config6* six) const {
+        if (static_.servers.size() > 8 || static_.routes.size() > 16)
+            return E2BIG;
+        unsigned searches = 0;
+        for (const auto& rule : static_.routes)
+            searches += bool(rule.flags & TUNIX_DNS_DOMAIN_SEARCH);
+        if (searches > 6)
+            return E2BIG;
+        out = {};
+        memcpy(&out.timeout_ns, &options_, scalar_bytes);
+        out.ndots = options_.ndots;
+        out.generation = generation_;
+        out.count = static_.servers.size();
+        out.domain_count = static_.routes.size();
+        for (unsigned i = 0; i < out.count; ++i) {
+            const auto server = static_.upstream(i);
+            out.servers[i] = server.scope;
+            if (six) {
+                six->families[i] = server.family;
+                memcpy(six->addresses6[i], server.address6, 16);
+            }
+        }
+        for (unsigned i = 0; i < out.domain_count; ++i) {
+            const auto route = static_.suffix(i);
+            auto& legacy = out.domains[i];
+            legacy.name_bytes = route.name_bytes;
+            legacy.flags = route.flags;
+            memcpy(legacy.name, route.name, sizeof(legacy.name));
+            for (unsigned j = 0; j < route.member_count; ++j)
+                legacy.servers |= uint64_t(1) << static_.members[route.first_member + j];
+        }
+        return 0;
+    }
+
+    bool publish(StaticPolicy& next, const tunix_dns_options& options, uint64_t expected) {
+        if (generation_ != expected || generation_ == UINT64_MAX)
+            return false;
+        auto previous = static_;
+        static_ = next;
+        next = static_cast<StaticPolicy&&>(previous);
+        options_ = options;
+        ++generation_;
+        changed();
+        return true;
+    }
 
     template<class T> static bool equal(const configuration::SharedArray<T>& a,
                                        const configuration::SharedArray<T>& b) {
@@ -46,8 +102,7 @@ private:
 
 public:
     Policy() {
-        auto& c = config_;
-        c.generation = 1;
+        auto& c = options_;
         c.ndots = 1;
         c.timeout_ns = 5000000000ull;
         c.retry_ns = 500000000;
@@ -78,24 +133,25 @@ public:
         return __atomic_load_n(&revision_, __ATOMIC_ACQUIRE);
     }
 
-    void snapshot(tunix_dns_config& out) {
+    unsigned snapshot(tunix_dns_config& out) {
         pthread_mutex_lock(&mutex_);
-        out = config_;
+        const auto error = legacy_locked(out, nullptr);
         pthread_mutex_unlock(&mutex_);
+        return error;
     }
 
     /** Per-owner immutable inputs. Static masks index the management ABI
      * entries only. Learned link identities can span any number of entries. */
     struct View {
-        tunix_dns_config config{};
-        Server statics[8]{};
+        tunix_dns_options options{};
+        uint64_t generation{};
+        StaticPolicy statics;
         configuration::SharedArray<Server> v4, v6;
         configuration::SharedArray<LearnedSuffix> suffixes;
         bool v6_available = true;
 
         bool learned_enabled() const {
-            bool explicit_default = false;
-            return !Policy::select(config, Name{}, &explicit_default) && !explicit_default;
+            return !statics.general.size() && !statics.match(Name{});
         }
 
         bool has_endpoints(const LearnedSuffix& suffix) const {
@@ -124,81 +180,67 @@ public:
         }
 
         bool scoped(const Name& question) const {
-            bool static_match;
-            Policy::select(config, question, &static_match);
-            return static_match || (learned_enabled() && best_learned(question));
+            return statics.match(question) || (learned_enabled() && best_learned(question));
         }
 
         bool select(const Name& question, configuration::SharedArray<Server>& output,
                     bool& scoped) const {
-            const auto mask = Policy::select(config, question, &scoped);
-            configuration::Buffer<Server> matches;
-            if (scoped || !learned_enabled()) {
-                for (unsigned i = 0; i < config.count; ++i)
-                    if ((mask & (uint64_t(1) << i)) && !matches.append(statics[i]))
-                        return false;
-            } else {
-                const auto* best = best_learned(question);
-                scoped = best != nullptr;
-                if (!v6_available) {
-                    // We cannot determine the authoritative learned scope until
-                    // its replacement publishes. Static policy is independent.
-                    output.reset();
-                    return true;
-                }
-                if (!best && (!v4.size() || !v6.size())) {
-                    output = v4.size() ? v4 : v6;
-                    return true;
-                }
-                auto append = [&](const auto& servers) {
-                    for (const auto& server : servers) {
-                        if (best) {
-                            bool match = false;
-                            for (const auto& suffix : suffixes)
-                                if (suffix.link == server.link && suffix.generation == server.generation &&
-                                    suffix.name == *best) {
-                                    match = true;
-                                    break;
-                                }
-                            if (!match)
-                                continue;
-                        }
-                        if (!matches.append(server))
-                            return false;
-                    }
-                    return true;
-                };
-                if (!append(v4) || !append(v6))
-                    return false;
+            const auto* route = statics.match(question);
+            scoped = route != nullptr;
+            if (route)
+                return statics.select(*route, output);
+            if (!learned_enabled()) {
+                output = statics.general;
+                return true;
             }
+            configuration::Buffer<Server> matches;
+            const auto* best = best_learned(question);
+            scoped = best != nullptr;
+            if (!v6_available) {
+                // We cannot determine the authoritative learned scope until
+                // its replacement publishes. Static policy is independent.
+                output.reset();
+                return true;
+            }
+            if (!best && (!v4.size() || !v6.size())) {
+                output = v4.size() ? v4 : v6;
+                return true;
+            }
+            auto append = [&](const auto& servers) {
+                for (const auto& server : servers) {
+                    if (best) {
+                        bool match = false;
+                        for (const auto& suffix : suffixes)
+                            if (suffix.link == server.link && suffix.generation == server.generation &&
+                                suffix.name == *best) {
+                                match = true;
+                                break;
+                            }
+                        if (!match)
+                            continue;
+                    }
+                    if (!matches.append(server))
+                        return false;
+                }
+                return true;
+            };
+            if (!append(v4) || !append(v6))
+                return false;
             return output.replace(static_cast<configuration::Buffer<Server>&&>(matches));
         }
 
         bool searches(configuration::Buffer<Name>& names) const {
-            for (unsigned i = 0; i < config.domain_count; ++i) {
-                const auto& route = config.domains[i];
-                if (!(route.flags & TUNIX_DNS_DOMAIN_SEARCH))
-                    continue;
-                Name name;
-                size_t at = 0;
-                if (!Name::decode(route.name, route.name_bytes, at, name) || !names.append(name))
+            for (const auto& route : statics.routes)
+                if ((route.flags & TUNIX_DNS_DOMAIN_SEARCH) && !names.append(route.name))
                     return false;
-            }
             if (learned_enabled())
                 for (const auto& suffix : suffixes) {
                     bool static_rule = false;
-                    for (unsigned i = 0; i < config.domain_count; ++i) {
-                        const auto& route = config.domains[i];
-                        if (route.name_bytes != suffix.name.size())
-                            continue;
-                        size_t at = 0;
-                        Name name;
-                        if (Name::decode(route.name, route.name_bytes, at, name) &&
-                            name == suffix.name) {
+                    for (const auto& route : statics.routes)
+                        if (route.name == suffix.name) {
                             static_rule = true;
                             break;
                         }
-                    }
                     if (!static_rule && has_endpoints(suffix) && !names.append(suffix.name))
                         return false;
                 }
@@ -209,14 +251,9 @@ public:
     void effective(View& out) {
         View next;
         pthread_mutex_lock(&mutex_);
-        next.config = config_;
-        next.config.generation = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
-        for (unsigned i = 0; i < config_.count; ++i) {
-            const auto& value = config_.servers[i];
-            next.statics[i] = {value.address, value.port, value.interface_id, value.attachment};
-            next.statics[i].ipv6 = ipv6_[i];
-            next.statics[i].address6 = addresses6_[i];
-        }
+        next.options = options_;
+        next.generation = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
+        next.statics = static_;
         next.v4 = learned_;
         next.v6 = learned6_;
         next.suffixes = suffixes6_;
@@ -262,180 +299,203 @@ public:
         pthread_mutex_unlock(&mutex_);
     }
 
-    static bool valid(const tunix_dns_config& c, const tunix_dns_config6* six = nullptr) {
+    static bool valid(const tunix_dns_options& c) {
         RetryPolicy r{c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                       c.backpressure_ns, c.rounds,   c.udp_payload};
         SelectionPolicy s{c.aliases, c.addresses, c.targets};
-        if (c.count > 8 || c.reserved || !r.valid() || !s.valid() ||
+        return !(c.reserved || c.reserved2 || c.ndots > 15 || !r.valid() || !s.valid() ||
             !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
             c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
             c.completions > 256 || !c.stops || c.stops > 8 ||
             !c.reclaim_steps || c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||
-            c.negative_ttl > 0x7fffffffu)
-            return false;
-        for (unsigned i = 0; i < 8; ++i) {
-            const auto& v = c.servers[i];
-            if (i >= c.count) {
-                if (v.address || v.port || v.reserved || v.interface_id || v.attachment)
-                    return false;
-                continue;
-            }
-            Server server{v.address, v.port, v.interface_id, v.attachment};
-            if (six && six->families[i] == 10) {
-                server.ipv6 = true;
-                memcpy(server.address6.bytes, six->addresses6[i], 16);
-            }
-            if ((six && six->families[i] != 2 && six->families[i] != 10) || v.reserved || !server.valid())
-                return false;
-            for (unsigned j = 0; j < i; ++j) {
-                const auto& w = c.servers[j];
-                Server previous{w.address, w.port, w.interface_id, w.attachment};
-                if (six && six->families[j] == 10) {
-                    previous.ipv6 = true;
-                    memcpy(previous.address6.bytes, six->addresses6[j], 16);
-                }
-                if (previous == server)
-                    return false;
-            }
-        }
-        DomainRoutes<16> routes;
-        if (c.domain_count > 16 || c.ndots > 15)
-            return false;
-        unsigned searches = 0;
-        for (unsigned i = 0; i < 16; ++i) {
-            const auto& r = c.domains[i];
-            if (i >= c.domain_count) {
-                if (r.servers || r.name_bytes || r.flags)
-                    return false;
-                for (auto byte : r.name)
-                    if (byte)
-                        return false;
-                continue;
-            }
-            if ((r.flags & ~TUNIX_DNS_DOMAIN_SEARCH) ||
-                ((r.flags & TUNIX_DNS_DOMAIN_SEARCH) && ++searches > 6) || !r.name_bytes ||
-                r.name_bytes > 255 || r.servers & ~((uint64_t(1) << c.count) - 1))
-                return false;
-            Name name;
-            size_t at = 0;
-            // Uncompressed names only; a pointer must not create a route alias.
-            while (at < r.name_bytes) {
-                const auto n = r.name[at++];
-                if (n > 63 || n > r.name_bytes - at)
-                    return false;
-                if (!n)
-                    break;
-                at += n;
-            }
-            if (at != r.name_bytes || r.name[at - 1])
-                return false;
-            at = 0;
-            if (!Name::decode(r.name, r.name_bytes, at, name) || at != r.name_bytes ||
-                !routes.add(name, 1))
-                return false;
-        }
-        return true;
-    }
-
-    /** Routing returns only the equally most-specific server set. Unreferenced
-     * servers form the general pool. A root rule explicitly selects a default.
-     * Availability is checked by the native transport, never by relaxing a match.
-     */
-    static uint64_t select(const tunix_dns_config& c, const Name& question,
-                           bool* scoped = nullptr) {
-        if (scoped)
-            *scoped = false;
-        if (!c.domain_count)
-            return (uint64_t(1) << c.count) - 1;
-        DomainRoutes<16> routes;
-        uint64_t referenced = 0;
-        for (unsigned i = 0; i < c.domain_count; ++i) {
-            const auto& r = c.domains[i];
-            Name n;
-            size_t at = 0;
-            if (!Name::decode(r.name, r.name_bytes, at, n) || !routes.add(n, i + 1))
-                return 0;
-            referenced |= r.servers;
-        }
-        const auto selected = routes.select(question);
-        if (scoped)
-            *scoped = selected.matched();
-        if (!selected.matched())
-            return ((uint64_t(1) << c.count) - 1) & ~referenced;
-        uint64_t servers = 0;
-        for (unsigned i = 0; i < c.domain_count; ++i)
-            if (selected.rules & (uint64_t(1) << i))
-                servers |= c.domains[i].servers;
-        return servers;
+            c.negative_ttl > 0x7fffffffu);
     }
 
     bool has_ipv6() {
         pthread_mutex_lock(&mutex_);
         bool any = false;
-        for (auto flag : ipv6_) any |= flag;
+        for (const auto& server : static_.servers)
+            any |= server.ipv6;
         pthread_mutex_unlock(&mutex_);
         return any;
     }
 
-    void snapshot6(tunix_dns_config6& out) {
+    unsigned snapshot6(tunix_dns_config6& out) {
         pthread_mutex_lock(&mutex_);
         out = {};
         out.version = 2;
         out.size = sizeof(out);
-        out.policy = config_;
-        for (unsigned i = 0; i < config_.count; ++i) {
-            out.families[i] = ipv6_[i] ? 10 : 2;
-            memcpy(out.addresses6[i], addresses6_[i].bytes, 16);
-        }
+        const auto error = legacy_locked(out.policy, &out);
         pthread_mutex_unlock(&mutex_);
+        return error;
+    }
+
+    /** Read one page from an unchanged centrally configured policy. Learned
+     * refreshes do not change its generation. */
+    int dump(tunix_net_message& message) {
+        auto& dump = message.resolver_dump;
+        if (message.count || message.quiet_remaining_ns || dump.reserved ||
+            dump.kind > TU_NET_DNS_MEMBERS)
+            return EINVAL;
+        StaticPolicy policy;
+        pthread_mutex_lock(&mutex_);
+        const auto current = generation_;
+        if (dump.kind == TU_NET_DNS_HEADER) {
+            if (message.generation || message.cursor) {
+                pthread_mutex_unlock(&mutex_);
+                return EINVAL;
+            }
+            dump.header = {options_, uint32_t(static_.servers.size()),
+                           uint32_t(static_.routes.size()), uint32_t(static_.members.size()), 0};
+            message.generation = current;
+            pthread_mutex_unlock(&mutex_);
+            return 0;
+        }
+        if (message.generation != current) {
+            pthread_mutex_unlock(&mutex_);
+            return EAGAIN;
+        }
+        policy = static_;
+        pthread_mutex_unlock(&mutex_);
+
+        auto page = [&](auto& records, size_t total, auto fetch) {
+            const uint64_t start = message.cursor;
+            if (start > total)
+                return EINVAL;
+            for (auto& record : records) {
+                const auto index = start + message.count;
+                if (index == total)
+                    break;
+                record = fetch(index);
+                ++message.count;
+            }
+            message.cursor = start + message.count < total ? start + message.count : 0;
+            return 0;
+        };
+        if (dump.kind == TU_NET_DNS_UPSTREAMS)
+            return page(dump.upstreams, policy.servers.size(),
+                        [&](size_t i) { return policy.upstream(i); });
+        if (dump.kind == TU_NET_DNS_SUFFIXES)
+            return page(dump.suffixes, policy.routes.size(),
+                        [&](size_t i) { return policy.suffix(i); });
+        return page(dump.members, policy.members.size(),
+                    [&](size_t i) { return policy.members[i]; });
+    }
+
+    template<class Admit>
+    int replace_static(const void* bytes, size_t size, uint64_t expected, Admit admit) {
+        if (!bytes || size < sizeof(tunix_dns_policy_header))
+            return EINVAL;
+        const auto& header = *static_cast<const tunix_dns_policy_header*>(bytes);
+        if (header.reserved || !valid(header.options))
+            return EINVAL;
+        const auto servers = header.server_count, routes = header.route_count;
+        if (servers > StaticPolicy::maximum_servers || routes > StaticPolicy::maximum_routes ||
+            header.member_count > size_t(servers) * routes)
+            return E2BIG;
+        const auto server_bytes = servers * sizeof(tunix_dns_upstream);
+        const auto route_bytes = routes * sizeof(tunix_dns_suffix);
+        const auto member_bytes = header.member_count * sizeof(uint32_t);
+        if (size != sizeof(header) + server_bytes + route_bytes + member_bytes)
+            return EINVAL;
+        const auto* upstreams = reinterpret_cast<const tunix_dns_upstream*>(&header + 1);
+        const auto* suffixes = reinterpret_cast<const tunix_dns_suffix*>(upstreams + servers);
+        const auto* members = reinterpret_cast<const uint32_t*>(suffixes + routes);
+        StaticPolicy next;
+        if (const auto error = next.prepare(upstreams, servers, suffixes, routes,
+                                            members, header.member_count, admit))
+            return error;
+        pthread_mutex_lock(&mutex_);
+        int error = generation_ == UINT64_MAX ? EOVERFLOW : EAGAIN;
+        if (publish(next, header.options, expected))
+            error = 0;
+        pthread_mutex_unlock(&mutex_);
+        return error;
+    }
+
+private:
+    /** Decode fixed v1/v2 padding and masks once, then validate both old and
+     * variable policies with the same endpoint and suffix admission. */
+    static int prepare_legacy(const tunix_dns_config& c, const tunix_dns_config6* six,
+                              StaticPolicy& next) {
+        if (c.count > 8 || c.domain_count > 16 || !valid(options(c)) ||
+            (six && (six->version != 2 || six->size != sizeof(*six))))
+            return EINVAL;
+        tunix_dns_upstream upstreams[8]{};
+        tunix_dns_suffix suffixes[16]{};
+        uint32_t indices[16 * 8];
+        unsigned member_count = 0, searches = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto& server = c.servers[i];
+            if (six) {
+                if (i >= c.count && six->families[i])
+                    return EINVAL;
+                if (i >= c.count || six->families[i] != 10)
+                    for (auto byte : six->addresses6[i])
+                        if (byte)
+                            return EINVAL;
+            }
+            if (i >= c.count) {
+                if (server.address || server.port || server.reserved ||
+                    server.interface_id || server.attachment)
+                    return EINVAL;
+                continue;
+            }
+            upstreams[i].scope = server;
+            upstreams[i].family = six ? six->families[i] : 2;
+            if (six)
+                memcpy(upstreams[i].address6, six->addresses6[i], 16);
+        }
+        const auto valid_members = (uint64_t(1) << c.count) - 1;
+        for (unsigned i = 0; i < 16; ++i) {
+            const auto& source = c.domains[i];
+            if (i >= c.domain_count) {
+                if (source.servers || source.name_bytes || source.flags)
+                    return EINVAL;
+                for (auto byte : source.name)
+                    if (byte)
+                        return EINVAL;
+                continue;
+            }
+            if ((source.servers & ~valid_members) ||
+                ((source.flags & TUNIX_DNS_DOMAIN_SEARCH) && ++searches > 6))
+                return EINVAL;
+            auto& target = suffixes[i];
+            target.name_bytes = source.name_bytes;
+            target.flags = source.flags;
+            target.first_member = member_count;
+            memcpy(target.name, source.name, sizeof(target.name));
+            for (unsigned n = 0; n < c.count; ++n)
+                if (source.servers & (uint64_t(1) << n))
+                    indices[member_count++] = n;
+            target.member_count = member_count - target.first_member;
+        }
+        return next.prepare(upstreams, c.count, suffixes, c.domain_count, indices,
+                            member_count, [](const Server&) { return true; });
+    }
+
+public:
+    static bool valid(const tunix_dns_config& c) {
+        StaticPolicy checked;
+        return !prepare_legacy(c, nullptr, checked);
+    }
+
+    int replace(tunix_dns_config& c, tunix_dns_config6* six = nullptr) {
+        if (c.operation != 1)
+            return EINVAL;
+        StaticPolicy next;
+        if (const auto error = prepare_legacy(c, six, next))
+            return error;
+        pthread_mutex_lock(&mutex_);
+        int error = generation_ == UINT64_MAX ? EOVERFLOW : EAGAIN;
+        if (publish(next, options(c), c.generation))
+            error = legacy_locked(c, six);
+        pthread_mutex_unlock(&mutex_);
+        return error;
     }
 
     int replace6(tunix_dns_config6& input) {
-        auto& c = input.policy;
-        if (input.version != 2 || input.size != sizeof(input) || c.operation != 1 || !valid(c, &input)) return EINVAL;
-        for (unsigned i = 0; i < 8; ++i) {
-            if (i >= c.count && input.families[i]) return EINVAL;
-            if (i >= c.count || input.families[i] != 10)
-                for (auto byte : input.addresses6[i]) if (byte) return EINVAL;
-        }
-        pthread_mutex_lock(&mutex_);
-        int error = 0;
-        if (c.generation != config_.generation) error = EAGAIN;
-        else if (config_.generation == UINT64_MAX) error = EOVERFLOW;
-        else {
-            config_ = c;
-            config_.operation = 0;
-            ++config_.generation;
-            for (unsigned i = 0; i < 8; ++i) {
-                ipv6_[i] = input.families[i] == 10;
-                memcpy(addresses6_[i].bytes, input.addresses6[i], 16);
-            }
-            changed();
-            c = config_;
-        }
-        pthread_mutex_unlock(&mutex_);
-        return error;
-    }
-
-    int replace(tunix_dns_config& c) {
-        if (c.operation != 1 || !valid(c))
-            return EINVAL;
-        pthread_mutex_lock(&mutex_);
-        int error = 0;
-        if (c.generation != config_.generation)
-            error = EAGAIN;
-        else if (config_.generation == UINT64_MAX)
-            error = EOVERFLOW;
-        else {
-            config_ = c;
-            for (unsigned i = 0; i < 8; ++i) { ipv6_[i] = false; addresses6_[i] = {}; }
-            config_.operation = 0;
-            ++config_.generation;
-            changed();
-            c = config_;
-        }
-        pthread_mutex_unlock(&mutex_);
-        return error;
+        return replace(input.policy, &input);
     }
 };
 }

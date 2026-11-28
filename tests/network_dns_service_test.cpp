@@ -319,7 +319,7 @@ void learned_policy() {
     policy.snapshot(config);
     policy.effective(view);
     bool scoped;
-    assert(!config.count && view.config.generation != config.generation);
+    assert(!config.count && view.generation != config.generation);
     assert(view.select(named("public.example"), selected, scoped) &&
            !scoped && selected.size() == 1 && selected[0] == peer);
 
@@ -360,11 +360,24 @@ void domain_validation() {
     route(c, 0, "corp.example", 1);
     route(c, 1, "dept.corp.example", 2);
     assert(Policy::valid(c));
-    assert(Policy::select(c, named("db.corp.example")) == 1);
-    assert(Policy::select(c, named("db.dept.corp.example")) == 2);
-    assert(Policy::select(c, named("external.example")) == 0); // Both are dedicated pools.
+    c.operation = 1;
+    assert(!s.policy.replace(c));
+    auto select = [&](const char* name) {
+        Policy::View view;
+        s.policy.effective(view);
+        configuration::SharedArray<Server> servers;
+        bool scoped;
+        assert(view.select(named(name), servers, scoped));
+        assert(servers.size() <= 1);
+        return servers.size() ? servers[0].address : 0u;
+    };
+    assert(select("db.corp.example") == c.servers[0].address);
+    assert(select("db.dept.corp.example") == c.servers[1].address);
+    assert(!select("external.example")); // Both are dedicated pools.
     route(c, 2, ".", 2);
-    assert(Policy::select(c, named("external.example")) == 2);
+    c.operation = 1;
+    assert(!s.policy.replace(c));
+    assert(select("external.example") == c.servers[1].address);
     auto bad = c;
     bad.domains[0].servers = 4;
     assert(!Policy::valid(bad));
@@ -670,7 +683,7 @@ void dual_policy() {
            !scoped && selected.size() == 19);
     configuration::Buffer<Name> searches;
     assert(view.searches(searches) && searches.count == 9);
-    const auto old_revision = view.config.generation;
+    const auto old_revision = view.generation;
     policy.replace_learned6(learned, suffixes);
     assert(policy.revision() == old_revision); // Repeat advertisements keep live work/cache.
     policy.mark_learned6_unavailable();

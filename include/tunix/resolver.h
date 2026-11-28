@@ -13,6 +13,8 @@
 #define TUNIX_RESOLVE_SEARCH 2u
 #define TUNIX_RESOLVE_PAGED 4u
 #define TUNIX_DNS_DOMAIN_SEARCH 1u
+#define TUNIX_DNS_STATIC_SERVERS_MAX 256u
+#define TUNIX_DNS_STATIC_ROUTES_MAX 256u
 #define TUNIX_RESOLVE_NAME_BYTES 256u
 #define TUNIX_RESOLVE_ADDRESSES 32u
 #define TUNIX_RESOLVE_TARGETS 8u
@@ -140,6 +142,40 @@ struct tunix_dns_config6 {
     uint8_t addresses6[8][16];
 };
 
+/** Scalar options shared by a complete variable-length DNS policy. */
+struct tunix_dns_options {
+    uint64_t timeout_ns, retry_ns, retry_cap_ns, backpressure_ns;
+    uint32_t rounds, udp_payload, aliases, addresses, targets;
+    uint32_t groups, waiters, jobs_per_turn, events_per_turn;
+    uint32_t scan_steps, completions, stops, cache_entries, reclaim_steps;
+    uint32_t positive_ttl, negative_ttl, reserved;
+    uint64_t cache_bytes;
+    uint32_t ndots, reserved2;
+};
+
+/** On a sealed replacement, this header is followed immediately by server_count
+ * tunix_dns_upstream records, route_count tunix_dns_suffix records, and
+ * member_count uint32_t server indices. Scope and order are part of the policy.
+ */
+struct tunix_dns_policy_header {
+    struct tunix_dns_options options;
+    uint32_t server_count, route_count, member_count, reserved;
+};
+
+struct tunix_dns_upstream {
+    struct tunix_dns_server scope;
+    uint32_t family, reserved;
+    uint8_t address6[16];
+};
+
+/** Consecutive member indices select an ordered subset by server ordinal.
+ * An empty subset deliberately closes the scope. Names use canonical wire
+ * labels, including the terminal root octet. */
+struct tunix_dns_suffix {
+    uint32_t name_bytes, flags, first_member, member_count;
+    uint8_t name[TUNIX_RESOLVE_NAME_BYTES];
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -160,4 +196,8 @@ static_assert(sizeof(tunix_resolve_query) == 280);
 static_assert(sizeof(tunix_resolve_result) == 2872);
 static_assert(sizeof(tunix_resolve_addresses_result) == 1576);
 static_assert(sizeof(tunix_resolve_address_page) == 1576);
+static_assert(sizeof(tunix_dns_options) == 120);
+static_assert(sizeof(tunix_dns_policy_header) == 136);
+static_assert(sizeof(tunix_dns_upstream) == 48);
+static_assert(sizeof(tunix_dns_suffix) == 272);
 #endif

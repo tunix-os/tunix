@@ -2799,6 +2799,19 @@ class Runtime {
                 : EAGAIN;
             return;
         }
+        if (vector.kind == TU_NET_VECTOR_DNS) {
+            reply.error = resolver_policy_.replace_static(
+                reinterpret_cast<const void*>(vector.address), vector.count, vector.generation,
+                [&](const resolver::Server& server) {
+                    if (!server.link)
+                        return true;
+                    const auto* link = configuration_.link(server.link);
+                    return link && link->attachment == server.generation;
+                });
+            if (!reply.error)
+                notify_all();
+            return;
+        }
         if (vector.kind != TU_NET_VECTOR_IPV6 || vector.interface_id <= 1 ||
             vector.interface_id - 2 >= count_)
             return;
@@ -2853,6 +2866,12 @@ class Runtime {
                 result.payload_bytes = sizeof(m);
             return;
         }
+        if (m.operation == TU_NET_RESOLVER_DUMP) {
+            result.error = resolver_policy_.dump(m);
+            if (!result.error)
+                result.payload_bytes = sizeof(m);
+            return;
+        }
         if (m.operation == TU_NET_RESOLVER6) {
             auto& policy = m.resolver6;
             if (m.count || m.cursor || m.generation || m.quiet_remaining_ns ||
@@ -2862,7 +2881,7 @@ class Runtime {
                 return;
             }
             if (!policy.policy.operation)
-                resolver_policy_.snapshot6(policy);
+                result.error = resolver_policy_.snapshot6(policy);
             else if (!(request.argument[0] & TUNIX_NET_CONFIGURE))
                 result.error = EPERM;
             else {
@@ -2900,7 +2919,7 @@ class Runtime {
                 if (!result.error)
                     notify_all();
             } else
-                resolver_policy_.snapshot(m.resolver);
+                result.error = resolver_policy_.snapshot(m.resolver);
             if (!result.error)
                 result.payload_bytes = sizeof(m);
             return;

@@ -388,12 +388,78 @@ static int network_resolver_live() {
     int status;
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
           "DNS confined lookup child");
+    // Publish enough static policy to cross both server and suffix pages.
+    // Only the upstream at index 71 answers the explicit route.
+    tunix_net_message dump{};
+    dump.version = TUNIX_NET_VERSION;
+    dump.size = sizeof(dump);
+    dump.operation = TU_NET_RESOLVER_DUMP;
+    check(!tunix_network_management(reader, &dump), "wide DNS policy header");
+    const auto old_generation = dump.generation;
+    struct {
+        tunix_dns_policy_header header;
+        tunix_dns_upstream servers[72];
+        tunix_dns_suffix routes[22];
+        uint32_t members[22];
+    } wide{};
+    wide.header.options = dump.resolver_dump.header.options;
+    wide.header.server_count = 72;
+    wide.header.route_count = wide.header.member_count = 22;
+    for (unsigned i = 0; i < 72; ++i) {
+        wide.servers[i].family = AF_INET;
+        wide.servers[i].scope = {0x7f000001, uint16_t(i == 71 ? 5353 : 5400 + i), 0, 1, 1};
+    }
+    for (unsigned i = 0; i < 22; ++i) {
+        char suffix[48];
+        snprintf(suffix, sizeof(suffix), "unused-%u.example", i);
+        auto& item = wide.routes[i];
+        check(tunix::dns::encode(i == 21 ? "wide.example" : suffix, item.name, item.name_bytes),
+              "wide DNS route name");
+        item.first_member = i;
+        item.member_count = 1;
+        wide.members[i] = 71;
+    }
+    using network::configuration::Buffer;
+    Buffer<uint8_t> bytes;
+    check(bytes.reserve(sizeof(wide)), "wide DNS payload");
+    memcpy(bytes.entries, &wide, sizeof(wide));
+    bytes.count = sizeof(wide);
+    tunix_net_vector edit{TUNIX_NET_VERSION, sizeof(edit), TU_NET_VECTOR_DNS, 0,
+                          0, old_generation, 0, 0, 0, -1, 0};
+    check(!network_admin::replace(reader, edit, bytes) && errno == EPERM,
+          "wide DNS readonly refusal");
+    check(network_admin::replace(admin, edit, bytes), "wide DNS sealed replacement");
+    check(!network_admin::replace(admin, edit, bytes) && errno == EAGAIN,
+          "wide DNS stale edit refusal");
+    tunix_net_message legacy_policy{};
+    legacy_policy.version = TUNIX_NET_VERSION;
+    legacy_policy.size = sizeof(legacy_policy);
+    legacy_policy.operation = TU_NET_RESOLVER;
+    check(tunix_network_management(reader, &legacy_policy) == -1 && errno == E2BIG,
+          "wide DNS legacy observation refuses truncation");
+    dump.generation = 0;
+    check(!tunix_network_management(reader, &dump), "wide DNS published generation");
+    const auto generation = dump.generation;
+    dump.resolver_dump = {};
+    dump.resolver_dump.kind = TU_NET_DNS_UPSTREAMS;
+    dump.generation = old_generation;
+    check(tunix_network_management(reader, &dump) == -1 && errno == EAGAIN,
+          "wide DNS stale page refused");
+    dump.generation = generation;
+    dump.cursor = 64;
+    check(!tunix_network_management(reader, &dump) && dump.count == 8 && !dump.cursor &&
+              dump.resolver_dump.upstreams[7].scope.port == 5353,
+          "wide DNS final server page");
+    hints.ai_family = AF_INET;
+    check(!getaddrinfo("native.wide.example.", "80", &hints, &list) && list && !list->ai_next,
+          "wide DNS route reaches high ordinal");
+    freeaddrinfo(list);
+    puts("network DNS policy: sealed replacement, paged observations and ordinal 71 passed");
     __atomic_store_n(&responder.stop, true, __ATOMIC_RELEASE);
     check(!pthread_join(thread, nullptr), "DNS responder join");
     close(responder.fd);
     close(responder.tcp);
     check(responder.udp_queries && responder.tcp_queries, "DNS actual UDP-to-TCP fallback");
-    const auto generation = policy.resolver.generation;
     policy.resolver = saved;
     policy.resolver.operation = 1;
     policy.resolver.generation = generation;

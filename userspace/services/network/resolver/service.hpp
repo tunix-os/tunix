@@ -113,13 +113,13 @@ template <class Backend> class Service {
     }
 
     bool refresh() {
-        if (view_.size() && view_[0].config.generation == policy_.revision())
+        if (view_.size() && view_[0].generation == policy_.revision())
             return true;
         Policy::View next;
         policy_.effective(next);
         if (!view_.replace(&next, 1))
             return false;
-        const auto& c = view_[0].config;
+        const auto& c = view_[0].options;
         if (!owner_.configure_work({c.jobs_per_turn, c.events_per_turn}) ||
             !owner_.configure_pending(
                 {c.groups, c.waiters, 2, c.scan_steps, c.completions, c.stops}) ||
@@ -238,7 +238,7 @@ template <class Backend> class Service {
         if (!name(s.query, original))
             backend_.fatal();
         const auto& policy = s.policy[0];
-        const auto& c = policy.config;
+        const auto& c = policy.options;
         const bool search = s.query.flags & TUNIX_RESOLVE_SEARCH;
         configuration::Buffer<Name> suffixes;
         if ((search && !original.root() && !policy.searches(suffixes)) ||
@@ -249,8 +249,8 @@ template <class Backend> class Service {
         s.candidate = 0;
         s.advance = false;
         auto& l = s.frozen;
-        l.key.view = {s.provider, route_epoch_, c.generation};
-        l.key.policy = c.generation;
+        l.key.view = {s.provider, route_epoch_, policy.generation};
+        l.key.policy = policy.generation;
         l.key.type = Type(s.query.type);
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};
@@ -601,7 +601,7 @@ public:
         const bool runnable = !owner_.drained() && owner_.turn(now, *this).runnable;
         // Visit callbacks with work, regardless of how many completed or idle
         // descriptors remain open. Policy bounds work per turn independently.
-        const auto completions = view_.size() ? view_[0].config.completions : 1;
+        const auto completions = view_.size() ? view_[0].options.completions : 1;
         for (unsigned i = 0; i < completions && work_head_; ++i) {
             auto& s = *work_head_;
             unlink(s);

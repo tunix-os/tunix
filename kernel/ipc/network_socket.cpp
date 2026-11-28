@@ -1107,7 +1107,7 @@ long management_request(int descriptor, uintptr_t address) {
         return -TU_EFAULT;
     if (input->version != TUNIX_NET_VERSION || input->size != sizeof(*input) || input->flags ||
         input->reserved || input->count > 64 || input->operation < TU_NET_SNAPSHOT ||
-        input->operation > TU_NET_CONFIG_DUMP)
+        input->operation > TU_NET_RESOLVER_DUMP)
         return -TU_EINVAL;
     const bool mutation =
         input->operation == TU_NET_REPLACE || input->operation == TU_NET_FLUSH_NEIGHBORS ||
@@ -1170,15 +1170,21 @@ long management_vector(int descriptor, uintptr_t address) {
     tunix_net_vector input{};
     if (!user::copy_from(*process.space, &input, address, sizeof(input)))
         return -TU_EFAULT;
-    const bool ipv4 = input.kind == TU_NET_VECTOR_IPV4;
+    const bool ipv4 = input.kind == TU_NET_VECTOR_IPV4, dns = input.kind == TU_NET_VECTOR_DNS;
     if (input.version != TUNIX_NET_VERSION || input.size != sizeof(input) || input.reserved ||
         !input.generation ||
-        (ipv4 ? (!input.count || input.interface_id || input.attachment || input.mode)
+        (ipv4 || dns ? (!input.count || input.interface_id || input.attachment || input.mode)
               : (input.kind != TU_NET_VECTOR_IPV6 || input.interface_id <= 1 ||
                  !input.attachment || input.mode > TU_NET_DHCP6_ADDRESSES)) ||
         (input.count ? input.records_fd < 0 : input.records_fd != -1))
         return -TU_EINVAL;
-    const auto record_bytes = ipv4 ? sizeof(tunix_net_record) : sizeof(tunix_net_ipv6_record);
+    const auto record_bytes = ipv4 ? sizeof(tunix_net_record) : dns ? 1 : sizeof(tunix_net_ipv6_record);
+    constexpr size_t maximum_dns_bytes = sizeof(tunix_dns_policy_header) +
+        TUNIX_DNS_STATIC_SERVERS_MAX * sizeof(tunix_dns_upstream) +
+        TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(tunix_dns_suffix) +
+        TUNIX_DNS_STATIC_SERVERS_MAX * TUNIX_DNS_STATIC_ROUTES_MAX * sizeof(uint32_t);
+    if (dns && input.count > maximum_dns_bytes)
+        return -TU_E2BIG;
     constexpr size_t page_mask = 4095;
     if (input.count > (SIZE_MAX - page_mask) / record_bytes)
         return -TU_EOVERFLOW;
