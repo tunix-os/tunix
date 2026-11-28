@@ -60,8 +60,12 @@ has relocated, passed callback checks and received final W^X/RELRO permissions.
 RELRO may include final-page padding and span alignment gaps between readable
 load segments. Sealing changes only the covered mapped pages.
 
-Bounds are 64 total objects, including up to 16 startup objects.
-The live handle index grows as handles open and releases its backing when empty.
+The interpreter grows its startup graph from discovered dependencies and walks
+constructor order on a mapped work stack. Small graphs and TLS layouts use the
+legacy handoff for installed programs. Larger graphs and TLS layouts publish
+size-checked v2 records. Libc's runtime operations currently admit 64 total
+objects, including startup objects. The live handle index grows as handles open
+and releases its backing when empty.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
 Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
 independent of resident memory. Program-header storage follows the validated

@@ -209,8 +209,9 @@ page count for `sysconf(_SC_PHYS_PAGES)`, including in capability mode.
 Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
 self/errno at offsets 0/8.
 
-The native interpreter supports up to 16 startup objects in an acyclic dependency
-graph, loaded from /lib. It validates bounded ELF64/SysV symbol and RELA tables,
+The native interpreter grows its startup records from the acyclic dependency
+graph and loads dependencies from `/lib` and `/usr/lib`. It validates ELF64/SysV
+symbol and RELA table extents,
 resolves symbols eagerly, applies RELATIVE/64/GLOB_DAT/JUMP_SLOT and classic TLS
 relocations and userspace IFUNC resolvers, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
 constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
@@ -218,11 +219,12 @@ local/initial-exec offsets use the same startup layout. It rejects text relocati
 REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
 libraries, audit/interposition controls, preinit arrays,
 cyclic dependency initialization and general ELF/Linux ABI compatibility remain
-outside this initial contract. Library image staging uses read plus anonymous
-mappings; main/interpreter segments use the kernel's demand-backed image API.
+outside this contract. Executable segments and file-backed library pages use
+the kernel's demand-backed image API.
 Runtime `dlopen`/`dlsym`/`dlclose`, dynamic TLS and reclamation after application
 quiescence are described in [runtime-loader.md](runtime-loader.md).
-Argument/environment storage is limited to 8192 bytes and 64 combined strings.
+See [exec argument accounting](disk-exec.md#argument-and-interpreter-scripts)
+for the stack-derived argument and environment allowance.
 
 Fork shares reference-counted data frames and marks writable leaves COW in both
 roots. The child is published only after the parent's writable translations drain.
@@ -460,9 +462,10 @@ synchronization and ordered atfork handlers are implemented.
 See [synchronization contracts and benchmarks](synchronization.md).
 
 Static executables, static PIE and the startup dynamic graph share a versioned
-`tunix::tls::Layout` through native auxv tag `0x54550001`. The descriptor contains
-at most 16 modules with checked initialized/zero sizes, alignment (up to 4096),
-module IDs and variant-II negative thread-pointer offsets. Initializer bytes are
+TLS descriptor through native auxv tag `0x54550001`. The interpreter emits a
+sized descriptor for larger module sets. Each record carries checked initialized
+and zero-fill sizes, power-of-two alignment, its module ID and a variant-II
+negative thread-pointer offset. Initializer bytes are
 copied into immutable template storage, after static/dynamic relocations and before
 constructors. Every pthread receives fresh templates and zeroed .tbss. ld.so's
 `__tls_get_addr` uses that same immutable layout. Runtime-loaded modules use

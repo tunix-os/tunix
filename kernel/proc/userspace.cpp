@@ -918,11 +918,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         if (!copy_to(*space, tls, &tls, sizeof(tls)))
             goto fail;
         tunix::tls::Layout layout{};
-        layout.version = tunix::tls::version;
-        layout.bytes = sizeof(layout);
-        layout.extent = extent;
-        layout.bootstrap = tls_base;
-        layout.bootstrap_bytes = bootstrap.bytes;
+        layout.header = {tunix::tls::version, sizeof(layout), 0, 0, extent, tls_base,
+                         bootstrap.bytes};
         const size_t template_bytes = main.tls ? main.tls->file_bytes : 0;
         size_t descriptor_bytes;
         if (!tunix::tls::page_storage(template_bytes, sizeof(layout), descriptor_bytes))
@@ -931,7 +928,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         if (!space->tls_layout)
             goto fail;
         if (main.tls) {
-            layout.count = 1;
+            layout.header.count = 1;
             layout.modules[0] = {space->tls_layout + sizeof(layout),
                                  main.tls->file_bytes,
                                  main.tls->memory_bytes - main.tls->file_bytes,

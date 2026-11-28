@@ -67,6 +67,9 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
                              ('libdisk.so', 'libdisk.so'), ('libtest.so', 'libtest.so')]:
             shutil.copyfile(executables / source, root / dest)
             os.chmod(root / dest, 0o644 if dest.startswith('lib') else 0o755)
+        for library in sorted(executables.glob('libdisk-tls-*.so')):
+            shutil.copyfile(library, root / library.name)
+            os.chmod(root / library.name, 0o644)
         shutil.copyfile(root / 'disk-static', root / 'denied')
         os.chmod(root / 'denied', 0o644)
         shutil.copyfile(root / 'disk-static', root / 'execute-only')

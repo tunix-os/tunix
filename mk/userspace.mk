@@ -254,6 +254,7 @@ $(BUILD_DIR)/userspace/nic-info.elf: $(BUILD_DIR)/userspace/tools/nic_info.o $(U
 -include $(BUILD_DIR)/userspace/tools/nic_info.d
 
 # Disk fixtures are deliberately absent from USER_ELFS and the embedded root.
+DISK_TLS_LIBS := $(foreach i,$(shell seq 1 24),$(BUILD_DIR)/userspace/libdisk-tls-$(i).so)
 .PHONY: disk-exec-programs
 disk-exec-programs: $(BUILD_DIR)/userspace/disk-static.elf $(BUILD_DIR)/userspace/disk-dynamic.elf $(BUILD_DIR)/userspace/libdisk.so $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libtest.so
 $(BUILD_DIR)/userspace/disk-static.elf: $(BUILD_DIR)/userspace/tests/disk_static.o $(USER_COMMON)
@@ -263,8 +264,13 @@ $(BUILD_DIR)/userspace/tests/disk_shared.o: userspace/tests/disk_shared.cpp $(BU
 	$(CXX) $(USER_FLAGS) -fPIC -Iuserspace/include -Iinclude -MMD -MP -c "$<" -o "$@"
 $(BUILD_DIR)/userspace/libdisk.so: $(BUILD_DIR)/userspace/tests/disk_shared.o
 	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libdisk.so -o "$@" "$<"
-$(BUILD_DIR)/userspace/disk-dynamic.elf: $(BUILD_DIR)/userspace/tests/disk_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libdisk.so
-	+$(USER_LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk
+$(BUILD_DIR)/userspace/tests/disk_tls_%.o: userspace/tests/disk_tls.cpp $(BUILD_DIR)/userspace/flags
+	@mkdir -p "$(@D)"
+	$(CXX) $(USER_FLAGS) -fPIC -DDISK_TLS_ID=$* -c "$<" -o "$@"
+$(BUILD_DIR)/userspace/libdisk-tls-%.so: $(BUILD_DIR)/userspace/tests/disk_tls_%.o
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname "$(@F)" -o "$@" "$<"
+$(BUILD_DIR)/userspace/disk-dynamic.elf: $(BUILD_DIR)/userspace/tests/disk_dynamic.o $(USER_COMMON) $(BUILD_DIR)/userspace/libdisk.so $(DISK_TLS_LIBS)
+	+$(USER_LD) -z shstk -pie --export-dynamic --allow-shlib-undefined --hash-style=sysv -z now -z relro --dynamic-linker /mnt/ld-disk.so --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -ldisk $(DISK_TLS_LIBS)
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/filesystem.o

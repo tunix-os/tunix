@@ -131,7 +131,8 @@ extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_
     // The kernel took the provisional TLS snapshot before userspace callbacks.
     // Refresh it so future pthreads inherit relocated IFUNC pointers as well.
     if (object.tls && object.tls->file_bytes) {
-        if (!tls || !tunix::tls::valid(*tls) || tls->count != 1)
+        if (!tls || tls->header.version != tunix::tls::version ||
+            !tunix::tls::valid(tls->header) || tls->header.count != 1)
             fail();
         const auto bytes = object.tls->file_bytes;
         size_t extent;

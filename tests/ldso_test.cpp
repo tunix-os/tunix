@@ -32,7 +32,7 @@ int main() {
     // The interpreter retains startup TLS offsets, while new module identities
     // must reach libc's runtime resolver rather than fail in the static table.
     tunix::tls::Layout empty_layout{};
-    tls_layout = &empty_layout;
+    tls_layout = &empty_layout.header;
     runtime_tls_resolver = +[](const size_t* index) -> void* {
         assert(index[0] == 4097 && index[1] == 8);
         return reinterpret_cast<void*>(0x1234);
@@ -123,6 +123,7 @@ int main() {
         dynamic[3].value = 16;
         headers[0].memory_bytes = 4096;
     }
+    assert(objects.ensure(256) && indices.ensure(1) && initialized.ensure(1));
     object_count = 1;
     objects[0] = object;
     indices[0] = symbol_index(object);
@@ -306,5 +307,8 @@ int main() {
     finish_image();
     assert(callbacks == 18000);
 
+    initialized.reset();
+    indices.reset();
+    objects.reset();
     puts("ld.so production parser/relocation bounds and TLS tests passed");
 }

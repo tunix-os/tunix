@@ -7,7 +7,8 @@ namespace tunix::tls {
 // and this descriptor are immutable for the lifetime of the startup graph.
 constexpr uintptr_t auxiliary = 0x54550001;
 constexpr uint32_t version = 1;
-constexpr unsigned max_modules = 16;
+constexpr uint32_t sized_version = 2;
+constexpr unsigned legacy_modules = 16;
 
 inline bool aligned_size(size_t bytes, size_t alignment, size_t& result) {
     if (!alignment || (alignment & (alignment - 1)) || bytes > SIZE_MAX - (alignment - 1))
@@ -49,33 +50,71 @@ struct Module {
     uint32_t id, reserved;
 };
 
-struct Layout {
+struct LayoutHeader {
     uint32_t version, bytes, count, reserved;
     size_t extent;
     uintptr_t bootstrap;
     size_t bootstrap_bytes;
-    Module modules[max_modules];
 };
 
-inline bool valid(const Layout& l) {
-    size_t rounded;
-    if (l.version != version || l.bytes != sizeof(Layout) || l.count > max_modules ||
-        !page_storage(l.extent, 4096, rounded) || l.reserved)
+// The kernel's bootstrap descriptor and existing installed binaries use V1.
+// V2 carries exactly count Module records immediately after the same header.
+struct Layout {
+    LayoutHeader header;
+    Module modules[legacy_modules];
+};
+
+static_assert(offsetof(Layout, modules) == sizeof(LayoutHeader));
+
+inline bool descriptor_size(size_t count, size_t& result) {
+    if (count > (UINT32_MAX - sizeof(LayoutHeader)) / sizeof(Module))
         return false;
+    result = sizeof(LayoutHeader) + count * sizeof(Module);
+    return true;
+}
+
+inline const Module* modules(const LayoutHeader& header) {
+    return reinterpret_cast<const Module*>(uintptr_t(&header) + sizeof(header));
+}
+
+inline bool valid(const LayoutHeader& l) {
+    size_t rounded;
+    if (!page_storage(l.extent, 4096, rounded) || l.reserved)
+        return false;
+    if (l.version == version) {
+        if (l.bytes != sizeof(Layout) || l.count > legacy_modules)
+            return false;
+    } else if (l.version != sized_version || !descriptor_size(l.count, rounded) || l.bytes != rounded)
+        return false;
+
+    const auto* records = modules(l);
     size_t previous = 0;
+    uint32_t previous_id = 0;
     for (unsigned i = 0; i < l.count; ++i) {
-        const auto& m = l.modules[i];
-        if (!m.id || m.id > max_modules || m.reserved || !m.alignment ||
+        const auto& m = records[i];
+        if (m.id <= previous_id || (l.version == version && m.id > legacy_modules) ||
+            m.reserved || !m.alignment ||
             (m.alignment & (m.alignment - 1)) || m.offset > l.extent || m.offset % m.alignment ||
             m.offset < previous || m.initialized > m.offset - previous ||
             m.zero > m.offset - previous - m.initialized ||
             (m.initialized && (!m.initializer || m.initialized > UINTPTR_MAX - m.initializer)))
             return false;
-        for (unsigned j = 0; j < i; ++j)
-            if (l.modules[j].id == m.id)
-                return false;
         previous = m.offset;
+        previous_id = m.id;
     }
     return true;
+}
+
+inline const Module* find(const LayoutHeader& layout, uint64_t id) {
+    const auto* records = modules(layout);
+    size_t low = 0, high = layout.count;
+    while (low < high) {
+        const auto mid = low + (high - low) / 2;
+        if (records[mid].id < id)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low < layout.count && records[low].id == id ? &records[low] : nullptr;
 }
 }

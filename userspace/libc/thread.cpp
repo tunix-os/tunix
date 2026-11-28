@@ -64,7 +64,7 @@ struct Key {
     void (*destructor)(void*);
 } keys[key_capacity];
 
-const tunix::tls::Layout* layout;
+const tunix::tls::LayoutHeader* layout;
 Control* worker;
 uint32_t stop_worker;
 unsigned live;
@@ -298,10 +298,11 @@ bool prepare_slot() {
 }
 
 Control* allocate_tls() {
+    const auto* modules = tunix::tls::modules(*layout);
     size_t alignment = 1;
     for (unsigned i = 0; i < layout->count; ++i)
-        if (layout->modules[i].alignment > alignment)
-            alignment = layout->modules[i].alignment;
+        if (modules[i].alignment > alignment)
+            alignment = modules[i].alignment;
     tunix::tls::Area area;
     if (!area.prepare(layout->extent, sizeof(Control), alignment))
         return nullptr;
@@ -319,7 +320,7 @@ Control* allocate_tls() {
     c->tls_bytes = area.bytes;
     c->tls_layout = layout;
     for (unsigned i = 0; i < layout->count; ++i) {
-        const auto& m = layout->modules[i];
+        const auto& m = modules[i];
         memcpy(reinterpret_cast<void*>(uintptr_t(c) - m.offset),
                reinterpret_cast<const void*>(m.initializer), m.initialized);
     }
@@ -522,7 +523,7 @@ extern "C" void __tunix_thread_startup(uintptr_t* stack) {
     }
     for (++aux; *aux; aux += 2) {
         if (*aux == tunix::tls::auxiliary)
-            layout = reinterpret_cast<const tunix::tls::Layout*>(aux[1]);
+            layout = reinterpret_cast<const tunix::tls::LayoutHeader*>(aux[1]);
         if (*aux == TU_AT_ROBUST_UNLOCK_V1)
             __tunix_robust_startup(aux[1]);
     }

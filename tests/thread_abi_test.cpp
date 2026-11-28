@@ -48,22 +48,19 @@ int main() {
     if (!wait_deadline({0, 0}, 100, true, deadline) || deadline != 0)
         return 5;
     tunix::tls::Layout layout{};
-    layout.version = tunix::tls::version;
-    layout.bytes = sizeof(layout);
-    layout.extent = 256;
-    layout.count = 2;
+    layout.header = {tunix::tls::version, sizeof(layout), 2, 0, 256, 0, 0};
     layout.modules[0] = {0x10000, 8, 17, 32, 32, 1, 0};
     layout.modules[1] = {0x20000, 16, 65, 64, 128, 3, 0};
-    if (!tunix::tls::valid(layout))
+    if (!tunix::tls::valid(layout.header))
         return 10;
     for (unsigned mutation = 0; mutation < 9; ++mutation) {
         auto invalid = layout;
         switch (mutation) {
         case 0:
-            invalid.version++;
+            invalid.header.version++;
             break;
         case 1:
-            invalid.count = 17;
+            invalid.header.count = 17;
             break;
         case 2:
             invalid.modules[1].id = 1;
@@ -84,12 +81,25 @@ int main() {
             invalid.modules[1].zero = SIZE_MAX;
             break;
         case 8:
-            invalid.extent = 64;
+            invalid.header.extent = 64;
             break;
         }
-        if (tunix::tls::valid(invalid))
+        if (tunix::tls::valid(invalid.header))
             return 11;
     }
+    struct {
+        tunix::tls::LayoutHeader header;
+        tunix::tls::Module records[40];
+    } large{};
+    large.header = {tunix::tls::sized_version, sizeof(large), 40, 0, 40 * 64, 0, 0};
+    for (unsigned i = 0; i < 40; ++i)
+        large.records[i] = {0, 0, 1, 64, (i + 1) * 64, i * 2 + 1, 0};
+    if (!tunix::tls::valid(large.header) || tunix::tls::find(large.header, 79) != &large.records[39] ||
+        tunix::tls::find(large.header, 80) || tunix::tls::find(large.header, 38))
+        return 13;
+    --large.header.bytes;
+    if (tunix::tls::valid(large.header))
+        return 14;
     pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
     pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
     pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;

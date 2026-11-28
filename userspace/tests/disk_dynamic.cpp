@@ -1,8 +1,10 @@
 #include <tunix.h>
 #include <string.h>
 #include <pthread.h>
+#include <dlfcn.h>
 
 extern "C" int disk_answer();
+extern "C" int disk_tls_24();
 alignas(64) __thread int local = 17;
 alignas(32768) static __thread volatile unsigned char thread_zero[128 * 1024];
 
@@ -13,7 +15,7 @@ static bool aligned_tls() {
 }
 
 static void* worker(void*) {
-    if (local != 17 || disk_answer() != 42 || !aligned_tls() ||
+    if (local != 17 || disk_answer() != 42 || disk_tls_24() != 24 || !aligned_tls() ||
         thread_zero[sizeof(thread_zero) - 1])
         _exit(30);
     local = 99;
@@ -23,9 +25,13 @@ static void* worker(void*) {
 
 extern "C" int main(int argc, char** argv, char** envp) {
     if (argc != 2 || strcmp(argv[1], "disk-test") || !envp[0] || strcmp(envp[0], "DISK=1") ||
-        disk_answer() != 43 || local != 17 || !aligned_tls() ||
+        disk_answer() != 43 || disk_tls_24() != 25 || local != 17 || !aligned_tls() ||
         thread_zero[sizeof(thread_zero) - 1])
         return 31;
+    // A runtime lookup imports the entire startup graph, including high TLS IDs.
+    auto* last = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "disk_tls_24"));
+    if (!last || last() != 25)
+        return 37;
     if (fcntl(200, F_GETFD) < 0 || fcntl(201, F_GETFD) != -1 || errno != EBADF)
         return 32;
     pthread_t thread;

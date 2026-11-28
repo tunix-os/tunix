@@ -30,7 +30,7 @@ struct Control {
     size_t stack_bytes = 0;
     void* tls_mapping = nullptr;
     size_t tls_bytes = 0;
-    const tls::Layout* tls_layout = nullptr;
+    const tls::LayoutHeader* tls_layout = nullptr;
     void* (*start)(void*) = nullptr;
     void* argument = nullptr;
     sigset_t signal_mask = 0;

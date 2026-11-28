@@ -91,17 +91,21 @@ int named(const char* text) {
 bool initialize() {
     if (initialized)
         return owner_pid == getpid();
-    const auto* graph = reinterpret_cast<const Handoff*>(getauxval(auxiliary));
-    if (!graph || graph->version != 1 || graph->bytes != sizeof(*graph) || graph->reserved ||
-        !graph->count || graph->count > startup_capacity) {
+    const auto* graph = reinterpret_cast<const HandoffHeader*>(getauxval(auxiliary));
+    const auto* startup = handoff_objects(graph);
+    if (!startup) {
         error("runtime loading requires the native dynamic interpreter");
+        return false;
+    }
+    if (graph->count > Registry::capacity) {
+        error("startup graph exceeds runtime loader capacity");
         return false;
     }
     // Validate all imported edges before reserving slots or registering exit
     // work. A rejected handoff must not poison a later loader call.
-    uint64_t startup_edges[startup_capacity]{};
+    uint64_t startup_edges[Registry::capacity]{};
     for (unsigned i = 0; i < graph->count; ++i) {
-        const auto& object = graph->objects[i];
+        const auto& object = startup[i];
         for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
             const auto& entry = object.dynamic[j];
             if (entry.tag != 1)
@@ -110,7 +114,7 @@ bool initialize() {
             int target = -1;
             if (dependency)
                 for (unsigned k = 1; k < graph->count; ++k)
-                    if (!strcmp(dependency_name(graph->objects[k]), dependency)) {
+                    if (!strcmp(dependency_name(startup[k]), dependency)) {
                         target = int(k);
                         break;
                     }
@@ -130,7 +134,7 @@ bool initialize() {
     for (unsigned i = 0; i < startup_count; ++i) {
         if (registry.reserve(self(), true) != int(i))
             _exit(127);
-        objects[i] = graph->objects[i];
+        objects[i] = startup[i];
         declared[i] = startup_edges[i];
         registry.module(i).phase = Registry::Phase::initializing;
         if (!registry.ready(i))
@@ -753,7 +757,7 @@ extern "C" void* __tls_get_addr(const size_t* index) {
     if (!c)
         _exit(127);
     const auto id = index[0];
-    const unsigned slot = id && id <= startup_capacity ? unsigned(id - 1) : unsigned(id & 63);
+    const unsigned slot = id && id <= Registry::capacity ? unsigned(id - 1) : unsigned(id & 63);
     // Cache hits touch only per-thread data and an acquire publication. Final
     // close requires application quiescence; cached storage conveys no code pin.
     if (id && __atomic_load_n(&published_tls[slot], __ATOMIC_ACQUIRE) == id) {

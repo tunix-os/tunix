@@ -19,13 +19,11 @@
 #include "relocation.hpp"
 #include "protection.hpp"
 
-// Native ELF64 interpreter: bounded startup graph, eager relocations and static
+// Native ELF64 interpreter: demand-allocated startup graph, eager relocations and static
 // TLS. Runtime loading lives in libc; both use checked staging/relocation helpers.
 // No environment search paths, lazy binding or symbol versions.
 namespace {
 using namespace tunix::loader;
-
-Object objects[16];
 
 // These are interpreter-private. Keep the published v1 Object layout stable for
 // already-installed libc and plugins.
@@ -33,16 +31,55 @@ struct SymbolIndex {
     const uint32_t* buckets;
     const uint32_t* chains;
     uint32_t bucket_count;
+    bool relocation_pending[2]{};
 };
 
-SymbolIndex indices[16];
+template<class T> struct Rows {
+    T* data = nullptr;
+    size_t bytes = 0;
+
+    bool ensure(size_t count) {
+        if (count <= bytes / sizeof(T))
+            return true;
+        if (count > SIZE_MAX / sizeof(T))
+            return false;
+        size_t needed;
+        if (!tunix::tls::page_storage(count * sizeof(T), 0, needed))
+            return false;
+        const size_t next = bytes <= SIZE_MAX / 2 && bytes * 2 > needed ? bytes * 2 : needed;
+        auto* replacement = static_cast<T*>(
+            mmap(nullptr, next, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        if (replacement == MAP_FAILED)
+            return false;
+        if (data) {
+            memcpy(replacement, data, bytes);
+            munmap(data, bytes);
+        }
+        data = replacement;
+        bytes = next;
+        return true;
+    }
+
+    void reset() {
+        if (data)
+            munmap(data, bytes);
+        data = nullptr;
+        bytes = 0;
+    }
+
+    T& operator[](size_t i) { return data[i]; }
+};
+
+Rows<Object> objects;
+Rows<SymbolIndex> indices;
+Rows<unsigned> initialized;
 unsigned object_count;
 size_t tls_bytes;
-const tunix::tls::Layout* tls_layout;
+const tunix::tls::LayoutHeader* tls_layout;
 // Startup objects remain mapped for the process lifetime. Their libc resolver
 // handles runtime module identities after the fixed startup-layout fast path.
 void* (*runtime_tls_resolver)(const size_t*);
-unsigned initialized[16], initialized_count;
+unsigned initialized_count;
 
 [[noreturn]] void fail(const char* reason) {
 #ifdef TUNIX_LDSO_TEST
@@ -91,7 +128,9 @@ void needed(const char* name) {
     for (unsigned i = 1; i < object_count; ++i)
         if (equal(name, dependency_name(objects[i])))
             return;
-    require(object_count < 16, "dependency limit");
+    size_t bytes;
+    require(handoff_size(size_t(object_count) + 1, bytes) && objects.ensure(size_t(object_count) + 1),
+            "dependency storage");
     const char* error = nullptr;
     Object object;
     const bool okay = tunix::loader::load(name, object, tls_bytes, error);
@@ -103,12 +142,9 @@ extern "C" void* __tunix_tls_get_addr(const size_t* index) {
     require(tls_layout, "TLS layout");
     uintptr_t tp;
     asm volatile("mov %%fs:0,%0" : "=r"(tp));
-    for (unsigned i = 0; i < tls_layout->count; ++i) {
-        const auto& module = tls_layout->modules[i];
-        if (module.id == index[0]) {
-            require(index[1] < module.initialized + module.zero, "TLS offset");
-            return reinterpret_cast<void*>(tp - module.offset + index[1]);
-        }
+    if (const auto* module = tunix::tls::find(*tls_layout, index[0])) {
+        require(index[1] < module->initialized + module->zero, "TLS offset");
+        return reinterpret_cast<void*>(tp - module->offset + index[1]);
     }
     if (runtime_tls_resolver)
         return runtime_tls_resolver(index);
@@ -191,7 +227,7 @@ void relocate(Object& object, const Rela* entries, size_t bytes, bool indirect =
                 out.value = found.value;
                 return true;
             }
-            if (!tunix::loader::definition(*found.object, *found.symbol, found.object - objects + 1,
+            if (!tunix::loader::definition(*found.object, *found.symbol, found.object - objects.data + 1,
                                            true, out)) {
                 reason = "symbol definition bounds";
                 return false;
@@ -226,18 +262,6 @@ void protect(Object& object) {
 
 void initialize_object(unsigned index) {
     auto& object = objects[index];
-    if (object.initialization == 2)
-        return;
-    require(!object.initialization, "cyclic dependency graph");
-    object.initialization = 1;
-    for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
-        if (object.dynamic[j].tag != 1)
-            continue;
-        const auto* name = string(object, object.dynamic[j].value);
-        for (unsigned i = 1; i < object_count; ++i)
-            if (equal(name, dependency_name(objects[i])))
-                initialize_object(i);
-    }
     uintptr_t init = 0, array = 0;
     size_t bytes = 0;
     for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
@@ -267,7 +291,40 @@ void initialize_object(unsigned index) {
 }
 
 extern "C" void initialize_image() {
-    initialize_object(0);
+    if (objects[0].initialization == 2)
+        return;
+    // The native call and shadow stacks do not grow with dependency depth.
+    struct Frame { size_t next; unsigned object; };
+    Rows<Frame> traversal;
+    require(traversal.ensure(object_count), "initializer traversal storage");
+    traversal[0] = {0, 0};
+    objects[0].initialization = 1;
+    unsigned depth = 1;
+    while (depth) {
+        auto& frame = traversal[depth - 1];
+        const auto& object = objects[frame.object];
+        if (frame.next == object.dynamic_count || !object.dynamic[frame.next].tag) {
+            initialize_object(frame.object);
+            --depth;
+            continue;
+        }
+        const auto& entry = object.dynamic[frame.next++];
+        if (entry.tag != 1)
+            continue;
+        const auto* name = string(object, entry.value);
+        for (unsigned i = 1; i < object_count; ++i) {
+            auto& child = objects[i];
+            if (!equal(name, dependency_name(child)))
+                continue;
+            require(child.initialization != 1, "cyclic dependency graph");
+            if (!child.initialization) {
+                child.initialization = 1;
+                traversal[depth++] = {0, i};
+            }
+            break;
+        }
+    }
+    traversal.reset();
 }
 
 extern "C" void finish_image() {
@@ -310,7 +367,9 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     uint64_t cpu_features = 0;
     uintptr_t* layout_slot = nullptr;
     uintptr_t* loader_slot = nullptr;
+    require(objects.ensure(1), "main ELF record allocation");
     auto& main = objects[0];
+    main = {};
     object_count = 1;
     for (unsigned i = 0; i < 32 && cursor[0]; ++i, cursor += 2) {
         if (cursor[0] == TU_AT_CPU_FEATURES_V1)
@@ -337,40 +396,43 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     require(found, "PT_PHDR required");
     inspect(main);
     for (unsigned i = 0; i < object_count; ++i) {
-        const auto& object = objects[i];
+        const auto object = objects[i]; // needed() can move the record array.
         for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j)
             if (object.dynamic[j].tag == 1)
                 needed(string(object, object.dynamic[j].value));
     }
     require(layout_slot && *layout_slot, "TLS auxiliary vector");
     const auto* bootstrap = reinterpret_cast<const tunix::tls::Layout*>(*layout_slot);
-    require(tunix::tls::valid(*bootstrap), "bootstrap layout");
-    size_t template_bytes = 0;
+    require(bootstrap->header.version == tunix::tls::version &&
+                tunix::tls::valid(bootstrap->header), "bootstrap layout");
+    size_t template_bytes = 0, module_count = 0;
+    bool sized_tls = false;
     for (unsigned i = 0; i < object_count; ++i)
         if (objects[i].tls) {
             require(objects[i].tls->file_bytes <= SIZE_MAX - template_bytes,
                     "TLS templates overflow");
             template_bytes += objects[i].tls->file_bytes;
+            ++module_count;
+            sized_tls |= i >= tunix::tls::legacy_modules;
         }
-    size_t bytes;
-    require(tunix::tls::page_storage(template_bytes, sizeof(tunix::tls::Layout), bytes),
-            "TLS descriptor extent");
-    auto* layout = static_cast<tunix::tls::Layout*>(
+    size_t bytes, descriptor_bytes = sizeof(tunix::tls::Layout);
+    require((!sized_tls || tunix::tls::descriptor_size(module_count, descriptor_bytes)) &&
+                tunix::tls::page_storage(template_bytes, descriptor_bytes, bytes), "TLS descriptor extent");
+    auto* layout = static_cast<tunix::tls::LayoutHeader*>(
         mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(layout != MAP_FAILED, "TLS descriptor allocation");
-    layout->version = tunix::tls::version;
-    layout->bytes = sizeof(*layout);
-    layout->extent = tls_bytes;
-    layout->bootstrap = bootstrap->bootstrap;
-    layout->bootstrap_bytes = bootstrap->bootstrap_bytes;
-    auto template_address = uintptr_t(layout + 1);
-    bool pending[16][2]{};
+    *layout = {sized_tls ? tunix::tls::sized_version : tunix::tls::version,
+               uint32_t(descriptor_bytes), 0, 0, tls_bytes, bootstrap->header.bootstrap,
+               bootstrap->header.bootstrap_bytes};
+    auto* modules = const_cast<tunix::tls::Module*>(tunix::tls::modules(*layout));
+    auto template_address = uintptr_t(layout) + descriptor_bytes;
+    require(indices.ensure(object_count) && initialized.ensure(object_count), "startup graph scratch");
     for (unsigned i = 0; i < object_count; ++i)
         indices[i] = symbol_index(objects[i]);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        relocate(object, object.rela, object.rela_bytes, false, &pending[i][0]);
-        relocate(object, object.plt, object.plt_bytes, false, &pending[i][1]);
+        relocate(object, object.rela, object.rela_bytes, false, &indices[i].relocation_pending[0]);
+        relocate(object, object.plt, object.plt_bytes, false, &indices[i].relocation_pending[1]);
     }
     // Publish the reserved libc capability word after ordinary relocations,
     // before IFUNC executes. It is independent of TLS/constructor startup.
@@ -398,16 +460,16 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     }
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        if (pending[i][0])
+        if (indices[i].relocation_pending[0])
             relocate(object, object.rela, object.rela_bytes, true);
-        if (pending[i][1])
+        if (indices[i].relocation_pending[1])
             relocate(object, object.plt, object.plt_bytes, true);
     }
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
         if (object.tls) {
             const auto& t = *object.tls;
-            layout->modules[layout->count++] = {template_address,
+            modules[layout->count++] = {template_address,
                                                 t.file_bytes,
                                                 t.memory_bytes - t.file_bytes,
                                                 t.alignment ? t.alignment : 1,
@@ -425,7 +487,7 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     tls_layout = layout;
     *layout_slot = uintptr_t(layout);
     size_t bootstrap_templates = 0;
-    for (unsigned i = 0; i < bootstrap->count; ++i)
+    for (unsigned i = 0; i < bootstrap->header.count; ++i)
         bootstrap_templates += bootstrap->modules[i].initialized;
     size_t bootstrap_bytes;
     require(tunix::tls::page_storage(bootstrap_templates, sizeof(*bootstrap), bootstrap_bytes),
@@ -433,16 +495,18 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     require(!munmap(const_cast<tunix::tls::Layout*>(bootstrap), bootstrap_bytes),
             "bootstrap descriptor retirement");
     require(loader_slot, "loader handoff slot");
-    const size_t graph_bytes = (sizeof(tunix::loader::Handoff) + 4095) & ~size_t(4095);
-    auto* graph = static_cast<tunix::loader::Handoff*>(
+    const bool sized_graph = object_count > startup_capacity;
+    size_t graph_extent = sizeof(Handoff), graph_bytes;
+    require((!sized_graph || handoff_size(object_count, graph_extent)) &&
+                tunix::tls::page_storage(graph_extent, 0, graph_bytes), "loader handoff extent");
+    auto* graph = static_cast<HandoffHeader*>(
         mmap(nullptr, graph_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(graph != MAP_FAILED, "loader handoff allocation");
-    graph->version = 1;
-    graph->bytes = sizeof(*graph);
-    graph->count = object_count;
-    memcpy(graph->objects, objects, object_count * sizeof(Object));
+    *graph = {sized_graph ? sized_handoff : 1, uint32_t(graph_extent), object_count, 0};
+    memcpy(graph + 1, objects.data, object_count * sizeof(Object));
     require(!mprotect(graph, graph_bytes, PROT_READ), "loader handoff protection");
     *loader_slot = uintptr_t(graph);
+    indices.reset();
     return entry;
 }
 
