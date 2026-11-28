@@ -184,6 +184,53 @@ void scoped_topology_test() {
     require(!namespace_unlink(c, "leaf", true));
     console::write("vfs: scoped attachment traversal, independent views and detach passed\n");
 }
+
+void wide_directory_test() {
+    constexpr unsigned children = 5000;
+    auto root = namespace_root(78);
+    require(bool(root));
+    auto wide = make_directory(root, root, "wide", 2);
+    auto* inode = namespace_inode(root, 3, TU_S_IFREG | 0444, &contents, &a_data, 1);
+    require(inode);
+    const auto name_for = [](unsigned index, char (&name)[5]) {
+        for (unsigned i = 4; i; --i) {
+            name[i - 1] = char('0' + index % 10);
+            index /= 10;
+        }
+        name[4] = 0;
+    };
+    char name[5];
+    for (unsigned i = 0; i < children; ++i) {
+        name_for(i, name);
+        require(!namespace_link(wide, name, *inode));
+    }
+    require(!namespace_unlink(wide, "0000"));
+    require(!namespace_link(root, "staging", *inode));
+    require(!namespace_rename(root, "staging", wide, "moved"));
+    File file{};
+    file.entry = wide;
+    auto enumerate = wide->node->mount->filesystem->entry;
+    tunix_dirent item{};
+    int64_t cookie = 2;
+    for (unsigned i = 1; i < children; ++i) {
+        name_for(i, name);
+        require(enumerate(file, cookie, item) == 1 && equal(item.d_name, name) &&
+                item.d_off > cookie);
+        cookie = item.d_off;
+    }
+    require(enumerate(file, cookie, item) == 1 && equal(item.d_name, "moved"));
+    require(enumerate(file, item.d_off, item) == 0);
+    for (unsigned i = 1; i < children; ++i) {
+        name_for(i, name);
+        Path found;
+        require(!resolve(wide, name, found) && found->node == inode);
+        require(!namespace_unlink(wide, name));
+    }
+    require(!namespace_unlink(wide, "moved"));
+    require(!namespace_unlink(root, "wide", true));
+    release(inode);
+    console::write("vfs: indexed 5000 managed directory entries and resumed across a removed cookie\n");
+}
 }
 
 void namespace_lock_test();
@@ -191,6 +238,7 @@ void namespace_lock_test();
 void namespace_mutation_test() {
     namespace_lock_test();
     const auto before = namespace_statistics();
+    wide_directory_test();
     scoped_topology_test();
     mount_namespace_test();
     mount_propagation_test();

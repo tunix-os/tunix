@@ -86,7 +86,10 @@ paths now protect lookup results, open files and cwd; dynamic objects use explic
 reclamation callbacks. See [VFS foundations](vfs-foundations.md). Child lookup/enumeration scan the small bootstrap table. Scoped walks briefly pin the selected and original-FD namespaces under global
 admission, then retain ordered local topology and backing ancestry leases. They
 hold no global lock across backend lookup/I/O. Rename takes the backing writer;
-managed directories also retain individual mutation locks. Enumeration returns copied records and releases namespace locks
+managed directories also retain individual mutation locks. The managed backend
+indexes names and directory cookies with one pair of links per entry. Entries
+grow on demand; enumeration resumes at the first live cookie at or above the
+requested offset. Enumeration returns copied records and releases namespace locks
 before user copyout. `Filesystem` lookup/enumeration operations and
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.

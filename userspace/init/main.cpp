@@ -1086,20 +1086,30 @@ void vfs_tests() {
     close(fd);
     auto* directory = opendir("/dev");
     check(directory != nullptr, "opendir");
-    unsigned count = 0;
+    bool seen_console[TU_TERMINAL_VT_COUNT]{};
     unsigned consoles = 0, aliases = 0;
     constexpr const char* dev_aliases[]{"fd", "stdin", "stdout", "stderr"};
+    errno = 0;
     while (auto* entry = readdir(directory)) {
-        ++count;
         for (unsigned i = 0; i < 4; ++i)
             if (!strcmp(entry->d_name, dev_aliases[i]) &&
                 entry->d_type == (i ? DT_LNK : DT_DIR))
                 aliases |= 1u << i;
-        if (!strncmp(entry->d_name, "tty", 3) && entry->d_name[3] >= '0' &&
-            entry->d_name[3] <= '3' && !entry->d_name[4])
-            consoles |= 1u << unsigned(entry->d_name[3] - '0');
+        if (strncmp(entry->d_name, "tty", 3) ||
+            entry->d_name[3] < '0' || entry->d_name[3] > '9')
+            continue;
+        const auto* digit = entry->d_name + 3;
+        unsigned index = 0;
+        do {
+            index = index * 10 + unsigned(*digit++ - '0');
+        } while (index < TU_TERMINAL_VT_COUNT && *digit >= '0' && *digit <= '9');
+        check(!*digit && index < TU_TERMINAL_VT_COUNT && entry->d_type == DT_CHR &&
+                  !seen_console[index],
+              "devfs console identity");
+        seen_console[index] = true;
+        ++consoles;
     }
-    check(count == 18 && consoles == 15 && aliases == 15, "devfs enumeration");
+    check(!errno && consoles == TU_TERMINAL_VT_COUNT && aliases == 15, "devfs enumeration");
     rewinddir(directory);
     check(readdir(directory)->d_name[0] == '.', "directory rewind");
     check(closedir(directory) == 0, "closedir");

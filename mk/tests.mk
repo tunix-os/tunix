@@ -53,6 +53,7 @@ test-userspace test-user-irqs:
 	  --require 'stacks: demand growth, limits, guard overflow, pthreads, signals, fork/exec passed' \
 	  --require 'vfs: open/unlink, close-during-I/O and namespace reclamation passed' \
 	  --require 'vfs: namespace rename/unlink, generations, copied cookies and concurrent lookup passed' \
+	  --require 'vfs: indexed 5000 managed directory entries and resumed across a removed cookie' \
 	  --require 'vfs: scoped attachment traversal, independent views and detach passed' \
 	  --require 'vfs: namespace cloning, identity remap, retained growth and rollback passed' \
 	  --require 'vfs: shared/slave direction, atomic fanout, quotas and master retirement passed' \

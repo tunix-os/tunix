@@ -166,7 +166,6 @@ struct Dentry {
     Mount* mounted = nullptr;
     unsigned references = 1;
     void (*destroy)(Dentry*) = nullptr;
-    Dentry* directory_next = nullptr;
     Dentry* hash_next = nullptr;
     uint64_t name_epoch = 0; ///< Negative lookup generation under the backend cache lock.
     uint64_t cookie = 0; ///< Directory enumeration position; not a pointer or FD.

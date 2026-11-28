@@ -3,22 +3,19 @@
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/object_index.hpp>
 #include <new>
 
 namespace kernel::vfs {
 struct Directory {
     thread::Mutex lock;
-    Dentry* head = nullptr;
-    Dentry* tail = nullptr;
-    Dentry* buckets[64]{};
+    ObjectIndex names, cookies;
     uint64_t revision = 1, next_cookie = 2;
-    unsigned count = 0;
 };
 
 namespace {
 Mount* published_mounts;
 uint64_t mount_count, inode_count, dentry_count;
-constexpr unsigned max_children = 4096;
 
 struct Lock {
     thread::Mutex* mutex;
@@ -42,6 +39,7 @@ struct Inode {
 
 struct Entry {
     Dentry entry{};
+    ObjectNode name_index, cookie_index;
     char name[TU_NAME_MAX + 1]{};
 };
 
@@ -65,11 +63,11 @@ long valid_name(const char* name) {
     return 0;
 }
 
-unsigned hash(const char* name) {
-    uint32_t value = 2166136261u;
+unsigned __int128 name_key(const char* name) {
+    uint64_t value = UINT64_C(14695981039346656037);
     while (*name)
-        value = (value ^ uint8_t(*name++)) * 16777619u;
-    return value & 63;
+        value = (value ^ uint8_t(*name++)) * UINT64_C(1099511628211);
+    return static_cast<unsigned __int128>(value) << 64;
 }
 
 bool equal(const char* a, const char* b) {
@@ -87,50 +85,39 @@ void copy(char* out, const char* name) {
 }
 
 Dentry* find(Directory& directory, const char* name) {
-    for (auto* entry = directory.buckets[hash(name)]; entry; entry = entry->hash_next)
+    const auto key = name_key(name);
+    // Cookies are unique within a directory. Full names disambiguate equal
+    // hashes without a separate node allocation or a fixed bucket array.
+    for (auto* node = directory.names.lower_bound(key);
+         node && (node->key >> 64) == (key >> 64);
+         node = directory.names.lower_bound(node->key + 1)) {
+        auto* entry = static_cast<Dentry*>(node->object);
         if (equal(entry->name, name))
             return entry;
+    }
     return nullptr;
 }
 
 bool room(const Directory& directory) {
-    return directory.count < max_children && directory.revision != UINT64_MAX &&
-           directory.next_cookie < uint64_t(INT64_MAX);
+    return directory.revision != UINT64_MAX && directory.next_cookie < uint64_t(INT64_MAX);
 }
 
 void insert(Directory& directory, Dentry& entry) {
-    const auto bucket = hash(entry.name);
-    entry.hash_next = directory.buckets[bucket];
-    directory.buckets[bucket] = &entry;
-    entry.directory_next = nullptr;
-    if (directory.tail)
-        directory.tail->directory_next = &entry;
-    else
-        directory.head = &entry;
-    directory.tail = &entry;
+    static_assert(offsetof(Entry, entry) == 0);
+    auto& value = reinterpret_cast<Entry&>(entry);
     entry.cookie = directory.next_cookie++;
+    if (!directory.names.insert(value.name_index, name_key(entry.name) | entry.cookie, &entry) ||
+        !directory.cookies.insert(value.cookie_index, entry.cookie, &entry))
+        debug::panic("namespace", "duplicate managed directory index");
     __atomic_store_n(&entry.linked, true, __ATOMIC_RELEASE);
-    ++directory.count;
     ++directory.revision;
 }
 
 void remove(Directory& directory, Dentry& entry) {
-    auto** bucket = &directory.buckets[hash(entry.name)];
-    while (*bucket != &entry)
-        bucket = &(*bucket)->hash_next;
-    *bucket = entry.hash_next;
-    Dentry* previous = nullptr;
-    auto** link = &directory.head;
-    while (*link != &entry) {
-        previous = *link;
-        link = &(*link)->directory_next;
-    }
-    *link = entry.directory_next;
-    if (directory.tail == &entry)
-        directory.tail = previous;
-    entry.hash_next = entry.directory_next = nullptr;
+    auto& value = reinterpret_cast<Entry&>(entry);
+    if (!directory.names.remove(value.name_index) || !directory.cookies.remove(value.cookie_index))
+        debug::panic("namespace", "missing managed directory index");
     __atomic_store_n(&entry.linked, false, __ATOMIC_RELEASE);
-    --directory.count;
     ++directory.revision;
 }
 
@@ -174,13 +161,10 @@ long enumerate(File& file, int64_t cookie, tunix_dirent& result) {
                        : &directory;
         name = cookie ? ".." : ".";
     } else {
-        for (auto* entry = children->head; entry; entry = entry->directory_next)
-            if (entry->cookie >= uint64_t(cookie)) {
-                child = entry;
-                break;
-            }
-        if (!child)
+        const auto* node = children->cookies.lower_bound(uint64_t(cookie));
+        if (!node)
             return 0;
+        child = static_cast<Dentry*>(node->object);
         name = child->name;
     }
     result = {};
@@ -332,7 +316,7 @@ static Node* make_inode(Mount& mount, uint64_t inode, uint32_t mode, const Opera
     result->node.children = directory(result->node) ? &result->directory : nullptr;
     result->node.destroy = [](Node* node) {
         auto* value = reinterpret_cast<Inode*>(node);
-        if (value->directory.count)
+        if (value->directory.cookies.count())
             debug::panic("namespace", "destroying nonempty directory");
         __atomic_sub_fetch(&inode_count, uint64_t(1), __ATOMIC_RELAXED);
         value->~Inode();
@@ -439,7 +423,7 @@ long namespace_unlink(const Path& parent, const char* name, bool remove_director
         if (directory(*entry) != remove_directory)
             return remove_directory ? -TU_ENOTDIR : -TU_EISDIR;
         Lock child(remove_directory ? &entry->node->children->lock : nullptr);
-        if (remove_directory && entry->node->children->count)
+        if (remove_directory && entry->node->children->cookies.count())
             return -TU_ENOTEMPTY;
         if (children.revision == UINT64_MAX)
             return -TU_EOVERFLOW;
@@ -484,12 +468,11 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         if (entry == target || (target && entry->node == target->node))
             return 0;
         if (from.revision > UINT64_MAX - 3 || to.revision > UINT64_MAX - 3 ||
-            to.next_cookie == uint64_t(INT64_MAX) ||
-            (!target && &from != &to && to.count == max_children))
+            to.next_cookie == uint64_t(INT64_MAX))
             return -TU_ENOSPC;
         if (target && directory(*entry) != directory(*target))
             return directory(*entry) ? -TU_ENOTDIR : -TU_EISDIR;
-        if (target && target->node->children && target->node->children->count)
+        if (target && target->node->children && target->node->children->cookies.count())
             return -TU_ENOTEMPTY;
         if (directory(*entry)) {
             for (auto* p = destination.get();;) {
