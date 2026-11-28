@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <new>
+#include <tunix/internal/object_index.hpp>
+#include "callbacks.hpp"
+#include "vector.hpp"
 
 namespace tunix::loader {
 /**
@@ -18,14 +22,27 @@ namespace tunix::loader {
  */
 class Registry {
 public:
-    static constexpr unsigned capacity = 64;
     enum class Phase : uint8_t { empty, staging, initializing, ready, finalizing };
+
+    struct Edge {
+        unsigned slot;
+        bool declared;
+    };
 
     struct Module {
         Phase phase = Phase::empty;
-        bool permanent = false;
-        uint64_t identity = 0, dependencies = 0, owner = 0, initialized = 0;
+        bool permanent = false, global = false;
+        uint8_t traversal = 0;
+        unsigned slot = 0;
+        uint64_t identity = 0, owner = 0, initialized = 0;
         unsigned references = 0, tls_destructors = 0;
+        Object image;
+        Callbacks initialize, finalize;
+        Storage<Edge> dependencies;
+        tunix::internal::ObjectNode index;
+        uint64_t mark = 0, lookup = 0;
+        Module *work = nullptr, *ready_before = nullptr, *ready_after = nullptr;
+        Module* retiring = nullptr;
     };
 
     struct Handle {
@@ -33,72 +50,103 @@ public:
         unsigned slot = 0;
     };
 
+    struct Mark {
+        uint64_t epoch;
+        Module* pending = nullptr;
+    };
+
     Registry() = default;
     Registry(const Registry&) = delete;
     Registry& operator=(const Registry&) = delete;
 
+    unsigned size() const { return unsigned(modules_.count); }
+
     int reserve(uint64_t owner, bool permanent = false) {
-        if (next_module_ == UINT64_MAX)
+        if (next_module_ == UINT64_MAX / 2)
             return -1;
-        for (unsigned i = 0; i < capacity; ++i)
-            if (modules_[i].phase == Phase::empty) {
-                modules_[i] = {Phase::staging, permanent, ++next_module_, 0, owner, 0, 0, 0};
-                return int(i);
+        Module* module;
+        if (auto* reusable = free_slots_.lower_bound(0)) {
+            module = static_cast<Module*>(reusable->object);
+            free_slots_.remove(*reusable);
+        } else {
+            if (modules_.count >= INT32_MAX)
+                return -1;
+            auto* storage = malloc(sizeof(Module));
+            if (!storage)
+                return -1;
+            module = new (storage) Module;
+            module->slot = size();
+            if (!modules_.push(module)) {
+                free(storage);
+                return -1;
             }
-        return -1;
+        }
+        module->phase = Phase::staging;
+        module->permanent = permanent;
+        module->identity = ++next_module_;
+        module->owner = owner;
+        identities_.insert(module->index, module->identity, module);
+        return int(module->slot);
     }
 
-    Module& module(unsigned slot) {
-        return modules_[slot];
+    Module& module(unsigned slot) { return *modules_[slot]; }
+    const Module& module(unsigned slot) const { return *modules_[slot]; }
+
+    Module* by_identity(uint64_t id) const {
+        auto* node = identities_.find(id);
+        return node ? static_cast<Module*>(node->object) : nullptr;
     }
 
-    const Module& module(unsigned slot) const {
-        return modules_[slot];
-    }
-
-    bool depend(unsigned from, unsigned on) {
-        if (from >= capacity || on >= capacity || modules_[from].phase != Phase::staging ||
-            modules_[on].phase == Phase::empty || modules_[on].phase == Phase::finalizing)
+    // The first insertion of each DT_NEEDED edge preserves declaration order.
+    bool depend(unsigned from, unsigned on, bool declared = true) {
+        if (from >= size() || on >= size())
             return false;
-        modules_[from].dependencies |= uint64_t(1) << on;
-        return true;
+        auto& source = module(from);
+        const auto phase = module(on).phase;
+        if ((declared && source.phase != Phase::staging) || source.phase == Phase::empty ||
+            phase == Phase::empty || phase == Phase::finalizing)
+            return false;
+        for (auto& edge : source.dependencies)
+            if (edge.slot == on) {
+                edge.declared |= declared;
+                return true;
+            }
+        return source.dependencies.push({on, declared});
     }
 
-    /// Compute transitive dependency reachability; each bit names a module slot.
-    uint64_t closure(uint64_t roots) const {
-        for (;;) {
-            auto next = roots;
-            for (unsigned i = 0; i < capacity; ++i)
-                if (roots & (uint64_t(1) << i))
-                    next |= modules_[i].dependencies;
-            if (next == roots)
-                return roots;
-            roots = next;
+    Mark new_mark() {
+        if (++mark_ == 0) {
+            for (auto* module : modules_)
+                module->mark = module->lookup = 0;
+            ++mark_;
+        }
+        return {mark_};
+    }
+
+    bool contains(Mark mark, unsigned slot) const { return module(slot).mark == mark.epoch; }
+
+    void mark(Mark& set, unsigned slot) {
+        auto& item = module(slot);
+        if (item.mark != set.epoch) {
+            item.mark = set.epoch;
+            item.work = set.pending;
+            set.pending = &item;
         }
     }
 
-    // Initial implementation preserves the startup loader's acyclic DT_NEEDED
-    // contract. Relocation-provider pins may be added separately after ordering.
-    bool acyclic() const {
-        uint64_t remaining = 0;
-        for (unsigned i = 0; i < capacity; ++i)
-            if (modules_[i].phase != Phase::empty)
-                remaining |= uint64_t(1) << i;
-        while (remaining) {
-            auto previous = remaining;
-            for (unsigned i = 0; i < capacity; ++i)
-                if ((remaining & (uint64_t(1) << i)) && !(modules_[i].dependencies & remaining))
-                    remaining &= ~(uint64_t(1) << i);
-            if (previous == remaining)
-                return false;
+    void expand(Mark& set, bool declared) {
+        while (auto* item = set.pending) {
+            set.pending = item->work;
+            for (const auto& edge : item->dependencies)
+                if (!declared || edge.declared)
+                    mark(set, edge.slot);
         }
-        return true;
     }
 
     uint64_t open(unsigned slot, uint64_t caller) {
-        if (slot >= capacity || next_handle_ == UINT64_MAX)
+        if (slot >= size() || next_handle_ == UINT64_MAX)
             return 0;
-        auto& m = modules_[slot];
+        auto& m = module(slot);
         if (m.phase != Phase::ready && !(m.phase == Phase::initializing && m.owner == caller))
             return 0;
         if (m.references == UINT32_MAX ||
@@ -127,7 +175,7 @@ public:
         auto position = find_handle(handles_, handle_buckets_, identity);
         if (!handles_[position].identity)
             return false;
-        --modules_[handles_[position].slot].references;
+        --module(handles_[position].slot).references;
         handles_[position] = {};
         // Reinsert the rest of the probe cluster so a lookup never sees a
         // hole before its key. Tokens are never recycled.
@@ -149,9 +197,9 @@ public:
     }
 
     bool pin_tls(unsigned slot) {
-        if (slot >= capacity)
+        if (slot >= size())
             return false;
-        auto& m = modules_[slot];
+        auto& m = module(slot);
         if ((m.phase != Phase::ready && m.phase != Phase::initializing) ||
             m.tls_destructors == UINT32_MAX)
             return false;
@@ -160,65 +208,112 @@ public:
     }
 
     bool unpin_tls(unsigned slot, uint64_t identity) {
-        if (slot >= capacity || modules_[slot].identity != identity ||
-            !modules_[slot].tls_destructors)
+        if (slot >= size() || module(slot).identity != identity ||
+            !module(slot).tls_destructors)
             return false;
-        --modules_[slot].tls_destructors;
+        --module(slot).tls_destructors;
         return true;
     }
 
     bool ready(unsigned slot) {
-        auto& m = modules_[slot];
+        auto& m = module(slot);
         if (m.phase != Phase::initializing || next_initialized_ == UINT64_MAX)
             return false;
         m.phase = Phase::ready;
         m.owner = 0;
         m.initialized = ++next_initialized_;
+        m.ready_after = first_ready_;
+        if (first_ready_)
+            first_ready_->ready_before = &m;
+        first_ready_ = &m;
         return true;
     }
 
-    /// Include permanent, referenced, TLS-pinned and transitioning modules as roots.
-    uint64_t reachable() const {
-        uint64_t roots = 0;
-        for (unsigned i = 0; i < capacity; ++i) {
-            const auto& m = modules_[i];
-            if (m.phase != Phase::empty &&
-                (m.permanent || m.references || m.tls_destructors || m.phase != Phase::ready))
-                roots |= uint64_t(1) << i;
+    // Mark from all permanent, referenced, TLS-pinned or transitioning roots.
+    Mark reachable() {
+        auto live = new_mark();
+        for (auto* item : modules_)
+            if (item->phase != Phase::empty &&
+                (item->permanent || item->references || item->tls_destructors ||
+                 item->phase != Phase::ready))
+                mark(live, item->slot);
+        expand(live, false);
+        return live;
+    }
+
+    // Detach a complete cohort in reverse initialization order before invoking
+    // callbacks. A reentrant operation may reclaim other ready modules.
+    Module* begin_retirement(uint64_t owner, bool exit = false) {
+        const auto live = exit ? Mark{} : reachable();
+        Module* result = nullptr;
+        auto** next = &result;
+        for (auto* item = first_ready_; item;) {
+            auto* candidate = item;
+            item = item->ready_after;
+            if (exit ? candidate->permanent : contains(live, candidate->slot))
+                continue;
+            finalize(*candidate, owner);
+            *next = candidate;
+            next = &candidate->retiring;
         }
-        return closure(roots);
+        return result;
     }
 
     int begin_finalize(uint64_t owner) {
         const auto live = reachable();
-        int selected = -1;
-        for (unsigned i = 0; i < capacity; ++i)
-            if (modules_[i].phase == Phase::ready && !(live & (uint64_t(1) << i)) &&
-                (selected < 0 || modules_[i].initialized > modules_[selected].initialized))
-                selected = int(i);
-        if (selected >= 0) {
-            modules_[selected].phase = Phase::finalizing;
-            modules_[selected].owner = owner;
-        }
-        return selected;
+        for (auto* item = first_ready_; item; item = item->ready_after)
+            if (!contains(live, item->slot)) {
+                finalize(*item, owner);
+                return int(item->slot);
+            }
+        return -1;
     }
 
     bool retire(unsigned slot, uint64_t identity) {
-        if (slot >= capacity)
+        if (slot >= size())
             return false;
-        auto& m = modules_[slot];
+        auto& m = module(slot);
         if (m.identity != identity || (m.phase != Phase::staging && m.phase != Phase::finalizing) ||
             m.references || m.tls_destructors || m.permanent)
             return false;
-        ///< A rollback caller retires its complete staging transaction together;
-        // a finalizer's dependencies remain pinned until this exact retirement.
+        identities_.remove(m.index);
+        m.dependencies.clear();
         m = {};
+        m.slot = slot;
+        free_slots_.insert(m.index, m.slot, &m);
         return true;
+    }
+
+    // Test/explicit quiescent disposal. The production registry lives until
+    // process teardown and cannot be destroyed while sibling threads run.
+    void dispose() {
+        for (auto* item : modules_) {
+            item->dependencies.clear();
+            free(item);
+        }
+        modules_.clear();
+        free(handles_);
     }
 
 private:
     static constexpr size_t initial_buckets = 16;
-    Module modules_[capacity]{};
+    Storage<Module*> modules_;
+    tunix::internal::ObjectIndex identities_, free_slots_;
+    Module* first_ready_ = nullptr;
+    uint64_t mark_ = 0;
+
+    void finalize(Module& m, uint64_t owner) {
+        if (m.ready_before)
+            m.ready_before->ready_after = m.ready_after;
+        else
+            first_ready_ = m.ready_after;
+        if (m.ready_after)
+            m.ready_after->ready_before = m.ready_before;
+        m.ready_before = m.ready_after = nullptr;
+        m.phase = Phase::finalizing;
+        m.owner = owner;
+    }
+
     // Process-lifetime ledger. Release the index when the last handle closes.
     Handle* handles_{};
     size_t handle_buckets_{}, live_handles_{};

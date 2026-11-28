@@ -21,17 +21,16 @@ namespace {
 using namespace tunix::loader;
 using tunix::thread::Control;
 Registry registry;
-Object objects[Registry::capacity];
-Callbacks initializers[Registry::capacity], finalizers[Registry::capacity];
-bool global[Registry::capacity]{};
 unsigned startup_count;
-uint64_t published_tls[Registry::capacity]{};
+constexpr uint64_t runtime_tls_bit = uint64_t(1) << 63;
+uint64_t tls_generation = 1;
+
+Object& object_at(unsigned slot) { return registry.module(slot).image; }
 
 uint64_t tls_identity(unsigned slot) {
-    return slot < startup_count ? slot + 1 : (registry.module(slot).identity << 6) | slot;
+    return slot < startup_count ? slot + 1 : runtime_tls_bit | registry.module(slot).identity;
 }
 
-uint64_t declared[Registry::capacity]{};
 pid_t owner_pid;
 uint32_t gate, changes;
 bool initialized, finishing;
@@ -77,13 +76,10 @@ uint64_t self() {
     return pthread_self();
 }
 
-uint64_t bit(unsigned i) {
-    return uint64_t(1) << i;
-}
-
 int named(const char* text) {
-    for (unsigned i = 1; i < Registry::capacity; ++i)
-        if (registry.module(i).phase != Registry::Phase::empty && !strcmp(dependency_name(objects[i]), text))
+    for (unsigned i = 1; i < registry.size(); ++i)
+        if (registry.module(i).phase != Registry::Phase::empty &&
+            !strcmp(dependency_name(object_at(i)), text))
             return int(i);
     return -1;
 }
@@ -97,50 +93,45 @@ bool initialize() {
         error("runtime loading requires the native dynamic interpreter");
         return false;
     }
-    if (graph->count > Registry::capacity) {
-        error("startup graph exceeds runtime loader capacity");
+    // Startup images belong to the interpreter. Prepare the registry and all
+    // owned edge storage before making these images permanent.
+    unsigned admitted = 0;
+    const auto rollback = [&](const char* reason) {
+        while (admitted) {
+            const auto& module = registry.module(--admitted);
+            if (!registry.retire(admitted, module.identity))
+                _exit(127);
+        }
+        error(reason);
         return false;
+    };
+    for (; admitted < graph->count; ++admitted) {
+        if (registry.reserve(self()) != int(admitted))
+            return rollback("startup registry allocation");
+        object_at(admitted) = startup[admitted];
     }
-    // Validate all imported edges before reserving slots or registering exit
-    // work. A rejected handoff must not poison a later loader call.
-    uint64_t startup_edges[Registry::capacity]{};
-    for (unsigned i = 0; i < graph->count; ++i) {
+    for (unsigned i = 0; i < admitted; ++i) {
         const auto& object = startup[i];
         for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
             const auto& entry = object.dynamic[j];
             if (entry.tag != 1)
                 continue;
             const auto* dependency = name(object, entry.value);
-            int target = -1;
-            if (dependency)
-                for (unsigned k = 1; k < graph->count; ++k)
-                    if (!strcmp(dependency_name(startup[k]), dependency)) {
-                        target = int(k);
-                        break;
-                    }
-            if (target < 0) {
-                error("startup dependency handoff");
-                return false;
-            }
-            startup_edges[i] |= bit(target);
+            const auto target = dependency ? named(dependency) : -1;
+            if (target < 0 || !registry.depend(i, unsigned(target)))
+                return rollback("startup dependency handoff");
         }
     }
-    if (atexit(finish_process)) {
-        error("exit callback capacity exhausted");
-        return false;
-    }
+    if (atexit(finish_process))
+        return rollback("exit callback capacity exhausted");
     __atomic_store_n(&owner_pid, getpid(), __ATOMIC_RELEASE);
     startup_count = graph->count;
     for (unsigned i = 0; i < startup_count; ++i) {
-        if (registry.reserve(self(), true) != int(i))
-            _exit(127);
-        objects[i] = startup[i];
-        declared[i] = startup_edges[i];
-        registry.module(i).phase = Registry::Phase::initializing;
+        auto& module = registry.module(i);
+        module.permanent = module.global = true;
+        module.phase = Registry::Phase::initializing;
         if (!registry.ready(i))
             _exit(127);
-        global[i] = true;
-        __atomic_store_n(&published_tls[i], uint64_t(i + 1), __ATOMIC_RELEASE);
     }
     initialized = true;
     return true;
@@ -166,110 +157,74 @@ bool allowed() {
 }
 
 void release_image(unsigned i) {
-    auto& object = objects[i];
-    __atomic_store_n(&published_tls[i], uint64_t(0), __ATOMIC_RELEASE);
+    auto& object = object_at(i);
     munmap(reinterpret_cast<void*>(object.base), object.mapped_bytes);
     munmap(const_cast<Phdr*>(object.phdr), header_bytes(object.count, object.extended_name_bytes));
     object = {};
-    initializers[i] = finalizers[i] = {};
-    global[i] = false;
-    declared[i] = 0;
 }
 
-// Called with the gate held; retain the selected module and dependencies while
-// invoking its finalizers without the gate. Applications quiesce exported calls.
-void reclaim() {
-    const auto live = registry.reachable();
-    uint64_t retiring = 0;
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (registry.module(i).phase == Registry::Phase::ready && !(live & bit(i))) {
-            retiring |= bit(i);
-            registry.module(i).phase = Registry::Phase::finalizing;
-            registry.module(i).owner = self();
-        }
-    auto pending = retiring;
-    while (pending) {
-        int selected = -1;
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if ((pending & bit(i)) && (selected < 0 || registry.module(i).initialized >
-                                                           registry.module(selected).initialized))
-                selected = int(i);
-        const auto calls = finalizers[selected];
+void invoke_finalizers(Registry::Module* first) {
+    for (auto* module = first; module; module = module->retiring) {
+        const auto calls = module->finalize;
         unlock();
         invoke(calls, true);
         lock();
-        pending &= ~bit(selected);
     }
-    // Keep the entire unreachable set mapped through every finalizer: symbol
-    // bindings can introduce provider cycles beyond acyclic DT_NEEDED edges.
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (retiring & bit(i)) {
-            const auto identity = registry.module(i).identity;
-            release_image(i);
-            if (!registry.retire(i, identity))
-                _exit(127);
-        }
-    if (retiring)
-        changed();
+}
+
+// Called with the gate held. Keep the entire unreachable cohort mapped until
+// every finalizer completes, including cycles introduced by relocation pins.
+void reclaim() {
+    auto* retiring = registry.begin_retirement(self());
+    if (!retiring)
+        return;
+    invoke_finalizers(retiring);
+    __atomic_add_fetch(&tls_generation, uint64_t(1), __ATOMIC_RELEASE);
+    while (auto* module = retiring) {
+        retiring = module->retiring;
+        const auto slot = module->slot;
+        release_image(slot);
+        if (!registry.retire(slot, module->identity))
+            _exit(127);
+    }
+    changed();
 }
 
 void finish_process() {
     lock();
     finishing = true;
-    uint64_t pending = 0;
-    for (unsigned i = startup_count; i < Registry::capacity; ++i)
-        if (registry.module(i).phase == Registry::Phase::ready) {
-            pending |= bit(i);
-            registry.module(i).phase = Registry::Phase::finalizing;
-            registry.module(i).owner = self();
-        }
-    while (pending) {
-        int selected = -1;
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if ((pending & bit(i)) && (selected < 0 || registry.module(i).initialized >
-                                                           registry.module(selected).initialized))
-                selected = int(i);
-        const auto calls = finalizers[selected];
-        unlock();
-        invoke(calls, true);
-        lock();
-        pending &= ~bit(selected);
-    }
-    // Process exit runs finalizers even for handles still open. Keep mappings
-    // until kernel teardown; another application thread may still be retiring.
+    invoke_finalizers(registry.begin_retirement(self(), true));
+    // Keep exiting mappings until kernel teardown. Another application thread
+    // may still be running while process finalizers are called.
     unlock();
 }
 
-uint64_t public_scope() {
-    uint64_t result = 0;
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (global[i] && registry.module(i).phase != Registry::Phase::empty &&
-            registry.module(i).phase != Registry::Phase::finalizing &&
-            (registry.module(i).phase == Registry::Phase::ready ||
-             registry.module(i).owner == self()))
-            result |= bit(i);
-    return result;
+void public_scope(Registry::Mark& set) {
+    for (unsigned i = 0; i < registry.size(); ++i) {
+        const auto& module = registry.module(i);
+        if (module.global && (module.phase == Registry::Phase::ready ||
+                              (module.phase == Registry::Phase::initializing &&
+                               module.owner == self())))
+            registry.mark(set, i);
+    }
 }
 
-uint64_t search_closure(uint64_t roots) {
-    for (;;) {
-        auto next = roots;
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if (roots & bit(i))
-                next |= declared[i];
-        if (next == roots)
-            return roots;
-        roots = next;
-    }
+Registry::Mark search_scope(unsigned root, bool globals = true) {
+    auto set = registry.new_mark();
+    registry.mark(set, root);
+    registry.expand(set, true);
+    if (globals)
+        public_scope(set);
+    return set;
 }
 
 // The loader gate pins this graph throughout resolution. Resolvers cannot
 // reenter loader operations; their selected code becomes a lifetime edge.
-bool invoke_indirect(unsigned source, uint64_t scope, uintptr_t resolver, uintptr_t& result,
+bool invoke_indirect(unsigned source, Registry::Mark scope, uintptr_t resolver, uintptr_t& result,
                      const char*& reason) {
     bool executable = false;
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if ((scope & bit(i)) && range(objects[i], resolver, 1, 5))
+    for (unsigned i = 0; i < registry.size(); ++i)
+        if (registry.contains(scope, i) && range(object_at(i), resolver, 1, 5))
             executable = true;
     if (!executable || in_resolver) {
         reason = "IFUNC resolver bounds or recursion";
@@ -278,19 +233,21 @@ bool invoke_indirect(unsigned source, uint64_t scope, uintptr_t resolver, uintpt
     in_resolver = true;
     result = reinterpret_cast<uintptr_t (*)()>(resolver)();
     in_resolver = false;
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if ((scope & bit(i)) && range(objects[i], result, 1, 5)) {
-            if (source != i)
-                registry.module(source).dependencies |= bit(i);
+    for (unsigned i = 0; i < registry.size(); ++i)
+        if (registry.contains(scope, i) && range(object_at(i), result, 1, 5)) {
+            if (source != i && !registry.depend(source, i, false)) {
+                reason = "IFUNC lifetime edge allocation";
+                return false;
+            }
             return true;
         }
     reason = "IFUNC implementation bounds";
     return false;
 }
 
-bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& result,
+bool find_symbol(unsigned source, unsigned index, Registry::Mark scope, Definition& result,
                  const char*& reason) {
-    auto& from = objects[source];
+    auto& from = object_at(source);
     if (index >= from.symbol_count) {
         reason = "symbol index";
         return false;
@@ -307,9 +264,9 @@ bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& re
         result.value = uintptr_t(__tls_get_addr);
         return true;
     }
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (scope & bit(i)) {
-            const auto& object = objects[i];
+    for (unsigned i = 0; i < registry.size(); ++i)
+        if (registry.contains(scope, i)) {
+            const auto& object = object_at(i);
             for (size_t j = 1; j < object.symbol_count; ++j) {
                 const auto& symbol = object.symbols[j];
                 const auto* candidate = name(object, symbol.name);
@@ -324,8 +281,10 @@ bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& re
                         return false;
                     }
                     // Resolved addresses create a real provider lifetime edge.
-                    if (source != i)
-                        registry.module(source).dependencies |= bit(i);
+                    if (source != i && !registry.depend(source, i, false)) {
+                        reason = "symbol lifetime edge allocation";
+                        return false;
+                    }
                     return true;
                 }
             }
@@ -338,13 +297,13 @@ bool find_symbol(unsigned source, unsigned index, uint64_t scope, Definition& re
     return false;
 }
 
-bool stage(const char* text, uint64_t& created, int& result, const char*& reason,
-           bool explicit_path = false) {
+bool stage_one(const char* text, Vector<unsigned>& created, int& result, const char*& reason,
+               bool explicit_path = false) {
     result = named(text);
     if (result >= 0) {
-        const auto& m = registry.module(result);
-        if (m.phase == Registry::Phase::finalizing ||
-            (m.phase == Registry::Phase::initializing && m.owner != self())) {
+        const auto& module = registry.module(result);
+        if (module.phase == Registry::Phase::finalizing ||
+            (module.phase == Registry::Phase::initializing && module.owner != self())) {
             reason = "dependency is changing";
             return false;
         }
@@ -352,53 +311,138 @@ bool stage(const char* text, uint64_t& created, int& result, const char*& reason
     }
     result = registry.reserve(self());
     if (result < 0) {
-        reason = "module capacity exhausted";
+        reason = "module allocation or identity exhausted";
         return false;
     }
-    created |= bit(result);
-    if (registry.module(result).identity > (UINT64_MAX >> 6)) {
-        reason = "TLS identity exhausted";
+    if (!created.push(unsigned(result))) {
+        registry.retire(result, registry.module(result).identity);
+        reason = "module transaction allocation";
         return false;
     }
     // Runtime global-dynamic TLS does not change the fixed startup offsets.
     size_t extent = 0;
-    if (!load(text, objects[result], extent, reason, explicit_path))
+    return load(text, object_at(result), extent, reason, explicit_path);
+}
+
+bool stage(const char* path, Vector<unsigned>& created, int& root, const char*& reason) {
+    if (!stage_one(path, created, root, reason, true))
         return false;
-    const auto& object = objects[result];
-    for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
-        if (object.dynamic[j].tag != 1)
-            continue;
-        const auto* dependency = name(object, object.dynamic[j].value);
-        int target;
-        if (!dependency) {
-            reason = "dependency name";
-            return false;
+    for (size_t n = 0; n < created.count; ++n) {
+        const auto slot = created[n];
+        const auto& object = object_at(slot); // Module backing is address stable.
+        for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
+            if (object.dynamic[j].tag != 1)
+                continue;
+            const auto* dependency = name(object, object.dynamic[j].value);
+            int target;
+            if (!dependency) {
+                reason = "dependency name";
+                return false;
+            }
+            if (!stage_one(dependency, created, target, reason))
+                return false;
+            if (!registry.depend(slot, unsigned(target))) {
+                reason = "dependency edge allocation";
+                return false;
+            }
         }
-        if (!stage(dependency, created, target, reason) || !registry.depend(result, target))
-            return false;
-        declared[result] |= bit(target);
     }
     return true;
 }
 
-void rollback(uint64_t created) {
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (created & bit(i)) {
-            const auto identity = registry.module(i).identity;
-            if (objects[i].base)
-                release_image(i);
-            if (!registry.retire(i, identity))
-                _exit(127);
+bool constructor_order(const Vector<unsigned>& created, Vector<unsigned>& order,
+                       const char*& reason) {
+    // Frames and marks are needed only until the first application callback.
+    struct Frame { Registry::Module* module; size_t next; };
+    Vector<Frame> stack;
+    const auto push = [&](Registry::Module& module) {
+        module.traversal = 1;
+        return stack.push({&module, 0});
+    };
+    reason = "constructor ordering allocation";
+    for (auto slot : created) {
+        auto& root = registry.module(slot);
+        if (root.traversal)
+            continue;
+        if (!push(root))
+            return false;
+        while (stack.count) {
+            auto& frame = stack[stack.count - 1];
+            auto& module = *frame.module;
+            if (frame.next == module.dependencies.count) {
+                module.traversal = 2;
+                --stack.count;
+                if (!order.push(module.slot))
+                    return false;
+                continue;
+            }
+            auto& child = registry.module(module.dependencies[frame.next++].slot);
+            if (child.phase != Registry::Phase::staging || child.traversal == 2)
+                continue;
+            if (child.traversal == 1) {
+                reason = "cyclic dependency initialization is unsupported";
+                return false;
+            }
+            if (!push(child))
+                return false;
         }
+    }
+    reason = nullptr;
+    return true;
+}
+
+void rollback(const Vector<unsigned>& created) {
+    for (auto slot : created) {
+        const auto identity = registry.module(slot).identity;
+        if (object_at(slot).base)
+            release_image(slot);
+        if (!registry.retire(slot, identity))
+            _exit(127);
+    }
 }
 
 struct ThreadData {
     struct Block {
         uint64_t identity;
         void* memory;
-        size_t bytes;
+        size_t mapping_bytes, data_bytes;
         void* mapping;
-    } blocks[Registry::capacity]{};
+    };
+    Storage<Block> blocks;
+    uint64_t generation = 0;
+
+    size_t lower_bound(uint64_t identity) const {
+        size_t low = 0, high = blocks.count;
+        while (low < high) {
+            const auto mid = low + (high - low) / 2;
+            if (blocks[mid].identity < identity)
+                low = mid + 1;
+            else
+                high = mid;
+        }
+        return low;
+    }
+
+    const Block* find(uint64_t identity) const {
+        const auto index = lower_bound(identity);
+        return index < blocks.count && blocks[index].identity == identity ? &blocks[index] : nullptr;
+    }
+
+    void refresh() {
+        // Called under the loader gate. No other thread can access this DTV.
+        const auto current = __atomic_load_n(&tls_generation, __ATOMIC_RELAXED);
+        if (generation == current)
+            return;
+        size_t kept = 0;
+        for (const auto& block : blocks) {
+            if (registry.by_identity(block.identity & ~runtime_tls_bit))
+                blocks[kept++] = block;
+            else
+                munmap(block.mapping, block.mapping_bytes);
+        }
+        blocks.count = kept;
+        generation = current;
+    }
 
     struct Destructor {
         void (*function)(void*);
@@ -433,7 +477,7 @@ ThreadData* data(Control* c) {
 }
 
 void* tls_address(unsigned i, size_t offset) {
-    const auto& object = objects[i];
+    const auto& object = object_at(i);
     auto* c = caller();
     if (!c || !object.tls || offset >= object.tls->memory_bytes)
         return nullptr;
@@ -442,26 +486,31 @@ void* tls_address(unsigned i, size_t offset) {
     auto* state = data(c);
     if (!state)
         return nullptr;
-    auto& block = state->blocks[i];
     const auto identity = tls_identity(i);
-    if (block.identity != identity) {
-        if (block.mapping)
-            munmap(block.mapping, block.bytes);
-        block = {};
-        const auto alignment = object.tls->alignment ? object.tls->alignment : 1;
-        tunix::tls::Area area;
-        if (!area.prepare(0, object.tls->memory_bytes, alignment))
-            return nullptr;
-        auto* mapping =
-            mmap(nullptr, area.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (mapping == MAP_FAILED)
-            return nullptr;
-        auto* memory = reinterpret_cast<void*>(area.pointer(uintptr_t(mapping)));
-        memcpy(memory, reinterpret_cast<const void*>(object.base + object.tls->address),
-               object.tls->file_bytes);
-        block = {identity, memory, area.bytes, mapping};
+    state->refresh();
+    if (const auto* block = state->find(identity))
+        return static_cast<char*>(block->memory) + offset;
+    const auto alignment = object.tls->alignment ? object.tls->alignment : 1;
+    tunix::tls::Area area;
+    if (!area.prepare(0, object.tls->memory_bytes, alignment))
+        return nullptr;
+    auto* mapping =
+        mmap(nullptr, area.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED)
+        return nullptr;
+    auto* address = reinterpret_cast<void*>(area.pointer(uintptr_t(mapping)));
+    memcpy(address, reinterpret_cast<const void*>(object.base + object.tls->address),
+           object.tls->file_bytes);
+    const size_t position = state->lower_bound(identity);
+    const ThreadData::Block block{identity, address, area.bytes, object.tls->memory_bytes, mapping};
+    if (!state->blocks.push(block)) {
+        munmap(mapping, area.bytes);
+        return nullptr;
     }
-    return static_cast<char*>(block.memory) + offset;
+    auto* insert = state->blocks.data + position;
+    memmove(insert + 1, insert, (state->blocks.count - position - 1) * sizeof(block));
+    *insert = block;
+    return static_cast<char*>(address) + offset;
 }
 }
 
@@ -497,107 +546,83 @@ extern "C" void* dlopen(const char* path, int flags) {
         await_change();
         root = path ? named(text) : 0;
     }
-    uint64_t created = 0;
+    Vector<unsigned> created, order;
     const char* reason = nullptr;
-    if (root < 0 && !stage(text, created, root, reason, true)) {
+    if ((root < 0 && !stage(text, created, root, reason)) ||
+        !constructor_order(created, order, reason)) {
         rollback(created);
         error(reason ? reason : "dependency admission");
         unlock();
         return nullptr;
     }
-    uint64_t ordering = created;
-    while (ordering) {
-        const auto before = ordering;
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if ((ordering & bit(i)) && !(registry.module(i).dependencies & ordering))
-                ordering &= ~bit(i);
-        if (ordering == before)
+    const auto scope = search_scope(unsigned(root));
+    bool okay = true;
+    for (auto i : created) {
+        auto& module = registry.module(i);
+        auto& object = module.image;
+        auto resolver = [&](unsigned index, Definition& out, const char*& why) {
+            return find_symbol(i, index, scope, out, why);
+        };
+        okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
+                        resolver, reason) &&
+               relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
+                        reason) &&
+               callbacks(object, false, module.initialize) && callbacks(object, true, module.finalize);
+        if (!okay)
             break;
     }
-    if (ordering) {
-        rollback(created);
-        error("cyclic dependency initialization is unsupported");
-        unlock();
-        return nullptr;
+    for (auto i : created)
+        if (okay)
+            okay = protect_segments(object_at(i), reason);
+    for (auto i : created) {
+        if (!okay)
+            break;
+        auto resolve = [&](unsigned index, Definition& out, const char*& why) {
+            return find_symbol(i, index, scope, out, why);
+        };
+        auto invoke = [&](uintptr_t entry, uintptr_t& target, const char*& why) {
+            return invoke_indirect(i, scope, entry, target, why);
+        };
+        auto& object = object_at(i);
+        okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false, resolve,
+                        reason, true, invoke) &&
+               relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolve,
+                        reason, true, invoke);
     }
-    uint64_t dependencies[Registry::capacity]{};
-    const auto scope = public_scope() | search_closure(bit(root));
-    bool okay = true;
-    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
-        if (created & bit(i)) {
-            dependencies[i] = registry.module(i).dependencies;
-            auto& object = objects[i];
-            auto resolver = [&](unsigned index, Definition& out, const char*& why) {
-                return find_symbol(i, index, scope, out, why);
-            };
-            okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false,
-                            resolver, reason) &&
-                   relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolver,
-                            reason) &&
-                   callbacks(object, false, initializers[i]) &&
-                   callbacks(object, true, finalizers[i]);
-        }
-    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
-        if (created & bit(i))
-            okay = protect_segments(objects[i], reason);
-    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
-        if (created & bit(i)) {
-            auto resolve = [&](unsigned index, Definition& out, const char*& why) {
-                return find_symbol(i, index, scope, out, why);
-            };
-            auto invoke = [&](uintptr_t entry, uintptr_t& target, const char*& why) {
-                return invoke_indirect(i, scope, entry, target, why);
-            };
-            auto& object = objects[i];
-            okay = relocate(object, object.rela, object.rela_bytes, tls_identity(i), false, resolve,
-                            reason, true, invoke) &&
-                   relocate(object, object.plt, object.plt_bytes, tls_identity(i), false, resolve,
-                            reason, true, invoke);
-        }
-    for (unsigned i = 0; i < Registry::capacity && okay; ++i)
-        if (created & bit(i))
-            okay = seal_relro(objects[i], reason);
+    for (auto i : created)
+        if (okay)
+            okay = seal_relro(object_at(i), reason);
     if (!okay) {
         rollback(created);
         error(reason ? reason : "initializer/finalizer bounds");
         unlock();
         return nullptr;
     }
-    for (unsigned i = 0; i < Registry::capacity; ++i)
-        if (created & bit(i)) {
-            registry.module(i).phase = Registry::Phase::initializing;
-            __atomic_store_n(&published_tls[i], tls_identity(i), __ATOMIC_RELEASE);
-        }
+    for (auto i : created)
+        registry.module(i).phase = Registry::Phase::initializing;
     const auto handle = registry.open(root, self());
     if (!handle) {
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if (created & bit(i))
-                registry.module(i).phase = Registry::Phase::staging;
+        for (auto i : created)
+            registry.module(i).phase = Registry::Phase::staging;
         rollback(created);
         error("loader handle capacity exhausted");
         unlock();
         return nullptr;
     }
     if (flags & RTLD_GLOBAL) {
-        const auto promoted = search_closure(bit(root));
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if (promoted & bit(i))
-                global[i] = true;
+        const auto promoted = search_scope(unsigned(root), false);
+        for (unsigned i = 0; i < registry.size(); ++i)
+            if (registry.contains(promoted, i))
+                registry.module(i).global = true;
     }
-    auto pending = created;
-    while (pending) {
-        for (unsigned i = 0; i < Registry::capacity; ++i) {
-            if (!(pending & bit(i)) || (dependencies[i] & pending))
-                continue;
-            const auto calls = initializers[i];
-            unlock();
-            invoke(calls, false);
-            lock();
-            if (!registry.ready(i))
-                _exit(127);
-            pending &= ~bit(i);
-            changed();
-        }
+    for (auto i : order) {
+        const auto calls = registry.module(i).initialize;
+        unlock();
+        invoke(calls, false);
+        lock();
+        if (!registry.ready(i))
+            _exit(127);
+        changed();
     }
     unlock();
     return reinterpret_cast<void*>(handle);
@@ -622,44 +647,50 @@ extern "C" void* dlsym(void* handle, const char* text) {
         unlock();
         return nullptr;
     }
-    const auto scope = handle && root ? search_closure(bit(root)) : public_scope();
-    unsigned order[Registry::capacity]{}, count = 0;
-    uint64_t queued = 0;
-    auto append = [&](unsigned slot) {
-        if (!(queued & bit(slot))) {
-            queued |= bit(slot);
-            order[count++] = slot;
-        }
-    };
+    auto scope = registry.new_mark();
     if (handle && root) {
-        append(unsigned(root));
-        // A handle searches its root first, then DT_NEEDED in breadth-first
-        // declaration order, regardless of which dependency was loaded first.
-        for (unsigned n = 0; n < count; ++n) {
-            const auto& object = objects[order[n]];
-            for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j)
-                if (object.dynamic[j].tag == 1) {
-                    const auto* dependency = name(object, object.dynamic[j].value);
-                    const int target = dependency ? named(dependency) : -1;
-                    if (target >= 0 && (scope & bit(target)))
-                        append(unsigned(target));
-                }
-        }
+        registry.mark(scope, unsigned(root));
+        registry.expand(scope, true);
     } else {
-        // Slot reuse must not move a newly loaded global ahead of older ones.
-        while (queued != scope) {
-            int next = -1;
-            for (unsigned i = 0; i < Registry::capacity; ++i)
-                if ((scope & ~queued & bit(i)) &&
-                    (next < 0 || registry.module(i).identity < registry.module(next).identity))
-                    next = int(i);
-            append(unsigned(next));
-        }
+        public_scope(scope);
     }
-    for (unsigned n = 0; n < count; ++n) {
-        const auto i = order[n];
-
-        const auto& object = objects[i];
+    Vector<unsigned> order;
+    bool allocated = true;
+    if (handle && root) {
+        const auto append = [&](unsigned slot) {
+            auto& module = registry.module(slot);
+            if (module.lookup == scope.epoch)
+                return true;
+            module.lookup = scope.epoch;
+            return order.push(slot);
+        };
+        allocated = append(unsigned(root));
+        // A handle visits DT_NEEDED in breadth-first declaration order,
+        // independently of slot reuse or prior loads of the dependencies.
+        for (size_t n = 0; allocated && n < order.count; ++n)
+            for (const auto& edge : registry.module(order[n]).dependencies)
+                if (edge.declared && !append(edge.slot)) {
+                    allocated = false;
+                    break;
+                }
+    } else {
+        for (unsigned i = 0; allocated && i < registry.size(); ++i)
+            if (registry.contains(scope, i))
+                allocated = order.push(i);
+        if (allocated && order.count > 1)
+            qsort(order.data, order.count, sizeof(unsigned), [](const void* a, const void* b) {
+                const auto lhs = registry.module(*static_cast<const unsigned*>(a)).identity;
+                const auto rhs = registry.module(*static_cast<const unsigned*>(b)).identity;
+                return lhs < rhs ? -1 : lhs != rhs;
+            });
+    }
+    if (!allocated) {
+        error("symbol scope allocation");
+        unlock();
+        return nullptr;
+    }
+    for (auto i : order) {
+        const auto& object = object_at(i);
         const auto& module = registry.module(i);
         if (module.phase != Registry::Phase::ready &&
             !(module.phase == Registry::Phase::initializing && module.owner == self()))
@@ -712,14 +743,18 @@ extern "C" void* __tunix_loader_pin(void* handle, const uintptr_t* callbacks, si
     }
     const auto slot = registry.lookup(uintptr_t(handle));
     bool valid = slot >= 0 && registry.module(unsigned(slot)).phase == Registry::Phase::ready;
-    const auto closure = valid ? registry.closure(bit(unsigned(slot))) : 0;
+    auto closure = registry.new_mark();
+    if (valid) {
+        registry.mark(closure, unsigned(slot));
+        registry.expand(closure, false);
+    }
     for (size_t n = 0; valid && n < count; ++n) {
         if (!callbacks[n])
             continue;
         bool executable = false;
-        for (unsigned i = 0; i < Registry::capacity; ++i)
-            if ((closure & bit(i)) && registry.module(i).phase == Registry::Phase::ready &&
-                range(objects[i], callbacks[n], 1, 1))
+        for (unsigned i = 0; i < registry.size(); ++i)
+            if (registry.contains(closure, i) && registry.module(i).phase == Registry::Phase::ready &&
+                range(object_at(i), callbacks[n], 1, 1))
                 executable = true;
         valid = executable;
     }
@@ -757,26 +792,27 @@ extern "C" void* __tls_get_addr(const size_t* index) {
     if (!c)
         _exit(127);
     const auto id = index[0];
-    const unsigned slot = id && id <= Registry::capacity ? unsigned(id - 1) : unsigned(id & 63);
-    // Cache hits touch only per-thread data and an acquire publication. Final
-    // close requires application quiescence; cached storage conveys no code pin.
-    if (id && __atomic_load_n(&published_tls[slot], __ATOMIC_ACQUIRE) == id) {
-        const auto& object = objects[slot];
-        if (!object.tls || index[1] >= object.tls->memory_bytes)
-            _exit(127);
-        if (slot < startup_count)
-            return reinterpret_cast<void*>(uintptr_t(c) - object.tls_offset + index[1]);
-        auto* state = static_cast<ThreadData*>(c->loader_tls);
-        if (state && state->blocks[slot].identity == id)
-            return static_cast<char*>(state->blocks[slot].memory) + index[1];
+    if (!(id & runtime_tls_bit)) {
+        if (const auto* module = tunix::tls::find(*c->tls_layout, id))
+            if (index[1] < module->initialized + module->zero)
+                return reinterpret_cast<void*>(uintptr_t(c) - module->offset + index[1]);
+        _exit(127);
     }
+    // A cache hit reads only this thread's DTV and the unload generation.
+    // Applications quiesce code execution before releasing a library handle.
+    auto* state = static_cast<ThreadData*>(c->loader_tls);
+    if (state && state->generation == __atomic_load_n(&tls_generation, __ATOMIC_ACQUIRE))
+        if (const auto* block = state->find(id))
+            if (index[1] < block->data_bytes)
+                return static_cast<char*>(block->memory) + index[1];
     if (__atomic_load_n(&owner_pid, __ATOMIC_ACQUIRE) &&
         __atomic_load_n(&owner_pid, __ATOMIC_RELAXED) != getpid())
         _exit(127);
     lock();
-    if (!initialize() || !id || __atomic_load_n(&published_tls[slot], __ATOMIC_ACQUIRE) != id)
+    auto* module = registry.by_identity(id & ~runtime_tls_bit);
+    if (!module || module->phase == Registry::Phase::staging || module->permanent)
         _exit(127);
-    auto* result = tls_address(slot, index[1]);
+    auto* result = tls_address(module->slot, index[1]);
     unlock();
     if (!result)
         _exit(127);
@@ -793,9 +829,9 @@ extern "C" int __cxa_thread_atexit_impl(void (*function)(void*), void* argument,
         return -1;
     }
     int slot = -1;
-    for (unsigned i = 0; i < Registry::capacity; ++i)
+    for (unsigned i = 0; i < registry.size(); ++i)
         if (registry.module(i).phase != Registry::Phase::empty &&
-            range(objects[i], uintptr_t(dso), 1) && range(objects[i], uintptr_t(function), 1, 5)) {
+            range(object_at(i), uintptr_t(dso), 1) && range(object_at(i), uintptr_t(function), 1, 5)) {
             slot = int(i);
             break;
         }
@@ -842,9 +878,9 @@ extern "C" void __tunix_loader_thread_discard(Control* c) {
         if (!registry.unpin_tls(call.slot, call.identity))
             _exit(127);
     }
-    for (auto& block : state->blocks)
-        if (block.mapping)
-            munmap(block.mapping, block.bytes);
+    for (const auto& block : state->blocks)
+        munmap(block.mapping, block.mapping_bytes);
+    state->blocks.clear();
     munmap(state, thread_bytes);
     c->loader_tls = nullptr;
 }
@@ -859,7 +895,7 @@ extern "C" int __tunix_loader_prefork() {
         unlock();
         return EAGAIN;
     }
-    for (unsigned i = 0; i < Registry::capacity; ++i) {
+    for (unsigned i = 0; i < registry.size(); ++i) {
         const auto& m = registry.module(i);
         if ((m.phase == Registry::Phase::initializing || m.phase == Registry::Phase::finalizing) &&
             m.owner != self()) {

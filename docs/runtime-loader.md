@@ -63,9 +63,9 @@ load segments. Sealing changes only the covered mapped pages.
 The interpreter grows its startup graph from discovered dependencies and walks
 constructor order on a mapped work stack. Small graphs and TLS layouts use the
 legacy handoff for installed programs. Larger graphs and TLS layouts publish
-size-checked v2 records. Libc's runtime operations currently admit 64 total
-objects, including startup objects. The live handle index grows as handles open
-and releases its backing when empty.
+size-checked v2 records. The runtime registry allocates stable module records
+and sparse dependency edges as it discovers objects. It reuses empty slots
+under fresh identities and releases the live handle index when empty.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
 Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
 independent of resident memory. Program-header storage follows the validated
@@ -76,7 +76,9 @@ must contain a `DT_NULL` entry within its file-backed extent. Startup callback
 arrays use their declared size, with each target checked against executable
 segments. TLS storage follows the checked segments, zero-fill sizes and
 declared power-of-two alignment. Module
-and handle identities never wrap or reuse; exhaustion returns an error.
+and handle identities never wrap or reuse; exhaustion returns an error. Runtime
+TLS caches only modules the current thread touches. Cache hits check the shared
+unload generation, and the next lookup after an unload reclaims stale blocks.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
 `dlmopen`, GNU-unique symbols, symbol versions, GNU-hash-only libraries,

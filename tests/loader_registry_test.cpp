@@ -7,7 +7,7 @@ int main() {
     Registry r;
     auto library = r.reserve(1), dependency = r.reserve(1);
     assert(library == 0 && dependency == 1 && r.depend(library, dependency));
-    assert(r.acyclic() && r.begin_finalize(2) == -1);
+    assert(r.begin_finalize(2) == -1);
     r.module(dependency).phase = Registry::Phase::initializing;
     assert(r.ready(dependency));
     r.module(library).phase = Registry::Phase::initializing;
@@ -30,7 +30,11 @@ int main() {
     assert(r.reserve(3) == library && r.module(library).identity != identity);
     assert(r.lookup(h) == -1 && !r.retire(library, identity));
     assert(r.reserve(3) == dependency && r.depend(library, dependency));
-    assert(r.depend(dependency, library) && !r.acyclic());
+    assert(r.depend(dependency, library));
+    auto cycle = r.new_mark();
+    r.mark(cycle, unsigned(library));
+    r.expand(cycle, true);
+    assert(r.contains(cycle, unsigned(dependency)));
     Registry full;
     int permanent = full.reserve(1, true);
     full.module(permanent).phase = Registry::Phase::initializing;
@@ -48,9 +52,23 @@ int main() {
     assert(full.begin_finalize(1) == -1);
     const auto reopened = full.open(permanent, 1);
     assert(reopened > handles[count - 1] && full.close(reopened));
-    for (unsigned i = 1; i < Registry::capacity; ++i)
-        assert(full.reserve(1) == int(i));
-    assert(full.reserve(1) == -1);
+    constexpr unsigned libraries = 192;
+    for (unsigned i = 1; i != libraries; ++i) {
+        assert(full.reserve(1) == int(i) && full.depend(i, i - 1));
+        full.module(i).phase = Registry::Phase::initializing;
+        assert(full.ready(i));
+    }
+    auto* cohort = full.begin_retirement(1);
+    for (unsigned remaining = libraries - 1; remaining; --remaining) {
+        assert(cohort && cohort->slot == remaining && full.by_identity(cohort->identity) == cohort);
+        auto* next = cohort->retiring;
+        const auto previous = cohort->identity;
+        assert(full.retire(remaining, previous) && !full.by_identity(previous));
+        cohort = next;
+    }
+    assert(!cohort);
+    r.dispose();
+    full.dispose();
     puts(
-        "loader registry: references, dependency order, TLS pins, stale handles and quotas passed");
+        "loader registry: 192 modules, dependency order, TLS pins and stale handles passed");
 }

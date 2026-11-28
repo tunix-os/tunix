@@ -254,9 +254,9 @@ $(BUILD_DIR)/userspace/nic-info.elf: $(BUILD_DIR)/userspace/tools/nic_info.o $(U
 -include $(BUILD_DIR)/userspace/tools/nic_info.d
 
 # Disk fixtures are deliberately absent from USER_ELFS and the embedded root.
-DISK_TLS_LIBS := $(foreach i,$(shell seq 1 24),$(BUILD_DIR)/userspace/libdisk-tls-$(i).so)
+DISK_TLS_LIBS := $(foreach i,$(shell seq 1 72),$(BUILD_DIR)/userspace/libdisk-tls-$(i).so)
 .PHONY: disk-exec-programs
-disk-exec-programs: $(BUILD_DIR)/userspace/disk-static.elf $(BUILD_DIR)/userspace/disk-dynamic.elf $(BUILD_DIR)/userspace/libdisk.so $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libtest.so
+disk-exec-programs: $(BUILD_DIR)/userspace/disk-static.elf $(BUILD_DIR)/userspace/disk-dynamic.elf $(BUILD_DIR)/userspace/libdisk.so $(BUILD_DIR)/userspace/libdisk-tls-73.so $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libtest.so
 $(BUILD_DIR)/userspace/disk-static.elf: $(BUILD_DIR)/userspace/tests/disk_static.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 $(BUILD_DIR)/userspace/tests/disk_shared.o: userspace/tests/disk_shared.cpp $(BUILD_DIR)/userspace/flags

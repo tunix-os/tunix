@@ -364,7 +364,7 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
 
-$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp userspace/ldso/load.hpp userspace/ldso/relocation.hpp userspace/ldso/protection.hpp include/tunix/loader_object.hpp include/tunix/elf_properties.hpp include/tunix/image_layout.hpp include/tunix/tls_layout.hpp
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp userspace/ldso/load.hpp userspace/ldso/relocation.hpp userspace/ldso/protection.hpp userspace/ldso/callbacks.hpp include/tunix/loader_handoff.hpp include/tunix/loader_object.hpp include/tunix/elf_properties.hpp include/tunix/image_layout.hpp include/tunix/tls_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
@@ -1851,9 +1851,9 @@ test-less test-less-uefi: busybox-default-images
 test: test-loader-registry
 test-loader-registry: $(BUILD_DIR)/tests/loader_registry_test
 	"$<"
-$(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/registry.hpp
+$(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/registry.hpp userspace/ldso/vector.hpp userspace/ldso/callbacks.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 
 .PHONY: test-compat-observe
 test: test-compat-observe
