@@ -62,14 +62,39 @@ public:
     }
 };
 
-/** Caller-namespace text files. Bounded buffered reads reject whole oversized
- * inputs, embedded NUL and oversized lines, rather than publish a partial match.
- * No process-global file/cache state survives namespace changes or fork.
+/** Stream the caller's namespace-local database. The input buffer sets the
+ * read size; only a line that outgrows the inline workspace allocates memory.
+ * No cached file or parser state survives the lookup.
  */
 class TextFile {
     int fd_ = -1;
-    char buffer_[4096];
-    size_t at_{}, end_{}, total_{};
+    char buffer_[4096], small_[256];
+    char* line_ = small_;
+    size_t at_{}, end_{}, capacity_ = sizeof(small_);
+
+    bool reserve(size_t used, size_t extra) {
+        if (extra >= SIZE_MAX - used) {
+            error = EOVERFLOW;
+            return false;
+        }
+        const auto needed = used + extra + 1;
+        if (needed <= capacity_)
+            return true;
+        size_t grown = capacity_ <= SIZE_MAX / 2 ? capacity_ * 2 : needed;
+        if (grown < needed)
+            grown = needed;
+        auto* replacement = static_cast<char*>(
+            line_ == small_ ? malloc(grown) : realloc(line_, grown));
+        if (!replacement) {
+            error = ENOMEM;
+            return false;
+        }
+        if (line_ == small_)
+            memcpy(replacement, small_, used);
+        line_ = replacement;
+        capacity_ = grown;
+        return true;
+    }
 
 public:
     int error{};
@@ -87,13 +112,15 @@ public:
         const auto saved = errno;
         if (fd_ >= 0)
             close(fd_);
+        if (line_ != small_)
+            free(line_);
         errno = saved;
     }
 
-    bool line(char (&out)[4096]) {
+    char* line() {
         if (fd_ < 0 || error)
-            return false;
-        unsigned n = 0;
+            return nullptr;
+        size_t used = 0;
         for (;;) {
             if (at_ == end_) {
                 ssize_t got;
@@ -103,31 +130,28 @@ public:
                 if (got <= 0) {
                     if (got < 0)
                         error = errno;
-                    out[n] = 0;
-                    return got == 0 && n;
+                    line_[used] = 0;
+                    return got == 0 && used ? line_ : nullptr;
                 }
                 at_ = 0;
                 end_ = size_t(got);
-                total_ += end_;
-                if (total_ > 1024 * 1024) {
-                    error = EOVERFLOW;
-                    return false;
-                }
             }
-            const char c = buffer_[at_++];
-            if (!c) {
+            const auto* first = buffer_ + at_;
+            const auto* newline = static_cast<const char*>(memchr(first, '\n', end_ - at_));
+            const auto span = newline ? size_t(newline - first) : end_ - at_;
+            if (memchr(first, 0, span)) {
                 error = EINVAL;
-                return false;
+                return nullptr;
             }
-            if (c == '\n') {
-                out[n] = 0;
-                return true;
+            if (!reserve(used, span))
+                return nullptr;
+            memcpy(line_ + used, first, span);
+            used += span;
+            at_ += span + bool(newline);
+            if (newline) {
+                line_[used] = 0;
+                return line_;
             }
-            if (n + 1 == sizeof(out)) {
-                error = EOVERFLOW;
-                return false;
-            }
-            out[n++] = c;
         }
     }
 };
@@ -157,15 +181,15 @@ inline bool equal(const char* a, const char* b) {
 inline int file_error(int error) {
     if (!error)
         return 0;
+    if (error == ENOMEM)
+        return EAI_MEMORY;
     errno = error;
     return EAI_SYSTEM;
 }
 
 inline int hosts(const char* name, const Address* reverse, Addresses& out) {
     TextFile file("/etc/hosts");
-    char line[4096];
-    while (file.line(line)) {
-        char* at = line;
+    while (auto* at = file.line()) {
         char* ip = word(at);
         char* canonical = word(at);
         if (!ip || !canonical || strlen(canonical) >= sizeof(out.canonical))
@@ -197,9 +221,7 @@ inline int hosts(const char* name, const Address* reverse, Addresses& out) {
 inline int services(const char* name, unsigned port, int protocol, uint16_t (&ports)[2],
                     bool (&found)[2], char* reverse = nullptr) {
     TextFile file("/etc/services");
-    char line[4096];
-    while (file.line(line)) {
-        char* at = line;
+    while (auto* at = file.line()) {
         char* canonical = word(at);
         char* value = word(at);
         if (!canonical || !value)

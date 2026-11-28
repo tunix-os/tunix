@@ -38,9 +38,10 @@ view, matches aliases case-insensitively with DNS label-aware identity, then use
 native asynchronous DNS request FDs through its selected network context.
 `localhost` remains available without a provider or readable hosts file. There
 is no global libc hosts cache, ambient provider selection or NSS plugin loading.
-Missing/inaccessible hosts files permit DNS; malformed/oversized inputs and I/O
-errors are reported rather than publishing partial matches. Text files cap at
-1 MiB and lines at 4095 bytes. Address storage grows with matching records.
+Missing/inaccessible hosts files permit DNS; malformed inputs and I/O
+errors are reported rather than publishing partial matches. Both text databases
+are streamed to EOF. Line storage grows as needed, and address storage grows
+with matching records. [glibc's file database parser](https://github.com/bminor/glibc/blob/glibc-2.41/nss/nss_files/files-parse.c)
 DNS replies use paged resolver reads and follow the DNS wire extent and
 configured resolver policy. Result lists can include TCP and UDP variants for each address.
 

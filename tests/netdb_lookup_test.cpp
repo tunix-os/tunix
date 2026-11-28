@@ -23,7 +23,8 @@ struct Wire {
     tunix_resolve_result reply{};
     tunix_resolve_addresses_result addresses{};
     tunix_resolve_address_page page{};
-    bool paged{}, coupled{}, used{};
+    tunix_resolve_target_page targets{};
+    bool paged{}, target_pages{}, coupled{}, used{};
 } wires[8];
 
 unsigned queries{}, opens{}, last_flags{};
@@ -99,6 +100,11 @@ extern "C" int close(int fd) {
 extern "C" ssize_t read(int fd, void* out, size_t count) {
     if (fd >= 100 && fd < 108) {
         auto& w = wires[fd - 100];
+        if (w.target_pages) {
+            CHECK(w.used && count >= sizeof(w.targets));
+            memcpy(out, &w.targets, sizeof(w.targets));
+            return sizeof(w.targets);
+        }
         if (w.paged) {
             auto page = w.page;
             CHECK(w.used && count >= sizeof(page));
@@ -147,6 +153,22 @@ extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
         if (!wires[i].used) {
             wires[i] = {};
             wires[i].used = true;
+            if (q->type == TU_RESOLVE_PTR && (q->flags & TUNIX_RESOLVE_PAGED)) {
+                wires[i].target_pages = true;
+                auto& page = wires[i].targets;
+                page.version = TUNIX_RESOLVE_VERSION;
+                page.size = sizeof(page);
+                page.status = ptr_status;
+                if (!page.status) {
+                    page.kind = TU_RESOLVE_POSITIVE;
+                    page.total = 19;
+                    page.count = TUNIX_RESOLVE_TARGETS;
+                    uint32_t bytes;
+                    CHECK(tunix::dns::encode("reverse.example", page.targets[0], bytes));
+                    page.targets_bytes[0] = uint16_t(bytes);
+                }
+                return int(100 + i);
+            }
             if (q->flags & TUNIX_RESOLVE_PAGED) {
                 wires[i].paged = true;
                 auto& r = wires[i].page;
@@ -294,13 +316,33 @@ int main() {
     CHECK(reinterpret_cast<unsigned char*>(
               &reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_addr)[3] == 11);
     freeaddrinfo(list); // No global cache survives a caller filesystem-view change.
-    char oversized[5000];
-    memset(oversized, 'x', sizeof(oversized));
-    oversized[sizeof(oversized) - 1] = 0;
-    memcpy(oversized, "192.0.2.11 local.example\n", 25);
-    hosts = oversized;
-    CHECK(getaddrinfo("local.example", nullptr, &h, &list) == EAI_SYSTEM && errno == EOVERFLOW &&
-          !list);
+    constexpr size_t prefix = 2 * 1024 * 1024;
+    auto* large = static_cast<char*>(malloc(prefix + 8192));
+    CHECK(large);
+    for (size_t row = 0; row < prefix; row += 128) {
+        memset(large + row, 'x', 128);
+        large[row] = '#';
+        large[row + 127] = '\n';
+    }
+    const char entry[] = "192.0.2.12 canonical.example ";
+    memcpy(large + prefix, entry, sizeof(entry) - 1);
+    memset(large + prefix + sizeof(entry) - 1, ' ', 7000);
+    strcpy(large + prefix + sizeof(entry) - 1 + 7000, "late.example");
+    hosts = large; // Alias after both the old file limit and old line limit.
+    CHECK(!getaddrinfo("late.example", nullptr, &h, &list) && list && !list->ai_next);
+    CHECK(reinterpret_cast<unsigned char*>(
+              &reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_addr)[3] == 12);
+    freeaddrinfo(list);
+    const char service_entry[] = "custom 4242/tcp ";
+    memcpy(large + prefix, service_entry, sizeof(service_entry) - 1);
+    memset(large + prefix + sizeof(service_entry) - 1, ' ', 7000);
+    strcpy(large + prefix + sizeof(service_entry) - 1 + 7000, "late-service");
+    hosts = "";
+    services = large;
+    CHECK(!getaddrinfo("192.0.2.12", "late-service", &h, &list) && list && !list->ai_next);
+    CHECK(ntohs(reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_port) == 4242);
+    freeaddrinfo(list);
+    free(large);
     reset();
     uint8_t wire[256];
     uint32_t bytes;
