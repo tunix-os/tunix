@@ -8,6 +8,18 @@
 using namespace kernel::task_resource;
 
 int main() {
+    constexpr size_t gib = 1024ull * 1024 * 1024, typical_thread = 120 * 1024;
+    constexpr auto desktop = boot_limits(8 * gib, typical_thread, 1ull << 20);
+    constexpr auto large = boot_limits(64 * gib, typical_thread, 1ull << 20);
+    static_assert(desktop.bytes == gib && desktop.threads == gib / typical_thread &&
+                  desktop.processes == desktop.threads && desktop.threads > 5000);
+    static_assert(large.bytes == 8 * gib && large.threads == 8 * gib / typical_thread);
+    static_assert(boot_limits(SIZE_MAX, typical_thread, 1ull << 20).threads == 1ull << 20);
+    constexpr auto pressure = boot_limits(8 * gib, typical_thread, 1ull << 20,
+                                         {512, 256, 16 * 1024 * 1024, 0, 0, 0});
+    static_assert(pressure.threads == 512 && pressure.processes == 256 &&
+                  pressure.bytes == 16 * 1024 * 1024 && pressure.kernel_bytes == 4 * 1024 * 1024);
+
     Budget budget({4, 2, 100, 1, 1, 20});
     for (unsigned i = 0; i < 3; ++i)
         assert(budget.reserve(Kind::thread, Origin::user, 20));

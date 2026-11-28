@@ -958,6 +958,12 @@ Thread* create(Function function, void* context, x86::CpuId cpu) {
     return create(process::kernel_process(), function, context, cpu);
 }
 
+size_t admission_cost() {
+    const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
+    return sizeof(Thread) + secondary_schedulers.size / 64 * (2 * sizeof(uint64_t)) +
+           (24 + state_pages + 3) * 4096;
+}
+
 // Reserve admission before preparing object storage, stacks and state.
 // Publish it to a run queue only after all execution state and ownership exist.
 static Thread* prepare(process::Process& owner, Function function, void* context, x86::CpuId cpu,
@@ -977,11 +983,9 @@ static Thread* prepare(process::Process& owner, Function function, void* context
         (cpu.value > secondary_schedulers.size || (cpu.value && x86::cpu_at(cpu).id.value != cpu.value)))
         return nullptr;
     task_resource::Ticket charge;
-    const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
     auto failure =
         task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
-                               sizeof(Thread) + secondary_schedulers.size / 64 * (2 * sizeof(uint64_t)) +
-                               (24 + state_pages + 3) * 4096);
+                               admission_cost());
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -1937,7 +1941,7 @@ void diagnose_scheduler() {
         uint64_t id, state, cpu, allowed, rate, remaining, debt, lag;
     };
     OwnedArray<Sample> samples;
-    if (!samples.allocate(task_resource::thread_limit)) {
+    if (!samples.allocate(task_resource::limits().threads)) {
         KLOG(error, "sched-dump", "unable to allocate task snapshot");
         return;
     }
@@ -2426,11 +2430,10 @@ static bool allocation_self_test() {
     }
     // Cross both old storage ceilings without publishing runnable work. H2's
     // bounded policy deliberately retains a smaller admission limit.
-    constexpr unsigned count =
-        task_resource::thread_limit >= 256 && task_resource::byte_limit >= 32 * 1024 * 1024 ? 160
-                                                                                            : 96;
+    const auto& limits = task_resource::limits();
+    const unsigned count = limits.threads >= 256 && limits.bytes >= 32 * 1024 * 1024 ? 160 : 96;
     process::Process* owners[40]{};
-    Thread* tasks[count]{};
+    Thread* tasks[160]{};
     bool okay = true;
     for (auto& owner : owners) {
         owner = process::create_kernel("dynamic-owner-test");

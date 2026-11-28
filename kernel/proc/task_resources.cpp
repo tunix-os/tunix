@@ -1,11 +1,36 @@
 #include <kernel/task_resources.hpp>
+#include <kernel/debug.hpp>
+#include <kernel/fair_account.hpp>
 #include <kernel/spinlock.hpp>
 
 namespace kernel::task_resource {
 namespace {
 SpinLock lock;
-constinit Budget budget({thread_limit, process_limit, byte_limit, 32, 8, 4 * 1024 * 1024});
+constexpr size_t thread_override = TUNIX_TASK_THREAD_LIMIT;
+constexpr size_t process_override = TUNIX_TASK_PROCESS_LIMIT;
+constexpr size_t byte_override = TUNIX_TASK_MEMORY_MIB * size_t(1024 * 1024);
+static_assert(!thread_override || (thread_override >= 128 &&
+                                   thread_override <= sched::FairAccount::maximum_members));
+static_assert(!process_override || (process_override >= 64 && process_override <= INT32_MAX));
+static_assert(TUNIX_TASK_MEMORY_MIB >= 0 &&
+              size_t(TUNIX_TASK_MEMORY_MIB) <= SIZE_MAX / (1024 * 1024));
+constinit Limits admitted{};
+constinit Budget budget(Limits{});
 constinit IdentitySequence thread_ids(1), process_ids(2), metadata_ids(1);
+}
+
+void initialize(size_t managed_bytes, size_t thread_cost) {
+    if (admitted.bytes || !managed_bytes || !thread_cost || budget.statistics().bytes)
+        debug::panic("task-resource", "invalid boot budget publication");
+    admitted = boot_limits(managed_bytes, thread_cost, sched::FairAccount::maximum_members,
+                           {thread_override, process_override, byte_override, 0, 0, 0});
+    budget = Budget(admitted);
+    KLOG(info, "task-resource", "admission threads=%u processes=%u bytes=%u",
+         uint64_t(admitted.threads), uint64_t(admitted.processes), uint64_t(admitted.bytes));
+}
+
+const Limits& limits() {
+    return admitted;
 }
 
 Error reserve(Ticket& t, Kind kind, Origin origin, size_t bytes) {

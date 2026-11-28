@@ -2,14 +2,9 @@
 #include <kernel/task_budget.hpp>
 
 namespace kernel::task_resource {
-// Safety budgets, not storage dimensions. H1 arithmetic supports up to 2^20
-// members. Shared domains prepare solver storage before topology publication.
-constexpr size_t thread_limit = TUNIX_TASK_THREAD_LIMIT;
-constexpr size_t process_limit = TUNIX_TASK_PROCESS_LIMIT;
-constexpr size_t byte_limit = TUNIX_TASK_MEMORY_MIB * size_t(1024 * 1024);
-static_assert(thread_limit >= 128 && thread_limit <= (1ull << 20));
-static_assert(process_limit >= 64 && process_limit <= (1ull << 20));
-static_assert(TUNIX_TASK_MEMORY_MIB >= 16 && TUNIX_TASK_MEMORY_MIB <= 65536);
+/// Publish the runtime budgets before any thread or process is constructed.
+void initialize(size_t managed_bytes, size_t thread_cost);
+const Limits& limits();
 
 // Move-only reservation, held until backing and object storage are reclaimed.
 // Lifecycle mutations belong to the creator/off-stack owner, not arbitrary refs.

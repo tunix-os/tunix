@@ -136,7 +136,7 @@ void shared_finalize() {
             auto* storage = memory::allocate(sizeof(Workspace), alignof(Workspace));
             shared_check(storage != nullptr);
             workspace = new (storage) Workspace;
-            shared_check(workspace->prepare(processors, task_resource::thread_limit));
+            shared_check(workspace->prepare(processors, task_resource::limits().threads));
         }
         SharedGuard guard(shared_domains[cpu]);
         shared_check(shared_domains[cpu].policy.owned() == 0);

@@ -6,11 +6,16 @@ records current contracts, qualification methods and remaining limits. The
 [2026-10-17 AMD capacity results](historical_notes.md#amd-task-capacity-qualification)
 are historical evidence, not N100 capacity or a million-task performance claim.
 
-All scheduler policies default to 4,096 threads, 1,024 kernel process owners
-and 1,024 MiB of charged storage. `TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT` and
-`TASK_MEMORY_MIB` select the budgets. Multi-CPU H2 domains use the thread
-budget to size their solver scratch before publication. CPU-local policies
-use discovered CPUs; H2 still uses a single 64-bit CPU mask.
+At boot, Tunix uses one eighth of managed RAM for the task-storage budget and
+divides it by the default charged kernel thread footprint to size thread
+admission. The arithmetic ceiling is the fair scheduler's supported population.
+The process-owner allowance defaults to the same count. Linux likewise derives
+its global thread ceiling by budgeting one eighth of boot RAM for kernel thread
+stacks. Nonzero `TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT` and `TASK_MEMORY_MIB`
+override individual budgets for explicit experiments. Multi-CPU H2 domains
+use the thread budget to size their solver scratch before publication. CPU-local
+policies use discovered CPUs. H2 represents its CPU set with a 64-bit mask.
+[Linux thread admission initialization](https://github.com/torvalds/linux/blob/v6.12/kernel/fork.c).
 
 
 ## Allocation, admission and lifetime
@@ -34,7 +39,7 @@ failure. Unpublished cancellation refuses additional retained references.
 These are admission budgets, not array sizes or a promise that every combination
 fits available backing and the other configured limits. Counts include construction and
 retirement backlog. User-origin objects cannot consume the kernel's reserved
-share of 32 threads, eight owners and 4 MiB; kernel objects still obey total
+share of 32 threads, eight owners and up to 4 MiB; kernel objects still obey total
 budgets. The bootstrap owner is permanent and uncharged. Byte charges include
 requested object size and ordinary/shadow/xstate backing pages. They exclude
 heap rounding/caches, page tables, user Process/Task metadata and user mappings;

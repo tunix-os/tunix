@@ -16,6 +16,7 @@
 #include <kernel/timer.hpp>
 #include <kernel/irq.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/task_resources.hpp>
 #include <kernel/smp.hpp>
 #include <kernel/performance.hpp>
 #include <kernel/x86_features.hpp>
@@ -193,6 +194,9 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 if (TUNIX_SELF_TESTS && !kernel::irq::external_self_test())
                     kernel::debug::panic("irq", "external delivery failed");
                 kernel::diagnostic::checkpoint("12 BSP scheduler");
+                kernel::task_resource::initialize(kernel::memory::pages.managed_pages() *
+                                                      kernel::memory::page_size,
+                                                  kernel::thread::admission_cost());
                 kernel::thread::initialize_local();
                 x86_cet_start(kernel_run, nullptr);
             }

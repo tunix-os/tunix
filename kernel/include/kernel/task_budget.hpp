@@ -13,6 +13,21 @@ struct Limits {
     size_t kernel_threads, kernel_processes, kernel_bytes;
 };
 
+/// Linux's boot policy budgets one eighth of RAM for thread backing.
+constexpr Limits boot_limits(size_t managed_bytes, size_t thread_cost, size_t scheduler_max,
+                             Limits overrides = {}) {
+    constexpr size_t kernel_threads = 32, kernel_processes = 8, kernel_bytes = 4 * 1024 * 1024;
+    const auto bytes = overrides.bytes ? overrides.bytes : managed_bytes / 8;
+    const auto estimated = bytes / thread_cost;
+    // Keep at least one user slot in the count budget even on tiny guests.
+    const auto automatic = estimated <= kernel_threads ? kernel_threads + 1
+                           : estimated > scheduler_max ? scheduler_max : estimated;
+    const auto threads = overrides.threads ? overrides.threads : automatic;
+    const auto processes = overrides.processes ? overrides.processes : threads;
+    return {threads, processes, bytes,
+            kernel_threads, kernel_processes, bytes / 4 < kernel_bytes ? bytes / 4 : kernel_bytes};
+}
+
 struct Usage {
     size_t reserved = 0, live = 0, retiring = 0, bytes = 0;
 

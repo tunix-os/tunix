@@ -398,7 +398,7 @@ void busy_assistance_test(unsigned cpus, bool restricted) {
 #endif
 
 void timer_population_test() {
-    if constexpr (task_resource::thread_limit < 256)
+    if (task_resource::limits().threads < 256)
         return; // H2 keeps its separate bounded population contract.
 
     struct Probe {

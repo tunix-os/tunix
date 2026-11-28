@@ -7,6 +7,9 @@
 namespace kernel::x86 { class CpuBitmap; }
 
 namespace kernel::thread {
+
+/// Bytes charged for a thread and its baseline kernel execution backing.
+size_t admission_cost();
 struct Thread;
 
 struct Id {
