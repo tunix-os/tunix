@@ -110,6 +110,10 @@ failure as well as successful growth, including removal while DMA is outstanding
   managed namespaces allocate entries on demand and index both names and
   cookies. [Linux directory offsets](https://github.com/torvalds/linux/blob/v6.12/fs/libfs.c)
   [Linux tmpfs](https://github.com/torvalds/linux/blob/v6.12/mm/shmem.c)
+- Linux's whole-file kernel reader checks the signed size and its caller's
+  budget. Tunix's copied image ABI charges bytes and metadata to the existing
+  RAM-derived user-backing budget. Embedded cache owners are allocated and
+  indexed on demand. [Linux kernel file reader](https://github.com/torvalds/linux/blob/v6.12/fs/kernel_read_file.c)
 - Linux zswap provisions codec contexts per CPU and kswapd runs per memory node.
   Tunix provisions one refault workspace and reserve slot per online CPU. Its
   pressure coordinator can wake migratable compression helpers under severe

@@ -9,6 +9,7 @@
 #include <kernel/thread.hpp>
 #include <kernel/task_resources.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/object_index.hpp>
 #include <new>
 
 namespace kernel::vfs {
@@ -35,18 +36,13 @@ struct ImageStorage {
 };
 
 namespace {
-struct Charge {
-    uint32_t uid = 0;
-    size_t objects = 0, bytes = 0;
-} charges[64];
-
 SpinLock image_lock;
 thread::Mutex image_admission; ///< Serializes coalescing of leased sources, never VM faults.
 // Same-inode reopens share a lease even in a large parallel build. Only
 // demand-backed objects enter this index; copied snapshots never need a search.
 ImageStorage* active_sources[256]{};
 
-size_t objects = 0, copied_objects = 0, bytes = 0, pending = 0;
+size_t objects = 0, bytes = 0, pending = 0;
 ImageStorage* head = nullptr;
 ImageStorage* tail = nullptr;
 thread::WaitQueue changed;
@@ -56,52 +52,10 @@ ImageStorage*& source_bucket(const Path& path) {
     return active_sources[(uintptr_t(path->node) >> 5) % 256];
 }
 
-bool admit(uint32_t uid, size_t size) {
+void account(size_t size) {
     LockedIrq guard(image_lock);
-    if (!size) {
-        ++objects;
-        return true;
-    }
-    if (copied_objects == 64 || size > 64 * 1024 * 1024 - bytes)
-        return false;
-    Charge* empty = nullptr;
-    for (auto& charge : charges) {
-        if (charge.objects && charge.uid == uid) {
-            if (charge.objects == 16 || size > 32 * 1024 * 1024 - charge.bytes)
-                return false;
-            ++charge.objects;
-            charge.bytes += size;
-            ++objects;
-            ++copied_objects;
-            bytes += size;
-            return true;
-        }
-        if (!charge.objects)
-            empty = &charge;
-    }
-    if (!empty)
-        return false;
-    *empty = {uid, 1, size};
     ++objects;
-    ++copied_objects;
     bytes += size;
-    return true;
-}
-
-void uncharge(uint32_t uid, size_t size) {
-    LockedIrq guard(image_lock);
-    --objects;
-    if (!size)
-        return;
-    --copied_objects;
-    for (auto& charge : charges)
-        if (charge.objects && charge.uid == uid) {
-            --charge.objects;
-            charge.bytes -= size;
-            bytes -= size;
-            return;
-        }
-    debug::panic("image", "missing snapshot charge");
 }
 
 void retain(ImageStorage* s) {
@@ -163,7 +117,6 @@ void reclaim(void*) {
                 nullptr);
             continue;
         }
-        const auto uid = s->uid;
         const auto size = s->copied_bytes;
         {
             // Accounting survives both the source lease and the storage itself.
@@ -172,10 +125,11 @@ void reclaim(void*) {
             s->~ImageStorage();
             memory::deallocate(s);
         }
-        uncharge(uid, size);
         {
             LockedIrq guard(image_lock);
             --pending;
+            --objects;
+            bytes -= size;
         }
         changed.wake_all();
     }
@@ -300,11 +254,12 @@ long Image::sha256(uint8_t (&digest)[32]) const {
     return error;
 }
 
-// Boot-long embedded spans have a bounded cache identity independent of any
+// Boot-long embedded spans have a stable cache identity independent of any
 // process/loader instance. Page residency still follows the ordinary clean-cache
 // budget/reclaim policy. Arbitrary borrowed Image spans never enter this table.
 namespace {
 struct EmbeddedPages {
+    ObjectNode index;
     const uint8_t* bytes = nullptr;
     size_t size = 0;
     cache::Object cache{cache::Kind::data,
@@ -323,7 +278,7 @@ struct EmbeddedPages {
 };
 
 SpinLock embedded_page_lock;
-constinit EmbeddedPages embedded_pages[128];
+ObjectIndex embedded_pages;
 }
 
 long Image::pin_page(uint64_t offset, cache::FramePin& output) const {
@@ -382,21 +337,36 @@ cache::Object* Image::page_cache() const {
         return &storage_->source->node->file_source->cache;
     if (!permanent_)
         return nullptr;
-    LockedIrq lock(embedded_page_lock);
-    for (auto& entry : embedded_pages) {
-        if (!entry.bytes) {
-            entry.cache.context = &entry;
-            entry.cache.reclaim_page = [](void* pointer, uint64_t page, bool age) {
-                return !user::reclaim_immutable_page(static_cast<EmbeddedPages*>(pointer)->cache,
-                                                     page, age);
-            };
-            entry.bytes = data_;
-            entry.size = bytes_;
-        }
-        if (entry.bytes == data_ && entry.size == bytes_)
-            return &entry.cache;
+    const auto key = (static_cast<unsigned __int128>(uintptr_t(data_)) << 64) | bytes_;
+    {
+        LockedIrq lock(embedded_page_lock);
+        if (auto* found = embedded_pages.find(key))
+            return &static_cast<EmbeddedPages*>(found->object)->cache;
     }
-    return nullptr; // Bounded identity exhaustion retains private-copy fallback.
+    auto* storage = memory::allocate(sizeof(EmbeddedPages), alignof(EmbeddedPages));
+    if (!storage)
+        return nullptr; // Private-copy fallback if cache metadata cannot be funded.
+    auto* entry = new (storage) EmbeddedPages;
+    entry->bytes = data_;
+    entry->size = bytes_;
+    entry->cache.context = entry;
+    entry->cache.reclaim_page = [](void* pointer, uint64_t page, bool age) {
+        return !user::reclaim_immutable_page(static_cast<EmbeddedPages*>(pointer)->cache,
+                                             page, age);
+    };
+    cache::Object* selected;
+    {
+        LockedIrq lock(embedded_page_lock);
+        if (auto* found = embedded_pages.find(key))
+            selected = &static_cast<EmbeddedPages*>(found->object)->cache;
+        else {
+            embedded_pages.insert(entry->index, key, entry);
+            return &entry->cache; // Embedded sources remain valid for the life of the kernel.
+        }
+    }
+    entry->~EmbeddedPages();
+    memory::deallocate(entry);
+    return selected;
 }
 
 long snapshot(const Path& source, uint32_t uid, Image& output,
@@ -441,7 +411,7 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
         return -TU_ENOEXEC;
     const bool lazy = ((access & 1) || leased) && lease.held;
     const size_t copied = lazy ? 0 : size;
-    if (copied > snapshot_limit || size > INT64_MAX)
+    if (size > INT64_MAX || copied > SIZE_MAX - sizeof(ImageStorage))
         return -TU_EFBIG;
 
     struct Admission {
@@ -489,19 +459,14 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
             return 0;
         }
     }
-    if (!admit(uid, copied))
-        return -TU_EAGAIN;
     auto* memory = kernel::memory::allocate(sizeof(ImageStorage), alignof(ImageStorage));
-    if (!memory) {
-        uncharge(uid, copied);
+    if (!memory)
         return -TU_ENOMEM;
-    }
     auto* s = new (memory) ImageStorage;
     if (task_resource::reserve(s->charge, task_resource::Kind::backing, task_resource::Origin::user,
                                copied + sizeof(ImageStorage)) != task_resource::Error::none) {
         s->~ImageStorage();
         kernel::memory::deallocate(s);
-        uncharge(uid, copied);
         return -TU_ENOMEM;
     }
     s->charge.commit();
@@ -512,6 +477,7 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     s->bytes = size;
     s->copied_bytes = copied;
     s->nosuid = metadata.nosuid;
+    account(copied);
     // Only an executable source with an explicit immutable lease can fault from
     // disk later. Explicit source descriptors opt in; O_IMAGE keeps copied bytes.
     if (!lazy)

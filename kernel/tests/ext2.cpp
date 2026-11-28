@@ -3,6 +3,9 @@
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/console.hpp>
+#include <kernel/file_cache.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/task_resources.hpp>
 #include <new>
 #include <kernel/user_memory.hpp>
 
@@ -44,8 +47,31 @@ void boot_test() {
         require(vfs::snapshot(source, 1001, output) == -TU_EIO && output.data() == sentinel);
         vfs::drain_images();
         require(!vfs::image_statistics().objects && entry.references == 2);
-        node.bytes = vfs::snapshot_limit + 1;
-        require(vfs::snapshot(source, 1001, output) == -TU_EFBIG);
+        node.bytes = task_resource::limits().bytes;
+        require(vfs::snapshot(source, 1001, output) == -TU_ENOMEM &&
+                output.data() == sentinel);
+        const auto partial_read = backend.image_read;
+        backend.image_read = [](const vfs::Node&, uint64_t offset, void* out,
+                                size_t bytes) -> long {
+            __builtin_memset(out, uint8_t(offset / 4096), bytes);
+            return 0;
+        };
+        node.bytes = 17 * 1024 * 1024 + 1;
+        require(!vfs::snapshot(source, 1001, output) && output.size() == node.bytes);
+        uint8_t byte;
+        require(!output.read(4096, &byte, 1) && byte == 1);
+        require(!output.read(node.bytes - 1, &byte, 1) && byte == uint8_t((node.bytes - 1) / 4096));
+        OwnedArray<vfs::Image> copies;
+        require(copies.allocate(80));
+        node.bytes = 4096;
+        for (auto& image : copies)
+            require(!vfs::snapshot(source, 1001, image) && image.size() == node.bytes);
+        require(vfs::image_statistics().objects == copies.size + 1);
+        copies.reset();
+        output.reset();
+        vfs::drain_images();
+        require(!vfs::image_statistics().objects && !vfs::image_statistics().bytes);
+        backend.image_read = partial_read;
         node.bytes = 0;
         require(vfs::snapshot(source, 1001, output) == -TU_ENOEXEC);
         // Lazy source I/O failures become object faults (SIGBUS), rather than
@@ -69,6 +95,21 @@ void boot_test() {
         vfs::drain_images();
         require(!vfs::image_statistics().objects);
     }
+
+    {
+        // Distinct boot-long spans model the embedded cache after its former
+        // table would have filled. Repeated opens must share one cache owner.
+        static const uint8_t embedded[4096 + 160]{};
+        for (unsigned i = 0; i < 160; ++i) {
+            vfs::Image image(embedded + i, embedded + i + 4096, {}, true);
+            auto* cache = image.page_cache();
+            require(cache && cache == image.page_cache());
+        }
+        vfs::Image last(embedded + 159, embedded + 159 + 4096, {}, true);
+        cache::FramePin pin;
+        require(!last.pin_page(0, pin) && bool(pin));
+    }
+    console::write("ext2: copied image budget and 160 embedded cache identities passed\n");
 
     struct Scratch {
         partition::Workspace workspace;
@@ -133,13 +174,6 @@ void boot_test() {
         require(child);
         require(user::unmap(*space, 0x10000000, 0x102000));
         user::release_space(*space);
-        // Per-UID admission is bounded; rejected snapshots leave output intact.
-        vfs::Image held[16];
-        for (auto& item : held)
-            require(!vfs::snapshot(a, 1002, item));
-        require(vfs::snapshot(a, 1002, held[0]) == -TU_EAGAIN && held[0].size() == 25);
-        for (auto& item : held)
-            item.reset();
         vfs::drain_images();
         fs.reset();
     }

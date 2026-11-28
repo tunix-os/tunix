@@ -47,11 +47,12 @@ charged. No filesystem or cache teardown runs in hard IRQ/deferred callbacks.
 Leased sources charge their metadata at admission. Clean resident pages follow
 the page-cache budget and reclaim policy. Opens of the same inode/UID/attachment
 and nosuid policy coalesce after reauthorization. Fork shares the existing charge.
-For full copied snapshots the backing allocation is bounded to 16 MiB per file,
-16 objects/32 MiB per UID and 64 objects/64 MiB globally. Those bounds apply to
-kernel copies. A sparse or debug-heavy disk executable can exceed all three byte
-limits through the ordinary leased execution path. Oversize copied files return
-EFBIG, snapshot quota exhaustion EAGAIN and allocation failure ENOMEM.
+Full copied snapshots charge their actual bytes and metadata to the kernel's
+RAM-derived user-backing budget. Files beyond the signed image-size range
+return EFBIG. Budget or allocation exhaustion returns ENOMEM. A sparse or
+debug-heavy disk executable can use the ordinary leased execution path without
+allocating a full copy. Embedded cache identities are created on demand per
+immutable byte span and remain valid for the lifetime of the kernel.
 Empty/malformed executable images return ENOEXEC; interpreter lookup preserves
 its underlying error. Internal loader allocation failures not distinguished by
 the existing ELF parser may still return ENOEXEC. No process/credential/descriptor
@@ -121,7 +122,8 @@ from USER_ELFS and the embedded root. The fixture mounts ext2 at `/mnt` and a
 second read-only alias at `/lib`; it supplies both the disk interpreter and the
 existing library names needed by ordinary embedded regression programs.
 
-The kernel test exercises partial-copy failure, size/quota refusal, retained
+The kernel test exercises partial-copy failure, byte-budget refusal, a 17 MiB
+copy, 80 simultaneous copied snapshots, 160 embedded cache identities, retained
 lazy backing across split/fork/unmap/detach, final media reuse and accounting
 reclamation. Userspace tests cover disk static/dynamic execution, DSO constructors,
 main/module TLS, pthreads, COW, execute-only files, ACL admission/refusal,

@@ -79,14 +79,13 @@ private:
     bool permanent_ = false; ///< True only for explicitly boot-long embedded bytes.
 };
 
-/// Maximum single full-file allocation for copied snapshots. Leased sources page on demand.
-constexpr size_t snapshot_limit = 16 * 1024 * 1024;
 /**
  * Caller has authorized the requested operation against immutable metadata.
  * Only explicitly opted-in, stable image sources can produce a snapshot.
  * leased requests lazy source ownership for read-only DSO admission. Execute
  * access also selects lazy ownership when the backend supplies an image lease;
- * other sources retain copied-snapshot behavior. Errors preserve output.
+ * other sources retain copied-snapshot behavior under the RAM-backed resource
+ * budget. Errors preserve output.
  */
 long snapshot(const Path&, uint32_t charging_uid, Image&, const security::Credentials* = nullptr,
               unsigned access = 0, bool leased = false);

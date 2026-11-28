@@ -1386,7 +1386,9 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
         uint64_t physical = 0;
         bool shared_image = false;
         long source_error = -TU_ENOTSUP;
-        if (origin->image.size() && begin == offset && end == offset + 4096 &&
+        // A mapping prepared without cache metadata must keep the private
+        // fill path even if a later open creates a cache owner for this image.
+        if (origin->page_cache && origin->image.size() && begin == offset && end == offset + 4096 &&
             !((origin->image_offset + begin - origin->page_offset) & 4095)) {
             cache::FramePin pin;
             vm::pager::prepare_allocation();
