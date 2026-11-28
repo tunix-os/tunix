@@ -78,18 +78,25 @@ extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];
         if (p.type == 2) {
-            if (!range(object, object.base + p.address, p.memory_bytes))
+            if (object.dynamic || p.address > UINTPTR_MAX - object.base ||
+                !valid_dynamic_table(object.phdr, object.count, p) ||
+                !range(object, object.base + p.address, p.file_bytes))
                 fail();
             object.dynamic = reinterpret_cast<const Dynamic*>(object.base + p.address);
-            object.dynamic_count = p.memory_bytes / sizeof(Dynamic);
+            object.dynamic_count = p.file_bytes / sizeof(Dynamic);
         }
         if (p.type == 7)
             object.tls = &p;
     }
-    if (!object.dynamic || object.dynamic_count > 4096)
+    if (!object.dynamic)
         fail();
-    for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
+    bool terminated = false;
+    for (size_t i = 0; i < object.dynamic_count; ++i) {
         const auto& d = object.dynamic[i];
+        if (!d.tag) {
+            terminated = true;
+            break;
+        }
         if ((d.tag == 7 || d.tag == 23) && d.value > UINTPTR_MAX - object.base)
             fail();
         if (d.tag == 7)
@@ -101,6 +108,8 @@ extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_
         if (d.tag == 2)
             object.plt_bytes = d.value;
     }
+    if (!terminated)
+        fail();
     for (unsigned table = 0; table < 2; ++table) {
         const auto* entries = table ? object.plt : object.rela;
         const auto bytes = table ? object.plt_bytes : object.rela_bytes;

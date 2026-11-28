@@ -283,5 +283,28 @@ int main() {
     assert(!tunix::loader::relro_range(padded, relro));
     relro.address = UINTPTR_MAX - 8;
     assert(!tunix::loader::relro_range(padded, relro));
+
+    static unsigned callbacks;
+    const auto callback = +[] { ++callbacks; };
+    uintptr_t functions[9000];
+    for (auto& entry : functions)
+        entry = uintptr_t(callback);
+    Phdr callback_segments[]{
+        {1, 4, 0, uintptr_t(functions), 0, sizeof(functions), sizeof(functions), 8},
+        {1, 5, 0, uintptr_t(callback), 0, 1, 1, 1},
+    };
+    const Dynamic callback_tags[]{
+        {25, uintptr_t(functions)}, {27, sizeof(functions)},
+        {26, uintptr_t(functions)}, {28, sizeof(functions)}, {},
+    };
+    objects[0] = {.phdr = callback_segments, .count = 2,
+                  .dynamic = callback_tags, .dynamic_count = 5};
+    object_count = 1;
+    initialized_count = 0;
+    initialize_image();
+    assert(callbacks == 9000);
+    finish_image();
+    assert(callbacks == 18000);
+
     puts("ld.so production parser/relocation bounds and TLS tests passed");
 }

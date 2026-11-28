@@ -249,13 +249,14 @@ void initialize_object(unsigned index) {
         if (d.tag == 27)
             bytes = d.value;
     }
+    require(!(bytes % sizeof(uintptr_t)) &&
+                (!bytes || (!(array % alignof(uintptr_t)) && range(object, array, bytes))),
+            "initializer array");
     if (init) {
         require(range(object, init, 1, 5), "initializer");
         reinterpret_cast<void (*)()>(init)();
     }
-    require(!(bytes % 8) && bytes <= 65536 && (!bytes || range(object, array, bytes)),
-            "initializer array");
-    for (size_t j = 0; j < bytes / 8; ++j) {
+    for (size_t j = 0; j < bytes / sizeof(uintptr_t); ++j) {
         const auto function = reinterpret_cast<const uintptr_t*>(array)[j];
         require(range(object, function, 1, 5), "initializer target");
         reinterpret_cast<void (*)()>(function)();
@@ -283,9 +284,10 @@ extern "C" void finish_image() {
             if (d.tag == 28)
                 bytes = d.value;
         }
-        require(!(bytes % 8) && bytes <= 65536 && (!bytes || range(object, array, bytes)),
+        require(!(bytes % sizeof(uintptr_t)) &&
+                    (!bytes || (!(array % alignof(uintptr_t)) && range(object, array, bytes))),
                 "finalizer array");
-        for (size_t j = bytes / 8; j-- > 0;) {
+        for (size_t j = bytes / sizeof(uintptr_t); j-- > 0;) {
             const auto target = reinterpret_cast<const uintptr_t*>(array)[j];
             require(range(object, target, 1, 5), "finalizer target");
             reinterpret_cast<void (*)()>(target)();

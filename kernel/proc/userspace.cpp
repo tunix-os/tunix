@@ -660,11 +660,11 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
                 return false;
             result.tls = &segment;
         } else if (segment.type == 2) {
-            if (result.dynamic || segment.memory_bytes > 65536 ||
-                segment.address > top - result.bias)
+            if (result.dynamic || segment.address > top - result.bias ||
+                !tunix::loader::valid_dynamic_table(result.segments.data, elf.phnum, segment))
                 return false;
             result.dynamic = result.bias + segment.address;
-            result.dynamic_bytes = segment.memory_bytes;
+            result.dynamic_bytes = segment.file_bytes;
         }
         if (segment.type != 1 || !segment.memory_bytes)
             continue;
@@ -726,8 +726,7 @@ bool relocate_static(Space& space, const Loaded& object, bool allow_ifunc = fals
     size_t bytes = 0, stride = 24, plt_bytes = 0, plt_type = 7;
     bool indirect = false;
     bool terminated = false;
-    for (size_t offset = 0; offset + sizeof(Dynamic) <= object.dynamic_bytes;
-         offset += sizeof(Dynamic)) {
+    for (size_t offset = 0; offset < object.dynamic_bytes; offset += sizeof(Dynamic)) {
         Dynamic d;
         if (!copy_from(space, &d, object.dynamic + offset, sizeof(d)))
             return false;

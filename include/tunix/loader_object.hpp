@@ -46,6 +46,27 @@ struct Rela {
 static_assert(sizeof(Elf) == 64 && sizeof(Phdr) == 56 && sizeof(Symbol) == 24 &&
               sizeof(Dynamic) == 16 && sizeof(Rela) == 24);
 
+/** Require the dynamic entries to be backed by the same file bytes in a
+ * readable load segment. Zero-fill must not supply a missing DT_NULL. */
+template <class Header>
+inline bool valid_dynamic_table(const Header* headers, unsigned count,
+                                const Header& table) {
+    if (!table.file_bytes || table.file_bytes > table.memory_bytes ||
+        table.file_bytes % sizeof(Dynamic) || table.address % alignof(Dynamic))
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& load = headers[i];
+        if (load.type != 1 || !(load.flags & 4) ||
+            table.address < load.address || table.offset < load.offset)
+            continue;
+        const auto delta = table.address - load.address;
+        if (delta == table.offset - load.offset && delta <= load.file_bytes &&
+            table.file_bytes <= load.file_bytes - delta)
+            return true;
+    }
+    return false;
+}
+
 struct Object {
     uintptr_t base = 0;
     size_t mapped_bytes = 0;
@@ -113,12 +134,12 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];
         if (p.type == 2) {
-            VERIFY(!object.dynamic && p.memory_bytes <= 65536 &&
-                       !(p.memory_bytes % sizeof(Dynamic)) && !(p.address % alignof(Dynamic)) &&
-                       range(object, (object.base + p.address), p.memory_bytes),
+            VERIFY(!object.dynamic && p.address <= UINTPTR_MAX - object.base &&
+                       valid_dynamic_table(object.phdr, object.count, p) &&
+                       range(object, object.base + p.address, p.file_bytes),
                    "dynamic range");
             object.dynamic = reinterpret_cast<const Dynamic*>((object.base + p.address));
-            object.dynamic_count = p.memory_bytes / sizeof(Dynamic);
+            object.dynamic_count = p.file_bytes / sizeof(Dynamic);
         }
         if (p.type == 7) {
             VERIFY(!object.tls && p.file_bytes <= p.memory_bytes && p.memory_bytes <= 65536 &&

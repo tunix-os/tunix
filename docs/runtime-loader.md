@@ -65,8 +65,10 @@ Names exceeding the handoff's inline storage share the read-only program-header 
 independent of resident memory. Program-header storage follows the validated
 table size up to [Linux's 64 KiB executable-loader limit](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c).
 `PT_INTERP` storage follows its validated length up to `PATH_MAX` including NUL.
-Each mapped ELF table must fit its readable load segment. TLS templates are at
-most 64 KiB, aligned to at most 4096 bytes. Module
+Each mapped ELF table must fit its readable load segment. The dynamic table
+must contain a `DT_NULL` entry within its file-backed extent. Startup callback
+arrays use their declared size, with each target checked against executable
+segments. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,
