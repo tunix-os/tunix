@@ -320,7 +320,7 @@ public:
 
     bool delay_ms(unsigned ms) {
         const auto t = now();
-        if (!t || t >= deadline_)
+        if (!t || t >= deadline_ || uint64_t(ms) * 1000000 >= deadline_ - t)
             return okay_ = false;
         timespec delay{time_t(ms / 1000), long(ms % 1000) * 1000000};
         while (nanosleep(&delay, &delay)) {
@@ -328,6 +328,11 @@ public:
                 return okay_ = false;
         }
         return okay_ && now() < deadline_;
+    }
+
+    bool patch_live() {
+        const auto t = now();
+        return okay_ = okay_ && t && t < deadline_;
     }
 
     bool patch_write(bool mac, unsigned reg, uint16_t data) {

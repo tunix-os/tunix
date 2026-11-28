@@ -11,6 +11,9 @@ using namespace tunix::rtl8169;
 
 struct Patch {
     unsigned calls = 0, fail = 0;
+    unsigned checks = 0, deadline = UINT32_MAX;
+
+    bool patch_live() { return checks++ < deadline; }
 
     bool patch_read(bool, unsigned, uint16_t& value) {
         value = 0;
@@ -126,6 +129,35 @@ int main() {
         sum += b;
     invalid[44] -= sum;
     assert(!program.open(invalid.data(), invalid.size()));
+    // The instruction count and non-aligned start come from the header.
+    constexpr unsigned start = 45, count = 20000;
+    std::vector<uint8_t> large(start + count * 4);
+    auto word = [&](size_t offset, uint32_t value) {
+        for (unsigned byte = 0; byte < 4; ++byte)
+            large[offset + byte] = value >> (byte * 8);
+    };
+    auto checksum = [&] {
+        large[44] = 0;
+        uint8_t total = 0;
+        for (const auto byte : large)
+            total += byte;
+        large[44] = -total;
+    };
+    word(36, start);
+    word(40, count);
+    for (unsigned i = 0; i < count; ++i)
+        word(start + i * 4, 0x10000000); // DATA_OR 0.
+    word(start + (count - 1) * 4, 0xe0001000); // Delay encoded by the firmware.
+    checksum();
+    assert(program.open(large.data(), large.size()));
+    Patch extended;
+    assert(program.run(extended) && extended.checks == count && extended.calls == 1);
+    word(start, 0x30000000); // Zero-distance backward jump.
+    checksum();
+    assert(program.open(large.data(), large.size()));
+    Patch timed;
+    timed.deadline = 16;
+    assert(!program.run(timed) && timed.checks == 17 && !timed.calls);
     puts(
         "PASS: Realtek ring wrap, ordered TX retirement, RX wire drops, corruption and bounded firmware");
 }

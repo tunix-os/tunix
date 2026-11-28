@@ -10,12 +10,13 @@
 namespace raw_nic::rtl8169 {
 /** Validated immutable PHY/MAC patch program. Validate the complete bytecode
  * before the first device access. The register backend supplies bounded reads,
- * writes and millisecond delays; false abandons initialization, never retries
- * an uncertain operation. No allocation or native-code execution occurs here.
+ * writes and millisecond delays under the device setup deadline. False
+ * abandons initialization without retrying an uncertain operation.
+ * No allocation or native-code execution occurs here.
  */
 class Firmware {
     const uint8_t* code_ = nullptr;
-    unsigned count_ = 0;
+    size_t count_ = 0;
 
     static uint32_t u32(const uint8_t* p) {
         return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
@@ -25,16 +26,15 @@ public:
     bool open(const uint8_t* bytes, size_t size) {
         code_ = nullptr;
         count_ = 0;
-        if (!bytes || size < 45 || size > 65536 || u32(bytes))
+        if (!bytes || size < 45 || u32(bytes))
             return false;
         uint8_t sum = 0;
         for (size_t i = 0; i < size; ++i)
             sum += bytes[i];
         const auto start = u32(bytes + 36), count = u32(bytes + 40);
-        if (sum || start < 45 || start > size || (start & 3) || !count || count > 4096 ||
-            count > (size - start) / 4)
+        if (sum || start < 45 || start > size || !count || count > (size - start) / 4)
             return false;
-        for (unsigned i = 0; i < count; ++i) {
+        for (size_t i = 0; i < count; ++i) {
             const auto op = u32(bytes + start + i * 4), reg = (op >> 16) & 0xfff,
                        value = op & 0xffff;
             switch (op >> 28) {
@@ -44,6 +44,7 @@ public:
             case 7:
             case 8:
             case 12:
+            case 14:
                 break;
             case 3:
                 if (reg > i)
@@ -63,10 +64,6 @@ public:
                 if (reg >= count - i - 1)
                     return false;
                 break;
-            case 14:
-                if (value > 1000)
-                    return false;
-                break;
             default:
                 return false;
             }
@@ -80,14 +77,14 @@ public:
         if (!code_)
             return false;
         uint16_t previous = 0;
-        unsigned reads = 0, steps = 0;
+        uint64_t reads = 0;
         bool mac = false;
-        for (unsigned i = 0; i < count_;) {
-            if (++steps > 262144)
+        for (size_t i = 0; i < count_;) {
+            if (!io.patch_live())
                 return false;
             const auto action = u32(code_ + i * 4), reg = (action >> 16) & 0xfff;
             const auto data = uint16_t(action);
-            unsigned next = i + 1;
+            size_t next = i + 1;
             switch (action >> 28) {
             case 0:
                 if (!io.patch_read(mac, reg, previous))
