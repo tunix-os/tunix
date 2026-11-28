@@ -399,8 +399,8 @@ Successful USB report persistence on this board still needs physical validation.
 ### Discovery capacity qualification
 
 On the Ryzen host, the UEFI/KVM survey booted with 36 and 64 logical CPUs.
-A 72-vCPU guest retained all MADT records, reported the scheduler ceiling and
-booted with 64 CPUs online. The 64-vCPU fixture used nine xHCI controllers, with the results disk and
+The November 28 rerun brought all 72 virtual CPUs online with the CPU-local
+scheduler. The fixture used nine xHCI controllers, with the results disk and
 eight hub-attached keyboards on one controller. Tunix saved the report, Linux
 verified it on ext2, and the refusal cases left the results filesystem intact.
 These are virtual results. A successful native write on the 9950X is still
