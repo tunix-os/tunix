@@ -51,7 +51,7 @@ typedef struct { unsigned __shared; } pthread_barrierattr_t;
 #define PTHREAD_ONCE_INIT 0
 #define PTHREAD_STACK_MIN 16384
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
-#define PTHREAD_KEYS_MAX 128
+#define PTHREAD_KEYS_MAX 1024
 #define PTHREAD_CANCELED ((void*)-1)
 
 enum {

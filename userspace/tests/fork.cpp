@@ -270,7 +270,8 @@ extern "C" void atfork_tests() {
         check(!pthread_join(t, nullptr));
         check(pthread_create(&t, nullptr, result, nullptr) == EAGAIN);
         pthread_key_t key;
-        check(!pthread_key_create(&key, nullptr) && (key >> 8) == (UINT64_MAX >> 8));
+        check(!pthread_key_create(&key, nullptr) &&
+              key / PTHREAD_KEYS_MAX == UINT64_MAX / PTHREAD_KEYS_MAX);
         check(!pthread_key_delete(key) && pthread_key_create(&key, nullptr) == EAGAIN);
         _exit(0);
     }

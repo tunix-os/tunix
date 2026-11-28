@@ -316,6 +316,31 @@ extern "C" void pthread_tests() {
               "stale key");
         check(!pthread_key_delete(replacement), "replacement delete");
 
+        pthread_key_t many[PTHREAD_KEYS_MAX];
+        unsigned acquired = 0;
+        while (acquired < PTHREAD_KEYS_MAX &&
+               !pthread_key_create(&many[acquired], nullptr))
+            ++acquired;
+        // This process may already own keys from earlier libc fixtures.
+        check(acquired >= PTHREAD_KEYS_MAX - 16 &&
+              pthread_key_create(&replacement, nullptr) == EAGAIN, "pthread key exhaustion");
+        const auto high = many[acquired - 1];
+        auto* const value = reinterpret_cast<void*>(uintptr_t(37));
+        check(!pthread_setspecific(high, value) && pthread_getspecific(high) == value,
+              "high pthread key value");
+        pthread_t isolated;
+        check(!pthread_create(&isolated, nullptr, [](void* opaque) -> void* {
+            const auto high_key = *static_cast<pthread_key_t*>(opaque);
+            check(!pthread_getspecific(high_key) &&
+                  !pthread_setspecific(high_key, opaque) && pthread_getspecific(high_key) == opaque,
+                  "demand allocation and isolation of high pthread keys");
+            return nullptr;
+        }, &many[acquired - 1]), "pthread key worker");
+        check(!pthread_join(isolated, nullptr) && pthread_getspecific(high) == value,
+              "high pthread key retirement leaves creator's values");
+        while (acquired)
+            check(!pthread_key_delete(many[--acquired]), "pthread key capacity retirement");
+
         pthread_attr_t a;
         check(!pthread_attr_init(&a), "attributes init");
         int setting = -1;

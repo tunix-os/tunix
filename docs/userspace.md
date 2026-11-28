@@ -548,12 +548,14 @@ entry and all newly allocated stack/TLS storage. The last application
 pthread_exit runs process atexit handlers via exit(0); returning from main retains
 normal process-wide exit behavior. This is distinct from ordinary thread exit.
 
-There are 128 keys with generation checks and four destructor passes. Each value
+There are 1,024 keys, matching [glibc on Linux](https://github.com/bminor/glibc/blob/master/sysdeps/unix/sysv/linux/bits/local_lim.h).
+Each thread has inline storage for its first 32 keys and allocates higher banks
+on the first non-null write. Keys use generation checks and four destructor passes. Each value
 is cleared before its destructor runs; callbacks may repopulate it. Deleting a
 key invokes no destructor, and reusing its slot cannot expose old values. No
 registry/key lock spans callbacks; destructor ordering across keys is unspecified.
-Compiler TLS and key values are separate facilities. C++ thread_local object
-constructors/destructors and unwinding are not provided by this freestanding ABI.
+Compiler TLS and key values are separate facilities. The runtime loader
+coordinates C++ TLS destructors with module retirement.
 
 A sleeping lifecycle transaction lock coordinates mapping publication/reclamation
 with libc fork. Ordinary registry scopes cover metadata only; fork freezes both

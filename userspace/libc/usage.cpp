@@ -2,6 +2,7 @@
 #include <sys/auxv.h>
 #include <tunix/auxv.h>
 #include <limits.h>
+#include <pthread.h>
 #include <tunix/exec_limits.h>
 #include <sys/times.h>
 #include <time.h>
@@ -113,7 +114,7 @@ extern "C" long sysconf(int name) {
     case _SC_SYMLOOP_MAX:
         return 40;
     case _SC_THREAD_KEYS_MAX:
-        return 128;
+        return PTHREAD_KEYS_MAX;
     case _SC_JOB_CONTROL:
     case _SC_SAVED_IDS:
         return 1;

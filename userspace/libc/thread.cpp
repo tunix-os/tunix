@@ -1,5 +1,6 @@
 #include "thread_internal.hpp"
 #include <new>
+#include <stdlib.h>
 #include <sys/resource.h>
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
@@ -21,7 +22,9 @@ namespace {
 using namespace tunix::thread;
 constexpr unsigned slot_bits = 20, capacity = 1u << slot_bits;
 constexpr unsigned slots_per_page = 256, page_count = capacity / slots_per_page;
-constexpr unsigned key_capacity = 128;
+constexpr unsigned key_capacity = PTHREAD_KEYS_MAX;
+static_assert(!(key_capacity & (key_capacity - 1)));
+constexpr uint64_t last_key_generation = UINT64_MAX / key_capacity;
 constexpr uint64_t last_generation = UINT64_MAX >> slot_bits;
 constexpr size_t page = 4096;
 constexpr uint64_t attr_magic = 0x5455415454520001;
@@ -325,6 +328,9 @@ Control* allocate_tls() {
 
 void destroy(Control* c) {
     if (__tunix_loader_thread_discard) __tunix_loader_thread_discard(c);
+    for (auto* bank : c->extra_keys)
+        if (bank)
+            free(bank);
     void* tls = c->tls_mapping;
     const size_t bytes = c->tls_bytes;
     unmap(c->stack_mapping, c->stack_bytes);
@@ -466,18 +472,25 @@ bool ensure_worker() {
 void destructors(Control* c) {
     for (unsigned pass = 0; pass < PTHREAD_DESTRUCTOR_ITERATIONS; ++pass) {
         bool called = false;
-        for (unsigned i = 0; i < key_capacity; ++i) {
-            registry.lock();
-            auto& value = c->specific[i];
-            const void* argument = value.value;
-            auto fn = keys[i].identity && keys[i].generation == value.generation
-                          ? keys[i].destructor
-                          : nullptr;
-            value.value = nullptr;
-            registry.unlock();
-            if (argument && fn) {
-                called = true;
-                fn(const_cast<void*>(argument));
+        for (unsigned bank_index = 0; bank_index < Control::key_banks; ++bank_index) {
+            auto* bank = c->key_bank(bank_index);
+            if (!bank)
+                continue;
+            for (unsigned offset = 0; offset < Control::keys_per_bank; ++offset) {
+                auto& value = bank[offset];
+                const auto* argument = value.value;
+                if (!argument)
+                    continue;
+                const auto& key = keys[bank_index * Control::keys_per_bank + offset];
+                registry.lock();
+                auto fn = key.identity && key.generation == value.generation ? key.destructor
+                                                                            : nullptr;
+                value.value = nullptr;
+                registry.unlock();
+                if (fn) {
+                    called = true;
+                    fn(const_cast<void*>(argument));
+                }
             }
         }
         if (!called)
@@ -1089,9 +1102,9 @@ int pthread_key_create(pthread_key_t* result, void (*destructor)(void*)) {
     registry.lock();
     for (unsigned i = 0; i < key_capacity; ++i) {
         auto& k = keys[i];
-        if (!k.identity && k.generation < (UINT64_MAX >> 8)) {
+        if (!k.identity && k.generation < last_key_generation) {
             k.destructor = destructor;
-            *result = (++k.generation << 8) | i;
+            *result = ++k.generation * key_capacity + i;
             __atomic_store_n(&k.identity, *result, __ATOMIC_RELEASE);
             registry.unlock();
             return 0;
@@ -1102,9 +1115,9 @@ int pthread_key_create(pthread_key_t* result, void (*destructor)(void*)) {
 }
 
 int pthread_key_delete(pthread_key_t id) {
-    const auto i = id & 255;
+    const auto i = id % key_capacity;
     registry.lock();
-    const bool valid = id && i < key_capacity && keys[i].identity == id;
+    const bool valid = id && keys[i].identity == id;
     if (valid)
         __atomic_store_n(&keys[i].identity, uint64_t(0), __ATOMIC_RELEASE);
     registry.unlock();
@@ -1112,23 +1125,36 @@ int pthread_key_delete(pthread_key_t id) {
 }
 
 int pthread_setspecific(pthread_key_t id, const void* value) {
-    const auto i = id & 255;
+    const auto i = id % key_capacity;
     auto* c = current();
-    if (!c || !id || i >= key_capacity ||
-        __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id)
+    if (!c || !id || __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id)
         return EINVAL;
-    c->specific[i] = {id >> 8, value};
+    const auto bank_index = i / Control::keys_per_bank;
+    auto* bank = c->key_bank(bank_index);
+    if (!bank) {
+        if (!value)
+            return 0;
+        const int saved_errno = errno;
+        bank = static_cast<Control::Specific*>(calloc(Control::keys_per_bank, sizeof(*bank)));
+        errno = saved_errno;
+        if (!bank)
+            return ENOMEM;
+        c->extra_keys[bank_index - 1] = bank;
+    }
+    bank[i % Control::keys_per_bank] = {id / key_capacity, value};
     return 0;
 }
 
 void* pthread_getspecific(pthread_key_t id) {
-    const auto i = id & 255;
+    const auto i = id % key_capacity;
     auto* c = current();
-    if (!c || !id || i >= key_capacity ||
-        __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id ||
-        c->specific[i].generation != (id >> 8))
+    if (!c || !id || __atomic_load_n(&keys[i].identity, __ATOMIC_ACQUIRE) != id)
         return nullptr;
-    return const_cast<void*>(c->specific[i].value);
+    const auto* bank = c->key_bank(i / Control::keys_per_bank);
+    if (!bank)
+        return nullptr;
+    const auto& value = bank[i % Control::keys_per_bank];
+    return value.generation == id / key_capacity ? const_cast<void*>(value.value) : nullptr;
 }
 }
 
@@ -1227,7 +1253,7 @@ extern "C" void __tunix_thread_generation_boundary() {
     first = true;
     for (auto& key : keys) {
         if (!key.identity) {
-            key.generation = (UINT64_MAX >> 8) - (first ? 1 : 0);
+            key.generation = last_key_generation - (first ? 1 : 0);
             first = false;
         }
     }

@@ -45,7 +45,16 @@ struct Control {
     struct Specific {
         uint64_t generation;
         const void* value;
-    } specific[128]{};
+    };
+
+    static constexpr unsigned keys_per_bank = 32;
+    static constexpr unsigned key_banks = PTHREAD_KEYS_MAX / keys_per_bank;
+    Specific inline_keys[keys_per_bank]{};
+    Specific* extra_keys[key_banks - 1]{};
+
+    Specific* key_bank(unsigned index) {
+        return index ? extra_keys[index - 1] : inline_keys;
+    }
 };
 
 static_assert(offsetof(Control, stack_guard) == 0x28);
