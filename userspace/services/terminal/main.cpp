@@ -1,6 +1,6 @@
 #include "../build_version.hpp"
 #include "line.hpp"
-#include "clients.hpp"
+#include "../owner_table.hpp"
 #include "pty.hpp"
 #include "screen.hpp"
 #include "cursor.hpp"
@@ -102,9 +102,11 @@ struct Console {
         tunix_terminal_response_page* response = nullptr;
         uint32_t seen = 0;
         uint64_t read_token = 0, read_deadline = 0;
+        Direct *next{}, *previous{}, *hash_next{};
     };
 
-    terminal_service::Clients<Direct> clients;
+    tunix::service::OwnerTable<Direct, tunix::service::MemberIdentity<Direct, &Direct::identity>>
+        clients;
 
     long attach(const tunix_terminal_message& message) {
         if (!message.token || message.size != sizeof(tunix_terminal_attachment))
@@ -114,12 +116,10 @@ struct Console {
         if (!addresses.control || !addresses.request || !addresses.response ||
             ((addresses.control | addresses.request | addresses.response) & 4095))
             return -TU_EINVAL;
-        for (const auto& client : clients)
-            if (client.identity == message.token)
-                return -TU_EINVAL;
-        if (auto* available = clients.vacant()) {
+        if (clients.find(message.token))
+            return -TU_EINVAL;
+        if (auto* available = clients.create(message.token)) {
             auto& client = *available;
-            client.identity = message.token;
             client.control =
                 reinterpret_cast<const tunix_terminal_control_page*>(addresses.control);
             client.request =
@@ -133,8 +133,6 @@ struct Console {
     bool direct_work(bool& progress) {
         progress = false;
         for (auto& client : clients) {
-            if (!client.identity)
-                continue;
             if (client.read_token && now() >= client.read_deadline) {
                 // An exposed delivery has an uncertain outcome. Releasing its
                 // credit consumes the snapshot, never replaying it to another reader.
@@ -348,8 +346,6 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
         m.token = selected->cursor_retry;
     for (auto& console : consoles) {
         for (auto& client : console.clients) {
-            if (!client.identity)
-                continue;
             if (client.read_token && client.read_deadline < m.token)
                 m.token = client.read_deadline;
             if (!__atomic_load_n(&client.control->open, __ATOMIC_ACQUIRE))
@@ -373,8 +369,7 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
     const long fetched = tunix_terminal_service(next, &m);
     for (auto& console : consoles)
         for (auto& client : console.clients)
-            if (client.identity)
-                __atomic_store_n(&client.response->owner_armed, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&client.response->owner_armed, 0u, __ATOMIC_RELEASE);
     if (input_link.open())
         __atomic_store_n(&input_link.consumer->owner_armed, 0u, __ATOMIC_RELEASE);
     return fetched;
@@ -455,12 +450,10 @@ int run(int argc, char** argv) {
             m.result = console.attach(m);
             break;
         case TU_TERMINAL_DETACH:
-            for (auto& client : console.clients)
-                if (client.identity == m.token) {
-                    terminal.detach(client.identity);
-                    client = {};
-                    break;
-                }
+            if (auto* client = console.clients.find(m.token)) {
+                terminal.detach(client->identity);
+                console.clients.remove(*client);
+            }
             break;
         case TU_TERMINAL_DIRECT_POLL:
             break;

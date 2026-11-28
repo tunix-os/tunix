@@ -1467,7 +1467,7 @@ test: test-terminal-transactions
 test-terminal-transactions: $(BUILD_DIR)/tests/terminal_transactions_test $(BUILD_DIR)/userspace/services/terminal/transactions.o
 	$(BUILD_DIR)/tests/terminal_transactions_test
 
-$(BUILD_DIR)/tests/terminal_transactions_test: tests/terminal_transactions_test.cpp userspace/services/terminal/transactions.cpp userspace/services/terminal/transactions.hpp userspace/services/terminal/discipline.cpp userspace/services/terminal/discipline.hpp
+$(BUILD_DIR)/tests/terminal_transactions_test: tests/terminal_transactions_test.cpp userspace/services/terminal/transactions.cpp userspace/services/terminal/transactions.hpp userspace/services/terminal/discipline.cpp userspace/services/terminal/discipline.hpp userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -2177,7 +2177,7 @@ test-network-udp-tsan:
 test: test-network-udp-server
 test-network-udp-server: $(BUILD_DIR)/tests/network_udp_server_test
 	$<
-$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
+$(BUILD_DIR)/tests/network_udp_server_test: tests/network_udp_server_test.cpp $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2206,7 +2206,7 @@ $(BUILD_DIR)/tests/network_tcp_connection_test: tests/network_tcp_connection_tes
 test: test-network-tcp-server
 test-network-tcp-server: $(BUILD_DIR)/tests/network_tcp_server_test
 	$<
-$(BUILD_DIR)/tests/network_tcp_server_test: tests/network_tcp_server_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
+$(BUILD_DIR)/tests/network_tcp_server_test: tests/network_tcp_server_test.cpp $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/network/socket_ids.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2696,7 +2696,7 @@ $(BUILD_DIR)/tests/network_dns_answer_test: tests/network_dns_answer_test.cpp $(
 test: test-network-dns-pending
 test-network-dns-pending: $(BUILD_DIR)/tests/network_dns_pending_test
 	$<
-$(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+$(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2704,7 +2704,7 @@ $(BUILD_DIR)/tests/network_dns_pending_test: tests/network_dns_pending_test.cpp 
 test: test-network-dns-sockets
 test-network-dns-sockets: $(BUILD_DIR)/tests/network_dns_socket_test
 	$<
-$(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+$(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2712,7 +2712,7 @@ $(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp te
 test: test-network-dns-owner
 test-network-dns-owner: $(BUILD_DIR)/tests/network_dns_owner_test
 	$<
-$(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+$(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2725,7 +2725,7 @@ test-lto-toolchain:
 test: test-network-dns-service
 test-network-dns-service: $(BUILD_DIR)/tests/network_dns_service_test
 	$<
-$(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp)
+$(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -pthread -o "$@"
 
@@ -2793,7 +2793,7 @@ test: test-network-ipv6-sockets
 test-network-ipv6-sockets: $(BUILD_DIR)/tests/network_ipv6_socket_test
 	$<
 
-$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp
+$(BUILD_DIR)/tests/network_ipv6_socket_test: tests/network_ipv6_socket_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp $(wildcard userspace/services/network/tcp/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) userspace/services/network/ip_address.hpp include/tunix/network_socket.hpp userspace/services/network/socket_table.hpp userspace/services/owner_table.hpp
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie $< -pthread -o $@
 

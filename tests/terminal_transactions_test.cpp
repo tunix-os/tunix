@@ -1,4 +1,5 @@
 #include "../userspace/services/terminal/transactions.hpp"
+#include "../userspace/services/owner_table.hpp"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +10,37 @@ static void feed(Transactions& state, const char* bytes) {
         assert(state.input(*bytes++).result == Result::accepted);
 }
 
+static void client_growth() {
+    struct Client {
+        uint64_t identity{};
+        Client *next{}, *previous{}, *hash_next{};
+    };
+    tunix::service::OwnerTable<Client, tunix::service::MemberIdentity<Client, &Client::identity>>
+        clients;
+    constexpr unsigned count = 3072;
+    const auto* oldest = clients.create(1);
+    assert(oldest);
+    for (unsigned i = 2; i <= count; ++i)
+        assert(clients.create(i));
+    assert(clients.find(1) == oldest);
+    for (unsigned i = 2; i <= count; i += 2) {
+        auto* retired = clients.find(i);
+        assert(retired);
+        clients.remove(*retired);
+        assert(!clients.find(i));
+    }
+    unsigned live = 0;
+    for (const auto& client : clients) {
+        assert(client.identity % 2);
+        ++live;
+    }
+    assert(live == count / 2);
+    while (auto* client = clients.first())
+        clients.remove(*client);
+}
+
 int main() {
+    client_growth();
     Transactions state;
     assert(state.begin_read(0, 20).status == Transactions::Status::invalid);
     assert(state.begin_read(1, 20).status == Transactions::Status::pending);
