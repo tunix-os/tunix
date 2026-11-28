@@ -59,7 +59,7 @@ inline int with_leases(const Configuration& base, const autoconf::dhcp4::Lease* 
         };
         if (!route(lease.address & internet::prefix_mask(lease.prefix), lease.prefix, 0, 0))
             return ENOMEM;
-        for (unsigned r = 0; r < lease.route_count; ++r) {
+        for (size_t r = 0; r < lease.routes.size(); ++r) {
             const auto& v = lease.routes[r];
             if (!route(v.network, v.prefix, v.gateway, 1024 + r))
                 return ENOMEM;

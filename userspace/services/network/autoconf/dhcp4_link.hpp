@@ -73,7 +73,7 @@ inline Decode receive_reply(const internet::Ethernet& ethernet, const internet::
     // A unicast IPv4 reply must also be directed to the client at L2.
     if (ip.destination != broadcast_ip && !(ethernet.destination == identity.mac))
         return Decode::unrelated;
-    reply = checked;
+    reply = static_cast<Reply&&>(checked);
     return Decode::okay;
 }
 }

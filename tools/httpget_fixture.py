@@ -167,19 +167,23 @@ def exercise(qmp, serial, port, profile=False, storage=False, storage_large=0, s
     if lease_peer:
         first = wait_dhcp('bound', '10.0.2.15/24')
         assert 'mtu 1400' in first and 'dns 10.0.2.2' in first, first
+        routes = command('ip route show')
+        for i in range(24):
+            assert f'203.0.113.{i}/32 via 10.0.2.2 dev en525400123456' in routes, routes
         command('resolve -4 lease.test', '10.0.2.2')
         # The peer keeps the SYN unanswered. Lease expiry must wake connect
         # with EADDRNOTAVAIL while the application's descriptor is still open.
         command('httpget --timeout 45 -o /home/unreachable http://10.0.2.2/test', 'errno=99')
         result = command('ip addr show')
         assert '127.0.0.1/8 dev lo' in result and '10.0.2.15' not in result, result
-        assert '0.0.0.0/0' not in command('ip route show')
+        routes = command('ip route show')
+        assert '0.0.0.0/0' not in routes and '203.0.113.' not in routes, routes
         assert lease_peer.error is None, lease_peer.error
         events = lease_peer.events
         assert events.count('probe') == 3 and events.count('announcement') == 2, events
         for expected in ('discover', 'request', 'dns', 'syn', 'renew', 'rebind'):
             assert expected in events, events
-        print('PASS: DHCP short lease, learned DNS, renew/rebind and bound TCP expiry', flush=True)
+        print('PASS: DHCP short lease, 24 classless routes, learned DNS, renew/rebind and TCP expiry', flush=True)
         return
     if dhcp:
         command('ifquery en525400123456', 'inet dhcp')

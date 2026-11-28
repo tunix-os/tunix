@@ -22,9 +22,12 @@ client MAC and must check the ingress attachment and UDP/IP framing. The decoder
 checks echoed client identity, option lengths and END markers. It accepts up
 to 1472 payload bytes and concatenates recognized options across the main
 options, overloaded boot-file and overloaded server-name fields in that order.
-Each reply can carry up to eight routers, eight DNS servers and eight classless
-routes. Classless routes take precedence over the legacy Router option. The
-caller checks the reply against the selected server and admits any routes.
+Router and classless route lists grow with the validated option bytes.
+Classless routes take precedence over the legacy Router option. An accepted
+lease retains its route order in an immutable vector shared across owner
+handoffs. The DNS list still uses the eight-entry resolver and observation
+envelope. The caller checks the reply against the selected server and admits
+the routes.
 
 `dhcp4_lease.hpp` checks a matched ACK against the requested address and a
 contiguous subnet mask. Initial ACKs must carry the requested address. Renewals
@@ -79,7 +82,8 @@ and deadline handling. `test-network-dhcp4-live` and its UEFI variant run
 acquisition, renewal, release, reacquisition and hostname downloads through QEMU
 NAT. `test-network-dhcp4-expiry` uses a separate Ethernet peer with a short lease
 and withheld ACKs. It checks learned DNS, renewal and rebinding frames,
-withdrawal of the learned route and failure of an in-flight TCP connect.
+publication and withdrawal of 24 classless routes and failure of an in-flight
+TCP connect.
 The BIOS/AMD and UEFI/Intel NAT runs on Ryzen KVM verified the DHCP exchanges
 in packet captures and an 8 MiB hostname download on ext2. The UEFI run used
 full kernel and userspace LTO. The short-lease fixture verified EADDRNOTAVAIL

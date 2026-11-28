@@ -91,17 +91,27 @@ int main() {
     leases[0].address = 0x0a000003;
     leases[0].prefix = 24;
     leases[0].mtu = 1400;
-    leases[0].routes[0].gateway = 0x0a000002;
-    leases[0].route_count = 1;
+    configuration::Buffer<autoconf::dhcp4::Route> lease_routes;
+    assert(lease_routes.append({0, 0x0a000002, 0}));
+    assert(leases[0].routes.replace(static_cast<decltype(lease_routes)&&>(lease_routes)));
     assert(!management::with_leases(base, leases, 1, result));
     assert(result.records.count == base.records.count + 2 && result.primary(0).address == address.address);
     assert(result.routes.select(1, 0xc0000201, leases[0].address, selected) &&
            selected.source == leases[0].address && selected.next_hop == 0x0a000002 &&
            selected.mtu == 1400);
     assert(result.records[base.records.count].flags == TUNIX_NET_LEARNED);
-    leases[0].routes[0].gateway = 0x0b000001;
+    assert(lease_routes.append({0, 0x0a000002, 0}));
+    for (unsigned i = 0; i < 24; ++i)
+        assert(lease_routes.append({0xcb007100 + i, 0x0a000002, 32}));
+    assert(leases[0].routes.replace(static_cast<decltype(lease_routes)&&>(lease_routes)));
+    assert(!management::with_leases(base, leases, 1, result));
+    assert(result.records.count == base.records.count + 26 &&
+           result.routes.select(1, 0xcb007117, leases[0].address, selected) &&
+           selected.next_hop == 0x0a000002);
+    assert(lease_routes.append({0, 0x0b000001, 0}));
+    assert(leases[0].routes.replace(static_cast<decltype(lease_routes)&&>(lease_routes)));
     assert(management::with_leases(base, leases, 1, result) == EINVAL);
-    assert(result.records.count == base.records.count + 2);
+    assert(result.records.count == base.records.count + 26);
     leases[0] = {};
     assert(!management::with_leases(base, leases, 1, result) && result.records.count == base.records.count);
     assert(result.routes.select(1, 0x0a000002, 0, selected) && selected.source == address.address);

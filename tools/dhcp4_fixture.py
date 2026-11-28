@@ -59,6 +59,11 @@ class Peer:
         for tag, address in ((54, PEER), (1, 0xffffff00), (3, PEER), (6, PEER),
                              (51, 42), (58, 16), (59, 28)):
             tlv += bytes([tag, 4]) + struct.pack('!I', address)
+        routes = bytes([0]) + struct.pack('!I', PEER)
+        routes += b''.join(struct.pack('!BII', 32, 0xcb007100 + i, PEER) for i in range(24))
+        # Split inside a route record to exercise concatenation as well as growth.
+        for part in (routes[:110], routes[110:]):
+            tlv += bytes([121, len(part)]) + part
         tlv += bytes([26, 2, 5, 120, 255])  # 1400-byte MTU.
         return datagram(BROADCAST, 0xffffffff, 67, 68, bytes(header) + tlv)
 

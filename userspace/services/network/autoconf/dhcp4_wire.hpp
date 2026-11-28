@@ -1,6 +1,7 @@
 #pragma once
 #include "../internet/routes.hpp"
 #include "../internet/wire.hpp"
+#include "../configuration/buffer.hpp"
 
 namespace network::autoconf::dhcp4 {
 using internet::Bytes;
@@ -15,7 +16,7 @@ inline constexpr uint16_t client_port = 68, server_port = 67;
 inline constexpr size_t bootp_size = 236, options_offset = bootp_size + 4;
 inline constexpr size_t client_size = 300, maximum_reply_size = 1472;
 inline constexpr uint32_t cookie = 0x63825363;
-inline constexpr unsigned address_limit = 8, route_limit = 8;
+inline constexpr unsigned dns_limit = 8;
 
 enum class Message : uint8_t { discover = 1, offer, request, decline, ack, nak, release };
 enum class Exchange { discover, select, renew, rebind, decline, release };
@@ -51,9 +52,10 @@ struct Reply {
     uint32_t lifetime{}, t1{}, t2{}; ///< Seconds. Zero T1/T2 use the defaults.
     uint16_t mtu{};                 ///< Zero means no MTU option.
     bool has_mask{}, classless{};
-    unsigned router_count{}, dns_count{}, route_count{};
-    uint32_t routers[address_limit]{}, dns[address_limit]{};
-    Route routes[route_limit]{};
+    unsigned dns_count{};
+    uint32_t dns[dns_limit]{};
+    configuration::Buffer<uint32_t> routers;
+    configuration::Buffer<Route> routes;
 };
 
 /** Encode one fixed-size BOOTREQUEST with a stable Ethernet client identifier.
@@ -156,8 +158,22 @@ struct Options {
     Option<4> server, mask, lifetime, t1, t2;
     Option<2> mtu;
     Option<255> client_id;
-    Option<4 * address_limit> routers, dns;
-    Option<9 * route_limit> routes;
+    Option<4 * dns_limit> dns;
+    struct Variable {
+        configuration::Buffer<uint8_t> bytes;
+
+        Decode append(Bytes part) {
+            if (!part.size)
+                return Decode::malformed;
+            if (part.size > SIZE_MAX - bytes.count || !bytes.reserve(bytes.count + part.size))
+                return Decode::capacity;
+            memcpy(bytes.entries + bytes.count, part.data, part.size);
+            bytes.count += part.size;
+            return Decode::okay;
+        }
+
+        Bytes span() const { return {bytes.entries, bytes.count}; }
+    } routers, routes;
     unsigned overload{};
 
     Decode option(unsigned code, Bytes value, bool main) {
@@ -203,18 +219,15 @@ struct Options {
     }
 };
 
-inline Decode addresses(Bytes bytes, uint32_t* out, unsigned& count) {
+template <class Add> inline Decode addresses(Bytes bytes, Add add) {
     if (bytes.size % 4)
         return Decode::malformed;
     for (size_t at = 0; at < bytes.size; at += 4) {
         const auto address = read32(bytes.data + at);
         if (!physical_unicast(address))
             return Decode::malformed;
-        unsigned index = 0;
-        while (index < count && out[index] != address)
-            ++index;
-        if (index == count)
-            out[count++] = address;
+        if (!add(address))
+            return Decode::capacity;
     }
     return Decode::okay;
 }
@@ -225,8 +238,6 @@ inline Decode classless_routes(Bytes bytes, Reply& out) {
         const unsigned octets = (prefix + 7) / 8;
         if (prefix > 32 || octets + 4 > bytes.size - at)
             return Decode::malformed;
-        if (out.route_count == route_limit)
-            return Decode::capacity;
         uint32_t network = 0;
         for (unsigned i = 0; i < octets; ++i)
             network |= uint32_t(bytes.data[at++]) << (24 - 8 * i);
@@ -234,14 +245,15 @@ inline Decode classless_routes(Bytes bytes, Reply& out) {
         at += 4;
         if (gateway && !physical_unicast(gateway))
             return Decode::malformed;
-        out.routes[out.route_count++] = {network & internet::prefix_mask(prefix), gateway, prefix};
+        if (!out.routes.append({network & internet::prefix_mask(prefix), gateway, prefix}))
+            return Decode::capacity;
     }
     return Decode::okay;
 }
 }
 
 /** Parse a correlated BOOTREPLY atomically. Unknown options are framing-checked
- * and skipped. A larger supported option set requires explicit capacity review. */
+ * and skipped. Router and classless route storage follows the option bytes. */
 inline Decode decode_reply(Bytes packet, const Identity& expected, Reply& output) {
     if (!packet.data || packet.size <= options_offset)
         return Decode::malformed;
@@ -291,18 +303,28 @@ inline Decode decode_reply(Bytes packet, const Identity& expected, Reply& output
     reply.mtu = read16(options.mtu.data);
     if (options.mtu.present && reply.mtu < 68)
         return Decode::malformed;
-    reply.classless = options.routes.present;
-    status = detail::addresses({options.dns.data, options.dns.size}, reply.dns, reply.dns_count);
+    reply.classless = options.routes.bytes.count != 0;
+    status = detail::addresses({options.dns.data, options.dns.size}, [&](uint32_t address) {
+        for (unsigned i = 0; i < reply.dns_count; ++i)
+            if (reply.dns[i] == address)
+                return true;
+        reply.dns[reply.dns_count++] = address;
+        return true; // The validated option buffer fits this legacy DNS envelope.
+    });
     if (status != Decode::okay)
         return status;
     if (reply.classless)
-        status = detail::classless_routes({options.routes.data, options.routes.size}, reply);
+        status = detail::classless_routes(options.routes.span(), reply);
     else
-        status = detail::addresses({options.routers.data, options.routers.size}, reply.routers,
-                                   reply.router_count);
+        status = detail::addresses(options.routers.span(), [&](uint32_t address) {
+            for (auto existing : reply.routers)
+                if (existing == address)
+                    return true;
+            return reply.routers.append(address);
+        });
     if (status != Decode::okay)
         return status;
-    output = reply;
+    output = static_cast<Reply&&>(reply);
     return Decode::okay;
 }
 }

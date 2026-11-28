@@ -2392,7 +2392,7 @@ $(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace
 test: test-network-configuration
 test-network-configuration: $(BUILD_DIR)/tests/network_configuration_test
 	$<
-$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
+$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) $(wildcard userspace/services/network/configuration/*.hpp) userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2760,7 +2760,7 @@ $(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp 
 test: test-network-dhcp4
 test-network-dhcp4: $(BUILD_DIR)/tests/network_dhcp4_test
 	$<
-$(BUILD_DIR)/tests/network_dhcp4_test: tests/network_dhcp4_test.cpp $(wildcard userspace/services/network/autoconf/dhcp4_*.hpp) userspace/services/network/internet/wire.hpp userspace/services/network/internet/routes.hpp
+$(BUILD_DIR)/tests/network_dhcp4_test: tests/network_dhcp4_test.cpp $(wildcard userspace/services/network/autoconf/dhcp4_*.hpp) $(wildcard userspace/services/network/configuration/*.hpp) userspace/services/network/internet/wire.hpp userspace/services/network/internet/routes.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 

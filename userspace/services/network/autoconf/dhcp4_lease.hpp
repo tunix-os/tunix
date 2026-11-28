@@ -1,5 +1,6 @@
 #pragma once
 #include "dhcp4_wire.hpp"
+#include "../configuration/shared_array.hpp"
 
 namespace network::autoconf::dhcp4 {
 enum class LeasePhase { bound, renewing, rebinding, expired };
@@ -11,9 +12,9 @@ struct Lease {
     uint8_t prefix{};
     uint16_t mtu{};
     uint64_t renew_at{}, rebind_at{}, expires_at{}; ///< Absolute monotonic nanoseconds.
-    unsigned dns_count{}, route_count{};
-    uint32_t dns[address_limit]{};
-    Route routes[route_limit]{};
+    unsigned dns_count{};
+    uint32_t dns[dns_limit]{};
+    configuration::SharedArray<Route> routes;
 
     LeasePhase phase(uint64_t now) const {
         if (expires_at == UINT64_MAX)
@@ -37,9 +38,7 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
     if (reply.message != Message::ack || !physical_unicast(reply.server) ||
         !physical_unicast(expected_address) || !reply.lifetime || !reply.has_mask ||
         (reply.address != expected_address && !(renewal && !reply.address)) ||
-        request_sent > now || now == UINT64_MAX ||
-        reply.router_count > address_limit || reply.dns_count > address_limit ||
-        reply.route_count > route_limit)
+        request_sent > now || now == UINT64_MAX || reply.dns_count > dns_limit)
         return false;
 
     const unsigned prefix = __builtin_popcount(reply.mask);
@@ -56,16 +55,6 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
     lease.mtu = reply.mtu;
     lease.dns_count = reply.dns_count;
     memcpy(lease.dns, reply.dns, sizeof(lease.dns));
-    if (reply.classless) {
-        lease.route_count = reply.route_count;
-        memcpy(lease.routes, reply.routes, sizeof(lease.routes));
-    } else {
-        // Preserve the server's router preference order for the publisher.
-        lease.route_count = reply.router_count;
-        static_assert(address_limit <= route_limit);
-        for (unsigned i = 0; i < reply.router_count; ++i)
-            lease.routes[i].gateway = reply.routers[i];
-    }
     if (reply.lifetime == UINT32_MAX) {
         lease.renew_at = lease.rebind_at = lease.expires_at = UINT64_MAX;
     } else {
@@ -84,7 +73,24 @@ inline bool make_lease(const Reply& reply, uint32_t expected_address, bool renew
         lease.rebind_at = request_sent + rebind;
         lease.expires_at = request_sent + duration;
     }
-    output = lease;
+    configuration::Buffer<Route> routes;
+    if (reply.classless) {
+        if (!routes.reserve(reply.routes.count))
+            return false;
+        for (const auto& route : reply.routes)
+            if (!routes.append(route))
+                return false;
+    } else {
+        // Preserve the server's router preference order for the publisher.
+        if (!routes.reserve(reply.routers.count))
+            return false;
+        for (const auto gateway : reply.routers)
+            if (!routes.append({0, gateway, 0}))
+                return false;
+    }
+    if (!lease.routes.replace(static_cast<configuration::Buffer<Route>&&>(routes)))
+        return false;
+    output = static_cast<Lease&&>(lease);
     return true;
 }
 }

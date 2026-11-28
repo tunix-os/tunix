@@ -2649,8 +2649,8 @@ class Runtime {
             if (update.epoch != dhcp_epochs_[i] || !management::dhcp_enabled(configured_, i))
                 continue;
             auto* proposed = proposed_leases_.begin();
-            if (count_)
-                memcpy(proposed, leases_.begin(), count_ * sizeof(*proposed));
+            for (unsigned n = 0; n < count_; ++n)
+                proposed[n] = leases_[n];
             proposed[i] = update.lease;
             management::Configuration effective;
             int error = management::with_leases(configured_, proposed, count_, effective);
@@ -2721,8 +2721,8 @@ class Runtime {
         if (error)
             return error;
         auto* proposed = proposed_leases_.begin();
-        if (count_)
-            memcpy(proposed, leases_.begin(), count_ * sizeof(*proposed));
+        for (unsigned i = 0; i < count_; ++i)
+            proposed[i] = leases_[i];
         for (unsigned i = 0; i < count_; ++i)
             if (!management::dhcp_enabled(base, i))
                 proposed[i] = {};

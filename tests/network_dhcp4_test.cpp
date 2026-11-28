@@ -117,7 +117,7 @@ void overloaded_reply() {
     assert(reply.message == Message::ack && reply.server == server && reply.address == address);
     assert(reply.lifetime == 80 && reply.has_mask && reply.mask == 0xffffff00);
     assert(reply.dns_count == 2 && reply.dns[0] == 0xc0000235 && reply.dns[1] == 0xc6336435);
-    assert(reply.classless && !reply.router_count && reply.route_count == 2);
+    assert(reply.classless && !reply.routers.count && reply.routes.count == 2);
     assert(reply.routes[0].prefix == 0 && reply.routes[0].gateway == server);
     assert(reply.routes[1].prefix == 25 && reply.routes[1].network == 0xcb007180 &&
            !reply.routes[1].gateway);
@@ -125,7 +125,8 @@ void overloaded_reply() {
     // Removing END from either the main or overloaded field invalidates the
     // entire reply. Prefixes can end inside a header or an option body.
     for (size_t size = 0; size < packet.end; ++size) {
-        Reply untouched{Message::nak};
+        Reply untouched{};
+        untouched.message = Message::nak;
         assert(decode_reply({packet.bytes, size}, client, untouched) != Decode::okay);
         assert(untouched.message == Message::nak);
     }
@@ -134,7 +135,8 @@ void overloaded_reply() {
 }
 
 void rejected_replies() {
-    Reply reply{Message::nak};
+    Reply reply{};
+    reply.message = Message::nak;
     auto p = ack_header();
     const uint8_t end[]{255};
     p.append(end);
@@ -173,6 +175,44 @@ void rejected_replies() {
     assert(reply.message == Message::nak);
 }
 
+void wide_route_options() {
+    constexpr unsigned count = 24;
+    auto packet = ack_header();
+    uint8_t encoded[count * 9]{};
+    for (unsigned i = 0; i < count; ++i) {
+        auto* route = encoded + i * 9;
+        route[0] = 32;
+        write32(route + 1, 0xcb007100 + i);
+        write32(route + 5, server);
+    }
+    // RFC 3396 allows a route record to cross option fragment boundaries.
+    uint8_t first[109]{121, 107}, second[112]{121, sizeof(encoded) - 107};
+    memcpy(first + 2, encoded, 107);
+    memcpy(second + 2, encoded + 107, sizeof(encoded) - 107);
+    second[sizeof(second) - 1] = 255;
+    packet.append(first);
+    packet.append(second);
+    Reply reply;
+    Lease lease;
+    assert(packet.decode(reply) == Decode::okay && reply.routes.count == count);
+    assert(make_lease(reply, address, false, 0, 0, lease) && lease.routes.size() == count);
+    auto retained = lease;
+    lease = {};
+    assert(retained.routes[count - 1].network == 0xcb007100 + count - 1);
+    assert(retained.routes[count - 1].gateway == server);
+
+    packet = ack_header();
+    uint8_t routers[3 + (count + 1) * 4]{3, (count + 1) * 4};
+    for (unsigned i = 0; i < count; ++i)
+        write32(routers + 2 + i * 4, server + i);
+    write32(routers + 2 + count * 4, server);
+    routers[sizeof(routers) - 1] = 255;
+    packet.append(routers);
+    assert(packet.decode(reply) == Decode::okay && reply.routers.count == count);
+    assert(make_lease(reply, address, false, 0, 0, lease) && lease.routes.size() == count &&
+           lease.routes[count - 1].gateway == server + count - 1);
+}
+
 void leases() {
     auto packet = ack_header();
     const uint8_t options[]{3, 8, 192, 0, 2, 1, 192, 0, 2, 2, 26, 2, 5, 220, 255};
@@ -184,7 +224,7 @@ void leases() {
     Lease lease;
     assert(make_lease(reply, address, false, sent, now, lease));
     assert(lease.address == address && lease.prefix == 24 && lease.mtu == 1500);
-    assert(lease.route_count == 2 && lease.routes[0].gateway == server &&
+    assert(lease.routes.size() == 2 && lease.routes[0].gateway == server &&
            lease.routes[1].gateway == 0xc0000202);
     assert(lease.renew_at == sent + 40 * second && lease.rebind_at == sent + 70 * second &&
            lease.expires_at == sent + 80 * second);
@@ -284,7 +324,10 @@ void client_lifecycle(bool conflict) {
     link.available = false;
     owner.tick(link, start);
     assert(!link.sends);
-    Reply offer{Message::offer, address, server};
+    Reply offer{};
+    offer.message = Message::offer;
+    offer.address = address;
+    offer.server = server;
     offer.lifetime = 80;
     owner.receive(offer, peer, start, 0);
     assert(owner.state() == State::discovering);
@@ -355,6 +398,7 @@ extern "C" int tunix_network_dhcp4_test() {
     request_fields();
     overloaded_reply();
     rejected_replies();
+    wide_route_options();
     leases();
     client_lifecycle(false);
     client_lifecycle(true);
