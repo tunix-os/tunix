@@ -222,10 +222,15 @@ peer cleanup. It never closes the application FD. A subsequent operation can
 enroll a fresh binding. Local mapping retirement is not proof that an already
 published operation had no effects.
 
+Registration slots grow in stable banks. Dispatch skips empty banks using their
+live bitmaps, and unregistration finds the precise token in an identity index.
+Slots can be reused after callback retirement. Bank addresses stay valid for
+the process lifetime.
+
 Libc fork disables every inherited registration and retains its code pin until
 exec/exit: copied counts can belong to vanished threads or inherited callback
 frames. Inherited slots cannot be unregistered or reused in the child. Fresh child
-registrations work in remaining slots, with fresh identities and ordinary lifetime.
+registrations reuse eligible slots or allocate another bank under fresh identities.
 Adapters must initialize/repair their own forked private state before registering
 it again. Raw fork and CLONE_VM peers decline loaded dispatch before touching
 DSO callbacks. Raw fork does not rekey the existing loader, so fresh loading or

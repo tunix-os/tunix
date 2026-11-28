@@ -2,7 +2,10 @@
 #include "thread_internal.hpp"
 #include <tunix.h>
 #include <tunix/service_adapter.h>
+#include <tunix/internal/object_index.hpp>
 #include <dlfcn.h>
+#include <new>
+#include <stdlib.h>
 
 extern "C" bool __tunix_loader_adapter_caller();
 extern "C" void* __tunix_loader_pin(void*, const uintptr_t*, size_t);
@@ -13,18 +16,31 @@ static_assert(unsigned(tunix::dispatch::State::not_submitted) == TU_ADAPTER_NOT_
               unsigned(tunix::dispatch::State::completed) == TU_ADAPTER_COMPLETED &&
               unsigned(tunix::dispatch::State::unknown) == TU_ADAPTER_UNKNOWN);
 constexpr uint64_t active = uint64_t(1) << 31, count_mask = active - 1;
-constexpr unsigned capacity = 16;
+constexpr unsigned slots_per_bank = 64; // One scan/allocation bitmap per bank.
+struct Bank;
 struct Slot {
     // Generation and count share a single CAS admission word. Reuse cannot let
     // a delayed reader increment the count for a replacement callback table.
     uint64_t admission = 0;
     pid_t owner = 0;
-    bool occupied = false, retiring = false;
+    bool retiring = false;
     tunix_service_adapter callbacks{};
     void* pin = nullptr;
+    Bank* bank = nullptr;
+    uint64_t bit = 0;
+    tunix::internal::ObjectNode index;
 };
-Slot slots[capacity];
-uint32_t gate, generation, active_slots;
+struct Bank {
+    Bank* next = nullptr;
+    uint64_t free = UINT64_MAX; // Registry gate.
+    uint64_t live = 0;          // Atomic hints for the hot path.
+    Slot slots[slots_per_bank]{};
+};
+Bank* banks;
+Bank* last_bank;
+tunix::internal::ObjectIndex registrations;
+uint32_t gate, generation;
+size_t active_slots;
 __thread uint32_t invoking;
 
 // This guard is TLS-local, including signal reentry; the slot admission word
@@ -51,6 +67,25 @@ void unlock() {
 // dispatch without taking a possibly inherited lock or touching DSO storage.
 pid_t registry_owner;
 
+Slot* reserve_slot() {
+    for (auto* bank = banks; bank; bank = bank->next)
+        if (bank->free)
+            return &bank->slots[__builtin_ctzll(bank->free)];
+    auto* storage = malloc(sizeof(Bank));
+    if (!storage)
+        return nullptr;
+    auto* bank = new (storage) Bank;
+    for (unsigned i = 0; i < slots_per_bank; ++i) {
+        bank->slots[i].bank = bank;
+        bank->slots[i].bit = uint64_t(1) << i;
+    }
+    // A reader can retain a bank address through callbacks and across fork.
+    // Reuse emptied slots, and keep the scan links stable until exec/exit.
+    __atomic_store_n(last_bank ? &last_bank->next : &banks, bank, __ATOMIC_RELEASE);
+    last_bank = bank;
+    return &bank->slots[0];
+}
+
 int register_adapter(void* module, const tunix_service_adapter* descriptor, uint64_t* identity) {
     if (!descriptor || !identity || descriptor->version != 1 ||
         descriptor->bytes != sizeof(*descriptor) || descriptor->flags || descriptor->reserved ||
@@ -65,23 +100,23 @@ int register_adapter(void* module, const tunix_service_adapter* descriptor, uint
     if (!pin)
         return EINVAL;
     lock();
-    int error = ENOSPC;
+    int error = EOVERFLOW;
     if (generation != UINT32_MAX) {
-        for (auto& slot : slots) {
-            if (slot.occupied)
-                continue;
-            slot.occupied = true;
-            slot.owner = getpid();
-            slot.callbacks = callbacks;
-            slot.pin = pin;
+        if (auto* slot = reserve_slot()) {
+            slot->bank->free &= ~slot->bit;
+            slot->owner = getpid();
+            slot->callbacks = callbacks;
+            slot->pin = pin;
             const uint64_t id = uint64_t(++generation) << 32;
-            __atomic_store_n(&slot.admission, id | active, __ATOMIC_RELEASE);
-            __atomic_add_fetch(&active_slots, 1u, __ATOMIC_RELEASE);
-            __atomic_store_n(&registry_owner, getpid(), __ATOMIC_RELEASE);
+            registrations.insert(slot->index, id, slot);
+            __atomic_store_n(&slot->admission, id | active, __ATOMIC_RELEASE);
+            __atomic_fetch_or(&slot->bank->live, slot->bit, __ATOMIC_RELEASE);
+            __atomic_add_fetch(&active_slots, size_t(1), __ATOMIC_RELEASE);
+            __atomic_store_n(&registry_owner, slot->owner, __ATOMIC_RELEASE);
             *identity = id;
             error = 0;
-            break;
-        }
+        } else
+            error = ENOMEM;
     }
     unlock();
     if (error)
@@ -105,18 +140,15 @@ extern "C" int tunix_service_adapter_unregister(uint64_t identity) {
         __atomic_load_n(&registry_owner, __ATOMIC_ACQUIRE) != pid)
         return EINVAL;
     lock();
-    Slot* found = nullptr;
-    for (auto& slot : slots)
-        if (slot.occupied && slot.owner == pid &&
-            (__atomic_load_n(&slot.admission, __ATOMIC_RELAXED) & ~UINT64_C(0xffffffff)) == identity) {
-            found = &slot;
-            break;
-        }
+    auto* node = registrations.find(identity);
+    auto* found = node ? static_cast<Slot*>(node->object) : nullptr;
     int result = ENOENT;
-    if (found) {
+    if (found && found->owner == pid) {
         const auto old = __atomic_fetch_and(&found->admission, ~active, __ATOMIC_ACQ_REL);
-        if (old & active)
-            __atomic_sub_fetch(&active_slots, 1u, __ATOMIC_RELEASE);
+        if (old & active) {
+            __atomic_fetch_and(&found->bank->live, ~found->bit, __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&active_slots, size_t(1), __ATOMIC_RELEASE);
+        }
         result = EBUSY;
         if (!(old & count_mask) && !found->retiring) {
             found->retiring = true;
@@ -141,7 +173,8 @@ extern "C" int tunix_service_adapter_unregister(uint64_t identity) {
                 const auto pin = found->pin;
                 found->callbacks = {};
                 found->pin = nullptr;
-                found->occupied = false;
+                registrations.remove(found->index);
+                found->bank->free |= found->bit;
                 unlock();
                 if (dlclose(pin))
                     result = EIO;
@@ -165,39 +198,45 @@ Result loadable(int fd, void* output, const void* input, size_t bytes, bool writ
     thread::DeferCancellation defer;
     enter(true);
     Result result;
-    for (auto& slot : slots) {
-        auto word = __atomic_load_n(&slot.admission, __ATOMIC_ACQUIRE);
-        bool admitted = false;
-        while ((word & active) && (word & count_mask) != count_mask) {
-            if (__atomic_compare_exchange_n(&slot.admission, &word, word + 1, false,
-                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-                admitted = true;
+    for (auto* bank = __atomic_load_n(&banks, __ATOMIC_ACQUIRE); bank;
+         bank = __atomic_load_n(&bank->next, __ATOMIC_ACQUIRE)) {
+        for (auto live = __atomic_load_n(&bank->live, __ATOMIC_ACQUIRE); live; live &= live - 1) {
+            auto& slot = bank->slots[__builtin_ctzll(live)];
+            auto word = __atomic_load_n(&slot.admission, __ATOMIC_ACQUIRE);
+            bool admitted = false;
+            while ((word & active) && (word & count_mask) != count_mask) {
+                if (__atomic_compare_exchange_n(&slot.admission, &word, word + 1, false,
+                                                __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                    admitted = true;
+                    break;
+                }
+            }
+            if (!admitted)
+                continue;
+            tunix_adapter_result value{};
+            // Check after acquiring the frame pin: a signal handler could raw-fork
+            // between an earlier PID sample and admission. Fork after this point
+            // inherits an already admitted frame whose pin remains retained.
+            if (slot.owner == getpid()) {
+                if (writing && slot.callbacks.write)
+                    value = slot.callbacks.write(fd, input, bytes);
+                if (!writing && slot.callbacks.read)
+                    value = slot.callbacks.read(fd, output, bytes);
+            }
+            __atomic_fetch_sub(&slot.admission, uint64_t(1), __ATOMIC_RELEASE);
+            if (value.reserved || value.state > TU_ADAPTER_UNKNOWN ||
+                (value.state <= TU_ADAPTER_REJECTED && value.value) ||
+                (value.state == TU_ADAPTER_COMPLETED &&
+                 (value.value < -4095 || (value.value >= 0 && uint64_t(value.value) > bytes)))) {
+                result = Result::unknown();
                 break;
             }
+            result = {static_cast<State>(value.state), value.value};
+            if (result.state == State::unknown)
+                result = Result::unknown();
+            if (result.state != State::not_submitted)
+                break;
         }
-        if (!admitted)
-            continue;
-        tunix_adapter_result value{};
-        // Check after acquiring the frame pin: a signal handler could raw-fork
-        // between an earlier PID sample and admission. Fork after this point
-        // inherits an already admitted frame whose pin remains retained.
-        if (slot.owner == getpid()) {
-            if (writing && slot.callbacks.write)
-                value = slot.callbacks.write(fd, input, bytes);
-            if (!writing && slot.callbacks.read)
-                value = slot.callbacks.read(fd, output, bytes);
-        }
-        __atomic_fetch_sub(&slot.admission, uint64_t(1), __ATOMIC_RELEASE);
-        if (value.reserved || value.state > TU_ADAPTER_UNKNOWN ||
-            (value.state <= TU_ADAPTER_REJECTED && value.value) ||
-            (value.state == TU_ADAPTER_COMPLETED &&
-             (value.value < -4095 || (value.value >= 0 && uint64_t(value.value) > bytes)))) {
-            result = Result::unknown();
-            break;
-        }
-        result = {static_cast<State>(value.state), value.value};
-        if (result.state == State::unknown)
-            result = Result::unknown();
         if (result.state != State::not_submitted)
             break;
     }
@@ -214,10 +253,14 @@ extern "C" void __tunix_adapters_postfork(long result) {
     if (!result) {
         // Copied counts may refer to vanished siblings or this caller's still
         // active frame. Never infer quiescence or release inherited pins.
-        for (auto& slot : slots)
-            __atomic_fetch_and(&slot.admission, ~active, __ATOMIC_RELAXED);
+        for (auto* bank = banks; bank; bank = bank->next) {
+            auto live = __atomic_exchange_n(&bank->live, uint64_t(0), __ATOMIC_RELAXED);
+            for (; live; live &= live - 1)
+                __atomic_fetch_and(&bank->slots[__builtin_ctzll(live)].admission, ~active,
+                                   __ATOMIC_RELAXED);
+        }
         __atomic_store_n(&registry_owner, getpid(), __ATOMIC_RELEASE);
-        __atomic_store_n(&active_slots, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&active_slots, size_t(0), __ATOMIC_RELEASE);
         // Preserve invoking when fork occurred inside a callback.
     }
     unlock();

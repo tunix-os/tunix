@@ -249,6 +249,17 @@ extern "C" void loadable_adapter_tests(int stream) {
     check(fd >= 0, "adapter descriptor");
     const auto* callbacks = descriptor(fd);
     const auto old_read = callbacks->read;
+    if (stream < 0) {
+        uint64_t bulk[96]{};
+        for (auto& token : bulk)
+            check(!tunix_service_adapter_register(module, callbacks, &token) && token,
+                  "grow adapter registrations across banks");
+        for (unsigned i = 0; i < 95; ++i)
+            check(!tunix_service_adapter_unregister(bulk[i]), "retire adapter by exact identity");
+        const auto before = calls();
+        check(write(fd, "g", 1) == 1 && calls() == before + 1, "dispatch reaches a later bank");
+        check(!tunix_service_adapter_unregister(bulk[95]), "retire last adapter");
+    }
     uint64_t id = 0;
     auto invalid = *callbacks;
     invalid.retire = reinterpret_cast<int (*)()>(uintptr_t(1));
@@ -260,7 +271,8 @@ extern "C" void loadable_adapter_tests(int stream) {
     const auto finalized = events[2];
     check(!dlclose(module) && events[2] == finalized, "registration pins callback closure");
     char byte;
-    check(write(fd, "a", 1) == 1 && calls() == 1, "loaded callback reached");
+    const auto before_first = calls();
+    check(write(fd, "a", 1) == 1 && calls() == before_first + 1, "loaded callback reached");
     if (stream >= 0) {
         check(read(fd, reinterpret_cast<void*>(1), 1) == -1 && errno == EFAULT,
               "loaded checked copy cancellation");
