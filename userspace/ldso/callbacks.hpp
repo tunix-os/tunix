@@ -13,15 +13,20 @@ inline bool callbacks(const Object& object, bool finish, Callbacks& out) {
     size_t bytes = 0;
     for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
         const auto& d = object.dynamic[i];
-        if (d.tag == (finish ? 13 : 12))
+        if (d.tag == (finish ? 13 : 12)) {
+            if (d.value > UINTPTR_MAX - object.base)
+                return false;
             result.single = object.base + d.value;
-        if (d.tag == (finish ? 26 : 25))
+        }
+        if (d.tag == (finish ? 26 : 25)) {
+            if (d.value > UINTPTR_MAX - object.base)
+                return false;
             result.array = reinterpret_cast<const uintptr_t*>(object.base + d.value);
+        }
         if (d.tag == (finish ? 28 : 27))
             bytes = d.value;
     }
-    if ((result.single && !range(object, result.single, 1, 5)) || bytes > 65536 ||
-        bytes % sizeof(uintptr_t) ||
+    if ((result.single && !range(object, result.single, 1, 5)) || bytes % sizeof(uintptr_t) ||
         (bytes && (uintptr_t(result.array) % alignof(uintptr_t) ||
                    !range(object, uintptr_t(result.array), bytes))))
         return false;

@@ -1,5 +1,6 @@
 #define TUNIX_LDSO_TEST
 #include "../userspace/ldso/main.cpp"
+#include "../userspace/ldso/callbacks.hpp"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -306,6 +307,9 @@ int main() {
     assert(callbacks == 9000);
     finish_image();
     assert(callbacks == 18000);
+    tunix::loader::Callbacks runtime_calls;
+    assert(tunix::loader::callbacks(objects[0], false, runtime_calls) && runtime_calls.count == 9000);
+    assert(tunix::loader::callbacks(objects[0], true, runtime_calls) && runtime_calls.count == 9000);
 
     initialized.reset();
     indices.reset();
