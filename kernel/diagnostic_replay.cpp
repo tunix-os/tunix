@@ -8,13 +8,13 @@
 #include <kernel/pci.hpp>
 #include <kernel/iommu_platform.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::diagnostic {
 extern BootLog transcript;
 namespace {
 // Freeze a bounded copy, not the producer: later error output still reaches
 // the live transcript and fatal band. Replay never feeds its text back into it.
-char snapshot[BootLog::capacity];
 char page[2048];
 char overview[2048];
 
@@ -82,7 +82,7 @@ void hardware_overview() {
 // Sixteen body rows leave room for the header and explicit snapshot limits in
 // the twenty-row ordinary console. Wrap before the hardware's last column so
 // a following LF never creates an unintended extra row.
-size_t body(size_t offset, size_t end, char*& out) {
+size_t body(const char* snapshot, size_t offset, size_t end, char*& out) {
     unsigned rows = 0, column = 0;
     while (offset < end && rows < 16) {
         char c = snapshot[offset++];
@@ -116,11 +116,14 @@ static void run(void*) {
     BootLog::Window window;
     while (!transcript.window(window))
         thread::sleep_until(clock::now() + 1000000);
+    OwnedArray<char> snapshot;
+    const auto available = window.end - window.begin;
+    const bool allocated = !available || snapshot.allocate(available);
     size_t length = 0;
-    while (window.begin + length < window.end) {
+    while (allocated && length < available) {
         size_t copied = 0;
-        const auto result = transcript.read(window.begin + length, snapshot + length,
-                                            window.end - window.begin - length, copied);
+        const auto result = transcript.read(window.begin + length, snapshot.data + length,
+                                            available - length, copied);
         if (result != BootLog::Result::ok || !copied)
             break; // A partial capture is labeled explicitly, never silently retried.
         length += copied;
@@ -128,7 +131,7 @@ static void run(void*) {
     unsigned pages = 0;
     for (size_t offset = 0; offset < length; ++pages) {
         auto* out = page;
-        offset = body(offset, length, out);
+        offset = body(snapshot.data, offset, length, out);
     }
     if (!pages)
         pages = 1;
@@ -155,10 +158,11 @@ static void run(void*) {
             text(out, "Snapshot start="); number(out, window.begin);
             text(out, " dropped="); number(out, window.dropped_spans);
             text(out, " limited="); number(out, window.limited_spans); text(out, "\n");
-            offset = body(offset, length, out);
-            text(out, length == window.end - window.begin
+            offset = body(snapshot.data, offset, length, out);
+            text(out, length == available
                           ? "[fixed snapshot; later events are not replayed]"
-                          : "[PARTIAL snapshot; capture changed during copy]");
+                          : allocated ? "[PARTIAL snapshot; capture changed during copy]"
+                                      : "[PARTIAL snapshot; allocation failed]");
             *out = 0;
             display::write(page);
             thread::sleep_until(clock::now() + 3000000000ull);

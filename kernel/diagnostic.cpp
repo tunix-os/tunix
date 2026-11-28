@@ -4,6 +4,9 @@
 #include <kernel/display.hpp>
 #include <kernel/serial.hpp>
 #include <kernel/format.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/log_ring.hpp>
+#include <kernel/memory.hpp>
 
 namespace kernel::diagnostic {
 // Boot-owned storage remains readable in a stopped VM, including after panic.
@@ -22,6 +25,36 @@ void append_text(char*& target, const char* text, const char* end) {
 
 void capture(const char* text) {
     transcript.append(text);
+}
+
+void prepare_transcript(size_t processors) {
+    constexpr size_t minimum = TUNIX_HARDWARE_SURVEY ? 512 * 1024 : BootLog::early_capacity;
+    constexpr size_t per_cpu = 4096;
+    constexpr size_t maximum = size_t(1) << 31;
+    const size_t growth = processors <= (maximum - minimum) / per_cpu
+                              ? processors * per_cpu : maximum - minimum;
+    uint64_t requested = 0;
+    memory::ByteView setting;
+    if (!memory::boot_information().argument("diagnostic_log_buf_len", setting) ||
+        (setting.data && !logging::parse_buffer_size(setting.data, setting.size, requested)))
+        console::write("[boot] ignoring malformed diagnostic_log_buf_len\n");
+    size_t bytes = minimum;
+    while (bytes < minimum + growth)
+        bytes *= 2;
+    const auto fallback = bytes;
+    if (requested > bytes)
+        bytes = requested;
+    auto* backing = static_cast<char*>(memory::allocate(bytes));
+    if (!backing && bytes != fallback) {
+        bytes = fallback;
+        backing = static_cast<char*>(memory::allocate(bytes));
+    }
+    if (!backing || !transcript.grow(backing, bytes)) {
+        memory::deallocate(backing);
+        console::write("[boot] diagnostic transcript using bootstrap storage\n");
+        return;
+    }
+    console::printf("[boot] diagnostic transcript capacity-bytes=%u\n", uint64_t(bytes));
 }
 
 #if TUNIX_HARDWARE_SURVEY

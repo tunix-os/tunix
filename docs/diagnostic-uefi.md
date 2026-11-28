@@ -41,8 +41,14 @@ SMP, ACPI, PCI, IOMMU admission and userspace startup. The transcript begins wit
 a Git build label and compilation time. These are diagnostic labels, not an
 authenticated source manifest; retain the actual image hash with captures.
 
-A boot-owned 64-KiB circular transcript captures plain kernel and terminal text,
-including messages emitted before the display exists. Capture allocates nothing,
+A boot-owned circular transcript captures plain kernel and terminal text,
+including messages emitted before the display exists. It starts with 64 KiB
+of bootstrap storage and expands before SMP according to discovered CPUs.
+`DIAGNOSTIC_LOG_BUF_LEN=4M` sets a larger floor in diagnostic and survey images
+through the `diagnostic_log_buf_len` boot argument. The request rounds up to a
+power of two, up to 2 GiB. Allocation failure retries with the automatic size
+before falling back to the bootstrap window.
+Capture allocates nothing,
 uses no GS/clock state and never waits on an interrupted writer. It keeps at most
 4,096 bytes per write. Window metadata reports overwritten bytes, dropped spans
 on contention, and writes reaching that limit; the last category includes a

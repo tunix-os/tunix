@@ -1,8 +1,12 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #ifndef TUNIX_DIAGNOSTIC_BOOT
 #define TUNIX_DIAGNOSTIC_BOOT 0
+#endif
+#ifndef TUNIX_HARDWARE_SURVEY
+#define TUNIX_HARDWARE_SURVEY 0
 #endif
 
 namespace kernel::diagnostic {
@@ -14,6 +18,7 @@ inline void replay() {}
 
 #if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
 void begin();
+void prepare_transcript(size_t processors);
 void display_ready();
 #if TUNIX_HARDWARE_SURVEY
 /// Publish one immutable BSP summary for the fatal display and sealed transcript.
@@ -30,6 +35,7 @@ const char* last_phase();
 const char* fatal_message();
 #else
 inline void begin() {}
+inline void prepare_transcript(size_t) {}
 inline void display_ready() {}
 inline void checkpoint(const char*) {}
 inline void capture(const char*) {}

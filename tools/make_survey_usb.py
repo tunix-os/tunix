@@ -119,6 +119,7 @@ def initramfs(work, linux, busybox):
 
 def make_esp(work, args, initrd, partuuid):
     config = work / 'grub.cfg'
+    log_arg = f' diagnostic_log_buf_len={args.diagnostic_log_buf_len}' if args.diagnostic_log_buf_len else ''
     config.write_text(f'''
 set default=0
 set timeout=8
@@ -134,7 +135,7 @@ menuentry "Tunix native survey" {{
     insmod all_video
     set gfxpayload=1920x1080x32,1280x720x32,800x600x32,auto
     echo "Tunix survey loading the kernel"
-    multiboot2 ($survey)/survey/tunix.elf root=PARTUUID={partuuid}
+    multiboot2 ($survey)/survey/tunix.elf root=PARTUUID={partuuid}{log_arg}
 }}
 '''.lstrip())
     loader = work / 'BOOTX64.EFI'
@@ -205,9 +206,12 @@ def main():
     parser.add_argument('--busybox', type=Path, default=Path('/bin/busybox'))
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--results-mib', default=256, type=int)
+    parser.add_argument('--diagnostic-log-buf-len', help='diagnostic transcript size with optional K/M/G')
     args = parser.parse_args()
     if args.results_mib < 32:
         parser.error('results partition must be at least 32 MiB')
+    if args.diagnostic_log_buf_len and not re.fullmatch(r'[0-9]+[KkMmGg]?', args.diagnostic_log_buf_len):
+        parser.error('invalid diagnostic transcript size')
     if args.output.resolve() in {p.resolve() for p in (args.linux, args.tunix, args.busybox)}:
         parser.error('output must differ from the input files')
     args.output.parent.mkdir(parents=True, exist_ok=True)

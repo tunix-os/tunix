@@ -1,6 +1,7 @@
 #include <kernel/diagnostic_log.hpp>
 #include <kernel/diagnostic.hpp>
 #include <kernel/console.hpp>
+#include <kernel/memory.hpp>
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -28,6 +29,17 @@ std::string read_all(BootLog& log, BootLog::Window window) {
 // must not acquire console records, touch GS, allocate, or require a clock.
 namespace kernel::console {
 void write(const char* text, Color) { diagnostic::capture(text); }
+void printf(const char*, ...) {}
+}
+namespace kernel::memory {
+const BootInfo& boot_information() {
+    static BootInfo boot;
+    return boot;
+}
+bool BootInfo::argument(const char*, ByteView& out) const {
+    out = {};
+    return true;
+}
 }
 namespace kernel::display {
 void write(const char* text, console::Color) { screen += text; }
@@ -51,7 +63,7 @@ int main() {
         log.append(text.c_str());
     }
     assert(log.window(window));
-    assert(window.begin == reference.size() - BootLog::capacity);
+    assert(window.begin == reference.size() - BootLog::early_capacity);
     assert(read_all(log, window) == reference.substr(window.begin));
     char bytes[BootLog::max_read];
     size_t copied = 42;
@@ -59,6 +71,13 @@ int main() {
     assert(log.read(window.end + 1, bytes, sizeof(bytes), copied) ==
            BootLog::Result::overwritten);
     assert(log.read(window.end, bytes, sizeof(bytes), copied) == BootLog::Result::ok && !copied);
+
+    const auto retained = window.begin;
+    std::string expanded(BootLog::early_capacity * 2, '\0');
+    assert(log.grow(expanded.data(), expanded.size()));
+    assert(log.window(window) && window.begin == retained &&
+           read_all(log, window) == reference.substr(retained));
+    assert(log.read(0, bytes, sizeof(bytes), copied) == BootLog::Result::overwritten);
 
     // A malformed/unusually long write cannot consume unbounded capture time.
     const auto old_end = window.end;

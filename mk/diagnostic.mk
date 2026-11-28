@@ -28,13 +28,13 @@ test-diagnostic-uefi: diagnostic-uefi check-qemu
 test: test-diagnostic-log
 test-diagnostic-log: $(BUILD_DIR)/tests/diagnostic_log_test
 	$<
-$(BUILD_DIR)/tests/diagnostic_log_test: tests/diagnostic_log_test.cpp kernel/diagnostic.cpp \
-  kernel/include/kernel/diagnostic_log.hpp kernel/include/kernel/diagnostic.hpp
+$(BUILD_DIR)/tests/diagnostic_log_test: tests/diagnostic_log_test.cpp tests/hardware_heap.cpp kernel/diagnostic.cpp \
+  kernel/include/kernel/diagnostic_log.hpp kernel/include/kernel/diagnostic.hpp kernel/include/kernel/log_ring.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Iinclude -Ikernel/include \
 	  -DTUNIX_DIAGNOSTIC_BOOT=1 -DTUNIX_DIAGNOSTIC_BUILD='"host-test"' \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/diagnostic_log_test.cpp kernel/diagnostic.cpp -pthread -o "$@"
+	  tests/diagnostic_log_test.cpp tests/hardware_heap.cpp kernel/diagnostic.cpp -pthread -o "$@"
 
 .PHONY: test-diagnostic-screen test-diagnostic-fatal-screen test-diagnostic-overview
 test-diagnostic-screen test-diagnostic-fatal-screen test-diagnostic-overview: diagnostic-uefi check-qemu
@@ -120,7 +120,8 @@ SURVEY_PROFILE = HARDWARE_SURVEY=1 DIAGNOSTIC_BOOT=0 \
 hardware-survey-usb:
 	+$(MAKE) kernel check-gpr BUILD_DIR="$(SURVEY_BUILD_DIR)" $(SURVEY_PROFILE)
 	$(PYTHON) tools/make_survey_usb.py --linux "$(SURVEY_LINUX_KERNEL)" --grub-dir "$(GRUB_EFI_DIR)" \
-	  --tunix "$(SURVEY_BUILD_DIR)/kernel/tunix.elf" --results-mib "$(SURVEY_RESULTS_MIB)" --output "$(SURVEY_IMAGE)"
+	  --tunix "$(SURVEY_BUILD_DIR)/kernel/tunix.elf" --results-mib "$(SURVEY_RESULTS_MIB)" \
+	  --output "$(SURVEY_IMAGE)" $(DIAGNOSTIC_LOG_FLAG)
 
 .PHONY: test-hardware-survey-usb
 test-hardware-survey-usb: hardware-survey-usb check-qemu

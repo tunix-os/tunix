@@ -9,12 +9,11 @@ namespace kernel::diagnostic {
 // try once, and copy small spans so report rendering cannot monopolize capture.
 class BootLog {
 public:
-#if TUNIX_HARDWARE_SURVEY
-    // The live survey retains verbose discovery across an entire platform.
-    static constexpr size_t capacity = 512 * 1024;
-#else
-    static constexpr size_t capacity = 64 * 1024;
-#endif
+    BootLog() = default;
+    BootLog(const BootLog&) = delete;
+    BootLog& operator=(const BootLog&) = delete;
+
+    static constexpr size_t early_capacity = 64 * 1024;
     static constexpr size_t max_append = 4096;
     static constexpr size_t max_read = 512;
 
@@ -22,6 +21,26 @@ public:
         uint64_t begin, end, dropped_spans, limited_spans;
     };
     enum class Result { ok, busy, overwritten };
+
+    /// BSP only before AP startup. Backing must outlive the transcript.
+    /// Preserve absolute offsets and the first retained byte after growth.
+    bool grow(char* backing, size_t bytes) {
+        if (!backing || bytes <= capacity_ || (bytes & (bytes - 1)) ||
+            __atomic_exchange_n(&busy_, true, __ATOMIC_ACQUIRE))
+            return false;
+        if (__atomic_load_n(&sealed_, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&busy_, false, __ATOMIC_RELEASE);
+            return false;
+        }
+        const auto first = begin();
+        for (auto at = first; at < end_; ++at)
+            backing[at & (bytes - 1)] = data_[at & (capacity_ - 1)];
+        retained_ = first;
+        data_ = backing;
+        capacity_ = bytes;
+        __atomic_store_n(&busy_, false, __ATOMIC_RELEASE);
+        return true;
+    }
 
     void append(const char* text) {
         if (__atomic_exchange_n(&busy_, true, __ATOMIC_ACQUIRE)) {
@@ -34,7 +53,7 @@ public:
         }
         size_t length = 0;
         while (length < max_append && text[length]) {
-            data_[end_++ % capacity] = text[length++];
+            data_[end_++ & (capacity_ - 1)] = text[length++];
         }
         // Reaching the bound is reported even if the string ends exactly here.
         // Do not read a further byte just to distinguish that special case.
@@ -66,14 +85,20 @@ public:
         if (limit > max_read)
             limit = max_read;
         while (copied < limit && offset < end_)
-            output[copied++] = data_[offset++ % capacity];
+            output[copied++] = data_[offset++ & (capacity_ - 1)];
         __atomic_store_n(&busy_, false, __ATOMIC_RELEASE);
         return Result::ok;
     }
 
 private:
-    uint64_t begin() const { return end_ > capacity ? end_ - capacity : 0; }
-    char data_[capacity]{};
+    uint64_t begin() const {
+        const auto wrapped = end_ > capacity_ ? end_ - capacity_ : 0;
+        return wrapped > retained_ ? wrapped : retained_;
+    }
+    char early_[early_capacity]{};
+    char* data_ = early_;
+    size_t capacity_ = early_capacity;
+    uint64_t retained_ = 0;
     uint64_t end_ = 0, dropped_ = 0, limited_ = 0;
     bool busy_ = false, sealed_ = false;
 };

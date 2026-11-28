@@ -165,6 +165,7 @@ extern "C" [[noreturn]] void kernel_main(uint32_t magic, uintptr_t boot_info) {
                 kernel::console::write("irq: stage 1 initialization failed\n",
                                        kernel::console::Color::light_red);
             } else {
+                kernel::diagnostic::prepare_transcript(kernel::acpi::platform().processor_count);
                 KLOG(info, "irq", "ACPI, CPU-local state and deferred-work foundations ready");
                 kernel::diagnostic::checkpoint("09 APIC and IRQ routing");
                 if (!kernel::apic::prepare())

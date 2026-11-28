@@ -21,10 +21,15 @@ def main():
     parser.add_argument("--grub-dir", type=Path, default=Path("/usr/lib/grub/i386-pc"))
     parser.add_argument("--grub-mkimage", default="grub-mkimage")
     parser.add_argument("--log-buf-len", help="kernel log storage in bytes, optionally with K/M/G suffix")
+    parser.add_argument("--diagnostic-log-buf-len", help="diagnostic transcript size with optional K/M/G")
     args = parser.parse_args()
     if args.log_buf_len and not re.fullmatch(r"[0-9]+[KkMmGg]?", args.log_buf_len):
         parser.error("invalid log buffer size")
     boot_args = f" log_buf_len={args.log_buf_len}" if args.log_buf_len else ""
+    if args.diagnostic_log_buf_len:
+        if not re.fullmatch(r"[0-9]+[KkMmGg]?", args.diagnostic_log_buf_len):
+            parser.error("invalid diagnostic transcript size")
+        boot_args += f" diagnostic_log_buf_len={args.diagnostic_log_buf_len}"
 
     # Size the fixed-sector blocklist from the ELF bytes before invoking GRUB.
     # No filesystem metadata or host block-device operations are involved.

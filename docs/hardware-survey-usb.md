@@ -31,10 +31,12 @@ the same partition UUID.
   topology, the memory map and the boot log. The PCI and IOMMU evidence
   reflects the running Linux kernel's setup.
 - **Tunix** shows numbered boot checkpoints and the fatal band using the
-  framebuffer. It records the bounded early console transcript, native
+  framebuffer. It records the early console transcript, native
   hardware queries, the kernel log and qualified CPL3 wait flags. The
   transcript shows ECAM windows, copied IVRS records, strict endpoint-scope
-  resolution and actual DMA/IRQ remapping status. The signed survey init
+  resolution and actual DMA/IRQ remapping status. The transcript expands
+  from early storage before AP startup. Set `DIAGNOSTIC_LOG_BUF_LEN=4M`
+  when building an image for longer retention. The signed survey init
   checks the same marker through the unmounted partition before fsck.
   It writes only after the normal xHCI and ext2 paths admit the results
   device. The approved virtual handoff qualifies storage in QEMU. Physical
