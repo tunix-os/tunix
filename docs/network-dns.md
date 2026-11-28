@@ -122,11 +122,15 @@ Conflicting CNAME targets, cycles, CNAME/data coexistence and NXDOMAIN/data
 contradictions fail without publishing partial results. DNSSEC metadata is ignored,
 not authenticated. Unsynthesized DNAME is unsupported rather than cached as NODATA.
 
-Private `SelectionPolicy` bounds are eight aliases, 32 unique addresses and eight
-PTR targets; duplicate data contributes the minimum TTL without consuming another
-result slot. Explicit CNAME queries return their direct target. Exceeding a bound
-returns capacity, never a silently truncated address list. These parameters are
-not public ABI array limits or live controls yet.
+The selector allocates address storage as records arrive. Small sets stay inline
+and larger sets share immutable backing across cache and pending results.
+`SelectionPolicy` can request a smaller address budget. Duplicates contribute
+to the minimum TTL and occupy one result slot. Alias traversal and PTR targets
+have separate eight-entry defaults. Explicit CNAME queries return their direct
+target. Exceeding a selected bound reports capacity.
+
+The public v1 service still sets a maximum of 32 addresses per family because
+its result layouts have fixed arrays.
 
 NOERROR/no-data and NXDOMAIN are distinct. Negative cache lifetime requires an
 authority SOA enclosing the final canonical name; the closest applicable zone
@@ -162,9 +166,10 @@ TTL caps and bounded global reclamation steps. Defaults are 256 entries, 4 MiB,
 86400/900 seconds and 16 reclaim probes; entry count is clamped to supplied backing.
 Zero entry/byte admission disables caching. TTL caps affect new insertions;
 `clear` discards existing values. Zero TTL is never raised to a minimum.
-Reducing admission limits evicts cached values at an owner boundary. It does not
-free caller-owned backing; `charged_bytes` and `backing_bytes` report different
-quantities; neither includes allocator rounding, workspaces or full service RSS.
+Reducing admission limits evicts cached values at an owner boundary.
+`charged_bytes` includes the live entries and their address backing.
+`backing_bytes` reports the caller-owned set allocation. Both exclude allocator
+rounding, workspaces and other service memory.
 The service exposes these controls through scoped DNS policy.
 
 Collision eviction uses local second chance with at most eight probes. A soft

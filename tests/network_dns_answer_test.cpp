@@ -231,7 +231,10 @@ void hostile_and_capacity() {
     for (unsigned i = 0; i < 33; ++i)
         capacity.a(0, "www.example", i);
     unchanged.answer.count = 17;
-    assert(capacity.select(unchanged) == SelectionStatus::capacity && unchanged.answer.count == 17);
+    SelectionPolicy bounded;
+    bounded.addresses = 32;
+    assert(capacity.select(unchanged, bounded) == SelectionStatus::capacity &&
+           unchanged.answer.count == 17);
     Packet chain("n0.example");
     char from[32], to[32];
     for (unsigned i = 0; i < 8; ++i) {
@@ -404,11 +407,47 @@ void collision_pressure() {
     cache.clear();
     assert(copy.addresses[0][3] == 19 && cache.entries() == 0);
 }
+
+void large_address_set() {
+    Packet packet("many.example");
+    for (unsigned i = 0; i < 100; ++i) {
+        packet.a(0, "many.example", i, 45);
+        packet.a(0, "many.example", i, 40);
+    }
+    Selection selection;
+    assert(packet.select(selection) == SelectionStatus::okay);
+    auto& answer = selection.answer;
+    assert(answer.count == 100 && answer.ttl == 40 && answer.addresses.backing_bytes());
+    for (unsigned i = 0; i < answer.count; ++i)
+        assert(answer.addresses[i][3] == i);
+    auto snapshot = answer.addresses;
+    const uint8_t extra[]{0, 0, 0, 210};
+    assert(snapshot.append(extra, sizeof(extra)) && snapshot.size() == 101 &&
+           answer.addresses.size() == 100);
+
+    Cache::Set set{};
+    Cache cache(&set, 1, 15);
+    const ResolverView view{1, 1, 1};
+    const auto charge = sizeof(Cache::Entry) + answer.addresses.backing_bytes();
+    CachePolicy policy;
+    policy.entries = 1;
+    policy.bytes = charge - 1;
+    assert(cache.configure(policy) && !cache.put(view, answer, 0));
+    policy.bytes = charge;
+    assert(cache.configure(policy) && cache.put(view, answer, 0));
+    assert(cache.charged_bytes() == charge);
+    Answer from_cache;
+    assert(cache.get(view, answer.queried, answer.type, 0, from_cache));
+    policy.bytes = charge - 1;
+    assert(cache.configure(policy) && !cache.entries() && !cache.charged_bytes());
+    assert(from_cache.addresses.size() == 100 && from_cache.addresses[99][3] == 99);
+}
 }
 
 extern "C" int tunix_network_dns_answer_test() {
     positive_and_aliases();
     large_response();
+    large_address_set();
     negatives_and_proofs();
     hostile_and_capacity();
     cache_expiry_and_views();

@@ -183,7 +183,9 @@ public:
         RetryPolicy r{c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                       c.backpressure_ns, c.rounds,   c.udp_payload};
         SelectionPolicy s{c.aliases, c.addresses, c.targets};
-        if (c.count > 8 || c.reserved || !r.valid() || !s.valid() || c.groups > 8 ||
+        // The legacy result protocol has 32 address positions per family.
+        if (c.count > 8 || c.reserved || !r.valid() || !s.valid() ||
+            !c.addresses || c.addresses > TUNIX_RESOLVE_ADDRESSES || c.groups > 8 ||
             c.waiters > 32 || !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
             c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
             c.completions > 256 || !c.stops || c.stops > 8 || c.cache_entries > 64 ||

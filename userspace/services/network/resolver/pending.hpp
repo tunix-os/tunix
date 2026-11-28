@@ -123,7 +123,8 @@ private:
     void release_if_empty(Group& g) {
         if (g.id && !g.count && g.retired) {
             g.id = 0;
-            --live_groups_; // Do not clear/copy the large private payload.
+            g.answer.addresses.clear();
+            --live_groups_;
         }
     }
 
@@ -133,9 +134,9 @@ private:
             return false;
         if (answer->kind == AnswerKind::positive)
             return answer->count &&
-                   answer->count <= ((answer->type == Type::a || answer->type == Type::aaaa)
-                                         ? Answer::maximum_addresses
-                                         : Answer::maximum_targets);
+                   ((answer->type == Type::a || answer->type == Type::aaaa)
+                       ? answer->count == answer->addresses.size()
+                       : answer->count <= Answer::maximum_targets);
         return (answer->kind == AnswerKind::nodata || answer->kind == AnswerKind::nxdomain) &&
                !answer->count;
     }

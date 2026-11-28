@@ -22,7 +22,8 @@ Answer answer(const LookupKey& k) {
     a.kind = AnswerKind::positive;
     a.count = 1;
     a.ttl = 60;
-    a.addresses[0][3] = 42;
+    const uint8_t address[]{0, 0, 0, 42};
+    assert(a.addresses.append(address, sizeof(address)));
     return a;
 }
 
@@ -95,7 +96,9 @@ void sharing_and_retirement() {
     assert(!pending.wire_retired(a.group)); // No premature producer acknowledgement.
     auto value = answer(key());
     assert(pending.finish(a.group, Resolution::answer, &value, 50));
-    value.addresses[0][3] = 99; // Registry owns the snapshot, not a caller pointer.
+    const uint8_t address[]{0, 0, 0, 99};
+    value.addresses.clear(); // Registry owns the snapshot, including its backing.
+    assert(value.addresses.append(address, sizeof(address)));
     assert(!pending.finish(a.group, Resolution::answer, &value, 51));
     assert(!pending.cancel(1, 1, 51)); // Already available completion wins cancellation.
     drain(pending, 300, events);

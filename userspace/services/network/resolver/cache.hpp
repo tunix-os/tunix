@@ -53,6 +53,7 @@ private:
     Set* sets_;
     unsigned count_, live_{}, hand_{};
     uint64_t seed_;
+    uint64_t charged_{};
     CachePolicy policy_;
     Statistics statistics_;
 
@@ -82,6 +83,8 @@ private:
 
     void drop(Entry& entry) {
         if (entry.used) {
+            charged_ -= sizeof(Entry) + entry.answer.addresses.backing_bytes();
+            entry.answer.addresses.clear();
             entry.used = false;
             --live_;
         }
@@ -95,8 +98,9 @@ private:
         return entry.used;
     }
 
-    bool reclaim(unsigned maximum, uint64_t now, bool age) {
-        for (unsigned step = 0; step < maximum; ++step) {
+    bool reclaim(unsigned& remaining, uint64_t now, bool age) {
+        while (remaining) {
+            --remaining;
             auto& entry = sets_[hand_ / ways].entries[hand_ % ways];
             hand_ = (hand_ + 1) & (capacity() - 1);
             if (!entry.used)
@@ -132,9 +136,9 @@ private:
             return false;
         if (answer.kind == AnswerKind::positive) {
             return answer.count &&
-                   answer.count <= ((answer.type == Type::a || answer.type == Type::aaaa)
-                                        ? Answer::maximum_addresses
-                                        : Answer::maximum_targets);
+                   ((answer.type == Type::a || answer.type == Type::aaaa)
+                       ? answer.count == answer.addresses.size()
+                       : answer.count <= Answer::maximum_targets);
         }
         return (answer.kind == AnswerKind::nodata || answer.kind == AnswerKind::nxdomain) &&
                !answer.count;
@@ -165,7 +169,7 @@ public:
     }
 
     uint64_t charged_bytes() const {
-        return uint64_t(live_) * sizeof(Entry);
+        return charged_;
     }
 
     uint64_t backing_bytes() const {
@@ -185,8 +189,9 @@ public:
             policy.negative_ttl > 0x7fffffffu)
             return false;
         policy_ = policy;
-        while (live_ > limit())
-            if (!reclaim(capacity() * 2, 0, false))
+        auto steps = capacity() * 2;
+        while (live_ > limit() || charged_ > policy_.bytes)
+            if (!reclaim(steps, 0, false))
                 return false;
         return true;
     }
@@ -234,7 +239,9 @@ public:
         const bool positive = answer.kind == AnswerKind::positive;
         uint32_t ttl = lesser(received_ttl(answer.ttl),
                               positive ? policy_.positive_ttl : policy_.negative_ttl);
-        if (!limit() || !ttl || (!positive && !answer.negative_proof) || now >= UINT64_MAX - 1) {
+        const auto charge = sizeof(Entry) + answer.addresses.backing_bytes();
+        if (!limit() || charge > policy_.bytes || !ttl || (!positive && !answer.negative_proof) ||
+            now >= UINT64_MAX - 1) {
             ++statistics_.uncacheable;
             return false;
         }
@@ -258,7 +265,11 @@ public:
                 break;
             }
         }
-        if (!chosen || (live_ >= limit() && !reclaim(policy_.reclaim_steps, now, true))) {
+        auto steps = policy_.reclaim_steps;
+        while (chosen && (live_ >= limit() || charged_ > policy_.bytes - charge))
+            if (!reclaim(steps, now, true))
+                chosen = nullptr;
+        if (!chosen) {
             ++statistics_.pressure;
             return false;
         }
@@ -269,6 +280,7 @@ public:
         chosen->expires = expiry;
         chosen->referenced = chosen->used = true;
         ++live_;
+        charged_ += charge;
         return true;
     }
 };

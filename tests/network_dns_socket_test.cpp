@@ -39,12 +39,16 @@ void pressure_and_realm() {
     socket::Message external;
     external.request = {
         socket::version, socket::Operation::create, 0, f->token(), 0, 1, cookie, 0, 0, {2, 0}};
+    const socket::DatagramBuffers buffers{212992, 212992};
+    external.request.payload_bytes = sizeof(buffers);
+    memcpy(external.data, &buffers, sizeof(buffers));
     f->datagrams.request(external); // Same cookie in a separate realm must coexist.
     assert(!external.reply.error && external.reply.result != internal);
     auto ack = external;
     ack.request.operation = socket::Operation::acknowledge;
     ack.request.request = f->token();
     ack.request.endpoint = external.reply.result;
+    ack.request.payload_bytes = 0;
     ack.request.argument[0] = external.reply.request;
     ack.request.argument[1] = external.reply.token;
     f->datagrams.request(ack);

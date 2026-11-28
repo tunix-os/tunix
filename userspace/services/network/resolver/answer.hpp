@@ -33,6 +33,7 @@
 
 #pragma once
 #include "wire.hpp"
+#include "address_list.hpp"
 #include <stdlib.h>
 
 namespace network::resolver {
@@ -45,13 +46,13 @@ enum class SelectionStatus { okay, invalid, capacity, unsupported, referral };
  * Bounds are private profiles, not fixed public resolver ABI limits.
  */
 struct Answer {
-    static constexpr unsigned maximum_addresses = 32, maximum_targets = 8, maximum_aliases = 8;
+    static constexpr unsigned maximum_targets = 8, maximum_aliases = 8;
     AnswerKind kind = AnswerKind::nodata;
     Name queried, canonical;
     Type type = Type::a;
     uint32_t ttl{};
     unsigned aliases{}, count{};
-    uint8_t addresses[maximum_addresses][16]{}; ///< A uses first four bytes; AAAA all sixteen.
+    AddressList addresses; ///< A uses first four bytes; AAAA all sixteen.
     Name targets[maximum_targets];              ///< PTR or explicitly queried CNAME targets.
     bool negative_proof{};
 };
@@ -73,12 +74,11 @@ struct Selection {
 
 struct SelectionPolicy {
     unsigned aliases = Answer::maximum_aliases;
-    unsigned addresses = Answer::maximum_addresses;
+    unsigned addresses = 0; ///< Optional caller policy. Zero admits the DNS wire extent.
     unsigned targets = Answer::maximum_targets;
 
     bool valid() const {
-        return aliases && aliases <= Answer::maximum_aliases && addresses &&
-               addresses <= Answer::maximum_addresses && targets &&
+        return aliases && aliases <= Answer::maximum_aliases && addresses <= UINT16_MAX && targets &&
                targets <= Answer::maximum_targets;
     }
 };
@@ -92,6 +92,22 @@ private:
     Record small_[16];
     Record* large_ = nullptr;
     unsigned capacity_ = 0;
+    unsigned* address_slots_ = nullptr;
+    unsigned address_capacity_{}, address_mask_{};
+
+    unsigned& address_slot(const AddressList& list, const uint8_t* bytes, unsigned size) {
+        uint64_t hash = 14695981039346656037ull;
+        for (unsigned i = 0; i < size; ++i)
+            hash = (hash ^ bytes[i]) * 1099511628211ull;
+        hash ^= hash >> 32;
+        auto position = unsigned(hash) & address_mask_;
+        while (const auto index = address_slots_[position]) {
+            if (!memcmp(list[index - 1], bytes, size))
+                break;
+            position = (position + 1) & address_mask_;
+        }
+        return address_slots_[position];
+    }
 
 public:
     Record* records = small_;
@@ -100,10 +116,48 @@ public:
     AnswerWorkspace() = default;
     AnswerWorkspace(const AnswerWorkspace&) = delete;
     AnswerWorkspace& operator=(const AnswerWorkspace&) = delete;
-    ~AnswerWorkspace() { free(large_); }
+    ~AnswerWorkspace() {
+        free(address_slots_);
+        free(large_);
+    }
+
+    /** Keep the usual small RRset linear. Larger sets index into the owning
+     * result by ordinal so growing its backing cannot stale the hash table. */
+    bool classify_address(const AddressList& list, const uint8_t* bytes, unsigned size,
+                          bool& duplicate) {
+        if (list.size() < 8) {
+            duplicate = false;
+            for (unsigned i = 0; i < list.size() && !duplicate; ++i)
+                duplicate = !memcmp(list[i], bytes, size);
+            return true;
+        }
+        if (!address_mask_) {
+            unsigned slots = 16;
+            while (slots < count * 2)
+                slots *= 2;
+            if (slots > address_capacity_) {
+                auto* storage = static_cast<unsigned*>(malloc(slots * sizeof(unsigned)));
+                if (!storage)
+                    return false;
+                free(address_slots_);
+                address_slots_ = storage;
+                address_capacity_ = slots;
+            }
+            memset(address_slots_, 0, slots * sizeof(unsigned));
+            address_mask_ = slots - 1;
+            for (unsigned i = 0; i < list.size(); ++i)
+                address_slot(list, list[i], size) = i + 1;
+        }
+        auto& slot = address_slot(list, bytes, size);
+        duplicate = slot != 0;
+        if (!duplicate)
+            slot = list.size() + 1;
+        return true;
+    }
 
     SelectionStatus load(const Response& response) {
         count = 0;
+        address_mask_ = 0;
         if (!response.records_fit())
             return SelectionStatus::invalid;
 
@@ -208,12 +262,13 @@ inline SelectionStatus select_answer(const Response& response, AnswerWorkspace& 
             const unsigned size = type == Type::a ? 4 : 16;
             if (r.data.size != size)
                 return SelectionStatus::invalid;
-            for (unsigned j = 0; j < answer.count; ++j)
-                duplicate |= !memcmp(answer.addresses[j], r.data.data, size);
+            if (!workspace.classify_address(answer.addresses, r.data.data, size, duplicate))
+                return SelectionStatus::capacity;
             if (!duplicate) {
-                if (answer.count == policy.addresses)
+                if ((policy.addresses && answer.count == policy.addresses) ||
+                    !answer.addresses.append(r.data.data, size))
                     return SelectionStatus::capacity;
-                memcpy(answer.addresses[answer.count++], r.data.data, size);
+                ++answer.count;
             }
         } else {
             Name target;

@@ -125,6 +125,8 @@ private:
     void finish(Job& j, Resolution result, const Answer* answer = nullptr) {
         if (!pending_.finish(j.group, result, answer, now_))
             backend_.fatal();
+        j.result.addresses.clear();
+        j.selected.answer.addresses.clear();
         j.final = true;
         ++statistics_.completed;
     }
@@ -205,9 +207,9 @@ private:
     }
 
     static bool fits(const Answer& answer, const SelectionPolicy& p) {
-        return answer.aliases <= p.aliases &&
-               answer.count <= ((answer.type == Type::a || answer.type == Type::aaaa) ? p.addresses
-                                                                                      : p.targets);
+        const bool address = answer.type == Type::a || answer.type == Type::aaaa;
+        const auto limit = address ? p.addresses : p.targets;
+        return answer.aliases <= p.aliases && (!limit || answer.count <= limit);
     }
 
 public:
