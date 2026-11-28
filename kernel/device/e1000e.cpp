@@ -57,7 +57,7 @@ bool drain(volatile uint32_t* r) {
     return false;
 }
 
-bool sanitize(volatile uint32_t* r, uint64_t, unsigned) {
+bool sanitize(volatile uint32_t* r, uint64_t, const QueueGeometry&) {
     if (!drain(r)) {
         return false;
     }
@@ -87,7 +87,7 @@ bool sanitize(volatile uint32_t* r, uint64_t, unsigned) {
     return false;
 }
 
-bool start_io(volatile uint32_t* r, uint64_t, unsigned) {
+bool start_io(volatile uint32_t* r, uint64_t, const QueueGeometry&) {
     r[rctl] = r[rctl] | (2);
     r[tctl] = r[tctl] | (2);
     (void)r[status];

@@ -25,7 +25,7 @@ public:
     using Receive = E1000Queue::Receive;
 
     bool initialize(uint64_t policy, void* registers, void* arena, size_t bytes,
-                    unsigned pair = 0) {
+                    unsigned pair = 0, unsigned rx_depth = 0, unsigned tx_depth = 0) {
         if (policy == 4) {
             if (pair || bytes != tunix::rtl8169::arena_bytes)
                 return false;
@@ -40,18 +40,17 @@ public:
                               static_cast<uint8_t*>(arena));
             return true;
         }
-        if (policy != 3 || pair >= tunix::virtio_net::maximum_pairs ||
-            pair >= bytes / virtio::Pair::arena_bytes)
+        namespace wire = tunix::virtio_net;
+        const auto layout = wire::PairLayout::for_depths(rx_depth, tx_depth);
+        if (policy != 3 || !layout.bytes || pair >= wire::maximum_pairs ||
+            bytes % layout.bytes || pair >= bytes / layout.bytes)
             return false;
         modern_ = true;
-        using Memory = virtio::Pair::Queue::Memory;
-        static_assert(virtio::Pair::arena_bytes == tunix::virtio_net::pair_bytes);
-        static_assert(offsetof(Memory, available_flags) == 256);
-        static_assert(offsetof(Memory, used_flags) == 296);
         auto* notify = static_cast<volatile uint16_t*>(registers);
-        const auto offset = pair * virtio::Pair::arena_bytes;
-        return virtio_.initialize(static_cast<uint8_t*>(arena) + offset, virtio::Pair::arena_bytes,
-                                  0x1000 + offset, pair, notify + pair * 4, notify + pair * 4 + 2);
+        const auto offset = pair * layout.bytes;
+        return virtio_.initialize(static_cast<uint8_t*>(arena) + offset, layout.bytes,
+                                  0x1000 + offset, pair, rx_depth, tx_depth,
+                                  notify + pair * 4, notify + pair * 4 + 2);
     }
 
     void flush() {
@@ -66,7 +65,7 @@ public:
     unsigned capacity() const {
         if (realtek_active_)
             return rtl8169::Queue::capacity;
-        return modern_ ? virtio::Pair::depth : E1000Queue::tx_capacity;
+        return modern_ ? virtio_.capacity() : E1000Queue::tx_capacity;
     }
 
     bool rx_ready(bool last = false) const { return realtek_active_ && realtek_.rx_ready(last); }

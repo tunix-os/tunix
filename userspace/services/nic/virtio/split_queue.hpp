@@ -1,6 +1,8 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <tunix/virtio_net_layout.hpp>
 
 namespace raw_nic::virtio {
 
@@ -10,8 +12,7 @@ namespace raw_nic::virtio {
  * No indirect, packed, in-order or event-index features are negotiated here.
  * See docs/nic.md for protected provider setup and retirement.
  */
-template <unsigned Size> class SplitQueue {
-    static_assert(Size >= 2 && Size <= 32768 && !(Size & (Size - 1)));
+class SplitQueue {
 
 public:
     struct Descriptor {
@@ -24,26 +25,33 @@ public:
         uint32_t id, length;
     };
 
-    struct alignas(16) Memory {
-        Descriptor descriptors[Size];
-        uint16_t available_flags, available_index, available[Size], used_event;
-        alignas(4) uint16_t used_flags;
-        uint16_t used_index;
-        Used used[Size];
-        uint16_t available_event;
-    };
-
     static_assert(sizeof(Descriptor) == 16 && sizeof(Used) == 8);
-    static_assert(offsetof(Memory, used) == offsetof(Memory, used_flags) + 4);
+
+    struct Ring {
+        volatile Descriptor* descriptors = nullptr;
+        volatile uint16_t* available = nullptr;
+        volatile uint16_t* used = nullptr;
+
+        Ring() = default;
+        Ring(void* memory, tunix::virtio_net::RingLayout layout) {
+            auto* bytes = static_cast<uint8_t*>(memory);
+            descriptors = reinterpret_cast<volatile Descriptor*>(bytes);
+            available = reinterpret_cast<volatile uint16_t*>(bytes + layout.available);
+            used = reinterpret_cast<volatile uint16_t*>(bytes + layout.used);
+        }
+
+        volatile Used* completed() const { return reinterpret_cast<volatile Used*>(used + 2); }
+    };
 
     struct Completion {
         uint64_t cookie;
-        unsigned slot, length;
+        unsigned slot, length, submitted;
     };
     enum class Result { empty, completed, corrupt };
 
 private:
-    volatile Memory* memory_{};
+    Ring ring_;
+    unsigned depth_{};
     uint64_t begin_{}, end_{};
     uint16_t published_{}, collected_{};
     unsigned live_{};
@@ -51,9 +59,9 @@ private:
 
     struct Lease {
         uint64_t cookie{};
-        unsigned writable{};
-        bool live{};
-    } leases_[Size]{};
+        unsigned bytes{};
+        bool writable{};
+    } *leases_{};
 
     bool poison() {
         corrupt_ = true;
@@ -61,23 +69,34 @@ private:
     }
 
 public:
-    /** Fresh zeroed queue memory, before queue_enable/DRIVER_OK. origin exists
-     * only for rollover tests: real device setup must pass zero. The caller must
-     * prove the whole old queue retired before constructing/reinitializing it. */
-    bool initialize(volatile Memory& memory, uint64_t begin, uint64_t bytes, uint16_t origin = 0) {
-        if (memory_ || !bytes || begin > UINT64_MAX - bytes ||
-            (uintptr_t(&memory) & (alignof(Memory) - 1)))
+    SplitQueue() = default;
+    SplitQueue(const SplitQueue&) = delete;
+    SplitQueue& operator=(const SplitQueue&) = delete;
+    ~SplitQueue() { free(leases_); }
+
+    /** Fresh zeroed queue memory before DRIVER_OK. The origin parameter is
+     * for rollover tests. The grant owner must retire DMA before backing reuse.
+     */
+    bool initialize(void* memory, size_t extent, unsigned depth, uint64_t begin,
+                    uint64_t bytes, uint16_t origin = 0) {
+        const auto layout = tunix::virtio_net::RingLayout::for_depth(depth);
+        if (leases_ || !memory || !layout.bytes || extent < layout.bytes ||
+            (uintptr_t(memory) & 15) || !bytes || begin > UINT64_MAX - bytes)
             return false;
-        memory_ = &memory;
+        leases_ = static_cast<Lease*>(calloc(depth, sizeof(Lease)));
+        if (!leases_)
+            return false;
+        ring_ = Ring(memory, layout);
+        depth_ = depth;
         begin_ = begin;
         end_ = begin + bytes;
         published_ = collected_ = origin;
-        memory.available_flags = 0;
-        memory.used_flags = 0;
-        memory.available_index = origin;
-        memory.used_index = origin;
-        memory.used_event = 0;
-        memory.available_event = 0;
+        ring_.available[0] = 0;
+        ring_.used[0] = 0;
+        ring_.available[1] = origin;
+        ring_.used[1] = origin;
+        ring_.available[2 + depth_] = 0;
+        ring_.used[2 + 4 * depth_] = 0;
         return true;
     }
 
@@ -85,21 +104,21 @@ public:
      * never to DMA. Failure publishes nothing. Device-write buffers are RX or
      * control replies; TX completions must report zero device-written bytes. */
     bool submit(unsigned slot, uint64_t address, unsigned bytes, bool writable, uint64_t cookie) {
-        if (!memory_ || corrupt_ || slot >= Size || leases_[slot].live || !cookie || !bytes ||
+        if (!leases_ || corrupt_ || slot >= depth_ || leases_[slot].cookie || !cookie || !bytes ||
             address < begin_ || address >= end_ || bytes > end_ - address)
             return false;
-        auto& d = memory_->descriptors[slot];
+        auto& d = ring_.descriptors[slot];
         d.address = address;
         d.length = bytes;
         d.flags = writable ? 2 : 0;
         d.next = 0;
-        leases_[slot] = {cookie, writable ? bytes : 0, true};
+        leases_[slot] = {cookie, bytes, writable};
         ++live_;
-        memory_->available[published_ % Size] = uint16_t(slot);
+        ring_.available[2 + (published_ & (depth_ - 1))] = uint16_t(slot);
         // DMA uses coherent RAM on x86; publish descriptors before the index.
         // No cache flushing or host-physical address inference is appropriate.
         __atomic_thread_fence(__ATOMIC_RELEASE);
-        memory_->available_index = ++published_;
+        ring_.available[1] = ++published_;
         return true;
     }
 
@@ -107,24 +126,24 @@ public:
      * ID, duplicate or length poisons the queue and retains every remaining
      * lease; the outer grant must establish whole-device retirement. */
     Result collect(Completion& output) {
-        if (!memory_ || corrupt_)
+        if (!leases_ || corrupt_)
             return Result::corrupt;
-        const uint16_t seen = memory_->used_index;
+        const uint16_t seen = ring_.used[1];
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         const unsigned distance = uint16_t(seen - collected_);
-        if (distance > live_ || distance > Size) {
+        if (distance > live_ || distance > depth_) {
             poison();
             return Result::corrupt;
         }
         if (!distance)
             return Result::empty;
-        const auto& record = memory_->used[collected_ % Size];
+        const auto& record = ring_.completed()[collected_ & (depth_ - 1)];
         const uint32_t id = record.id, length = record.length;
-        if (id >= Size || !leases_[id].live || length > leases_[id].writable) {
+        if (id >= depth_ || !leases_[id].cookie || length > (leases_[id].writable ? leases_[id].bytes : 0)) {
             poison();
             return Result::corrupt;
         }
-        output = {leases_[id].cookie, id, length};
+        output = {leases_[id].cookie, id, length, leases_[id].bytes};
         leases_[id] = {};
         --live_;
         ++collected_;
@@ -135,25 +154,25 @@ public:
      * precedes reading the device's suppression flag; ignoring suppression is
      * legal, but suppressing a required kick can strand the entire queue. */
     bool needs_kick(uint16_t before) const {
-        if (!memory_ || corrupt_ || before == published_)
+        if (!leases_ || corrupt_ || before == published_)
             return false;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        return !(memory_->used_flags & 1);
+        return !(ring_.used[0] & 1);
     }
 
     void suppress_interrupts() {
-        if (memory_)
-            memory_->available_flags = 1;
+        if (leases_)
+            ring_.available[0] = 1;
     }
 
     /** Arm before checking used again. A completion racing enrollment either
      * causes an interrupt or makes this return false, requiring another scan. */
     bool arm_interrupts() {
-        if (!memory_ || corrupt_)
+        if (!leases_ || corrupt_)
             return false;
-        memory_->available_flags = 0;
+        ring_.available[0] = 0;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        return memory_->used_index == collected_;
+        return ring_.used[1] == collected_;
     }
 
     uint16_t published() const {

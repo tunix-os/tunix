@@ -29,7 +29,8 @@ class Placement(unittest.TestCase):
             verify_placement(text.split('\n', 1)[1], 4, 2)
 
     def test_scheduler_managed_nic_queues(self):
-        text = ('nic: backend=virtio-net DMA-bytes=8192 queue-pairs=2 instance=9\n'
+        text = ('nic: backend=virtio-net DMA-bytes=2129920 queue-pairs=2 instance=9 '
+                'RX-depth=256 TX-depth=256\n'
                 'nic: instance=9 queue=0 cpu=1 scheduler-managed\n'
                 'nic: instance=9 queue=1 cpu=1 scheduler-managed\n')
         self.assertEqual(len(verify_nic_groups(text, 2, 2)[9]['workers']), 2)

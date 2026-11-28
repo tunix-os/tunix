@@ -327,8 +327,14 @@ advertised maximum) to fit inside the reviewed 4 KiB aperture with a four-byte
 stride. This layout supports up to 511 pairs. If the control slot lies outside
 the aperture, the provider uses a single pair without MQ. A single remapped MSI-X route
 wakes the dispatcher, which publishes advisory events to scheduler-managed
-pair workers. Each private virtqueue has 16 descriptors with 2048-byte packet buffers.
+pair workers. Discovery negotiates features with bus mastering disabled, then
+reads the device's reset queue sizes. Each direction uses the smallest
+advertised maximum across selected pairs so every pair shares a DMA stride.
+Split rings and private 2 KiB packet buffers are sized from those depths.
+The driver allocates descriptor leases and a TX free-slot stack at setup.
 The shared network/driver SQ and CQ have their own negotiated depth.
+[Virtio split-ring and queue-size rules](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html#x1-410007) and
+[Linux modern PCI queue setup](https://github.com/torvalds/linux/blob/v6.12/drivers/virtio/virtio_pci_modern.c).
 No checksum/GSO/RSS offload is negotiated. RX snapshots precede descriptor repost;
 short valid frames are zero-padded to the common 60-byte Ethernet contract.
 
@@ -343,8 +349,10 @@ virtio devices by default; `NIC_MQ_MODEL=virtio` selects two modern devices.
 The explicit fresh `unshare -Urn` fixture supplies real multiqueue TAP descriptors
 without touching host interfaces or routes. Scripted traffic deliberately selects
 RX queues and tests every negotiated pair. The AMD-Vi UEFI fixture exercised
-32 virtio pairs with eight guest CPUs, checked per-pair traffic and DMA sizing,
-and restarted the signed provider after retirement. The separate
+32 virtio pairs with eight guest CPUs and 256 RX/TX descriptors per pair. It
+checked per-pair traffic and DMA sizing and restarted the signed provider after
+retirement. The VT-d UEFI fixture selected two of four advertised pairs
+automatically and checked 512 RX and 256 TX descriptors per pair. The separate
 [network benchmark](network-benchmark.md) uses natural flow placement.
 
 ## Scoped diagnostics

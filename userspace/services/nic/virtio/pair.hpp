@@ -3,22 +3,18 @@
 #include <string.h>
 
 namespace raw_nic::virtio {
+namespace wire = tunix::virtio_net;
 /** One owner-confined modern virtio RX/TX pair. Kernel setup negotiates the
  * software-checksum profile and programs queue addresses/MSI-X; this class owns
  * descriptors, private DMA buffers and notify writes only. Each pair consumes
- * a disjoint 72-KiB portion of the protected arena. Caller retains that arena
+ * a disjoint, depth-sized portion of the protected arena. Caller retains that arena
  * through confirmed device retirement, including after a corrupt completion.
  * No application or network-service pages are used as device DMA targets.
  */
 class Pair {
 public:
-    using Queue = SplitQueue<16>;
-    static constexpr unsigned depth = 16, header_bytes = 12, buffer_bytes = 2048;
-    static constexpr unsigned max_frame = 1514;
-    static constexpr unsigned rx_ring = 0, tx_ring = 4096;
-    static constexpr unsigned rx_data = 8192, tx_data = rx_data + depth * buffer_bytes;
-    static constexpr unsigned arena_bytes = tx_data + depth * buffer_bytes;
-    static_assert(sizeof(Queue::Memory) <= 4096);
+    using Queue = SplitQueue;
+    static constexpr unsigned header_bytes = 12, max_frame = 1514;
 
     struct Result {
         uint64_t request;
@@ -32,41 +28,57 @@ private:
     uint64_t iova_{};
     volatile uint16_t* notify_[2]{};
     uint16_t queue_[2]{}, kicked_[2]{};
-    unsigned lengths_[depth]{};
+    wire::PairLayout layout_{};
+    uint16_t* tx_free_{};
+    unsigned tx_depth_{}, tx_free_count_{};
     bool failed_{};
 
     bool post(unsigned slot) {
-        auto* buffer = arena_ + rx_data + slot * buffer_bytes;
+        auto* buffer = arena_ + layout_.rx_data + slot * wire::buffer_bytes;
         memset(buffer, 0, header_bytes);
-        return receive_.submit(slot, iova_ + rx_data + slot * buffer_bytes,
+        return receive_.submit(slot, iova_ + layout_.rx_data + slot * wire::buffer_bytes,
                                header_bytes + max_frame, true, slot + 1);
     }
 
 public:
-    /** Call once on fresh, kernel-configured queue backing. The provider must
-     * have admitted both notify offsets and the complete IOVA/CPU extents.
-     * Returning false retains all already published descriptors; it is never
-     * permission for the caller to free or reinitialize this arena. */
+    Pair() = default;
+    Pair(const Pair&) = delete;
+    Pair& operator=(const Pair&) = delete;
+    ~Pair() { free(tx_free_); }
+
+    /** Call once on fresh kernel-configured backing. The provider admitted
+     * the notify offsets and complete CPU and IOVA extents. On failure, reset
+     * and prove DMA retirement before releasing the arena.
+     */
     bool initialize(void* arena, size_t bytes, uint64_t iova, unsigned pair,
+                    unsigned rx_depth, unsigned tx_depth,
                     volatile uint16_t* rx_notify, volatile uint16_t* tx_notify) {
-        if (arena_ || !arena || (uintptr_t(arena) & 4095) || bytes < arena_bytes ||
-            iova > UINT64_MAX - arena_bytes || (iova & 4095) || !rx_notify ||
+        const auto layout = wire::PairLayout::for_depths(rx_depth, tx_depth);
+        if (arena_ || !arena || (uintptr_t(arena) & (wire::page_bytes - 1)) ||
+            !layout.bytes || bytes != layout.bytes || iova > UINT64_MAX - bytes ||
+            (iova & (wire::page_bytes - 1)) || pair >= wire::maximum_pairs || !rx_notify ||
             !tx_notify || (uintptr_t(rx_notify) & 1) || (uintptr_t(tx_notify) & 1))
             return false;
         arena_ = static_cast<uint8_t*>(arena);
         iova_ = iova;
+        layout_ = layout;
+        tx_depth_ = tx_depth;
+        tx_free_ = static_cast<uint16_t*>(malloc(tx_depth * sizeof(*tx_free_)));
+        if (!tx_free_ ||
+            !receive_.initialize(arena_, layout.receive.bytes, rx_depth, iova, bytes) ||
+            !transmit_.initialize(arena_ + layout.tx_ring, layout.transmit.bytes, tx_depth,
+                                  iova, bytes)) {
+            failed_ = true;
+            return false;
+        }
+        for (unsigned i = 0; i < tx_depth; ++i)
+            tx_free_[i] = uint16_t(tx_depth - 1 - i);
+        tx_free_count_ = tx_depth;
         notify_[0] = rx_notify;
         notify_[1] = tx_notify;
         queue_[0] = uint16_t(pair * 2);
         queue_[1] = uint16_t(pair * 2 + 1);
-        if (!receive_.initialize(*reinterpret_cast<Queue::Memory*>(arena_ + rx_ring), iova,
-                                 bytes) ||
-            !transmit_.initialize(*reinterpret_cast<Queue::Memory*>(arena_ + tx_ring), iova,
-                                  bytes)) {
-            failed_ = true;
-            return false;
-        }
-        for (unsigned i = 0; i < depth; ++i)
+        for (unsigned i = 0; i < rx_depth; ++i)
             if (!post(i)) {
                 failed_ = true;
                 return false;
@@ -78,21 +90,19 @@ public:
     bool submit(uint64_t request, const void* bytes, unsigned size) {
         if (!arena_ || failed_ || !request || !bytes || size < 14 || size > max_frame)
             return false;
-        for (unsigned slot = 0; slot < depth; ++slot) {
-            if (lengths_[slot])
-                continue;
-            auto* buffer = arena_ + tx_data + slot * buffer_bytes;
-            memset(buffer, 0, header_bytes); // No checksum/GSO/mergeable-buffer features.
-            memcpy(buffer + header_bytes, bytes, size);
-            if (!transmit_.submit(slot, iova_ + tx_data + slot * buffer_bytes, header_bytes + size,
-                                  false, request)) {
-                failed_ = true;
-                return false;
-            }
-            lengths_[slot] = size;
-            return true;
+        if (!tx_free_count_)
+            return false;
+        const unsigned slot = tx_free_[tx_free_count_ - 1];
+        const auto offset = layout_.tx_data + slot * wire::buffer_bytes;
+        auto* buffer = arena_ + offset;
+        memset(buffer, 0, header_bytes); // No checksum/GSO/mergeable-buffer features.
+        memcpy(buffer + header_bytes, bytes, size);
+        if (!transmit_.submit(slot, iova_ + offset, header_bytes + size, false, request)) {
+            failed_ = true;
+            return false;
         }
-        return false; // Local backpressure, no published effect.
+        --tx_free_count_;
+        return true;
     }
 
     Queue::Result reap(Result& output) {
@@ -103,8 +113,8 @@ public:
         if (result == Queue::Result::corrupt)
             failed_ = true;
         if (result == Queue::Result::completed) {
-            output = {done.cookie, lengths_[done.slot]};
-            lengths_[done.slot] = 0;
+            output = {done.cookie, done.submitted - header_bytes};
+            tx_free_[tx_free_count_++] = uint16_t(done.slot);
         }
         return result;
     }
@@ -124,7 +134,7 @@ public:
             return Receive::corrupt;
         }
         uint8_t snapshot[header_bytes + max_frame];
-        memcpy(snapshot, arena_ + rx_data + done.slot * buffer_bytes, done.length);
+        memcpy(snapshot, arena_ + layout_.rx_data + done.slot * wire::buffer_bytes, done.length);
         // No MRG_RXBUF: one private descriptor is the entire packet. Some
         // QEMU versions leave num_buffers unwritten on this path despite the
         // modern spec's required value of one. Ignore that field here; never
@@ -172,6 +182,8 @@ public:
         const bool tx = transmit_.arm_interrupts();
         return !failed_ && rx && tx;
     }
+
+    unsigned capacity() const { return tx_depth_; }
 
     unsigned pending_tx() const {
         return transmit_.live();

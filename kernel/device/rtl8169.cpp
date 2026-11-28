@@ -52,13 +52,13 @@ bool drain(volatile uint32_t* r) {
     return rtl8169::stop(rtl8169::mmio(r), result);
 }
 
-bool sanitize(volatile uint32_t* r, uint64_t, unsigned) {
+bool sanitize(volatile uint32_t* r, uint64_t, const QueueGeometry&) {
     // Userspace initializes PHY and queues through its whole-controller grant.
     // Reset here withdraws state left by a preceding instance before reuse.
     return drain(r) && quiescent(r);
 }
 
-bool start(volatile uint32_t* r, uint64_t, unsigned) {
+bool start(volatile uint32_t* r, uint64_t, const QueueGeometry&) {
     if (!supported_xid(r[0x40 / 4]) || r[0xe4 / 4] != iova + rx_ring || r[0xe8 / 4] ||
         r[0x20 / 4] != iova + tx_ring || r[0x24 / 4])
         return false;

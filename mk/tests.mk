@@ -2141,7 +2141,7 @@ test: test-network-nic-transport
 test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
 	$<
 	$< shared
-$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/hardware_queue.hpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h
+$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/hardware_queue.hpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h $(wildcard userspace/services/nic/virtio/*.hpp) include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2257,9 +2257,9 @@ $(BUILD_DIR)/tests/network_owner_ids_test: tests/network_owner_ids_test.cpp user
 test: test-virtio-split-queue
 test-virtio-split-queue: $(BUILD_DIR)/tests/virtio_split_queue_test
 	$<
-$(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp userspace/services/nic/virtio/split_queue.hpp
+$(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp userspace/services/nic/virtio/split_queue.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-virtio-pci
 test: test-virtio-pci
@@ -2281,9 +2281,9 @@ $(BUILD_DIR)/tests/nic_queue_layout_test: tests/nic_queue_layout_test.cpp kernel
 test: test-virtio-pair
 test-virtio-pair: $(BUILD_DIR)/tests/virtio_pair_test
 	$<
-$(BUILD_DIR)/tests/virtio_pair_test: tests/virtio_pair_test.cpp userspace/services/nic/virtio/pair.hpp userspace/services/nic/virtio/split_queue.hpp
+$(BUILD_DIR)/tests/virtio_pair_test: tests/virtio_pair_test.cpp userspace/services/nic/virtio/pair.hpp userspace/services/nic/virtio/split_queue.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-device-message
 test: test-device-message
@@ -2313,10 +2313,12 @@ $(BUILD_DIR)/tests/segmented_slots_test: tests/segmented_slots_test.cpp kernel/i
 # Builds and all host work remain on the host; no host interfaces/routes change.
 NIC_MQ_MODEL ?= mixed
 NIC_TEST_QUEUES ?= $(NETWORK_OWNERS)
+NIC_TEST_VIRTIO_RX_DEPTH ?= 256
+NIC_TEST_VIRTIO_TX_DEPTH ?= 256
 .PHONY: test-nic-mq test-nic-mq-uefi
 test-nic-mq test-nic-mq-uefi:
 	$(MAKE) nic-multi-images NIC_QUEUE_PAIRS="$(NIC_TEST_QUEUES)"
-	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" --nic-model "$(NIC_MQ_MODEL)" --queues "$(NIC_TEST_QUEUES)" --expected-groups "$(NIC_TEST_QUEUES)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/mq-results"
+	unshare -Urn env PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/nic_test.py --normal --multi --owners "$(NETWORK_OWNERS)" --cpus "$(NIC_TEST_CPUS)" --nic-model "$(NIC_MQ_MODEL)" --queues "$(NIC_TEST_QUEUES)" --expected-groups "$(NIC_TEST_QUEUES)" --virtio-rx-depth "$(NIC_TEST_VIRTIO_RX_DEPTH)" --virtio-tx-depth "$(NIC_TEST_VIRTIO_TX_DEPTH)" --vendor "$(IOMMU_TEST_VENDOR)" $(if $(filter 1,$(NIC_TEST_MULTI_UNIT)),--multi-unit) $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") --disk "$(BUILD_DIR)/nic-multi/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/nic-multi/mq-results"
 
 .PHONY: network-benchmark-images
 network-benchmark-images: NETWORK_BENCH_WAIT = $(if $(filter waitpkg,$(NETWORK_BENCH_BACKEND)),4,3)

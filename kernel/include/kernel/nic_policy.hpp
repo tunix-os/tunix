@@ -24,8 +24,10 @@ inline constexpr DevicePolicy policy{
 // writable by the driver: common configuration and MSI-X remain kernel-owned.
 // This is the maximum authority of the reviewed notify aperture. The device
 // ledger charges and allocates only the negotiated per-device extent.
+inline constexpr auto virtio_largest_pair = tunix::virtio_net::PairLayout::for_depths(
+    tunix::virtio_net::split_maximum_depth, tunix::virtio_net::split_maximum_depth);
 inline constexpr uint64_t virtio_dma_bytes = tunix::virtio_net::maximum_pairs *
-    tunix::virtio_net::pair_bytes + tunix::virtio_net::control_bytes;
+    virtio_largest_pair.bytes + tunix::virtio_net::control_bytes;
 inline constexpr RegisterRegion virtio_regions[]{{0x3000, tunix::virtio_net::notify_bytes, 4, true}};
 inline constexpr DevicePolicy virtio_policy{
     3, 0x1af4, 0x1041, 0x020000, 1, 1, virtio_regions, 1,

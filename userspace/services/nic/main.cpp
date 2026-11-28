@@ -183,6 +183,12 @@ struct Driver {
         check(call(0, r) && r.bytes == max_frame && r.argument && !(r.argument & 1) &&
                   r.sequence && r.sequence <= UINT16_MAX, "NIC identity and queue capacity");
         mac = r.argument; pairs = r.sequence;
+        check(r.mapping[0] <= UINT16_MAX && r.mapping[1] <= UINT16_MAX, "NIC descriptor counts");
+        const unsigned rx_depth = r.mapping[0], tx_depth = r.mapping[1];
+        if (policy == 3) {
+            const auto layout = tunix::virtio_net::PairLayout::for_depths(rx_depth, tx_depth);
+            check(layout.bytes && arena_bytes == pairs * layout.bytes, "virtio DMA extent");
+        }
         workers = static_cast<Worker**>(calloc(pairs, sizeof(*workers)));
         check(workers, "NIC worker index");
         const auto event_count = size_t(pairs) + 1;
@@ -198,13 +204,16 @@ struct Driver {
             auto* storage = malloc(sizeof(Worker));
             check(storage != nullptr, "queue worker storage");
             workers[i] = new (storage) Worker(*this, i, instance);
-            check(workers[i]->hardware.initialize(policy, registers, arena, arena_bytes, i),
+            check(workers[i]->hardware.initialize(policy, registers, arena, arena_bytes, i,
+                                                 rx_depth, tx_depth),
                   "NIC queue backend");
         }
         r = request(TUNIX_DEVICE_START_IO);
         check(call(0, r), "enable configured RX/TX queues");
-        dprintf(2, "nic: backend=%s DMA-bytes=%llu queue-pairs=%u instance=%llu\n",
-                policy == 4 ? "rtl8169" : policy == 3 ? "virtio-net" : "e1000e", (unsigned long long)arena_bytes, pairs, (unsigned long long)instance);
+        dprintf(2, "nic: backend=%s DMA-bytes=%llu queue-pairs=%u instance=%llu RX-depth=%u TX-depth=%u\n",
+                policy == 4 ? "rtl8169" : policy == 3 ? "virtio-net" : "e1000e",
+                (unsigned long long)arena_bytes, pairs, (unsigned long long)instance,
+                rx_depth, tx_depth);
     }
 };
 

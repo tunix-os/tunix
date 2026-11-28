@@ -2,14 +2,24 @@
 #include <assert.h>
 #include <stdio.h>
 
-using Queue = raw_nic::virtio::SplitQueue<8>;
+using Queue = raw_nic::virtio::SplitQueue;
+constexpr unsigned depth = 8;
+constexpr auto layout = tunix::virtio_net::RingLayout::for_depth(depth);
+
+void complete(const Queue::Ring& ring, unsigned position, unsigned id, unsigned length) {
+    ring.completed()[position].id = id;
+    ring.completed()[position].length = length;
+}
 
 void boundaries() {
-    Queue::Memory memory{};
+    alignas(16) uint8_t backing[layout.bytes]{};
+    const Queue::Ring memory(backing, layout);
     Queue q;
-    assert(!q.initialize(memory, UINT64_MAX - 15, 16));
-    assert(q.initialize(memory, 0x1000, 0x10000, 65532));
-    assert(!q.initialize(memory, 0x1000, 0x10000));
+    assert(!q.initialize(backing, sizeof(backing), depth, UINT64_MAX - 15, 16));
+    assert(!q.initialize(backing, sizeof(backing) - 1, depth, 0x1000, 4096));
+    assert(!q.initialize(backing, sizeof(backing), 7, 0x1000, 4096));
+    assert(q.initialize(backing, sizeof(backing), depth, 0x1000, 0x10000, 65532));
+    assert(!q.initialize(backing, sizeof(backing), depth, 0x1000, 0x10000));
     assert(!q.submit(8, 0x1000, 1, true, 1));
     assert(!q.submit(0, 0xfff, 1, true, 1));
     assert(!q.submit(0, 0x11000, 1, true, 1));
@@ -21,15 +31,15 @@ void boundaries() {
         assert(q.submit(i, 0x1000 + i * 128, 128, i & 1, i + 1));
     assert(q.published() == 4 && q.live() == 8 && q.needs_kick(before));
     assert(!q.submit(0, 0x1000, 1, true, 9));
-    memory.used_flags = 1;
+    memory.used[0] = 1;
     assert(!q.needs_kick(before));
-    memory.used_flags = 0;
+    memory.used[0] = 0;
     q.suppress_interrupts();
-    assert(memory.available_flags == 1 && q.arm_interrupts());
+    assert(memory.available[0] == 1 && q.arm_interrupts());
     // Device completion order is unrelated to submission/descriptor order.
     for (unsigned i = 0; i < 8; ++i)
-        memory.used[(65532 + i) % 8] = {7 - i, i & 1 ? 0u : 128u};
-    memory.used_index = 4;
+        complete(memory, (65532 + i) % 8, 7 - i, i & 1 ? 0u : 128u);
+    memory.used[1] = 4;
     assert(!q.arm_interrupts());
     Queue::Completion c{};
     for (unsigned i = 0; i < 8; ++i) {
@@ -41,19 +51,20 @@ void boundaries() {
 
 void corruption() {
     for (unsigned problem = 0; problem < 5; ++problem) {
-        Queue::Memory memory{};
+        alignas(16) uint8_t backing[layout.bytes]{};
+        const Queue::Ring memory(backing, layout);
         Queue q;
-        assert(q.initialize(memory, 0x1000, 4096));
+        assert(q.initialize(backing, sizeof(backing), depth, 0x1000, 4096));
         assert(q.submit(0, 0x1000, 128, false, 1));
         assert(q.submit(1, 0x1100, 128, true, 2));
-        memory.used[0] = {problem == 0 ? 8u : problem == 1 ? 2u : 0u, problem == 2 ? 1u : 0u};
-        memory.used_index = problem == 3 ? 3 : 1;
-        Queue::Completion c{999, 999, 999};
+        complete(memory, 0, problem == 0 ? 8u : problem == 1 ? 2u : 0u, problem == 2 ? 1u : 0u);
+        memory.used[1] = problem == 3 ? 3 : 1;
+        Queue::Completion c{999, 999, 999, 999};
         if (problem == 4) {
             assert(q.collect(c) == Queue::Result::completed);
-            memory.used[1] = {0, 0}; // Duplicate descriptor, not a fresh lease.
-            memory.used_index = 2;
-            c = {999, 999, 999};
+            complete(memory, 1, 0, 0); // Duplicate descriptor, not a fresh lease.
+            memory.used[1] = 2;
+            c = {999, 999, 999, 999};
         }
         assert(q.collect(c) == Queue::Result::corrupt && q.corrupt());
         assert(c.cookie == 999 && q.live() == (problem == 4 ? 1u : 2u));

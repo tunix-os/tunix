@@ -38,7 +38,7 @@ void edu_ack(volatile uint32_t* words) {
     words[0x64 / 4] = ~0u;
 }
 
-bool edu_sanitize(volatile uint32_t* words, uint64_t physical, unsigned) {
+bool edu_sanitize(volatile uint32_t* words, uint64_t physical, const QueueGeometry&) {
     if (!edu_drain(words)) {
         return false;
     }
@@ -62,7 +62,7 @@ bool edu_pending(volatile uint32_t* words) {
     return words[0x24 / 4] != 0;
 }
 
-bool unsupported(volatile uint32_t*, uint64_t, unsigned) {
+bool unsupported(volatile uint32_t*, uint64_t, const QueueGeometry&) {
     return false;
 }
 

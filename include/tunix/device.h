@@ -37,7 +37,11 @@ enum {
     TUNIX_DEVICE_REVOKE,
     TUNIX_DEVICE_ARM,
     TUNIX_DEVICE_SCOPE,
-    TUNIX_DEVICE_NIC_INFO, /* argument: MAC, low byte first; bytes: maximum raw frame (no FCS); sequence: queue pairs. */
+    /** argument: MAC, low byte first. bytes: maximum raw frame without FCS.
+     * sequence: queue pairs. mapping[0/1]: virtio RX/TX descriptor counts,
+     * zero for other providers.
+     */
+    TUNIX_DEVICE_NIC_INFO,
     TUNIX_DEVICE_START_IO, /* After queue setup in ACTIVE; reviewed provider enables RX/TX. */
     TUNIX_DEVICE_REARM_PENDING, /* Sole IRQ consumer scanned its queues after POLLIN. */
 };

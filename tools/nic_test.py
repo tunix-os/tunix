@@ -60,16 +60,34 @@ def verify_idle(text, owners):
     return result
 
 
-def verify_nic_groups(text, cpus, expected):
+def virtio_pair_bytes(rx, tx):
+    def align(size, boundary):
+        return (size + boundary - 1) & -boundary
+
+    def ring_bytes(depth):
+        if not 0 < depth <= 32768 or depth & (depth - 1):
+            raise RuntimeError('invalid virtio ring depth')
+        return align(18 * depth + 6, 4) + 8 * depth + 6
+
+    data_start = align(align(ring_bytes(rx), 16) + ring_bytes(tx), 4096)
+    return align(data_start + (rx + tx) * 2048, 4096)
+
+
+def verify_nic_groups(text, cpus, expected, depths=None):
     instances = {}
-    for backend, size, groups, identity in re.findall(
-            r'nic: backend=(e1000e|virtio-net) DMA-bytes=(\d+) queue-pairs=(\d+) instance=(\d+)', text):
-        size, groups, identity = map(int, (size, groups, identity))
+    for backend, size, groups, identity, rx, tx in re.findall(
+            r'nic: backend=(e1000e|virtio-net) DMA-bytes=(\d+) queue-pairs=(\d+) instance=(\d+) '
+            r'RX-depth=(\d+) TX-depth=(\d+)', text):
+        size, groups, identity, rx, tx = map(int, (size, groups, identity, rx, tx))
         if identity in instances or groups != (expected if backend == 'virtio-net' else 1):
             raise RuntimeError('incorrect or duplicate NIC group negotiation')
-        if backend == 'virtio-net' and size != groups * 73728:
-            raise RuntimeError('virtio DMA backing does not match negotiated pair count')
-        instances[identity] = {'backend': backend, 'groups': groups, 'DMA_bytes': size, 'workers': {}}
+        if backend == 'virtio-net':
+            if size != groups * virtio_pair_bytes(rx, tx):
+                raise RuntimeError('virtio DMA backing does not match negotiated queues')
+            if depths and (rx, tx) != depths:
+                raise RuntimeError('virtio queue sizes do not match the fixture')
+        instances[identity] = {'backend': backend, 'groups': groups, 'DMA_bytes': size,
+                               'rx_depth': rx, 'tx_depth': tx, 'workers': {}}
     for identity, group, cpu in re.findall(r'nic: instance=(\d+) queue=(\d+) cpu=(\d+) scheduler-managed', text):
         identity, group, cpu = map(int, (identity, group, cpu))
         if identity not in instances or group >= instances[identity]['groups'] or cpu >= cpus or group in instances[identity]['workers']:
@@ -149,7 +167,11 @@ def run(args):
         if args.nic_model != 'e1000e':
             for index, part in enumerate(command):
                 if part.startswith('e1000e,id=') and (args.nic_model == 'virtio' or 'id=nic1,' in part):
-                    command[index] = part.replace('e1000e,', f'virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq={"on" if args.queues else "off"},vectors=2,', 1)
+                    mq = 'on' if args.queues else 'off'
+                    options = (f'virtio-net-pci,disable-legacy=on,iommu_platform=on,ats=off,mq={mq},'
+                               f'vectors=2,rx_queue_size={args.virtio_rx_depth},'
+                               f'tx_queue_size={args.virtio_tx_depth},')
+                    command[index] = part.replace('e1000e,', options, 1)
         if args.normal:
             for device in ('pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1',
                            'pcie-pci-bridge,id=bridge1,bus=rp1',
@@ -348,7 +370,8 @@ def run(args):
                                     r'nic: queue=\d+ [^\r\n]*?drops=0 peak-TX=(\d+)', text)):
                                 raise RuntimeError('missing four concurrent TX requests with zero drops')
                         groups = min(args.expected_groups, args.queues or 1)
-                        nic_groups = verify_nic_groups(text, args.cpus, groups)
+                        nic_groups = verify_nic_groups(text, args.cpus, groups,
+                                                       (args.virtio_rx_depth, args.virtio_tx_depth))
                         if groups > 1:
                             for port in range(len(hosts)):
                                 if args.nic_model == 'mixed' and port == 0:
@@ -447,10 +470,16 @@ if __name__ == '__main__':
     parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
     parser.add_argument('--owners', type=int, choices=tuple(1 << n for n in range(17)))
     parser.add_argument('--expected-groups', type=int, default=1)
+    parser.add_argument('--virtio-rx-depth', type=int, default=256)
+    parser.add_argument('--virtio-tx-depth', type=int, default=256)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')
     parser.add_argument('--tcp-peer-directory', type=Path, default=Path('build/network-peers'))
     args = parser.parse_args()
+    try:
+        virtio_pair_bytes(args.virtio_rx_depth, args.virtio_tx_depth)
+    except RuntimeError as error:
+        parser.error(str(error))
     if args.queues is not None and not 1 <= args.queues <= 511:
         parser.error('--queues must fit the reviewed virtio notify aperture (1..511)')
     if not 1 <= args.expected_groups <= 511:

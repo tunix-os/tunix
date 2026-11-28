@@ -48,7 +48,7 @@ struct Controller {
 struct Device {
     const Provider* provider = nullptr;
     DeviceLimits limits{}; // Device geometry, narrowed from the provider policy before publication.
-    unsigned queues = 1;
+    QueueGeometry queues;
     uint64_t record = 0;
     bool denial_reported = false; // Bounded boot-long diagnostic, controller submission held.
     iommu::Domain* domain = nullptr;
@@ -419,7 +419,7 @@ void release_dma_frames(Grant& g, size_t count) {
 bool allocate_dma(Grant& g, const Device& d) {
     const auto count = arena_pages(d);
     constexpr auto ceiling = iommu::Engine::dma_physical_end;
-    if (d.provider->select_queues) {
+    if (d.provider->discover_queues) {
         if (!g.dma_frames.allocate(count))
             return false;
         for (auto& frame : g.dma_frames) {
@@ -1535,7 +1535,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                     return -TU_ENOTSUP;
                 }
                 request.bytes = 1514;
-                request.sequence = d.queues;
+                request.sequence = d.queues.pairs;
+                request.mapping[0] = d.queues.rx_depth;
+                request.mapping[1] = d.queues.tx_depth;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
                                                                                     : -TU_EFAULT;
             }
@@ -1710,17 +1712,17 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                             reinterpret_cast<volatile uint16_t*>(config + cap + 12)))
                 return false;
         }
-        if (d.provider->select_queues) {
+        if (d.provider->discover_queues) {
             // The capability layout is now verified and bus mastering is off.
             // Snapshot geometry before any grant, so all charges and mappings agree.
-            d.queues = d.provider->select_queues(regs(d));
-            const uint64_t page_bytes = 4096;
-            const uint64_t tail = d.provider->private_dma_pages * page_bytes;
-            const uint64_t stride = d.provider->dma_bytes_per_queue;
-            if (!d.queues || !stride || stride % page_bytes ||
-                d.queues > (d.limits.dma_bytes - tail) / stride)
+            if (!d.provider->discover_queues(regs(d), d.queues))
                 return false;
-            d.limits.dma_bytes = d.queues * stride + tail;
+            const uint64_t tail = d.provider->private_dma_pages * memory::page_size;
+            const uint64_t stride = d.queues.pair_bytes;
+            if (!d.queues.pairs || !stride || stride % memory::page_size ||
+                d.queues.pairs > (d.limits.dma_bytes - tail) / stride)
+                return false;
+            d.limits.dma_bytes = d.queues.pairs * stride + tail;
             d.limits.iova.end = d.limits.iova.begin + d.limits.dma_bytes;
             if (!within(d.limits, d.provider->policy->limits))
                 return false;
