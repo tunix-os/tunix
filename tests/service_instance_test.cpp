@@ -152,27 +152,20 @@ int main() {
     assert(!ledger.reclaim(second) && !ledger.reclaim(third));
     assert(ledger.release(b) && ledger.release(extra));
     assert(ledger.reclaim(second) && ledger.reclaim(third));
-    // Provider death leaves immutable snapshots charged to the old incarnation.
-    // A replacement has a separate budget; neither can release the other's pin.
+    // Published views charge VFS memory and mount budgets. The role ledger
+    // accounts provider instances through revocation and final reclamation.
     Lease provider, next_provider, refused_provider;
-    Charge snapshots, fresh_snapshots, overflow;
-    const kernel::service_policy::Budget trees{0, 0, 0, 0, 0, 8};
+    Charge refused_grant;
     assert(ledger.reserve(provider, Role::compatibility, 30, 1));
     assert(ledger.activate(provider, 30, 1));
-    assert(ledger.charge(provider, 30, 1, trees, snapshots));
-    assert(!ledger.charge(provider, 30, 1, trees, overflow));
-    assert(!ledger.charge(provider, 30, 1, bundle, overflow));
+    assert(!ledger.charge(provider, 30, 1, bundle, refused_grant));
     ledger.revoke(provider);
-    assert(!ledger.reclaim(provider));
     assert(ledger.reserve(next_provider, Role::compatibility, 31, 1));
     assert(ledger.activate(next_provider, 31, 1));
-    assert(ledger.charge(next_provider, 31, 1, trees, fresh_snapshots));
     assert(!ledger.reserve(refused_provider, Role::compatibility, 32, 1));
-    assert(!foreign.release(snapshots));
-    assert(ledger.release(snapshots) && ledger.reclaim(provider));
+    assert(ledger.reclaim(provider));
     ledger.revoke(next_provider);
-    assert(!ledger.reclaim(next_provider));
-    assert(ledger.release(fresh_snapshots) && ledger.reclaim(next_provider));
+    assert(ledger.reclaim(next_provider));
     ledger.revoke(init);
     assert(ledger.role(init, 1, 1) == Role::none);
     assert(!ledger.reserve(first, Role::init, 2, 1));

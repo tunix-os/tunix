@@ -23,7 +23,7 @@ int main() {
     const auto& storage_launch = *launch(Role::storage);
     assert(storage.instances == 1 && !storage.device_count && !storage.launch_count &&
            !storage.endpoint_count && !storage.total.device_grants && !storage.total.dma_bytes &&
-           !storage.total.filesystem_instances && valid_launch(storage, storage_launch));
+           valid_launch(storage, storage_launch));
     assert(storage_launch.uid == 8 && storage_launch.gid == 8 &&
            !strcmp(storage_launch.executable, "/sbin/storage-srv"));
     assert(!may_launch(storage, Role::users) && !may_launch(storage, Role::storage));
@@ -31,7 +31,7 @@ int main() {
     auto user_entry = *launch(Role::users);
     assert(valid_launch(users, user_entry) && users.instances == 1 &&
            !users.device_count && !users.launch_count && !users.endpoint_count &&
-           !users.total.device_grants && !users.total.filesystem_instances);
+           !users.total.device_grants);
     assert(!user_entry.uid && !user_entry.gid);
     user_entry.uid = 1;
     assert(!valid_launch(users, user_entry));
@@ -60,7 +60,7 @@ int main() {
     const auto& stream = *lookup(Role::stream);
     assert(may_launch(init, Role::stream) && valid_launch(stream, *launch(Role::stream)));
     assert(stream.instances == 2 && !stream.device_count && !stream.launch_count &&
-           !stream.endpoint_count && !stream.per_instance.filesystem_instances);
+           !stream.endpoint_count && !stream.per_instance.publications);
     assert(!may_launch(stream, Role::init) && !may_launch(stream, Role::terminal));
     const auto& network = *lookup(Role::network);
     assert(may_launch(init, Role::network) && valid_launch(network, *launch(Role::network)));
@@ -125,7 +125,7 @@ int main() {
     assert(!fits({}, edu.per_instance, init.total));
     constexpr uint64_t Budget::* fields[]{&Budget::device_grants, &Budget::dma_bytes,
                                           &Budget::dma_objects, &Budget::irq_routes,
-                                          &Budget::publications, &Budget::filesystem_instances};
+                                          &Budget::publications};
     for (auto field : fields) {
         Budget used{}, extra{}, ceiling{};
         used.*field = UINT64_MAX;

@@ -163,8 +163,6 @@ bool valid_profile(const Profile& profile) {
             }
         }
     }
-    if ((profile.per_instance.filesystem_instances || profile.total.filesystem_instances) &&
-        profile.role != Role::compatibility) return false;
     size_t publications = 0;
     for (size_t i = 0; i < profile.endpoint_count; ++i) {
         const auto& rule = profile.endpoints[i];
@@ -196,8 +194,7 @@ bool fits(const Budget& used, const Budget& addition, const Budget& ceiling) {
            fits_one(used.dma_bytes, addition.dma_bytes, ceiling.dma_bytes) &&
            fits_one(used.dma_objects, addition.dma_objects, ceiling.dma_objects) &&
            fits_one(used.irq_routes, addition.irq_routes, ceiling.irq_routes) &&
-           fits_one(used.publications, addition.publications, ceiling.publications) &&
-           fits_one(used.filesystem_instances, addition.filesystem_instances, ceiling.filesystem_instances);
+           fits_one(used.publications, addition.publications, ceiling.publications);
 }
 
 bool instance_fits(uint32_t retained, const Profile& profile) {
