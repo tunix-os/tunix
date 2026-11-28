@@ -110,8 +110,10 @@ extern "C" long sysconf(int name) {
         return TU_NGROUPS_MAX;
     case _SC_IOV_MAX:
         return TU_IOV_MAX;
-    case _SC_ARG_MAX:
-        return TU_ARG_MAX;
+    case _SC_ARG_MAX: {
+        rlimit limit;
+        return getrlimit(RLIMIT_STACK, &limit) ? -1 : long(tunix_exec_arguments_limit(limit.rlim_cur));
+    }
     case _SC_SYMLOOP_MAX:
         return 40;
     case _SC_THREAD_KEYS_MAX:

@@ -72,7 +72,7 @@ int main(int argc, char** argv, char** envp) {
         args[i] = "";
     args[129] = "end";
     env[0] = malloc(ARG_MAX + 1);
-    CHECK(env[0] && sysconf(_SC_ARG_MAX) == ARG_MAX);
+    CHECK(env[0] && sysconf(_SC_ARG_MAX) == 2 * 1024 * 1024);
     memset(env[0], 'x', ARG_MAX);
     env[0][ARG_MAX] = 0;
     CHECK(execve("./outer", args, env) == -1 && errno == E2BIG);

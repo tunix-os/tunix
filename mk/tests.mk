@@ -38,6 +38,7 @@ test-userspace test-user-irqs:
 	  --require 'userspace: waitid selectors, job events and transactional WNOWAIT passed' \
 	  --require 'userspace: deferred cancellation, cleanup, join, mask and pipe I/O passed' \
 	  --require 'userspace: execvpe PATH and explicit environment passed' \
+	  --require 'userspace: stack-derived exec budget and per-string limit passed' \
 	  --require 'userspace: asynchronous cancellation, CET cleanup and pending enable passed' \
 	  --require 'userspace: POSIX file advice errors, offsets and authority passed' \
 	  --require 'userspace: memory locks, budget, split and fork passed' \

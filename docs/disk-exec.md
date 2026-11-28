@@ -59,14 +59,14 @@ commit occurs before image and stack preparation succeed.
 
 ## Argument and interpreter scripts
 
-Native exec accepts a combined 512 KiB of argv/envp strings, their terminating
-NUL bytes and one pointer per string. The count follows from that budget. The
-initial stack with its auxiliary vector must also fit the inherited stack limit.
-Both failures return E2BIG before exec commits. Storage grows with the request,
-and stack pointers are written in batches. The fixed budget follows the 64-bit
-FreeBSD sizing model. Linux usually permits 2 MiB at its default 8 MiB stack,
-and adjusts its budget with the stack limit. [FreeBSD syslimits](https://github.com/freebsd/freebsd-src/blob/main/sys/sys/syslimits.h)
-and [Linux execve](https://man7.org/linux/man-pages/man2/execve.2.html).
+Native exec uses one quarter of the soft stack limit for argv/envp strings,
+their terminating NULs and one pointer per string, with a 128 KiB floor and a
+6 MiB ceiling. The default 8 MiB stack permits 2 MiB. Individual strings may
+occupy up to 128 KiB including the NUL. An empty argv receives an empty
+`argv[0]`. The initial stack and auxiliary vector must still fit the inherited
+stack reservation. Oversized inputs return E2BIG before exec commits. Scratch
+storage grows with the request, and stack pointers are written in batches.
+[Linux exec argument accounting](https://github.com/torvalds/linux/blob/v6.12/fs/exec.c).
 
 A leading `#!` selects an interpreter in the caller's filesystem view. Up to
 four script levels are accepted. The first line must fit a 256-byte prefix

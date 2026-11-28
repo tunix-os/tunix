@@ -47,7 +47,7 @@ performance qualification and richer workload-specific tuning remain future work
 | `realpath` | Current namespace and credentials, symlink expansion, `.`/`..`, trailing-directory checks. NULL output allocates storage; supplied storage needs PATH_MAX bytes. All components must exist. Not a race-free authorization primitive. |
 | `scandir`, `alphasort` | Copied entries, optional filter, locale collation (currently C/POSIX). Free each entry and then the vector. Failure releases provisional allocations. |
 | `glob`, `globfree` | POSIX flags ERR, MARK, NOSORT, DOOFFS, NOCHECK, APPEND, NOESCAPE; uses native fnmatch and iterative component traversal. No tilde, braces, globstar or alternate-directory extensions. |
-| `sysconf` | Page size, clock conversion rate, descriptor/group/argv/key bounds, symlink-loop bound, job control and saved IDs. ARG_MAX is 512 KiB including argv/envp strings and pointer slots. No full POSIX version claim. |
+| `sysconf` | Page size, clock conversion rate, descriptor/group/argv/key bounds, symlink-loop bound, job control and saved IDs. `_SC_ARG_MAX` follows the soft stack limit. The `ARG_MAX` constant represents the 128 KiB floor. No full POSIX version claim. |
 | `pathconf`, `fpathconf` | Validate the path/descriptor through VFS, report path/name limits and no-truncation/restricted-chown policy. Backend-dependent link, pipe and symlink-size limits remain indeterminate. |
 
 Unknown configuration names fail with EINVAL. Recognized indeterminate limits

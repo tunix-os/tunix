@@ -2,6 +2,7 @@
 #include <tunix/mount_namespace.h>
 #include <stdlib.h>
 #include <tunix/checked_copy.h>
+#include <tunix/exec_limits.h>
 #include <tunix/clock_page.hpp>
 #include <sys/auxv.h>
 #include <tunix.h>
@@ -54,6 +55,17 @@ bool equal(const char* a, const char* b) {
 }
 
 extern "C" int main(int argc, char** argv, char** envp) {
+    if (argc == 1 && !*argv[0] && !argv[1] && envp[0] && equal(envp[0], "EXEC_EMPTY=1") && !envp[1])
+        return 0;
+    if (argc == 2 && equal(argv[1], "exec-large-environment")) {
+        for (unsigned i = 0; i != 8; ++i) {
+            const auto* word = envp[i];
+            if (!word || strncmp(word, "PAYLOAD=", 8) || strlen(word) != TU_ARG_STR_MAX - 1 ||
+                word[TU_ARG_STR_MAX - 2] != 'x')
+                return 98;
+        }
+        return envp[8] ? 98 : 0;
+    }
     if (argc == 2 && equal(argv[1], "execvpe-environment")) {
         const auto* value = getenv("EXECVPE_TEST");
         const auto* path = getenv("PATH");

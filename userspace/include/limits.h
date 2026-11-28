@@ -5,7 +5,7 @@
 /* POSIX minimum guarantees, distinct from native sysconf/pathconf limits. */
 #include <tunix/exec_limits.h>
 #include <tunix/credential_limits.h>
-#define ARG_MAX TU_ARG_MAX
+#define ARG_MAX TU_ARG_MIN
 #define NGROUPS_MAX TU_NGROUPS_MAX
 #define _POSIX_ARG_MAX 4096
 #define _POSIX_OPEN_MAX 20

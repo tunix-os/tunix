@@ -1088,7 +1088,7 @@ size_t string_bytes(const char* text) {
 }
 
 struct Arguments {
-    Arguments() = default;
+    explicit Arguments(size_t budget = TU_ARG_MAX) : limit(budget) {}
     Arguments(const Arguments&) = delete;
     Arguments& operator=(const Arguments&) = delete;
 
@@ -1096,6 +1096,7 @@ struct Arguments {
     // the same budget, so even an all-empty vector has bounded copy cost.
     char local[256];
     char* data = local;
+    const size_t limit;
     size_t capacity = sizeof(local), used = 0;
     unsigned argc = 0, envc = 0;
 
@@ -1105,13 +1106,15 @@ struct Arguments {
     }
 
     long reserve(size_t end, size_t entries) {
-        if (end + entries * sizeof(uintptr_t) > TU_ARG_MAX)
+        if (end > limit || entries > (limit - end) / sizeof(uintptr_t))
             return -TU_E2BIG;
         if (end <= capacity)
             return 0;
         auto next = capacity * 2;
         while (next < end)
             next *= 2;
+        if (next > limit)
+            next = limit;
         auto* buffer = static_cast<char*>(memory::allocate(next));
         if (!buffer)
             return -TU_ENOMEM;
@@ -1125,6 +1128,8 @@ struct Arguments {
 
     long append_kernel(const char* word) {
         const auto size = string_bytes(word);
+        if (size > TU_ARG_STR_MAX)
+            return -TU_E2BIG;
         if (auto error = reserve(used + size, size_t(argc) + 1))
             return error;
         __builtin_memcpy(data + used, word, size);
@@ -1135,10 +1140,11 @@ struct Arguments {
 
     long append_user(Space& space, uintptr_t address) {
         const size_t entries = argc + envc + 1;
-        const size_t room = TU_ARG_MAX - used - (entries - 1) * sizeof(uintptr_t);
-        if (room <= sizeof(uintptr_t))
+        const size_t slots = entries * sizeof(uintptr_t);
+        if (slots >= limit - used)
             return -TU_E2BIG;
-        size_t left = room - sizeof(uintptr_t);
+        const size_t room = limit - used - slots;
+        size_t left = room < TU_ARG_STR_MAX ? room : TU_ARG_STR_MAX;
         const size_t start = used;
         while (left) {
             // Read within a single user page. Do not require a mapping beyond NUL.
@@ -1211,9 +1217,7 @@ uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& a
 long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) {
     for (unsigned kind = 0; kind < 2; ++kind) {
         auto vector = kind ? envp : argv;
-        if (!vector)
-            continue;
-        for (;; vector += sizeof(uintptr_t)) {
+        for (; vector; vector += sizeof(uintptr_t)) {
             uintptr_t address;
             if (!copy_from(space, &address, vector, sizeof(address)))
                 return -TU_EFAULT;
@@ -1226,6 +1230,10 @@ long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) 
             else
                 ++result.argc;
         }
+        // Preserve separation from envp even for callers passing an empty argv.
+        if (!kind && !result.argc)
+            if (auto error = result.append_kernel(""))
+                return error;
     }
     return 0;
 }
@@ -2134,7 +2142,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                 vfs::image(current_directory(p), name, image, &authority, false, p.filesystem->mounts))
             return error;
     }
-    Arguments args;
+    const auto limit = main_stack_limit(*p.space);
+    Arguments args(tunix_exec_arguments_limit(limit));
     if (generation) {
         if (image.metadata().nosuid)
             return -TU_EPERM;
@@ -2167,7 +2176,6 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         identity.credentials.group = {gid, gid, gid};
         identity.secure = true;
     }
-    const auto limit = main_stack_limit(*p.space);
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;

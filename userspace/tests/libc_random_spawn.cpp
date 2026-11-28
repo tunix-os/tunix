@@ -1,5 +1,6 @@
 #include <tunix/cpu_features.h>
 #include <tunix/capability.h>
+#include <tunix/exec_limits.h>
 #include <tunix.h>
 #include <sys/random.h>
 #include <spawn.h>
@@ -11,6 +12,7 @@
 #include <sys/uio.h>
 #include <pthread.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* why) {
@@ -51,6 +53,45 @@ void exec_environment_tests() {
     puts("userspace: execvpe PATH and explicit environment passed");
 }
 
+void exec_argument_limit_tests() {
+    char image[] = "child", mode[] = "exec-large-environment", empty[] = "EXEC_EMPTY=1";
+    char* args[]{image, mode, nullptr};
+    char* no_args[]{nullptr};
+    char* empty_env[]{empty, nullptr};
+    auto* word = static_cast<char*>(malloc(TU_ARG_STR_MAX + 1));
+    check(word && sysconf(_SC_ARG_MAX) == 2 * 1024 * 1024, "default exec budget");
+    memset(word, 'x', TU_ARG_STR_MAX);
+    memcpy(word, "PAYLOAD=", 8);
+    word[TU_ARG_STR_MAX] = 0;
+    char* env[9]{};
+    for (unsigned i = 0; i != 8; ++i)
+        env[i] = word;
+    check(execve("/bin/child", args, env) == -1 && errno == E2BIG, "per-string exec limit");
+    word[TU_ARG_STR_MAX - 1] = 0;
+
+    for (unsigned kind = 0; kind != 3; ++kind) {
+        const auto child = fork();
+        check(child >= 0, "fork exec budget fixture");
+        if (!child) {
+            if (kind == 0) {
+                rlimit limit{};
+                check(!getrlimit(RLIMIT_STACK, &limit), "read exec stack limit");
+                limit.rlim_cur = 1024 * 1024;
+                check(!setrlimit(RLIMIT_STACK, &limit) && sysconf(_SC_ARG_MAX) == 256 * 1024,
+                      "reduced exec budget");
+                check(execve("/bin/child", args, env) == -1 && errno == E2BIG, "aggregate exec limit");
+                _exit(0);
+            }
+            execve("/bin/child", kind == 1 ? args : no_args, kind == 1 ? env : empty_env);
+            _exit(109);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && !status, "exec budget child result");
+    }
+    free(word);
+    puts("userspace: stack-derived exec budget and per-string limit passed");
+}
+
 __attribute__((target("avx512f"))) void wide_state_test(unsigned char* output) {
     alignas(64) uint64_t original[8]{1, 2, 3, 4, 5, 6, 7, 8}, observed[8]{};
     const uint64_t mask = 0x5aa55aa55aa55aa5ull;
@@ -82,6 +123,7 @@ __attribute__((target("avx2"))) void state_test(unsigned char* output) {
 
 extern "C" void libc_random_spawn_tests() {
     exec_environment_tests();
+    exec_argument_limit_tests();
     unsigned char a[4096], b[4096];
     check(getentropy(a, 256) == 0, "getentropy");
     check(getentropy(a, 257) == -1 && errno == EINVAL, "entropy bound");
