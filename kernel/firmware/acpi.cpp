@@ -32,6 +32,7 @@ void clear(Platform& p) {
     p.io.reset();
     p.processors.reset();
     p.io_apics.reset();
+    p.overrides.reset();
     p.nmis.reset();
     p.hpets.reset();
     auto* bytes = reinterpret_cast<volatile uint8_t*>(static_cast<PlatformData*>(&p));
@@ -177,12 +178,15 @@ struct Parser {
                     return Error::limit;
             } else if (type == 2) {
                 const auto flags = u16(bytes + 8);
-                if (bytes[2] != 0 || bytes[3] >= 16 || !flags_valid(flags))
+                if (bytes[2] != 0 || !flags_valid(flags))
                     return Error::malformed;
                 for (size_t i = 0; i < out.override_count; ++i)
                     if (out.overrides[i].source == bytes[3])
                         return Error::duplicate;
-                out.overrides[out.override_count++] = {{u32(bytes + 4)}, flags, bytes[3]};
+                // SCI sources may lie above the legacy ISA range. Retain the
+                // source byte even if the FADT comes later in the root table.
+                if (!out.overrides.append(out.override_count, {{u32(bytes + 4)}, flags, bytes[3]}))
+                    return Error::limit;
             } else if (type == 5) {
                 if (address_override)
                     return Error::duplicate;
@@ -222,6 +226,7 @@ struct Parser {
         if (!read(address, bytes, sizeof(bytes)))
             return error;
         out.has_fadt = true;
+        out.sci_interrupt = u16(bytes + 46);
         out.rtc_century = bytes[8] >= 2 ? bytes[108] : 0;
         out.fadt_flags = u32(bytes + 112);
         out.boot_architecture = bytes[8] >= 2 ? u16(bytes + 109) : 0;

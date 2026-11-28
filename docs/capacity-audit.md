@@ -133,6 +133,9 @@ failure as well as successful growth, including removal while DMA is outstanding
 - x86 extended-state images follow the enabled CPUID component sizes and
   alignment. The canonical initial image retains the architectural prefix.
   [Linux XSAVE layout discovery](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/xstate.c)
+- MADT interrupt source overrides grow as records are discovered. Routing
+  applies the override for legacy ISA sources and for the FADT SCI, including
+  SCI sources outside the legacy range. [Linux SCI setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/acpi/boot.c)
 - USB HID sizes report buffers from the validated descriptor under Linux's
   16 KiB report limit. The signed input service uses a negotiated capacity
   for reads and variable-sized copied output tickets. xHCI allocates DMA

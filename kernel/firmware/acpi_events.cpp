@@ -210,16 +210,11 @@ uacpi_status uacpi_kernel_install_interrupt_handler(uacpi_u32 interrupt,
     }
     acpi::Gsi gsi{interrupt};
     bool low = true, level = true; // SCI defaults; explicit MADT overrides win.
-    for (size_t i = 0; i < acpi::platform().override_count; ++i) {
-        const auto& override = acpi::platform().overrides[i];
-        if (override.source != interrupt) {
-            continue;
-        }
-        gsi = override.gsi;
-        const auto polarity = override.flags & 3, trigger = (override.flags >> 2) & 3;
+    if (const auto* route = acpi::platform().interrupt_override(interrupt)) {
+        gsi = route->gsi;
+        const auto polarity = route->flags & 3, trigger = (route->flags >> 2) & 3;
         low = polarity == 0 || polarity == 3;
         level = trigger == 0 || trigger == 3;
-        break;
     }
     size_t slot = 0;
     while (slot < source_count && sources.find(slot)->route)

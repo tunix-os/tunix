@@ -391,6 +391,27 @@ void rsdt() {
     assert(discover({rsdp.data(), rsdp.size()}, reader, p) == Error::none);
     assert(!p.used_xsdt && p.processor_count == 1 && p.processors[0].apic_id == 2);
 }
+
+void wide_interrupt_overrides() {
+    Platform p;
+    Fixture f;
+    for (unsigned i = 1; i <= 20; ++i)
+        f.add({2, 10, 0, uint8_t(i), uint8_t(i + 50), 0, 0, 0, 15, 0});
+    put(f.fadt, 46, 18, 2);
+    f.seal();
+    assert(f.parse(p) == Error::none && p.override_count == 21 && p.sci_interrupt == 18);
+    assert(p.interrupt_override(0)->gsi.value == 2);
+    assert(p.interrupt_override(15)->gsi.value == 65);
+    assert(p.interrupt_override(18)->gsi.value == 68);
+    assert(!p.interrupt_override(19)); // Unrelated nonlegacy interrupts are GSIs.
+    put(f.fadt, 46, 255, 2);
+    f.add({2, 10, 0, 255, 0x34, 0x12, 0, 0, 0, 0});
+    f.seal();
+    assert(f.parse(p) == Error::none && p.interrupt_override(255)->gsi.value == 0x1234);
+    f.add({2, 10, 0, 255, 0x12, 0x34, 0, 0, 0, 0});
+    f.seal();
+    assert(f.parse(p) == Error::duplicate && !p.override_count);
+}
 }
 
 int main() {
@@ -398,5 +419,6 @@ int main() {
     io_tables();
     bad_tables();
     rsdt();
+    wide_interrupt_overrides();
     std::puts("PASS: ACPI discovery, sparse topology, timer metadata and malformed firmware");
 }

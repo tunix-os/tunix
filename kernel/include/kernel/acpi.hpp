@@ -90,13 +90,12 @@ public:
 struct PlatformData {
     uint8_t rsdp_revision;
     char oem_id[7], oem_table_id[9]; // Printable, terminated IDs from validated root table.
-    Override overrides[16];
     size_t processor_count, io_apic_count, override_count, nmi_count, hpet_count;
     uint64_t local_apic_address;
     uint64_t facs_address; // Preferred FADT pointer; not a copied synchronization object.
     Gas pm_timer;
     uint32_t fadt_flags;
-    uint16_t boot_architecture;
+    uint16_t boot_architecture, sci_interrupt;
     uint8_t rtc_century;
     bool legacy_pic, has_fadt, pm_timer_32bit, used_xsdt;
 };
@@ -105,8 +104,19 @@ struct Platform : PlatformData {
     IoFirmware io;
     FirmwareRecords<Processor> processors;
     FirmwareRecords<IoApic> io_apics;
+    FirmwareRecords<Override> overrides;
     FirmwareRecords<Nmi> nmis;
     FirmwareRecords<Hpet> hpets;
+
+    /// Translate legacy ISA sources and the FADT SCI. Other inputs are GSIs.
+    const Override* interrupt_override(uint32_t source) const {
+        if (source >= 16 && (!has_fadt || source != sci_interrupt))
+            return nullptr;
+        for (size_t i = 0; i < override_count; ++i)
+            if (overrides[i].source == source)
+                return &overrides[i];
+        return nullptr;
+    }
 };
 
 // Reader must copy stable firmware bytes and reject inaccessible ranges. The

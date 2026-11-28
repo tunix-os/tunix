@@ -717,11 +717,10 @@ bool external_self_test() {
         using_pit = true;
         uint32_t gsi = 0;
         uint16_t flags = 0;
-        for (size_t i = 0; i < acpi::platform().override_count; ++i)
-            if (acpi::platform().overrides[i].source == 0) {
-                gsi = acpi::platform().overrides[i].gsi.value;
-                flags = acpi::platform().overrides[i].flags;
-            }
+        if (const auto* route = acpi::platform().interrupt_override(0)) {
+            gsi = route->gsi.value;
+            flags = route->flags;
+        }
         // PIT is an ISA edge source; conflicting firmware trigger wiring fails.
         if (((flags >> 2) & 3) == 3)
             return false;
