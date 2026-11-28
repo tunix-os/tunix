@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <tunix/virtio_net_layout.hpp>
 
 namespace kernel::device::virtio {
 /** Read-only modern virtio PCI capability parser. Inputs are one stable config
@@ -168,14 +169,16 @@ struct Features {
  * Single queue remains a deliberate fallback when MQ/CTRL_VQ are unavailable. */
 inline bool negotiate(uint64_t offered, unsigned maximum, unsigned requested, Features& out) {
     constexpr auto required = modern | platform | mac;
-    if ((offered & required) != required || !requested || requested > 16)
+    if ((offered & required) != required || !requested || requested > tunix::virtio_net::maximum_pairs)
         return false;
     Features result{required | (offered & status), 1};
     if ((offered & (control_queue | multiqueue)) == (control_queue | multiqueue)) {
         if (!maximum || maximum > 0x8000)
             return false;
-        result.accepted |= control_queue | multiqueue;
-        result.pairs = maximum < requested ? maximum : requested;
+        if (requested > 1 && maximum > 1 && maximum <= tunix::virtio_net::maximum_pairs) {
+            result.accepted |= control_queue | multiqueue;
+            result.pairs = maximum < requested ? maximum : requested;
+        }
     }
     out = result;
     return true;

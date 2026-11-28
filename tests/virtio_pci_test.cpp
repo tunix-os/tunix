@@ -103,9 +103,15 @@ int main() {
     assert(negotiate(base, 0, 16, selected) && selected.pairs == 1);
     assert(negotiate(UINT64_MAX, 8, 16, selected) && selected.pairs == 8 &&
            selected.accepted == (base | status | control_queue | multiqueue));
+    assert(negotiate(UINT64_MAX, 1, 16, selected) && selected.pairs == 1 &&
+           !(selected.accepted & multiqueue));
     assert(!negotiate(UINT64_MAX, 0, 16, selected));
     assert(!negotiate(UINT64_MAX, 32769, 16, selected));
-    assert(!negotiate(UINT64_MAX, 16, 17, selected));
+    assert(negotiate(UINT64_MAX, 64, 32, selected) && selected.pairs == 32);
+    assert(negotiate(UINT64_MAX, 511, 511, selected) && selected.pairs == 511);
+    assert(negotiate(UINT64_MAX, 512, 32, selected) && selected.pairs == 1 &&
+           !(selected.accepted & multiqueue));
+    assert(!negotiate(UINT64_MAX, 512, 512, selected));
     puts(
         "virtio PCI: bounded capability walk, mapping separation and protected feature negotiation passed");
 }

@@ -27,7 +27,6 @@ namespace kernel::device {
 namespace {
 static_assert(sizeof(tunix_device_request) == 120);
 static_assert(sizeof(tunix_device_catalog) == 96);
-constexpr unsigned retained_limit = 64;
 struct Grant;
 
 struct Controller {
@@ -48,6 +47,8 @@ struct Controller {
 
 struct Device {
     const Provider* provider = nullptr;
+    DeviceLimits limits{}; // Device geometry, narrowed from the provider policy before publication.
+    unsigned queues = 1;
     uint64_t record = 0;
     bool denial_reported = false; // Bounded boot-long diagnostic, controller submission held.
     iommu::Domain* domain = nullptr;
@@ -219,8 +220,8 @@ bool review_member(void* context, uint64_t record, const pci::Function& f,
         return false;
     }
     const auto& policy = *device->provider->policy;
-    if (!matches(policy, f) || !within(requested, policy.limits) ||
-        !within(policy.limits, requested) || __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) ||
+    if (!matches(policy, f) || !within(requested, device->limits) ||
+        !within(device->limits, requested) || __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE) ||
         !c.engine->covers(authority.epoch, f.address.segment, entry.requester)) {
         return false;
     }
@@ -379,15 +380,15 @@ bool retire_cpu_writes(Device& d) {
 }
 
 bool sanitize(Device& d, Grant& g) {
-    return d.provider->sanitize(regs(d), g.physical);
+    return d.provider->sanitize(regs(d), g.physical, d.queues);
 }
 
 uint64_t driver_bytes(const Device& d) {
-    return d.provider->policy->limits.dma_bytes - uint64_t(d.provider->private_dma_pages) * 4096;
+    return d.limits.dma_bytes - uint64_t(d.provider->private_dma_pages) * 4096;
 }
 
 size_t arena_pages(const Device& d) {
-    return d.provider->policy->limits.dma_bytes / 4096;
+    return d.limits.dma_bytes / 4096;
 }
 
 void interrupt(void* context) {
@@ -604,7 +605,7 @@ void cleanup(Grant& g) {
             debug::panic("device", "DMA arena release failed");
         }
         if (g.physical) {
-            __atomic_sub_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
         }
         g.physical = 0;
         g.retired = true;
@@ -946,7 +947,7 @@ long lease(user::Process& p, tunix_device_request& request, vfs::Transfer& trans
             rejected = -TU_EPERM;
         } else if (devices[index].grant) {
             rejected = -TU_EBUSY;
-        } else if (retained >= retained_limit || generation == UINT64_MAX) {
+        } else if (generation == UINT64_MAX) {
             rejected = -TU_ENOSPC;
         } else {
             g = new (storage) Grant(++generation, index);
@@ -1074,13 +1075,13 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     if (!g.physical) {
         return -TU_ENOMEM;
     }
-    __atomic_add_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
     {
         LockedIrq guard(g.event_lock);
-        g.status_bytes = d.provider->policy->limits.dma_bytes;
+        g.status_bytes = d.limits.dma_bytes;
     }
     auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
-    for (size_t i = 0; i < d.provider->policy->limits.dma_bytes; ++i) {
+    for (size_t i = 0; i < d.limits.dma_bytes; ++i) {
         bytes[i] = 0;
     }
     const auto& region = d.provider->policy->regions[0];
@@ -1103,7 +1104,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
         request.mapping[1] = g.arena;
         request.bytes = driver_bytes(d);
         request.policy = d.provider->policy->id;
-        request.argument = d.provider->policy->limits.iova.begin;
+        request.argument = d.limits.iova.begin;
         result = pub.copy(request, transfer);
         if (!result) {
             LockedIrq guard(catalog_lock);
@@ -1132,7 +1133,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
         if (!memory::pages.release(g.physical, arena_pages(d))) {
             debug::panic("device", "unpublished arena release failed");
         }
-        __atomic_sub_fetch(&arena_bytes, d.provider->policy->limits.dma_bytes, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
         g.physical = 0;
         {
             LockedIrq guard(g.event_lock);
@@ -1234,7 +1235,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             uncertain();
         }
         for (unsigned page = 0; page < first; ++page) {
-            if (!c.engine->map(*d.domain, d.provider->policy->limits.iova.begin + page * 4096,
+            if (!c.engine->map(*d.domain, d.limits.iova.begin + page * 4096,
                                g.physical + page * 4096, true, true, &completion)) {
                 uncertain();
             }
@@ -1269,7 +1270,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                 if (space == iommu::QueueSpace::ready) {
                     for (size_t page = first; page < first + count; ++page)
                         if (!c.engine->map(*d.domain,
-                                           d.provider->policy->limits.iova.begin + page * 4096,
+                                           d.limits.iova.begin + page * 4096,
                                            g.physical + page * 4096, true, true, &completion))
                             uncertain();
                     submitted = true;
@@ -1491,7 +1492,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                     return -TU_ENOTSUP;
                 }
                 request.bytes = 1514;
-                request.sequence = d.provider->queue_count ? d.provider->queue_count(regs(d)) : 1;
+                request.sequence = d.queues;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0
                                                                                     : -TU_EFAULT;
             }
@@ -1503,7 +1504,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 }
                 if (g.io_started)
                     return 0;
-                if (!d.provider->start_io(regs(d), g.physical)) {
+                if (!d.provider->start_io(regs(d), g.physical, d.queues)) {
                     // A control command may have reached the device. Contain and
                     // reset the grant; another START cannot turn uncertainty into
                     // success or reuse its backing.
@@ -1591,14 +1592,17 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             pci::ecam_for_bus(io.ecam, io.ecam_count, f.address.segment, f.address.bus);
         uint64_t address;
         d.provider = reviewed_provider(f);
-        if (d.provider && d.provider->policy != &edu::policy)
+        if (!d.provider)
+            return false;
+        d.limits = d.provider->policy->limits;
+        if (d.provider->policy != &edu::policy)
             ++nics;
-        if (!ecam || !d.record || !d.provider || !valid_policy(*d.provider->policy) ||
+        if (!ecam || !d.record || !valid_policy(*d.provider->policy) ||
             d.provider->policy->region_count != 1 ||
             d.provider->policy->regions[0].bar != d.provider->register_bar ||
             !d.provider->policy->regions[0].writable ||
-            !d.provider->policy->limits.iova.begin ||
-            d.provider->policy->limits.iova.end > domains[i].arena_bytes() ||
+            !d.limits.iova.begin ||
+            d.limits.iova.end > domains[i].arena_bytes() ||
             d.provider->private_dma_pages >= arena_pages(d) ||
             !pci::ecam_address(*ecam, f.address, 0, 4, address) || domains[i].attached) {
             return false;
@@ -1661,6 +1665,21 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
                             reinterpret_cast<volatile uint16_t*>(config + cap + 2),
                             reinterpret_cast<volatile uint32_t*>(config + cap + 4),
                             reinterpret_cast<volatile uint16_t*>(config + cap + 12)))
+                return false;
+        }
+        if (d.provider->select_queues) {
+            // The capability layout is now verified and bus mastering is off.
+            // Snapshot geometry before any grant, so all charges and mappings agree.
+            d.queues = d.provider->select_queues(regs(d));
+            const uint64_t page_bytes = 4096;
+            const uint64_t tail = d.provider->private_dma_pages * page_bytes;
+            const uint64_t stride = d.provider->dma_bytes_per_queue;
+            if (!d.queues || !stride || stride % page_bytes ||
+                d.queues > (d.limits.dma_bytes - tail) / stride)
+                return false;
+            d.limits.dma_bytes = d.queues * stride + tail;
+            d.limits.iova.end = d.limits.iova.begin + d.limits.dma_bytes;
+            if (!within(d.limits, d.provider->policy->limits))
                 return false;
         }
     }
@@ -1781,7 +1800,7 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
                     g = new (storage) Grant(++generation, i);
                     if (!user::service_device_charge(
                             p, devices[i].provider->policy->id, {epoch, devices[i].record},
-                            devices[i].provider->policy->limits, g->service_charge)) {
+                            devices[i].limits, g->service_charge)) {
                         g->~Grant();
                         g = nullptr;
                         continue;
@@ -1789,7 +1808,7 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
                     const auto& catalog = pci::platform_catalog();
                     g->authority = {
                         catalog.epoch, p.incarnation, catalog.records[devices[i].record - 1].group,
-                        devices[i].provider->policy, devices[i].provider->policy->limits};
+                        devices[i].provider->policy, devices[i].limits};
                     g->service_owner = &p;
                     user::retain(p);
                     ++retained;
@@ -1814,7 +1833,7 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
             Lock groups(group_control);
             Lock unit(c.engine->submission_mutex());
             const auto error =
-                platform_group_claims().acquire(g->authority, d.record, d.provider->policy->limits,
+                platform_group_claims().acquire(g->authority, d.record, d.limits,
                                                 provider, g->lifecycle, g->group);
             if (error != AdmissionError::none) {
                 result = error == AdmissionError::busy ? -TU_EBUSY : -TU_ENOTSUP;

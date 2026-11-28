@@ -132,7 +132,7 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
     if (!mapping.base) {
         return false;
     }
-    const bool okay = provider->sanitize(static_cast<volatile uint32_t*>(mapping.base), 0);
+    const bool okay = provider->sanitize(static_cast<volatile uint32_t*>(mapping.base), 0, 0);
     if (!memory::unmap_device(mapping)) {
         debug::panic("pci-resource", "NIC register mapping retirement failed");
     }

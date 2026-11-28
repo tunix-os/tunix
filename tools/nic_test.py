@@ -67,6 +67,8 @@ def verify_nic_groups(text, cpus, expected):
         size, groups, identity = map(int, (size, groups, identity))
         if identity in instances or groups != (expected if backend == 'virtio-net' else 1):
             raise RuntimeError('incorrect or duplicate NIC group negotiation')
+        if backend == 'virtio-net' and size != groups * 73728:
+            raise RuntimeError('virtio DMA backing does not match negotiated pair count')
         instances[identity] = {'backend': backend, 'groups': groups, 'DMA_bytes': size, 'workers': {}}
     for identity, group, cpu in re.findall(r'nic: instance=(\d+) queue=(\d+) cpu=(\d+) scheduler-managed', text):
         identity, group, cpu = map(int, (identity, group, cpu))
@@ -437,18 +439,23 @@ if __name__ == '__main__':
     uefi.arguments(parser)
     parser.add_argument('--normal', action='store_true')
     parser.add_argument('--nic-model', choices=['e1000e', 'virtio', 'mixed'], default='e1000e')
-    parser.add_argument('--queues', type=int, choices=[1, 2, 4, 8, 16], help='real multiqueue TAP; requires unshare -Urn')
+    parser.add_argument('--queues', type=int, help='real multiqueue TAP; requires unshare -Urn')
     parser.add_argument('--multi', action='store_true')
     parser.add_argument('--multi-unit', action='store_true')
     parser.add_argument('--check-three-bindings', action='store_true',
                         help='verify enrollment and concurrent signed driver launch for three NICs')
     parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
     parser.add_argument('--owners', type=int, choices=tuple(1 << n for n in range(17)))
-    parser.add_argument('--expected-groups', type=int, choices=[1, 2, 4, 8, 16], default=1)
+    parser.add_argument('--expected-groups', type=int, default=1)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')
     parser.add_argument('--tcp-peer-directory', type=Path, default=Path('build/network-peers'))
     args = parser.parse_args()
+    if args.queues is not None and not 1 <= args.queues <= 511:
+        parser.error('--queues must fit the reviewed virtio notify aperture (1..511)')
+    if not 1 <= args.expected_groups <= 511:
+        parser.error('--expected-groups must be between 1 and 511')
+
     if args.interactive and not args.normal:
         parser.error('--interactive requires --normal')
     if args.multi and (not args.normal or (args.interactive and not args.check_three_bindings)):

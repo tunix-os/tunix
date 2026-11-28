@@ -119,10 +119,7 @@ endif
 endif
 # Reviewed modern NIC capacity; actual negotiation may fall back to one pair.
 # Runtime worker integration opts into larger values explicitly during N7.
-NIC_QUEUE_PAIRS ?= 1
-ifeq ($(filter $(NIC_QUEUE_PAIRS),1 2 4 8 16),)
-$(error NIC_QUEUE_PAIRS must be 1, 2, 4, 8 or 16)
-endif
+NIC_QUEUE_PAIRS ?= 0
 CPPFLAGS += -DTUNIX_NIC_QUEUE_PAIRS=$(NIC_QUEUE_PAIRS)
 NIC_BOOT_TEST ?= 0
 NIC_MULTI_TEST ?= 0

@@ -605,6 +605,7 @@ void link_engine() {
     owner->control_owner(false);
     assert(owner->initialize(own, 0));
     assert(owner->partition_ids(1, 2) && !owner->partition_ids(2, 2));
+    assert(owner->partition_ids(31, 32) && !owner->partition_ids(32, 32));
     frames = output.frames;
     owner->tick(3 * Configuration::second);
     assert(output.frames == frames);

@@ -336,7 +336,8 @@ public:
     }
 
     bool partition_ids(unsigned lane, unsigned lanes) {
-        if (!lanes || lane >= lanes || lanes > 16)
+        // Each queue owns a residue class of the 32-bit Fragment ID field.
+        if (!lanes || lane >= lanes)
             return false;
         fragment_lane_ = lane;
         fragment_lanes_ = lanes;

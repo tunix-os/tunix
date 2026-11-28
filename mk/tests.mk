@@ -2265,9 +2265,9 @@ $(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp us
 test: test-virtio-pci
 test-virtio-pci: $(BUILD_DIR)/tests/virtio_pci_test
 	$<
-$(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/kernel/virtio_pci.hpp
+$(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/kernel/virtio_pci.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-nic-queue-layout
 test: test-nic-queue-layout

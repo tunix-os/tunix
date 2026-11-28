@@ -316,8 +316,14 @@ The control page remains within that driver's DMA domain: its acknowledgements
 never prove retirement. Reset plus the existing IOMMU/IRQ retirement protocol
 must finish before backing reuse; unknown completion retains the full grant.
 
-`NIC_QUEUE_PAIRS=1|2|4|8|16` bounds compiled backing. Negotiation takes the smaller
-of that bound and the device's actual maximum. A single remapped MSI-X route
+The default `NIC_QUEUE_PAIRS=0` selects the smaller of the online CPU count and
+the device's advertised maximum, following [Linux's virtio-net probe](https://github.com/torvalds/linux/blob/v6.12/drivers/net/virtio_net.c).
+A positive value supplies an explicit test or deployment preference. The device
+grant allocates, charges and maps DMA backing for the selected pairs plus the
+kernel control page. MQ requires the control queue's notify slot (twice the
+advertised maximum) to fit inside the reviewed 4 KiB aperture with a four-byte
+stride. This layout supports up to 511 pairs. If the control slot lies outside
+the aperture, the provider uses a single pair without MQ. A single remapped MSI-X route
 wakes the dispatcher, which publishes advisory events to scheduler-managed
 pair workers. Each private virtqueue has 16 descriptors with 2048-byte packet buffers.
 The shared network/driver SQ and CQ have their own negotiated depth.
@@ -334,7 +340,9 @@ pair retires the entire instance, not an independently assigned queue.
 virtio devices by default; `NIC_MQ_MODEL=virtio` selects two modern devices.
 The explicit fresh `unshare -Urn` fixture supplies real multiqueue TAP descriptors
 without touching host interfaces or routes. Scripted traffic deliberately selects
-RX queues and tests every negotiated pair; it is functional evidence. The separate
+RX queues and tests every negotiated pair. The AMD-Vi UEFI fixture exercised
+32 virtio pairs with eight guest CPUs, checked per-pair traffic and DMA sizing,
+and restarted the signed provider after retirement. The separate
 [network benchmark](network-benchmark.md) uses natural flow placement.
 
 ## Scoped diagnostics

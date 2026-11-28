@@ -13,21 +13,22 @@ struct Provider {
     bool (*quiescent)(volatile uint32_t*);
     bool (*readback)(volatile uint32_t*);
     bool (*drain)(volatile uint32_t*);
-    bool (*sanitize)(volatile uint32_t*, uint64_t physical);
+    bool (*sanitize)(volatile uint32_t*, uint64_t physical, unsigned queues);
     void (*mask)(volatile uint32_t*);
     void (*arm)(volatile uint32_t*);
     void (*ack)(volatile uint32_t*);
     bool (*pending)(volatile uint32_t*);
     void (*clear)(
         volatile uint32_t*); // After CPU/IRQ retirement; may differ from IRQ acknowledgment.
-    bool (*start_io)(volatile uint32_t*, uint64_t physical);
+    bool (*start_io)(volatile uint32_t*, uint64_t physical, unsigned queues);
     uint64_t (*identity)(volatile uint32_t*);
     uint8_t register_bar = 0; ///< Explicit reviewed BAR; never inferred from device class.
     bool register_wide = false, register_prefetch = false;
     bool message_msix = false; ///< One kernel-owned MSI-X route for the whole grant.
 
     unsigned private_dma_pages = 0; ///< Tail pages withheld from userspace CPU mappings.
-    unsigned (*queue_count)(volatile uint32_t*) = nullptr; ///< Serialized NIC configuration query.
+    unsigned (*select_queues)(volatile uint32_t*) = nullptr; ///< Boot geometry under default-deny.
+    uint64_t dma_bytes_per_queue = 0; ///< Additional per-pair arena bytes before the private tail.
 
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */
