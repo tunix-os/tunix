@@ -204,7 +204,9 @@ ET_EXEC text retains its specified address. Layout choices use Fortuna when init
 with a non-cryptographic mixed atomic sequence/TSC fallback for early boot fixtures.
 See [secure randomness](random.md) for source trust and readiness limits.
 Stacks supply argc, argv, envp, AT_PAGESZ, AT_ENTRY, AT_PHDR, AT_PHENT, AT_PHNUM
-and AT_BASE. Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
+and AT_BASE. The native auxiliary vector also supplies the exec-time managed
+page count for `sysconf(_SC_PHYS_PAGES)`, including in capability mode.
+Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
 self/errno at offsets 0/8.
 
 The native interpreter supports up to 16 startup objects in an acyclic dependency

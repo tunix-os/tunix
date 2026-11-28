@@ -73,7 +73,7 @@ extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_
     if (!encoded)
         return;
     object.base = encoded - 1;
-    if (!object.phdr || !object.count || object.count > 32)
+    if (!object.phdr || !valid_program_header_count(object.count))
         fail();
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];

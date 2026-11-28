@@ -62,7 +62,11 @@ Valid RELRO padding within a segment's mapped final page is permitted.
 Bounds are 64 total objects (including up to 16 startup objects) and 256 live handles.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
 Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
-independent of resident memory. Each ELF table must fit its readable load segment. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
+independent of resident memory. Program-header storage follows the validated
+table size up to [Linux's 64 KiB executable-loader limit](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c).
+`PT_INTERP` storage follows its validated length up to `PATH_MAX` including NUL.
+Each mapped ELF table must fit its readable load segment. TLS templates are at
+most 64 KiB, aligned to at most 4096 bytes. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,

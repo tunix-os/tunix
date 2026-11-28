@@ -18,7 +18,7 @@ inline bool image_header(const Elf& elf, size_t bytes) {
     return elf.ident[0] == 0x7f && elf.ident[1] == 'E' && elf.ident[2] == 'L' &&
            elf.ident[3] == 'F' && elf.ident[4] == 2 && elf.ident[5] == 1 && elf.ident[6] == 1 &&
            elf.type == 3 && elf.machine == 62 && elf.version == 1 && elf.ehsize == sizeof(Elf) &&
-           elf.phentsize == sizeof(Phdr) && elf.phnum && elf.phnum <= 32 &&
+           elf.phentsize == sizeof(Phdr) && valid_program_header_count(elf.phnum) &&
            !(elf.phoff % alignof(Phdr)) && elf.phoff <= bytes &&
            elf.phnum * sizeof(Phdr) <= bytes - elf.phoff;
 }

@@ -74,5 +74,16 @@ int main() {
     headers[1].memory_bytes = headers[1].file_bytes = 0;
     headers[2].memory_bytes = 0;
     assert(!image_layout(elf, headers, 16384, layout));
+
+    constexpr unsigned max_headers = program_header_bytes_limit / sizeof(Phdr);
+    elf.phnum = max_headers;
+    assert(image_header(elf, elf.phoff + max_headers * sizeof(Phdr)));
+    elf.phnum = max_headers + 1;
+    assert(!image_header(elf, elf.phoff + (max_headers + 1) * sizeof(Phdr)));
+    Phdr many[40]{};
+    elf.phnum = sizeof(many) / sizeof(*many);
+    for (unsigned i = 0; i < elf.phnum; ++i)
+        many[i] = {1, 4, 0, i * 8192u, 0, 0, 4096, 4096};
+    assert(image_layout(elf, many, 4096, layout) && layout.bytes == 39 * 8192 + 4096);
     puts("native image geometry, holes, zero-file segments and overflow tests passed");
 }

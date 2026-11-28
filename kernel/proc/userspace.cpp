@@ -13,6 +13,8 @@
 #include <tunix/stream_service.h>
 #include <kernel/servicefs.hpp>
 #include <tunix/loader_handoff.hpp>
+#include <tunix/loader_object.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/terminal_direct.hpp>
 #include <tunix/checked_copy.h>
 #include <tunix/robust_mutex.h>
@@ -575,13 +577,14 @@ struct Loaded {
     uintptr_t bias = 0, entry = 0, phdr = 0, dynamic = 0;
     size_t dynamic_bytes = 0;
     Elf header{};
-    Segment segments[32]{};
+    OwnedArray<Segment> segments;
     const Elf* elf = nullptr;
     const Segment* tls = nullptr;
-    char interpreter[128]{};
+    OwnedArray<char> interpreter;
 };
 
-bool load_object(Space& space, const Image& image, Loaded& result, bool interpreter) {
+bool load_object(Space& space, const Image& image, Loaded& result, bool interpreter,
+                 long* load_error = nullptr) {
     const auto bytes = size_t(image.size());
     if (bytes < sizeof(Elf))
         return false;
@@ -591,14 +594,22 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
     if (elf.ident[0] != 0x7f || elf.ident[1] != 'E' || elf.ident[2] != 'L' || elf.ident[3] != 'F' ||
         elf.ident[4] != 2 || elf.ident[5] != 1 || elf.ident[6] != 1 ||
         (elf.type != 2 && elf.type != 3) || elf.machine != 62 || elf.version != 1 ||
-        elf.ehsize != sizeof(Elf) || elf.phentsize != sizeof(Segment) || !elf.phnum ||
-        elf.phnum > 32 || elf.phoff > bytes ||
+        elf.ehsize != sizeof(Elf) || elf.phentsize != sizeof(Segment) ||
+        !tunix::loader::valid_program_header_count(elf.phnum) || elf.phoff > bytes ||
         size_t(elf.phnum) * sizeof(Segment) > bytes - elf.phoff)
         return false;
     if (!tunix::elf::shadow_stack_property_read(
             [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, bytes,
-            elf.phoff, elf.phnum, elf.phentsize) ||
-        image.read(elf.phoff, result.segments, elf.phnum * sizeof(Segment)))
+            elf.phoff, elf.phnum, elf.phentsize))
+        return false;
+    auto allocation_failed = [&] {
+        if (load_error)
+            *load_error = -TU_ENOMEM;
+        return false;
+    };
+    if (!result.segments.allocate(elf.phnum))
+        return allocation_failed();
+    if (image.read(elf.phoff, result.segments.data, elf.phnum * sizeof(Segment)))
         return false;
     result.elf = &elf;
     result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
@@ -632,9 +643,12 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             segment.file_bytes > segment.memory_bytes)
             return false;
         if (segment.type == 3) {
-            if (interpreter || result.interpreter[0] || segment.file_bytes < 2 ||
-                segment.file_bytes > sizeof(result.interpreter) ||
-                image.read(segment.offset, result.interpreter, segment.file_bytes) ||
+            if (interpreter || result.interpreter.data || segment.file_bytes < 2 ||
+                segment.file_bytes > TU_PATH_MAX)
+                return false;
+            if (!result.interpreter.allocate(segment.file_bytes))
+                return allocation_failed();
+            if (image.read(segment.offset, result.interpreter.data, segment.file_bytes) ||
                 result.interpreter[segment.file_bytes - 1])
                 return false;
             if (result.interpreter[0] != '/')
@@ -838,9 +852,9 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     Loaded main, interpreter;
     Image interpreter_image;
     uintptr_t entry = 0;
-    if (!load_object(*space, image, main, false))
+    if (!load_object(*space, image, main, false, load_error))
         goto fail;
-    if (required_role != service_image::Role::none && main.interpreter[0]) {
+    if (required_role != service_image::Role::none && main.interpreter.data) {
         goto fail; // Controlled roles require the authenticated static image alone.
     }
     space->image_entry = main.entry;
@@ -848,7 +862,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     space->image_phnum = main.elf->phnum;
     space->image_base = main.bias;
     entry = main.entry;
-    if (main.interpreter[0]) {
+    if (main.interpreter.data) {
         if (confined) {
             if (load_error)
                 *load_error = -TU_EPERM;
@@ -858,7 +872,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             goto fail;
         const auto error =
             vfs::image(filesystem ? vfs::namespace_root(*filesystem) : vfs::root(),
-                       main.interpreter, interpreter_image, authority, secure, filesystem);
+                       main.interpreter.data, interpreter_image, authority, secure, filesystem);
         if (error) {
             if (load_error)
                 *load_error = error;
@@ -871,7 +885,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
                 goto fail;
             }
         }
-        if (!load_object(*space, interpreter_image, interpreter, true) ||
+        if (!load_object(*space, interpreter_image, interpreter, true, load_error) ||
             !relocate_static(*space, interpreter))
             goto fail;
         entry = interpreter.entry;
@@ -961,7 +975,11 @@ fail:
 
 #if TUNIX_SELF_TESTS
 bool loader_self_test() {
-    alignas(16) uint8_t bytes[256]{};
+    constexpr unsigned bytes_size = 4096, property_offset = 3072;
+    OwnedArray<uint64_t> backing;
+    if (!backing.allocate(bytes_size / sizeof(uint64_t)))
+        return false;
+    auto* bytes = reinterpret_cast<uint8_t*>(backing.data);
     auto& header = *reinterpret_cast<Elf*>(bytes);
     auto& segment = *reinterpret_cast<Segment*>(bytes + sizeof(Elf));
     header = {{0x7f, 'E', 'L', 'F', 2, 1, 1},
@@ -978,13 +996,13 @@ bool loader_self_test() {
               0,
               0,
               0};
-    segment = {1, 5, 0, 0x400000, 0, sizeof(bytes), 4096, 4096};
+    segment = {1, 5, 0, 0x400000, 0, bytes_size, 4096, 4096};
     auto& property = *reinterpret_cast<Segment*>(bytes + sizeof(Elf) + sizeof(Segment));
-    property = {0x6474e553, 4, 192, 0, 0, 32, 32, 8};
+    property = {0x6474e553, 4, property_offset, 0, 0, 32, 32, 8};
     const uint32_t note[] = {4, 16, 5, 0x00554e47, 0xc0000002, 4, 2, 0};
     for (unsigned i = 0; i < sizeof(note); ++i)
-        bytes[192 + i] = reinterpret_cast<const uint8_t*>(note)[i];
-    for (unsigned variant = 0; variant < 11; ++variant) {
+        bytes[property_offset + i] = reinterpret_cast<const uint8_t*>(note)[i];
+    for (unsigned variant = 0; variant < 12; ++variant) {
         const auto saved_header = header;
         const auto saved_segment = segment;
         switch (variant) {
@@ -998,10 +1016,10 @@ bool loader_self_test() {
             header.machine = 3;
             break;
         case 4:
-            header.phnum = 33;
+            header.phnum = bytes_size / sizeof(Segment) + 1;
             break;
         case 5:
-            segment.file_bytes = sizeof(bytes) + 1;
+            segment.file_bytes = bytes_size + 1;
             break;
         case 6:
             segment.flags = 7;
@@ -1019,19 +1037,36 @@ bool loader_self_test() {
         case 10:
             segment.offset = 1;
             break;
+        case 11:
+            header.phnum = 40;
+            break;
         }
         auto* space = create_space();
         if (!space)
             return false;
         Loaded object;
-        const auto accepted = load_object(*space, {bytes, bytes + sizeof(bytes)}, object, false);
+        const auto accepted = load_object(*space, {bytes, bytes + bytes_size}, object, false);
         release_space(*space);
         header = saved_header;
         segment = saved_segment;
-        if (accepted != (variant == 0))
+        if (accepted != (variant == 0 || variant == 11))
             return false;
     }
-    return true;
+
+    // Forty disjoint load segments and their gaps require more publication
+    // records than the former library map stack array held.
+    header.type = 3;
+    header.phnum = 41;
+    auto* segments = &segment;
+    for (unsigned i = 0; i < header.phnum; ++i)
+        if (i != 1) // Keep the signed-image format's GNU property note.
+            segments[i] = {1, 4, 0, i * 8192u, 0, 0, 4096, 4096};
+    auto* space = create_space();
+    if (!space)
+        return false;
+    const auto mapped = map_library(*space, {bytes, bytes + bytes_size});
+    release_space(*space);
+    return mapped > 0;
 }
 #endif
 

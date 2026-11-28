@@ -19,6 +19,13 @@ struct Phdr {
     uint64_t offset, address, physical, file_bytes, memory_bytes, alignment;
 };
 
+/** Linux's executable loader bounds program-header storage to 64 KiB. */
+constexpr size_t program_header_bytes_limit = 65536;
+
+constexpr bool valid_program_header_count(unsigned count) {
+    return count && count <= program_header_bytes_limit / sizeof(Phdr);
+}
+
 struct Dynamic {
     int64_t tag;
     uint64_t value;
@@ -101,7 +108,7 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
     Object object = output;
     size_t tls_bytes = extent;
     error = nullptr;
-    VERIFY(object.phdr && object.count && object.count <= 32, "program header count");
+    VERIFY(object.phdr && valid_program_header_count(object.count), "program header count");
     VERIFY(extent <= 16 * (65536 + 4096), "TLS extent");
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];

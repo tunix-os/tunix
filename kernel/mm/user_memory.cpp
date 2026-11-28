@@ -1,6 +1,7 @@
 #include <kernel/cap_profile.hpp>
 #include <kernel/storage_profile.hpp>
 #include <kernel/owned_pages.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/compression.hpp>
 #include <kernel/pager.hpp>
 #include <kernel/tuning.hpp>
@@ -2578,17 +2579,19 @@ long map_library(Space& space, const vfs::Image& image) {
     using tunix::loader::Elf;
     using tunix::loader::Phdr;
     Elf header;
-    Phdr headers[32];
+    OwnedArray<Phdr> headers;
     if (image.size() < sizeof(header))
         return -TU_ENOEXEC;
     if (auto error = image.read(0, &header, sizeof(header)))
         return error;
     if (!tunix::loader::image_header(header, image.size()))
         return -TU_ENOEXEC;
-    if (auto error = image.read(header.phoff, headers, header.phnum * sizeof(Phdr)))
+    if (!headers.allocate(header.phnum))
+        return -TU_ENOMEM;
+    if (auto error = image.read(header.phoff, headers.data, header.phnum * sizeof(Phdr)))
         return error;
     tunix::loader::ImageLayout layout;
-    if (!tunix::loader::image_layout(header, headers, image.size(), layout) ||
+    if (!tunix::loader::image_layout(header, headers.data, image.size(), layout) ||
         !tunix::elf::shadow_stack_property_read(
             [&](uint64_t at, void* out, size_t n) { return !image.read(at, out, n); }, image.size(),
             header.phoff, header.phnum, sizeof(Phdr)))
@@ -2597,7 +2600,14 @@ long map_library(Space& space, const vfs::Image& image) {
     // Prepare every segment and gap before publication. There is no MAP_FIXED
     // replacement window or partial image visible to sibling threads on failure.
     auto* page_cache = image.page_cache();
-    Region* regions[65]{};
+    size_t load_segments = 0;
+    for (const auto& segment : headers)
+        if (segment.type == 1 && segment.memory_bytes)
+            ++load_segments;
+    // Every load region has at most one gap before it.
+    OwnedArray<Region*> regions;
+    if (!regions.allocate(load_segments * 2))
+        return -TU_ENOMEM;
     unsigned count = 0;
     auto add = [&](uintptr_t begin, uintptr_t end, const Phdr* segment) {
         auto* r = new_region(begin, end,
@@ -2662,7 +2672,7 @@ long map_library(Space& space, const vfs::Image& image) {
                     regions[i]->begin += base;
                     regions[i]->end += base;
                 }
-                if (!publication.reserve(regions, count)) {
+                if (!publication.reserve(regions.data, count)) {
                     cancel();
                     return -TU_EAGAIN;
                 }

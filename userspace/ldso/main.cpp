@@ -324,7 +324,7 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
         if (cursor[0] == 9)
             entry = cursor[1];
     }
-    require(main.phdr && main.count && main.count <= 32 && entry, "auxiliary vector");
+    require(main.phdr && valid_program_header_count(main.count) && entry, "auxiliary vector");
     bool found = false;
     for (unsigned i = 0; i < main.count; ++i)
         if (main.phdr[i].type == 6) {
