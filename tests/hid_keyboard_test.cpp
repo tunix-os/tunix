@@ -87,6 +87,21 @@ int main() {
     assert(keyboard->parse(wide, sizeof(wide)));
     assert(keyboard->report(wide_report, sizeof(wide_report), keys) == Result::changed &&
            keys.contains(5) && !keys.contains(4));
+    // Opaque padding can put a real keyboard or LED field past 65535 bits.
+    std::vector<uint8_t> padded{5, 7, 0xa1, 1, 0x76, 0, 1, 0x96, 8, 1,
+                                0x81, 1, 0x91, 1, 0x15, 0, 0x25, 1,
+                                0x75, 1, 0x95, 1, 9, 4, 0x81, 2, 5, 8,
+                                9, 1, 0x91, 2, 0xc0};
+    std::vector<uint8_t> large_report(264 * 32 + 1);
+    large_report.back() = 1;
+    assert(keyboard->parse(padded.data(), padded.size()));
+    assert(keyboard->report(large_report.data(), large_report.size(), keys) ==
+               Result::changed && keys.contains(4));
+    assert(keyboard->leds(0, 1, large_report.data(), large_report.size()) == large_report.size());
+    assert(!large_report[0] && large_report.back() == 1);
+    padded[8] = 0;
+    padded[9] = 2; // 512 256-bit elements exceed the report-bit budget.
+    assert(!keyboard->parse(padded.data(), padded.size()));
     // All 255 numbered keyboard reports can contribute the same key.
     std::vector<uint8_t> all_ids{5, 7, 0xa1, 1, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 1};
     for (unsigned id = 1; id <= 255; ++id)

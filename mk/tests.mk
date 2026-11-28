@@ -1664,23 +1664,23 @@ test-usb-runtime test-usb-runtime-uefi: check-qemu
 test: test-usb-reports
 test-usb-reports: $(BUILD_DIR)/tests/usb_reports_test
 	$<
-$(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp kernel/include/kernel/usb/reports.hpp
+$(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp kernel/include/kernel/usb/reports.hpp include/tunix/internal/hid_limits.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp -o "$@"
 
-$(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp
+$(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp include/tunix/internal/hid_limits.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Iinclude -fsanitize=address,undefined -fno-omit-frame-pointer tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp -o "$@"
 .PHONY: test-hid-keyboard
 test-hid-keyboard: $(BUILD_DIR)/tests/hid_keyboard_test
 	"$<"
 test: test-hid-keyboard
 
-$(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp kernel/include/kernel/usb/outputs.hpp kernel/include/kernel/usb/reports.hpp
+$(BUILD_DIR)/tests/usb_outputs_test: tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp kernel/include/kernel/usb/outputs.hpp kernel/include/kernel/usb/reports.hpp include/tunix/internal/hid_limits.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ikernel/include -Iinclude tests/usb_outputs_test.cpp kernel/drivers/usb/core/outputs.cpp -o "$@"
 .PHONY: test-usb-outputs
 test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
 	"$<"

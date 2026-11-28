@@ -1,9 +1,11 @@
 #include "keyboard.hpp"
 #include <stdlib.h>
 #include <new>
+#include <tunix/internal/hid_limits.hpp>
 
 namespace input::hid {
 namespace {
+namespace limits = tunix::hid;
 // Descriptor length bounds the number of main items. Grow only while parsing;
 // interrupt reports and LED updates never allocate.
 template<class T>
@@ -73,9 +75,9 @@ Keyboard::~Keyboard() {
 bool Keyboard::parse(const uint8_t* data, size_t bytes) {
     this->~Keyboard();
     new (this) Keyboard{};
-    if (!data || !bytes || bytes > 4096)
+    if (!data || !bytes || bytes > limits::descriptor_bytes)
         return false;
-    Global global, stack[4];
+    Global global, stack[limits::global_stack];
     Local local;
     unsigned saved = 0, collections = 0;
     for (size_t at = 0; at < bytes;) {
@@ -114,7 +116,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 global.count = value;
                 break;
             case 10:
-                if (size || saved == 4)
+                if (size || saved == limits::global_stack)
                     return false;
                 stack[saved++] = global;
                 break;
@@ -154,12 +156,12 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                     return false;
                 --collections;
             } else if (tag == 8) {
-                if (!collections || !global.size || global.size > 32 || !global.count ||
-                    global.count > 8192 || (ids_ && !global.id))
+                if (!collections || !global.size || global.size > limits::item_bits ||
+                    !global.count || global.count > limits::item_count || (ids_ && !global.id))
                     return false;
                 auto& offset = input_bits_[global.id];
                 const uint64_t end = uint64_t(offset) + uint64_t(global.size) * global.count;
-                if (end > 8192 - (ids_ ? 8 : 0))
+                if (end > limits::report_bits)
                     return false;
                 if (global.page == 7 && !(value & 1)) {
                     if ((value & ~3u) || global.size > 16 ||
@@ -193,12 +195,12 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                 }
                 offset = end;
             } else if (tag == 9) {
-                if (!collections || !global.size || global.size > 32 || !global.count ||
-                    global.count > 8192 || (ids_ && !global.id))
+                if (!collections || !global.size || global.size > limits::item_bits ||
+                    !global.count || global.count > limits::item_count || (ids_ && !global.id))
                     return false;
                 auto& offset = output_bits_[global.id];
                 const uint64_t end = uint64_t(offset) + uint64_t(global.size) * global.count;
-                if (end > 8192 - (ids_ ? 8 : 0))
+                if (end > limits::report_bits)
                     return false;
                 if (!(value & 1)) {
                     if (global.page != 8 || value != 2 || global.size != 1 ||
@@ -224,7 +226,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                             }
                             if (!reserve_next(leds_, led_capacity_, led_count_))
                                 return false;
-                            new (&leds_[led_count_++]) Led{uint16_t(offset + i), global.id, uint8_t(usage)};
+                            new (&leds_[led_count_++]) Led{offset + i, global.id, uint8_t(usage)};
                         }
                 }
                 offset = end;

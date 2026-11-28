@@ -50,8 +50,12 @@ controller, and the worker rechecks the interface generation before transfer.
 The per-interface budgets use Linux usbhid’s FIFO sizes of 64 for interrupt OUT
 and 256 for control requests. Disconnect lets the service collect the outcome
 even after it has discarded its keyboard state.
-[Linux HID definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/hid.h). The input service
-allocates state for each attached interface. Interface identifiers carry monotonic generations. Disconnect closes publication
+[Linux HID definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/hid.h).
+The input service allocates state for each attached interface. The keyboard
+parser follows Linux's 16 KiB report-size bound and uses full-width field
+offsets. It allocates keyboard fields on demand and treats non-keyboard data as
+opaque. Current xHCI report delivery still uses a single packet.
+Interface identifiers carry monotonic generations. Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion
 currently contain the whole controller, retaining DMA backing and IOMMU mappings.

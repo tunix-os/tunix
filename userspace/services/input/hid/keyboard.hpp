@@ -35,7 +35,8 @@ public:
 
 private:
     struct Field {
-        uint16_t offset = 0, count = 0, maximum = 0;
+        uint32_t offset = 0;
+        uint16_t count = 0, maximum = 0;
         uint8_t bits = 0, id = 0;
         bool variable = false;
         uint16_t first_usage = 0, usage_count = 0;
@@ -48,7 +49,7 @@ private:
     size_t field_capacity_ = 0;
 
     struct Led {
-        uint16_t offset = 0;
+        uint32_t offset = 0;
         uint8_t id = 0, usage = 0;
     };
     Led* leds_ = nullptr;

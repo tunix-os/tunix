@@ -2,11 +2,12 @@
 #include <kernel/object_index.hpp>
 #include <stddef.h>
 #include <stdint.h>
+#include <tunix/internal/hid_limits.hpp>
 
 namespace kernel::usb::runtime {
 // Keep one cursor value for end-of-enumeration and one identity for PS/2.
 constexpr unsigned ps2_index = UINT32_MAX - 1;
-constexpr unsigned report_capacity = 1024, descriptor_capacity = 4096;
+constexpr unsigned report_capacity = 1024, descriptor_capacity = tunix::hid::descriptor_bytes;
 
 struct Handle {
     uint32_t index = 0;
