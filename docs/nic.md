@@ -320,7 +320,9 @@ The default `NIC_QUEUE_PAIRS=0` selects the smaller of the online CPU count and
 the device's advertised maximum, following [Linux's virtio-net probe](https://github.com/torvalds/linux/blob/v6.12/drivers/net/virtio_net.c).
 A positive value supplies an explicit test or deployment preference. The device
 grant allocates, charges and maps DMA backing for the selected pairs plus the
-kernel control page. MQ requires the control queue's notify slot (twice the
+kernel control page. The IOMMU and userspace see contiguous ranges over
+independently allocated physical frames. CPU revocation and completed DMA
+retirement precede frame reclamation. The control frame has no userspace alias. MQ requires the control queue's notify slot (twice the
 advertised maximum) to fit inside the reviewed 4 KiB aperture with a four-byte
 stride. This layout supports up to 511 pairs. If the control slot lies outside
 the aperture, the provider uses a single pair without MQ. A single remapped MSI-X route

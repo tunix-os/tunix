@@ -13,14 +13,14 @@ struct Provider {
     bool (*quiescent)(volatile uint32_t*);
     bool (*readback)(volatile uint32_t*);
     bool (*drain)(volatile uint32_t*);
-    bool (*sanitize)(volatile uint32_t*, uint64_t physical, unsigned queues);
+    bool (*sanitize)(volatile uint32_t*, uint64_t provider_frame, unsigned queues);
     void (*mask)(volatile uint32_t*);
     void (*arm)(volatile uint32_t*);
     void (*ack)(volatile uint32_t*);
     bool (*pending)(volatile uint32_t*);
     void (*clear)(
         volatile uint32_t*); // After CPU/IRQ retirement; may differ from IRQ acknowledgment.
-    bool (*start_io)(volatile uint32_t*, uint64_t physical, unsigned queues);
+    bool (*start_io)(volatile uint32_t*, uint64_t provider_frame, unsigned queues);
     uint64_t (*identity)(volatile uint32_t*);
     uint8_t register_bar = 0; ///< Explicit reviewed BAR; never inferred from device class.
     bool register_wide = false, register_prefetch = false;

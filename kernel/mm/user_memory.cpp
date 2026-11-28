@@ -134,6 +134,7 @@ struct Backing {
     Backing* retired_next = nullptr;
     void* device_owner = nullptr;
     uint64_t device_physical = 0;
+    const uint64_t* device_frames = nullptr; ///< Grant-owned, immutable through device revocation.
     memory::Cache device_cache = memory::Cache::write_back;
     bool device_ram = false; // Trusted provider declaration; cache type is not RAM evidence.
     bool service_retired = false;
@@ -2226,10 +2227,16 @@ void release_space(Space& space) {
 
 static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
                                   memory::Cache cache, void* owner, RegionKind kind,
-                                  bool resident_ram = true) {
-    if (!owner || !physical || (physical & 4095) || !bytes || (bytes & 4095) ||
-        physical > address_mask || bytes - memory::page_size > address_mask - physical ||
-        (cache != memory::Cache::write_back && cache != memory::Cache::uncached)) {
+                                  bool resident_ram = true, const uint64_t* frames = nullptr) {
+    if (!owner || !bytes || (bytes & 4095) ||
+        (cache != memory::Cache::write_back && cache != memory::Cache::uncached))
+        return 0;
+    if (frames) {
+        for (size_t i = 0; i < bytes / memory::page_size; ++i)
+            if (!frames[i] || (frames[i] & ~address_mask))
+                return 0;
+    } else if (!physical || (physical & ~address_mask) ||
+               bytes - memory::page_size > address_mask - physical) {
         return 0;
     }
     Guard guard(space);
@@ -2258,6 +2265,7 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->kind = kind;
     region->backing->device_owner = owner;
     region->backing->device_physical = physical;
+    region->backing->device_frames = frames;
     region->backing->device_cache = cache;
     region->backing->device_ram = resident_ram;
     insert_region(space, *region);
@@ -2286,7 +2294,10 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner, Regi
         if (!entry || *entry) {
             debug::panic("user-vm", "reserved borrowed leaf changed");
         }
-        const auto physical = region->backing->device_physical + cursor - address;
+        const auto offset = cursor - address;
+        const auto* frames = region->backing->device_frames;
+        const auto physical = frames ? frames[offset / memory::page_size]
+                                     : region->backing->device_physical + offset;
         const auto flags =
             present | user | borrowed | nx | cache | ((permissions & write) ? writable : 0);
         __atomic_store_n(entry, physical | flags, __ATOMIC_RELEASE);
@@ -2349,6 +2360,13 @@ static bool revoke_borrowed(Space& space, uintptr_t address, void* owner, Region
 uintptr_t reserve_device(Space& space, uint64_t physical, size_t bytes, memory::Cache cache,
                          void* owner, bool resident_ram) {
     return reserve_borrowed(space, physical, bytes, cache, owner, RegionKind::device, resident_ram);
+}
+
+uintptr_t reserve_device_pages(Space& space, const uint64_t* frames, size_t count, void* owner) {
+    if (!frames || count > SIZE_MAX / memory::page_size)
+        return 0;
+    return reserve_borrowed(space, 0, count * memory::page_size, memory::Cache::write_back,
+                            owner, RegionKind::device, true, frames);
 }
 
 bool activate_device(Space& space, uintptr_t address, void* owner) {
@@ -4854,7 +4872,25 @@ bool resident_mapping_self_test() {
               revoke_device(*space, mmio, &owner) && space->resident_pages() == 1 &&
               !space->mmio_pages && revoke_device(*space, dma, &owner) && !space->page_count &&
               !space->resident_pages();
+    const auto second = new_frame();
+    if (second) {
+        // Reverse physical order to exercise the vector rather than base + offset.
+        const uint64_t frames[]{physical > second ? physical : second,
+                                physical > second ? second : physical};
+        const auto scatter = reserve_device_pages(*space, frames, 2, &owner);
+        ok = ok && scatter && !root_mapping(space->root, scatter) &&
+             activate_device(*space, scatter, &owner) && space->resident_pages() == 2 &&
+             (root_mapping(space->root, scatter) & address_mask) == frames[0] &&
+             (root_mapping(space->root, scatter + memory::page_size) & address_mask) == frames[1] &&
+             revoke_device(*space, scatter, &owner) && !space->resident_pages() &&
+             !root_mapping(space->root, scatter) &&
+             !root_mapping(space->root, scatter + memory::page_size);
+    } else {
+        ok = false;
+    }
     release_space(*space);
+    if (second)
+        release_frame(second);
     release_frame(physical);
     return ok;
 }

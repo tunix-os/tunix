@@ -106,6 +106,8 @@ uint64_t memory_lock_limit(const Space&);
  */
 uintptr_t reserve_device(Space&, uint64_t physical, size_t bytes, memory::Cache, void* owner,
                          bool resident_ram = false);
+/// As above, with a caller-owned frame vector pinned through revocation.
+uintptr_t reserve_device_pages(Space&, const uint64_t* frames, size_t count, void* owner);
 bool activate_device(Space&, uintptr_t address, void* owner);
 bool revoke_device(Space&, uintptr_t address, void* owner);
 

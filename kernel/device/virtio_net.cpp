@@ -83,9 +83,9 @@ bool configure_queue(volatile uint32_t* r, unsigned q, unsigned depth, uint64_t 
     return half(r, 24) == depth && half(r, 28) == 1;
 }
 
-bool sanitize(volatile uint32_t* r, uint64_t physical, unsigned count) {
+bool sanitize(volatile uint32_t* r, uint64_t control_frame, unsigned count) {
     if (!drain(r)) return false;
-    if (!physical) return true; // Firmware handoff: reset only, no grant yet.
+    if (!control_frame) return true; // Firmware handoff: reset only, no grant yet.
     byte(r, 20) = 1;
     byte(r, 20) = 3;
     virtio::Features features;
@@ -115,7 +115,7 @@ void noop(volatile uint32_t*) {}
 void ack(volatile uint32_t* r) { const uint8_t value = byte(r, 0x1000); (void)value; }
 bool pending(volatile uint32_t* r) { return (byte(r, 0x1000) & 3) != 0; }
 
-bool start(volatile uint32_t* r, uint64_t physical, unsigned count) {
+bool start(volatile uint32_t* r, uint64_t control_frame, unsigned count) {
     if (byte(r, 20) == 15) return true;
     if (byte(r, 20) != 11 || !count || count > tunix::virtio_net::maximum_pairs) return false;
     r[2] = 0;
@@ -130,7 +130,7 @@ bool start(volatile uint32_t* r, uint64_t physical, unsigned count) {
     if (byte(r, 20) != 15) return false;
     if (count > 1) {
         const auto offset = count * tunix::virtio_net::pair_bytes;
-        auto* page = static_cast<volatile uint8_t*>(memory::physical_pointer({physical + offset}));
+        auto* page = static_cast<volatile uint8_t*>(memory::physical_pointer({control_frame}));
         auto* words = reinterpret_cast<volatile uint16_t*>(page);
         struct Descriptor { uint64_t address; uint32_t length; uint16_t flags, next; };
         auto* descriptors = reinterpret_cast<volatile Descriptor*>(page);

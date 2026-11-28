@@ -85,6 +85,7 @@ struct Grant {
     uint64_t incarnation = 0, image = 0;
     user::Space* space = nullptr;
     uint64_t physical = 0;
+    OwnedArray<uint64_t> dma_frames; ///< Scatter backing for IOMMU-addressed virtio arenas.
     uintptr_t mmio = 0, arena = 0;
     SpinLock event_lock;
     // Published control snapshot; lifecycle/backing mutations remain under control.
@@ -148,7 +149,8 @@ void put(Grant* g) {
     if (!g || __atomic_sub_fetch(&g->references, 1u, __ATOMIC_ACQ_REL)) {
         return;
     }
-    if (g->physical || g->space || g->owner || g->publication.enrolled() || g->group.held()) {
+    if (g->physical || g->dma_frames.size || g->space || g->owner ||
+        g->publication.enrolled() || g->group.held()) {
         debug::panic("device", "premature grant reclamation");
     }
     {
@@ -379,16 +381,70 @@ bool retire_cpu_writes(Device& d) {
     return d.provider->readback(regs(d));
 }
 
-bool sanitize(Device& d, Grant& g) {
-    return d.provider->sanitize(regs(d), g.physical, d.queues);
-}
-
 uint64_t driver_bytes(const Device& d) {
-    return d.limits.dma_bytes - uint64_t(d.provider->private_dma_pages) * 4096;
+    return d.limits.dma_bytes - uint64_t(d.provider->private_dma_pages) * memory::page_size;
 }
 
 size_t arena_pages(const Device& d) {
-    return d.limits.dma_bytes / 4096;
+    return d.limits.dma_bytes / memory::page_size;
+}
+
+uint64_t dma_frame(const Grant& g, size_t page) {
+    return g.dma_frames.size ? g.dma_frames[page]
+                             : g.physical ? g.physical + page * memory::page_size : 0;
+}
+
+uint64_t provider_frame(const Device& d, const Grant& g) {
+    // Virtio uses the first private page for its control queue. EDU uses
+    // the first user-visible page for its established laboratory self-test.
+    return dma_frame(g, d.provider->private_dma_pages ? driver_bytes(d) / memory::page_size : 0);
+}
+
+bool sanitize(Device& d, Grant& g) {
+    return d.provider->sanitize(regs(d), provider_frame(d, g), d.queues);
+}
+
+void release_dma_frames(Grant& g, size_t count) {
+    if (g.dma_frames.size) {
+        for (auto frame : g.dma_frames)
+            if (frame && !memory::pages.release(frame))
+                debug::panic("device", "scatter DMA frame release failed");
+        g.dma_frames.reset();
+    }
+    if (g.physical && !memory::pages.release(g.physical, count))
+        debug::panic("device", "contiguous DMA arena release failed");
+    g.physical = 0;
+}
+
+bool allocate_dma(Grant& g, const Device& d) {
+    const auto count = arena_pages(d);
+    constexpr auto ceiling = iommu::Engine::dma_physical_end;
+    if (d.provider->select_queues) {
+        if (!g.dma_frames.allocate(count))
+            return false;
+        for (auto& frame : g.dma_frames) {
+            frame = memory::pages.allocate(1, 1, 0, ceiling);
+            if (!frame) {
+                release_dma_frames(g, count);
+                return false;
+            }
+            __builtin_memset(memory::physical_pointer({frame}), 0, memory::page_size);
+        }
+    } else {
+        g.physical = memory::pages.allocate(count, 1, 0, ceiling);
+        if (!g.physical)
+            return false;
+        __builtin_memset(memory::physical_pointer({g.physical}), 0, d.limits.dma_bytes);
+    }
+    __atomic_add_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
+    return true;
+}
+
+void release_dma(Grant& g, const Device& d) {
+    if (!g.dma_frames.size && !g.physical)
+        return;
+    release_dma_frames(g, arena_pages(d));
+    __atomic_sub_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
 }
 
 void interrupt(void* context) {
@@ -601,13 +657,7 @@ void cleanup(Grant& g) {
                 debug::panic("device", "group released without reuse proof");
             }
         }
-        if (g.physical && !memory::pages.release(g.physical, arena_pages(d))) {
-            debug::panic("device", "DMA arena release failed");
-        }
-        if (g.physical) {
-            __atomic_sub_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
-        }
-        g.physical = 0;
+        release_dma(g, d);
         g.retired = true;
         {
             LockedIrq guard(catalog_lock);
@@ -1071,24 +1121,21 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
     } setup{g};
 
     auto& d = devices[g.device];
-    g.physical = memory::pages.allocate(arena_pages(d), 1, 0, iommu::Engine::dma_physical_end);
-    if (!g.physical) {
+    if (!allocate_dma(g, d))
         return -TU_ENOMEM;
-    }
-    __atomic_add_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
     {
         LockedIrq guard(g.event_lock);
         g.status_bytes = d.limits.dma_bytes;
     }
-    auto* bytes = static_cast<uint8_t*>(memory::physical_pointer({g.physical}));
-    for (size_t i = 0; i < d.limits.dma_bytes; ++i) {
-        bytes[i] = 0;
-    }
     const auto& region = d.provider->policy->regions[0];
     g.mmio = user::reserve_device(*g.space, d.physical + region.offset, region.bytes,
                                   memory::Cache::uncached, &g);
-    g.arena = user::reserve_device(*g.space, g.physical, driver_bytes(d), memory::Cache::write_back,
-                                   &g, true);
+    const auto bytes = driver_bytes(d);
+    g.arena = g.dma_frames.size
+                  ? user::reserve_device_pages(*g.space, g.dma_frames.data,
+                                               bytes / memory::page_size, &g)
+                  : user::reserve_device(*g.space, g.physical, bytes,
+                                         memory::Cache::write_back, &g, true);
     // Reserve stable handler/vector storage before any device-visible setup.
     if (g.mmio && g.arena) {
         Bsp control_cpu;
@@ -1130,11 +1177,7 @@ long prepare(Grant& g, user::Process& p, tunix_device_request& request, vfs::Tra
             debug::panic("device", "unpublished mapping rollback failed");
         }
         g.mmio = g.arena = 0;
-        if (!memory::pages.release(g.physical, arena_pages(d))) {
-            debug::panic("device", "unpublished arena release failed");
-        }
-        __atomic_sub_fetch(&arena_bytes, d.limits.dma_bytes, __ATOMIC_RELEASE);
-        g.physical = 0;
+        release_dma(g, d);
         {
             LockedIrq guard(g.event_lock);
             g.status_bytes = 0;
@@ -1236,7 +1279,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
         }
         for (unsigned page = 0; page < first; ++page) {
             if (!c.engine->map(*d.domain, d.limits.iova.begin + page * 4096,
-                               g.physical + page * 4096, true, true, &completion)) {
+                               dma_frame(g, page), true, true, &completion)) {
                 uncertain();
             }
         }
@@ -1271,7 +1314,7 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
                     for (size_t page = first; page < first + count; ++page)
                         if (!c.engine->map(*d.domain,
                                            d.limits.iova.begin + page * 4096,
-                                           g.physical + page * 4096, true, true, &completion))
+                                           dma_frame(g, page), true, true, &completion))
                             uncertain();
                     submitted = true;
                 }
@@ -1504,7 +1547,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 }
                 if (g.io_started)
                     return 0;
-                if (!d.provider->start_io(regs(d), g.physical, d.queues)) {
+                if (!d.provider->start_io(regs(d), provider_frame(d, g), d.queues)) {
                     // A control command may have reached the device. Contain and
                     // reset the grant; another START cannot turn uncertainty into
                     // success or reuse its backing.
