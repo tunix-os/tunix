@@ -8,12 +8,15 @@ enum class Failure : uint8_t { none, savings, resources };
 enum class Codec : uint8_t { empty, lz4, repeated_word };
 struct Handle;
 
-/** Resident caller-owned workspace. Never put this on a task/IRQ stack. One
- * operation owns it exclusively; migration does not change its ownership. */
-struct alignas(64) Scratch {
-    alignas(64) uint8_t state[16416]; ///< Pinned LZ4 v1.10.0 block state.
+/** Exclusively borrowed for a single page decode. Keep off task and IRQ stacks. */
+struct alignas(64) DecodeScratch {
     /// Snapshot compressed bytes under the store lock; decode after releasing it.
-    alignas(64) uint8_t encoded[page_bytes];
+    uint8_t encoded[page_bytes];
+};
+
+/** Resident workspace owned by one encoder. May migrate with its owner. */
+struct Scratch : DecodeScratch {
+    alignas(64) uint8_t state[16416]; ///< Pinned LZ4 v1.10.0 block state.
 };
 
 /** Pool observations. charged_bytes includes in-flight allocation reservations,
@@ -34,7 +37,7 @@ Stats stats();
  * codec output; pool statistics additionally include allocator overhead. */
 Handle* compress(Scratch&, const void* page, size_t min_saving = 512, Failure* failure = nullptr);
 /// Restore exactly one page. A failed decode must never be published as user data.
-bool restore(const Handle&, Scratch&, void* page);
+bool restore(const Handle&, DecodeScratch&, void* page);
 void retain(Handle*);
 void release(Handle*);
 /** Move at most maximum objects to denser same-class segments. Readers snapshot

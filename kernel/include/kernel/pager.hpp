@@ -28,9 +28,9 @@ struct Stats {
     /// Calls observing increased free frames; concurrent frees can contribute.
     uint64_t direct_progress;
     uint64_t worker_ns;      ///< Compression/compaction wall time, including preemption/waits.
-    uint64_t reserve_pages;  ///< Currently available raw emergency frames, at most four.
+    uint64_t reserve_pages;  ///< Available raw emergency frames, up to the online CPU count.
     uint64_t pageout_ns;     ///< Cumulative successful pageout wall time.
-    uint64_t restore_ns;     ///< Cumulative attempted decode wall time, including workspace waits.
+    uint64_t restore_ns;     ///< Cumulative restore wall time, including frame acquisition.
     uint64_t restore_max_ns; ///< Maximum of those restore intervals, not pure codec latency.
     uint64_t worker_cpu_ns;  ///< Sampled worker CPU time, excluding IRQ and descheduled time.
 };

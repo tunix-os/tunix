@@ -30,6 +30,7 @@ def main():
     parser.add_argument('--toolchain-probes', type=Path)
     parser.add_argument('--uefi', action='store_true')
     parser.add_argument('--pressure', action='store_true')
+    parser.add_argument('--pressure-cpus', type=int, choices=range(2, 33), default=2)
     parser.add_argument('--coreutils', action='store_true')
     parser.add_argument('--utilities', action='store_true')
     parser.add_argument('--utilities-benchmark', action='store_true')
@@ -237,7 +238,8 @@ def main():
                     '--output', str(vm / ('compile-matrix-results' if args.compile_matrix else
                                           'sdk-uefi-results' if args.uefi else 'sdk-results')),
                     *(['--uefi'] if args.uefi else []),
-                    *(['--sdk-pressure', '--memory-mib', '256'] if args.pressure else []),
+                    *(['--sdk-pressure', '--memory-mib', '256', '--build-cpus',
+                       str(args.pressure_cpus)] if args.pressure else []),
                     *(['--coreutils'] if args.coreutils else []),
                     *(['--dg-run', '--native-build'] if args.dg_work else []),
                     *(['--native-product', 'cmake-matrix' if args.compile_matrix else native_product] if native_product else []),

@@ -106,6 +106,11 @@ failure as well as successful growth, including removal while DMA is outstanding
 - Linux's `vm.max_map_count` limits areas per process. File and image reverse maps
   in Tunix now account allocated membership without an independent per-object
   cap. Shared-memory resize indexes distinct spaces and takes pins individually. [Linux VM controls](https://docs.kernel.org/admin-guide/sysctl/vm.html#max-map-count)
+- Linux zswap provisions codec contexts per CPU and kswapd runs per memory node.
+  Tunix provisions one refault workspace and reserve slot per online CPU. Its
+  pressure coordinator can wake migratable compression helpers under severe
+  pressure, up to the online CPU count. [Linux zswap](https://github.com/torvalds/linux/blob/v6.12/mm/zswap.c)
+  [Linux reclaim](https://github.com/torvalds/linux/blob/v6.12/mm/vmscan.c)
 - Linux enumerates NVMe active namespace pages by resuming after the last ID
   and sizes PCI queues from host and controller resources. Tunix now decodes a
   whole Identify page, resumes after its last ID and allocates namespace state

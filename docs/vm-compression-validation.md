@@ -32,6 +32,10 @@ accounting and positive net pool savings, then disables new pool admission and
 verifies child OOM/SIGKILL, wait and parent recovery. Twenty consecutive full-LTO
 runs passed after the final fault-headroom fix. A subsequent final smoke also
 passed; these unpinned runs are functional evidence, not latency benchmarks.
+The CPU-scaled pager passed on the 9950X with both two and twelve KVM vCPUs.
+The fixture checks that the worker ceiling equals the online CPU count and
+starts one reader per vCPU, verifying disjoint parts of the full working set
+concurrently. The same runs verify the pool-disabled OOM recovery.
 
 Useful reproduction commands, run VM targets sequentially:
 
@@ -46,6 +50,7 @@ make -j2 test-service-execution SERVICE_TEST_WAIT=auto \
 make -j32 test-sdk
 make -j32 test-sdk-uefi
 make -j32 test-compression-pressure
+make -j32 test-compression-pressure COMPRESSION_TEST_CPUS=12
 make -j32 test-compression-pressure BUILD_DIR=build/compression-lto \
     USER_LTO=1 KERNEL_LTO=1
 ```

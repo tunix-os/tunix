@@ -1141,8 +1141,8 @@ if __name__ == '__main__':
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
-    if args.build_cpus != 2 and not (args.native_build or args.app_bench or args.scheduler_probe):
-        parser.error('custom CPU counts require a native build, application benchmark or scheduler probe')
+    if args.build_cpus != 2 and not (args.native_build or args.app_bench or args.scheduler_probe or args.sdk_pressure):
+        parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
     args.sdk_smoke = args.sdk_smoke or args.sdk_benchmark or args.sdk_pressure or args.coreutils or args.utilities or args.utilities_benchmark or args.terminal_tools or args.bash_tools or args.vim or args.htop or args.wave7_tools or args.storage_tools or args.tpkg_tools

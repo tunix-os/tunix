@@ -11,30 +11,28 @@
 #include <kernel/metadata_cache.hpp>
 #include <kernel/scratch.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/preempt.hpp>
 
 namespace kernel::vm::pager {
 namespace {
-constexpr unsigned slots = 8;
 thread::Mutex setup;
-SpinLock workspace_lock;
-thread::WaitQueue available;
-compressed::Scratch* scratch[slots]{};
-unsigned free = 0;
+OwnedArray<compressed::DecodeScratch> decode_scratch;
 bool ready = false;
 uint64_t restores = 0, waits = 0, failures = 0, pageouts = 0;
 thread::Mutex reclaim_gate;
 compressed::Scratch* reclaim_scratch = nullptr;
 user::owned::Scan scan;
 SpinLock scan_lock;
-constexpr unsigned maximum_workers = 4, reserve_count = 4;
-compressed::Scratch* worker_scratch[maximum_workers]{};
-uint64_t reserves[reserve_count]{};
+OwnedArray<compressed::Scratch> worker_scratch;
+OwnedArray<uint64_t> reserves;
 unsigned reserve_pages = 0;
 SpinLock reserve_lock;
 uint64_t scans = 0, direct_attempts = 0, direct_progress = 0, worker_ns = 0;
 bool started = false, pool_paused = false;
-thread::WaitQueue pressure_event, pressure_complete;
+thread::WaitQueue pressure_event, pressure_complete, helper_event;
 bool pressure_requested = false;
+unsigned active_workers = 1;
 uint64_t pressure_epoch = 0;
 uint64_t pageout_ns = 0, restore_ns = 0, restore_max_ns = 0, worker_cpu_ns = 0;
 
@@ -81,8 +79,8 @@ uint64_t take_reserve() {
 }
 
 void replenish() {
-    while (__atomic_load_n(&reserve_pages, __ATOMIC_RELAXED) < reserve_count &&
-           memory::pages.free_pages() > tuning::get(tuning::cache_free_pages) + reserve_count) {
+    while (__atomic_load_n(&reserve_pages, __ATOMIC_RELAXED) < reserves.size &&
+           memory::pages.free_pages() > tuning::get(tuning::cache_free_pages) + reserves.size) {
         auto physical = memory::pages.allocate();
         if (!physical)
             break;
@@ -90,7 +88,7 @@ void replenish() {
         {
             LockedIrq lock(reserve_lock);
             const auto count = __atomic_load_n(&reserve_pages, __ATOMIC_RELAXED);
-            if (count < reserve_count) {
+            if (count < reserves.size) {
                 reserves[count] = physical;
                 __atomic_store_n(&reserve_pages, count + 1, __ATOMIC_RELAXED);
                 consumed = true;
@@ -101,18 +99,35 @@ void replenish() {
     }
 }
 
+bool helper_needed(void* context) {
+    const auto index = reinterpret_cast<uintptr_t>(context);
+    return index < __atomic_load_n(&active_workers, __ATOMIC_ACQUIRE);
+}
+
 void worker(void* context) {
     const auto index = unsigned(reinterpret_cast<uintptr_t>(context));
     thread::verify_migratable_worker("VM pressure");
     bool pressure = false;
     uint64_t compact_after = 0;
     for (;;) {
+        if (index)
+            helper_event.wait(helper_needed, context);
         const bool urgent =
             !index && __atomic_exchange_n(&pressure_requested, false, __ATOMIC_ACQUIRE);
         const auto floor = tuning::get(tuning::cache_free_pages);
         const auto free_pages = memory::pages.free_pages();
         pressure = free_pages < (pressure ? floor + floor / 2 : floor);
         if (!index) {
+            // Wake other encoders before doing clean-cache work, which may
+            // sleep. Helpers cannot consume a coordinator wake.
+            const auto concurrency = unsigned(
+                free_pages < floor / 2 && tuning::get(tuning::compression_enabled)
+                    ? tuning::get(tuning::compression_workers)
+                    : 1);
+            const auto previous =
+                __atomic_exchange_n(&active_workers, concurrency, __ATOMIC_RELEASE);
+            if (concurrency > previous)
+                helper_event.wake_all();
             if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
                 (void)memory::trim_scratch();
             if (pressure || urgent) {
@@ -127,15 +142,14 @@ void worker(void* context) {
             }
             replenish();
         }
-        const auto concurrency =
-            free_pages < floor / 2 ? tuning::get(tuning::compression_workers) : 1;
-        if (pressure && index < concurrency && tuning::get(tuning::compression_enabled)) {
+        if (pressure && (!index || helper_needed(context)) &&
+            tuning::get(tuning::compression_enabled)) {
             const auto begin = clock::now();
             uint64_t wall, cpu_begin = 0, cpu_end = 0;
             void** context;
             const bool sampled = thread::profile_sample(wall, cpu_begin, context);
             if (admission())
-                (void)sweep(*worker_scratch[index],
+                (void)sweep(worker_scratch[index],
                             unsigned(tuning::get(tuning::compression_scan_pages)), true, false);
             else if (!index && begin >= compact_after) {
                 (void)compressed::compact(32);
@@ -149,10 +163,9 @@ void worker(void* context) {
             pressure_event.wait(
                 [](void*) { return __atomic_load_n(&pressure_requested, __ATOMIC_ACQUIRE); },
                 nullptr, clock::now() + 10000000);
-        } else
-            thread::sleep_until(clock::now() + (index < tuning::get(tuning::compression_workers)
-                                                    ? 10000000
-                                                    : 250000000));
+        } else if (helper_needed(context)) {
+            thread::sleep_until(clock::now() + 10000000);
+        }
     }
 }
 #if TUNIX_SELF_TESTS
@@ -161,30 +174,6 @@ void* hook_context = nullptr;
 size_t allocation_budget = SIZE_MAX;
 #endif
 
-unsigned acquire() {
-    for (;;) {
-        {
-            LockedIrq lock(workspace_lock);
-            if (free) {
-                const auto index = unsigned(__builtin_ctz(free));
-                __atomic_store_n(&free, free & ~(1u << index), __ATOMIC_RELEASE);
-                return index;
-            }
-        }
-        available.wait([](void*) { return __atomic_load_n(&free, __ATOMIC_ACQUIRE) != 0; },
-                       nullptr);
-    }
-}
-
-void release(unsigned index) {
-    {
-        LockedIrq lock(workspace_lock);
-        if (free & (1u << index))
-            debug::panic("pager", "double workspace release");
-        __atomic_store_n(&free, free | (1u << index), __ATOMIC_RELEASE);
-    }
-    available.wake_one();
-}
 }
 
 bool initialize() {
@@ -193,19 +182,13 @@ bool initialize() {
     if (!setup.lock())
         return false;
     if (!ready) {
-        for (auto*& workspace : scratch) {
-            workspace = static_cast<compressed::Scratch*>(
-                memory::allocate(sizeof(compressed::Scratch), alignof(compressed::Scratch)));
-            if (!workspace) {
-                for (auto*& allocated : scratch) {
-                    memory::deallocate(allocated);
-                    allocated = nullptr;
-                }
-                setup.unlock();
-                return false;
-            }
+        const auto cpus = smp::online_count();
+        if (!decode_scratch.allocate(cpus) || !reserves.allocate(cpus)) {
+            decode_scratch.reset();
+            setup.unlock();
+            return false;
         }
-        for (unsigned attempt = 0; attempt < reserve_count; ++attempt) {
+        for (unsigned attempt = 0; attempt < cpus; ++attempt) {
             if (const auto physical = memory::pages.allocate()) {
                 // Allocation can fail transiently while another CPU frees RAM.
                 // Keep a dense prefix; count-based pop must never encounter holes.
@@ -214,7 +197,6 @@ bool initialize() {
                 __atomic_store_n(&reserve_pages, count + 1, __ATOMIC_RELAXED);
             }
         }
-        __atomic_store_n(&free, (1u << slots) - 1, __ATOMIC_RELEASE);
         __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     }
     setup.unlock();
@@ -242,7 +224,6 @@ bool restore(user::owned::Page& page) {
             compressed::release(handle);
             return false;
         }
-        const auto index = acquire();
         bool admitted = true;
 #if TUNIX_SELF_TESTS
         auto budget = __atomic_load_n(&allocation_budget, __ATOMIC_RELAXED);
@@ -263,8 +244,16 @@ bool restore(user::owned::Page& page) {
             physical = take_reserve();
         if (admitted && !physical && recover())
             physical = memory::allocate_frame();
-        const bool okay = physical && compressed::restore(*handle, *scratch[index],
-                                                          memory::physical_pointer({physical}));
+        // The private frame pins the direct-map address. Resolve that mapping
+        // in normal process context before borrowing CPU-local scratch.
+        auto* output = physical ? memory::physical_pointer({physical}) : nullptr;
+        bool okay = false;
+        if (output) {
+            // Only the bounded snapshot and decode disable preemption.
+            preempt::Guard guard;
+            auto& workspace = decode_scratch[x86::current_cpu().id.value];
+            okay = compressed::restore(*handle, workspace, output);
+        }
         if (okay) {
             owned::finish_restore(page, physical);
             __atomic_add_fetch(&restores, uint64_t(1), __ATOMIC_RELAXED);
@@ -275,7 +264,6 @@ bool restore(user::owned::Page& page) {
             __atomic_add_fetch(&failures, uint64_t(1), __ATOMIC_RELAXED);
         }
         compressed::release(handle);
-        release(index);
         const auto elapsed = clock::now() - begin;
         __atomic_add_fetch(&restore_ns, elapsed, __ATOMIC_RELAXED);
         auto maximum = __atomic_load_n(&restore_max_ns, __ATOMIC_RELAXED);
@@ -372,15 +360,11 @@ bool start() {
             memory::allocate(sizeof(compressed::Scratch), alignof(compressed::Scratch)));
     if (!reclaim_scratch)
         return false;
-    for (auto*& workspace : worker_scratch) {
-        workspace = static_cast<compressed::Scratch*>(
-            memory::allocate(sizeof(compressed::Scratch), alignof(compressed::Scratch)));
-        if (!workspace)
-            return false;
-    }
-    const auto workers = smp::online_count() >= 8 ? 4u : 1u;
-    tuning::compression_defaults(memory::pages.managed_pages() * 1024, workers);
-    for (unsigned i = 0; i < maximum_workers; ++i) {
+    const auto cpus = smp::online_count();
+    if (!worker_scratch.allocate(cpus))
+        return false;
+    tuning::compression_defaults(memory::pages.managed_pages() * 1024, cpus);
+    for (unsigned i = 0; i < cpus; ++i) {
         auto* task = thread::create(worker, reinterpret_cast<void*>(uintptr_t(i)));
         if (!task)
             return false; // Boot caller stops before publishing user tasks.

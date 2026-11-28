@@ -33,11 +33,12 @@ ifneq ($(strip $(PORTS) $(TPKG_LOCK)),)
 root-image root-reset: ports-stage
 endif
 .PHONY: test-sdk test-sdk-uefi test-sdk-tools
+COMPRESSION_TEST_CPUS ?= 2
 test-sdk-tools: sdk
 	$(PYTHON) tests/sdk_test.py --sdk "$(SDK_DIR)"
 test-sdk test-sdk-uefi test-compression-pressure: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure)
+	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure --pressure-cpus "$(COMPRESSION_TEST_CPUS)")
 
 # PIC and executable objects have independent flag stamps and build directories.
 # The recursive native-libc target reuses the normal C/import/IFUNC rules.

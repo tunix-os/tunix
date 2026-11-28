@@ -141,7 +141,7 @@ enum Key : unsigned {
 
 uint64_t get(Key);
 /// Single boot caller, before userspace; publish RAM/topology-derived defaults.
-void compression_defaults(uint64_t pool_bytes, unsigned workers);
+void compression_defaults(uint64_t pool_bytes, unsigned cpu_count);
 void reclaimed_metadata();
 void domain_wait(uint64_t ns);
 void domain_reader(unsigned active);

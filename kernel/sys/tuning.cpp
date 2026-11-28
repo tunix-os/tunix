@@ -87,7 +87,7 @@ Setting settings[] = {
     {"vm.compress.restores", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.compress.pool_used", "bytes", 0, UINT64_MAX, 0, 0, false},
     {"vm.compress.enabled", "bool", 0, 1, 1, 1},
-    {"vm.compress.workers", "workers", 1, 4, 1, 1},
+    {"vm.compress.workers", "workers", 1, 1, 1, 1},
     {"vm.compress.scan_pages", "pages", 16, 4096, 256, 256},
     {"vm.compress.age_ms", "ms", 1, 60000, 250, 250},
     {"vm.compress.min_saving", "bytes", 128, 3072, 512, 512},
@@ -242,11 +242,11 @@ uint64_t get(Key key) {
     return value;
 }
 
-void compression_defaults(uint64_t bytes, unsigned workers) {
+void compression_defaults(uint64_t bytes, unsigned cpu_count) {
     if (!gate.lock())
         debug::panic("pager", "default publication failed");
     settings[compression_pool_bytes].initial = settings[compression_pool_bytes].value = bytes;
-    settings[compression_workers].initial = settings[compression_workers].value = workers;
+    settings[compression_workers].maximum = cpu_count;
     vm::compressed::configure(bytes);
     ++generation;
     gate.unlock();

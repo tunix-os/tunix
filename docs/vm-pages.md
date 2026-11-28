@@ -160,8 +160,8 @@ Pageout withdraws every accessible alias, updates RSS and completes targeted TLB
 shootdowns before compressing stable bytes. The descriptor survives physical
 release and retains one compressed handle. A rejected operation keeps resident
 RAM; withdrawn tokens can refault that copy without reconstructing stale PTE flags.
-Restoration coalesces on descriptor phase, uses one of eight resident fault
-workspaces, allocates a raw frame and decodes outside VM locks. Every publication
+Restoration coalesces on descriptor phase, allocates a raw frame and borrows
+the current CPU's workspace for one page decode outside VM locks. Every publication
 rechecks the exact token and VM generation. Writable private aliases return COW,
 including when peer aliases remain nonpresent. Fork shares tokens without decode.
 
@@ -194,10 +194,11 @@ startup measurements and the distinct physical N100 coverage.
 
 `compressed_pager.cpp` owns the unified pressure controller. One migratable worker
 coordinates clean-cache eviction and idle scratch trimming; the existing cache
-workers retain asynchronous I/O and dirty writeback. Compression uses at most four
-migratable workers, with one active above critical pressure and the configured cap
-below half the free-page reserve. The boot default cap is one on fewer than eight
-CPUs, four otherwise. No CPU assignment is part of page or queue identity.
+workers retain asynchronous I/O and dirty writeback. One encoder runs under
+ordinary pressure. Below half the free-page reserve, the coordinator can wake
+migratable helpers up to `vm.compress.workers`, which defaults to one and can
+be raised to the number of online CPUs. Worker stacks and workspaces are
+provisioned at boot so helpers can start under pressure without allocating.
 
 `vm.cache_free_pages` is the common pressure floor, with 50% recovery hysteresis.
 Only pressure triggers anonymous aging: accessed aliases get second chances and
@@ -206,8 +207,9 @@ to nine times that interval. Poor savings back off five seconds by default;
 resource failures back off 100 ms. Scan/page budgets and elapsed-time checkpoints
 bound each turn; one large alias transaction can outlast a checkpoint.
 
-Eight resident decode workspaces and four raw reserve frames support refault
-progress without allocating another descriptor. The controller replenishes used
+One resident decode page and one raw reserve slot per online CPU support
+concurrent refaults. Only the bounded snapshot and decode disable preemption.
+The controller replenishes used
 reserves only with free headroom. Outer private/shared/COW fault preparation can
 attempt bounded anonymous-only direct reclaim; it performs no filesystem I/O and
 never recurses from the low-level allocator. First-touch, restore and source-fill

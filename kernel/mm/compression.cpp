@@ -31,7 +31,7 @@ Handle* compress(Scratch& scratch, const void* input, size_t min_saving, Failure
                          min_saving, failure);
 }
 
-bool restore(const Handle& handle, Scratch& scratch, void* output) {
+bool restore(const Handle& handle, DecodeScratch& scratch, void* output) {
     Codec codec;
     size_t bytes;
     if (!output ||
