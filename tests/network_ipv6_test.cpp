@@ -318,14 +318,18 @@ void configuration_growth() {
     Configuration config;
     const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
     assert(config.initialize(mac, 0, 0) && config.advertise(router, ra, 0));
-    unsigned learned = 0, on_link = 0;
-    config.visit([&](const Configuration::Local& local) {
-        learned += local.origin == Configuration::Origin::slaac;
-    });
+    const auto learned_addresses = [&] {
+        unsigned count = 0;
+        config.visit([&](const Configuration::Local& local) {
+            count += local.origin == Configuration::Origin::slaac;
+        });
+        return count;
+    };
+    unsigned on_link = 0;
     config.visit_routes(0, [&](Address, unsigned, Address, unsigned, uint64_t, bool) {
         ++on_link;
     });
-    assert(learned == 15 && on_link == advertised);
+    assert(learned_addresses() == 15 && on_link == advertised);
 
     constexpr unsigned manual = 64;
     for (unsigned i = 1; i <= manual; ++i) {
@@ -339,6 +343,12 @@ void configuration_growth() {
         route.bytes[7] = i;
         assert(config.edit_route(route, 64, router, 10, false));
     }
+    // Manual records can exceed the automatic ceiling. Raising it is
+    // prospective, and zero permits another RA to admit all its prefixes.
+    assert(config.advertise(router, ra, 0, manual + 20) && learned_addresses() == 19);
+    assert(config.advertise(router, ra, 0, 1) && learned_addresses() == 19);
+    assert(config.advertise(router, ra, 0, 0) && learned_addresses() == advertised);
+
     Configuration snapshot;
     assert(snapshot.copy_from(config));
     Multicast multicast;
@@ -405,7 +415,9 @@ void link_engine() {
     using Engine = Owner<LinkOutput>;
     void* memory = malloc(sizeof(Engine));
     assert(memory);
-    auto* owner = new (memory) Engine(output);
+    FragmentBudget budget;
+    ByteBudget quotes(1024 * 1024);
+    auto* owner = new (memory) Engine(output, budget, quotes);
     const internet::Mac own{{0x52, 0x54, 0, 0, 0, 1}}, peer{{0x52, 0x54, 0, 0, 0, 2}};
     assert(owner->initialize(own, 0));
     owner->tick(0);
@@ -465,6 +477,47 @@ void link_engine() {
     assert(owner->path_mtu(target, 2 * Configuration::second) == 1280);
     assert(owner->path_mtu(target, 603 * Configuration::second) == 1500);
 
+    // Keep many destination exceptions behind one router, then change
+    // the route and check that the old next hop's PMTU is not applied.
+    assert(config.edit_route({}, 0, target, 0, false));
+    auto distant = target;
+    distant.bytes[7] = 5;
+    uint8_t udp_payload[1376]{}, udp_packet[1384], packet6[96], packets6[48][48];
+    const auto now = 2 * Configuration::second + 1;
+    for (unsigned i = 1; i <= 48; ++i) {
+        distant.bytes[15] = i;
+        const auto length = encode_udp(source, distant, 1234, 5678,
+                                       {udp_payload, sizeof(udp_payload)}, udp_packet,
+                                       sizeof(udp_packet));
+        assert(length && !owner->send(source, distant, 17, {udp_packet, length}, now));
+        memcpy(packets6[i - 1], output.bytes + 14, 48);
+    }
+    for (unsigned i = 0; i < 48; ++i) {
+        uint8_t ptb[56]{2};
+        write32(ptb + 4, 1280);
+        memcpy(ptb + 8, packets6[i], 48);
+        write16(ptb + 2, checksum(target, source, 58, {ptb, sizeof(ptb)}));
+        const auto extent =
+            encode(target, source, 58, 64, {ptb, sizeof(ptb)}, packet6, sizeof(packet6));
+        owner->receive({own, peer, 0x86dd, {packet6, extent}}, now);
+    }
+    for (unsigned i = 1; i <= 48; ++i) {
+        distant.bytes[15] = i;
+        assert(owner->path_mtu(distant, now) == 1280);
+    }
+    auto alternate = target;
+    ++alternate.bytes[15];
+    assert(config.edit_route({}, 0, target, 0, true) &&
+           config.edit_route({}, 0, alternate, 0, false));
+    assert(owner->path_mtu(distant, now) == 1500);
+    const auto prior_errors = output.errors;
+    owner->receive({own, peer, 0x86dd, {packet6, sizeof(packet6)}}, now);
+    assert(owner->path_mtu(distant, now) == 1500 && output.errors == prior_errors);
+    assert(config.edit_route({}, 0, alternate, 0, true) &&
+           config.edit_route({}, 0, target, 0, false));
+    assert(owner->path_mtu(distant, now) == 1280);
+    assert(owner->path_mtu(distant, 603 * Configuration::second) == 1500);
+
     // A normal full-MTU Echo Request must not inherit the smaller diagnostic
     // error-quote bound. Its complete payload and checksum survive the reply.
     uint8_t echo[1460]{128}, echo_packet[1500];
@@ -493,8 +546,9 @@ void link_engine() {
 }
 
 void fragment_reassembly() {
-    using Fragments = Reassembly<2, 128>;
-    Fragments reassembly;
+    using Fragments = Reassembly;
+    FragmentBudget budget;
+    Fragments reassembly(budget);
     uint8_t fragment[24]{17}, packet[128];
     network::configuration::Buffer<uint8_t> output;
     // A two-fragment UDP packet, with its complete eight-byte header in the first.
@@ -513,7 +567,7 @@ void fragment_reassembly() {
     // Any overlap poisons the identity, including exact duplicate fragments.
     assert(reassembly.insert(decoded, 1, output, complete) ==
            Fragments::Result::rejected);
-    reassembly.tick(60000000000ull);
+    reassembly.tick(60000000000ull, output, [](Bytes) { assert(false); });
     assert(reassembly.insert(decoded, 60000000001ull, output, complete) ==
            Fragments::Result::pending);
     write16(fragment + 2, 16);
@@ -531,12 +585,12 @@ void fragment_reassembly() {
     assert(reassembly.insert(decoded, 120000000000ull, output, complete) ==
            Fragments::Result::pending);
     unsigned notifications = 0;
-    auto expired = [&](Bytes header, Bytes saved_fragment, Bytes payload) {
+    auto expired = [&](Bytes quote) {
         ++notifications;
-        assert(header.size == 40 && saved_fragment.size == 8 && payload.size == 16 &&
-               read32(saved_fragment.data + 4) == 43 && !memcmp(payload.data, fragment + 8, 16));
+        assert(quote.size == 64 && read32(quote.data + 44) == 43 &&
+               !memcmp(quote.data + 48, fragment + 8, 16));
     };
-    reassembly.tick(180000000000ull, expired);
+    reassembly.tick(180000000000ull, output, expired);
     assert(notifications == 1);
     write32(fragment + 4, 44);
     size = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
@@ -545,12 +599,13 @@ void fragment_reassembly() {
            Fragments::Result::pending);
     assert(reassembly.insert(decoded, 180000000002ull, output, complete) ==
            Fragments::Result::rejected);
-    reassembly.tick(240000000001ull, expired);
+    reassembly.tick(240000000001ull, output, expired);
     assert(notifications == 1);
 }
 
 void fragment_prefix_growth() {
-    using Fragments = Reassembly<2, 128>;
+    using Fragments = Reassembly;
+    FragmentBudget budget;
     constexpr size_t prefix = 65504; // The Fragment header starts above UINT16_MAX.
     static uint8_t payload[prefix + 16]{}, packet[header_bytes + sizeof(payload)]{};
     for (size_t at = 0; at < prefix; at += 8)
@@ -563,7 +618,7 @@ void fragment_prefix_growth() {
     write16(fragment + 10, 2000);
     write16(fragment + 12, 16);
 
-    Fragments reassembly;
+    Fragments reassembly(budget);
     network::configuration::Buffer<uint8_t> output;
     size_t complete = 0;
     auto packet_size = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet,
@@ -579,6 +634,69 @@ void fragment_prefix_growth() {
     assert(complete == packet_size);
     assert(decode({output.entries, complete}, decoded) == Decode::okay &&
            decoded.next == 17 && decoded.payload.size == 16);
+}
+
+void fragment_budget_growth() {
+    FragmentBudget budget;
+    Reassembly first(budget), second(budget);
+    network::configuration::Buffer<uint8_t> output;
+    uint8_t fragment[8 + 8192]{}, packet[header_bytes + sizeof(fragment)];
+    size_t assembled = 0;
+    auto send = [&](Reassembly& receiver, uint32_t id, uint64_t now, size_t offset,
+                    size_t length, bool more) {
+        fragment[0] = 17;
+        write16(fragment + 2, offset | more);
+        write32(fragment + 4, id);
+        for (size_t i = 0; i < length; ++i)
+            fragment[8 + i] = uint8_t((offset + i) / 251);
+        const auto size = encode(source, target, 44, 64, {fragment, 8 + length}, packet,
+                                 sizeof(packet));
+        Packet decoded;
+        assert(decode({packet, size}, decoded) == Decode::fragment);
+        return receiver.insert(decoded, now, output, assembled);
+    };
+
+    for (unsigned id = 0; id < 40; ++id) {
+        assert(send(first, id, 0, 0, 1024, true) == Reassembly::Result::pending);
+        // Equal identities on different links have independent queues.
+        assert(send(second, id, 0, 0, 1024, true) == Reassembly::Result::pending);
+    }
+    const auto occupied = budget.used();
+    budget.limit(occupied);
+    assert(send(second, 40, 1, 0, 1024, true) == Reassembly::Result::full);
+    assert(send(first, 0, 1, 4096, 1024, true) == Reassembly::Result::full);
+    assert(budget.used() == occupied);
+    // Enough backing for one new page, then fail and roll back the partial
+    // reservation. The later 1-KiB fragment must still be accepted.
+    budget.limit(occupied + 5000);
+    assert(send(first, 0, 1, 4096, 8192, true) == Reassembly::Result::full);
+    assert(budget.used() == occupied);
+    second.clear();
+    assert(send(first, 0, 2, 3072, 2048, true) == Reassembly::Result::pending);
+
+    // Complete a 12-KiB datagram out of order and verify that the failed
+    // admission did not remove its first fragment or change bookkeeping.
+    assert(send(first, 0, 3, 11264, 1024, false) == Reassembly::Result::pending);
+    for (size_t offset = 10240; offset; offset -= 1024) {
+        if (offset == 4096 || offset == 3072)
+            continue;
+        assert(send(first, 0, 4, offset, 1024, true) ==
+               (offset == 1024 ? Reassembly::Result::complete : Reassembly::Result::pending));
+    }
+    assert(assembled == header_bytes + 12288 && read16(output.entries + 4) == 12288);
+    for (size_t i = 0; i < 12288; ++i)
+        assert(output[header_bytes + i] == uint8_t(i / 251));
+
+    unsigned quotes = 0;
+    auto quote = [&](Bytes bytes) {
+        assert(bytes.size == header_bytes + 8 + 1024);
+        ++quotes;
+    };
+    const auto deadline = first.deadline();
+    first.tick(deadline, output, quote);
+    assert(quotes && quotes < 39 && first.deadline() == deadline);
+    first.tick(deadline, output, quote);
+    assert(quotes == 39 && first.deadline() == UINT64_MAX && budget.used() == 0);
 }
 
 void router_dns() {
@@ -676,6 +794,7 @@ extern "C" int tunix_network_ipv6_test() {
     configuration_growth();
     fragment_reassembly();
     fragment_prefix_growth();
+    fragment_budget_growth();
     link_engine();
     router_dns();
     mld_queries();

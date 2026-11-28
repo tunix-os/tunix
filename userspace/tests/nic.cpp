@@ -235,6 +235,38 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
                 m.tuning.unit[0] = 0;
                 check(!tunix_network_management(tune_fd, &m), "single-item live fairness profile");
             }
+            auto tuning = [&](const char* name, unsigned operation, uint64_t value = 0) {
+                tunix_net_message m{};
+                m.version = TUNIX_NET_VERSION;
+                m.size = sizeof(m);
+                m.operation = TU_NET_TUNING;
+                m.tuning.version = TUNIX_SYSCTL_VERSION;
+                m.tuning.bytes = sizeof(m.tuning);
+                m.tuning.operation = TU_SYSCTL_READ;
+                strcpy(m.tuning.name, name);
+                check(!tunix_network_management(tune_fd, &m), "live capacity setting read");
+                if (operation == TU_SYSCTL_WRITE) {
+                    m.tuning.operation = TU_SYSCTL_WRITE;
+                    m.tuning.value = value;
+                    m.tuning.flags = 0;
+                    m.tuning.minimum = m.tuning.maximum = m.tuning.initial = 0;
+                    m.tuning.unit[0] = 0;
+                    check(!tunix_network_management(tune_fd, &m), "live capacity setting write");
+                }
+                return m.tuning.value;
+            };
+            constexpr auto quote = "net.icmp.quote_history_bytes";
+            const auto quote_bytes = tuning(quote, TU_SYSCTL_READ);
+            check(quote_bytes && tuning(quote, TU_SYSCTL_WRITE, quote_bytes / 2) == quote_bytes / 2 &&
+                      tuning(quote, TU_SYSCTL_READ) == quote_bytes / 2 &&
+                      tuning(quote, TU_SYSCTL_WRITE, quote_bytes) == quote_bytes,
+                  "ICMP history budget changes and restores");
+            constexpr auto slaac = "net.ipv6.slaac_max_addresses";
+            const auto addresses = tuning(slaac, TU_SYSCTL_READ);
+            check(addresses == 16 && tuning(slaac, TU_SYSCTL_WRITE, 0) == 0 &&
+                      tuning(slaac, TU_SYSCTL_READ) == 0 &&
+                      tuning(slaac, TU_SYSCTL_WRITE, addresses) == addresses,
+                  "SLAAC address limit can be disabled and restored");
             close(tune_fd);
         }
         const int old_management = tunix_network_management_open(TUNIX_NET_INSPECT);

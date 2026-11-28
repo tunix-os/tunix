@@ -24,7 +24,9 @@ inline void qualify(nic::Client& client) {
     routes.seal();
     void* storage = malloc(sizeof(Owner));
     nic::require(storage != nullptr, "Internet owner allocation");
-    auto* owner = new (storage) Owner(interface, mac, routes);
+    FragmentBudget fragments;
+    ByteBudget quotes(128 * 1024);
+    auto* owner = new (storage) Owner(interface, mac, routes, fragments, quotes);
     Transport transport(client);
     nic::require(transport.start(), "Internet transport registration");
     uint8_t echo[1000]{};
@@ -40,7 +42,7 @@ inline void qualify(nic::Client& client) {
     const auto deadline = nic::Client::now() + 15000000000ull;
     for (;;) {
         nic::require(transport.pump(*owner, nic::Client::now()), "Internet queue pump");
-        if (owner->stats.echo_replies >= 1 && owner->stats.fragment_complete >= 1 &&
+        if (owner->stats.echo_replies >= 1 && owner->stats.fragment_complete >= 2 &&
             owner->stats.errors_sent >= 2 && owner->stats.errors_received == 1 &&
             !owner->pending_count() && !owner->output() && transport.idle_tx())
             break;

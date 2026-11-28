@@ -81,6 +81,12 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.recv_window` | 65535; 32768 through current ceiling | Future handshake target; fixed when autosizing is off |
 | `net.tcp.recv_window_max` | 32 MiB; up to 65535 × 16384 bytes | Future handshake growth ceiling; existing scales/ceilings stay frozen |
 | `net.tcp.recv_autotune` | 1; 0–1 | FreeBSD-derived automatic receive growth for future sockets without explicit sizing |
+| `net.icmp.quote_history_bytes` | 212,992 bytes per address family per discovered NIC queue group | Shared budget for both families' ICMP transmit history. Reductions limit growth and retain previously charged slots until the owner drains or closes. |
+| `net.ipv6.slaac_max_addresses` | 16 addresses per link | Common admission policy for all links. Existing addresses count toward new SLAAC additions. Zero disables the check. |
+| `net.ipv4.tx_queue_len` | 1,000 frames per owner | Admission limit for the demand-allocated IPv4 Ethernet queue. A lower target allows queued frames to drain before it admits more. |
+| `net.ipv4.neigh.gc_thresh2`, `net.ipv4.neigh.gc_thresh3` | 512 / 1024 entries per owner | Soft collection and hard admission thresholds. Collection preserves neighbors with pending packets. |
+| `net.ipv4.neigh.unres_qlen_bytes` | 212992 bytes per next hop | Charges pending packet bytes and record overhead. A reduction applies to new admission. |
+| `net.ipv4.ipfrag_high_thresh`, `net.ipv6.ip6frag_high_thresh` | 4194304 bytes each | Independent family-wide reassembly budgets across links and owners. Existing fragment queues retain their charges through a reduction. |
 | `net.tcp.rx_pool_bytes` | 67108864; dynamic minimum through 1 GiB | Shared receive allocation budget; reduction retains existing/in-flight credit |
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |

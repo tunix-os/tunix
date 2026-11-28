@@ -97,14 +97,21 @@ class Peer:
                 responses += [self.ipv4(checked_icmp(bytes(forged)),ident=10),
                               self.ipv4(checked_icmp(error),ident=11),
                               self.ipv4(checked_icmp(b'\0'+payload[1:]),ident=12)]
-                request = checked_icmp(bytes([8,0,0,0,0x12,0x34,0,7]) + bytes(i % 251 for i in range(1992)))
+                request = checked_icmp(bytes([8,0,0,0,0x12,0x34,0,7]) +
+                                       bytes(i % 251 for i in range(12232)))
                 self.expected = checked_icmp(b'\0'+request[1:])
-                # Out of order: final fragment has no ICMP header. No response
-                # is possible until the first fragment completes reassembly.
-                responses += [self.ipv4(request[1000:],ident=50,flags=125),
-                              self.ipv4(request[:1000],ident=50,flags=0x2000),
-                              self.ipv4(b'abcdefgh',protocol=99,ident=51),
-                              self.ipv4(request[:16],ident=52,options=bytes([7,7,3,0,0,0,0,0]))]
+                responses.append(self.ipv4(request[:16], ident=52,
+                                           options=bytes([7,7,3,0,0,0,0,0])))
+                # Out of order, including the first piece last. The echo
+                # and the error quote both exceed the former 8-KiB limit.
+                fragment_bytes = 1360
+                for protocol, ident, data in ((1, 50, request),
+                                              (99, 51, b'abcdefgh' + bytes(9 * fragment_bytes - 8))):
+                    for offset in reversed(range(0, len(data), fragment_bytes)):
+                        end = offset + fragment_bytes
+                        flags = offset // 8 | (0x2000 if end < len(data) else 0)
+                        responses.append(self.ipv4(data[offset:end], protocol=protocol,
+                                                   ident=ident, flags=flags))
             else:
                 if checksum(payload):
                     raise RuntimeError('Internet peer: ICMP checksum')
@@ -116,6 +123,9 @@ class Peer:
                 expected_id = 51 if payload[0] == 3 else 52
                 if struct.unpack('!H',quote[4:6])[0] != expected_id:
                     raise RuntimeError('Internet peer: wrong error correlation')
+                if payload[0] == 3 and (quote[20:28] != b'abcdefgh' or
+                                        struct.unpack('!H', quote[2:4])[0] != 20 + 9 * 1360):
+                    raise RuntimeError('Internet peer: incomplete large-datagram quote')
                 self.errors.add(payload[0])
             if self.echo_done and self.errors == {3,12} and self.completed < self.sessions:
                 self.completed += 1

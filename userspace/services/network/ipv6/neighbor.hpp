@@ -1,6 +1,6 @@
 #pragma once
 #include "discovery.hpp"
-#include "../configuration/buffer.hpp"
+#include "../neighbor_index.hpp"
 
 namespace network::ipv6 {
 /** Owner-confined RFC 4861 neighbor cache. STALE entries are usable immediately;
@@ -27,14 +27,19 @@ public:
     static constexpr uint64_t second = 1000000000;
 
 private:
-    struct Node : Entry {
-        Node* next{};
-        size_t timer{};
-        uint64_t last_used{};
+    struct Hash {
+        uint64_t operator()(Address address, uint64_t seed) const {
+            uint64_t lo, hi;
+            memcpy(&lo, address.bytes, sizeof(lo));
+            memcpy(&hi, address.bytes + sizeof(lo), sizeof(hi));
+            return neighbor_hash_mix(lo ^ neighbor_hash_mix(hi ^ seed));
+        }
     };
 
-    configuration::Buffer<Node*> buckets_, timers_;
-    uint64_t hash_seed_{};
+    using Index = NeighborIndex<Address, Entry, Hash>;
+    using Node = Index::Node;
+    Index index_;
+
     // Linux NDISC collection defaults, applied independently to each link owner.
     const size_t soft_limit_, hard_limit_;
     uint64_t last_collection_{}, next_forced_collection_{};
@@ -45,107 +50,12 @@ private:
         return delay <= UINT64_MAX - now ? now + delay : UINT64_MAX;
     }
 
-    static uint64_t mix(uint64_t value) {
-        value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
-        value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
-        return value ^ (value >> 31);
-    }
-
-    size_t bucket(Address address, size_t capacity) const {
-        uint64_t lo, hi;
-        memcpy(&lo, address.bytes, sizeof(lo));
-        memcpy(&hi, address.bytes + sizeof(lo), sizeof(hi));
-        return size_t(mix(lo ^ mix(hi ^ hash_seed_))) & (capacity - 1);
-    }
-
-    Node* lookup(Address address) const {
-        if (buckets_.count)
-            for (auto* node = buckets_[bucket(address, buckets_.count)]; node; node = node->next)
-                if (node->address == address)
-                    return node;
-        return nullptr;
-    }
-
-    bool grow_index() {
-        if (timers_.count < buckets_.count)
-            return true;
-        configuration::Buffer<Node*> grown;
-        if (buckets_.count > SIZE_MAX / 2)
-            return false;
-        const auto size = buckets_.count ? 2 * buckets_.count : 16;
-        if (!grown.reserve(size))
-            return false;
-        while (grown.count < size)
-            grown.append(nullptr);
-        for (auto* head : buckets_)
-            while (head) {
-                auto* node = head;
-                head = head->next;
-                auto& chain = grown[bucket(node->address, size)];
-                node->next = chain;
-                chain = node;
-            }
-        buckets_ = static_cast<decltype(buckets_)&&>(grown);
-        return true;
-    }
-
-    void exchange(size_t a, size_t b) {
-        auto* left = timers_[a];
-        auto* right = timers_[b];
-        timers_[a] = right;
-        timers_[b] = left;
-        right->timer = a;
-        left->timer = b;
-    }
-
-    void order_timer(size_t at) {
-        while (at && timers_[at]->deadline < timers_[(at - 1) / 2]->deadline) {
-            const auto parent = (at - 1) / 2;
-            exchange(at, parent);
-            at = parent;
-        }
-        while (at < timers_.count / 2) {
-            auto child = at * 2 + 1;
-            if (child + 1 < timers_.count && timers_[child + 1]->deadline < timers_[child]->deadline)
-                ++child;
-            if (timers_[at]->deadline <= timers_[child]->deadline)
-                break;
-            exchange(at, child);
-            at = child;
-        }
-    }
-
-    void arm(Node& node, uint64_t at) {
-        node.deadline = at;
-        order_timer(node.timer);
-    }
-
-    void discard(Node** link) {
-        auto* node = *link;
-        *link = node->next;
-        const auto last = --timers_.count;
-        if (node->timer != last) {
-            auto* moved = timers_[last];
-            timers_[node->timer] = moved;
-            moved->timer = node->timer;
-            order_timer(moved->timer);
-        }
-        free(node);
-    }
-
-    void discard(Node& node) {
-        auto** link = &buckets_[bucket(node.address, buckets_.count)];
-        while (*link != &node)
-            link = &(*link)->next;
-        discard(link);
-    }
-
     void collect(uint64_t now) {
         last_collection_ = now;
         next_forced_collection_ = UINT64_MAX;
         // Reclaim toward the soft threshold, keeping the remaining warm entries.
-        const auto target = timers_.count > soft_limit_ ? soft_limit_ : timers_.count - 1;
-        for (auto& head : buckets_) {
+        const auto target = index_.size() > soft_limit_ ? soft_limit_ : index_.size() - 1;
+        for (auto& head : index_.buckets()) {
             auto** link = &head;
             while (auto* node = *link) {
                 // Leave unresolved work and active reachability probes alone.
@@ -153,8 +63,8 @@ private:
                     ? after(node->last_used, collection_interval)
                     : node->state == State::failed ? node->deadline : UINT64_MAX;
                 if (eligible != UINT64_MAX && now >= eligible) {
-                    discard(link);
-                    if (timers_.count == target) {
+                    index_.discard(link);
+                    if (index_.size() == target) {
                         next_forced_collection_ = now;
                         return;
                     }
@@ -172,27 +82,19 @@ private:
         const auto eligible = after(node.last_used, collection_interval);
         if (eligible < next_forced_collection_)
             next_forced_collection_ = eligible;
-        arm(node, after(now, stale_age));
+        index_.arm(node, after(now, stale_age));
     }
 
     Node* allocate(Address address, uint64_t now) {
-        if (timers_.count &&
-            ((timers_.count >= hard_limit_ && now >= next_forced_collection_) ||
-             (timers_.count >= soft_limit_ && now >= after(last_collection_, collection_interval))))
+        if (index_.size() &&
+            ((index_.size() >= hard_limit_ && now >= next_forced_collection_) ||
+             (index_.size() >= soft_limit_ && now >= after(last_collection_, collection_interval))))
             collect(now);
-        if (timers_.count >= hard_limit_ || !grow_index() || !timers_.reserve(timers_.count + 1))
+        if (index_.size() >= hard_limit_)
             return nullptr;
-        auto* storage = malloc(sizeof(Node));
-        if (!storage)
-            return nullptr;
-        auto* node = new (storage) Node{};
-        node->address = address;
-        node->last_used = now;
-        auto& chain = buckets_[bucket(address, buckets_.count)];
-        node->next = chain;
-        chain = node;
-        node->timer = timers_.count;
-        timers_.append(node); // Prepaid before publishing the record.
+        auto* node = index_.insert(address, now);
+        if (node)
+            node->last_used = now;
         return node;
     }
 
@@ -200,13 +102,7 @@ public:
     explicit Neighbors(size_t soft_limit = 512, size_t hard_limit = 1024)
         : soft_limit_(soft_limit), hard_limit_(hard_limit) {}
 
-    ~Neighbors() { clear(); }
-
-    /// Set the hash seed on an empty cache.
-    void seed(uint64_t value) {
-        if (!timers_.count)
-            hash_seed_ = value;
-    }
+    void seed(uint64_t value) { index_.seed(value); }
 
     void timers(uint64_t reachable, uint64_t retry) {
         if (reachable)
@@ -215,18 +111,18 @@ public:
             retry_ = retry;
     }
 
-    const Entry* find(Address address) const { return lookup(address); }
+    const Entry* find(Address address) const { return index_.lookup(address); }
 
     /// Borrowed result, valid until a subsequent mutation can reclaim it.
     const Entry* resolve(Address address, uint64_t now, bool* timers_changed = nullptr) {
         if (!address.unicast())
             return nullptr;
-        if (auto* node = lookup(address)) {
+        if (auto* node = index_.lookup(address)) {
             node->last_used = now;
             if (node->state == State::stale ||
                 (node->state == State::reachable && now >= node->deadline)) {
                 node->state = State::delay;
-                arm(*node, after(now, 5 * second));
+                index_.arm(*node, after(now, 5 * second));
                 if (timers_changed) *timers_changed = true;
             }
             return node;
@@ -235,7 +131,7 @@ public:
         if (!node)
             return nullptr;
         node->state = State::incomplete;
-        arm(*node, now);
+        index_.arm(*node, now);
         if (timers_changed) *timers_changed = true;
         return node;
     }
@@ -244,7 +140,7 @@ public:
     void learn(Address address, internet::Mac mac, bool router, uint64_t now) {
         if (!mac.unicast())
             return;
-        auto* entry = lookup(address);
+        auto* entry = index_.lookup(address);
         if (!entry && address.unicast())
             entry = allocate(address, now);
         if (!entry)
@@ -260,7 +156,7 @@ public:
     /** Advertisement processing must not create unsolicited new cache entries.
      * A non-override changed MAC invalidates reachability without replacing it. */
     bool advertise(const Discovery& message, uint64_t now) {
-        auto* entry = lookup(message.target);
+        auto* entry = index_.lookup(message.target);
         if (!entry || message.type != 136)
             return false;
         if (entry->state == State::incomplete || entry->state == State::failed) {
@@ -287,7 +183,7 @@ public:
         entry->last_used = now;
         if (entry->state == State::reachable) {
             entry->attempts = 0;
-            arm(*entry, after(now, reachable_));
+            index_.arm(*entry, after(now, reachable_));
         } else if (entry->state == State::stale) {
             entry->attempts = 0;
             mark_stale(*entry, now);
@@ -296,11 +192,11 @@ public:
     }
 
     void confirm(Address address, uint64_t now) {
-        if (auto* entry = lookup(address); entry && entry->usable()) {
+        if (auto* entry = index_.lookup(address); entry && entry->usable()) {
             entry->state = State::reachable;
             entry->attempts = 0;
             entry->last_used = now;
-            arm(*entry, after(now, reachable_));
+            index_.arm(*entry, after(now, reachable_));
         }
     }
 
@@ -312,13 +208,13 @@ public:
             const auto at = deadline();
             if (at == UINT64_MAX || at > now)
                 break;
-            auto& entry = *timers_[0];
+            auto& entry = index_.first();
             if (entry.state == State::reachable) {
                 mark_stale(entry, now);
                 continue;
             }
             if (entry.state == State::stale || entry.state == State::failed) {
-                discard(entry);
+                index_.discard(entry);
                 continue;
             }
             if (entry.state == State::delay) {
@@ -327,27 +223,24 @@ public:
             }
             if (entry.attempts == 3) {
                 entry.state = State::failed;
-                arm(entry, after(now, retry_));
+                index_.arm(entry, after(now, retry_));
                 failed(entry.address);
             } else {
                 probe(entry.address, entry.state == State::probe, entry.mac);
                 ++entry.attempts;
-                arm(entry, after(now, retry_));
+                index_.arm(entry, after(now, retry_));
             }
         }
-        if (!timers_.count && buckets_.count)
+        if (!index_.size())
             clear();
     }
 
     uint64_t deadline() const {
-        return timers_.count ? timers_[0]->deadline : UINT64_MAX;
+        return index_.deadline();
     }
 
     void clear() {
-        for (auto* node : timers_)
-            free(node);
-        timers_.clear();
-        buckets_.clear();
+        index_.clear();
         last_collection_ = next_forced_collection_ = 0;
     }
 };

@@ -107,7 +107,27 @@ class Runtime {
                               receive_refill_delay_key = receive_refill_work_key + 1,
                               receive_reclaimed_key = receive_refill_delay_key + 1;
     static constexpr unsigned work_key = receive_reclaimed_key + 1;
-    static constexpr unsigned tuning_keys = work_key + runtime::WorkSettings::count;
+    static constexpr unsigned ipv6_fragment_key = work_key + runtime::WorkSettings::count;
+    static constexpr unsigned ipv4_fragment_key = ipv6_fragment_key + 1;
+    static constexpr unsigned arp_key = ipv4_fragment_key + 1;
+    static constexpr unsigned tx_frames_key = arp_key + 3;
+    static constexpr unsigned quote_bytes_key = tx_frames_key + 1;
+    static constexpr unsigned slaac_limit_key = quote_bytes_key + 1;
+    static constexpr unsigned tuning_keys = slaac_limit_key + 1;
+    static constexpr const char* slaac_limit_name = "net.ipv6.slaac_max_addresses";
+    static constexpr const char* quote_bytes_name = "net.icmp.quote_history_bytes";
+    static constexpr const char* tx_frames_name = "net.ipv4.tx_queue_len";
+    inline static constexpr struct {
+        const char* name;
+        size_t internet::NeighborSettings::*value;
+    } arp_controls[]{
+        {"net.ipv4.neigh.gc_thresh2", &internet::NeighborSettings::soft},
+        {"net.ipv4.neigh.gc_thresh3", &internet::NeighborSettings::hard},
+        {"net.ipv4.neigh.unres_qlen_bytes", &internet::NeighborSettings::queue_bytes},
+    };
+    static_assert(tx_frames_key == arp_key + sizeof(arp_controls) / sizeof(*arp_controls));
+    static constexpr const char* ipv6_fragment_budget_name = "net.ipv6.ip6frag_high_thresh";
+    static constexpr const char* ipv4_fragment_budget_name = "net.ipv4.ipfrag_high_thresh";
     static constexpr const char* receive_names[]{"net.tcp.recv_window_max",
                                                  "net.tcp.recv_autotune",
                                                  "net.tcp.rx_pool_bytes",
@@ -1501,7 +1521,7 @@ class Runtime {
                     fatal();
                 const network::internet::Bytes bytes{frame.packet.data(), frame.packet.size()};
                 if (frame.datagram && frame.ipv6) {
-                    links[frame.interface].ipv6->engine().receive_reassembled_error(
+                    links[frame.interface].ipv6->receive_reassembled_error(
                         bytes, nic::Client::now());
                     frame.packet.reset();
                     return true;
@@ -1657,7 +1677,7 @@ class Runtime {
                                                    tuple.local,
                                                    internet::read32(bytes.data + 4),
                                                    tuple.local_port,
-                                                   internet->mtu(tuple.peer),
+                                                   internet->mtu(tuple.peer, tuple.local),
                                                    6};
                                 (void)runtime.push(runtime.errors_[index][binding.owner],
                                                    notification, binding.owner);
@@ -1736,14 +1756,20 @@ class Runtime {
                 internet::Mac mac;
                 for (unsigned i = 0; i < 6; ++i)
                     mac.bytes[i] = uint8_t(link.client.mac >> (8 * i));
-                link.internet = allocate<internet::Owner>(interface, mac, routes);
+                link.internet = allocate<internet::Owner>(interface, mac, routes,
+                                                          runtime.ipv4_fragment_budget_,
+                                                          runtime.quote_budget_, runtime.arp_settings_,
+                                                          runtime.ipv4_tx_queue_len_);
                 link.transport = allocate<internet::Transport>(link.client);
                 if (!link.internet || !link.transport ||
                     !link.internet->partition_ids(index, runtime.groups_[device]) ||
                     !link.transport->start())
                     fatal();
+                link.internet->seed_ipv4_indexes(random());
                 {
-                    link.ipv6 = allocate<ipv6::Controller<Link>>(link, !index);
+                    link.ipv6 = allocate<ipv6::Controller<Link>>(link, runtime.ipv6_fragment_budget_,
+                                                                 runtime.quote_budget_, !index,
+                                                                 runtime.slaac_limit_);
                     if (!link.ipv6)
                         fatal();
                     internet::Mac first;
@@ -2203,6 +2229,13 @@ class Runtime {
     runtime::OwnerMatrix<FrameInput, 32> frames_;
     runtime::OwnerMatrix<Error, 32> errors_;
     tcp::ReceiveBudget receive_budget_{64ull * 1024 * 1024};
+    FragmentBudget ipv4_fragment_budget_, ipv6_fragment_budget_;
+    // Ordinary provider memory, shared by both families and all link owners.
+    uint64_t default_quote_bytes_{};
+    ByteBudget quote_budget_{0};
+    internet::NeighborSettings arp_settings_;
+    size_t ipv4_tx_queue_len_ = internet::Frames::default_limit;
+    size_t slaac_limit_ = ipv6::Configuration::default_slaac_address_limit;
     Worker* workers_[16]{};
     pthread_t refiller_{};
     bool refiller_stop_{};
@@ -2774,7 +2807,20 @@ class Runtime {
                 key = tx_key;
             else if (!strcmp(t.name, "net.tcp.recv_window"))
                 key = receive_key;
+            else if (!strcmp(t.name, ipv6_fragment_budget_name))
+                key = ipv6_fragment_key;
+            else if (!strcmp(t.name, ipv4_fragment_budget_name))
+                key = ipv4_fragment_key;
+            else if (!strcmp(t.name, tx_frames_name))
+                key = tx_frames_key;
+            else if (!strcmp(t.name, quote_bytes_name))
+                key = quote_bytes_key;
+            else if (!strcmp(t.name, slaac_limit_name))
+                key = slaac_limit_key;
             else if (strcmp(t.name, "net.worker_batch")) {
+                for (unsigned i = 0; i < tx_frames_key - arp_key; ++i)
+                    if (!strcmp(t.name, arp_controls[i].name))
+                        key = arp_key + i;
                 for (unsigned i = 0; i < runtime::WorkSettings::count; ++i)
                     if (!strcmp(t.name, runtime::WorkSettings::descriptions[i].name))
                         key = work_key + i;
@@ -2808,13 +2854,16 @@ class Runtime {
                     result.error = EROFS;
                     return;
                 }
-                if (key >= work_key &&
+                if (key >= work_key && key < ipv6_fragment_key &&
                     (t.value < runtime::WorkSettings::descriptions[key - work_key].minimum ||
                      t.value > runtime::WorkSettings::descriptions[key - work_key].maximum)) {
                     result.error = ERANGE;
                     return;
                 }
-                if ((!key && (!t.value || t.value > 64)) ||
+                if ((key == tx_frames_key && !t.value) ||
+                    (key == arp_key && t.value > arp_settings_.hard) ||
+                    (key == arp_key + 1 && t.value < arp_settings_.soft) ||
+                    (!key && (!t.value || t.value > 64)) ||
                     ((key == 1 || key == windows_key) && t.value > 1) ||
                     (key == delay_key && t.value > 200000) ||
                     ((key == rx_key || key == tx_key) && t.value > nic::max_entries) ||
@@ -2831,7 +2880,17 @@ class Runtime {
                     return;
                 }
                 configuration_phase(1);
-                if (key >= work_key)
+                if (key == slaac_limit_key)
+                    slaac_limit_ = t.value;
+                else if (key == quote_bytes_key)
+                    quote_budget_.limit(t.value);
+                else if (key == tx_frames_key)
+                    ipv4_tx_queue_len_ = t.value;
+                else if (key >= arp_key)
+                    arp_settings_.*arp_controls[key - arp_key].value = t.value;
+                else if (key == ipv6_fragment_key || key == ipv4_fragment_key)
+                    (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_).limit(t.value);
+                else if (key >= work_key)
                     (void)work_settings_.set(key - work_key, t.value);
                 else if (key == 1)
                     __atomic_store_n(&profile_enabled_, bool(t.value), __ATOMIC_RELEASE);
@@ -2965,7 +3024,48 @@ class Runtime {
                     configuration_phase(0);
                 }
             }
-            if (key >= work_key) {
+            if (key == slaac_limit_key) {
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = slaac_limit_;
+                t.initial = ipv6::Configuration::default_slaac_address_limit;
+                t.minimum = 0;
+                t.maximum = SIZE_MAX;
+                strcpy(t.name, slaac_limit_name);
+                strcpy(t.unit, "addresses");
+            } else if (key == quote_bytes_key) {
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = quote_budget_.limit();
+                t.initial = default_quote_bytes_;
+                t.minimum = 0;
+                t.maximum = SIZE_MAX;
+                strcpy(t.name, quote_bytes_name);
+                strcpy(t.unit, "bytes");
+            } else if (key == tx_frames_key) {
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = ipv4_tx_queue_len_;
+                t.initial = internet::Frames::default_limit;
+                t.minimum = 1;
+                t.maximum = SIZE_MAX;
+                strcpy(t.name, tx_frames_name);
+                strcpy(t.unit, "frames");
+            } else if (key >= arp_key) {
+                const auto member = arp_controls[key - arp_key].value;
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = arp_settings_.*member;
+                t.initial = internet::default_neighbors.*member;
+                t.minimum = key == arp_key + 1 ? arp_settings_.soft : 0;
+                t.maximum = key == arp_key ? arp_settings_.hard : SIZE_MAX;
+                strcpy(t.name, arp_controls[key - arp_key].name);
+                strcpy(t.unit, key == arp_key + 2 ? "bytes" : "entries");
+            } else if (key == ipv6_fragment_key || key == ipv4_fragment_key) {
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = (key == ipv6_fragment_key ? ipv6_fragment_budget_ : ipv4_fragment_budget_).limit();
+                t.minimum = 0;
+                t.maximum = UINT64_MAX;
+                t.initial = FragmentBudget::default_bytes;
+                strcpy(t.name, key == ipv6_fragment_key ? ipv6_fragment_budget_name : ipv4_fragment_budget_name);
+                strcpy(t.unit, "bytes");
+            } else if (key >= work_key) {
                 const auto i = key - work_key;
                 const auto& d = runtime::WorkSettings::descriptions[i];
                 t.flags = TU_SYSCTL_WRITABLE;
@@ -3165,11 +3265,13 @@ public:
         // This temporary connection is retired completely before group zero is
         // enrolled by its persistent owner. The attachment token is an immutable
         // interface incarnation stamp, not a capability or a borrowed mapping.
+        uint64_t link_groups = 0;
         for (unsigned i = 0; i < count_; ++i) {
             nic::Client query;
             if (!query.open(6 + i, nullptr, 0, 0, nic::min_entries))
                 _exit(1);
             groups_[i] = query.groups;
+            link_groups += query.groups;
             if (query.groups > worker_count_)
                 worker_count_ = query.groups;
             const auto identity = query.lanes[0].identity();
@@ -3178,6 +3280,12 @@ public:
             if (!query.close_clean())
                 _exit(1);
         }
+        // Each link group can have both an IPv4 and an IPv6 history. Allow
+        // a socket-sized working set per family, shared across all owners.
+        // This sets a byte budget only. No backing is reserved at startup.
+        constexpr uint64_t quote_bytes_per_family = 212992;
+        default_quote_bytes_ = link_groups * 2 * quote_bytes_per_family;
+        quote_budget_.limit(default_quote_bytes_);
         if (!input_.initialize(worker_count_) ||
             !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
             !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||

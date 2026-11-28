@@ -77,8 +77,11 @@ template <class Output> class Controller {
     }
 
 public:
-    explicit Controller(Output& output, bool control_owner = true)
-        : output_(output), engine_(*this), control_owner_(control_owner) {
+    Controller(Output& output, FragmentBudget& fragments, ByteBudget& quotes,
+               bool control_owner = true,
+               const size_t& slaac_limit = Configuration::default_slaac_address_limit)
+        : output_(output), engine_(*this, fragments, quotes, slaac_limit),
+          control_owner_(control_owner) {
         engine_.control_owner(control_owner);
     }
 
@@ -291,6 +294,11 @@ public:
     void receive(const internet::Ethernet& ethernet, uint64_t now) {
         now_ = now;
         engine_.receive(ethernet, now);
+        dirty_ |= engine_.needs_timer_scan();
+    }
+
+    void receive_reassembled_error(Bytes bytes, uint64_t now) {
+        engine_.receive_reassembled_error(bytes, now);
         dirty_ |= engine_.needs_timer_scan();
     }
 

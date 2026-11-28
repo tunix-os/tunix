@@ -10,12 +10,12 @@ reassembly headers as well as the reference tree.
 | --- | --- | --- |
 | `ip_input.c` | `wire.hpp`, `Owner::receive` | Version/header/checksum/total-length checks, Ethernet padding trim, loopback-on-wire rejection. Native strong-host ingress, no forwarding/offload; private immutable byte views replace mbufs. |
 | `if_ether.c` | `neighbor.hpp`, ARP paths in `owner.hpp` | Fixed Ethernet/IPv4 address format, pending resolution, retries, cache expiration and retained output. Native per-attachment confinement replaces lltable/ifaddr locks. Only solicited replies or requests for the local address learn entries; no unsolicited replacement/gratuitous learning. |
-| `ip_reass.c` | `reassembly.hpp` | Key includes source/destination/protocol/ID, fixed expiry, first-header retention, final extent and contiguous completion checks, CE preservation and Not-ECT conflicts. Native key additionally includes domain/interface/generation. Fixed byte bitmap replaces sorted mbuf chains; all overlaps poison the key until expiry rather than trimming overlapping segments. |
+| `ip_reass.c` | `reassembly.hpp` | Key includes source/destination/protocol/ID, fixed expiry, first-header retention, final extent and contiguous completion checks, CE preservation and Not-ECT conflicts. Native key additionally includes domain/interface/generation. Demand-funded payload pages with presence bitmaps replace sorted mbuf chains; all overlaps poison the key until expiry rather than trimming overlapping segments. |
 | `ip_icmp.c` | ICMP paths in `owner.hpp` | Echo reflection, checksum and quote validation, no errors in response to errors or noninitial fragments/L2 group packets; copied error metadata. Native bounded per-owner rate limit, recent-output correlation and expiring PMTU cache replace kernel transport callbacks and routing cache mutation. |
-| `ip_output.c` | `Owner::transmit` | DF/MTU handling, aligned nonfinal fragments, offsets/MF, copy-bit options on later fragments and fresh header checksums. Reserve the complete frame train before publication; no partially queued retry. |
+| `ip_output.c` | `Owner::transmit` | DF/MTU handling, aligned nonfinal fragments, offsets/MF, copy-bit options on later fragments and fresh header checksums. Stage output incrementally under backpressure and advance the offset only after queueing a frame. |
 
 These are native adaptations of the selected protocol workflows, not a mechanically
-compiled FreeBSD stack. Byte decoding, route snapshots, fixed storage, owner
+compiled FreeBSD stack. Byte decoding, route snapshots, budgeted fragment storage, owner
 execution and transport glue are Tunix implementations. Tests qualify the changed
 execution model independently; they do not establish full FreeBSD feature parity.
 No locks were replaced with no-op compatibility macros. The N4 UDP path is qualified; TCP remains N5.

@@ -1,6 +1,8 @@
 #pragma once
 #include "configuration.hpp"
 #include "neighbor.hpp"
+#include "../path_mtu_cache.hpp"
+#include "../quote_history.hpp"
 #include "multicast.hpp"
 #include "reassembly.hpp"
 #include <errno.h>
@@ -13,11 +15,12 @@ namespace network::ipv6 {
 template <class Output> class Owner {
     static constexpr uint64_t second = 1000000000;
     Output& output_;
+    const size_t& slaac_limit_;
     internet::Mac mac_;
     Configuration configuration_;
     Neighbors neighbors_;
     Multicast multicast_;
-    Reassembly<8, 8192> reassembly_;
+    Reassembly reassembly_;
     configuration::Buffer<uint8_t> assembled_;
     uint8_t frame_[1514]{}, control_[8192]{};
 
@@ -30,22 +33,14 @@ template <class Output> class Owner {
         uint8_t data[1460]{};
     } pending_[16]{};
 
-    struct Path {
-        Address destination;
-        uint64_t until{};
-        uint16_t mtu{};
-    } paths_[16]{};
+    PathMtuCache<Address, 1024> paths_;
 
-    struct Sent {
-        Address source, destination;
-        uint64_t until{};
-        uint8_t protocol{}, first[8]{};
-    } sent_[32]{};
+    using Quoted = QuoteKey<Address>;
+    QuoteHistory<Quoted, 60000000000ull> sent_;
 
     // Cached timer scans remain valid across established TCP traffic. Queued
     // frames still get a retry when traffic indicates possible TX progress.
     bool timers_changed_ = true, pending_output_ = false;
-    unsigned next_sent_{};
     bool control_owner_ = true;
     unsigned fragment_lane_{}, fragment_lanes_ = 1;
     uint32_t fragment_id_{};
@@ -54,7 +49,7 @@ template <class Output> class Owner {
     unsigned errors_{};
 
     bool frame(Address source, Address destination, internet::Mac hop, uint8_t protocol,
-               unsigned hop_limit, Bytes payload, uint64_t now, bool remember) {
+               unsigned hop_limit, Bytes payload, uint64_t now, bool remember, Address next = {}) {
         if (!hop.unicast() && !destination.multicast())
             return false;
         const auto length = encode(source, destination, protocol, hop_limit, payload, frame_ + 14,
@@ -67,9 +62,10 @@ template <class Output> class Owner {
         if (!output_.frame(Bytes{frame_, length + 14}))
             return false;
         if (remember && payload.size >= 8) {
-            auto& sent = sent_[next_sent_++ % 32];
-            sent = {source, destination, now + 60 * second, protocol, {}};
-            memcpy(sent.first, payload.data, 8);
+            const auto previous = sent_.deadline();
+            sent_.remember({source, destination, next, Quoted::prefix(payload.data), 0, 0,
+                            protocol}, now);
+            timers_changed_ |= sent_.deadline() < previous;
         }
         return true;
     }
@@ -135,12 +131,11 @@ template <class Output> class Owner {
             return;
         // Check a bounded history of actual emitted headers. A remote claim
         // alone cannot shrink unrelated paths or fail an arbitrary endpoint.
-        bool matched = false;
-        for (const auto& sent : sent_)
-            if (now < sent.until && sent.source == source && sent.destination == destination &&
-                sent.protocol == quote[6] && !memcmp(sent.first, quote + 40, 8))
-                matched = true;
-        if (!matched)
+        Address next;
+        if (!configuration_.route(destination, next, now))
+            return;
+        if (!sent_.contains({source, destination, next, Quoted::prefix(quote + 40),
+                             0, 0, quote[6]}, now))
             return;
         uint8_t protocol = quote[6];
         Bytes upper{quote + 40, bytes.size - 48};
@@ -156,23 +151,10 @@ template <class Output> class Owner {
             if (!advertised)
                 return;
             mtu = advertised < minimum_mtu ? minimum_mtu : advertised;
-            if (mtu >= path_mtu(destination, now))
+            if (mtu >= configuration_.mtu() ||
+                !paths_.reduce(destination, next, uint16_t(mtu), configuration_.mtu(), now))
                 return;
-            Path* selected = nullptr;
-            for (auto& path : paths_)
-                if (path.until && path.destination == destination) {
-                    selected = &path;
-                    break;
-                }
-            if (!selected)
-                for (auto& path : paths_)
-                    if (path.until <= now) {
-                        selected = &path;
-                        break;
-                    }
-            if (!selected)
-                return;
-            *selected = {destination, now + 600 * second, uint16_t(mtu)};
+            timers_changed_ = true;
             error = EMSGSIZE;
         } else if (type == 1) {
             error = code == 4   ? ECONNREFUSED
@@ -205,7 +187,8 @@ template <class Output> class Owner {
                     return;
                 }
                 if (type == 134) {
-                    if (control_owner_ && !configuration_.advertise(packet.source, message, now))
+                    if (control_owner_ &&
+                        !configuration_.advertise(packet.source, message, now, slaac_limit_))
                         return;
                     if (message.has_mac)
                         neighbors_.learn(packet.source, message.mac, true, now);
@@ -261,7 +244,9 @@ template <class Output> class Owner {
     internet::Mac incoming_mac_;
 
 public:
-    explicit Owner(Output& output) : output_(output) {}
+    Owner(Output& output, FragmentBudget& fragments, ByteBudget& quotes,
+          const size_t& slaac_limit = Configuration::default_slaac_address_limit)
+        : output_(output), slaac_limit_(slaac_limit), reassembly_(fragments), sent_(quotes) {}
 
     bool needs_timer_scan() const {
         return timers_changed_ || pending_output_;
@@ -303,6 +288,9 @@ public:
         reset();
         mac_ = mac;
         neighbors_.seed(output_.random());
+        reassembly_.seed(output_.random());
+        paths_.seed(output_.random());
+        sent_.seed(output_.random());
         fragment_id_ = output_.random() % (UINT32_MAX / fragment_lanes_);
         fragment_wait_ = 0;
         return configuration_.initialize(mac, now, output_.random());
@@ -318,10 +306,8 @@ public:
         assembled_.clear();
         for (auto& pending : pending_)
             pending.active = false;
-        for (auto& path : paths_)
-            path.until = 0;
-        for (auto& sent : sent_)
-            sent.until = 0;
+        paths_.clear();
+        sent_.clear();
     }
 
     void discard_output() {
@@ -331,11 +317,10 @@ public:
     }
 
     unsigned path_mtu(Address destination, uint64_t now) const {
-        unsigned mtu = configuration_.mtu();
-        for (const auto& path : paths_)
-            if (now < path.until && path.destination == destination && path.mtu < mtu)
-                mtu = path.mtu;
-        return mtu;
+        Address next;
+        return configuration_.route(destination, next, now)
+            ? paths_.limit(destination, next, configuration_.mtu(), now)
+            : configuration_.mtu();
     }
 
     int send(Address source, Address destination, uint8_t protocol, Bytes payload, uint64_t now) {
@@ -351,7 +336,7 @@ public:
         Address next;
         if (!configuration_.route(destination, next, now))
             return ENETUNREACH;
-        const unsigned mtu = path_mtu(destination, now);
+        const unsigned mtu = paths_.limit(destination, next, configuration_.mtu(), now);
         if (payload.size > mtu - 40) {
             if (protocol != 17 && protocol != 58)
                 return EMSGSIZE; // TCP adapts MSS; only source datagrams fragment.
@@ -409,7 +394,7 @@ public:
         if (destination.multicast())
             return frame(source, destination, destination.ethernet_multicast(), protocol,
                          destination.multicast_scope() <= 2 ? 1 : configuration_.hop_limit(),
-                         payload, now, true)
+                         payload, now, true, next)
                        ? 0
                        : EAGAIN;
         auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
@@ -417,7 +402,7 @@ public:
             return ENOBUFS;
         if (neighbor->usable())
             return frame(source, destination, neighbor->mac, protocol, configuration_.hop_limit(),
-                         payload, now, true)
+                         payload, now, true, next)
                        ? 0
                        : EAGAIN;
         if (neighbor->state == Neighbors::State::failed)
@@ -469,7 +454,7 @@ public:
             timers_changed_ = true;
             size_t length;
             if (reassembly_.insert(packet, now, assembled_, length) !=
-                Reassembly<8, 8192>::Result::complete)
+                Reassembly::Result::complete)
                 return;
             if (decode({assembled_.entries, length}, packet) != Decode::okay)
                 return;
@@ -490,6 +475,8 @@ public:
 
     void tick(uint64_t now) {
         timers_changed_ = false;
+        paths_.tick(now);
+        sent_.tick(now);
         if (control_owner_) {
             bool changed = false;
             configuration_.tick(
@@ -530,16 +517,9 @@ public:
                              bytes, now, false);
             });
         }
-        reassembly_.tick(now, [&](Bytes header, Bytes fragment, Bytes payload) {
-            const auto length = header.size + fragment.size + payload.size;
-            if (!assembled_.reserve(length))
-                return;
-            auto* assembled = assembled_.entries;
-            memcpy(assembled, header.data, header.size);
-            memcpy(assembled + header.size, fragment.data, fragment.size);
-            memcpy(assembled + header.size + fragment.size, payload.data, payload.size);
+        reassembly_.tick(now, assembled_, [&](Bytes quote) {
             Packet packet;
-            if (decode({assembled_.entries, length}, packet) == Decode::fragment)
+            if (decode(quote, packet) == Decode::fragment)
                 error(packet, 3, 1, 0, now);
         });
         pending_output_ = false;
@@ -557,10 +537,12 @@ public:
                 frame(pending.source, pending.destination,
                       multicast ? pending.destination.ethernet_multicast() : neighbor->mac,
                       pending.protocol, pending.hop_limit, {pending.data, pending.length}, now,
-                      true))
+                      true, pending.next))
                 pending.active = false;
             pending_output_ |= pending.active;
         }
+        // The controller recomputes all deadlines after this scan.
+        timers_changed_ = false;
     }
 
     uint64_t deadline() const {
@@ -570,6 +552,8 @@ public:
                 result = at;
         };
         include(neighbors_.deadline());
+        include(paths_.deadline());
+        include(sent_.deadline());
         include(reassembly_.deadline());
         if (control_owner_)
             include(multicast_.deadline());

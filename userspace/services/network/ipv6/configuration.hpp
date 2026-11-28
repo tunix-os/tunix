@@ -36,9 +36,10 @@ public:
         int preference{};
     };
 
-private:
     // Linux max_addresses defaults to 16 and gates automatic SLAAC additions.
     static constexpr size_t default_slaac_address_limit = 16;
+
+private:
     network::configuration::Buffer<Local> locals_;
     network::configuration::Buffer<OnLink> prefixes_;
     network::configuration::Buffer<Router> routers_;
@@ -114,7 +115,7 @@ public:
     }
 
     bool add(Address address, unsigned prefix, Origin origin, uint64_t preferred, uint64_t valid,
-             uint64_t now) {
+             uint64_t now, size_t slaac_limit = default_slaac_address_limit) {
         if (!address.unicast() || address.loopback() || prefix > 128 || preferred > valid)
             return false;
         auto* local = find(address);
@@ -129,7 +130,7 @@ public:
                 } else
                     ++active;
             }
-            if (origin == Origin::slaac && active >= default_slaac_address_limit)
+            if (origin == Origin::slaac && slaac_limit && active >= slaac_limit)
                 return false;
             if (!local) {
                 if (!locals_.append({}))
@@ -189,7 +190,8 @@ public:
      * protection applies only to unauthenticated SLAAC valid-lifetime reduction;
      * preferred lifetime can deprecate immediately. L=0 does not revoke an
      * existing on-link prefix. Default-router lifetime is independent of PIOs. */
-    bool advertise(Address source, const Discovery& message, uint64_t now) {
+    bool advertise(Address source, const Discovery& message, uint64_t now,
+                   size_t slaac_limit = default_slaac_address_limit) {
         if (message.type != 134 || !source.link_local())
             return false;
         managed_ = message.managed;
@@ -252,7 +254,8 @@ public:
                     valid = remaining <= two_hours ? local->valid : now + two_hours;
             } else if (!prefix.valid)
                 continue;
-            (void)add(address, 64, Origin::slaac, until(now, prefix.preferred), valid, now);
+            (void)add(address, 64, Origin::slaac, until(now, prefix.preferred), valid, now,
+                      slaac_limit);
         }
         return true;
     }

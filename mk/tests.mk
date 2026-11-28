@@ -2148,7 +2148,7 @@ $(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.
 test: test-network-internet
 test-network-internet: $(BUILD_DIR)/tests/network_internet_test
 	$<
-$(BUILD_DIR)/tests/network_internet_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp
+$(BUILD_DIR)/tests/network_internet_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2345,7 +2345,7 @@ $(BUILD_DIR)/network-benchmark-peer: tools/network_benchmark_peer.c
 test: test-network-checksum-avx2
 test-network-checksum-avx2: $(BUILD_DIR)/tests/network_internet_avx2_test
 	$<
-$(BUILD_DIR)/tests/network_internet_avx2_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp)
+$(BUILD_DIR)/tests/network_internet_avx2_test: tests/network_internet_test.cpp tests/network_internet_owner_test.hpp include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -DTUNIX_NETWORK_CHECKSUM_AVX2=1 -mavx2 -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2388,7 +2388,7 @@ $(BUILD_DIR)/tests/network_ifquery: userspace/tools/network_config.cpp userspace
 test: test-network-configuration
 test-network-configuration: $(BUILD_DIR)/tests/network_configuration_test
 	$<
-$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp
+$(BUILD_DIR)/tests/network_configuration_test: tests/network_configuration_test.cpp $(wildcard userspace/services/network/management/*.hpp) $(wildcard userspace/services/network/autoconf/*.hpp) include/tunix/network_management.h $(wildcard userspace/services/network/internet/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2775,7 +2775,7 @@ test-network-dhcp4-expiry: busybox-root-images
 test: test-network-ipv6
 test-network-ipv6: $(BUILD_DIR)/tests/network_ipv6_test
 	$<
-$(BUILD_DIR)/tests/network_ipv6_test: tests/network_ipv6_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/internet/wire.hpp
+$(BUILD_DIR)/tests/network_ipv6_test: tests/network_ipv6_test.cpp $(wildcard userspace/services/network/ipv6/*.hpp) userspace/services/network/configuration/buffer.hpp userspace/services/network/internet/wire.hpp userspace/services/network/fragments.hpp userspace/services/network/neighbor_index.hpp userspace/services/network/path_mtu_cache.hpp userspace/services/network/byte_budget.hpp userspace/services/network/quote_history.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 

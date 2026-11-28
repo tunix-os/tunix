@@ -289,6 +289,9 @@ extern "C" int tunix_network_internet_test() {
     secondary_owners();
     owners();
     bounded_states();
+    output_growth();
+    path_mtu_growth();
+    quote_history_pressure();
     isolation_and_limits();
     puts("network internet primitives: passed");
     return 0;

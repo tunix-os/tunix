@@ -251,6 +251,23 @@ def exercise6(qmp, serial, port, profile=False):
     else:
         raise RuntimeError('IPv6 SLAAC address never became usable: ' + configured)
     command('ip -6 route show', 'fec0::/64')
+    budget4 = 'net.ipv4.ipfrag_high_thresh'
+    budget6 = 'net.ipv6.ip6frag_high_thresh'
+    command('sysctl ' + budget4, budget4 + ' = 4194304')
+    command('sysctl ' + budget4 + '=8388608', budget4 + ' = 8388608')
+    command('sysctl ' + budget6, budget6 + ' = 4194304')
+    command('sysctl ' + budget6 + '=6291456', budget6 + ' = 6291456')
+    command('sysctl ' + budget4, budget4 + ' = 8388608')
+    command('sysctl ' + budget4 + '=4194304', budget4 + ' = 4194304')
+    command('sysctl ' + budget6 + '=4194304', budget6 + ' = 4194304')
+    arp_bytes = 'net.ipv4.neigh.unres_qlen_bytes'
+    command('sysctl ' + arp_bytes, arp_bytes + ' = 212992')
+    command('sysctl ' + arp_bytes + '=262144', arp_bytes + ' = 262144')
+    command('sysctl ' + arp_bytes + '=212992', arp_bytes + ' = 212992')
+    tx_queue = 'net.ipv4.tx_queue_len'
+    command('sysctl ' + tx_queue, tx_queue + ' = 1000')
+    command('sysctl ' + tx_queue + '=128', tx_queue + ' = 128')
+    command('sysctl ' + tx_queue + '=1000', tx_queue + ' = 1000')
     url = f'http://[fec0::2]:{port}'
     samples = []
     for _ in range(3 if profile else 1):

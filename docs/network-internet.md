@@ -70,9 +70,12 @@ ARP validates Ethernet/IPv4 formats, operation and sender MAC against the frame.
 Learning requires a solicited reply or a request addressed to this interface;
 unsolicited replies cannot replace an entry. A zero source IP probe receives a
 reply without learning. Local duplicates, off-link claims and foreign targets
-are rejected. An unresolved neighbor gets three one-second attempts, then a
-one-second failure hold-down. Reachable entries expire after 60 seconds.
-Unresolved entries are never evicted to admit a flood.
+are rejected. A neighbor gets up to three actual probe transmissions at
+one-second intervals and a one-second failure hold-down. Reachable entries
+expire after 60 seconds. Each link owner grows a hash index and deadline heap
+from demand. Garbage collection uses Linux's soft and hard defaults of 512
+and 1,024 entries and preserves records with queued work. The thresholds are
+runtime tunables. [Linux ARP defaults](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/arp.c#L143-L175)
 
 `send()` accepting a datagram means it has copied and retained it, not that it
 reached the wire. No-route, oversize/DF, closed and capacity failures are explicit.
@@ -85,9 +88,18 @@ profile can backpressure non-DF traffic; per-destination ID spaces are not imple
 Worker-owned history survives address changes and interface reconstruction. Cold boot
 and provider restart require a proven egress fence plus a two-minute recovery interval;
 see [configuration and recovery](network-configuration.md).
-Pending packets expire after four seconds. Entire fragment trains reserve frame
-capacity before publication; backpressure cannot duplicate an already queued
-prefix. TX buffers remain leased until validated terminal CQEs.
+Pending packets allocate their actual bytes and expire after four seconds.
+Each next hop has its own byte credit, with a 212,992-byte default matching the x86-64 Linux host. [Linux queue default calculation](https://github.com/torvalds/linux/blob/v6.12/include/net/sock.h#L2643-L2651)
+The same credit controls the local path and packets awaiting frame capacity.
+A full queue returns backpressure and preserves packets already admitted.
+An expiry FIFO and per-peer ready rotation keep stalled peers off the regular
+transmit scan. The IPv4 frame queue allocates blocks on demand, with Linux's
+1,000-frame Ethernet default as a runtime admission limit per owner.
+Fragmentation advances one committed frame at a time and retains its offset
+across queue pressure. A train can span many owner turns even with a one-frame
+queue. Pending expiry can abandon an unsent suffix. Already queued frames and
+driver TX leases follow their normal completion path, including the IP ID
+retirement fence. [Linux Ethernet queue default](https://github.com/torvalds/linux/blob/v6.12/include/net/pkt_sched.h#L13)
 
 The NIC adapter maintains four TX and eight RX leases. It checks completion
 identity, cookie, lease, length and status before returning buffers. RX is copied
@@ -111,36 +123,46 @@ and IP ID. Expiry is fixed at first admission, never refreshed. Every overlap,
 including a duplicate, poisons the key until its original deadline. Conflicting
 final extents and ECN combinations also fail. A missing fragment expires after
 30 seconds; a valid retained first fragment permits a rate-limited reassembly
-Time Exceeded error. Completion produces a fresh private datagram.
+Time Exceeded error. Queue records, checked headers and sparse payload pages
+grow as fragments arrive. All IPv4 receive owners charge those allocations to
+one provider budget, with a Linux-style 4 MiB default and a writable
+`net.ipv4.ipfrag_high_thresh`. The 16-bit total length bounds the assembled
+datagram, including the first fragment's header and options. Completion produces
+a fresh private datagram. [Linux IPv4 fragment budget](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/ip_fragment.c#L623-L651)
 
 ICMP checks message checksums, suppresses errors for errors/noninitial fragments
 and L2 group input, and quotes the original header plus eight bytes. Protocol
 Unreachable is generated until the requested upper protocol is installed.
-Errors are matched against recent transmitted first-fragment metadata, including
-source/destination/ID/protocol/length and eight transport bytes. This is correlation,
-not cryptographic authentication. Forged/truncated/unmatched quotes cannot alter
-PMTU or emit a transport error event. Redirects and source quench are ignored.
+Errors are matched against indexed transmitted first-fragment metadata, including
+source, destination, next hop, ID, protocol, length and eight transport bytes.
+An IPv4 match expires after 30 seconds or is consumed by an accepted error.
+IPv6 and IPv4 share a provider-wide quote history byte budget. The default
+allows 212,992 bytes per address family for each discovered hardware queue
+group. Records grow with demand and an owner under
+pressure reuses its own oldest slot. Linux checks live TCP send sequence state
+and uses UDP socket lookup. Tunix retains exact transmitted prefixes across
+its service and owner boundaries. [Linux TCP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_ipv4.c#L517-L525) · [Linux UDP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c#L675-L700) Redirects and source quench are ignored.
 
-Validated fragmentation-needed errors can lower PMTU, never raise it, with a
-68-byte floor and a ten-minute expiry. Zero-MTU legacy errors use the RFC 1191
-plateau sequence. `take_error()` copies bounded metadata for future transport
-owners; no pointer into a received packet escapes.
+Validated fragmentation-needed errors can lower PMTU, with a 68-byte floor
+and a ten-minute expiry. Zero-MTU legacy errors use the RFC 1191 plateau
+sequence. Exceptions allocate on demand and match the destination and
+transmitted next hop. Each owner uses the Linux IPv4 geometry of 2,048 buckets
+with randomized oldest-entry reclaim within each bucket. The expiry index
+retires old entries in batches. [Linux route-exception limits](https://github.com/torvalds/linux/blob/v6.12/include/net/ip_fib.h#L74-L77)
+
+`take_error()` copies bounded metadata for future transport owners.
 
 | Per-owner profile bound | Limit |
 | --- | --- |
-| Datagrams | 8192 bytes including IPv4 header |
-| Pending packets / neighbors | 16 / 16 |
-| Reassembly | 8 datagrams, 256 fragments each, fixed backing |
-| Frame output queue | 256 frames of at most 1514 bytes |
-| Recent transmitted quotes / PMTU entries | 32 / 16 |
+| IPv4 total length | 65,535 bytes including the header |
+| Ethernet frame size | 1,514 bytes for the admitted non-jumbo link profile |
 | Copied error events | 16 |
-| Control responses (ARP/ICMP) | 32 per second, no accumulated burst credit |
+| Unsolicited response budget (ARP replies, ICMP) | 32 per second, no accumulated burst credit |
 
-Bounds are internal profile choices, not public ABI constants. Exhaustion drops
-or refuses work without allocation, eviction of live reassembly or unbounded
-retry. Counters distinguish malformed/filter/capacity failures. These fixed
-private pools prioritize explicit accounting; sizing and packet-copy optimization
-are reported in the network measurements. Loopback and physical operations share bounded admission.
+Exhaustion drops or refuses new work. A failed fragment admission releases any
+partial allocation and preserves the existing queue until completion or expiry.
+Counters distinguish malformed, filtering and capacity failures. Loopback and
+physical transmission share the transmit bounds.
 
 ## Provenance and validation
 
@@ -153,7 +175,7 @@ stack or a general foreign-kernel compatibility layer.
 - `make test-network-internet`: host ASan/UBSan against production headers,
   explicit clocks, checksums, routes/local selection, ARP failure/isolation,
   reordered/overlapping/expired fragments, option errors, PMTU quote validation,
-  minimum-MTU fragmentation and bounded hostile input.
+  minimum-MTU fragmentation, queue resizing and bounded hostile input.
 - `make test-userspace`: the same protocol cases inside Tunix, with a required
   completion marker.
 - `make test-network-internet-live` and `test-network-internet-live-uefi`:
@@ -163,7 +185,8 @@ stack or a general foreign-kernel compatibility layer.
   retained under `build/nic-multi/results/`.
 
 The live peer checks exact echoed payloads, ARP isolation, valid and forged PMTU
-quotes, reordered receive fragments, MTU-sized output fragments and quoted ICMP
+quotes, reordered receive fragments, a 12,240-byte echoed payload fragmented on
+output, and quoted ICMP
 errors. Fresh driver attachments repeat the protocol session. Host tests add
 loss/overlap/expiry/flood cases without waiting for real timer intervals.
 All eight BIOS/UEFI × AMD-Vi/VT-d × one/two-engine profiles passed on the 9950X,

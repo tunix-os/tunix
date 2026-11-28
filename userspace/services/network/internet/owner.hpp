@@ -34,53 +34,14 @@
 #include "routes.hpp"
 #include <tunix/network_management.h>
 #include "neighbor.hpp"
+#include "frames.hpp"
+#include "../path_mtu_cache.hpp"
+#include "../quote_history.hpp"
 #include "reassembly.hpp"
 #include "identification.hpp"
 #include "id_history.hpp"
 
 namespace network::internet {
-/** Fixed-frame owner output. Consumer copies before pop; no DMA/shared pointer
- * escapes this queue. An overflow is backpressure, never permission to replay TX. */
-class Frames {
-public:
-    struct Frame {
-        size_t size{};
-        uint8_t bytes[1514]{};
-    };
-
-private:
-    Frame frames_[256]{};
-    unsigned head_{}, count_{};
-
-public:
-    unsigned available() const {
-        return 256 - count_;
-    }
-
-    Frame* push() {
-        if (!available())
-            return nullptr;
-        auto* f = &frames_[(head_ + count_++) % 256];
-        f->size = 0;
-        return f;
-    }
-
-    const Frame* front() const {
-        return count_ ? &frames_[head_] : nullptr;
-    }
-
-    void pop() {
-        if (count_) {
-            head_ = (head_ + 1) % 256;
-            --count_;
-        }
-    }
-
-    void clear() {
-        count_ = head_ = 0;
-    }
-};
-
 /** One admitted interface / single-thread owner. No method is reentrant.
  * The caller advances a monotonic nanosecond clock and drains frames; packet
  * input is a private immutable snapshot. Attachment replacement requires a new
@@ -89,7 +50,7 @@ public:
  */
 class Owner {
 public:
-    static constexpr size_t max_packet = 8192;
+    static constexpr size_t max_packet = UINT16_MAX;
     using Routes = RouteSnapshot;
     enum class Send { accepted, full, no_route, too_large, closed };
 
@@ -107,38 +68,44 @@ public:
     };
 
 private:
+    struct Pending;
+    using NeighborCache = Neighbors<Pending>;
+    using Neighbor = NeighborCache::Entry;
+
     struct Pending {
-        bool active{};
-        uint32_t hop{};
+        Neighbor* neighbor{};
+        Pending *previous{}, *next{}, *older{}, *newer{};
         uint64_t expires{};
-        size_t size{};
-        uint8_t bytes[max_packet]{};
-    } pending_[16]{};
+        size_t size{}, fragment_offset{};
+        uint16_t fragment_mtu{};
 
-    struct Recent {
-        bool active{};
-        uint32_t source{}, destination{};
-        uint16_t id{}, length{};
-        uint8_t protocol{}, first[8]{};
-        uint64_t expires{};
-    } recent_[32]{};
+        uint8_t* bytes() { return reinterpret_cast<uint8_t*>(this + 1); }
+        size_t charge() const { return sizeof(Pending) + size; }
+    };
 
-    struct Path {
-        uint32_t destination{};
-        uint16_t mtu{};
-        uint64_t expires{};
-    } paths_[16]{};
+    const NeighborSettings& neighbor_settings_;
+    Neighbor local_{};
+    Neighbor *ready_head_{}, *ready_tail_{};
+    Pending *expiration_head_{}, *expiration_tail_{};
+    size_t pending_count_{};
+    bool ready_retry_{}, inline_busy_{};
+    alignas(Pending) uint8_t inline_packet_[sizeof(Pending) + 1500];
+
+    using Quoted = QuoteKey<uint32_t>;
+    QuoteHistory<Quoted, 30000000000ull> recent_;
+
+    PathMtuCache<uint32_t, 2048, 1> paths_;
 
     Error errors_[16]{};
-    unsigned error_head_{}, error_count_{}, recent_next_{}, path_next_{};
+    unsigned error_head_{}, error_count_{};
     InterfaceAddress interface_{};
     Mac mac_{};
     Routes routes_{};
-    Neighbors<> neighbors_{};
+    NeighborCache neighbors_;
     void* reassembled_context_{};
     void (*reassembled_error_)(void*, Bytes){};
-    Reassembly<> fragments_{};
-    Frames frames_{};
+    Reassembly fragments_;
+    Frames frames_;
     uint64_t now_{}, refill_{};
     unsigned tokens_ = 32;
     uint16_t id_{};
@@ -149,7 +116,97 @@ private:
     void* tcp_context_{};
     void (*tcp_input_)(void*, const IPv4&){};
     bool (*udp_input_)(void*, const IPv4&){};
-    uint8_t assembly_[max_packet]{};
+    configuration::Buffer<uint8_t> assembly_, echo_reply_;
+
+    void unready(Neighbor& n) {
+        if (!n.ready)
+            return;
+        (n.ready_previous ? n.ready_previous->ready_next : ready_head_) = n.ready_next;
+        (n.ready_next ? n.ready_next->ready_previous : ready_tail_) = n.ready_previous;
+        n.ready_previous = n.ready_next = nullptr;
+        n.ready = false;
+    }
+
+    void ready(Neighbor& n) {
+        if (n.ready || !n.head || (n.address && n.state == NeighborCache::State::incomplete))
+            return;
+        n.ready_previous = ready_tail_;
+        (ready_tail_ ? ready_tail_->ready_next : ready_head_) = &n;
+        ready_tail_ = &n;
+        n.ready = ready_retry_ = true;
+    }
+
+    Pending* allocate_pending(size_t bytes) {
+        void* storage;
+        if (!inline_busy_ && bytes <= sizeof(inline_packet_) - sizeof(Pending)) {
+            inline_busy_ = true;
+            storage = inline_packet_;
+        } else {
+            storage = malloc(sizeof(Pending) + bytes);
+            if (!storage)
+                return nullptr;
+        }
+        auto* packet = new (storage) Pending{};
+        packet->size = bytes;
+        return packet;
+    }
+
+    void free_pending(Pending* packet) {
+        if (static_cast<void*>(packet) == inline_packet_)
+            inline_busy_ = false;
+        else
+            free(packet);
+    }
+
+    void enqueue(Pending& packet, Neighbor& n) {
+        packet.neighbor = &n;
+        packet.previous = n.tail;
+        (n.tail ? n.tail->next : n.head) = &packet;
+        n.tail = &packet;
+
+        // Most deadlines append. A queued submission from another owner can
+        // have an older timestamp and is inserted at its actual deadline.
+        auto* older = expiration_tail_;
+        while (older && older->expires > packet.expires)
+            older = older->older;
+        auto* newer = older ? older->newer : expiration_head_;
+        (older ? older->newer : expiration_head_) = &packet;
+        (newer ? newer->older : expiration_tail_) = &packet;
+        packet.older = older;
+        packet.newer = newer;
+
+        n.queued_bytes += packet.charge();
+        ++pending_count_;
+        ready(n);
+    }
+
+    void retire(Pending& packet, bool dropped) {
+        auto& n = *packet.neighbor;
+        (packet.previous ? packet.previous->next : n.head) = packet.next;
+        (packet.next ? packet.next->previous : n.tail) = packet.previous;
+        (packet.older ? packet.older->newer : expiration_head_) = packet.newer;
+        (packet.newer ? packet.newer->older : expiration_tail_) = packet.older;
+        n.queued_bytes -= packet.charge();
+        if (!n.head) {
+            unready(n);
+            if (n.address)
+                neighbors_.drained(n);
+        }
+        --pending_count_;
+        stats.dropped += dropped;
+        free_pending(&packet);
+    }
+
+    void clear_pending() {
+        while (expiration_head_)
+            retire(*expiration_head_, false);
+        ready_retry_ = false;
+    }
+
+    void learn_neighbor(uint32_t address, Mac mac, bool request_to_us) {
+        if (auto* n = neighbors_.learn(address, mac, now_, request_to_us))
+            ready(*n);
+    }
 
     bool owns(uint32_t address) const {
         return routes_.owns(interface_.attachment, address);
@@ -177,15 +234,15 @@ private:
         return true;
     }
 
-    void arp_frame(uint32_t target, const Mac* destination, uint32_t sender = 0) {
+    bool arp_frame(uint32_t target, const Mac* destination, uint32_t sender = 0) {
         // Replies identify the address actually queried. Requests choose an
         // on-link sender even when the interface primary is on another subnet.
         const auto* selected = routes_.source(interface_.attachment, target, sender);
-        if (!selected) return;
+        if (!selected) return false;
         auto* frame = frames_.push();
         if (!frame) {
             ++stats.dropped;
-            return;
+            return false;
         }
         frame->size = 60;
         memset(frame->bytes, 0, 60);
@@ -211,29 +268,19 @@ private:
             ++stats.arp_replies;
         else
             ++stats.arp_requests;
+        return true;
     }
 
-    uint16_t path_mtu(uint32_t destination) const {
-        uint16_t mtu = interface_.mtu;
-        for (const auto& path : paths_)
-            if (path.destination == destination && now_ < path.expires && path.mtu < mtu)
-                mtu = path.mtu;
-        return mtu;
+    uint16_t path_mtu(uint32_t destination, uint32_t next) const {
+        return paths_.limit(destination, next, interface_.mtu, now_);
     }
 
-    void record(const IPv4& ip) {
+    void record(const IPv4& ip, uint32_t next) {
         if (ip.payload.size < 8)
             return;
-        auto& r = recent_[recent_next_++ % 32];
-        r = {true,
-             ip.source,
-             ip.destination,
-             ip.identification,
-             uint16_t(ip.header.size + ip.payload.size),
-             ip.protocol,
-             {},
-             now_ + 30000000000ull};
-        memcpy(r.first, ip.payload.data, 8);
+        recent_.remember({ip.source, ip.destination, next, Quoted::prefix(ip.payload.data),
+                          ip.identification, uint16_t(ip.header.size + ip.payload.size),
+                          ip.protocol}, now_);
     }
 
     void publish_error(const IPv4& quote, uint8_t type, uint8_t code, uint16_t mtu) {
@@ -253,36 +300,39 @@ private:
         memcpy(error.transport, quote.payload.data, 8);
     }
 
-    // Return false without output if the entire fragment train cannot be queued.
-    bool transmit(Pending& pending, Mac destination) {
+    enum class Transmission { blocked, fragment, done };
+
+    // Publish one frame per visit. A queued fragment commits its offset. The
+    // pending record remains the owner of the rest through queue backpressure.
+    Transmission transmit(Pending& pending, Mac destination) {
         IPv4 ip;
-        if (ipv4({pending.bytes, pending.size}, ip) != Decode::okay)
-            return true;
-        const size_t mtu = path_mtu(ip.destination);
+        if (ipv4({pending.bytes(), pending.size}, ip) != Decode::okay)
+            return Transmission::done;
+        const auto mtu = pending.fragment_mtu ? pending.fragment_mtu : path_mtu(ip.destination, pending.neighbor->address);
         if (ip.dont_fragment && pending.size > mtu) {
             if (ip.payload.size >= 8)
                 publish_error(ip, 3, 4, uint16_t(mtu));
             ++stats.dropped;
-            return true;
+            return Transmission::done;
         }
         // An unfragmented datagram already has its final, validated IP header
         // and checksum. Only the Ethernet header and minimum-frame padding
         // belong to this layer on the normal TCP path.
         if (pending.size <= mtu) {
             auto* frame = frames_.push();
-            if (!frame) return false;
+            if (!frame) return Transmission::blocked;
             memcpy(frame->bytes, destination.bytes, 6);
             memcpy(frame->bytes + 6, mac_.bytes, 6);
             write16(frame->bytes + 12, 0x0800);
-            memcpy(frame->bytes + 14, pending.bytes, pending.size);
+            memcpy(frame->bytes + 14, pending.bytes(), pending.size);
             frame->size = 14 + pending.size;
             if (frame->size < 60) {
                 memset(frame->bytes + frame->size, 0, 60 - frame->size);
                 frame->size = 60;
             }
-            record(ip);
+            record(ip, pending.neighbor->address);
             ++stats.output;
-            return true;
+            return Transmission::done;
         }
         // Copy-only options on later fragments. Pad to a four-byte boundary.
         uint8_t copied[40]{};
@@ -303,58 +353,46 @@ private:
             i += length;
         }
         copy_size = (copy_size + 3) & ~3u;
-        size_t offset = 0;
-        unsigned needed = 0;
-        do {
-            const size_t header = offset ? 20 + copy_size : ip.header.size;
-            if (mtu < header + 8 && pending.size > mtu) {
-                ++stats.dropped;
-                return true;
-            }
-            size_t length = ip.payload.size - offset;
-            if (length > mtu - header)
-                length = (mtu - header) & ~size_t(7);
-            offset += length;
-            ++needed;
-        } while (offset < ip.payload.size);
-        if (frames_.available() < needed)
-            return false;
-        offset = 0;
-        do {
-            const size_t header = offset ? 20 + copy_size : ip.header.size;
-            size_t length = ip.payload.size - offset;
-            if (length > mtu - header)
-                length = (mtu - header) & ~size_t(7);
-            auto* frame = frames_.push();
-            frame->size = 14 + header + length;
-            if (frame->size < 60)
-                frame->size = 60;
-            memset(frame->bytes, 0, frame->size);
-            memcpy(frame->bytes, destination.bytes, 6);
-            memcpy(frame->bytes + 6, mac_.bytes, 6);
-            write16(frame->bytes + 12, 0x0800);
-            auto* p = frame->bytes + 14;
-            memcpy(p, ip.header.data, offset ? 20 : header);
-            if (offset && copy_size)
-                memcpy(p + 20, copied, copy_size);
-            p[0] = uint8_t(0x40 | (header / 4));
-            write16(p + 2, uint16_t(header + length));
-            write16(p + 6,
-                    uint16_t(offset / 8) | (offset + length < ip.payload.size
-                                                ? 0x2000
-                                                : (needed == 1 && ip.dont_fragment ? 0x4000 : 0)));
-            write16(p + 10, 0);
-            write16(p + 10, checksum({p, header}));
-            memcpy(p + header, ip.payload.data + offset, length);
-            if (!offset) {
-                IPv4 first;
-                if (ipv4({p, header + length}, first) == Decode::okay)
-                    record(first);
-            }
-            offset += length;
-            ++stats.output;
-        } while (offset < ip.payload.size);
-        return true;
+        const size_t offset = pending.fragment_offset;
+        const size_t header = offset ? 20 + copy_size : ip.header.size;
+        if (mtu < header + 8) {
+            ++stats.dropped;
+            return Transmission::done;
+        }
+        size_t length = ip.payload.size - offset;
+        if (length > mtu - header)
+            length = (mtu - header) & ~size_t(7);
+        auto* frame = frames_.push();
+        if (!frame)
+            return Transmission::blocked;
+        frame->size = 14 + header + length;
+        if (frame->size < 60)
+            frame->size = 60;
+        memset(frame->bytes, 0, frame->size);
+        memcpy(frame->bytes, destination.bytes, 6);
+        memcpy(frame->bytes + 6, mac_.bytes, 6);
+        write16(frame->bytes + 12, 0x0800);
+        auto* p = frame->bytes + 14;
+        memcpy(p, ip.header.data, offset ? 20 : header);
+        if (offset && copy_size)
+            memcpy(p + 20, copied, copy_size);
+        p[0] = uint8_t(0x40 | (header / 4));
+        write16(p + 2, uint16_t(header + length));
+        write16(p + 6,
+                uint16_t(offset / 8) | (offset + length < ip.payload.size ? 0x2000 : 0));
+        write16(p + 10, 0);
+        write16(p + 10, checksum({p, header}));
+        memcpy(p + header, ip.payload.data + offset, length);
+        if (!offset) {
+            IPv4 first;
+            if (ipv4({p, header + length}, first) == Decode::okay)
+                record(first, pending.neighbor->address);
+        }
+        pending.fragment_offset += length;
+        pending.fragment_mtu = mtu;
+        ++stats.output;
+        return pending.fragment_offset == ip.payload.size ? Transmission::done
+                                                          : Transmission::fragment;
     }
 
     bool icmp_error_allowed(const IPv4& ip) const {
@@ -397,51 +435,45 @@ private:
         if ((q[0] >> 4) != 4 || header < 20 || header > 60 || ip.payload.size < 8 + header + 8 ||
             read16(q + 2) < header + 8 || checksum({q, header}) || (read16(q + 6) & 0x9fff))
             return;
-        for (auto& r : recent_) {
-            if (!r.active || now_ >= r.expires || r.source != read32(q + 12) ||
-                ip.destination != r.source || r.destination != read32(q + 16) ||
-                r.id != read16(q + 4) || r.length != read16(q + 2) || r.protocol != q[9] ||
-                memcmp(r.first, q + header, 8))
-                continue;
-            uint16_t mtu = 0;
-            if (type == 3 && code == 4) {
-                if (!(read16(q + 6) & 0x4000))
-                    return;
-                mtu = read16(p + 6);
-                if (!mtu) {
-                    const uint16_t plateaus[]{65535, 32000, 17914, 8166, 4352, 2002,
-                                              1492,  1006,  508,   296,  68};
-                    for (auto value : plateaus)
-                        if (value < r.length) {
-                            mtu = value;
-                            break;
-                        }
-                }
-                if (mtu < 68 || mtu >= r.length || mtu >= path_mtu(r.destination))
-                    return;
-                Path* path = nullptr;
-                for (auto& item : paths_)
-                    if (item.destination == r.destination)
-                        path = &item;
-                if (!path)
-                    path = &paths_[path_next_++ % 16];
-                *path = {r.destination, mtu, now_ + 600000000000ull};
-            }
-            IPv4 quote;
-            quote.source = r.source;
-            quote.destination = r.destination;
-            quote.identification = r.id;
-            quote.protocol = r.protocol;
-            quote.payload = {q + header, 8};
-            publish_error(quote, type, code, mtu);
-            r.active = false;
-            ++stats.errors_received;
+        const auto source = read32(q + 12), destination = read32(q + 16);
+        SelectedRoute route;
+        if (ip.destination != source ||
+            !routes_.select(interface_.attachment.domain, destination, source, route) ||
+            route.attachment != interface_.attachment)
             return;
+        const Quoted key{source, destination, route.next_hop, Quoted::prefix(q + header),
+                         read16(q + 4), read16(q + 2), q[9]};
+        if (!recent_.contains(key, now_))
+            return;
+        uint16_t mtu = 0;
+        if (type == 3 && code == 4) {
+            if (!(read16(q + 6) & 0x4000))
+                return;
+            mtu = read16(p + 6);
+            if (!mtu) {
+                const uint16_t plateaus[]{65535, 32000, 17914, 8166, 4352, 2002,
+                                          1492, 1006, 508, 296, 68};
+                for (auto value : plateaus)
+                    if (value < key.length) {
+                        mtu = value;
+                        break;
+                    }
+            }
+            if (mtu < 68 || mtu >= key.length ||
+                !paths_.reduce(destination, route.next_hop, mtu, interface_.mtu, now_))
+                return;
         }
+        IPv4 quote;
+        quote.source = source;
+        quote.destination = destination;
+        quote.identification = key.id;
+        quote.protocol = key.protocol;
+        quote.payload = {q + header, 8};
+        publish_error(quote, type, code, mtu);
+        recent_.consume(key);
+        ++stats.errors_received;
     }
 
-    // Known option pointers receive semantic checks. Unknown well-framed options
-    // are ignored; source routing is explicitly disabled, like FreeBSD's default.
     bool options(const IPv4& ip) {
         for (size_t i = 0; i < ip.options.size;) {
             const auto* p = ip.options.data + i;
@@ -512,11 +544,11 @@ private:
             return;
         }
         ++stats.echo_requests;
-        if (!token()) {
+        if (!token() || !echo_reply_.reserve(ip.payload.size)) {
             ++stats.dropped;
             return;
         }
-        uint8_t message[max_packet]{};
+        auto* message = echo_reply_.entries;
         memcpy(message, ip.payload.data, ip.payload.size);
         message[0] = 0;
         write16(message + 2, 0);
@@ -560,11 +592,22 @@ private:
     }
 
 public:
-    Owner(InterfaceAddress interface, Mac mac, const Routes& routes)
-        : interface_(interface), mac_(mac), routes_(routes) {
+    Owner(InterfaceAddress interface, Mac mac, const Routes& routes, FragmentBudget& fragments,
+          ByteBudget& quotes, const NeighborSettings& neighbors = default_neighbors,
+          const size_t& tx_queue_len = Frames::default_limit)
+        : neighbor_settings_(neighbors), recent_(quotes), interface_(interface), mac_(mac),
+          routes_(routes),
+          neighbors_(neighbors), fragments_(fragments), frames_(tx_queue_len) {
         if (!interface.attachment.valid() || !mac.unicast() || interface.mtu < 68 ||
             interface.mtu > 1500 || !routes_.owns(interface.attachment, interface.address))
             active_ = false;
+    }
+
+    void seed_ipv4_indexes(uint64_t seed) {
+        fragments_.seed(seed);
+        neighbors_.seed(neighbor_hash_mix(seed));
+        paths_.seed(neighbor_hash_mix(seed + 1));
+        recent_.seed(neighbor_hash_mix(seed + 2));
     }
 
     void id_history(IdHistory& history) { history_ = &history; }
@@ -580,6 +623,8 @@ public:
         udp_context_ = context;
         udp_input_ = input;
     }
+
+    ~Owner() { clear_pending(); }
 
     Owner(const Owner&) = delete;
     Owner& operator=(const Owner&) = delete;
@@ -597,21 +642,22 @@ public:
 
     void output_done() {
         frames_.pop();
+        if (ready_head_)
+            ready_retry_ = true;
     }
 
     size_t fragment_count() const {
         return fragments_.live();
     }
 
-    size_t pending_count() const {
-        size_t n = 0;
-        for (const auto& p : pending_)
-            n += p.active;
-        return n;
-    }
+    size_t pending_count() const { return pending_count_; }
 
-    uint16_t mtu(uint32_t destination) const {
-        return path_mtu(destination);
+    uint16_t mtu(uint32_t destination, uint32_t source = 0) const {
+        SelectedRoute route;
+        if (routes_.select(interface_.attachment.domain, destination, source, route) &&
+            route.attachment == interface_.attachment)
+            return path_mtu(destination, route.next_hop);
+        return interface_.mtu;
     }
 
     bool take_error(Error& error) {
@@ -632,27 +678,28 @@ public:
         active_ = interface.address && routes_.owns(interface.attachment, interface.address);
     }
 
-    void flush_neighbors() { neighbors_.clear(); }
+    void flush_neighbors() {
+        neighbors_.flush(now_, [&](Neighbor& n) { unready(n); });
+    }
 
     template <class Visit> void neighbors(Visit visit) const { neighbors_.visit(visit); }
 
     // Freeze/discard unsent Internet work, without claiming device retirement.
     void discard_output() {
         frames_.clear();
-        for (auto& packet : pending_) packet.active = false;
+        clear_pending();
     }
 
     void shutdown() {
         active_ = false;
         frames_.clear();
+        clear_pending();
         neighbors_.clear();
         fragments_.clear();
-        for (auto& p : pending_)
-            p.active = false;
-        for (auto& r : recent_)
-            r.active = false;
-        for (auto& p : paths_)
-            p = {};
+        assembly_.clear();
+        echo_reply_.clear();
+        recent_.clear();
+        paths_.clear();
         error_count_ = 0;
     }
 
@@ -663,12 +710,13 @@ public:
                    unsigned tcp_bytes, unsigned header, unsigned mss) {
         SelectedRoute route;
         if (!active_ || !owns(source) || owns(destination) || destination >> 24 == 127 ||
-            pending_count() || output() || !mss || header + 20 + mss > path_mtu(destination) ||
+            pending_count() || output() || !mss ||
             !routes_.select(interface_.attachment.domain, destination, source, route) ||
-            !(route.attachment == interface_.attachment))
+            !(route.attachment == interface_.attachment) ||
+            header + 20 + mss > path_mtu(destination, route.next_hop))
             return false;
         const auto* neighbor = neighbors_.find(route.next_hop);
-        if (!neighbor || neighbor->state != Neighbors<>::State::reachable) return false;
+        if (!neighbor || neighbor->state != NeighborCache::State::reachable) return false;
         memcpy(frame, neighbor->mac.bytes, 6);
         memcpy(frame + 6, mac_.bytes, 6);
         write16(frame + 12, 0x0800);
@@ -686,11 +734,11 @@ public:
         for (unsigned offset = 0; offset < tcp_bytes - header; offset += mss) {
             auto length = tcp_bytes - header - offset;
             if (length > mss) length = mss;
-            auto& r = recent_[recent_next_++ % 32];
-            r = {true, source, destination, ++id_, uint16_t(20 + header + length), 6, {},
-                 now_ + 30000000000ull};
-            memcpy(r.first, frame + 34, 4);
-            write32(r.first + 4, sequence + offset);
+            uint8_t prefix[8];
+            memcpy(prefix, frame + 34, 4);
+            write32(prefix + 4, sequence + offset);
+            recent_.remember({source, destination, route.next_hop, Quoted::prefix(prefix), ++id_,
+                              uint16_t(20 + header + length), 6}, now_);
             ++stats.output;
         }
         return true;
@@ -717,15 +765,14 @@ public:
                                        bound_source, route) ||
                        !(route.attachment == interface_.attachment)))
             return Send::no_route;
-        if (!local && df && 20 + opts.size + payload.size > path_mtu(destination))
+        if (!local && df && 20 + opts.size + payload.size > path_mtu(destination, route.next_hop))
             return Send::too_large;
-        Pending* free = nullptr;
-        for (auto& p : pending_)
-            if (!p.active) {
-                free = &p;
-                break;
-            }
-        if (!free)
+        auto* neighbor = local ? &local_ : neighbors_.touch(route.next_hop, now_);
+        const auto queued = neighbor ? neighbor->queued_bytes : 0;
+        const size_t datagram_size = 20 + opts.size + payload.size;
+        const size_t charge = sizeof(Pending) + datagram_size;
+        if (queued > neighbor_settings_.queue_bytes ||
+            charge > neighbor_settings_.queue_bytes - queued)
             return Send::full;
         const uint32_t source = local ? (bound_source ? bound_source : (loopback ? 0x7f000001 : destination))
                                       : route.source;
@@ -736,30 +783,39 @@ public:
             auto* ids = history_->find(interface_.attachment.domain, source);
             if (!ids || !history_->acquire(*ids, now_, identification)) return Send::full;
         } else if (!fragment_ids_.acquire(now_, identification)) return Send::full;
-        auto& p = *free;
-        p.size = 20 + opts.size + payload.size;
-        memset(p.bytes, 0, 20);
-        p.bytes[0] = uint8_t(0x45 + opts.size / 4);
-        write16(p.bytes + 2, uint16_t(p.size));
-        write16(p.bytes + 4, identification);
-        write16(p.bytes + 6, df ? 0x4000 : 0);
-        p.bytes[8] = 64;
-        p.bytes[9] = protocol;
-        write32(p.bytes + 12, source);
-        write32(p.bytes + 16, destination);
-        if (opts.size)
-            memcpy(p.bytes + 20, opts.data, opts.size);
-        if (payload.size)
-            memcpy(p.bytes + 20 + opts.size, payload.data, payload.size);
-        write16(p.bytes + 10, checksum({p.bytes, 20 + opts.size}));
-        IPv4 check;
-        if (ipv4({p.bytes, p.size}, check) != Decode::okay)
-            return Send::too_large;
-        if (!local && !neighbors_.resolve(route.next_hop, now_))
+        auto* packet = allocate_pending(datagram_size);
+        if (!packet)
             return Send::full;
-        p.hop = local ? 0 : route.next_hop;
-        p.expires = (submitted_at > now_ ? submitted_at : now_) + 4000000000ull;
-        p.active = true;
+        auto* bytes = packet->bytes();
+        memset(bytes, 0, 20);
+        bytes[0] = uint8_t(0x45 + opts.size / 4);
+        write16(bytes + 2, uint16_t(packet->size));
+        write16(bytes + 4, identification);
+        write16(bytes + 6, df ? 0x4000 : 0);
+        bytes[8] = 64;
+        bytes[9] = protocol;
+        write32(bytes + 12, source);
+        write32(bytes + 16, destination);
+        if (opts.size)
+            memcpy(bytes + 20, opts.data, opts.size);
+        if (payload.size)
+            memcpy(bytes + 20 + opts.size, payload.data, payload.size);
+        write16(bytes + 10, checksum({bytes, 20 + opts.size}));
+        IPv4 check;
+        if (ipv4({bytes, packet->size}, check) != Decode::okay) {
+            free_pending(packet);
+            return Send::too_large;
+        }
+        if (!neighbor)
+            neighbor = neighbors_.insert(route.next_hop, now_);
+        if (!neighbor) {
+            free_pending(packet);
+            return Send::full;
+        }
+        const auto admitted = submitted_at > now_ ? submitted_at : now_;
+        constexpr uint64_t lifetime = 4000000000ull;
+        packet->expires = admitted <= UINT64_MAX - lifetime ? admitted + lifetime : UINT64_MAX;
+        enqueue(*packet, *neighbor);
         return Send::accepted;
     }
 
@@ -819,11 +875,11 @@ public:
             }
             if (request.operation == 1) {
                 if (request.sender_ip)
-                    neighbors_.learn(request.sender_ip, request.sender, now_, true);
+                    learn_neighbor(request.sender_ip, request.sender, true);
                 if (!passive_arp && token())
                     arp_frame(request.sender_ip, &request.sender, request.target_ip);
             } else if (frame.destination == mac_ && request.target == mac_ && request.sender_ip)
-                neighbors_.learn(request.sender_ip, request.sender, now_, false);
+                learn_neighbor(request.sender_ip, request.sender, false);
             return;
         }
         // Never generate ICMP or deliver unicast IP from an L2 group packet.
@@ -841,25 +897,20 @@ public:
             ++stats.filtered;
             return;
         }
-        if (ip.header.size + ip.payload.size > max_packet) {
-            ++stats.dropped;
-            return;
-        }
         if (ip.more_fragments || ip.fragment_offset) {
             size_t size = 0;
-            const auto result = fragments_.insert(interface_.attachment, ip, now_, assembly_,
-                                                  sizeof(assembly_), size);
-            if (result == Reassembly<>::Result::complete) {
+            const auto result = fragments_.insert(interface_.attachment, ip, now_, assembly_, size);
+            if (result == Reassembly::Result::complete) {
                 ++stats.fragment_complete;
                 IPv4 reassembled;
-                if (ipv4({assembly_, size}, reassembled) == Decode::okay) {
+                if (ipv4({assembly_.entries, size}, reassembled) == Decode::okay) {
                     deliver(reassembled, false);
                     if (reassembled_error_ && reassembled.protocol == 1 && reassembled.payload.size >= 8 &&
                         (reassembled.payload.data[0] == 3 || reassembled.payload.data[0] == 11 ||
                          reassembled.payload.data[0] == 12))
-                        reassembled_error_(reassembled_context_, {assembly_, size});
+                        reassembled_error_(reassembled_context_, {assembly_.entries, size});
                 }
-            } else if (result != Reassembly<>::Result::pending)
+            } else if (result != Reassembly::Result::pending)
                 ++stats.dropped;
         } else
             deliver(ip, false);
@@ -868,12 +919,12 @@ public:
     uint64_t next_deadline() {
         uint64_t result = neighbors_.next_deadline();
         if (fragments_.next_deadline() < result) result = fragments_.next_deadline();
-        for (const auto& p : pending_) if (p.active) {
-            if (p.expires < result) result = p.expires;
-            // Local packets can be produced during this same tick, after their
-            // slot was visited. Revisit immediately; remote credit arrives by CQ.
-            if (!p.hop) return 0;
-        }
+        if (paths_.deadline() < result) result = paths_.deadline();
+        if (recent_.deadline() < result) result = recent_.deadline();
+        if (expiration_head_ && expiration_head_->expires < result)
+            result = expiration_head_->expires;
+        if (ready_head_ && ready_retry_)
+            return 0;
         return result;
     }
 
@@ -885,7 +936,9 @@ public:
             tokens_ = 32;
             refill_ = now;
         }
-        fragments_.tick(now, [&](Attachment, Bytes header, Bytes payload) {
+        paths_.tick(now);
+        recent_.tick(now);
+        fragments_.tick(now, assembly_, [&](Attachment, Bytes header, Bytes payload) {
             IPv4 ip;
             ip.source = read32(header.data + 12);
             ip.destination = read32(header.data + 16);
@@ -894,45 +947,53 @@ public:
             ip.payload = payload;
             error(ip, 11, 1);
         });
+        constexpr unsigned packet_batch = 32;
+        for (unsigned i = 0; i < packet_batch && expiration_head_ &&
+                             now >= expiration_head_->expires; ++i)
+            retire(*expiration_head_, true);
         neighbors_.tick(
             now,
-            [&](uint32_t address) {
-                if (token())
-                    arp_frame(address, nullptr);
-            },
-            [&](uint32_t address) {
+            [&](uint32_t address) { return arp_frame(address, nullptr); },
+            [&](Neighbor& n) {
                 ++stats.neighbor_failed;
-                for (auto& p : pending_)
-                    if (p.active && p.hop == address) {
-                        p.active = false;
-                        ++stats.dropped;
-                    }
-            });
-        // Each slot is visited once per tick, bounding local delivery work even
-        // when a response lands later in this scan. Release input after delivery.
-        for (auto& p : pending_)
-            if (p.active) {
-                if (now >= p.expires) {
-                    p.active = false;
-                    ++stats.dropped;
-                    continue;
+                ready(n);
+            },
+            [&](Neighbor& n) { unready(n); });
+
+        // Round robin by next hop. Frame backpressure on one peer leaves
+        // enough opportunity to drain local delivery or failed peers.
+        Neighbor* blocked = nullptr;
+        bool progressed = false;
+        for (unsigned i = 0; i < packet_batch && ready_head_; ++i) {
+            auto* next = local_.ready && i % 4 == 0 ? &local_ : ready_head_;
+            if (next == blocked)
+                break;
+            auto& n = *next;
+            auto& packet = *n.head;
+            unready(n);
+            if (now >= packet.expires || (n.address && n.state == NeighborCache::State::failed)) {
+                retire(packet, true);
+                progressed = true;
+            } else if (!n.address) {
+                IPv4 ip;
+                if (ipv4({packet.bytes(), packet.size}, ip) == Decode::okay) {
+                    ++stats.local;
+                    deliver(ip, true);
                 }
-                if (!p.hop) {
-                    IPv4 ip;
-                    if (ipv4({p.bytes, p.size}, ip) == Decode::okay) {
-                        ++stats.local;
-                        deliver(ip, true);
-                    }
-                    p.active = false;
-                } else if (auto* e = neighbors_.find(p.hop)) {
-                    if (e->state == Neighbors<>::State::reachable && transmit(p, e->mac))
-                        p.active = false;
-                    else if (e->state == Neighbors<>::State::failed) {
-                        p.active = false;
-                        ++stats.dropped;
-                    }
-                }
+                retire(packet, false);
+                progressed = true;
+            } else {
+                const auto result = transmit(packet, n.mac);
+                if (result == Transmission::done)
+                    retire(packet, false);
+                if (result != Transmission::blocked)
+                    progressed = true;
+                else if (!blocked)
+                    blocked = &n;
             }
+            ready(n);
+        }
+        ready_retry_ = ready_head_ && progressed;
     }
 };
 }

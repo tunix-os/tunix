@@ -18,8 +18,14 @@ The parser follows checked header lengths inside the declared IPv6 payload.
 Each option header uses Linux's default of eight non-padding TLVs, with separate
 padding validation. Unsupported AH, ESP and jumbograms have explicit outcomes.
 [Linux IPv6 option policy](https://www.kernel.org/doc/html/v6.12/networking/ip-sysctl.html)
-UDP requires a checksum. ICMPv6 errors correlate checked quotes with actual emitted headers. PMTU
-reductions clamp to 1280 and expire after ten minutes; TCP adapts its MSS.
+UDP requires a checksum. ICMPv6 errors correlate checked quotes with indexed
+transmit evidence retained for up to 60 seconds. History allocations share the
+[IPv4 and IPv6 provider budget](runtime-tuning.md). PMTU
+reductions clamp to 1280 and expire after ten minutes. The exception cache
+allocates per validated destination and next hop, using 1,024 buckets and
+randomized collision reclaim per owner. A route change to a different next
+hop drops the old path's MTU from the current lookup. TCP adapts its MSS.
+[Linux IPv6 route exceptions](https://github.com/torvalds/linux/blob/v6.12/net/ipv6/route.c#L1609-L1627)
 UDP and ICMP can source-fragment within the admitted datagram bound. Echo
 responses retain the full admitted payload; diagnostic quotes stay within the
 minimum-MTU packet bound.
@@ -28,10 +34,13 @@ rate-limited Time Exceeded response after 60 seconds.
 
 Fragment queues include the source, destination and
 32-bit identification within one admitted link; overlaps poison that identity
-until expiry. Each negotiated queue retains up to eight fragment identities
-with up to 8 KiB of fragmentable payload per identity. The unfragmentable prefix
-is allocated from the first fragment's checked header length, and the completed
-view grows to the assembled packet length.
+until expiry. Queues and sparse payload pages grow as fragments arrive. The
+checked 16-bit IPv6 payload length bounds each reassembled datagram. All link
+owners charge queue records, index storage, received pages and first-fragment
+prefixes to one provider budget, which defaults to Linux's 4 MiB
+`net.ipv6.ip6frag_high_thresh`. A full budget refuses additional backing
+without losing existing fragments. Completion, expiry, link reset and provider
+exit return the charges. [Linux fragment defaults](https://github.com/torvalds/linux/blob/v6.12/include/net/ipv6.h#L508-L510)
 Neighbor Discovery rejects Fragment headers, including atomic fragments.
 
 Each link has one control owner for DAD/RA/SLAAC/DHCP/MLD. Negotiated NIC queues
@@ -149,7 +158,7 @@ published separately from permission or assignment authority.
 `test-network-ipv6`, `test-network-dhcp6` and `test-network-ipv6-sockets` exercise
 packet bounds, long extension chains, checksums, DAD, neighbor growth and transitions,
 RA/SLAAC lifetime rules,
-fragment overlaps, DHCPv6 correlation/timers and shared TCP/UDP socket code under
+fragment overlaps and shared-budget pressure, DHCPv6 correlation/timers and shared TCP/UDP socket code under
 ASan/UBSan. IPv6 and DHCPv6 primitives also run as native userspace tests.
 
 The NIC fixture's independent Python IPv6 peer checks actual Ethernet packets.
@@ -179,8 +188,12 @@ Manual addresses, routes, and solicited-node memberships allocate as needed.
 Router advertisements can supply any number of Prefix Information Options within
 the packet. Learned prefixes and default routers reuse expired entries. New SLAAC
 addresses follow Linux's default limit of 16 total active records on a link when
-evaluating an automatic add. The default is fixed in Tunix for now. Manual edits
-and DHCPv6 use separate admission rules. A sealed management vector carries
+evaluating an automatic add. `net.ipv6.slaac_max_addresses` sets that limit
+for each link. Zero disables it, and reductions affect only new SLAAC
+addresses. Manual edits and DHCPv6 use separate admission rules.
+[Linux max_addresses](https://www.kernel.org/doc/html/v6.12/networking/ip-sysctl.html)
+
+A sealed management vector carries
 whole-link replacements within the shared-memory budget. The original 48-record
 inline replacement remains available. Inspection is paginated.
 
