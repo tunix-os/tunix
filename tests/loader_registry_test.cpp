@@ -35,14 +35,19 @@ int main() {
     int permanent = full.reserve(1, true);
     full.module(permanent).phase = Registry::Phase::initializing;
     assert(full.ready(permanent));
-    uint64_t handles[Registry::handle_capacity];
+    constexpr unsigned count = 600;
+    uint64_t handles[count];
     for (auto& token : handles)
         assert((token = full.open(permanent, 1)));
-    assert(!full.open(permanent, 1));
-    for (auto token : handles)
-        assert(full.close(token));
+    assert(full.module(permanent).references == count);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto token = handles[(i * 31) % count];
+        assert(full.lookup(token) == permanent && full.close(token) && full.lookup(token) == -1);
+    }
+    assert(!full.module(permanent).references);
     assert(full.begin_finalize(1) == -1);
-    assert(full.open(permanent, 1) > handles[Registry::handle_capacity - 1]);
+    const auto reopened = full.open(permanent, 1);
+    assert(reopened > handles[count - 1] && full.close(reopened));
     for (unsigned i = 1; i < Registry::capacity; ++i)
         assert(full.reserve(1) == int(i));
     assert(full.reserve(1) == -1);

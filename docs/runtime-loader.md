@@ -60,7 +60,8 @@ has relocated, passed callback checks and received final W^X/RELRO permissions.
 RELRO may include final-page padding and span alignment gaps between readable
 load segments. Sealing changes only the covered mapped pages.
 
-Bounds are 64 total objects (including up to 16 startup objects) and 256 live handles.
+Bounds are 64 total objects, including up to 16 startup objects.
+The live handle index grows as handles open and releases its backing when empty.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
 Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
 independent of resident memory. Program-header storage follows the validated

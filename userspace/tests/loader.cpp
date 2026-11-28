@@ -171,6 +171,16 @@ extern "C" void loader_tests() {
     check(handle && events[1] == 2, "reload new incarnation");
     auto touch = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "loader_touch"));
     check(touch && touch() == 12, "global scope and fresh TLS");
+    void* opened[384];
+    for (auto& reference : opened) {
+        reference = dlopen("libloader.so", RTLD_NOW);
+        check(reference && dlsym(reference, "loader_touch"), "dynamic loader handle index growth");
+    }
+    for (unsigned i = 0; i < sizeof(opened) / sizeof(*opened); ++i) {
+        auto* reference = opened[(i * 53) % (sizeof(opened) / sizeof(*opened))];
+        check(!dlclose(reference) && !dlsym(reference, "loader_touch") && dlerror(),
+              "dynamic loader handle index retirement");
+    }
     check(!dlclose(handle) && events[2] == 2, "second reclamation");
     __atomic_store_n(&slow_constructor, 1u, __ATOMIC_RELEASE);
     pthread_t loading;

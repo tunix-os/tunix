@@ -1,13 +1,14 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 namespace tunix::loader {
 /**
  * Caller supplies synchronization. This ledger owns no mappings and never calls
  * application code; mapping/constructor transactions use its explicit phases.
  */
-/** Bounded module/handle ledger; external synchronization owns all transactions.
+/** Module and handle ledger; external synchronization owns all transactions.
  *
  * Mapping-independent module and handle lifetime ledger for the native loader.
  * Reserve and stage dependencies before ready publication; keep constructors and
@@ -17,7 +18,7 @@ namespace tunix::loader {
  */
 class Registry {
 public:
-    static constexpr unsigned capacity = 64, handle_capacity = 256;
+    static constexpr unsigned capacity = 64;
     enum class Phase : uint8_t { empty, staging, initializing, ready, finalizing };
 
     struct Module {
@@ -31,6 +32,10 @@ public:
         uint64_t identity = 0;
         unsigned slot = 0;
     };
+
+    Registry() = default;
+    Registry(const Registry&) = delete;
+    Registry& operator=(const Registry&) = delete;
 
     int reserve(uint64_t owner, bool permanent = false) {
         if (next_module_ == UINT64_MAX)
@@ -96,33 +101,51 @@ public:
         auto& m = modules_[slot];
         if (m.phase != Phase::ready && !(m.phase == Phase::initializing && m.owner == caller))
             return 0;
-        for (auto& h : handles_)
-            if (!h.identity) {
-                h = {++next_handle_, slot};
-                ++m.references;
-                return h.identity;
-            }
-        return 0;
+        if (m.references == UINT32_MAX ||
+            (live_handles_ == handle_buckets_ / 2 &&
+             (handle_buckets_ > SIZE_MAX / (2 * sizeof(Handle)) ||
+              !resize_handles(handle_buckets_ ? handle_buckets_ * 2 : initial_buckets))))
+            return 0;
+        const auto identity = ++next_handle_;
+        handles_[find_handle(handles_, handle_buckets_, identity)] = {identity, slot};
+        ++m.references;
+        ++live_handles_;
+        return identity;
     }
 
     /// Resolve a live handle incarnation; return -1 for a stale or unknown token.
     int lookup(uint64_t identity) const {
-        if (identity)
-            for (const auto& h : handles_)
-                if (h.identity == identity)
-                    return int(h.slot);
-        return -1;
+        if (!identity || !live_handles_)
+            return -1;
+        const auto& handle = handles_[find_handle(handles_, handle_buckets_, identity)];
+        return handle.identity ? int(handle.slot) : -1;
     }
 
     bool close(uint64_t identity) {
-        if (identity)
-            for (auto& h : handles_)
-                if (h.identity == identity) {
-                    --modules_[h.slot].references;
-                    h = {};
-                    return true;
-                }
-        return false;
+        if (!identity || !live_handles_)
+            return false;
+        auto position = find_handle(handles_, handle_buckets_, identity);
+        if (!handles_[position].identity)
+            return false;
+        --modules_[handles_[position].slot].references;
+        handles_[position] = {};
+        // Reinsert the rest of the probe cluster so a lookup never sees a
+        // hole before its key. Tokens are never recycled.
+        const auto mask = handle_buckets_ - 1;
+        for (position = (position + 1) & mask; handles_[position].identity;
+             position = (position + 1) & mask) {
+            const auto moved = handles_[position];
+            handles_[position] = {};
+            handles_[find_handle(handles_, handle_buckets_, moved.identity)] = moved;
+        }
+        if (!--live_handles_) {
+            free(handles_);
+            handles_ = nullptr;
+            handle_buckets_ = 0;
+        } else if (handle_buckets_ > initial_buckets && live_handles_ <= handle_buckets_ / 8) {
+            resize_handles(handle_buckets_ / 2);
+        }
+        return true;
     }
 
     bool pin_tls(unsigned slot) {
@@ -194,8 +217,33 @@ public:
     }
 
 private:
+    static constexpr size_t initial_buckets = 16;
     Module modules_[capacity]{};
-    Handle handles_[handle_capacity]{};
+    // Process-lifetime ledger. Release the index when the last handle closes.
+    Handle* handles_{};
+    size_t handle_buckets_{}, live_handles_{};
     uint64_t next_module_ = 0, next_handle_ = 0, next_initialized_ = 0;
+
+    static size_t find_handle(const Handle* records, size_t count, uint64_t identity) {
+        auto hash = (identity ^ (identity >> 33)) * 0xff51afd7ed558ccdULL;
+        const auto mask = count - 1;
+        auto position = (hash ^ (hash >> 33)) & mask;
+        while (records[position].identity && records[position].identity != identity)
+            position = (position + 1) & mask;
+        return position;
+    }
+
+    bool resize_handles(size_t count) {
+        auto* records = static_cast<Handle*>(calloc(count, sizeof(Handle)));
+        if (!records)
+            return false;
+        for (size_t i = 0; i < handle_buckets_; ++i)
+            if (const auto& h = handles_[i]; h.identity)
+                records[find_handle(records, count, h.identity)] = h;
+        free(handles_);
+        handles_ = records;
+        handle_buckets_ = count;
+        return true;
+    }
 };
 }
