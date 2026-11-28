@@ -201,6 +201,7 @@ void destroy_process_storage(Process* process) {
     auto* account = process->resource_owner;
     release_fs_context(process->filesystem);
     process->credentials.clear_groups();
+    process->clocks.clear();
     memory::deallocate(process);
     release_user_process(account);
 }

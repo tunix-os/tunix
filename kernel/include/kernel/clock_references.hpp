@@ -100,6 +100,12 @@ public:
         return true;
     }
 
+    /// Final process reclamation has already excluded all readers.
+    void clear() {
+        while (auto* first = tokens_.lower_bound(0))
+            erase(entry(first)->id);
+    }
+
 private:
     static constexpr size_t minimum_sweep = 64;
     size_t sweep_at_ = minimum_sweep;
@@ -132,11 +138,6 @@ private:
             return false;
         }
         return true;
-    }
-
-    void clear() {
-        while (auto* first = tokens_.lower_bound(0))
-            erase(entry(first)->id);
     }
 };
 }
