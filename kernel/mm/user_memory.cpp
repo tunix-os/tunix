@@ -2622,7 +2622,7 @@ long map_library(Space& space, const vfs::Image& image) {
             if (space.cap_generation)
                 r->backing->image_allowed = r->permissions;
             r->backing->page_cache = page_cache;
-            r->backing->image_offset = segment->offset;
+            r->backing->image_offset = segment->file_bytes ? segment->offset : 0;
             r->backing->page_offset = segment->address - begin;
             r->backing->file_bytes = segment->file_bytes;
         }
@@ -2656,9 +2656,9 @@ long map_library(Space& space, const vfs::Image& image) {
         uintptr_t mapped = 0;
         {
             Guard guard(space, false, false, SpaceWait::lock_policy);
-            auto base = space.regions.find_gap(start, top, layout.bytes);
+            auto base = space.regions.find_aligned_gap(start, top, layout.bytes, layout.alignment);
             if (!base)
-                base = space.regions.find_gap(bottom, start, layout.bytes);
+                base = space.regions.find_aligned_gap(bottom, start, layout.bytes, layout.alignment);
             if (!base) {
                 cancel();
                 return -TU_ENOMEM;

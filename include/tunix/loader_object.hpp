@@ -27,6 +27,11 @@ constexpr bool valid_program_header_count(unsigned count) {
     return count && count <= program_header_bytes_limit / sizeof(Phdr);
 }
 
+constexpr bool valid_load_alignment(uint64_t address, uint64_t offset, uint64_t alignment) {
+    return alignment <= 1 || (!(alignment & (alignment - 1)) &&
+                              !((address ^ offset) & (alignment - 1)));
+}
+
 struct Dynamic {
     int64_t tag;
     uint64_t value;

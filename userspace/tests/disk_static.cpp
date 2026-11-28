@@ -6,7 +6,7 @@
 namespace {
 __thread int local = 73;
 __thread volatile unsigned char tls_template[96 * 1024] = {19};
-alignas(4096) volatile unsigned char zero[128 * 1024];
+alignas(1u << 22) volatile unsigned char zero[128 * 1024];
 const unsigned char initialized[64 * 1024] = {19, 27, 42};
 }
 
@@ -15,6 +15,10 @@ extern "C" int main(int argc, char** argv, char** envp) {
         return 10;
     if (tunix_service_role() != TU_ROLE_NONE)
         return 18;
+    auto zero_address = reinterpret_cast<uintptr_t>(&zero);
+    asm volatile("" : "+r"(zero_address));
+    if (zero_address & ((1u << 22) - 1))
+        return 19;
     uid_t real, effective, saved;
     if (getresuid(&real, &effective, &saved) || real != effective || real != saved ||
         getgid() != getegid() || local != 73 || tls_template[0] != 19 ||

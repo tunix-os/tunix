@@ -85,6 +85,8 @@ read-only `mmap` of an admitted source supplies ELF headers/notes without readin
 the whole file. `TU_IMAGE_MAP(fd, 0, 0, 0, 0, 0)` independently validates ELF64
 ET_DYN geometry and SHSTK properties, prepares every segment and gap, then
 publishes the complete randomized VA reservation under one topology writer.
+Load bias satisfies the largest validated `PT_LOAD` alignment. A segment's
+virtual address and file offset must agree modulo its declared alignment.
 It returns the load bias directly, with no fallible copyout after publication.
 Only image descriptors with READ and MAP_READ rights qualify. Metadata views
 cannot be upgraded beyond read-only; ordinary mutable-file mappings still cannot

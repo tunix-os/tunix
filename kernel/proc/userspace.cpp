@@ -612,34 +612,37 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
     if (image.read(elf.phoff, result.segments.data, elf.phnum * sizeof(Segment)))
         return false;
     result.elf = &elf;
-    result.bias = elf.type == 3 ? 0x2000000000ull + ((layout_random() & 0xffff) << 21) : 0;
     if (elf.type == 3) {
         uintptr_t span = 0;
+        size_t alignment = 0x200000;
         for (unsigned i = 0; i < elf.phnum; ++i) {
             const auto& p = result.segments[i];
             if (p.type != 1)
                 continue;
-            if (p.address > top || p.memory_bytes > top - p.address)
+            if (p.address > top || p.memory_bytes > top - p.address ||
+                !tunix::loader::valid_load_alignment(p.address, p.offset, p.alignment))
                 return false;
             if (p.address + p.memory_bytes > span)
                 span = p.address + p.memory_bytes;
+            if (p.alignment > alignment)
+                alignment = p.alignment;
         }
         if (!span)
             return false;
         // The replacement space is unpublished: avoid main/interpreter overlap
         // without taking a second VM lock or relying on a random collision rate.
-        for (;;) {
-            if (!valid_range(result.bias, span))
-                return false;
-            auto* overlap = space.regions.first_overlap(result.bias, result.bias + span);
-            if (!overlap)
-                break;
-            result.bias = (overlap->end + 0x1fffff) & ~uintptr_t(0x1fffff);
-        }
+        const auto start = 0x2000000000ull + ((layout_random() & 0xffff) << 21);
+        span = (span + 4095) & ~uintptr_t(4095);
+        result.bias = space.regions.find_aligned_gap(start, top, span, alignment);
+        if (!result.bias)
+            result.bias = space.regions.find_aligned_gap(bottom, start, span, alignment);
+        if (!result.bias)
+            return false;
     }
     for (unsigned i = 0; i < elf.phnum; ++i) {
         const auto& segment = result.segments[i];
-        if (segment.offset > bytes || segment.file_bytes > bytes - segment.offset ||
+        if ((segment.file_bytes &&
+             (segment.offset > bytes || segment.file_bytes > bytes - segment.offset)) ||
             segment.file_bytes > segment.memory_bytes)
             return false;
         if (segment.type == 3) {
@@ -673,17 +676,16 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
         const auto address = result.bias + segment.address;
         if (!valid_range(address, segment.memory_bytes) ||
             (address & 4095) != (segment.offset & 4095) || (segment.flags & 3) == 3 ||
-            !(segment.flags & 4) || segment.alignment > 0x200000 ||
-            (segment.alignment > 1 &&
-             ((segment.alignment & (segment.alignment - 1)) ||
-              address % segment.alignment != segment.offset % segment.alignment)))
+            !(segment.flags & 4) ||
+            !tunix::loader::valid_load_alignment(address, segment.offset, segment.alignment))
             return false;
         const auto base = address & ~uintptr_t(4095);
         const auto end = (address + segment.memory_bytes + 4095) & ~uintptr_t(4095);
         if (!map_image(space, base, end - base,
                        read | ((segment.flags & 2) ? unsigned(write) : 0u) |
                            ((segment.flags & 1) ? unsigned(execute) : 0u),
-                       image, segment.offset, segment.file_bytes, address - base))
+                       image, segment.file_bytes ? segment.offset : 0, segment.file_bytes,
+                       address - base))
             return false;
         const auto phbytes = size_t(elf.phnum) * sizeof(Segment);
         if (elf.phoff >= segment.offset && elf.phoff - segment.offset <= segment.file_bytes &&

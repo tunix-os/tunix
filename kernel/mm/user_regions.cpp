@@ -229,4 +229,18 @@ uintptr_t RegionIndex::find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
     }
     return cursor < end && bytes <= end - cursor ? cursor : 0;
 }
+
+uintptr_t RegionIndex::find_aligned_gap(uintptr_t begin, uintptr_t end, size_t bytes,
+                                        size_t alignment) const {
+    if (!alignment || (alignment & (alignment - 1)))
+        return 0;
+    const auto mask = alignment - 1;
+    do {
+        if (begin > UINTPTR_MAX - mask)
+            return 0;
+        begin = find_gap((begin + mask) & ~mask, end, bytes);
+        // An unaligned gap advances to the next aligned candidate on retry.
+    } while (begin & mask);
+    return begin;
+}
 }

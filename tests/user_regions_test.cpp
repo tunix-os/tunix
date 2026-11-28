@@ -148,6 +148,9 @@ void ordered_and_fragmented() {
     assert(index.insert(low) && index.insert(high));
     assert(index.find_gap(1, UINTPTR_MAX, UINTPTR_MAX - 13) == 5);
     assert(!index.find_gap(1, UINTPTR_MAX, UINTPTR_MAX - 12));
+    assert(index.find_aligned_gap(1, 0x1000, 8, 16) == 16);
+    assert(!index.find_aligned_gap(1, 0x1000, 8, 12));
+    assert(!index.find_aligned_gap(UINTPTR_MAX - 7, UINTPTR_MAX, 1, 16));
     assert(index.find(UINTPTR_MAX - 1) == &high && !index.find(UINTPTR_MAX));
     std::puts("PASS: 16384 sorted regions, bounded AVL height, fragmented gap search visits=1");
 }

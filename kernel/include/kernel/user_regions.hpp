@@ -78,6 +78,8 @@ public:
     // not a globally shared performance counter. All ranges must be nonzero.
     uintptr_t find_gap(uintptr_t begin, uintptr_t end, size_t bytes,
                        size_t* visited = nullptr) const;
+    uintptr_t find_aligned_gap(uintptr_t begin, uintptr_t end, size_t bytes,
+                               size_t alignment) const;
 
     size_t bytes() const {
         return bytes_;

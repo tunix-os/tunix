@@ -12,6 +12,7 @@ struct ImageLayout {
     // page-aligned range inside the particular process address space.
     static constexpr size_t maximum = 1ull << 47;
     size_t bytes = 0; ///< Page-rounded extent from load bias, including holes.
+    size_t alignment = 4096; ///< Required alignment of the selected load bias.
 };
 
 inline bool image_header(const Elf& elf, size_t bytes) {
@@ -30,15 +31,17 @@ inline bool image_layout(const Elf& elf, const Phdr* headers, size_t bytes, Imag
     ImageLayout candidate;
     for (unsigned i = 0; i < elf.phnum; ++i) {
         const auto& p = headers[i];
-        if (p.offset > bytes || p.file_bytes > bytes - p.offset || p.file_bytes > p.memory_bytes ||
-            p.memory_bytes > UINT64_MAX - p.address)
+        if ((p.file_bytes && (p.offset > bytes || p.file_bytes > bytes - p.offset)) ||
+            p.file_bytes > p.memory_bytes || p.memory_bytes > UINT64_MAX - p.address)
             return false;
         if (p.type != 1)
             continue;
         if (p.address > ImageLayout::maximum || p.memory_bytes > ImageLayout::maximum - p.address ||
             !(p.flags & 4) || (p.flags & 3) == 3 || (p.address & 4095) != (p.offset & 4095) ||
-            p.alignment > 4096 || (p.alignment && (p.alignment & (p.alignment - 1))))
+            !valid_load_alignment(p.address, p.offset, p.alignment))
             return false;
+        if (p.alignment > candidate.alignment)
+            candidate.alignment = p.alignment;
         if (!p.memory_bytes)
             continue;
         const auto begin = p.address & ~uintptr_t(4095);

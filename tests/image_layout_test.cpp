@@ -23,6 +23,13 @@ int main() {
     };
     ImageLayout layout;
     assert(image_layout(elf, headers, 16384, layout) && layout.bytes == 36864);
+    headers[1].alignment = 8192;
+    assert(image_layout(elf, headers, 16384, layout) && layout.alignment == 8192);
+    headers[1].alignment = 4096;
+    // Linkers may assign a congruent offset past EOF to an aligned BSS segment.
+    headers[2].offset = 32768;
+    assert(image_layout(elf, headers, 16384, layout));
+    headers[2].offset = 0;
     // A large zero-fill or sparse library extent consumes VA, not image RAM.
     headers[2].address = 1ull << 32;
     assert(image_layout(elf, headers, 16384, layout) && layout.bytes == (1ull << 32) + 4096);
@@ -51,7 +58,7 @@ int main() {
             ++headers[1].offset;
             break;
         case 6:
-            headers[1].alignment = 8192;
+            headers[1].alignment = 16384;
             break;
         case 7:
             headers[1].alignment = 3;
