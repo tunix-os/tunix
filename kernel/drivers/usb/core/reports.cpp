@@ -20,10 +20,11 @@ void Registry::offer_block(EventBlock& block) {
     retired_ = &block;
 }
 
-EventBlock* Registry::retired_blocks() {
-    auto* blocks = retired_;
+RetiredEvents Registry::retired_events() {
+    const RetiredEvents result{retired_, retired_payloads_};
     retired_ = nullptr;
-    return blocks;
+    retired_payloads_ = nullptr;
+    return result;
 }
 
 void Registry::recycle(EventBlock& block) {
@@ -36,8 +37,17 @@ void Registry::recycle(EventBlock& block) {
 void Registry::discard_events() {
     // The embedded block is always first if present. Transfer the rest as
     // a chain; a long backlog never extends the IRQ-masked reset time.
-    if (first_ == &initial_)
+    if (first_ == &initial_) {
+        // The embedded block is reused immediately, so detach its large
+        // allocations individually. Work under the lock stays one block.
+        for (auto& row : initial_.rows)
+            if (auto* payload = row.payload) {
+                payload->next = retired_payloads_;
+                retired_payloads_ = payload;
+                row.payload = nullptr;
+            }
         first_ = initial_.next;
+    }
     if (first_) {
         last_->next = retired_;
         retired_ = first_;
@@ -59,10 +69,11 @@ void Registry::append(Event& event) {
     }
     event.sequence = ++sequence_;
     last_->rows[write_++] = event;
+    event.payload = nullptr;
     __atomic_store_n(&count_, count_ + 1, __ATOMIC_RELEASE);
 }
 
-bool Registry::enqueue(Event event) {
+bool Registry::enqueue(Event& event) {
     if (sequence_ > UINT64_MAX - 2)
         return false;
     // Pool one hidraw-sized backlog per live interface. A disconnect can
@@ -83,7 +94,7 @@ bool Registry::publish(unsigned index, Interface& item, Handle& handle) {
     auto& description = item.description;
     if (index == UINT32_MAX || generation_ == UINT64_MAX ||
         !description.report_bytes || description.report_bytes > descriptor_capacity ||
-        !description.packet_bytes || description.packet_bytes > report_capacity ||
+        !description.packet_bytes || description.packet_bytes > tunix::hid::report_bytes ||
         !interfaces_.insert(item.node, index, &item))
         return false;
     handle = {index, ++generation_};
@@ -123,16 +134,23 @@ Interface* Registry::withdraw(Handle handle) {
     return enqueue(event) && interfaces_.remove(item->node) ? item : nullptr;
 }
 
-bool Registry::report(Handle handle, const uint8_t* bytes, size_t size) {
+bool Registry::report(Handle handle, const uint8_t* bytes, size_t size, ReportPayload* payload) {
     auto* item = lookup(handle);
     if (!item || !bytes || !size || size > item->description.packet_bytes)
         return false;
     Event event;
-    event.handle = handle;
-    event.kind = EventKind::report;
-    event.bytes = size;
-    for (size_t i = 0; i < size; ++i)
-        event.data[i] = bytes[i];
+    if (size > Event::inline_bytes && !payload) {
+        // Allocation pressure needs an ordered loss notification, otherwise a
+        // lost release report could leave a key stuck in the input service.
+        discard_events();
+    } else {
+        event.handle = handle;
+        event.kind = EventKind::report;
+        event.bytes = size;
+        event.payload = payload;
+        if (!payload)
+            __builtin_memcpy(event.small, bytes, size);
+    }
     return enqueue(event);
 }
 
@@ -153,10 +171,17 @@ bool Registry::next_interface(unsigned& cursor, Description& description) const 
     return true;
 }
 
-bool Registry::next(Event& event) {
+Fetch Registry::next(Event& event, size_t capacity) {
     if (!count_)
-        return false;
-    event = first_->rows[read_++];
+        return Fetch::empty;
+    auto& row = first_->rows[read_];
+    if (row.bytes > capacity) {
+        event.bytes = row.bytes;
+        return Fetch::short_buffer;
+    }
+    event = row;
+    row.payload = nullptr;
+    ++read_;
     if (count_ == 1 || read_ == EventBlock::entries) {
         auto* block = first_;
         first_ = block->next;
@@ -169,6 +194,6 @@ bool Registry::next(Event& event) {
         }
     }
     __atomic_store_n(&count_, count_ - 1, __ATOMIC_RELEASE);
-    return true;
+    return Fetch::found;
 }
 }

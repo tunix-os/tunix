@@ -20,7 +20,7 @@ int main() {
     assert(!registry->report(first, bytes, 9));
     assert(registry->report(first, bytes, 8));
     bytes[0] = 7;
-    assert(registry->next(event) && event.data[0] == 1 && !registry->pending());
+    assert(registry->next(event) && event.data()[0] == 1 && !registry->pending());
     assert(registry->withdraw(first) && !registry->describe(first, description));
     assert(registry->publish(0, entry, second) && second.generation > first.generation);
     assert(!registry->report(first, bytes, 8) && !registry->withdraw(first));
@@ -57,7 +57,7 @@ int main() {
         assert(report(i % 2 ? far : second));
     }
     for (unsigned i = 0; i < 120; ++i)
-        assert(registry->next(event) && event.kind == EventKind::report && event.data[0] == i);
+        assert(registry->next(event) && event.kind == EventKind::report && event.data()[0] == i);
     assert(!registry->pending());
     assert(registry->withdraw(far) == &distant);
     // Occupied index zero belongs to another interface. Automatic USB identity
@@ -74,7 +74,7 @@ int main() {
     assert(!registry->pending());
     bool returned[16]{};
     size_t released = 0;
-    for (auto* p = registry->retired_blocks(); p; p = p->next) {
+    for (auto* p = registry->retired_events().blocks; p; p = p->next) {
         assert(p >= blocks.get() && p < blocks.get() + used);
         const auto index = p - blocks.get();
         assert(!returned[index]);
@@ -94,6 +94,33 @@ int main() {
     entry.description.packet_bytes = 0;
     assert(!registry->publish(1, entry, rejected) && !rejected.generation);
     assert(!registry->publish(UINT32_MAX, distant, rejected));
+
+    Interface large;
+    large.description.report_bytes = 4;
+    large.description.packet_bytes = 4097;
+    assert(registry->publish_usb(large, far) && registry->next(event));
+    const auto large_report = [] {
+        auto* payload = new (::operator new(sizeof(ReportPayload) + 4097)) ReportPayload;
+        payload->data()[4096] = 0x5a;
+        return payload;
+    };
+    auto* captured = large_report();
+    assert(registry->report(far, captured->data(), 4097, captured));
+    assert(registry->next(event, 1024) == Fetch::short_buffer && event.bytes == 4097);
+    assert(registry->pending() && registry->next(event, 4097) == Fetch::found);
+    assert(event.payload == captured && event.data()[4096] == 0x5a && !registry->pending());
+    ::operator delete(captured);
+    event.payload = nullptr;
+
+    captured = large_report();
+    assert(registry->report(far, captured->data(), 4097, captured));
+    // Allocation failure emits loss and detaches the embedded head's payload.
+    assert(registry->report(far, bytes, 4097));
+    auto retired = registry->retired_events();
+    assert(retired.payloads == captured && !captured->next);
+    ::operator delete(captured);
+    assert(registry->next(event) && event.kind == EventKind::lost && !registry->pending());
+    assert(registry->withdraw(far) == &large);
     puts(
         "PASS: USB generations, immutable report copies, stale handles and overflow resynchronization");
 }

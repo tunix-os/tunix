@@ -56,7 +56,7 @@ long control(unsigned operation, uintptr_t pointer) {
     if (!task || user::active_service_role(*task->process) != service_image::Role::input)
         return -TU_EPERM;
     auto& process = *task->process;
-    runtime::EventBlock* discarded = nullptr;
+    runtime::RetiredEvents discarded;
     {
         LockedIrq held(lock);
         if (operation == TU_INPUT_BIND) {
@@ -174,21 +174,46 @@ long control(unsigned operation, uintptr_t pointer) {
         retire(process);
         return -TU_EFAULT;
     }
-    if (operation == TU_INPUT_NEXT) {
+    if (operation == TU_INPUT_NEXT || operation == TU_INPUT_NEXT_BUFFERED) {
+        const bool buffered = operation == TU_INPUT_NEXT_BUFFERED;
+        tunix_input_event_buffer buffer{};
+        if (buffered) {
+            if (!user::copy_from(*process.space, &buffer, pointer, sizeof(buffer)))
+                return -TU_EFAULT;
+            if (buffer.reserved || (buffer.capacity && !buffer.data_address))
+                return -TU_EINVAL;
+        }
         runtime::Event event;
-        if (!runtime::next(event))
+        const auto result = runtime::next(event,
+            buffered ? buffer.capacity : sizeof(tunix_input_event::data));
+        if (result == runtime::Fetch::empty)
             return -TU_EAGAIN;
+        if (result == runtime::Fetch::short_buffer) {
+            buffer.bytes = event.bytes;
+            if (buffered && !user::copy_to(*process.space, pointer, &buffer, sizeof(buffer)))
+                return -TU_EFAULT;
+            return -TU_EMSGSIZE;
+        }
 #if TUNIX_SCHED_WAKE_PROFILE
         thread::interactive::event(event.sequence, thread::interactive::input_fetch);
 #endif
-        tunix_input_event output{};
-        output.handle = {event.handle.index, 0, event.handle.generation};
-        output.sequence = event.sequence;
-        output.kind = unsigned(event.kind);
-        output.bytes = event.bytes;
-        for (unsigned i = 0; i < event.bytes; ++i)
-            output.data[i] = event.data[i];
-        if (user::copy_to(*process.space, pointer, &output, sizeof(output)))
+        const tunix_input_handle handle{event.handle.index, 0, event.handle.generation};
+        bool copied;
+        if (buffered) {
+            buffer.handle = handle;
+            buffer.sequence = event.sequence;
+            buffer.kind = unsigned(event.kind);
+            buffer.bytes = event.bytes;
+            copied = (!event.bytes ||
+                      user::copy_to(*process.space, buffer.data_address, event.data(), event.bytes)) &&
+                     user::copy_to(*process.space, pointer, &buffer, sizeof(buffer));
+        } else {
+            tunix_input_event output{handle, event.sequence, unsigned(event.kind), event.bytes, {}};
+            __builtin_memcpy(output.data, event.data(), event.bytes);
+            copied = user::copy_to(*process.space, pointer, &output, sizeof(output));
+        }
+        runtime::release_event(event);
+        if (copied)
             return 0;
         // A consumed event cannot silently disappear from a live consumer.
         // Force it to bind and reconstruct its entire device/key state.

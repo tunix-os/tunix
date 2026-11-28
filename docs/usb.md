@@ -54,7 +54,11 @@ even after it has discarded its keyboard state.
 The input service allocates state for each attached interface. The keyboard
 parser follows Linux's 16 KiB report-size bound and uses full-width field
 offsets. It allocates keyboard fields on demand and treats non-keyboard data as
-opaque. Current xHCI report delivery still uses a single packet.
+opaque. Raw input events keep small payloads inline and allocate larger reports
+at their exact size. The signed service retries a short buffer with the
+required size before the kernel advances the queue. Allocation pressure emits
+an ordered loss event so keys cannot remain stuck. Current xHCI report
+delivery still uses a single packet.
 Interface identifiers carry monotonic generations. Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion

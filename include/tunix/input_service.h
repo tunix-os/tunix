@@ -17,7 +17,8 @@ enum tunix_input_operation {
     TU_INPUT_OBSERVE,
     TU_INPUT_WAIT,
     TU_INPUT_KICK_TERMINAL,
-    TU_INPUT_TRACE_PUBLISH, TU_INPUT_TRACE_CONSUME /* Profiling only; argument is a scalar sequence. */
+    TU_INPUT_TRACE_PUBLISH, TU_INPUT_TRACE_CONSUME, /* Profiling scalar sequence. */
+    TU_INPUT_NEXT_BUFFERED
 };
 
 enum tunix_input_event_kind {
@@ -51,6 +52,17 @@ struct tunix_input_event {
     uint64_t sequence;
     uint32_t kind, bytes;
     uint8_t data[1024];
+};
+
+/* Caller supplies data_address and capacity. EMSGSIZE returns the required
+ * byte count and leaves the event queued. The buffer is written only on a
+ * successful fetch of a nonempty report. */
+struct tunix_input_event_buffer {
+    uint64_t data_address;
+    uint32_t capacity, reserved;
+    struct tunix_input_handle handle;
+    uint64_t sequence;
+    uint32_t kind, bytes;
 };
 
 struct tunix_input_output {

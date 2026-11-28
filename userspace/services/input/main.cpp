@@ -2,6 +2,7 @@
 #include "layout.hpp"
 #include "link.hpp"
 #include <tunix/service.h>
+#include <tunix/internal/hid_limits.hpp>
 #include <stdio.h>
 #include <stdlib.h>
 #include <new>
@@ -226,6 +227,10 @@ extern "C" int main(int argc, char** argv) {
     if (kill(getpid(), SIGSTOP))
         return 8;
 #endif
+    uint8_t inline_report[64];
+    auto* report = inline_report;
+    // Exercise the negotiated retry on a real keyboard report in the VM fixture.
+    unsigned report_capacity = TUNIX_USB_RUNTIME_TEST ? 1 : sizeof(inline_report);
     for (;;) {
         tunix_input_wait observation{};
         if (tunix_input_service(TU_INPUT_OBSERVE, &observation))
@@ -240,10 +245,21 @@ extern "C" int main(int argc, char** argv) {
         }
         unsigned drained = 0;
         for (; drained < 64; ++drained) {
-            tunix_input_event event{};
-            if (tunix_input_service(TU_INPUT_NEXT, &event)) {
+            tunix_input_event_buffer event{uintptr_t(report), report_capacity, 0, {}, 0, 0, 0};
+            if (tunix_input_service(TU_INPUT_NEXT_BUFFERED, &event)) {
                 if (errno == EAGAIN)
                     break;
+                if (errno == EMSGSIZE && event.bytes > report_capacity &&
+                    event.bytes <= tunix::hid::report_bytes) {
+                    auto* larger = static_cast<uint8_t*>(malloc(event.bytes));
+                    if (!larger)
+                        return 3;
+                    if (report != inline_report)
+                        free(report);
+                    report = larger;
+                    report_capacity = event.bytes;
+                    continue; // The same report is still queued.
+                }
                 return 2;
             }
 #if TUNIX_SCHED_WAKE_PROFILE
@@ -278,7 +294,7 @@ extern "C" int main(int argc, char** argv) {
             } else if (event.kind == TU_INPUT_REPORT && link && link->active &&
                        link->handle.generation == event.handle.generation) {
                 auto& d = *link;
-                const auto result = d.keyboard.report(event.data, event.bytes, d.keys);
+                const auto result = d.keyboard.report(report, event.bytes, d.keys);
                 if (result == input::hid::Result::changed)
                     merge();
                 else if (result == input::hid::Result::malformed)

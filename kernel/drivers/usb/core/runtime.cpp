@@ -23,9 +23,23 @@ void notify_change() {
     changed.wake_all();
 }
 
-void release_events(EventBlock* blocks) {
+void release_event(Event& event) {
+    if (auto* payload = event.payload) {
+        event.payload = nullptr;
+        memory::deallocate(payload);
+    }
+}
+
+void release_events(RetiredEvents retired) {
+    while (auto* payload = retired.payloads) {
+        retired.payloads = payload->next;
+        memory::deallocate(payload);
+    }
+    auto* blocks = retired.blocks;
     while (blocks) {
         auto* next = blocks->next;
+        for (auto& row : blocks->rows)
+            release_event(row);
         memory::deallocate(blocks);
         blocks = next;
     }
@@ -38,7 +52,7 @@ static bool publish_event(Operation operation) {
     bool attempted = false;
     EventBlock* prepared = nullptr;
     for (;;) {
-        EventBlock* retired = nullptr;
+        RetiredEvents retired;
         bool ready, okay = false;
         {
             LockedIrq held(lock);
@@ -47,7 +61,7 @@ static bool publish_event(Operation operation) {
             ready = attempted || !registry.needs_block();
             if (ready) {
                 okay = operation();
-                retired = registry.retired_blocks();
+                retired = registry.retired_events();
             }
         }
         if (ready) {
@@ -101,15 +115,27 @@ void withdraw(Handle handle) {
 }
 
 bool report(Handle handle, const uint8_t* bytes, size_t size) {
+    if (!bytes || !size || size > tunix::hid::report_bytes)
+        return false;
+    ReportPayload* payload = nullptr;
+    if (size > Event::inline_bytes) {
+        auto* storage = memory::allocate(sizeof(ReportPayload) + size, alignof(ReportPayload));
+        if (storage) {
+            payload = new (storage) ReportPayload;
+            __builtin_memcpy(payload->data(), bytes, size);
+        }
+    }
     if (!publish_event([&] {
-        if (!registry.report(handle, bytes, size))
+        if (!registry.report(handle, bytes, size, payload))
             return false;
 #if TUNIX_SCHED_WAKE_PROFILE
         thread::interactive::event(registry.last_sequence(), thread::interactive::report);
 #endif
         return true;
-    }))
+    })) {
+        memory::deallocate(payload);
         return false;
+    }
     notify_change();
     return true;
 }
@@ -124,22 +150,22 @@ bool next_interface(unsigned& cursor, Description& description) {
     return registry.next_interface(cursor, description);
 }
 
-bool next(Event& event) {
-    bool found;
-    EventBlock* retired;
+Fetch next(Event& event, size_t capacity) {
+    Fetch result;
+    RetiredEvents retired;
     {
         LockedIrq held(lock);
-        found = registry.next(event);
-        retired = registry.retired_blocks();
+        result = registry.next(event, capacity);
+        retired = registry.retired_events();
     }
     release_events(retired);
-    return found;
+    return result;
 }
 
-EventBlock* discard_events() {
+RetiredEvents discard_events() {
     LockedIrq held(lock);
     registry.discard_events();
-    return registry.retired_blocks();
+    return registry.retired_events();
 }
 
 thread::WaitQueue& waiters() {
