@@ -167,9 +167,10 @@ bool initialize_runtime_events() {
     if (!reduced && !(platform().fadt_flags & ACPI_PWR_BUTTON)) {
         auto handler = [](void*) -> uacpi_interrupt_ret {
             // Upstream clears fixed status before invoking us. Reporting is
-            // bounded, allocation-free, and runs on the notification worker.
+            // allocation-free. The kernel log worker mirrors it to the console.
             power::button_pressed();
-            defer_runtime_log("fixed power-button event queued for init\n");
+            debug::log_from_interrupt(debug::Level::info, "acpi",
+                                      "fixed power-button event queued for init");
             return UACPI_INTERRUPT_HANDLED;
         };
         if (uacpi_install_fixed_event_handler(UACPI_FIXED_EVENT_POWER_BUTTON, handler, nullptr) !=

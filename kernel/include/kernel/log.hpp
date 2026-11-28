@@ -4,6 +4,7 @@
 
 namespace kernel::logging {
 bool initialize(); // After common-clock qualification and thread worker startup.
-void capture(unsigned level, const char* component, const char* format, va_list);
+void capture(unsigned level, const char* component, const char* format, va_list,
+             bool defer_console = false);
 long open(unsigned flags);
 }

@@ -3,7 +3,6 @@
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/cpu.hpp>
-#include <kernel/console.hpp>
 #include <uacpi/kernel_api.h>
 #include <new>
 
@@ -29,47 +28,6 @@ Queue queues[2];
 uint64_t outstanding;
 thread::WaitQueue drained;
 bool started;
-
-SpinLock log_lock;
-char logs[16][256];
-unsigned log_head, log_count;
-uint64_t lost_logs;
-bool log_scheduled;
-Work log_work;
-
-void flush_logs(void*) {
-    for (unsigned i = 0; i < 16; ++i) {
-        char message[256];
-        uint64_t lost;
-        {
-            LockedIrq guard(log_lock);
-            if (!log_count) {
-                log_scheduled = false;
-                return;
-            }
-            for (size_t j = 0; j < sizeof(message); ++j) {
-                message[j] = logs[log_head][j];
-            }
-            log_head = (log_head + 1) % 16;
-            --log_count;
-            lost = lost_logs;
-            lost_logs = 0;
-        }
-        console::printf("acpi-aml: %s", message);
-        if (lost) {
-            KLOG(warning, "acpi", "IRQ log records dropped=%u", lost);
-        }
-    }
-    {
-        LockedIrq guard(log_lock);
-        if (!log_count) {
-            log_scheduled = false;
-            return;
-        }
-    }
-    // Bounded batches allow other notification work to progress during a storm.
-    uacpi_kernel_schedule_work(UACPI_WORK_NOTIFICATION, &log_work, flush_logs, nullptr);
-}
 
 bool available(void* context) {
     auto& q = *static_cast<Queue*>(context);
@@ -121,34 +79,6 @@ void run(void* context) {
 }
 
 namespace kernel::acpi {
-void defer_runtime_log(const char* message) {
-    if (!started) {
-        debug::panic("acpi", "IRQ log before worker publication");
-    }
-    bool schedule = false;
-    {
-        LockedIrq guard(log_lock);
-        if (log_count == 16) {
-            ++lost_logs;
-        } else {
-            auto* destination = logs[(log_head + log_count) % 16];
-            size_t i = 0;
-            for (; i < 255 && message[i]; ++i) {
-                destination[i] = message[i];
-            }
-            destination[i] = 0;
-            ++log_count;
-        }
-        if (!log_scheduled) {
-            log_scheduled = true;
-            schedule = true;
-        }
-    }
-    if (schedule) {
-        uacpi_kernel_schedule_work(UACPI_WORK_NOTIFICATION, &log_work, flush_logs, nullptr);
-    }
-}
-
 bool start_runtime_work() {
     if (started) {
         return true;

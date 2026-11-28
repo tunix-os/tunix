@@ -6,8 +6,11 @@ hardware-observation.md for the larger sequence.
 Retain bounded structured records in one early ring and per-CPU runtime rings.
 Records carry CPU, local sequence, severity, component, message, timestamp validity,
 truncation and loss. Writers allocate nothing and never acquire a reader-owned
-lock: a contended ring drops the record and counts the loss. Console mirroring
-remains separate; existing fatal/NMI output never waits on ordinary log state.
+lock: a contended ring drops the record and counts the loss. Ordinary
+process-context mirroring writes directly to the console. ACPI interrupt
+messages enter the same structured rings, with a worker mirroring them after
+interrupt return. They share configured retention and standard loss reporting.
+Fatal/NMI output never waits on ordinary log state.
 The native API keeps timestamp validity explicit. `dmesg` displays untimed
 early-boot messages as `[0.000000]`; other unqualified clocks display `[time unknown]`.
 Qualified common-TSC time permits approximate merge order, not causality.
@@ -56,12 +59,14 @@ Unstructured printf, fatal output and userspace output are not captured by this
 API. NMI/MC/DF fatal output keeps its independent emergency path. The existing
 diagnostic RAM transcript serves a different purpose and remains unchanged.
 
-The notification worker wakes every 10 ms only while a follow view exists.
-It coalesces cursor changes; this is a latency bound under normal scheduling,
-not a real-time guarantee. Log writers never wait for reader-owned locks, though
+The notification worker checks follow-view cursor changes every 10 ms while
+any follow view exists. Deferred mirroring also wakes that worker and uses
+an independent console cursor. The 10-ms follow interval coalesces reader
+notifications under normal scheduling. Log writers never wait for reader-owned locks, though
 contended loss accounting uses an atomic saturating update. Per-ring sequence
 numbers never wrap. Timestamps use qualified common-TSC nanoseconds; otherwise
 they remain explicitly unknown.
+[Linux deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277)
 
 `dmesg` grows its sorting buffer to hold the snapshot. `dmesg -w` (also
 `--follow`) uses at most 256 records and a 10-ms reorder interval. Capacity flushes

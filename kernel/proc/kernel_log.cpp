@@ -7,6 +7,8 @@
 #include <kernel/smp.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/console.hpp>
+#include <tunix/log_style.hpp>
 #include <new>
 #if TUNIX_HARDWARE_SURVEY
 #include <kernel/diagnostic_log.hpp>
@@ -29,6 +31,51 @@ constinit ipc::PollSource events;
 constinit thread::WaitQueue changed, observers;
 unsigned followers = 0;
 bool initialized = false;
+
+#if TUNIX_LOG_MIRROR
+// The console consumes the same records as dmesg, with an independent cursor.
+// This flag is internal to the ring and the read ABI always clears it.
+constexpr uint32_t deferred_console = 1;
+constinit OwnedArray<Cursor> console_cursors;
+bool console_pending = false;
+
+bool mirror_deferred() {
+    bool remaining = false;
+    for (unsigned i = 0; i < ring_count; ++i) {
+        auto& source = ring(i);
+        auto& cursor = console_cursors[i];
+        const auto end = source.deferred_end(cursor);
+        // Bound each pass, including scans over synchronously printed records.
+        for (unsigned count = 0; count < 64 && source.ready(cursor, end); ++count) {
+            tunix_log_record message;
+            Cursor next;
+            Read result;
+            {
+                x86::IrqGuard guard;
+                result = source.read(cursor, end, message, next);
+            }
+            if (result != Read::record)
+                break;
+            cursor = next;
+            if (message.reserved != deferred_console)
+                continue;
+
+            char component[TU_LOG_COMPONENT_BYTES + 1];
+            char body[TU_LOG_TEXT_BYTES + 1];
+            __builtin_memcpy(component, message.component, message.component_bytes);
+            __builtin_memcpy(body, message.text, message.text_bytes);
+            component[message.component_bytes] = 0;
+            body[message.text_bytes] = 0;
+            console::Record console_record;
+            const auto& style = tunix::log_style::levels[message.level];
+            console::write(style.tag, console::Color(style.foreground));
+            console_record.printf(" cpu=%u %s: %s\n", uint64_t(message.cpu), component, body);
+        }
+        remaining |= source.ready(cursor, end);
+    }
+    return remaining;
+}
+#endif
 
 struct Reader {
     SpinLock lock;
@@ -54,8 +101,24 @@ void worker(void*) {
     unsigned ticks = 0;
 #endif
     for (;;) {
-        observers.wait([](void*) { return __atomic_load_n(&followers, __ATOMIC_ACQUIRE) != 0; },
-                       nullptr);
+        observers.wait([](void*) {
+#if TUNIX_LOG_MIRROR
+            if (__atomic_load_n(&console_pending, __ATOMIC_ACQUIRE))
+                return true;
+#endif
+            return __atomic_load_n(&followers, __ATOMIC_ACQUIRE) != 0;
+        }, nullptr);
+#if TUNIX_LOG_MIRROR
+        if (__atomic_exchange_n(&console_pending, false, __ATOMIC_ACQ_REL) && mirror_deferred())
+            __atomic_store_n(&console_pending, true, __ATOMIC_RELEASE);
+#endif
+        if (!__atomic_load_n(&followers, __ATOMIC_ACQUIRE)) {
+#if TUNIX_LOG_MIRROR
+            // Allow other threads to run between batches under an IRQ storm.
+            thread::sleep_until(clock::now() + 1000000);
+#endif
+            continue;
+        }
 #if TUNIX_LOG_TEST
         // Bounded isolated-fixture pulses qualify the real poll/wait path.
         if (ticks < 640 && ++ticks % 10 == 0)
@@ -134,6 +197,7 @@ long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
             if (result != Read::record)
                 continue;
             record.ring = index;
+            record.reserved = 0;
             if (record.flags & TU_LOG_LOSS) {
                 record.cpu = index ? index - 1 : UINT32_MAX;
                 record.level = 1;
@@ -261,7 +325,8 @@ long open_boot(user::Process& process) {
 
 }
 
-void capture(unsigned level, const char* component, const char* text, va_list args) {
+void capture(unsigned level, const char* component, const char* text, va_list args,
+             bool defer_console_output) {
     x86::IrqGuard guard;
     const auto cpu = x86::current_cpu().id.value;
     const bool runtime = __atomic_load_n(&initialized, __ATOMIC_ACQUIRE);
@@ -291,13 +356,27 @@ void capture(unsigned level, const char* component, const char* text, va_list ar
             return true;
         }))
         record.flags |= TU_LOG_TRUNCATED;
+    if (defer_console_output && record.text_bytes && record.text[record.text_bytes - 1] == '\n')
+        --record.text_bytes;
+#if TUNIX_LOG_MIRROR
+    if (defer_console_output)
+        record.reserved = deferred_console;
+    if (ring(index).append(record, defer_console_output) && defer_console_output &&
+        !__atomic_exchange_n(&console_pending, true, __ATOMIC_ACQ_REL))
+        observers.wake_one();
+#else
     ring(index).append(record);
+#endif
 }
 
 bool initialize() {
     const auto cpus = smp::online_count();
     if (!cpu_rings.allocate(cpus) || !worker_ends.allocate(size_t(cpus) + 1))
         return false;
+#if TUNIX_LOG_MIRROR
+    if (!console_cursors.allocate(size_t(cpus) + 1))
+        return false;
+#endif
 
     memory::ByteView setting;
     uint64_t requested = 0;

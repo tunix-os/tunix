@@ -58,6 +58,27 @@ int main() {
     cursor = next;
     assert(ring.read(cursor, limit, out, next) == Read::empty && !ring.ready(cursor, limit));
 
+    tunix_log_record mixed_storage[64]{};
+    Ring mixed{mixed_storage, 64};
+    Cursor console_cursor;
+    for (unsigned i = 0; i < 40; ++i)
+        assert(mixed.append(message));
+    assert(!mixed.ready(console_cursor, mixed.deferred_end(console_cursor)));
+    for (unsigned i = 0; i < 24; ++i) {
+        message.cpu = i;
+        assert(mixed.append(message, true));
+    }
+    assert(mixed.append(message));
+    auto console_end = mixed.deferred_end(console_cursor);
+    assert(console_cursor.sequence == 41 && console_end.sequence == 64);
+    for (unsigned i = 0; i < 24; ++i) {
+        assert(mixed.read(console_cursor, console_end, out, next) == Read::record &&
+               out.cpu == i && out.sequence == 41 + i);
+        console_cursor = next;
+    }
+    assert(!mixed.ready(console_cursor, console_end));
+    assert(mixed.read(console_cursor, mixed.end(), out, next) == Read::record && out.sequence == 65);
+
     static tunix_log_record concurrent_storage[31];
     static Ring concurrent{concurrent_storage, 31};
     std::atomic<unsigned> finished{};

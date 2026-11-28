@@ -680,7 +680,10 @@ void uacpi_kernel_log(uacpi_log_level level, const char* message) {
     }
     if (level == UACPI_LOG_ERROR || level == UACPI_LOG_WARN || TUNIX_LOG_LEVEL >= 3) {
         if (kernel::x86::current_cpu().interrupt_depth) {
-            kernel::acpi::defer_runtime_log(message);
+            using Level = kernel::debug::Level;
+            const auto severity = level == UACPI_LOG_ERROR ? Level::error :
+                                  level == UACPI_LOG_WARN ? Level::warning : Level::debug;
+            kernel::debug::log_from_interrupt(severity, "acpi-aml", "%s", message);
         } else {
             kernel::console::printf("acpi-aml: %s", message);
         }

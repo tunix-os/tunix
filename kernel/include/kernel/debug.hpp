@@ -7,6 +7,8 @@ enum class Level : unsigned { error, warning, info, debug, trace };
 // Formats: %s %c %u %x %p %% (integers are uint64_t, pointers are void*).
 // Severity tags are colored; the body retains the normal console foreground.
 void log(Level level, const char* component, const char* format, ...);
+/// Record an ordinary IRQ message without accessing the console in the handler.
+void log_from_interrupt(Level level, const char* component, const char* format, ...);
 [[noreturn]] void panic(const char* component, const char* message);
 }
 #ifndef TUNIX_LOG_MIRROR

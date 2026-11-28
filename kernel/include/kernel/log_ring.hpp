@@ -26,7 +26,7 @@ public:
         count_ = count;
     }
 
-    bool append(tunix_log_record record) {
+    bool append(tunix_log_record record, bool deferred = false) {
         if (__atomic_exchange_n(&locked_, true, __ATOMIC_ACQUIRE)) {
             lose();
             return false;
@@ -39,6 +39,11 @@ public:
         record.sequence = ++sequence_;
         records_[index(sequence_ - 1)] = record;
         __atomic_store_n(&published_, sequence_, __ATOMIC_RELEASE);
+        if (deferred) {
+            if (!first_deferred_)
+                __atomic_store_n(&first_deferred_, sequence_, __ATOMIC_RELAXED);
+            __atomic_store_n(&last_deferred_, sequence_, __ATOMIC_RELEASE);
+        }
         unlock();
         return true;
     }
@@ -46,6 +51,14 @@ public:
     End end() const {
         return {__atomic_load_n(&published_, __ATOMIC_ACQUIRE),
                 __atomic_load_n(&dropped_, __ATOMIC_ACQUIRE)};
+    }
+
+    /// Bound console scans to the extent containing asynchronously printed records.
+    End deferred_end(Cursor& cursor) const {
+        const auto last = __atomic_load_n(&last_deferred_, __ATOMIC_ACQUIRE);
+        if (last && cursor.sequence == 1)
+            cursor.sequence = __atomic_load_n(&first_deferred_, __ATOMIC_RELAXED);
+        return {last, 0};
     }
 
     bool ready(Cursor cursor, End limit) const {
@@ -114,6 +127,7 @@ private:
     tunix_log_record* records_ = nullptr;
     size_t count_ = 0;
     uint64_t sequence_ = 0, published_ = 0, dropped_ = 0;
+    uint64_t first_deferred_ = 0, last_deferred_ = 0;
     bool locked_ = false;
 };
 /** Linux-style byte requests with K/M/G units. The maximum request follows

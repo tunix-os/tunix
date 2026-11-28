@@ -30,6 +30,15 @@ void log(Level level, const char* component, const char* format, ...) {
     va_end(args);
 }
 
+void log_from_interrupt(Level level, const char* component, const char* format, ...) {
+    if (unsigned(level) > TUNIX_LOG_LEVEL)
+        return;
+    va_list args;
+    va_start(args, format);
+    logging::capture(unsigned(level), component, format, args, true);
+    va_end(args);
+}
+
 [[noreturn]] void panic(const char* component, const char* message) {
     // Emergency output deliberately bypasses locks, including a lock held by
     // an interrupted context. Other CPUs may interleave their fatal output.

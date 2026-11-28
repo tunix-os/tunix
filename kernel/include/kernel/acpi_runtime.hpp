@@ -31,7 +31,6 @@ bool resume_runtime_delivery();
 bool handoff_pci_configuration(pci::Address, uint64_t owner, bool& from_firmware);
 bool close_evaluation_admission();
 void open_evaluation_admission();
-void defer_runtime_log(const char* message);
 
 // Internal lifecycle. Start before uACPI initialization; stop only after its
 // interrupts/callbacks have drained and state_reset has released every work item.
