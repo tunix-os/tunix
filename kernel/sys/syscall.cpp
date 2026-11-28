@@ -572,7 +572,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_FD_RIGHTS_LIMIT:
     case TU_FCNTL:
     case TU_FLOCK:
-        return file_syscall(int(frame.rax), a, b, c, d, e);
+        return file_syscall(int(frame.rax), a, b, c, d, e, frame.r9);
     case TU_MSYNC:
         // ASYNC may complete synchronously; INVALIDATE has no separately cached
         // userspace copy to refresh. Both modes share the canonical file pages.

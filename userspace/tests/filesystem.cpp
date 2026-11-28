@@ -1102,6 +1102,37 @@ extern "C" void filesystem_tests() {
     acl_free(inherited);
     acl_free(defaults);
     umask(0);
+    const int wide_fd = open("/mnt/work/acl-wide", O_RDWR | O_CREAT | O_EXCL, 0600);
+    auto wide = acl_from_text("u::rw-,g::---,o::---");
+    acl_entry_t owner;
+    REQUIRE(wide_fd >= 0 && wide && acl_get_entry(wide, ACL_FIRST_ENTRY, &owner) == 1);
+    for (uint32_t uid = 40000; uid < 40080; ++uid) {
+        acl_entry_t entry;
+        acl_permset_t permissions;
+        REQUIRE(!acl_create_entry(&wide, &entry) && !acl_set_tag_type(entry, ACL_USER) &&
+                !acl_set_qualifier(entry, &uid) && !acl_get_permset(entry, &permissions) &&
+                !acl_add_perm(permissions, ACL_READ));
+    }
+    acl_tag_t tag;
+    REQUIRE(!acl_calc_mask(&wide) && !acl_get_tag_type(owner, &tag) && tag == ACL_USER_OBJ);
+    REQUIRE(!acl_set_fd(wide_fd, wide) && !acl_free(wide) && !fsync(wide_fd));
+    tunix_acl legacy_acl{};
+    REQUIRE(tunix_syscall6(TU_ACL_GET, wide_fd, 0, TU_ACL_ACCESS,
+                           uintptr_t(&legacy_acl), sizeof(legacy_acl), 0) == -TU_ERANGE);
+    REQUIRE(tunix_syscall6(TU_ACL_GET, wide_fd, 0, TU_ACL_ACCESS, 0, 0, TU_ACL_VECTOR) == 84);
+    wide = acl_get_fd(wide_fd);
+    text = acl_to_text(wide, nullptr);
+    REQUIRE(wide && text && strstr(text, "user:40079:r--") && strstr(text, "mask::r--"));
+    acl_free(text);
+    acl_free(wide);
+    REQUIRE(!fchmod(wide_fd, 0600));
+    wide = acl_get_fd(wide_fd);
+    text = acl_to_text(wide, nullptr);
+    REQUIRE(wide && text && strstr(text, "user:40079:r--") && strstr(text, "mask::---"));
+    acl_free(text);
+    acl_free(wide);
+    REQUIRE(!close(wide_fd) && !unlink("/mnt/work/acl-wide"));
+    puts("ext2-write: 84-entry ACL vector, stable handles, legacy refusal and chmod passed");
     REQUIRE(!mkdir("/mnt/work/sticky", 01777));
     int protected_fd = open("/mnt/work/sticky/root", O_CREAT | O_RDWR, 0600);
     REQUIRE(protected_fd >= 0);

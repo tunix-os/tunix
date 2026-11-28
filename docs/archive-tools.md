@@ -32,7 +32,7 @@ No host libm, libc, Linux ABI or external locale runtime is linked into Tunix.
 C/POSIX locale classification is ASCII; filenames/content still preserve raw
 bytes. C.UTF-8 enables Unicode character handling through libc. Translations
 and locale databases are excluded. GNU tar supports local
-files, pipelines, permissions, links and the native bounded POSIX.1e ACL API.
+files, pipelines, permissions, links and the native POSIX.1e ACL API.
 SELinux and arbitrary extended attributes are excluded. Remote tape/rsh access
 fails with EOPNOTSUPP. Checkpoint `wait=SIGNAL` uses libc's synchronous signal wait.
 

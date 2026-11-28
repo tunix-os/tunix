@@ -151,20 +151,24 @@ request; permissions from separate group entries are not combined. The existing
 root override remains, including the regular-file execute-bit requirement.
 
 The ext2 version-1 encoding is decoded from external xattr blocks and from the
-inode-body representation produced by current e2fsprogs. External block headers,
-reference counts, entry/value bounds and overlaps are validated. Identical shared
-value ranges are allowed; partial overlaps are not. ACLs are capped at 64 entries,
-with strict tag ordering, unique/sorted named IDs, permissions, required entries
-and masks. Access ACL owner/group-class/other permissions must agree with mode
-bits. Duplicate access/default ACLs across storage locations are refused.
-Malformed metadata never silently falls back to mode-only authorization.
+inode-body representation produced by e2fsprogs. Entry counts and value extents
+follow the validated filesystem geometry. Exact shared value extents are
+accepted. Partial overlaps, duplicate ACLs and malformed values fail validation.
+ACLs require canonical tag order, sorted unique named IDs and consistent mode
+bits. Malformed ACLs fail inode admission. Parsed entries allocate to the
+validated size. Inode snapshots share large ACLs until a chmod or inheritance
+operation needs private editable entries.
+[Linux ext2 ACL decoding](https://github.com/torvalds/linux/blob/v6.12/fs/ext2/acl.c)
 
-Default ACLs are validated on directories but do not control access to the
-containing directory. Writable mounts implement inheritance and mutation APIs. ACLs on symlinks and default ACLs on non-directories are refused. Xattr
-locations are bounded to 128 entries each; external values, multi-block xattrs
-and unknown ACL versions are unsupported. Other bounded xattrs confer no
-capabilities or authenticated service identity. Generic get/setxattr remains unsupported; bounded libc ACL management is
-implemented as described in the writable-filesystem contract.
+Writable mounts implement default ACL inheritance on directories. Symlinks and
+non-directories are rejected where the requested ACL type is inapplicable.
+Ext2's available xattr space sets the on-disk value ceiling. The native
+entry-vector API follows Linux's 64 KiB serialized xattr ceiling, and libc
+allocates ACL entries and text dynamically. The original 64-entry syscall
+envelope remains usable for old callers and returns ERANGE for a larger ACL.
+External value blocks, multi-block xattrs, unknown ACL versions and generic
+get/setxattr remain unsupported.
+[Linux xattr limits](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/limits.h)
 
 ## Namespace, symlinks and lifetime
 

@@ -451,7 +451,8 @@ void retire_priority_mutexes(Task&);
 bool prepare_futex_statistics(size_t cpus);
 #endif
 bool futex_statistics(tunix_futex_stats&);
-long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                  uint64_t f);
 long irq_call(int operation, uint64_t a, uint64_t b, uint64_t c);
 void release_interrupts(int32_t pid);
 long interval_timer(int operation, uint64_t selector, uintptr_t input, uintptr_t output);

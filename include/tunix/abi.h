@@ -806,8 +806,17 @@ struct tunix_sigevent {
 enum { TU_CALLBACK_WAIT, TU_CALLBACK_WAKE };
 #define TU_CALLBACK_WITHDRAWN (UINT64_C(1) << 62)
 
-/* Native bounded ACL transport; semantics follow the POSIX.1e draft model. */
-enum { TU_ACL_ACCESS = 0, TU_ACL_DEFAULT = 1, TU_ACL_MAX = 64 };
+/* POSIX.1e draft ACL operations. With argument six set to TU_ACL_VECTOR,
+ * arguments four and five select a bare entry array and its byte length.
+ * GET returns the entry count and permits a null, zero-byte size query.
+ * SET accepts a zero-byte array to clear an ACL and returns zero on success.
+ * Argument six equal to zero selects the original fixed-layout envelope.
+ */
+enum {
+    TU_ACL_ACCESS = 0, TU_ACL_DEFAULT = 1,
+    TU_ACL_MAX = 64, TU_ACL_VECTOR = 1,
+    TU_ACL_VECTOR_MAX = (65536 - 4) / 8 /* Linux serialized xattr geometry. */
+};
 
 struct tunix_acl_entry {
     uint32_t id;

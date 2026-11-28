@@ -103,7 +103,8 @@ long base_directory(Process& process, int fd, const char* name, vfs::Path& base,
 }
 }
 
-long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                  uint64_t f) {
     auto* task = current_task();
     auto& process = *task->process;
     const auto finish = [&](long result, const vfs::FileSizeLimit& limit) {
@@ -163,20 +164,32 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return base_directory(process, fd, name, base, TU_RIGHT_LOOKUP | rights);
     };
     if (operation == TU_ACL_GET || operation == TU_ACL_SET) {
-        if (e != sizeof(tunix_acl) || c > TU_ACL_DEFAULT)
+        const bool vector = f == TU_ACL_VECTOR;
+        constexpr auto entry_bytes = sizeof(tunix_acl_entry);
+        if (c > TU_ACL_DEFAULT || (f && !vector) ||
+            (vector ? e % entry_bytes || e / entry_bytes > TU_ACL_VECTOR_MAX
+                    : e != sizeof(tunix_acl)))
             return -TU_EINVAL;
         const bool setting = operation == TU_ACL_SET;
         tunix_acl wire{};
         security::PosixAcl acl;
         if (setting) {
-            if (!copy_from(*process.space, &wire, d, sizeof(wire)))
-                return -TU_EFAULT;
-            if (wire.count > TU_ACL_MAX || wire.reserved)
-                return -TU_EINVAL;
-            acl.count = wire.count;
-            for (unsigned i = 0; i < acl.count; ++i)
-                acl.entries[i] = {wire.entries[i].id, wire.entries[i].tag,
-                                  wire.entries[i].permissions};
+            if (!vector) {
+                if (!copy_from(*process.space, &wire, d, sizeof(wire)))
+                    return -TU_EFAULT;
+                if (wire.count > TU_ACL_MAX || wire.reserved)
+                    return -TU_EINVAL;
+            }
+            auto* entries = acl.prepare(vector ? unsigned(e / entry_bytes) : wire.count);
+            if (!entries)
+                return -TU_ENOMEM;
+            if (vector) {
+                if (e && !copy_from(*process.space, entries, d, e))
+                    return -TU_EFAULT;
+            } else {
+                for (unsigned i = 0; i < acl.count; ++i)
+                    entries[i] = wire.entries[i];
+            }
             if (!acl.valid())
                 return -TU_EINVAL;
         }
@@ -195,32 +208,46 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 return -TU_EINVAL;
             node = pin.file->entry;
         }
-        // Serialize ACL replacement with pathname authorization and writable opens.
-        vfs::NamespaceWrite topology(mounts, base, node);
-        if (b)
-            if (auto error = vfs::resolve_locked(base, name, node, &authority, capability, true,
-                                                 nullptr, nullptr, false, mounts))
+        {
+            // Serialize ACL replacement with pathname authorization and writable opens.
+            vfs::NamespaceWrite topology(mounts, base, node);
+            if (b)
+                if (auto error = vfs::resolve_locked(base, name, node, &authority, capability, true,
+                                                     nullptr, nullptr, false, mounts))
+                    return error;
+            auto& inode = *node->node;
+            if (!inode.mount->filesystem->acl)
+                return -TU_ENOTSUP;
+            tunix_stat status;
+            vfs::stat(inode, status);
+            if (setting) {
+                if (vfs::mount_restrictions(node) & vfs::mount_readonly)
+                    return -TU_EROFS;
+                if (authority.user.effective && authority.user.effective != status.st_uid)
+                    return -TU_EPERM;
+            }
+            if (auto error = inode.mount->filesystem->acl(inode, c == TU_ACL_DEFAULT, acl, setting,
+                                                          authority.user.effective &&
+                                                              !authority.member(status.st_gid)))
                 return error;
-        auto& inode = *node->node;
-        if (!inode.mount->filesystem->acl)
-            return -TU_ENOTSUP;
-        tunix_stat status;
-        vfs::stat(inode, status);
-        if (setting) {
-            if (vfs::mount_restrictions(node) & vfs::mount_readonly)
-                return -TU_EROFS;
-            if (authority.user.effective && authority.user.effective != status.st_uid)
-                return -TU_EPERM;
+            if (setting)
+                return 0;
         }
-        if (auto error = inode.mount->filesystem->acl(inode, c == TU_ACL_DEFAULT, acl, setting,
-                                                      authority.user.effective &&
-                                                          !authority.member(status.st_gid)))
-            return error;
-        if (setting)
-            return 0;
+        if (vector) {
+            if (!d && !e)
+                return acl.count;
+            const auto needed = acl.count * entry_bytes;
+            if (e < needed)
+                return -TU_ERANGE;
+            if (needed && !copy_to(*process.space, d, acl.entries(), needed))
+                return -TU_EFAULT;
+            return acl.count;
+        }
+        if (acl.count > TU_ACL_MAX)
+            return -TU_ERANGE;
         wire.count = acl.count;
         for (unsigned i = 0; i < acl.count; ++i)
-            wire.entries[i] = {acl.entries[i].id, acl.entries[i].tag, acl.entries[i].permissions};
+            wire.entries[i] = acl.entries()[i];
         return copy_to(*process.space, d, &wire, sizeof(wire)) ? 0 : -TU_EFAULT;
     }
     if (operation == TU_MKFIFOAT || operation == TU_MKDIRAT || operation == TU_UNLINKAT ||

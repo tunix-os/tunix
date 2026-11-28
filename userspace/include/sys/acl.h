@@ -3,7 +3,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Bounded POSIX.1e draft API. Text qualifiers are numeric UID/GID values. */
+/* POSIX.1e draft API. Text qualifiers are numeric UID/GID values. */
 typedef struct __tunix_acl* acl_t;
 typedef struct tunix_acl_entry* acl_entry_t;
 typedef uint16_t* acl_permset_t;

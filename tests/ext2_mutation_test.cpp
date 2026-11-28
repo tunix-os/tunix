@@ -326,7 +326,7 @@ int main(int argc, char** argv) {
            reloaded.access.matches_mode(0640));
     assert(!writer.volume().lookup(root, "sub", directory));
     auto defaults = acl;
-    defaults.chmod(0750);
+    assert(!defaults.chmod(0750));
     assert(!writer.acl(directory, true, defaults, 1234567894));
     assert(!writer.create(directory, "inherit-file", TU_S_IFREG | 0666, 1001, 3001, 1234567894,
                           inherited, nullptr, 0777));
@@ -338,7 +338,9 @@ int main(int argc, char** argv) {
     assert(!writer.volume().inode(inherited_directory.number, reloaded) &&
            reloaded.defaults.valid() && reloaded.defaults.count == defaults.count);
     auto invalid = acl;
-    invalid.entries[0].permissions = 8;
+    auto* invalid_entries = invalid.edit();
+    assert(invalid_entries);
+    invalid_entries[0].permissions = 8;
     const auto before_acl = disk.bytes;
     assert(writer.acl(protected_file, false, invalid, 0) == -TU_EINVAL && disk.bytes == before_acl);
     // Simulate a legal shared external block produced by another ext2 writer.
@@ -369,6 +371,22 @@ int main(int argc, char** argv) {
     assert(!writer.volume().inode(fresh.number, reloaded) && reloaded.access.matches_mode(0640));
     assert(!writer.acl(protected_file, false, {}, 1234567895) && !protected_file.access.count);
     assert(!writer.acl(directory, true, {}, 1234567895) && !directory.defaults.count);
+    ext2::Inode wide_file;
+    assert(!writer.create(root, "acl-wide", TU_S_IFREG | 0600, 2000, 3000, 0, wide_file));
+    kernel::security::PosixAcl wide_acl;
+    const unsigned named_entries = 80;
+    auto* wide = wide_acl.prepare(named_entries + 4);
+    assert(wide);
+    wide[0] = {UINT32_MAX, 1, 6};
+    for (unsigned i = 0; i < named_entries; ++i)
+        wide[i + 1] = {40000 + i, 2, 4};
+    wide[named_entries + 1] = {UINT32_MAX, 4, 0};
+    wide[named_entries + 2] = {UINT32_MAX, 16, 4};
+    wide[named_entries + 3] = {UINT32_MAX, 32, 0};
+    assert(!writer.acl(wide_file, false, wide_acl, 0));
+    assert(!writer.volume().inode(wide_file.number, reloaded) && reloaded.access.count == 84 &&
+           reloaded.access.entries()[named_entries].id == 40079 &&
+           reloaded.access.matches_mode(0640));
     assert(!writer.close() && !disk.poisoned && disk.bytes[1024 + 58] == 1);
     std::ofstream output(argv[2], std::ios::binary);
     output.write(reinterpret_cast<const char*>(disk.bytes.data()), disk.bytes.size());

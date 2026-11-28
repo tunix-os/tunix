@@ -305,15 +305,10 @@ long attribute_entries(const uint8_t* data, unsigned length, unsigned entry_star
                        unsigned value_base, Inode& node, bool& defaults) {
     // Inode-body offsets are relative to the first entry; external offsets are
     // relative to the block header. Check one bounded representation for both.
-    struct Range {
-        uint16_t offset;
-        uint32_t size;
-    } values[128];
-
-    unsigned count = 0, offset = entry_start, value_start = length;
+    unsigned offset = entry_start, value_start = length;
     bool access = node.access.count != 0;
     while (offset + 4 <= value_start && u32(data + offset)) {
-        if (count == 128 || offset + 16 > value_start)
+        if (offset + 16 > value_start)
             return -TU_EIO;
         const auto* e = data + offset;
         const unsigned name = e[0], index = e[1], location = value_base + u16(e + 2);
@@ -330,13 +325,16 @@ long attribute_entries(const uint8_t* data, unsigned length, unsigned entry_star
                 value_start = location;
             if (offset + entry_length + 4 > value_start)
                 return -TU_EIO;
-            for (unsigned j = 0; j < count; ++j)
-                if (values[j].size && location < values[j].offset + values[j].size &&
-                    values[j].offset < location + size &&
-                    (values[j].offset != location || values[j].size != size))
+            // Earlier entries have already passed bounds and length checks.
+            for (unsigned prior = entry_start; prior < offset;) {
+                const unsigned start = value_base + u16(data + prior + 2);
+                const auto previous_size = u32(data + prior + 8);
+                if (previous_size && location < start + previous_size &&
+                    start < location + size && (start != location || previous_size != size))
                     return -TU_EIO;
+                prior += (16 + unsigned(data[prior]) + 3) & ~3u;
+            }
         }
-        values[count++] = {uint16_t(location), size};
         if (index == 2 || index == 3) {
             if (name || (index == 2 ? access : defaults) || (node.mode & TU_S_IFMT) == symlink ||
                 (index == 3 && (node.mode & TU_S_IFMT) != TU_S_IFDIR))

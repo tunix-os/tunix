@@ -1452,7 +1452,8 @@ long Mutator::create(Inode& parent, const char* name, uint16_t mode, uint32_t ui
     if (type != TU_S_IFLNK) {
         if (parent.defaults.count) {
             node.access = parent.defaults;
-            node.access.inherit(mode);
+            if (auto error = node.access.inherit(mode))
+                return error;
             node.mode = uint16_t(node.access.mode(node.mode));
             if (node.access.count == 3)
                 node.access = {};
@@ -1784,8 +1785,14 @@ long Mutator::store_acls(Inode& node) {
         const uint8_t* name;
         const uint8_t* value;
         unsigned length, size, index;
-    } attrs[130];
+        const security::PosixAcl* acl = nullptr;
+    } inline_attrs[2];
+    struct Scratch {
+        Attribute* data = nullptr;
+        ~Scratch() { detail::deallocate(data); }
+    } scratch;
 
+    auto* attrs = inline_attrs;
     unsigned count = 0;
     auto* old = work_->attribute_old;
     auto* out = work_->attribute_new;
@@ -1798,8 +1805,16 @@ long Mutator::store_acls(Inode& node) {
         old_refs = u32(old + 4);
         if (u32(old) != 0xea020000 || !old_refs || old_refs > 1024 || u32(old + 8) != 1)
             return -TU_EIO;
+        // The slot bound follows the ext2 entry header, external block
+        // header and terminal word. Reserve two more records for new ACLs.
+        const size_t slots = (volume_.block_bytes_ - 32 - 4) / 16 + 2;
+        scratch.data = static_cast<Attribute*>(detail::allocate(slots * sizeof(Attribute),
+                                                               alignof(Attribute)));
+        if (!scratch.data)
+            return -TU_ENOMEM;
+        attrs = scratch.data;
         for (unsigned at = 32; at + 4 <= volume_.block_bytes_ && u32(old + at);) {
-            if (at + 16 > volume_.block_bytes_ || count == 128)
+            if (at + 16 > volume_.block_bytes_)
                 return -TU_EIO;
             const unsigned length = old[at], index = old[at + 1], position = u16(old + at + 2),
                            size = u32(old + at + 8);
@@ -1812,18 +1827,17 @@ long Mutator::store_acls(Inode& node) {
             at = next;
         }
     }
-    uint8_t access[516], defaults[516];
     if (node.access.count) {
-        const auto bytes = node.access.encode_ext2(access, sizeof(access));
+        const auto bytes = node.access.encode_ext2(nullptr, 0);
         if (bytes < 0)
             return bytes;
-        attrs[count++] = {nullptr, access, 0, unsigned(bytes), 2};
+        attrs[count++] = {nullptr, nullptr, 0, unsigned(bytes), 2, &node.access};
     }
     if (node.defaults.count) {
-        const auto bytes = node.defaults.encode_ext2(defaults, sizeof(defaults));
+        const auto bytes = node.defaults.encode_ext2(nullptr, 0);
         if (bytes < 0)
             return bytes;
-        attrs[count++] = {nullptr, defaults, 0, unsigned(bytes), 3};
+        attrs[count++] = {nullptr, nullptr, 0, unsigned(bytes), 3, &node.defaults};
     }
     auto compare = [](const Attribute& a, const Attribute& b) {
         if (a.index != b.index)
@@ -1870,8 +1884,13 @@ long Mutator::store_acls(Inode& node) {
             out[head + 16 + n] = a.name[n];
             hash = rotate(hash, 5) ^ uint32_t(int32_t(int8_t(a.name[n])));
         }
-        for (unsigned n = 0; n < a.size; ++n)
-            out[tail + n] = a.value[n];
+        if (a.acl) {
+            if (const auto encoded = a.acl->encode_ext2(out + tail, a.size); encoded < 0)
+                return encoded;
+        } else {
+            for (unsigned n = 0; n < a.size; ++n)
+                out[tail + n] = a.value[n];
+        }
         for (unsigned n = 0; n < padded; n += 4)
             hash = rotate(hash, 16) ^ u32(out + tail + n);
         p32(out + head + 12, hash);
@@ -1955,7 +1974,8 @@ long Mutator::metadata(Inode& original, uint16_t mode, uint32_t uid, uint32_t gi
     Inode node = original;
     node.mode = mode;
     if (node.access.count && !node.access.matches_mode(mode)) {
-        node.access.chmod(mode);
+        if (auto error = node.access.chmod(mode))
+            return error;
         if (auto error = store_acls(node))
             return error;
     }
