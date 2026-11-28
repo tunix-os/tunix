@@ -136,6 +136,17 @@ failure as well as successful growth, including removal while DMA is outstanding
 - MADT interrupt source overrides grow as records are discovered. Routing
   applies the override for legacy ISA sources and for the FADT SCI, including
   SCI sources outside the legacy range. [Linux SCI setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/acpi/boot.c)
+- AMD-Vi provisions command and event buffers per remapper with 512 hardware
+  entries each, matching Linux. Intel's legacy invalidation queue retains its
+  256-entry format. Admission and wraparound follow each ring's programmed
+  extent, and command admission preserves a cleanup reserve independently.
+  [Linux AMD-Vi ring sizes](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/amd/amd_iommu_types.h#L216-L225)
+- ACPI interrupt diagnostics share the regular kernel log's configurable
+  retention. Console mirroring follows a worker cursor and does not allocate a
+  second message queue. [Linux deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277)
+- Signed role profiles validate the full compiled device and endpoint rule spans.
+  The registry itself remains constrained by the number of distinct authenticated
+  roles. Runtime publication budgets remain independent of rule-table size.
 - USB HID sizes report buffers from the validated descriptor under Linux's
   16 KiB report limit. The signed input service uses a negotiated capacity
   for reads and variable-sized copied output tickets. xHCI allocates DMA

@@ -87,6 +87,9 @@ public:
     // table mutation. Normal work leaves 16 slots for the two runtime grants'
     // containment batches (at most five descriptors each). Busy is retryable.
     QueueSpace admission(unsigned descriptors, bool retirement = false);
+    unsigned command_capacity() const {
+        return command_bytes() / descriptor_bytes - 1;
+    }
     /// Maximum resident records: VT-d CAP.NFR or the programmed AMD event ring.
     size_t fault_record_capacity() const;
     // Short batches leave unread records pending. Hardware-reported overflow
@@ -144,6 +147,9 @@ public:
     }
 
 private:
+    unsigned command_bytes() const {
+        return scope_.vendor == Vendor::intel ? intel_queue_bytes : amd_queue_bytes;
+    }
     bool prepare(TakeoverPlan&, size_t unit);
     uint64_t* translation_entry(Domain&, uint64_t iova, bool create);
     void clear_translations(uint64_t table, unsigned level);

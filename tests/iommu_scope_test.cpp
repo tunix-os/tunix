@@ -329,24 +329,29 @@ int main() {
 
     device::Event event;
     using iommu::QueueSpace;
-    for (unsigned head = 0; head < 4096; head += 16) {
-        for (unsigned used = 0; used < 256; ++used) {
-            const unsigned tail = (head + used * 16) & 4095;
-            // Normal setup needs twelve entries and preserves sixteen slots;
-            // two independent five-entry cleanup batches fit in that reserve.
-            assert(iommu::queue_space(head, tail, 12, 16) ==
-                   (used <= 227 ? QueueSpace::ready : QueueSpace::busy));
-            assert(iommu::queue_space(head, tail, 5, 0) ==
-                   (used <= 250 ? QueueSpace::ready : QueueSpace::busy));
+    const unsigned queue_sizes[]{iommu::intel_queue_bytes, iommu::amd_queue_bytes};
+    for (auto bytes : queue_sizes) {
+        const unsigned entries = bytes / iommu::descriptor_bytes;
+        const unsigned reserve = iommu::retirement_reserve;
+        for (unsigned head = 0; head < bytes; head += iommu::descriptor_bytes) {
+            for (unsigned used = 0; used < entries; ++used) {
+                const unsigned tail = (head + used * iommu::descriptor_bytes) % bytes;
+                // Normal setup needs twelve entries. Cleanup uses the reserve.
+                assert(iommu::queue_space(bytes, head, tail, 12, reserve) ==
+                       (used <= entries - 1 - 12 - reserve ? QueueSpace::ready : QueueSpace::busy));
+                assert(iommu::queue_space(bytes, head, tail, 5, 0) ==
+                       (used <= entries - 1 - 5 ? QueueSpace::ready : QueueSpace::busy));
+            }
         }
+        const unsigned full = (entries - 1 - reserve) * iommu::descriptor_bytes;
+        assert(iommu::queue_space(bytes, 0, full, 1, reserve) == QueueSpace::busy);
+        assert(iommu::queue_space(bytes, 0, full, 10, 0) == QueueSpace::ready);
+        assert(iommu::queue_space(bytes, bytes, 0, 1, 0) == QueueSpace::invalid);
+        assert(iommu::queue_space(bytes, 1, 0, 1, 0) == QueueSpace::invalid);
+        assert(iommu::queue_space(bytes, 0, 1, 1, 0) == QueueSpace::invalid);
+        assert(iommu::queue_space(bytes, 0, 0, entries - reserve, reserve) == QueueSpace::invalid);
+        assert(iommu::queue_space(bytes, 0, 0, 0, 0) == QueueSpace::invalid);
     }
-    assert(iommu::queue_space(0, 239 * 16, 1, 16) == QueueSpace::busy);
-    assert(iommu::queue_space(0, 239 * 16, 10, 0) == QueueSpace::ready);
-    assert(iommu::queue_space(4096, 0, 1, 0) == QueueSpace::invalid);
-    assert(iommu::queue_space(1, 0, 1, 0) == QueueSpace::invalid);
-    assert(iommu::queue_space(0, 1, 1, 0) == QueueSpace::invalid);
-    assert(iommu::queue_space(0, 0, 240, 16) == QueueSpace::invalid);
-    assert(iommu::queue_space(0, 0, 0, 0) == QueueSpace::invalid);
     assert(!event.readable() && !event.acknowledge(0));
     assert(event.publish() && event.sequence == 1 && event.readable());
     for (unsigned i = 0; i < 100000; ++i) {

@@ -85,16 +85,17 @@ bool Engine::wait32(unsigned offset, uint32_t mask, uint32_t value) {
 
 bool Engine::command(uint64_t low, uint64_t high) {
     const bool intel = scope_.vendor == Vendor::intel;
-    const uint32_t next = (tail_ + 16) & 4095;
+    const auto bytes = command_bytes();
+    const uint32_t next = (tail_ + descriptor_bytes) & (bytes - 1);
     const auto head = read64(intel ? 0x80 : 0x2000);
-    if (head >= 4096 || (head & 15) || next == head ||
+    if (head >= bytes || (head & (descriptor_bytes - 1)) || next == head ||
         __atomic_load_n(&uncertain_, __ATOMIC_ACQUIRE)) {
         return fail();
     }
     auto* entry = words(queue_) + tail_ / 8;
     entry[0] = low;
     entry[1] = high;
-    publish(entry, 16);
+    publish(entry, descriptor_bytes);
     tail_ = next;
     write64(intel ? 0x88 : 0x2008, tail_);
     return true;
@@ -104,8 +105,9 @@ QueueSpace Engine::admission(unsigned descriptors, bool retirement) {
     if (!healthy()) {
         return QueueSpace::invalid;
     }
-    const auto space = queue_space(read64(scope_.vendor == Vendor::intel ? 0x80 : 0x2000), tail_,
-                                   descriptors, retirement ? 0 : 16);
+    const auto space = queue_space(command_bytes(),
+                                   read64(scope_.vendor == Vendor::intel ? 0x80 : 0x2000), tail_,
+                                   descriptors, retirement ? 0 : retirement_reserve);
     if (space == QueueSpace::invalid) {
         fail();
     }
@@ -223,9 +225,9 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
         }
     }
     directory_ = allocate(intel ? 1 : 512);
-    queue_ = allocate();
+    queue_ = allocate(command_bytes() / memory::page_size);
     completion_ = allocate();
-    events_ = intel ? 0 : allocate();
+    events_ = intel ? 0 : allocate(amd_queue_bytes / memory::page_size);
     blocked_ = intel ? 0 : allocate();
     if (!directory_ || !queue_ || !completion_ || (!intel && (!events_ || !blocked_))) {
         return fail(); // All allocations stay charged to this failed engine.
@@ -296,8 +298,8 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
                                (1ull << 10) | (4ull << 5);
         write64(0x18, modes);
         write64(0x00, directory_ | 511);
-        write64(0x08, queue_ | (8ull << 56));
-        write64(0x10, events_ | (8ull << 56));
+        write64(0x08, queue_ | (uint64_t(amd_queue_order) << 56));
+        write64(0x10, events_ | (uint64_t(amd_queue_order) << 56));
         write64(0x20, 0); // No exclusion/bypass range.
         write64(0x28, 0);
         write64(0x2000, 0);
@@ -607,9 +609,9 @@ bool Engine::block(Domain& domain, Completion* completion) {
 }
 
 size_t Engine::fault_record_capacity() const {
-    // The AMD event ring is one 4-KiB page of 16-byte entries; one entry
-    // distinguishes a full ring from an empty one.
-    return scope_.vendor == Vendor::intel ? ((capability_ >> 40) & 255) + 1 : 4096 / 16 - 1;
+    // One entry distinguishes a full AMD event ring from an empty one.
+    return scope_.vendor == Vendor::intel ? ((capability_ >> 40) & 255) + 1 :
+                                           amd_queue_bytes / descriptor_bytes - 1;
 }
 
 bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflow) {
@@ -658,7 +660,7 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflo
             *overflow = true;
         }
         const auto tail = read64(0x2018);
-        if (tail >= 4096 || (tail & 15)) {
+        if (tail >= amd_queue_bytes || (tail & (descriptor_bytes - 1))) {
             return fail();
         }
         auto head = __atomic_load_n(&event_head_, __ATOMIC_ACQUIRE);
@@ -673,7 +675,7 @@ bool Engine::faults(Fault* output, size_t capacity, size_t& count, bool* overflo
                 return fail();
             }
             output[count++] = {high, static_cast<uint16_t>(low), 2, bool(low & (1ull << 53))};
-            head = (head + 16) & 4095;
+            head = (head + descriptor_bytes) & (amd_queue_bytes - 1);
         }
         write64(0x2010, head);
         __atomic_store_n(&event_head_, head, __ATOMIC_RELEASE);

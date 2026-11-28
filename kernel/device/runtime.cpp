@@ -1227,7 +1227,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             // A real interrupt-cache invalidation plus fenced wait costs two
             // descriptors on both backends. Refresh this requester's cached
             // translations without altering any active interrupt or DMA mapping.
-            for (unsigned i = 0; i < 119; ++i) {
+            const auto batches = (c.engine->command_capacity() - iommu::retirement_reserve) / 2;
+            for (unsigned i = 0; i < batches; ++i) {
                 if (c.engine->admission(2) != iommu::QueueSpace::ready ||
                     !c.engine->invalidate_interrupts(d.domain->requester, &c.pressure_completion)) {
                     uncertain();

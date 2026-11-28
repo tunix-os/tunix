@@ -242,9 +242,8 @@ bool test_interrupts(Engine* engines, size_t count, const TakeoverPlan& plan,
             s.registers[0x60 / 4] = 1;
         }
         if (engine.vendor() == Vendor::amd) {
-            // AMD's event ring holds 255 records; overflow needs real rejected
-            // requests beyond that capacity, rather than Intel's two-record case.
-            for (unsigned i = 0; i < 256; ++i) {
+            // Overflow needs real rejected requests beyond the entire event ring.
+            for (size_t i = 0; i <= engine.fault_record_capacity(); ++i) {
                 sources[i & 1].registers[0x60 / 4] = 1;
             }
         }
