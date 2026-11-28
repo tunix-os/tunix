@@ -20,7 +20,7 @@ struct Fixture {
     Pool pool{1};
     udp::Server<Pool, Fixture> datagrams{0, bindings, *this, tokens};
     tcp::Server<Fixture> streams{0, directory, *this, tokens};
-    SocketTransport<Fixture, 2> io{*this};
+    SocketTransport<Fixture> io{*this, 2};
     bool room = true, admitted = true;
     uint32_t entropy = 4321;
     uint64_t udp_id{}, tcp_id{}, last_cookie{};

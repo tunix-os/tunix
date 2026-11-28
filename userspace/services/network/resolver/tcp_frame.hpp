@@ -1,8 +1,9 @@
 #pragma once
 #include "wire.hpp"
+#include <stdlib.h>
 
 namespace network::resolver {
-/** Owner-local DNS-over-TCP framing, with caller-owned bounded message storage.
+/** Owner-local DNS-over-TCP framing, with length-funded or caller-owned message storage.
  * Feed may consume only a prefix of input: coalesced next frames stay with the
  * transport. A completed frame remains pinned until release(), so parsing never
  * races reuse. Capacity/protocol failure is terminal; reconnect or destroy the
@@ -13,21 +14,24 @@ public:
     enum class State { incomplete, complete, capacity, malformed };
 
 private:
-    uint8_t* storage_;
-    size_t capacity_;
+    uint8_t* storage_{};
+    size_t capacity_{};
+    bool owning_ = true;
     uint8_t prefix_[2]{};
     unsigned prefix_bytes_{};
     size_t bytes_{}, length_{};
     State state_ = State::incomplete;
 
 public:
-    TcpFrame(uint8_t* storage, size_t capacity) : storage_(storage), capacity_(capacity) {
+    TcpFrame() = default;
+    TcpFrame(uint8_t* storage, size_t capacity) : storage_(storage), capacity_(capacity), owning_(false) {
         if (!storage || capacity < 12)
             state_ = State::capacity;
     }
 
     TcpFrame(const TcpFrame&) = delete;
     TcpFrame& operator=(const TcpFrame&) = delete;
+    ~TcpFrame() { if (owning_) free(storage_); }
 
     State state() const {
         return state_;
@@ -57,8 +61,16 @@ public:
             length_ = read16(prefix_);
             if (length_ < 12)
                 return state_ = State::malformed;
-            if (length_ > capacity_)
-                return state_ = State::capacity;
+            if (length_ > capacity_) {
+                if (!owning_)
+                    return state_ = State::capacity;
+                auto* storage = static_cast<uint8_t*>(malloc(length_));
+                if (!storage)
+                    return state_ = State::capacity;
+                free(storage_);
+                storage_ = storage;
+                capacity_ = length_;
+            }
         }
         const size_t available = input.size - consumed;
         const size_t remaining = length_ - bytes_;

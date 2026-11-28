@@ -295,6 +295,17 @@ void tcp_frames() {
         assert(frame.feed({header, 2}, used) == expected && used == 2);
         assert(!frame.release() && frame.feed({stream, total}, used) == expected && !used);
     }
+    TcpFrame owned;
+    static uint8_t payload[UINT16_MAX];
+    for (unsigned i = 0; i < sizeof(payload); ++i)
+        payload[i] = i % 251;
+    size_t used;
+    assert(owned.feed({bad[2], 2}, used) == TcpFrame::State::incomplete && used == 2);
+    assert(owned.feed({payload, 17}, used) == TcpFrame::State::incomplete && used == 17);
+    assert(owned.feed({payload + 17, sizeof(payload) - 17}, used) == TcpFrame::State::complete &&
+           owned.message().size == sizeof(payload) &&
+           !memcmp(owned.message().data, payload, sizeof(payload)) && owned.release());
+    assert(owned.feed({stream, total}, used) == TcpFrame::State::complete && used == total);
 }
 
 void boundaries() {

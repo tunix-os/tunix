@@ -1,6 +1,7 @@
 #pragma once
 #include "transaction.hpp"
 #include "tcp_frame.hpp"
+#include "../socket_table.hpp"
 #include <tunix/network_socket.hpp>
 #include <errno.h>
 #include <poll.h>
@@ -19,7 +20,7 @@ struct SocketEvent {
     bool failed{};       ///< Route to Transaction::failed instead of parsing packet data.
 };
 
-/** Prepaid owner-local bridge into Tunix's native UDP/TCP socket engines.
+/** Owner-local bridge into Tunix's native UDP/TCP socket engines.
  * Backend provides token(), random(), admit(Server, source), request(Transport,
  * Message&, now) and fatal(). admit rechecks the frozen link/generation against
  * current routes and supplies an exact local source. request invokes the local
@@ -28,12 +29,11 @@ struct SocketEvent {
  *
  * Every admitted attempt has its own unpredictable explicitly bound source port.
  * Message offers are copied then acknowledged synchronously. TCP framing storage
- * is prepaid per slot; slot reuse never lends buffers to orphaned TCP state.
+ * follows the advertised frame length and is never lent to orphaned TCP state.
  * stop releases the local registration; TCP orphans and NIC backing retain their
  * independent existing retirement charges. Destroy only after stop_all().
  */
-template <class Backend, unsigned Capacity = 4> class SocketTransport {
-    static_assert(Capacity && Capacity <= 64);
+template <class Backend> class SocketTransport {
     static constexpr size_t maximum_query = 512;
     static constexpr uint64_t retry_ns = 1000000;
 
@@ -43,35 +43,48 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
         Server server;
         uint64_t endpoint{}, cookie{}, sequence{}, retry_at{};
         unsigned ready{};
-        bool active{}, connecting{}, failed{};
+        bool connecting{}, failed{};
+        Slot *next{}, *previous{}, *hash_next{};
         uint8_t query[maximum_query + 2];
         size_t size{}, sent{}, packet_size{}, incoming_at{}, incoming_size{};
         uint8_t incoming[4096];
-        uint8_t packet[65535];
-        TcpFrame frame{packet, sizeof(packet)};
-    } slots_[Capacity];
+        TcpFrame frame;
+    };
+    socket::SocketTable<Slot, &Slot::endpoint> slots_;
 
     Backend& backend_;
-    unsigned cursor_{};
+    Slot *oldest_{}, *cursor_{};
+    size_t active_{};
+    const size_t admission_;
 
     static uint64_t retry(uint64_t now) {
         return now > UINT64_MAX - retry_ns ? UINT64_MAX : now + retry_ns;
     }
 
-    void prepare(Slot& s, socket::Message& m, socket::Operation operation) {
+    void prepare(socket::Message& m, socket::Operation operation, uint64_t endpoint, uint64_t cookie) {
         m = {};
         const auto request = backend_.token();
         if (!request)
             backend_.fatal(); // Exhaustion cannot turn cleanup into an ID replay.
-        m.request = {socket::version, operation, 0, request, s.endpoint, 1, s.cookie, 0, 0, {}};
+        m.request = {socket::version, operation, 0, request, endpoint, 1, cookie, 0, 0, {}};
         m.uid = 1; // Internal DNS endpoints never require privileged binds.
     }
 
-    void invoke(Slot& s, socket::Message& m, uint64_t now) {
-        if (s.server.ipv6) {
-            if constexpr (requires { backend_.request6(s.transport, m, now); }) backend_.request6(s.transport, m, now);
+    void prepare(Slot& s, socket::Message& m, socket::Operation operation) {
+        prepare(m, operation, s.endpoint, s.cookie);
+    }
+
+    void request(bool ipv6, Transport transport, socket::Message& m, uint64_t now) {
+        if (ipv6) {
+            if constexpr (requires { backend_.request6(transport, m, now); })
+                backend_.request6(transport, m, now);
             else backend_.fatal();
-        } else backend_.request(s.transport, m, now);
+        } else
+            backend_.request(transport, m, now);
+    }
+
+    void invoke(Slot& s, socket::Message& m, uint64_t now) {
+        request(s.server.ipv6, s.transport, m, now);
         if (m.state_endpoint == s.endpoint && m.state_sequence > s.sequence) {
             s.sequence = m.state_sequence;
             s.ready = unsigned(m.readiness);
@@ -96,8 +109,12 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
             if (m.reply.error)
                 backend_.fatal();
         }
-        s.active = false;
-        s.endpoint = 0;
+        if (cursor_ == &s)
+            cursor_ = s.previous;
+        if (oldest_ == &s)
+            oldest_ = s.previous;
+        slots_.remove(s);
+        --active_;
     }
 
     static socket::Address address(uint32_t ip, uint16_t port) {
@@ -212,7 +229,7 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
             return s.failed = true;
         }
         if (s.transport == Transport::udp) {
-            memcpy(s.packet, m.data + prefix, m.reply.result);
+            memcpy(s.incoming, m.data + prefix, m.reply.result);
             s.packet_size = m.reply.result;
             commit(s, m, now);
             return true;
@@ -225,7 +242,8 @@ template <class Backend, unsigned Capacity = 4> class SocketTransport {
     }
 
 public:
-    explicit SocketTransport(Backend& backend) : backend_(backend) {}
+    explicit SocketTransport(Backend& backend, size_t admission = SIZE_MAX)
+        : backend_(backend), admission_(admission) {}
 
     SocketTransport(const SocketTransport&) = delete;
     SocketTransport& operator=(const SocketTransport&) = delete;
@@ -237,14 +255,10 @@ public:
             query.size < 12 || query.size > maximum_query ||
             (transport != Transport::udp && transport != Transport::tcp))
             return Submission::failed;
-        Slot* slot = nullptr;
-        for (auto& s : slots_) {
-            if (s.active && s.attempt == attempt)
+        for (auto& slot : slots_)
+            if (slot.attempt == attempt)
                 return Submission::failed;
-            if (!s.active && !slot)
-                slot = &s;
-        }
-        if (!slot)
+        if (active_ >= admission_)
             return Submission::blocked;
         uint32_t source = 0;
         Scoped6 source6;
@@ -253,35 +267,43 @@ public:
                 if (!backend_.admit(server, source6) || !source6) return Submission::failed;
             } else return Submission::failed;
         } else if (!backend_.admit(server, source) || !source) return Submission::failed;
-        auto& s = *slot;
-        s.attempt = attempt;
-        s.transport = transport;
-        s.server = server;
-        s.endpoint = s.sequence = s.retry_at = 0;
-        s.ready = 0;
-        s.active = s.connecting = s.failed = false;
-        s.sent = s.packet_size = s.incoming_at = s.incoming_size = 0;
-        s.cookie = backend_.token();
-        if (!s.cookie)
+        const auto cookie = backend_.token();
+        if (!cookie)
             return Submission::failed;
-        s.frame.~TcpFrame();
-        new (&s.frame) TcpFrame(s.packet, sizeof(s.packet));
-        s.size = query.size + (transport == Transport::tcp ? 2 : 0);
-        if (transport == Transport::tcp)
-            write16(s.query, query.size);
-        memcpy(s.query + (transport == Transport::tcp ? 2 : 0), query.data, query.size);
         socket::Message m;
-        prepare(s, m, socket::Operation::create);
-        m.request.argument[0] = server.ipv6 ? (transport == Transport::tcp ? 5 : 6) : (transport == Transport::tcp ? 1 : 2);
-        invoke(s, m, now);
+        prepare(m, socket::Operation::create, 0, cookie);
+        m.request.argument[0] = server.ipv6 ? (transport == Transport::tcp ? 5 : 6)
+                                           : (transport == Transport::tcp ? 1 : 2);
+        request(server.ipv6, transport, m, now);
         if (m.reply.error)
             return m.reply.error == ENOBUFS || m.reply.error == ENOMEM || m.reply.error == EAGAIN
                        ? Submission::blocked
                        : Submission::failed;
         if (m.reply.outcome != socket::Outcome::offered || !m.reply.result)
             backend_.fatal();
-        s.endpoint = m.reply.result;
-        s.active = true;
+        auto* slot = slots_.create(m.reply.result);
+        if (!slot) {
+            const auto offer = m.reply;
+            prepare(m, socket::Operation::cancel, offer.result, cookie);
+            m.request.argument[0] = offer.request;
+            m.request.argument[1] = offer.token;
+            request(server.ipv6, transport, m, now);
+            if (m.reply.error)
+                backend_.fatal();
+            return Submission::blocked;
+        }
+        ++active_;
+        auto& s = *slot;
+        if (!oldest_)
+            oldest_ = &s;
+        s.attempt = attempt;
+        s.transport = transport;
+        s.server = server;
+        s.cookie = cookie;
+        s.size = query.size + (transport == Transport::tcp ? 2 : 0);
+        if (transport == Transport::tcp)
+            write16(s.query, query.size);
+        memcpy(s.query + (transport == Transport::tcp ? 2 : 0), query.data, query.size);
         commit(s, m, now);
         bool bound = false;
         for (unsigned tries = 0; tries < 8; ++tries) {
@@ -313,29 +335,28 @@ public:
 
     /** Consume internal readiness without publishing it to the kernel FD broker. */
     bool observe(const socket::Message& m) {
-        for (auto& s : slots_)
-            if (s.active && s.endpoint == m.state_endpoint) {
-                if (m.state_sequence > s.sequence) {
-                    s.sequence = m.state_sequence;
-                    s.ready = unsigned(m.readiness);
-                    s.retry_at = 0;
-                }
-                return true;
-            }
-        return false;
+        auto* s = slots_.find(m.state_endpoint);
+        if (!s)
+            return false;
+        if (m.state_sequence > s->sequence) {
+            s->sequence = m.state_sequence;
+            s->ready = unsigned(m.readiness);
+            s->retry_at = 0;
+        }
+        return true;
     }
 
     /** At most budget slots advance, with at most one receive per selected slot. */
     bool poll(uint64_t now, unsigned budget, SocketEvent& event) {
-        for (unsigned n = 0; n < budget && n < Capacity; ++n) {
-            auto& s = slots_[cursor_];
-            cursor_ = (cursor_ + 1) % Capacity;
-            if (!s.active || s.failed || now < s.retry_at)
+        for (size_t n = 0; n < budget && n < active_; ++n) {
+            auto& s = *(cursor_ ? cursor_ : oldest_);
+            cursor_ = s.previous;
+            if (s.failed || now < s.retry_at)
                 continue;
             if (advance(s, now)) {
                 event = {s.attempt, s.transport, s.server,
                          s.failed                        ? View{}
-                         : s.transport == Transport::udp ? View{s.packet, s.packet_size}
+                         : s.transport == Transport::udp ? View{s.incoming, s.packet_size}
                                                          : s.frame.message(),
                          s.failed};
                 return true;
@@ -347,7 +368,7 @@ public:
     /** Withdraw exactly one local producer; stale/duplicate stops have no effects. */
     bool stop(Attempt attempt, uint64_t now) {
         for (auto& s : slots_)
-            if (s.active && s.attempt == attempt) {
+            if (s.attempt == attempt) {
                 release(s, now);
                 return true;
             }
@@ -356,16 +377,15 @@ public:
 
     /** Retire all local registrations before destroying adapter or socket engines. */
     void stop_all(uint64_t now) {
-        for (auto& s : slots_)
-            if (s.active)
-                release(s, now);
+        while (auto* slot = slots_.first())
+            release(*slot, now);
     }
 
     /** Zero means runnable, UINT64_MAX means readiness/transaction events only. */
     uint64_t next_deadline() const {
         uint64_t due = UINT64_MAX;
         for (const auto& s : slots_)
-            if (s.active && !s.failed &&
+            if (!s.failed &&
                 ((!s.connecting && s.sent < s.size) || s.incoming_at < s.incoming_size ||
                  (s.connecting && (s.ready & POLLOUT)) ||
                  (s.ready & (POLLIN | POLLERR | POLLHUP)))) {

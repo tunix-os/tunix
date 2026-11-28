@@ -361,10 +361,10 @@ void bounded_turns_and_pressure() {
         assert(progress.jobs <= 1 && progress.events <= 1 && progress.replies <= 1 &&
                progress.stops <= 1);
     }
-    assert(s.f->sends == 2); // Two funded wire slots; other jobs remain backpressured.
+    assert(s.f->sends == 4); // Work quanta do not constrain concurrent wire attempts.
     s.resolver->shutdown(1);
     s.drain(1);
-    assert(s.resolver->drained() && s.clients->count == 4 && s.f->releases == 2);
+    assert(s.resolver->drained() && s.clients->count == 4 && s.f->releases == 4);
 }
 }
 

@@ -84,6 +84,21 @@ void pressure_and_realm() {
     destroy(f);
 }
 
+void growing_attempts() {
+    auto* f = fixture();
+    SocketTransport<Fixture> transport(*f);
+    for (unsigned i = 1; i <= 48; ++i)
+        assert(transport.start({i, 1}, Transport::udp, peer, {question, 12}, 0) ==
+               Submission::accepted);
+    assert(transport.start({1, 1}, Transport::udp, peer, {question, 12}, 0) ==
+           Submission::failed);
+    for (unsigned i = 2; i <= 48; i += 2)
+        assert(transport.stop({i, 1}, 1) && !transport.stop({i, 1}, 1));
+    transport.stop_all(1);
+    assert(f->releases == 48 && transport.next_deadline() == UINT64_MAX);
+    destroy(f);
+}
+
 void tcp_frames(bool eof) {
     auto* f = fixture();
     SocketEvent event;
@@ -200,6 +215,7 @@ void udp_to_tcp_transaction() {
 extern "C" int tunix_network_dns_socket_test() {
     udp_lifetime();
     pressure_and_realm();
+    growing_attempts();
     tcp_frames(false);
     tcp_frames(true);
     oversized_udp();

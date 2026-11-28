@@ -77,7 +77,7 @@ class Owner {
     } jobs_[Jobs];
 
     Backend& backend_;
-    SocketTransport<Backend, Wires> transport_;
+    SocketTransport<Backend> transport_;
     Registry pending_;
     Cache::Set sets_[Sets]{};
     Cache cache_;

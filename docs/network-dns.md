@@ -204,8 +204,10 @@ the next poll/stop. Round-robin slot and receive budgets bound each turn. Socket
 backpressure parks behind readiness/credit notifications with a one-millisecond
 retry fallback, rather than continuously rescanning an unavailable sender.
 
-The adapter prepays four slots by default. Each has a 512-byte query limit, a
-4096-byte receive chunk and storage for a complete 65535-byte TCP DNS message.
+The adapter allocates a record for each admitted upstream attempt. Each has a
+512-byte query limit and a 4096-byte receive chunk. TCP framing allocates
+message storage from the validated length prefix, up to the 65,535-byte wire
+limit. Slot retirement releases that backing.
 TCP handles partial writes, split length prefixes/bodies, multiple coalesced frames,
 connection failure and EOF. Buffered suffixes request another owner turn without
 waiting for a new readiness edge. Oversized/truncated UDP input fails explicitly;
@@ -227,8 +229,8 @@ drives the adapter without a separate resolver thread or self-RPC.
 
 `resolver::Owner` composes the native transport, transactions, answer workspace,
 alias continuation, result cache and pending registry on an existing logical
-socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Storage
-is prepaid outside packet processing. Trusted `Lookup` snapshots carry the exact
+socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Job,
+waiter and cache records are prepaid. Trusted `Lookup` snapshots carry the exact
 resolver view/epoch, upstreams, retry and result-selection policy. Equal keys with
 conflicting live snapshots are rejected. Neither view numbers nor upstream
 addresses replace network-context admission. Group IDs are shard-local; routing
@@ -257,9 +259,10 @@ without compounding age across different waiters. Shutdown rejects new admission
 queues producer cancellation and drains existing completion/discard credits.
 Destroy the coordinator and socket engines only after `drained()`.
 
-The private default profile prepays eight groups with 32 waiters each, four wire
-slots and 16 four-way cache sets (64 entries). Per turn it visits up to four job
-slots, returns four wire events, and uses the pending registry's bounded scanning/
+The private default profile prepays eight groups with 32 waiters each and
+16 four-way cache sets (64 entries). Per turn it visits up to four job slots,
+scans at most four attempts per transport poll and returns up to four wire events.
+It uses the pending registry's bounded scanning/
 completion/stop budgets. Persistent cursors rotate work; queued frames and ready
 results keep the owner runnable. `WorkPolicy` is live per-turn configuration;
 zero job/event budgets are invalid. Pending limits affect new admissions, and
