@@ -15,6 +15,8 @@ namespace kernel::ipc { struct EventDomain; }
 
 namespace kernel::vfs {
 struct Node;
+struct RecordRange;
+struct RecordWaiter;
 struct MountNamespace;
 struct Dentry;
 /** Full inode synchronization or data-integrity metadata only. Backends may
@@ -203,7 +205,9 @@ constexpr unsigned max_descriptors = DescriptorTree::span;
 struct Files {
     thread::Mutex enrollment_gate;
     ipc::EventDomain* event_domain = nullptr; ///< Lazily published under the enrollment gate.
-    unsigned record_activity = 0; ///< Active record locks and waiters, published by their registry.
+    size_t record_activity = 0; ///< Active record locks and waiters, published by their registry.
+    RecordRange* record_ranges = nullptr; ///< Descriptor-table membership under the record-lock gate.
+    RecordWaiter* record_waiters = nullptr; ///< Blocked requests under the record-lock gate.
     unsigned service_bindings = 0; ///< Atomic hint; authority gate serializes actual bindings.
     unsigned references = 1;
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.

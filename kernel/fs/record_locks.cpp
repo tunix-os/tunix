@@ -1,252 +1,287 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/record_locks.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/vfs.hpp>
 #include <kernel/vfs_nodes.hpp>
 
 namespace kernel::vfs {
 namespace {
-constexpr unsigned lock_capacity = 2048;
-constexpr unsigned wait_capacity = 128;
 constexpr uint64_t unlimited = UINT64_MAX;
-
 struct Range {
     uint64_t first, end; // Half-open. unlimited extends through future writes.
     int16_t type;
 };
+}
 
-struct Record {
+struct RecordRange {
     Files* files;
     Node* node;
     RecordOwner owner;
     Range range;
-    uint16_t previous = 0, next = 0;
+    RecordRange* node_next = nullptr;
+    RecordRange** node_link = nullptr;
+    RecordRange* files_next = nullptr;
+    RecordRange** files_link = nullptr;
 };
 
-// Only contended inodes need a wait channel. Slots have permanent queue
-// storage; a delivery pin prevents reuse until wake_all returns.
-struct Channel {
+struct RecordChannel {
     thread::WaitQueue queue;
-    unsigned users = 0, deliveries = 0;
+    size_t users = 0, deliveries = 0;
     uint64_t sequence = 0;
+    RecordWaiter* waiters = nullptr;
+    RecordChannel* pending_next = nullptr;
+    RecordChannel** pending_link = nullptr;
 };
-Channel channels[wait_capacity];
-uint64_t pending[wait_capacity / 64]{};
 
-struct Waiter {
+struct RecordWaiter {
     Files* files;
     Node* node;
     RecordOwner owner;
     Range range;
-    Waiter* next = nullptr;
-    Channel* channel = nullptr;
+    RecordChannel* channel = nullptr;
+    RecordWaiter* files_next = nullptr;
+    RecordWaiter** files_link = nullptr;
+    RecordWaiter* channel_next = nullptr;
+    RecordWaiter** channel_link = nullptr;
 };
 
+namespace {
 SpinLock gate;
+RecordChannel* pending_notifications;
 
-// The active prefix grows with actual demand. Most filesystems only carry
-// a few simultaneous locks, so a lookup need not scan the capacity reserve.
-struct Registry {
-    Record slots[lock_capacity]{};
-    unsigned limit = 0, count = 0;
-    uint64_t allocated[lock_capacity / 64]{};
+template <class T>
+void prepend(T* item, T*& list, T* T::*next, T** T::*link) {
+    item->*next = list;
+    if (list)
+        list->*link = &(item->*next);
+    item->*link = &list;
+    list = item;
+}
 
-    Record* begin() {
-        return slots;
+template <class T>
+void detach(T* item, T* T::*next, T** T::*link) {
+    auto* following = item->*next;
+    auto** previous = item->*link;
+    *previous = following;
+    if (following)
+        following->*link = previous;
+    item->*link = nullptr;
+}
+
+struct RangeBatch {
+    RecordRange* head = nullptr;
+    size_t count = 0;
+
+    ~RangeBatch() {
+        while (auto* item = take())
+            memory::deallocate(item);
     }
 
-    Record* end() {
-        return slots + limit;
+    void add(RecordRange& item) {
+        item.node_next = head;
+        head = &item;
+        ++count;
+    }
+
+    RecordRange* take() {
+        auto* item = head;
+        if (item) {
+            head = item->node_next;
+            --count;
+        }
+        return item;
+    }
+
+    bool grow(size_t minimum) {
+        while (count < minimum) {
+            auto* storage = memory::allocate(sizeof(RecordRange), alignof(RecordRange));
+            if (!storage)
+                return false;
+            add(*new (storage) RecordRange{});
+        }
+        return true;
     }
 };
 
-Registry records;
-Waiter* waiters;
-unsigned waiting;
-Channel* subscribe(Node& node) {
-    if (node.record_channel) {
-        auto& ch = channels[node.record_channel - 1];
-        ++ch.users;
-        return &ch;
-    }
-    for (unsigned i = 0; i < wait_capacity; ++i) {
-        auto& ch = channels[i];
-        if (!ch.users && !ch.deliveries) {
-            node.record_channel = i + 1;
-            ch.users = 1;
-            return &ch;
-        }
-    }
-    return nullptr;
-}
+RecordRange* retired_ranges;
 
-void unsubscribe(Node& node) {
-    const unsigned index = node.record_channel - 1;
-    if (!--channels[index].users) {
-        pending[index / 64] &= ~(uint64_t(1) << (index % 64));
-        node.record_channel = 0;
+// Membership and delivery pins both protect queue storage. The last waiter
+// detaches the channel from the inode before returning its own stack record.
+void free_channel(RecordChannel* channel) {
+    if (channel) {
+        channel->~RecordChannel();
+        memory::deallocate(channel);
     }
 }
 
-bool publish_change(Node* node) {
-    if (!node->record_channel)
-        return false;
-    const unsigned index = node->record_channel - 1;
-    __atomic_add_fetch(&channels[index].sequence, uint64_t(1), __ATOMIC_RELEASE);
-    pending[index / 64] |= uint64_t(1) << (index % 64);
-    return true;
-}
+struct ChannelReserve {
+    RecordChannel* value = nullptr;
 
-// The registry gate serializes charges. The descriptor close fast path only
-// samples the counter, and same-table admission also holds Files::lock.
+    ~ChannelReserve() { free_channel(value); }
+
+    bool grow() {
+        auto* storage = memory::allocate(sizeof(RecordChannel), alignof(RecordChannel));
+        if (!storage)
+            return false;
+        value = new (storage) RecordChannel{};
+        return true;
+    }
+};
+
 void charge(Files& files) {
-    __atomic_add_fetch(&files.record_activity, 1u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&files.record_activity, size_t(1), __ATOMIC_RELEASE);
 }
 
 void uncharge(Files& files) {
-    __atomic_sub_fetch(&files.record_activity, 1u, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&files.record_activity, size_t(1), __ATOMIC_RELEASE);
 }
 
-void retire(Record& record) {
-    if (record.previous)
-        records.slots[record.previous - 1].next = record.next;
-    else
-        record.node->record_head = record.next;
-    if (record.next)
-        records.slots[record.next - 1].previous = record.previous;
-    const unsigned offset = unsigned(&record - records.slots);
-    records.allocated[offset / 64] &= ~(uint64_t(1) << (offset % 64));
-    --records.count;
-    uncharge(*record.files);
-    record = {};
-    while (records.limit && !records.slots[records.limit - 1].node)
-        --records.limit;
-}
-
-bool conflicts(const Record& record, Node* node, RecordOwner owner, const Range& range) {
-    return record.node == node && record.owner.identity != owner.identity &&
-           record.range.first < range.end && range.first < record.range.end &&
-           (record.range.type == TU_F_WRLCK || range.type == TU_F_WRLCK);
-}
-
-const Record* blocker(Node* node, RecordOwner owner, const Range& range) {
-    for (unsigned id = node->record_head; id;) {
-        const auto& record = records.slots[id - 1];
-        if (conflicts(record, node, owner, range))
-            return &record;
-        id = record.next;
+void subscribe(RecordWaiter& request, ChannelReserve& spare) {
+    auto*& current = request.node->record_channel;
+    if (!current) {
+        current = spare.value;
+        spare.value = nullptr;
     }
+    request.channel = current;
+    ++current->users;
+    charge(*request.files);
+    prepend(&request, request.files->record_waiters,
+            &RecordWaiter::files_next, &RecordWaiter::files_link);
+    prepend(&request, current->waiters, &RecordWaiter::channel_next, &RecordWaiter::channel_link);
+}
+
+RecordChannel* unsubscribe(RecordWaiter& request) {
+    auto& channel = *request.channel;
+    detach(&request, &RecordWaiter::files_next, &RecordWaiter::files_link);
+    detach(&request, &RecordWaiter::channel_next, &RecordWaiter::channel_link);
+    uncharge(*request.files);
+    if (--channel.users)
+        return nullptr;
+    if (channel.pending_link)
+        detach(&channel, &RecordChannel::pending_next, &RecordChannel::pending_link);
+    request.node->record_channel = nullptr;
+    return channel.deliveries ? nullptr : &channel;
+}
+
+bool publish_change(Node* node) {
+    auto* channel = node->record_channel;
+    if (!channel)
+        return false;
+    __atomic_add_fetch(&channel->sequence, uint64_t(1), __ATOMIC_RELEASE);
+    if (!channel->pending_link)
+        prepend(channel, pending_notifications, &RecordChannel::pending_next,
+                &RecordChannel::pending_link);
+    return true;
+}
+
+void retire(RecordRange& record) {
+    detach(&record, &RecordRange::node_next, &RecordRange::node_link);
+    detach(&record, &RecordRange::files_next, &RecordRange::files_link);
+    uncharge(*record.files);
+}
+
+void defer_free(RecordRange& record) {
+    retire(record);
+    record.node_next = retired_ranges;
+    retired_ranges = &record;
+}
+
+void insert(RecordRange& record, const RecordRange& value) {
+    record = value;
+    prepend(&record, record.node->record_head, &RecordRange::node_next, &RecordRange::node_link);
+    prepend(&record, record.files->record_ranges,
+            &RecordRange::files_next, &RecordRange::files_link);
+    charge(*record.files);
+}
+
+const RecordRange* blocker(Node* node, RecordOwner owner, const Range& range) {
+    for (auto* record = node->record_head; record; record = record->node_next)
+        if (record->owner.identity != owner.identity &&
+            record->range.first < range.end && range.first < record->range.end &&
+            (record->range.type == TU_F_WRLCK || range.type == TU_F_WRLCK))
+            return record;
     return nullptr;
 }
 
-bool deadlock(const Waiter& caller) {
-    uint64_t seen[wait_capacity + 1]{caller.owner.identity};
-    unsigned head = 0, count = 1;
-    // Each visited owner has an active wait. Owners with no waits end a path.
-    while (head < count) {
-        const auto owner = seen[head++];
-        for (auto* waiter = waiters; waiter; waiter = waiter->next) {
-            if (waiter->owner.identity != owner)
-                continue;
-            for (unsigned id = waiter->node->record_head; id;) {
-                const auto& other = records.slots[id - 1];
-                id = other.next;
-                if (!conflicts(other, waiter->node, waiter->owner, waiter->range))
-                    continue;
-                const auto identity = other.owner.identity;
-                if (identity == caller.owner.identity)
-                    return true;
-                bool blocked = false;
-                for (auto* pending = waiters; pending; pending = pending->next)
-                    blocked |= pending->owner.identity == identity;
-                if (!blocked)
-                    continue;
-                unsigned i = 0;
-                while (i < count && seen[i] != identity)
-                    ++i;
-                if (i == count)
-                    seen[count++] = identity;
-            }
-        }
+bool deadlock(const RecordWaiter& caller, const RecordRange& first) {
+    // Follow selected blockers as Linux does. This bounds time under the
+    // admission gate independently of the number of enrolled waiters.
+    constexpr unsigned maximum_steps = 10;
+    auto* current = &first;
+    for (unsigned i = 0; i <= maximum_steps; ++i) {
+        if (current->owner.identity == caller.owner.identity)
+            return true;
+        auto* waiter = current->files->record_waiters;
+        while (waiter && waiter->owner.identity != current->owner.identity)
+            waiter = waiter->files_next;
+        if (!waiter)
+            return false;
+        current = blocker(waiter->node, waiter->owner, waiter->range);
+        if (!current)
+            return false;
     }
     return false;
 }
 
-long update(Files& files, Node& node, RecordOwner owner, Range range) {
-    const auto belongs = [&](const Record& record) {
-        return record.node == &node && record.owner.identity == owner.identity;
+// A positive result asks the caller to acquire spare records outside both
+// spinlocks and retry against the current descriptor/ranges. Fully covered
+// records can fund the same transaction without additional memory.
+long update(Files& files, Node& node, RecordOwner owner, Range range, RangeBatch& spare) {
+    const auto belongs = [&](const RecordRange& record) {
+        return record.owner.identity == owner.identity;
     };
     if (range.type != TU_F_UNLCK) {
         // Existing ranges of this owner are disjoint and already coalesced.
-        for (unsigned id = node.record_head; id;) {
-            const auto& record = records.slots[id - 1];
-            id = record.next;
-            if (belongs(record) && record.range.type == range.type &&
-                record.range.first <= range.end && range.first <= record.range.end) {
-                if (record.range.first < range.first)
-                    range.first = record.range.first;
-                if (record.range.end > range.end)
-                    range.end = record.range.end;
+        for (auto* record = node.record_head; record; record = record->node_next) {
+            if (belongs(*record) && record->range.type == range.type &&
+                record->range.first <= range.end && range.first <= record->range.end) {
+                if (record->range.first < range.first)
+                    range.first = record->range.first;
+                if (record->range.end > range.end)
+                    range.end = record->range.end;
             }
         }
     }
-    const auto overlaps = [&](const Record& record) {
+    const auto overlaps = [&](const RecordRange& record) {
         return belongs(record) && record.range.first < range.end && range.first < record.range.end;
     };
-    const auto contained = [&](const Record& record) {
+    const auto contained = [&](const RecordRange& record) {
         return record.range.first >= range.first && record.range.end <= range.end;
     };
-    unsigned available = lock_capacity - records.count;
-    unsigned needed = range.type != TU_F_UNLCK;
-    for (unsigned id = node.record_head; id;) {
-        const auto& record = records.slots[id - 1];
-        id = record.next;
-        available += overlaps(record) && contained(record);
-        needed +=
-            overlaps(record) && record.range.first < range.first && record.range.end > range.end;
-    }
-    if (needed > available)
-        return -TU_ENOLCK;
-    auto insert = [](const Record& value) {
-        unsigned word = 0;
-        while (records.allocated[word] == UINT64_MAX)
-            ++word; // Admission reserved capacity for this edit under the gate.
-        const unsigned bit = __builtin_ctzll(~records.allocated[word]);
-        const unsigned id = 64 * word + bit + 1;
-        records.allocated[word] |= uint64_t(1) << bit;
-        if (id > records.limit)
-            records.limit = id;
-        ++records.count;
-        auto& slot = records.slots[id - 1];
-        slot = value;
-        slot.previous = 0;
-        slot.next = value.node->record_head;
-        if (slot.next)
-            records.slots[slot.next - 1].previous = id;
-        value.node->record_head = id;
-        charge(*value.files);
-    };
-    Record suffix{};
-    for (unsigned id = node.record_head; id;) {
-        auto& record = records.slots[id - 1];
-        id = record.next; // Save before retirement clears the links.
-        if (!overlaps(record))
+    size_t reusable = 0, needed = range.type != TU_F_UNLCK;
+    for (auto* record = node.record_head; record; record = record->node_next) {
+        if (!overlaps(*record))
             continue;
-        if (contained(record)) {
-            retire(record);
-        } else if (record.range.first < range.first) {
-            if (record.range.end > range.end) {
-                suffix = record;
+        reusable += contained(*record);
+        needed += record->range.first < range.first && record->range.end > range.end;
+    }
+    if (needed > spare.count + reusable)
+        return long(needed - reusable);
+
+    RecordRange suffix{};
+    for (auto* record = node.record_head; record;) {
+        auto& current = *record;
+        record = current.node_next;
+        if (!overlaps(current))
+            continue;
+        if (contained(current)) {
+            retire(current);
+            spare.add(current);
+        } else if (current.range.first < range.first) {
+            if (current.range.end > range.end) {
+                suffix = current;
                 suffix.range.first = range.end;
             }
-            record.range.end = range.first;
+            current.range.end = range.first;
         } else {
-            record.range.first = range.end;
+            current.range.first = range.end;
         }
     }
     if (suffix.node)
-        insert(suffix);
+        insert(*spare.take(), suffix);
     if (range.type != TU_F_UNLCK)
-        insert({&files, &node, owner, range});
+        insert(*spare.take(), {&files, &node, owner, range});
     return 0;
 }
 
@@ -302,13 +337,15 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
         query || type == TU_F_UNLCK
             ? TU_RIGHT_LOCK
             : TU_RIGHT_LOCK | (type == TU_F_WRLCK ? TU_RIGHT_WRITE : TU_RIGHT_READ);
-    Waiter caller{&files, file.node, owner, {}};
+    RecordWaiter caller{&files, file.node, owner, {}};
     if (auto error = normalize(file, request, caller.range))
         return error;
+    RangeBatch spare;
+    ChannelReserve channel_spare;
     for (;;) {
         uint64_t observed = 0;
-        long applied = 1;
-        bool notify = false;
+        long needed = 0;
+        bool notify = false, need_channel = false, waiting = false;
         {
             // Slot replacement and lock admission share this order. No wait
             // or backend call runs under either spinlock.
@@ -324,49 +361,40 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
             if (query) {
                 if (other) {
                     const auto& r = other->range;
-                    request = {r.type,
-                               TU_SEEK_SET,
-                               0,
-                               int64_t(r.first),
+                    request = {r.type, TU_SEEK_SET, 0, int64_t(r.first),
                                r.end == unlimited ? 0 : int64_t(r.end - r.first),
-                               other->owner.pid,
-                               0};
+                               other->owner.pid, 0};
                 } else {
                     request.type = TU_F_UNLCK;
                 }
                 return 0;
             }
             if (!other) {
-                applied = update(files, *file.node, owner, caller.range);
-                notify = !applied && publish_change(file.node);
-            } else if (command != TU_F_SETLKW)
+                needed = update(files, *file.node, owner, caller.range, spare);
+                notify = !needed && publish_change(file.node);
+            } else if (command != TU_F_SETLKW) {
                 return -TU_EAGAIN;
-            else {
-                if (waiting == wait_capacity)
-                    return -TU_ENOLCK;
-                caller.channel = subscribe(*file.node);
-                if (!caller.channel)
-                    return -TU_ENOLCK;
-                charge(files);
-                caller.next = waiters;
-                waiters = &caller;
-                ++waiting;
-                if (deadlock(caller)) {
-                    waiters = caller.next;
-                    --waiting;
-                    uncharge(files);
-                    unsubscribe(*file.node);
-                    return -TU_EDEADLK;
-                }
+            } else if (deadlock(caller, *other)) {
+                return -TU_EDEADLK;
+            } else if (!file.node->record_channel && !channel_spare.value) {
+                need_channel = true;
+            } else {
+                subscribe(caller, channel_spare);
                 observed = __atomic_load_n(&caller.channel->sequence, __ATOMIC_RELAXED);
+                waiting = true;
             }
         }
-        if (applied <= 0) {
+        if (needed || need_channel) {
+            if (needed ? !spare.grow(needed) : !channel_spare.grow())
+                return -TU_ENOLCK;
+            continue;
+        }
+        if (!waiting) {
             if (notify)
                 record_notify();
-            return applied;
+            return 0;
         }
-        struct Sample { Channel& channel; uint64_t observed; } sample{*caller.channel, observed};
+        struct Sample { RecordChannel& channel; uint64_t observed; } sample{*caller.channel, observed};
         thread::WaitResult result;
         {
             user::InterruptWait interrupt(sample.channel.queue);
@@ -375,16 +403,12 @@ long record_lock(Files& files, int fd, File& file, RecordOwner owner, int comman
                 return __atomic_load_n(&s.channel.sequence, __ATOMIC_ACQUIRE) != s.observed;
             }, &sample, UINT64_MAX, true);
         }
+        RecordChannel* retired;
         {
             LockedIrq locked(gate);
-            auto** link = &waiters;
-            while (*link != &caller)
-                link = &(*link)->next;
-            *link = caller.next;
-            unsubscribe(*file.node);
-            --waiting;
-            uncharge(files);
+            retired = unsubscribe(caller);
         }
+        free_channel(retired);
         if (result != thread::WaitResult::ready)
             return -TU_EINTR;
     }
@@ -395,42 +419,54 @@ bool record_close(Files& files, File* file) {
         return false;
     LockedIrq locked(gate);
     bool notify = false;
-    for (unsigned id = file->node->record_head; id;) {
-        auto& record = records.slots[id - 1];
-        id = record.next;
+    for (auto* range = file->node->record_head; range;) {
+        auto& record = *range;
+        range = record.node_next;
         if (record.files == &files) {
-            retire(record);
+            defer_free(record);
             notify = true;
         }
     }
-    for (auto* waiter = waiters; !notify && waiter; waiter = waiter->next)
-        notify = waiter->files == &files && waiter->node == file->node;
-    return notify && publish_change(file->node);
+    if (auto* channel = file->node->record_channel) {
+        for (auto* waiter = channel->waiters; !notify && waiter; waiter = waiter->channel_next)
+            notify = waiter->files == &files;
+        if (notify)
+            publish_change(file->node);
+    }
+    return notify;
 }
 
 void record_notify() {
-    for (unsigned word = 0; word < wait_capacity / 64; ++word) {
-        uint64_t mask;
+    RecordRange* ranges;
+    {
+        LockedIrq locked(gate);
+        ranges = retired_ranges;
+        retired_ranges = nullptr;
+    }
+    while (ranges) {
+        auto* next = ranges->node_next;
+        memory::deallocate(ranges);
+        ranges = next;
+    }
+
+    for (;;) {
+        RecordChannel* channel;
         {
             LockedIrq locked(gate);
-            mask = pending[word];
+            channel = pending_notifications;
+            if (!channel)
+                return;
+            detach(channel, &RecordChannel::pending_next, &RecordChannel::pending_link);
+            ++channel->deliveries;
         }
-        while (mask) {
-            const unsigned bit = __builtin_ctzll(mask);
-            const auto flag = uint64_t(1) << bit;
-            mask &= ~flag;
-            auto& ch = channels[word * 64 + bit];
-            {
-                LockedIrq locked(gate);
-                if (!(pending[word] & flag))
-                    continue;
-                pending[word] &= ~flag;
-                ++ch.deliveries;
-            }
-            ch.queue.wake_all();
+        channel->queue.wake_all();
+        bool reclaim;
+        {
             LockedIrq locked(gate);
-            --ch.deliveries;
+            reclaim = !--channel->deliveries && !channel->users;
         }
+        if (reclaim)
+            free_channel(channel);
     }
 }
 
@@ -440,11 +476,15 @@ void record_exit(Files& files, RecordOwner owner) {
     bool retired = false;
     {
         LockedIrq locked(gate);
-        for (auto& record : records)
+        for (auto* range = files.record_ranges; range;) {
+            auto& record = *range;
+            range = record.files_next;
             if (record.owner.identity == owner.identity) {
-                retired |= publish_change(record.node);
-                retire(record);
+                publish_change(record.node);
+                defer_free(record);
+                retired = true;
             }
+        }
     }
     if (retired)
         record_notify();
@@ -457,7 +497,9 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
     {
         LockedIrq descriptors(old.lock);
         LockedIrq locked(gate);
-        for (auto& record : records) {
+        for (auto* range = old.record_ranges; range;) {
+            auto& record = *range;
+            range = record.files_next;
             if (record.owner.identity != owner.identity)
                 continue;
             // Secure exec already stripped CLOEXEC from the shadow table.
@@ -485,11 +527,15 @@ void record_exec(Files& old, Files& replacement, RecordOwner owner, bool closed_
                 }
             }
             if (released) {
-                retired |= publish_change(record.node);
-                retire(record);
+                publish_change(record.node);
+                defer_free(record);
+                retired = true;
             } else {
+                detach(&record, &RecordRange::files_next, &RecordRange::files_link);
                 uncharge(*record.files);
                 record.files = &replacement;
+                prepend(&record, replacement.record_ranges,
+                        &RecordRange::files_next, &RecordRange::files_link);
                 charge(replacement);
             }
         }

@@ -136,7 +136,12 @@ close-on-exec descriptor, releases that process's locks on the inode. Fork
 does not inherit locks. Independently shared CLONE_FILES tables release locks
 associated with that table when a slot closes. Descriptors retained across exec
 preserve their locks. Exit releases the process's locks regardless of table
-sharing. The registry is bounded to 2,048 ranges and 128 simultaneous waiters.
+sharing. Ranges and contended-inode wait channels allocate on demand. Each
+descriptor table tracks its own ranges for exec and exit, and waiting requests
+keep their records on the calling task's stack. Deadlock checks follow a bounded
+chain of selected blockers, as Linux does. A range split prepares spare
+records before committing the edit.
+[Linux POSIX record locks](https://github.com/torvalds/linux/blob/v6.12/fs/locks.c)
 Range lookup follows the inode's own range list. Only contended inodes occupy
 a wait channel. Updates publish a per-inode sequence before notifying waiters
 outside descriptor and registry locks. A shared owner graph still detects

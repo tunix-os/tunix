@@ -14,7 +14,9 @@ struct RecordOwner {
 
 long record_lock(Files&, int, File&, RecordOwner, int command, tunix_flock&);
 /// Called under Files::lock before removing or replacing a descriptor.
+/// A true result requires record_notify() after unlocking.
 bool record_close(Files&, File*);
+/// Drain deferred range reclamation and wake pending inode waiters.
 /// Called after descriptor-table and enrollment locks have been dropped.
 void record_notify();
 void record_exit(Files&, RecordOwner);

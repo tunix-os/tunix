@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -74,6 +75,84 @@ static void test_deadlock(int first, int second)
     CHECK(!close(ready[0]));
 }
 
+static void test_range_growth(int fd)
+{
+    enum { ranges = 2304 };
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = 1};
+    for (unsigned i = 0; i < ranges; ++i) {
+        lock.l_start = 64 + 2 * i;
+        CHECK(!fcntl(fd, F_SETLK, &lock));
+    }
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(!fcntl(fd, F_GETLK, &lock) && lock.l_type == F_WRLCK &&
+              lock.l_start == 64 + 2 * (ranges - 1) && lock.l_pid == getppid());
+        _exit(0);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && status == 0);
+    lock.l_type = F_UNLCK;
+    lock.l_start = 0;
+    lock.l_len = 0;
+    CHECK(!fcntl(fd, F_SETLK, &lock));
+}
+
+struct wait_case {
+    int fd, ready;
+};
+
+static void *wait_on_inode(void *opaque)
+{
+    struct wait_case *item = opaque;
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    CHECK(write(item->ready, "r", 1) == 1);
+    CHECK(!fcntl(item->fd, F_SETLKW, &lock));
+    return NULL;
+}
+
+static void test_wait_growth(void)
+{
+    enum { channels = 144 };
+    struct wait_case items[channels];
+    int event[2];
+    CHECK(!pipe(event));
+    for (unsigned i = 0; i < channels; ++i) {
+        char path[64];
+        snprintf(path, sizeof(path), "/home/record-wait-%u", i);
+        const int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        CHECK(fd >= 0 && !unlink(path));
+        struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+        CHECK(!fcntl(fd, F_SETLK, &lock));
+        items[i] = (struct wait_case){fd, event[1]};
+    }
+
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(!close(event[0]));
+        pthread_t workers[channels];
+        for (unsigned i = 0; i < channels; ++i)
+            CHECK(!pthread_create(&workers[i], NULL, wait_on_inode, &items[i]));
+        for (unsigned i = 0; i < channels; ++i)
+            CHECK(!pthread_join(workers[i], NULL));
+        _exit(0);
+    }
+
+    CHECK(!close(event[1]));
+    for (unsigned i = 0; i < channels; ++i) {
+        char marker;
+        CHECK(read(event[0], &marker, 1) == 1 && marker == 'r');
+    }
+    // Keep each inode contended until the last announced wait enters the kernel.
+    usleep(200000);
+    for (unsigned i = 0; i < channels; ++i)
+        CHECK(!close(items[i].fd));
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && status == 0);
+    CHECK(!close(event[0]));
+}
+
 void record_locks(void)
 {
     const char *path = "/home/record-lock", *alias = "/home/record-alias";
@@ -126,6 +205,8 @@ void record_locks(void)
     CHECK(second >= 0);
     test_deadlock(fd, second);
     CHECK(!close(second) && !unlink("/home/record-second"));
+    test_range_growth(fd);
+    test_wait_growth();
     CHECK(!close(fd));
     CHECK(!close(event[0]));
     CHECK(!unlink(alias) && !unlink(path));
