@@ -2648,9 +2648,9 @@ $(BUILD_DIR)/tests/network_tcp_autotune_test: tests/network_tcp_autotune_test.cp
 test: test-network-work-schedule
 test-network-work-schedule: $(BUILD_DIR)/tests/network_work_schedule_test
 	$<
-$(BUILD_DIR)/tests/network_work_schedule_test: tests/network_work_schedule_test.cpp userspace/services/network/runtime/work_schedule.hpp userspace/services/network/configuration/tuning_file.hpp
+$(BUILD_DIR)/tests/network_work_schedule_test: tests/network_work_schedule_test.cpp userspace/services/network/runtime/work_schedule.hpp userspace/services/network/configuration/tuning_file.hpp include/tunix/sysctl.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
 .PHONY: test-network-tuning-tool
 test: test-network-tuning-tool

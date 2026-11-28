@@ -2,6 +2,7 @@
 #include "userspace/tools/sysctl.cpp"
 #include <assert.h>
 #include <fcntl.h>
+#include <string>
 
 namespace {
 unsigned opens, writes, requests;
@@ -20,11 +21,17 @@ extern "C" int tunix_network_management(int fd, tunix_net_message* m) {
     assert(fd == retained && m->operation == TU_NET_TUNING);
     ++requests;
     auto& r = m->tuning;
-    if (strcmp(r.name, "net.a") && strcmp(r.name, "net.b")) { errno = ENOENT; return -1; }
+    const bool scale = !strncmp(r.name, "net.scale", 9);
+    if (!scale && strcmp(r.name, "net.a") && strcmp(r.name, "net.b")) {
+        errno = ENOENT;
+        return -1;
+    }
     if (r.operation == TU_SYSCTL_WRITE) {
         assert(m->generation == generation);
         if (fail_second && writes == 1) { errno = EIO; return -1; }
         assert(r.value >= 1 && r.value <= 100);
+        if (scale)
+            assert(r.value == 80 - writes);
         ++writes; ++generation;
     }
     m->generation = generation;
@@ -47,6 +54,14 @@ int main() {
     exercise("net.a=10\nnet.unknown=20\n", false, 0);
     exercise("net.a=10\nnet.a=20\n", false, 0);
     exercise("net.a=10\ninvalid\n", false, 0);
+    std::string large = "#" + std::string(16 * 1024, 'x') + "\n";
+    for (unsigned i = 80; i; --i)
+        large += "net.scale" + std::to_string(i) + "=" + std::to_string(i) + "\n";
+    exercise(large.c_str(), true, 80);
+    const auto duplicate = large + "net.scale80=80\n";
+    exercise(duplicate.c_str(), false, 0);
+    large += "net.unknown=20";
+    exercise(large.c_str(), false, 0);
     fail_second = true;
     exercise("net.a=10\nnet.b=20\n", false, 1);
     unlink(path);

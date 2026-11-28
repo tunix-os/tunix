@@ -51,12 +51,10 @@ int load_network_file(const char* path) {
     using network::configuration::TuningFile;
     auto* file = fopen(path, "r");
     if (!file) { perror(path); return 1; }
-    char bytes[TuningFile::maximum_bytes + 1];
-    const auto length = fread(bytes, 1, sizeof(bytes), file);
-    const bool failed = ferror(file);
-    fclose(file);
     TuningFile parsed;
-    if (failed || !TuningFile::parse(bytes, length, parsed)) {
+    const bool valid = parsed.load(file);
+    fclose(file);
+    if (!valid) {
         fprintf(stderr, "sysctl: invalid network tuning file %s; no settings applied\n", path);
         return 1;
     }
@@ -71,17 +69,17 @@ int load_network_file(const char* path) {
         m.tuning.value = e.value;
     };
     bool okay = true;
-    for (unsigned i = 0; i < parsed.count; ++i) {
-        prepare(TU_SYSCTL_READ, parsed.entries[i]);
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        prepare(TU_SYSCTL_READ, parsed[i]);
         if (tunix_network_management(fd, &m) || !(m.tuning.flags & TU_SYSCTL_WRITABLE) ||
-            parsed.entries[i].value < m.tuning.minimum || parsed.entries[i].value > m.tuning.maximum) {
-            fprintf(stderr, "sysctl: preflight failed for %s; no settings applied\n", parsed.entries[i].name);
+            parsed[i].value < m.tuning.minimum || parsed[i].value > m.tuning.maximum) {
+            fprintf(stderr, "sysctl: preflight failed for %s; no settings applied\n", parsed[i].name);
             okay = false; break;
         }
     }
-    unsigned applied = 0;
-    while (okay && applied < parsed.count) {
-        const auto& e = parsed.entries[applied];
+    size_t applied = 0;
+    while (okay && applied < parsed.size()) {
+        const auto& e = parsed[applied];
         prepare(TU_SYSCTL_READ, e);
         if (tunix_network_management(fd, &m)) { okay = false; break; }
         const auto generation = m.generation;
@@ -91,10 +89,10 @@ int load_network_file(const char* path) {
     }
     close(fd);
     if (!okay) {
-        fprintf(stderr, "sysctl: network tuning stopped after %u acknowledged writes; inspect current values\n", applied);
+        fprintf(stderr, "sysctl: network tuning stopped after %zu acknowledged writes; inspect current values\n", applied);
         return 1;
     }
-    printf("sysctl: applied %u network settings from %s\n", applied, path);
+    printf("sysctl: applied %zu network settings from %s\n", applied, path);
     return 0;
 }
 

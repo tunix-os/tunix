@@ -159,6 +159,10 @@ sysctl -p /etc/network/network-srv.conf
 
 `sysctl -p [FILE]` loads network settings only; its default is
 `/etc/network/network-srv.conf`. Init applies that optional file before `ifup -a`.
+The loader reads one line at a time and grows the assignment list as needed.
+Setting names fit the native sysctl request. File and line sizes have no separate
+tuning-loader ceiling. The entire file and its provider metadata are checked
+before the first write, and writes follow file order.
 Example contents:
 
 ```text

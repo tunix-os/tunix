@@ -10,16 +10,25 @@ using network::runtime::WorkSettings;
 int main() {
     using network::configuration::TuningFile;
     TuningFile file;
+    auto load = [&](const char* content) {
+        auto* stream = tmpfile();
+        assert(stream);
+        assert(fputs(content, stream) >= 0);
+        rewind(stream);
+        const auto result = file.load(stream);
+        fclose(stream);
+        return result;
+    };
     const char good[] =
         "# owner policy\n net.work.cross_items = 17 # batches\nnet.worker_batch=4\n";
-    assert(TuningFile::parse(good, sizeof(good) - 1, file) && file.count == 2);
-    assert(!strcmp(file.entries[0].name, "net.work.cross_items") && file.entries[0].value == 17);
+    assert(load(good) && file.size() == 2);
+    assert(!strcmp(file[0].name, "net.work.cross_items") && file[0].value == 17);
     for (const char* bad : {"net.x=-1", "net.x=18446744073709551616", "net.x=1\nnet.x=2",
                             "net.x=", "vm.x=1", "net.x=1 2", "net.X=2", "net.x=1; ls"}) {
-        assert(!TuningFile::parse(bad, strlen(bad), file));
-        assert(file.count == 2 && file.entries[0].value == 17);
+        assert(!load(bad));
+        assert(file.size() == 2 && file[0].value == 17);
     }
-    assert(TuningFile::parse(nullptr, 0, file) && file.count == 0);
+    assert(load("") && file.size() == 0);
     WorkSettings settings;
     for (unsigned k = 0; k < WorkSettings::count; ++k) {
         const auto& d = WorkSettings::descriptions[k];
