@@ -3,27 +3,33 @@
 #include <kernel/clock.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/object_index.hpp>
 #include <tunix/stream_service.h>
 #include "../proc/user_internal.hpp"
 #include <new>
 
 namespace kernel::stream_service {
 namespace {
-constexpr unsigned capacity = 16;
-
-struct Slot {
+/** One caller-owned copied request. Publication in the FIFO/index keeps
+ * the stack record live until a reply or incarnation retirement completes.
+ */
+struct Request {
+    ObjectNode index;
+    thread::WaitQueue completion;
     tunix_stream_message message{};
-    bool used = false, fetched = false, complete = false;
+    Request *previous = nullptr, *next = nullptr, *queue_next = nullptr;
+    uint64_t incarnation = 0;
+    bool fetched = false, done = false;
 };
 
-Slot slots[capacity];
+ObjectIndex requests;
+Request *active = nullptr, *first = nullptr, *last = nullptr;
 SpinLock lock;
 thread::Mutex authority;
 thread::WaitQueue events, completions;
 ipc::PollSource poll;
 user::Process* owner = nullptr; // Cleared by role revocation before process destruction.
 uint64_t incarnation = 0, next_id = 1, last_owner = 0;
-unsigned cursor = 0;
 bool connected = false, readable = false, writable = false, kicked = false, copying = false;
 
 uint64_t generation(const vfs::File& file) {
@@ -37,74 +43,82 @@ void notify() {
     poll.notify();
 }
 
-void disconnect_locked() {
+Request* disconnect_locked() {
     bindings.disconnected();
     connected = readable = writable = false;
     owner = nullptr;
-    for (auto& slot : slots) {
-        if (!slot.used)
-            continue;
-        slot.message.result = -TU_EIO;
-        slot.complete = true;
+    first = last = nullptr;
+    auto* retired = active;
+    active = nullptr;
+    return retired;
+}
+
+void finish(Request& request) {
+    if (!requests.remove(request.index))
+        debug::panic("stream", "lost copied request identity");
+    __atomic_store_n(&request.done, true, __ATOMIC_RELEASE);
+    request.completion.wake_one();
+}
+
+void retire_requests(Request* retired) {
+    for (auto* request = retired; request;) {
+        auto* next = request->next;
+        {
+            LockedIrq guard(lock);
+            request->message.result = -TU_EIO;
+            finish(*request);
+        }
+        request = next;
     }
+    notify();
 }
 
 bool completed(void* pointer) {
-    LockedIrq guard(lock);
-    return static_cast<Slot*>(pointer)->complete;
+    return __atomic_load_n(&static_cast<Request*>(pointer)->done, __ATOMIC_ACQUIRE);
 }
 
 long call(tunix_stream_message& message, uint64_t expected) {
-    Slot* slot = nullptr;
+    Request request;
     const auto deadline = clock::now() + 5000000000ull;
-    for (;;) {
-        {
-            LockedIrq guard(lock);
-            if (!connected || expected != incarnation)
-                return -TU_EIO;
-            if (!next_id)
-                return -TU_EOVERFLOW;
-            for (auto& candidate : slots)
-                if (!candidate.used) {
-                    slot = &candidate;
-                    break;
-                }
-            if (slot) {
-                slot->message = message;
-                slot->message.id = next_id++;
-                slot->used = true;
-                break;
-            }
-        }
-        const auto space = [](void*) {
-            LockedIrq guard(lock);
-            if (!connected)
-                return true;
-            for (auto& slot : slots)
-                if (!slot.used)
-                    return true;
-            return false;
-        };
-        if (completions.wait(space, nullptr, deadline) != thread::WaitResult::ready)
-            return -TU_EAGAIN; // No request published, hence no effects.
-    }
-    events.wake_one();
-    // The broker owns all bytes; no user or caller-stack pointers outlive this wait.
-    const auto waited = completions.wait(completed, slot, deadline);
-    long result;
     {
         LockedIrq guard(lock);
-        if (waited == thread::WaitResult::ready && slot->complete) {
-            message = slot->message;
-            result = message.result;
-        } else {
-            disconnect_locked(); // Unknown completion cannot be retried.
-            result = -TU_EIO;
-        }
-        *slot = {};
+        if (!connected || expected != incarnation)
+            return -TU_EIO;
+        if (!next_id)
+            return -TU_EOVERFLOW;
+        request.message = message;
+        request.message.id = next_id++;
+        request.incarnation = expected;
+        if (!requests.insert(request.index, request.message.id, &request))
+            debug::panic("stream", "duplicate copied request identity");
+
+        request.next = active;
+        if (active)
+            active->previous = &request;
+        active = &request;
+        if (last)
+            last->queue_next = &request;
+        else
+            first = &request;
+        last = &request;
     }
-    notify();
-    return result;
+    events.wake_one();
+    if (request.completion.wait(completed, &request, deadline) != thread::WaitResult::ready) {
+        Request* retired = nullptr;
+        {
+            LockedIrq guard(lock);
+            if (!request.done && connected && expected == incarnation)
+                retired = disconnect_locked(); // Unknown outcome closes the provider incarnation.
+        }
+        if (retired)
+            retire_requests(retired);
+        // Another thread may own retirement. The stack record must remain
+        // valid through its final wake regardless of which caller timed out.
+        request.completion.wait(completed, &request);
+    }
+    LockedIrq guard(lock);
+    message = request.message;
+    return message.result;
 }
 
 unsigned ready(vfs::File& file) {
@@ -333,13 +347,14 @@ long open(unsigned flags, int scope) {
 constinit service_binding::Pool bindings{backend};
 
 void retire(user::Process& process) {
+    Request* retired;
     {
         LockedIrq guard(lock);
         if (owner != &process)
             return;
-        disconnect_locked();
+        retired = disconnect_locked();
     }
-    notify();
+    retire_requests(retired);
 }
 
 long control(unsigned operation, uintptr_t address, uint64_t scope) {
@@ -384,17 +399,18 @@ long control(unsigned operation, uintptr_t address, uint64_t scope) {
             if (!connected || owner != &process)
                 return -TU_EIO;
             if (operation == TU_STREAM_REPLY) {
-                Slot* reply = nullptr;
-                for (auto& slot : slots)
-                    if (slot.used && slot.fetched && !slot.complete &&
-                        slot.message.id == message.id) {
-                        reply = &slot;
-                        break;
-                    }
-                if (!reply)
+                auto* node = requests.find(message.id);
+                auto* reply = node ? static_cast<Request*>(node->object) : nullptr;
+                if (!reply || !reply->fetched || reply->incarnation != incarnation)
                     return -TU_EINVAL;
+                if (reply->previous)
+                    reply->previous->next = reply->next;
+                else
+                    active = reply->next;
+                if (reply->next)
+                    reply->next->previous = reply->previous;
                 reply->message = message;
-                reply->complete = true;
+                finish(*reply);
             } else if (message.id)
                 return -TU_EINVAL;
             readable = message.readable;
@@ -405,34 +421,23 @@ long control(unsigned operation, uintptr_t address, uint64_t scope) {
     }
     const auto work = [](void*) {
         LockedIrq guard(lock);
-        if (!connected || kicked)
-            return true;
-        for (auto& slot : slots)
-            if (slot.used && !slot.fetched && !slot.complete)
-                return true;
-        return false;
+        return !connected || kicked || first;
     };
     events.wait(work, nullptr, clock::now() + 1000000ull, true);
-    bool found = false;
     {
         LockedIrq guard(lock);
         if (!connected || owner != &process)
             return -TU_EIO;
         kicked = false;
-        for (unsigned n = 0; n < capacity; ++n) {
-            const unsigned index = (cursor + n) % capacity;
-            auto& slot = slots[index];
-            if (!slot.used || slot.fetched || slot.complete)
-                continue;
-            message = slot.message;
-            slot.fetched = true;
-            cursor = (index + 1) % capacity;
-            found = true;
-            break;
-        }
+        if (!first)
+            return -TU_EAGAIN;
+        auto* request = first;
+        first = request->queue_next;
+        if (!first)
+            last = nullptr;
+        message = request->message;
+        request->fetched = true;
     }
-    if (!found)
-        return -TU_EAGAIN;
     if (!user::copy_to(*process.space, address, &message, sizeof(message))) {
         retire(process);
         return -TU_EFAULT;

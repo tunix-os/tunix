@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "buffer.hpp"
+#include "../owner_table.hpp"
 
 namespace {
 service::stream::Buffer bytes;
@@ -16,10 +17,14 @@ struct Client {
     const tunix_stream_request_page* request = nullptr;
     tunix_stream_response_page* response = nullptr;
     uint32_t sequence = 0;
-} clients[32];
+    Client *next = nullptr, *previous = nullptr, *hash_next = nullptr;
+};
+tunix::service::OwnerTable<Client, tunix::service::MemberIdentity<Client, &Client::identity>> clients;
 #if TUNIX_STREAM_TEST
 Client delayed;
 bool refused_detach = false;
+tunix_stream_message burst[TU_STREAM_TEST_BURST];
+unsigned burst_count = 0;
 #endif
 
 uint64_t now() {
@@ -71,7 +76,7 @@ bool publish(unsigned operation, tunix_stream_message& m) {
 bool direct() {
     bool progress = bytes.expire(now());
     for (auto& c : clients) {
-        if (!c.identity || !__atomic_load_n(&c.control->open, __ATOMIC_ACQUIRE))
+        if (!__atomic_load_n(&c.control->open, __ATOMIC_ACQUIRE))
             continue;
         const auto sequence = __atomic_load_n(&c.request->sequence, __ATOMIC_ACQUIRE);
         if (sequence == c.sequence)
@@ -139,6 +144,22 @@ extern "C" int main(int argc, char** argv) {
                 continue;
             return 4;
         }
+#if TUNIX_STREAM_TEST
+        // Hold each fetched request until the entire burst is outstanding.
+        // This distinguishes a growing broker from merely retrying fixed slots.
+        if (m.operation == TU_STREAM_WRITE && m.size == 1 && m.data[0] == TU_STREAM_TEST_BYTE) {
+            burst[burst_count++] = m;
+            if (burst_count == TU_STREAM_TEST_BURST) {
+                for (auto& request : burst) {
+                    handle(1, request);
+                    if (request.result != 1 || !publish(TU_STREAM_REPLY, request))
+                        return 14;
+                }
+                burst_count = 0;
+            }
+            continue;
+        }
+#endif
         if (m.operation == TU_STREAM_ATTACH) {
             m.result = -EINVAL;
             tunix_stream_attachment mapping{};
@@ -146,7 +167,7 @@ extern "C" int main(int argc, char** argv) {
                 memcpy(&mapping, m.data, sizeof(mapping));
                 const auto* control =
                     reinterpret_cast<const tunix_service_control_page*>(mapping.control);
-                if (control->identity == m.token) {
+                if (control && control->identity == m.token && !clients.find(m.token)) {
 #if TUNIX_STREAM_TEST
                     if (delayed.identity) {
                         // Deliberately retain a pointer after an unconfirmed
@@ -170,32 +191,31 @@ extern "C" int main(int argc, char** argv) {
                         write(1, evidence, sizeof(evidence) - 1);
                     }
 #endif
-                    m.result = -ENOSPC;
-                    for (auto& c : clients)
-                        if (!c.identity) {
-                            c = {
-                                m.token, control,
-                                reinterpret_cast<const tunix_stream_request_page*>(mapping.request),
-                                reinterpret_cast<tunix_stream_response_page*>(mapping.response), 0};
-                            m.result = 0;
-                            break;
-                        }
+                    if (auto* client = clients.create(m.token)) {
+                        client->control = control;
+                        client->request =
+                            reinterpret_cast<const tunix_stream_request_page*>(mapping.request);
+                        client->response =
+                            reinterpret_cast<tunix_stream_response_page*>(mapping.response);
+                        m.result = 0;
+                    } else {
+                        m.result = -EAGAIN;
+                    }
                 }
             }
         } else if (m.operation == TU_STREAM_DETACH) {
             bytes.detach(m.token);
             m.result = 0;
-            for (auto& c : clients)
-                if (c.identity == m.token) {
+            if (auto* client = clients.find(m.token)) {
 #if TUNIX_STREAM_TEST
-                    if (!refused_detach) {
-                        delayed = c;
-                        refused_detach = true;
-                        m.result = -EAGAIN;
-                    }
-#endif
-                    c = {};
+                if (!refused_detach) {
+                    delayed = *client;
+                    refused_detach = true;
+                    m.result = -EAGAIN;
                 }
+#endif
+                clients.remove(*client);
+            }
         } else
             handle(1, m); // Reserved identity of the serialized mediated reader.
         if (!publish(TU_STREAM_REPLY, m))

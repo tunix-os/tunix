@@ -1907,9 +1907,9 @@ $(BUILD_DIR)/tests/service_dispatch_test: tests/service_dispatch_test.cpp usersp
 
 .PHONY: test-service-stream test-service-stream-uefi test-service-stream-buffer
 test: test-service-stream-buffer
-$(BUILD_DIR)/tests/service_stream_test: tests/service_stream_test.cpp userspace/services/stream/buffer.hpp
+$(BUILD_DIR)/tests/service_stream_test: tests/service_stream_test.cpp userspace/services/stream/buffer.hpp include/tunix/stream_service.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Wall -Wextra -Werror "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Wall -Wextra -Werror -Iinclude "$<" -o "$@"
 test-service-stream-buffer: $(BUILD_DIR)/tests/service_stream_test
 	"$<"
 

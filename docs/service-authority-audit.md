@@ -69,9 +69,9 @@ enter dispatch or require the application TLS cache before initialization.
   There is one Files enrollment gate and one aggregate live-binding hint, not
   competing generic and terminal invalidation systems.
 - Renamed the VM mechanism shared with USB input. Its RAM-derived page budgets
-  cover live and permanently closed reservations. Providers
-  retain their own admission policy, including the stream fixture's 32 clients.
-  Exhaustion falls back before submission.
+  cover live and permanently closed reservations. The stream fixture grows
+  its client registry as bindings attach. Mapping and allocation exhaustion
+  falls back before submission.
 - Both generic and legacy terminal APIs select the same pool. Generic requests
   validate version, exact size, all reserved fields and operation-specific
   inputs. Interface IDs and identities alone grant no authority across processes.

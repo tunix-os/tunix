@@ -16,7 +16,11 @@ enum { TU_STREAM_BIND, TU_STREAM_NEXT, TU_STREAM_REPLY, TU_STREAM_OPEN, TU_STREA
 
 enum { TU_STREAM_READ = 1, TU_STREAM_ACK, TU_STREAM_WRITE, TU_STREAM_ATTACH, TU_STREAM_DETACH };
 
-enum { TU_STREAM_TRANSFER = 256 };
+enum { TU_STREAM_DEFAULT_BYTES = 16 * 4096, TU_STREAM_TRANSFER = 256 };
+
+#if TUNIX_STREAM_TEST
+enum { TU_STREAM_TEST_BURST = 48, TU_STREAM_TEST_BYTE = 0x9e };
+#endif
 
 /** Copied provider request/reply envelope; IDs and tokens must match the live operation. */
 struct tunix_stream_message {

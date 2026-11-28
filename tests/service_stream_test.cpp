@@ -5,7 +5,8 @@
 
 int main() {
     using service::stream::Buffer;
-    Buffer buffer;
+    constexpr unsigned limit = 4096;
+    Buffer buffer(limit);
     Buffer::Delivery a{}, b{};
     assert(!buffer.readable() && buffer.writable());
     assert(!buffer.begin(2, 1, 0, a));
@@ -19,7 +20,7 @@ int main() {
     assert(!buffer.ack(2, a.token, true));
     assert(buffer.ack(3, b.token, true) && !buffer.readable());
     uint8_t full[Buffer::transfer]{};
-    for (unsigned i = 0; i < Buffer::capacity / Buffer::transfer; ++i)
+    for (unsigned i = 0; i < limit / Buffer::transfer; ++i)
         assert(buffer.write(full, sizeof(full)) == sizeof(full));
     assert(!buffer.writable() && !buffer.write(text, 4));
     assert(buffer.begin(2, 256, 10, a));
@@ -37,5 +38,21 @@ int main() {
     assert(!buffer.readable());
     assert(buffer.write(text, 4) == 4 && buffer.begin(2, 4, 0, a));
     assert(!memcmp(a.data, text, 4)); // Wrapped ring preserves FIFO order.
+    Buffer growing;
+    uint8_t packet[Buffer::transfer];
+    for (unsigned chunk = 0; chunk < 200; ++chunk) {
+        memset(packet, chunk, sizeof(packet));
+        assert(growing.write(packet, sizeof(packet)) == sizeof(packet));
+        if (!chunk)
+            assert(growing.begin(7, sizeof(packet), 0, a));
+    }
+    assert(a.data[0] == 0 && growing.ack(7, a.token, true));
+    for (unsigned chunk = 1; chunk < 200; ++chunk) {
+        assert(growing.begin(7, sizeof(packet), 0, a) && a.size == sizeof(packet));
+        for (auto byte : a.data)
+            assert(byte == chunk);
+        assert(growing.ack(7, a.token, true));
+    }
+    assert(!growing.readable());
     puts("PASS: service stream leases, cancellation, abandonment, bounds and FIFO");
 }

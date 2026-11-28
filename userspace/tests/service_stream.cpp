@@ -139,10 +139,10 @@ void crash_during_write(service::Supervisor& provider, int fd,
 
 void limits_and_threads(int fd) {
     uint8_t block[256]{};
-    for (unsigned i = 0; i < 16; ++i)
+    for (unsigned i = 0; i < TU_STREAM_DEFAULT_BYTES / sizeof(block); ++i)
         check(write(fd, block, sizeof(block)) == 256, "fill buffer");
     check(write(fd, block, 1) == -1 && errno == EAGAIN, "full nonblocking buffer");
-    for (unsigned i = 0; i < 16; ++i)
+    for (unsigned i = 0; i < TU_STREAM_DEFAULT_BYTES / sizeof(block); ++i)
         check(read(fd, block, sizeof(block)) == 256, "drain buffer");
     check(!fcntl(fd, F_SETFL, 0), "blocking thread mode");
     BlockingRead state{fd};
@@ -156,26 +156,47 @@ void limits_and_threads(int fd) {
     check(!fcntl(fd, F_SETFL, O_NONBLOCK), "restore thread flags");
 }
 
-void capacity_fallback(int fd) {
+#if TUNIX_STREAM_TEST
+void* burst_writer(void* pointer) {
+    const uint8_t byte = TU_STREAM_TEST_BYTE;
+    const auto fd = intptr_t(pointer);
+    check(tunix_syscall6(TU_WRITE, fd, uintptr_t(&byte), 1, 0, 0, 0) == 1,
+          "copied request published while provider holds replies");
+    return nullptr;
+}
+
+void broker_growth(int fd) {
+    pthread_t workers[TU_STREAM_TEST_BURST];
+    for (auto& worker : workers)
+        check(!pthread_create(&worker, nullptr, burst_writer,
+                              reinterpret_cast<void*>(intptr_t(fd))),
+              "start copied broker pressure writer");
+    for (auto worker : workers)
+        check(!pthread_join(worker, nullptr), "collect copied broker pressure writer");
+    uint8_t bytes[TU_STREAM_TEST_BURST];
+    check(read(fd, bytes, sizeof(bytes)) == sizeof(bytes), "drain copied request burst");
+    for (auto byte : bytes)
+        check(byte == TU_STREAM_TEST_BYTE, "copied request data");
+    puts("service-stream: 48 simultaneously fetched copied requests passed");
+}
+#endif
+
+void binding_growth(int fd) {
     const auto child = fork();
     if (!child) {
-        bool exhausted = false;
-        int held[48];
-        for (unsigned i = 0; i < 48; ++i) {
+        int held[80];
+        for (auto& slot : held) {
             const int copy = dup(fd);
             check(copy >= 0, "capacity descriptor");
             tunix_service_binding request{
                 1, sizeof(tunix_service_binding), TU_INTERFACE_STREAM, 0, copy, 0, 0, 0, 0, 0};
-            if (tunix_service_binding_control(TU_BINDING_ENROLL, &request)) {
-                check(errno == ENOSPC, "provider capacity refusal");
-                exhausted = true;
-            }
+            check(!tunix_service_binding_control(TU_BINDING_ENROLL, &request),
+                  "enroll beyond the old stream registry size");
             char byte;
             check(write(copy, "b", 1) == 1 && read(copy, &byte, 1) == 1 && byte == 'b',
-                  "capacity exhaustion preserves mediated I/O");
-            held[i] = copy;
+                  "grown stream registry retains direct I/O");
+            slot = copy;
         }
-        check(exhausted, "stream provider admission ceiling exercised");
         for (auto copy : held)
             close(copy);
         _exit(0);
@@ -263,7 +284,11 @@ extern "C" void service_stream_tests() {
         _exit(0);
     }
     collect(confined);
-    capacity_fallback(fd);
+    binding_growth(fd);
+    puts("service-stream: 80 active client bindings passed");
+#if TUNIX_STREAM_TEST
+    broker_growth(fd);
+#endif
     const int copy = dup(fd);
     check(copy >= 0 && !tunix_fd_rights_limit(copy, TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT),
           "descriptor attenuation");

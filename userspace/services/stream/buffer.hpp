@@ -1,6 +1,10 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tunix/stream_service.h>
 
 namespace service::stream {
 // A single-worker bounded byte stream. Delivery is two-phase: until ACK, the
@@ -8,7 +12,7 @@ namespace service::stream {
 // is consumed; cancellation preserves it only after the owner confirms failure.
 class Buffer {
 public:
-    static constexpr unsigned capacity = 4096, transfer = 256;
+    static constexpr unsigned transfer = TU_STREAM_TRANSFER;
 
     struct Delivery {
         uint64_t token = 0;
@@ -17,13 +21,43 @@ public:
     };
 
 private:
-    uint8_t bytes_[capacity]{};
-    unsigned head_ = 0, used_ = 0, leased_ = 0;
+    unsigned limit_;
+    unsigned capacity_ = 0, head_ = 0, used_ = 0, leased_ = 0;
+    uint8_t* bytes_ = nullptr;
     uint64_t owner_ = 0, token_ = 0, next_ = 1, deadline_ = 0;
+
+    void copy_prefix(uint8_t* output, unsigned size) const {
+        if (!size)
+            return;
+        const unsigned contiguous = capacity_ - head_;
+        const unsigned first = size < contiguous ? size : contiguous;
+        memcpy(output, bytes_ + head_, first);
+        if (size > first)
+            memcpy(output + first, bytes_, size - first);
+    }
+
+    bool reserve(unsigned size) {
+        if (size <= capacity_)
+            return true;
+        auto capacity = capacity_ ? uint64_t(capacity_) * 2 : 4096;
+        if (capacity < size)
+            capacity = size;
+        if (capacity > limit_)
+            capacity = limit_;
+        auto* backing = static_cast<uint8_t*>(malloc(size_t(capacity)));
+        if (!backing)
+            return false;
+        copy_prefix(backing, used_);
+        free(bytes_);
+        bytes_ = backing;
+        capacity_ = capacity;
+        head_ = 0;
+        return true;
+    }
 
     void finish(bool consume) {
         if (consume) {
-            head_ = (head_ + leased_) % capacity;
+            head_ = (uint64_t(head_) + leased_) % capacity_;
             used_ -= leased_;
         }
         owner_ = token_ = deadline_ = 0;
@@ -31,21 +65,34 @@ private:
     }
 
 public:
+    explicit Buffer(unsigned limit = TU_STREAM_DEFAULT_BYTES) : limit_(limit) {}
+    Buffer(const Buffer&) = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    ~Buffer() { free(bytes_); }
+
     bool readable() const {
         return used_ && !owner_ && next_;
     }
 
     bool writable() const {
-        return used_ < capacity;
+        return used_ < limit_;
     }
 
-    unsigned write(const uint8_t* bytes, unsigned size) {
+    long write(const uint8_t* bytes, unsigned size) {
         if (size > transfer)
             return 0;
-        if (size > capacity - used_)
-            size = capacity - used_;
-        for (unsigned i = 0; i < size; ++i)
-            bytes_[(head_ + used_ + i) % capacity] = bytes[i];
+        if (size > limit_ - used_)
+            size = limit_ - used_;
+        if (!size)
+            return 0;
+        if (!reserve(used_ + size))
+            return -ENOMEM;
+        const unsigned tail = (uint64_t(head_) + used_) % capacity_;
+        const unsigned contiguous = capacity_ - tail;
+        const unsigned first = size < contiguous ? size : contiguous;
+        memcpy(bytes_ + tail, bytes, first);
+        if (size > first)
+            memcpy(bytes_, bytes + first, size - first);
         used_ += size;
         return size;
     }
@@ -59,8 +106,7 @@ public:
         deadline_ = now > UINT64_MAX - 5000000000ull ? UINT64_MAX : now + 5000000000ull;
         out.token = token_;
         out.size = leased_;
-        for (unsigned i = 0; i < leased_; ++i)
-            out.data[i] = bytes_[(head_ + i) % capacity];
+        copy_prefix(out.data, leased_);
         return true;
     }
 
