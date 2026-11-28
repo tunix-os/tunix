@@ -130,6 +130,9 @@ failure as well as successful growth, including removal while DMA is outstanding
   the received extent. Live RA entries use the separate 64-per-kind, per-link
   admission policy. [dhcpcd's DHCPv6 client](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp6.c)
   [systemd-networkd RA admission](https://github.com/systemd/systemd/blob/v257/src/network/networkd-ndisc.c)
+- x86 extended-state images follow the enabled CPUID component sizes and
+  alignment. The canonical initial image retains the architectural prefix.
+  [Linux XSAVE layout discovery](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/xstate.c)
 - USB HID sizes report buffers from the validated descriptor under Linux's
   16 KiB report limit. The signed input service uses a negotiated capacity
   for reads and variable-sized copied output tickets. xHCI allocates DMA

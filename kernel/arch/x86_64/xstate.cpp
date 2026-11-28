@@ -10,7 +10,7 @@ uint32_t x86_xstate_mode = 0; // 0=FXSAVE64, 1=XSAVE64, 2=XSAVEOPT64, 3=XSAVEC64
 uint32_t x86_xstate_bytes = 512;
 uint64_t x86_xstate_mask = 3;
 uint32_t x86_fsgsbase = 0;
-alignas(64) uint8_t x86_initial_xstate[kernel::x86::xstate::maximum_bytes];
+alignas(64) uint8_t x86_initial_xstate[kernel::x86::xstate::initial_bytes];
 }
 
 namespace kernel::x86::xstate {
@@ -84,7 +84,7 @@ size_t component_bytes(unsigned i) {
 void initialize_image(void* image) {
     auto* p = static_cast<volatile uint8_t*>(image);
     for (size_t i = 0; i < bytes(); ++i)
-        p[i] = x86_initial_xstate[i];
+        p[i] = i < initial_bytes ? x86_initial_xstate[i] : 0;
 }
 
 // The BSP chooses one backend and image layout for the whole kernel. APs
@@ -152,8 +152,8 @@ void initialize_local() {
                      : "c"(0), "a"(uint32_t(mask())), "d"(uint32_t(mask() >> 32))
                      : "memory");
         auto size = cpuid(0xd).b;
-        if (size < 576 || size > maximum_bytes)
-            debug::panic("xstate", "unsupported XSAVE area size");
+        if (size < initial_bytes)
+            debug::panic("xstate", "invalid XSAVE area size");
 
         // CPUID component offsets describe the standard layout. XSAVEC packs
         // the enabled components in order with each advertised alignment.

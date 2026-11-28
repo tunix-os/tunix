@@ -49,7 +49,7 @@ struct CpuState {
     Mailbox mailbox;
     TlbRequest shootdown;
     alignas(64) x86::CpuBitmap senders;
-    uintptr_t boot_stack = 0;
+    uintptr_t boot_stack = 0, boot_stack_bottom = 0;
     thread::Thread* worker = nullptr;
     uint32_t worker_steps = 0;
     bool worker_ok = false;
@@ -148,7 +148,8 @@ void mark_startup(const char* stage) {
 // is ready. The BSP then admits this CPU to placement and shootdown masks.
 extern "C" [[noreturn]] void secondary_main(x86::CpuLocal* cpu) {
     mark_startup("CPU-local state/IDT");
-    x86::initialize_secondary_interrupts(*cpu, state(cpu->id.value).boot_stack);
+    const auto& local = state(cpu->id.value);
+    x86::initialize_secondary_interrupts(*cpu, local.boot_stack_bottom, local.boot_stack);
     mark_startup("PCID");
     x86::initialize_pcid();
     mark_startup("local APIC");
@@ -206,7 +207,8 @@ bool initialize() {
         const auto stack = memory::allocate_pages(4, true);
         if (!stack.base)
             return false;
-        state(expected).boot_stack = reinterpret_cast<uintptr_t>(stack.base) + stack.count * 4096;
+        state(expected).boot_stack_bottom = uintptr_t(stack.base);
+        state(expected).boot_stack = state(expected).boot_stack_bottom + stack.count * 4096;
         if (TUNIX_SELF_TESTS) {
             state(expected).worker = thread::create(worker, nullptr, {expected});
             if (!state(expected).worker)

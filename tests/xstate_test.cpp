@@ -38,6 +38,10 @@ int main() {
     assert(valid_layout(3, 576, c));
     assert(valid_layout(7, 832, c));
     assert(valid_layout(0xe7, 2688, c));
+    c[7].offset = 8192;
+    assert(valid_layout(0xe7, 9216, c));
+    assert(!valid_layout(0xe7, 9217, c));
+    c[7].offset = 1664;
     assert(!valid_layout(0xe3, 2688, c));
     assert(!valid_layout(0x27, 2688, c));
     assert(!valid_layout(0xe7, 2687, c));
@@ -72,5 +76,5 @@ int main() {
     assert(!valid_layout(0x2e7, 2440, c));
     c[7].bytes = UINT32_MAX;
     assert(compact_layout(0xe7, c) == 0);
-    std::puts("PASS: xstate feature dependencies, AVX-512 selection and bounded standard layouts");
+    std::puts("PASS: xstate feature dependencies, AVX-512 selection and discovered layouts");
 }

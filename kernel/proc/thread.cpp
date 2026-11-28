@@ -33,7 +33,6 @@ namespace {
 // are shared with remote enqueue/steal operations under the queue protocol.
 struct Scheduler {
     x86::xstate::Context idle;
-    alignas(64) uint8_t idle_image[x86::xstate::maximum_bytes]{};
     uintptr_t idle_top = 0;
     memory::PageAllocation idle_shadow;
     Thread* current = nullptr;
@@ -870,6 +869,11 @@ void prepare_cpu_shadows(x86::CpuLocal& cet_cpu) {
     auto& s = scheduler_for(cet_cpu.id.value);
     if (s.idle_shadow.base)
         return;
+    // Prepare AP idle backing on the BSP before SIPI. AP startup cannot
+    // allocate a virtual mapping that needs acknowledgement from the BSP.
+    s.idle.image = memory::allocate(x86::xstate::bytes(), 64);
+    if (!s.idle.image)
+        debug::panic("xstate", "idle state allocation failed");
     for (unsigned i = 0; i < 5; ++i) {
         auto allocation = memory::allocate_pages(i == 0 ? 8 : 4, true);
         if (!allocation.base)
@@ -894,13 +898,12 @@ void initialize_local() {
     x86::current_cpu().handlers[apic::call_vector] = reschedule_interrupt;
     auto& s = scheduler();
     s.idle_top = x86::current_cpu().tss.rsp[0];
-    s.idle.image = s.idle_image;
     s.idle.cr3 = memory::kernel_root();
     auto& cet_cpu = x86::current_cpu();
     if (!s.idle_shadow.base)
         prepare_cpu_shadows(cet_cpu);
     x86::wrmsr(0x6a8, uintptr_t(cet_cpu.interrupt_ssp));
-    x86::xstate::initialize_image(s.idle_image);
+    x86::xstate::initialize_image(s.idle.image);
     const auto& cpu = x86::current_cpu();
     const auto& caps = cpu.capabilities;
 #if TUNIX_SCHED_SHARED
@@ -922,6 +925,14 @@ void initialize_local() {
 Thread* current() {
     x86::IrqGuard guard;
     return scheduler().current;
+}
+
+uintptr_t stack_base_for(uintptr_t address) {
+    const auto* t = scheduler().current;
+    if (!t)
+        return 0;
+    const auto base = uintptr_t(t->allocation.base);
+    return address >= base && address - base < t->allocation.count * 4096 ? base : 0;
 }
 
 Id id(const Thread& t) {

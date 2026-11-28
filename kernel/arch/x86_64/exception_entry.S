@@ -148,6 +148,10 @@ interrupt_common:
     mov 128(%rbp), %rcx          /* normalized vector */
     cmpb $0, (%rax,%rcx)
     je .Lgeneral_handler
+    and $-16, %rsp
+    mov %rbp, %rdi
+    call x86_xstate_irq_check
+    mov %rbp, %rsp
     mov x86_xstate_bytes(%rip), %eax
     sub %rax, %rsp
     and $-64, %rsp

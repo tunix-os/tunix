@@ -6,6 +6,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/xstate.hpp>
 #include <kernel/preempt.hpp>
+#include <kernel/smp.hpp>
 #include "../proc/user_internal.hpp"
 
 namespace kernel::random {
@@ -18,6 +19,8 @@ bool published = false;
 bool has_seed = false, has_random = false;
 unsigned seed_bytes = 0, event_number = 0;
 crypto::Stream accelerated = nullptr;
+uint8_t* state_images = nullptr;
+size_t state_stride = 0;
 
 bool hardware_word(bool seed, uint64_t& value) {
     for (unsigned attempt = 0; attempt < 32; ++attempt) {
@@ -84,14 +87,19 @@ void generate(const crypto::FortunaOutput& ticket, uint8_t* output, size_t count
         crypto::chacha_scalar(ticket.key, ticket.counter, output, count);
         return;
     }
-    alignas(64) uint8_t state[x86::xstate::maximum_bytes]{};
-    {
-        preempt::Guard guard;
-        x86_xstate_save_full(state);
-        accelerated(ticket.key, ticket.counter, output, count);
-        x86_xstate_restore(state);
+    // Borrow this CPU's slot until the original state has been restored and
+    // wiped. Interrupt callers use scalar code, including nested interrupts.
+    preempt::Guard guard;
+    const auto& cpu = x86::current_cpu();
+    if (cpu.interrupt_depth) {
+        crypto::chacha_scalar(ticket.key, ticket.counter, output, count);
+        return;
     }
-    crypto::wipe(state, sizeof(state));
+    auto* state = state_images + state_stride * cpu.id.value;
+    x86_xstate_save_full(state);
+    accelerated(ticket.key, ticket.counter, output, count);
+    x86_xstate_restore(state);
+    crypto::wipe(state, state_stride);
 }
 
 long device_read(vfs::File& file, vfs::Transfer& transfer, size_t count) {
@@ -146,6 +154,17 @@ bool initialize() {
         accelerated = crypto::chacha_avx2;
     if (x86::xstate::userspace_features() & TU_CPU_AVX512)
         accelerated = crypto::chacha_avx512;
+    if (accelerated) {
+        state_stride = (x86::xstate::bytes() + 63) & ~size_t(63);
+        const auto cpus = smp::online_count();
+        if (cpus <= SIZE_MAX / state_stride) {
+            state_images = static_cast<uint8_t*>(memory::allocate(state_stride * cpus, 64));
+            if (state_images)
+                crypto::wipe(state_images, state_stride * cpus);
+        }
+        if (!state_images)
+            accelerated = nullptr;
+    }
     collect();
     auto* worker = thread::create(collector, nullptr, x86::current_cpu().id);
     if (!worker)

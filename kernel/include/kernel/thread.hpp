@@ -118,7 +118,10 @@ bool multitasking_self_test();
 #if TUNIX_SELF_TESTS
 void diagnose_scheduler();
 #endif
-Thread* current();           // Borrowed, current thread only. Null on the boot/idle stack.
+Thread* current();
+/// Base of the current task stack containing this frame, or zero.
+/// With interrupts masked, return the current task's stack base if it covers address.
+uintptr_t stack_base_for(uintptr_t address);
 bool interruption_pending(); // Current-thread signal/termination flag; false without a thread.
 Id id(const Thread& thread);
 process::Process& owner(const Thread& thread);

@@ -70,10 +70,12 @@ unconditional boot guarantee.
 
 Ordinary kernel and IRQ code remains GPR-only. Explicit AVX2/AVX-512 ChaCha
 routines require admitted common CPU/xstate capabilities. A bounded scope saves
-full extended state, disables preemption, generates into resident kernel storage
-and restores state before releasing preemption. It never allocates, waits or
-accesses user pointers. General-register IRQ handlers do not use SIMD; explicitly
-SIMD-enabled handlers preserve the interrupted state through normal IRQ policy.
+full extended state in a per-CPU slot sized during initialization, disables
+preemption, generates into resident kernel storage, and restores and wipes the
+slot before releasing preemption. It never allocates, waits or accesses user
+pointers. Calls in interrupt context or without allocated slots use scalar code.
+Explicitly SIMD-enabled handlers preserve the interrupted state through normal
+IRQ policy.
 Requests below 2048 bytes use scalar code; larger chunks use AVX2 or optional
 AVX-512. A pinned 9950X host comparison including XSAVEC/XRSTOR and buffer
 erasure informed this threshold; it is not an Intel hardware qualification. These are conservative implementation thresholds,

@@ -286,7 +286,8 @@ callees must obey the general-register-only contract. Handlers that explicitly
 need SIMD register with `HandlerState::simd`; entry then saves the full enabled
 state in a private aligned stack image, restores a clean handler environment,
 and restores interrupted state before IRET. Nested explicit SIMD handlers have
-separate images. New handlers default to the general-register path.
+separate images. Entry checks the remaining stack space before reserving each
+spill. New handlers default to the general-register path.
 
 All thread switches eagerly save/restore FP/SIMD state regardless of the IRQ
 entry path. IRQ-return preemption leaves the interrupted frame on its thread
@@ -306,7 +307,10 @@ available, all dependent AVX-512 components when enumerated, and PKRU (component
 MPX, AMX, and supervisor XSAVE state are excluded. User and kernel SSPs have explicit
 context-switch ownership. CET policy is
 immutable per CPU, avoiding redundant policy MSR writes on switches. FXSAVE diagnostics preserve PKRU
-separately at offset 512 in a 576-byte image. Images are limited to 4096 bytes.
+separately at offset 512 in a 576-byte image. Thread, idle, and signal images
+follow the admitted CPUID layout. The canonical reset image contains only the
+legacy region and XSAVE header. XRSTOR initializes the extended components
+whose state bits are clear. [Linux FPU state initialization](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/core.c)
 `FORCE_FXSAVE`, `FORCE_XSAVE`, and `FORCE_XSAVEC` are mutually exclusive diagnostics;
 forcing an unavailable backend fails explicitly. The hardware admission gate
 still applies to diagnostic builds.

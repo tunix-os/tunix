@@ -14,17 +14,14 @@ namespace {
 // Offsets are consumed by xstate_test.S and checked below. Images and
 // register seeds stay alive until every created worker is finished and reaped.
 struct Probe {
-    void* initial;
-    void* expected;
-    void* observed;
+    uint8_t* initial;
+    uint8_t* expected;
+    uint8_t* observed;
     uint64_t* peer;
     uint64_t* own;
     uint64_t features;
     uint64_t fs, gs;
     uint64_t mmx;
-    alignas(64) uint8_t seed[x86::xstate::maximum_bytes];
-    alignas(64) uint8_t before[x86::xstate::maximum_bytes];
-    alignas(64) uint8_t after[x86::xstate::maximum_bytes];
     uint64_t counters[2]{};
     uint32_t cpu, slot;
     bool ok;
@@ -32,6 +29,10 @@ struct Probe {
 
 static_assert(offsetof(Probe, features) == 40 && offsetof(Probe, mmx) == 64);
 OwnedArray<Probe> probes;
+struct alignas(64) ImageBlock {
+    uint8_t bytes[64];
+};
+OwnedArray<ImageBlock> images;
 OwnedArray<Thread*> workers;
 OwnedArray<x86::CpuBitmap> destinations;
 extern "C" bool x86_simd_probe(Probe*);
@@ -57,10 +58,10 @@ void fill(uint8_t* p, size_t bytes, uint64_t seed) {
 
 bool equal(const Probe& p, size_t offset, size_t bytes) {
     for (size_t i = 0; i < bytes; ++i)
-        if (p.before[offset + i] != p.after[offset + i]) {
+        if (p.expected[offset + i] != p.observed[offset + i]) {
             KLOG(error, "xstate", "CPU=%u thread=%u mode=%u mismatch byte=%u expected=%x got=%x",
                  uint64_t(p.cpu), uint64_t(p.slot), p.mmx, uint64_t(offset + i),
-                 uint64_t(p.before[offset + i]), uint64_t(p.after[offset + i]));
+                 uint64_t(p.expected[offset + i]), uint64_t(p.observed[offset + i]));
             return false;
         }
     return true;
@@ -128,8 +129,10 @@ void run(void* pointer) {
 
 bool extended_state_self_test(bool migrate) {
     const auto cpus = smp::online_count();
+    const auto blocks = (x86::xstate::bytes() + 63) / 64;
     if (!probes.allocate(size_t(cpus) * 2) || !workers.allocate(size_t(cpus) * 2) ||
-        !destinations.allocate(cpus))
+        !destinations.allocate(cpus) || cpus > SIZE_MAX / 6 / blocks ||
+        !images.allocate(size_t(cpus) * 6 * blocks))
         return false;
     for (unsigned cpu = 0; cpu < cpus; ++cpu) {
         if (!destinations[cpu].configure(cpus))
@@ -163,22 +166,23 @@ bool extended_state_self_test(bool migrate) {
             auto& p = probes[slot];
             p.cpu = cpu;
             p.slot = slot;
-            p.initial = p.seed;
-            p.expected = p.before;
-            p.observed = p.after;
+            const auto first = size_t(slot) * 3 * blocks;
+            p.initial = reinterpret_cast<uint8_t*>(&images[first]);
+            p.expected = reinterpret_cast<uint8_t*>(&images[first + blocks]);
+            p.observed = reinterpret_cast<uint8_t*>(&images[first + blocks * 2]);
             p.features = x86::xstate::mask() | (x86::xstate::avx2() ? (1ull << 32) : 0) |
                          (migrate ? (1ull << 33) : 0);
             p.fs = 0x100000 + slot * 4096;
             p.gs = 0x200000 + slot * 4096;
-            x86::xstate::initialize_image(p.seed);
-            store16(p.seed, 0x37f | ((local + 1) << 10));
-            store32(p.seed + 24, 0x1f80 | ((local + 1) << 13));
-            fill(p.seed + 160, 256, slot * 128 + 1);
+            x86::xstate::initialize_image(p.initial);
+            store16(p.initial, 0x37f | ((local + 1) << 10));
+            store32(p.initial + 24, 0x1f80 | ((local + 1) << 13));
+            fill(p.initial + 160, 256, slot * 128 + 1);
             if (x86::xstate::bytes() > 512)
-                p.seed[512] = x86::xstate::mask();
+                p.initial[512] = x86::xstate::mask();
             for (unsigned i = 2; i < 8; ++i)
                 if (x86::xstate::mask() & (1ull << i))
-                    fill(p.seed + x86::xstate::component_offset(i), x86::xstate::component_bytes(i),
+                    fill(p.initial + x86::xstate::component_offset(i), x86::xstate::component_bytes(i),
                          slot * 128 + i * 32);
             workers[slot] = create(run, &p, {cpu});
             if (!workers[slot]) {
@@ -248,6 +252,7 @@ bool extended_state_self_test(bool migrate) {
     destinations.reset();
     workers.reset();
     probes.reset();
+    images.reset();
     return true;
 }
 }

@@ -178,6 +178,7 @@ bootstrap_stack_top:
 .balign 4096
 .global stack_guard
 stack_guard: .skip 4096
+.global stack_bottom
 stack_bottom: .skip 16384
 .global stack_top
 stack_top:

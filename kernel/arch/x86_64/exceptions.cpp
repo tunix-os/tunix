@@ -6,9 +6,11 @@
 #include <kernel/debug.hpp>
 #include <kernel/userspace.hpp>
 #include <kernel/process.hpp>
+#include <kernel/thread.hpp>
+#include <kernel/xstate.hpp>
 #include <stddef.h>
 
-extern "C" char stack_top[];
+extern "C" char stack_bottom[], stack_top[];
 extern "C" void (*interrupt_entries[256])();
 extern "C" bool x86_interrupt_roundtrip_test();
 extern "C" void x86_ist_roundtrip_test();
@@ -130,8 +132,11 @@ void initialize_interrupts() {
     asm volatile("cli" : : : "memory");
     // BIOS legacy PIC compatibility only. No IRQ is routed or enabled yet.
     asm volatile("outb %0, $0x21; outb %0, $0xa1" : : "a"(uint8_t(0xff)) : "memory");
-    initialize_descriptors(bootstrap_cpu(), reinterpret_cast<uintptr_t>(stack_top));
-    initialize_cpu_local(bootstrap_cpu());
+    auto& cpu = bootstrap_cpu();
+    cpu.boot_stack_bottom = uintptr_t(stack_bottom);
+    cpu.boot_stack_top = uintptr_t(stack_top);
+    initialize_descriptors(cpu, cpu.boot_stack_top);
+    initialize_cpu_local(cpu);
     for (unsigned i = 0; i < 256; ++i) {
         const auto address = reinterpret_cast<uintptr_t>(interrupt_entries[i]);
         const uint8_t ist = i == 8 ? 1 : i == 2 ? 2 : i == 18 ? 3 : 0;
@@ -144,11 +149,27 @@ void initialize_interrupts() {
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
 }
 
-void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack) {
-    initialize_descriptors(cpu, stack);
+void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t bottom, uintptr_t top) {
+    cpu.boot_stack_bottom = bottom;
+    cpu.boot_stack_top = top;
+    initialize_descriptors(cpu, top);
     initialize_cpu_local(cpu);
     const Idtr descriptor{sizeof(idt) - 1, reinterpret_cast<uintptr_t>(idt)};
     asm volatile("lidt %0" : : "m"(descriptor) : "memory");
+}
+
+// SIMD handlers run on the interrupted kernel stack. Verify the private
+// spill fits, including alignment and room to enter the handler, before
+// extending RSP. Architectural exception vectors cannot opt in.
+extern "C" void x86_xstate_irq_check(const InterruptFrame* frame) {
+    const auto address = uintptr_t(frame);
+    const auto& cpu = current_cpu();
+    const auto bottom = address >= cpu.boot_stack_bottom && address < cpu.boot_stack_top
+                            ? cpu.boot_stack_bottom
+                            : thread::stack_base_for(address);
+    constexpr size_t dispatch_room = 4096;
+    if (!bottom || address - bottom < xstate::bytes() + 63 + dispatch_room)
+        debug::panic("xstate", "insufficient interrupt stack for SIMD spill");
 }
 
 bool set_interrupt_handler(uint8_t vector, InterruptHandler handler, HandlerState state) {

@@ -77,6 +77,8 @@ struct alignas(4096) CpuLocal {
     uint64_t interrupt_ssp[8]{};     // GS:80, hardware IST-indexed shadow pointers.
     uint8_t entry_padding[4096 - 144]{};
     user::Space* user_space = nullptr; // IF-clear root-switch ownership handshake.
+    uintptr_t boot_stack_bottom = 0;
+    uintptr_t boot_stack_top = 0;
     CpuId id{};
     ApicId apic_id{};
     unsigned interrupt_depth = 0;
@@ -138,7 +140,7 @@ bool prepare_cpu_locals(unsigned secondary_count);
 uintptr_t cpu_directory(size_t& bytes); // Boot-long, page-exclusive KPTI lookup by TSC_AUX.
 CpuLocal& cpu_at(CpuId id);
 void initialize_cpu_local(CpuLocal& cpu); // IF clear, after GDT load.
-void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t stack);
+void initialize_secondary_interrupts(CpuLocal& cpu, uintptr_t bottom, uintptr_t top);
 
 inline CpuLocal& current_cpu() {
     CpuLocal* cpu;

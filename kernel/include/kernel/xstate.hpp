@@ -5,7 +5,9 @@
 namespace kernel::x86::xstate {
 uint64_t userspace_features(); // Intersection across admitted CPUs; published before userspace.
 
-constexpr size_t maximum_bytes = 4096; // x87/SSE/AVX/AVX-512 and PKRU; no AMX/MPX.
+// Architectural FXSAVE region and XSAVE header. Disabled or initial
+// extended components need no backing in the canonical reset image.
+constexpr size_t initial_bytes = 512 + 64;
 constexpr unsigned component_count = 10;
 
 // Offsets are shared with context_switch.S. The context owns a saved stack
@@ -54,14 +56,17 @@ struct Component {
 // XSAVEC stores selected components consecutively after the 576-byte
 // legacy/header prefix. Honor each component's CPUID alignment requirement.
 constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[component_count]) {
-    uint32_t end = 576;
+    uint32_t end = initial_bytes;
     for (unsigned i = 2; i < component_count; ++i) {
         if (!(mask & (1ull << i)))
             continue;
         auto& c = components[i];
-        if (c.align64)
+        if (c.align64) {
+            if (end > UINT32_MAX - 63)
+                return 0;
             end = (end + 63) & ~63u;
-        if (!c.bytes || c.supervisor || c.bytes > maximum_bytes - end)
+        }
+        if (!c.bytes || c.supervisor || c.bytes > UINT32_MAX - end)
             return 0;
         c.offset = end;
         end += c.bytes;
@@ -73,11 +78,11 @@ constexpr uint32_t compact_layout(uint64_t mask, Component (&components)[compone
 // dependencies before any instruction reads or writes the state image.
 constexpr bool valid_layout(uint64_t mask, uint32_t bytes,
                             const Component (&components)[component_count]) {
-    if ((mask & 3) != 3 || (mask & ~0x2e7ull) || bytes < 576 || bytes > maximum_bytes)
+    if ((mask & 3) != 3 || (mask & ~0x2e7ull) || bytes < initial_bytes)
         return false;
     if ((mask & 0xe0) && (mask & 0xe7) != 0xe7)
         return false;
-    uint32_t end = 576;
+    uint32_t end = initial_bytes;
     for (unsigned i = 2; i < component_count; ++i) {
         if (!(mask & (1ull << i)))
             continue;
@@ -87,7 +92,7 @@ constexpr bool valid_layout(uint64_t mask, uint32_t bytes,
             return false;
         end = c.offset + c.bytes;
     }
-    return true;
+    return end == bytes;
 }
 
 // PKRU is thread state even before public protection-key allocation exists.
