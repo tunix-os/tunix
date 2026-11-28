@@ -261,7 +261,7 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
     if (b->server && backend_.group_lane) {
         unsigned lane = 0;
         const auto lanes = backend_.group_lane(*file, lane);
-        okay = lanes && lanes <= 16 && lane < lanes && prepare_group(*b, lanes, lane);
+        okay = lane < lanes && prepare_group(*b, lanes, lane);
     } else if (b->server) {
 #if TUNIX_SELF_TESTS
         b->physical = test_no_backing_ ? 0 : memory::pages.allocate(3);

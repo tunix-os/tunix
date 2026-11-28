@@ -75,13 +75,19 @@ class Pool {
     static constexpr unsigned control_stride = 64,
                               control_pages = group_members * control_stride / 4096;
 
+    struct GroupLane {
+        ObjectNode index;
+        uint64_t physical = 0;
+        uintptr_t client_address[2]{}, server_address[2]{};
+    };
+
     struct Group {
         ObjectNode admitting;
-        user::Process* process = nullptr;
         user::Space *client = nullptr, *server = nullptr; // Members retain these pins.
-        uint64_t incarnation = 0, physical = 0;
+        uint64_t physical = 0;
         unsigned lanes = 0, members = 0, issued = 0;
-        uintptr_t client_address[3]{}, server_address[3]{};
+        uintptr_t client_control = 0, server_control = 0;
+        ObjectIndex used_lanes;
         bool exposed = false, uncertain = false, accepts = false;
     };
 
@@ -143,6 +149,10 @@ class Pool {
     void drop(Binding&);
     void drop_window(Binding&, Binding::Window&, bool detached, bool transmit);
     bool prepare_group(Binding&, unsigned lanes, unsigned lane);
+    static bool map_group_region(Group&, uint64_t physical, unsigned pages, unsigned writer,
+                                 uintptr_t& client, uintptr_t& server);
+    static void retire_group_region(Group&, uintptr_t client, uintptr_t server, bool exposed);
+    static GroupLane* prepare_group_lane(Group&, unsigned);
     void drop_group(Binding&, bool detached);
     void stop_group_admission(Group&);
     void destroy_group(Group&);

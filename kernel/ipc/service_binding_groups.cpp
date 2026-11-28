@@ -19,41 +19,16 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
             return false;
         selected = new (storage) Group{};
         auto& g = *selected;
-        g.process = b.process;
         g.client = b.client;
         g.server = b.server;
-        g.incarnation = b.incarnation;
         g.lanes = lanes;
 #if TUNIX_SELF_TESTS
-        g.physical = test_no_backing_ ? 0 : memory::pages.allocate(control_pages + 2 * lanes);
+        g.physical = test_no_backing_ ? 0 : memory::pages.allocate(control_pages);
 #else
-        g.physical = memory::pages.allocate(control_pages + 2 * lanes);
+        g.physical = memory::pages.allocate(control_pages);
 #endif
-        bool okay = g.physical != 0;
-        if (okay) {
-            auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + g.physical);
-            for (unsigned i = 0; i < (control_pages + 2 * lanes) * 4096; ++i)
-                bytes[i] = 0;
-            const unsigned counts[]{control_pages, lanes, lanes};
-            unsigned offset = 0;
-            for (unsigned i = 0; i < 3 && okay; ++i) {
-                const auto physical = g.physical + offset * 4096;
-                g.client_address[i] =
-                    user::reserve_service_mapping(*g.client, physical, counts[i] * 4096, &g);
-                g.server_address[i] =
-                    user::reserve_service_mapping(*g.server, physical, counts[i] * 4096, &g);
-                okay = g.client_address[i] && g.server_address[i] &&
-                       user::prepare_service_mapping_close(*g.client, g.client_address[i], &g) &&
-                       user::prepare_service_mapping_close(*g.server, g.server_address[i], &g) &&
-                       user::activate_service_mapping(*g.client, g.client_address[i], &g,
-                                                      user::read |
-                                                          (i == 1 ? unsigned(user::write) : 0u)) &&
-                       user::activate_service_mapping(*g.server, g.server_address[i], &g,
-                                                      user::read |
-                                                          (i == 2 ? unsigned(user::write) : 0u));
-                offset += counts[i];
-            }
-        }
+        const bool okay = g.physical &&
+            map_group_region(g, g.physical, control_pages, 0, g.client_control, g.server_control);
         if (!okay) {
             destroy_group(g); // Nothing was exposed; prepared regions can disappear.
             return false;
@@ -63,6 +38,12 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
         g.accepts = true;
     }
     auto& g = *selected;
+    auto* lane_maps = prepare_group_lane(g, lane);
+    if (!lane_maps) {
+        if (!g.members)
+            destroy_group(g);
+        return false;
+    }
     const unsigned control_offset = g.issued++ * control_stride;
     if (g.issued == group_members)
         stop_group_admission(g);
@@ -70,13 +51,12 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
     b.group = &g;
     b.lane = lane;
     b.physical = g.physical + control_offset;
-    b.completion = reinterpret_cast<uint32_t*>(memory::direct_base + g.physical +
-                                               (control_pages + lanes + lane) * 4096);
-    b.client_address[0] = g.client_address[0] + control_offset;
-    b.server_address[0] = g.server_address[0] + control_offset;
-    for (unsigned i = 1; i < 3; ++i) {
-        b.client_address[i] = g.client_address[i] + lane * 4096;
-        b.server_address[i] = g.server_address[i] + lane * 4096;
+    b.completion = reinterpret_cast<uint32_t*>(memory::direct_base + lane_maps->physical + 4096);
+    b.client_address[0] = g.client_control + control_offset;
+    b.server_address[0] = g.server_control + control_offset;
+    for (unsigned i = 0; i < 2; ++i) {
+        b.client_address[i + 1] = lane_maps->client_address[i];
+        b.server_address[i + 1] = lane_maps->server_address[i];
     }
     return true;
 }
@@ -99,26 +79,74 @@ void Pool::stop_group_admission(Group& g) {
     }
 }
 
+bool Pool::map_group_region(Group& g, uint64_t physical, unsigned pages, unsigned writer,
+                            uintptr_t& client, uintptr_t& server) {
+    const auto bytes = size_t(pages) * 4096;
+    __builtin_memset(reinterpret_cast<void*>(memory::direct_base + physical), 0, bytes);
+    client = user::reserve_service_mapping(*g.client, physical, bytes, &g);
+    server = user::reserve_service_mapping(*g.server, physical, bytes, &g);
+    return client && server && user::prepare_service_mapping_close(*g.client, client, &g) &&
+           user::prepare_service_mapping_close(*g.server, server, &g) &&
+           user::activate_service_mapping(*g.client, client, &g,
+                                          user::read | (writer == 1 ? unsigned(user::write) : 0u)) &&
+           user::activate_service_mapping(*g.server, server, &g,
+                                          user::read | (writer == 2 ? unsigned(user::write) : 0u));
+}
+
+void Pool::retire_group_region(Group& g, uintptr_t client, uintptr_t server, bool exposed) {
+    if (server) {
+        const bool okay = exposed && g.uncertain ? user::close_service_mapping(*g.server, server, &g)
+                                                 : user::revoke_service_mapping(*g.server, server, &g);
+        if (!okay)
+            debug::panic("service-binding", "lost group server mapping");
+    }
+    if (client) {
+        const bool okay = exposed && g.exposed ? user::close_service_mapping(*g.client, client, &g)
+                                               : user::revoke_service_mapping(*g.client, client, &g);
+        if (!okay)
+            debug::panic("service-binding", "lost group client mapping");
+    }
+}
+
+Pool::GroupLane* Pool::prepare_group_lane(Group& g, unsigned number) {
+    if (auto* node = g.used_lanes.find(number))
+        return static_cast<GroupLane*>(node->object);
+    auto* storage = memory::allocate(sizeof(GroupLane), alignof(GroupLane));
+    if (!storage)
+        return nullptr;
+    auto* lane = new (storage) GroupLane{};
+    lane->physical = memory::pages.allocate(2);
+    if (lane->physical &&
+        map_group_region(g, lane->physical, 1, 1, lane->client_address[0], lane->server_address[0]) &&
+        map_group_region(g, lane->physical + 4096, 1, 2, lane->client_address[1], lane->server_address[1])) {
+        g.used_lanes.insert(lane->index, number, lane);
+        return lane;
+    }
+    // A sibling lane can be serving live calls. This candidate was never
+    // published, so roll back only its freshly prepared addresses.
+    for (unsigned i = 0; i < 2; ++i)
+        retire_group_region(g, lane->client_address[i], lane->server_address[i], false);
+    if (lane->physical)
+        memory::pages.release(lane->physical, 2);
+    lane->~GroupLane();
+    memory::deallocate(lane);
+    return nullptr;
+}
+
 void Pool::destroy_group(Group& g) {
     stop_group_admission(g);
-    for (unsigned i = 0; i < 3; ++i) {
-        if (g.server_address[i]) {
-            const bool okay =
-                g.uncertain ? user::close_service_mapping(*g.server, g.server_address[i], &g)
-                            : user::revoke_service_mapping(*g.server, g.server_address[i], &g);
-            if (!okay)
-                debug::panic("service-binding", "lost group server mapping");
-        }
-        if (g.client_address[i]) {
-            const bool okay =
-                g.exposed ? user::close_service_mapping(*g.client, g.client_address[i], &g)
-                          : user::revoke_service_mapping(*g.client, g.client_address[i], &g);
-            if (!okay)
-                debug::panic("service-binding", "lost group client mapping");
-        }
+    while (auto* node = g.used_lanes.lower_bound(0)) {
+        auto* lane = static_cast<GroupLane*>(node->object);
+        g.used_lanes.remove(*node);
+        for (unsigned i = 0; i < 2; ++i)
+            retire_group_region(g, lane->client_address[i], lane->server_address[i], true);
+        memory::pages.release(lane->physical, 2);
+        lane->~GroupLane();
+        memory::deallocate(lane);
     }
+    retire_group_region(g, g.client_control, g.server_control, true);
     if (g.physical)
-        memory::pages.release(g.physical, control_pages + 2 * g.lanes);
+        memory::pages.release(g.physical, control_pages);
     g.~Group();
     memory::deallocate(&g);
 }
