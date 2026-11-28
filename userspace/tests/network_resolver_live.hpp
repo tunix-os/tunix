@@ -12,6 +12,7 @@ static int network_resolver_live() {
     const auto saved = policy.resolver;
     policy.resolver.operation = 1;
     policy.resolver.count = 1;
+    policy.resolver.waiters = 96;
     memset(policy.resolver.servers, 0, sizeof(policy.resolver.servers));
     policy.resolver.servers[0] = {0x7f000001, 5353, 0, 1, 1};
     check(tunix_network_management(reader, &policy) == -1 && errno == EPERM,
@@ -22,7 +23,7 @@ static int network_resolver_live() {
         int fd;
         int tcp = -1;
         unsigned udp_queries{}, tcp_queries{}, crossed_search{};
-        bool stop{};
+        bool stop{}, hold{};
     } responder{socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)};
 
     check(responder.fd >= 0, "DNS responder socket");
@@ -46,6 +47,11 @@ static int network_resolver_live() {
                       pollfd ready[2]{{s.fd, POLLIN, 0}, {s.tcp, POLLIN, 0}};
                       if (poll(ready, 2, 100) <= 0)
                           continue;
+                      if (__atomic_load_n(&s.hold, __ATOMIC_ACQUIRE)) {
+                          const timespec pause{0, 1000000};
+                          nanosleep(&pause, nullptr);
+                          continue;
+                      }
                       uint8_t packet[4096];
                       sockaddr_in peer{};
                       socklen_t size = sizeof(peer);
@@ -281,6 +287,25 @@ static int network_resolver_live() {
               "DNS retained descriptors read and retire independently");
     }
     puts("network DNS handles: 144 live descriptors on one owner passed");
+    auto burst = q;
+    check(tunix::dns::encode("burst.example", burst.name, burst.name_bytes),
+          "DNS simultaneous waiter name");
+    __atomic_store_n(&responder.hold, true, __ATOMIC_RELEASE);
+    int coalesced[80];
+    for (auto& descriptor : coalesced) {
+        descriptor = tunix_resolve_start(&burst);
+        check(descriptor >= 0, "DNS simultaneous waiter admission");
+    }
+    __atomic_store_n(&responder.hold, false, __ATOMIC_RELEASE);
+    for (const auto descriptor : coalesced) {
+        pollfd event{descriptor, POLLIN, 0};
+        check(poll(&event, 1, 10000) == 1 && (event.revents & POLLIN) &&
+                  read(descriptor, &result, sizeof(result)) == sizeof(result) &&
+                  result.status == TU_RESOLVE_SUCCESS && result.addresses_count == 1 &&
+                  !close(descriptor),
+              "DNS active waiters complete beyond former coalescing limit");
+    }
+    puts("network DNS waiters: 80 simultaneous coalesced lookups passed");
     auto domain_rule = [&](unsigned index, const char* name, uint64_t mask, bool search) {
         auto& d = policy.resolver.domains[index];
         d = {};

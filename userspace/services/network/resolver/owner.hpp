@@ -62,11 +62,12 @@ struct Lookup {
 template <class Backend, unsigned Jobs = 8, unsigned Waiters = 32, unsigned Sets = 16,
           unsigned Wires = 4>
 class Owner {
-    static_assert(Jobs && Jobs <= 1024 && Sets && !(Sets & (Sets - 1)) && Sets <= 1024);
+    static_assert(Jobs && Sets && !(Sets & (Sets - 1)) && Sets <= 1024);
     using Registry = Pending<Jobs, Waiters>;
 
     struct Job {
-        bool active{}, final{}, followup{}, stop_requested{};
+        bool final{}, followup{}, stop_requested{};
+        Job *next{}, *previous{}, *hash_next{};
         uint64_t group{}, wire{}, deadline{};
         Lookup lookup;
         Transaction transaction;
@@ -74,7 +75,8 @@ class Owner {
         Selection selected;
         ContinuationStatus step = ContinuationStatus::invalid;
         Answer result;
-    } jobs_[Jobs];
+    };
+    socket::SocketTable<Job, &Job::group> jobs_;
 
     Backend& backend_;
     SocketTransport<Backend> transport_;
@@ -83,7 +85,8 @@ class Owner {
     Cache cache_;
     AnswerWorkspace workspace_;
     uint64_t now_{};
-    unsigned cursor_{};
+    Job *oldest_{}, *cursor_{};
+    unsigned active_jobs_{};
     bool stopped_{};
 
 public:
@@ -115,11 +118,13 @@ private:
         return true;
     }
 
-    Job* group(uint64_t id) {
-        for (auto& j : jobs_)
-            if (j.active && j.group == id)
-                return &j;
-        return nullptr;
+    void retire(Job& job) {
+        if (cursor_ == &job)
+            cursor_ = job.previous;
+        if (oldest_ == &job)
+            oldest_ = job.previous;
+        --active_jobs_;
+        jobs_.remove(job);
     }
 
     void finish(Job& j, Resolution result, const Answer* answer = nullptr) {
@@ -201,8 +206,7 @@ private:
         if (j.final) {
             if (!pending_.wire_retired(j.group))
                 backend_.fatal();
-            j.active = false;
-            j.wire = 0;
+            retire(j);
         }
     }
 
@@ -219,6 +223,11 @@ public:
 
     Owner(const Owner&) = delete;
     Owner& operator=(const Owner&) = delete;
+
+    ~Owner() {
+        while (auto* j = jobs_.first())
+            jobs_.remove(*j);
+    }
 
     /** Work limits apply next turn; pending/cache policies use their own
      * documented admission/shrink boundaries. No live job policy is overwritten.
@@ -269,7 +278,7 @@ public:
         if (!lookup.valid() || !clock(now))
             return {Admission::invalid, 0};
         for (const auto& j : jobs_)
-            if (j.active && j.lookup.key == lookup.key && !j.lookup.same_policy(lookup))
+            if (j.lookup.key == lookup.key && !j.lookup.same_policy(lookup))
                 return {Admission::invalid, 0}; // Same epoch cannot describe conflicting snapshots.
         const auto admitted = pending_.join(lookup.key, waiter, now);
         if (admitted.status == Admission::joined) {
@@ -279,31 +288,28 @@ public:
         if (admitted.status != Admission::created)
             return admitted;
         ++statistics_.admitted;
-        Job* slot = nullptr;
-        for (auto& j : jobs_)
-            if (!j.active) {
-                slot = &j;
-                break;
-            }
-        if (!slot)
-            backend_.fatal(); // Each live producer owns one of the bounded pending groups.
+        auto* slot = jobs_.create(admitted.group);
+        if (!slot) {
+            if (!pending_.finish(admitted.group, Resolution::capacity, nullptr, now_) ||
+                !pending_.wire_retired(admitted.group))
+                backend_.fatal();
+            ++statistics_.completed;
+            return admitted;
+        }
+        ++active_jobs_;
+        if (!oldest_)
+            oldest_ = slot;
         auto& j = *slot;
-        j.group = admitted.group;
-        j.final = j.followup = j.stop_requested = false;
         j.lookup = lookup;
         if (cache_.get(lookup.key.view, lookup.key.name, lookup.key.type, now, j.result) &&
             fits(j.result, lookup.selection)) {
             ++statistics_.cached;
             finish(j, Resolution::answer, &j.result);
-            if (!pending_.wire_retired(j.group))
-                backend_.fatal(); // No transport producer existed for this completion.
+            settle(j);
             return admitted;
         }
-        j.active = true;
         j.deadline = lookup.retry.timeout_ns >= UINT64_MAX - now ? UINT64_MAX - 1
                                                                  : now + lookup.retry.timeout_ns;
-        j.path.~Continuation();
-        new (&j.path) Continuation;
         if (!j.path.begin(lookup.key.name, lookup.key.type, now, lookup.selection.aliases) ||
             !begin_wire(j)) {
             finish(j, Resolution::capacity);
@@ -344,7 +350,7 @@ public:
             }
 
             void stop(uint64_t id) {
-                auto* j = owner.group(id);
+                auto* j = owner.jobs_.find(id);
                 if (!j)
                     owner.backend_.fatal();
                 j->stop_requested = true; // Never cancel recursively from Pending::poll.
@@ -353,11 +359,10 @@ public:
 
         const auto pending = pending_.poll(now, delivery);
         Progress progress{0, 0, pending.replied, pending.stops, false};
-        for (unsigned n = 0; n < work_.jobs; ++n) {
-            auto& j = jobs_[cursor_];
-            cursor_ = (cursor_ + 1) % Jobs;
-            if (!j.active)
-                continue;
+        const auto visit = active_jobs_;
+        for (unsigned n = 0; n < work_.jobs && n < visit && oldest_; ++n) {
+            auto& j = *(cursor_ ? cursor_ : oldest_);
+            cursor_ = j.previous;
             ++progress.jobs;
             Io io{*this, j};
             if (j.stop_requested || !pending_.wanted(j.group, now_))
@@ -373,7 +378,7 @@ public:
             ++progress.events;
             Job* found = nullptr;
             for (auto& j : jobs_)
-                if (j.active && j.wire == event.attempt.request) {
+                if (j.wire == event.attempt.request) {
                     found = &j;
                     break;
                 }
@@ -403,8 +408,7 @@ public:
         stopped_ = true;
         pending_.shutdown(now);
         for (auto& j : jobs_)
-            if (j.active)
-                j.stop_requested = true;
+            j.stop_requested = true;
     }
 
     /** Earliest protocol/waiter deadline, zero for local work, UINT64_MAX when idle. */
@@ -413,14 +417,13 @@ public:
         const auto wire = transport_.next_deadline();
         if (wire < next)
             next = wire;
-        for (const auto& j : jobs_)
-            if (j.active) {
-                if (j.stop_requested || !pending_.wanted(j.group, now_))
-                    return 0;
-                const auto due = j.transaction.next_deadline();
-                if (due < next)
-                    next = due;
-            }
+        for (const auto& j : jobs_) {
+            if (j.stop_requested || !pending_.wanted(j.group, now_))
+                return 0;
+            const auto due = j.transaction.next_deadline();
+            if (due < next)
+                next = due;
+        }
         return next;
     }
 };

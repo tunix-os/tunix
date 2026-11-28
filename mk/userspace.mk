@@ -519,7 +519,7 @@ $(BUILD_DIR)/userspace/tests/network_dns_answer.o: tests/network_dns_answer_test
 
 $(BUILD_DIR)/userspace/tests/network_dns_pending.o: tests/network_dns_pending_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
-	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
+	$(CXX) $(USER_FLAGS) -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
 -include $(BUILD_DIR)/userspace/tests/network_dns_pending.d
 
 $(BUILD_DIR)/userspace/tests/network_dns_socket.o: tests/network_dns_socket_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(BUILD_DIR)/userspace/flags

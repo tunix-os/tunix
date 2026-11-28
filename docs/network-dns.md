@@ -229,8 +229,9 @@ drives the adapter without a separate resolver thread or self-RPC.
 
 `resolver::Owner` composes the native transport, transactions, answer workspace,
 alias continuation, result cache and pending registry on an existing logical
-socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Job,
-waiter and cache records are prepaid. Trusted `Lookup` snapshots carry the exact
+socket owner. It adds no thread, CPU affinity, global lock or self-RPC. Jobs
+and waiters allocate on admission and retire with their requests. Cache sets
+are prepaid. Trusted `Lookup` snapshots carry the exact
 resolver view/epoch, upstreams, retry and result-selection policy. Equal keys with
 conflicting live snapshots are rejected. Neither view numbers nor upstream
 addresses replace network-context admission. Group IDs are shard-local; routing
@@ -259,8 +260,8 @@ without compounding age across different waiters. Shutdown rejects new admission
 queues producer cancellation and drains existing completion/discard credits.
 Destroy the coordinator and socket engines only after `drained()`.
 
-The private default profile prepays eight groups with 32 waiters each and
-16 four-way cache sets (64 entries). Per turn it visits up to four job slots,
+The private default profile admits eight groups with 32 waiters each and
+prepays 16 four-way cache sets (64 entries). Per turn it visits up to four jobs,
 scans at most four attempts per transport poll and returns up to four wire events.
 It uses the pending registry's bounded scanning/
 completion/stop budgets. Persistent cursors rotate work; queued frames and ready
@@ -272,7 +273,8 @@ parameters without the whole-service route-configuration rendezvous.
 
 ## Pending lookups and cancellation
 
-`Pending<Groups, PerGroup>` is an owner-local, prepaid registry. Exact keys combine
+`Pending<Groups, PerGroup>` is an owner-local registry. It allocates group and
+waiter records on demand. The template sizes supply default policy. Exact keys combine
 canonical name/type, provider incarnation, resolver view/configuration generation
 and an execution-policy epoch. Matching requests share a producer while retaining
 independent client/request identities and deadlines. Client identity comes from
@@ -451,8 +453,9 @@ four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 64 cache entrie
 cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
 The header names units explicitly. Snapshot before editing; retry/selection limits
 use their existing validation. The address policy is per IP family, with zero
-selecting the DNS wire extent. Hard owner maxima are 8 groups, 32 waiters/group,
-8 jobs/turn and 4 wire events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
+selecting the DNS wire extent. Group and waiter admission limits are tunable
+independently of per-turn work. Maximum quanta are 8 jobs/turn and 4 wire
+events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
 TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
 jobs. Each descriptor supplies one pending-client identity and at most two

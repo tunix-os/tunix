@@ -183,8 +183,8 @@ public:
         RetryPolicy r{c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                       c.backpressure_ns, c.rounds,   c.udp_payload};
         SelectionPolicy s{c.aliases, c.addresses, c.targets};
-        if (c.count > 8 || c.reserved || !r.valid() || !s.valid() || c.groups > 8 ||
-            c.waiters > 32 || !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
+        if (c.count > 8 || c.reserved || !r.valid() || !s.valid() ||
+            !c.jobs_per_turn || c.jobs_per_turn > 8 || !c.events_per_turn ||
             c.events_per_turn > 4 || !c.scan_steps || c.scan_steps > 256 || !c.completions ||
             c.completions > 256 || !c.stops || c.stops > 8 || c.cache_entries > 64 ||
             !c.reclaim_steps || c.reclaim_steps > 8192 || c.positive_ttl > 0x7fffffffu ||

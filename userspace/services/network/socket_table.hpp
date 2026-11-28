@@ -63,7 +63,7 @@ public:
     Iterator begin() const { return {first_}; }
     Iterator end() const { return {nullptr}; }
 
-    Socket* find(uint64_t id) {
+    Socket* find(uint64_t id) const {
         if (!id || !bucket_count_)
             return nullptr;
         for (auto* socket = buckets_[bucket(id, bucket_count_)]; socket; socket = socket->hash_next)

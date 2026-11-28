@@ -7,17 +7,20 @@ using Resolver = network::resolver::Owner<Fixture, 4, 4, 4, 2>;
 constexpr uint64_t second = 1000000000ull;
 
 struct Clients {
+    // Keep the complete transcript of the largest fixture, including discards.
+    static constexpr unsigned capacity = 96;
+
     struct Completion {
         uint64_t client{}, request{};
         Resolution reason{};
         Answer value;
         bool discarded{};
-    } values[32];
+    } values[capacity];
 
     unsigned count{};
 
     void reply(uint64_t client, uint64_t request, Resolution reason, const Answer* answer) {
-        assert(count < 32);
+        assert(count < capacity);
         for (unsigned i = 0; i < count; ++i)
             assert(values[i].client != client || values[i].request != request);
         auto& value = values[count++];
@@ -366,6 +369,30 @@ void bounded_turns_and_pressure() {
     s.drain(1);
     assert(s.resolver->drained() && s.clients->count == 4 && s.f->releases == 4);
 }
+
+void owner_admission_growth() {
+    Setup s;
+    auto policy = Pending<4, 4>::Policy{};
+    policy.groups = 40;
+    policy.waiters = Clients::capacity;
+    assert(s.resolver->configure_pending(policy));
+    for (unsigned i = 0; i < 40; ++i) {
+        auto l = lookup();
+        l.key.view.view += i;
+        assert(s.resolver->admit(l, {i + 1, 1, UINT64_MAX}, 0).status == Admission::created);
+    }
+    for (unsigned i = 41; i <= Clients::capacity; ++i)
+        assert(s.resolver->admit(lookup(), {i, 1, UINT64_MAX}, 0).status == Admission::joined);
+    assert(s.resolver->groups() == 40 && s.resolver->waiters() == Clients::capacity);
+    for (unsigned i = 1; i <= Clients::capacity; ++i)
+        assert(s.resolver->detach(i) == 1);
+    s.resolver->shutdown(1);
+    s.drain(1);
+    assert(s.resolver->drained());
+    assert(s.clients->count == Clients::capacity);
+    for (unsigned i = 1; i <= Clients::capacity; ++i)
+        assert(s.clients->get(i).discarded);
+}
 }
 
 extern "C" int tunix_network_dns_owner_test() {
@@ -377,6 +404,7 @@ extern "C" int tunix_network_dns_owner_test() {
     alias_loop_and_tcp_fallback();
     negative_cache_and_disabled_cache();
     bounded_turns_and_pressure();
+    owner_admission_growth();
     puts("network DNS owner: native jobs, coalescing, cache, alias deadlines and lifecycle passed");
     return 0;
 }
