@@ -843,7 +843,10 @@ Threads includes internal pthread helpers; applications should leave headroom.
 `RLIMIT_NOFILE` constrains newly allocated descriptor numbers and supplies
 `sysconf(_SC_OPEN_MAX)`. Existing descriptors remain usable above a lowered
 limit. Each process applies its own limit even when sharing the descriptor
-table. The current table still caps descriptor numbers at 1023.
+table. The initial soft and hard limits are 1,024 and 4,096. A process can
+raise its soft limit up to its inherited hard limit without privilege. The
+sparse table grows on use under the configurable `fs.nr_open` ceiling.
+[Linux initial descriptor limits](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/fs.h#L33-L34).
 
 `RLIMIT_FSIZE` sets a byte ceiling for regular-file writes and file growth.
 Regular writes, vectored writes and AIO accept the prefix below the ceiling.

@@ -24,7 +24,8 @@ struct ResourceLimits {
     tunix_rlimit uid_bytes{UINT64_MAX, UINT64_MAX};
     tunix_rlimit sigpending{UINT64_MAX, UINT64_MAX};
     tunix_rlimit msgqueue{ipc::queue_limits::uid_bytes, ipc::queue_limits::uid_bytes};
-    tunix_rlimit nofile{TU_OPEN_MAX, TU_OPEN_MAX};
+    // Linux boot-time INR_OPEN_CUR/INR_OPEN_MAX. The sparse table grows on use.
+    tunix_rlimit nofile{TU_OPEN_MAX, 4096};
     tunix_rlimit memlock{8 * 1024 * 1024, 8 * 1024 * 1024}; ///< Locked virtual pages in bytes.
 };
 

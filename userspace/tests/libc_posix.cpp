@@ -668,7 +668,8 @@ void queued_signal_checks() {
 
 void descriptor_limit_checks() {
     rlimit original;
-    check(!getrlimit(RLIMIT_NOFILE, &original), "read descriptor ceiling");
+    check(!getrlimit(RLIMIT_NOFILE, &original) && original.rlim_cur == 1024 &&
+              original.rlim_max == 4096, "default soft and hard descriptor limits");
     const auto source = open("/dev/null", O_RDONLY);
     check(source >= 0, "descriptor limit source");
     const auto higher = fcntl(source, F_DUPFD, 80);
@@ -696,6 +697,14 @@ void descriptor_limit_checks() {
         inherited.rlim_cur = 0;
         check(!setrlimit(RLIMIT_NOFILE, &inherited) && dup(higher) == -1 && errno == EMFILE,
               "zero allocation budget");
+        inherited.rlim_cur = inherited.rlim_max;
+        check(!setuid(1234) && !setrlimit(RLIMIT_NOFILE, &inherited),
+              "unprivileged caller raises soft descriptor limit");
+        const auto large = fcntl(higher, F_DUPFD, 2048);
+        check(large == 2048 && !close(large), "descriptor table grows beyond default soft limit");
+        ++inherited.rlim_max;
+        check(setrlimit(RLIMIT_NOFILE, &inherited) == -1 && errno == EPERM,
+              "unprivileged caller cannot raise hard descriptor limit");
         _exit(0);
     }
     int status;
