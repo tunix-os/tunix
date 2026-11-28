@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -19,7 +20,11 @@ def main():
     parser.add_argument("--size-mb", type=int, default=128)
     parser.add_argument("--grub-dir", type=Path, default=Path("/usr/lib/grub/i386-pc"))
     parser.add_argument("--grub-mkimage", default="grub-mkimage")
+    parser.add_argument("--log-buf-len", help="kernel log storage in bytes, optionally with K/M/G suffix")
     args = parser.parse_args()
+    if args.log_buf_len and not re.fullmatch(r"[0-9]+[KkMmGg]?", args.log_buf_len):
+        parser.error("invalid log buffer size")
+    boot_args = f" log_buf_len={args.log_buf_len}" if args.log_buf_len else ""
 
     # Size the fixed-sector blocklist from the ELF bytes before invoking GRUB.
     # No filesystem metadata or host block-device operations are involved.
@@ -48,7 +53,7 @@ def main():
         # Keep its sector count synchronized with the emitted image bytes.
         # Override the optional RGB header preference after multiboot2 loads it.
         config.write_text(
-            f"multiboot2 (hd0){KERNEL_LBA}+{kernel_sectors}\nset gfxpayload=text\nboot\n",
+            f"multiboot2 (hd0){KERNEL_LBA}+{kernel_sectors}{boot_args}\nset gfxpayload=text\nboot\n",
             encoding="ascii",
         )
         core_path = work / "core.img"

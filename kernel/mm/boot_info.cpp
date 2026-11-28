@@ -150,10 +150,11 @@ bool BootInfo::parse(const void* data, size_t available) {
     return false;
 }
 
-bool BootInfo::root_source(char* output, size_t capacity) const {
-    if (!capacity || !output)
-        return false;
-    *output = 0;
+bool BootInfo::argument(const char* name, ByteView& value) const {
+    ByteView found;
+    size_t key_bytes = 0;
+    while (name[key_bytes])
+        ++key_bytes;
     bool seen = false;
     for (size_t offset = 8; offset < size_;) {
         const auto* tag = data_ + offset;
@@ -174,15 +175,33 @@ bool BootInfo::root_source(char* output, size_t capacity) const {
                 if (!tag[p++])
                     return false;
             }
-            if (p - start >= 5 && __builtin_memcmp(tag + start, "root=", 5) == 0) {
-                const size_t bytes = p - start - 5;
-                if (*output || !bytes || bytes >= capacity)
-                    return false;
-                __builtin_memcpy(output, tag + start + 5, bytes);
-                output[bytes] = 0;
-            }
+            if (p - start <= key_bytes || tag[start + key_bytes] != '=')
+                continue;
+            size_t match = 0;
+            while (match < key_bytes && tag[start + match] == uint8_t(name[match]))
+                ++match;
+            if (match != key_bytes)
+                continue;
+            const size_t bytes = p - start - key_bytes - 1;
+            if (found.data || !bytes)
+                return false;
+            found = {tag + start + key_bytes + 1, bytes};
         }
     }
+    value = found;
+    return true;
+}
+
+bool BootInfo::root_source(char* output, size_t capacity) const {
+    if (!capacity || !output)
+        return false;
+    *output = 0;
+    ByteView locator;
+    if (!argument("root", locator) || locator.size >= capacity)
+        return false;
+    if (locator.size)
+        __builtin_memcpy(output, locator.data, locator.size);
+    output[locator.size] = 0;
     return true;
 }
 

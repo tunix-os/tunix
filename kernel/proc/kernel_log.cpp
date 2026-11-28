@@ -5,6 +5,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/debug.hpp>
 #include <new>
 #if TUNIX_HARDWARE_SURVEY
@@ -16,11 +17,13 @@ extern BootLog transcript;
 
 namespace kernel::logging {
 namespace {
-constexpr unsigned ring_capacity = 128;
-constinit Ring<ring_capacity> early_ring;
-constinit OwnedArray<Ring<ring_capacity>> cpu_rings;
+constexpr unsigned default_records = 128;
+tunix_log_record early_records[default_records];
+constinit Ring early_ring{early_records, default_records};
+constinit OwnedArray<Ring> cpu_rings;
+constinit OwnedArray<tunix_log_record> cpu_records;
 unsigned ring_count = 1;
-Ring<ring_capacity>& ring(unsigned index) { return index ? cpu_rings[index - 1] : early_ring; }
+Ring& ring(unsigned index) { return index ? cpu_rings[index - 1] : early_ring; }
 constinit OwnedArray<End> worker_ends;
 constinit ipc::PollSource events;
 constinit thread::WaitQueue changed, observers;
@@ -295,10 +298,29 @@ bool initialize() {
     const auto cpus = smp::online_count();
     if (!cpu_rings.allocate(cpus) || !worker_ends.allocate(size_t(cpus) + 1))
         return false;
+
+    memory::ByteView setting;
+    uint64_t requested = 0;
+    if (!memory::boot_information().argument("log_buf_len", setting) ||
+        (setting.data && !parse_buffer_size(setting.data, setting.size, requested))) {
+        KLOG(warning, "log", "ignoring malformed log_buf_len");
+    }
+    const size_t requested_per_cpu = requested / cpus / sizeof(tunix_log_record);
+    size_t records = requested_per_cpu > default_records ? requested_per_cpu : default_records;
+    if (!cpu_records.allocate(size_t(cpus) * records)) {
+        if (records == default_records || !cpu_records.allocate(size_t(cpus) * default_records))
+            return false;
+        KLOG(warning, "log", "requested ring storage unavailable; using defaults");
+        records = default_records;
+    }
+    for (unsigned cpu = 0; cpu < cpus; ++cpu)
+        cpu_rings[cpu].bind(cpu_records.data + size_t(cpu) * records, records);
     ring_count = cpus + 1;
     if (!thread::create(worker, nullptr))
         return false;
     __atomic_store_n(&initialized, true, __ATOMIC_RELEASE);
+    KLOG(info, "log", "runtime rings=%u records-per-cpu=%u storage-bytes=%u", uint64_t(cpus),
+         uint64_t(records), uint64_t(cpu_records.size * sizeof(tunix_log_record)));
     return true;
 }
 

@@ -22,12 +22,22 @@ bool bounded(char* out, unsigned capacity, const char* text, ...) {
 }
 
 int main() {
+    uint64_t bytes = UINT64_MAX;
+    auto budget = [&](const char* value) {
+        return parse_buffer_size(reinterpret_cast<const uint8_t*>(value), strlen(value), bytes);
+    };
+    assert(budget("0") && !bytes);
+    assert(budget("1025") && bytes == 2048);
+    assert(budget("3m") && bytes == 4 * 1024 * 1024);
+    assert(budget("4G") && bytes == uint64_t(2) * 1024 * 1024 * 1024);
+    assert(!budget("7KB") && !budget("M") && !budget("18446744073709551616"));
     char text[64]{};
     assert(bounded(text, sizeof(text), "%s %u %x %c %%", "test", uint64_t(12), uint64_t(255), 'a'));
     assert(!strcmp(text, "test 12 0xff a %"));
     memset(text, 0, sizeof(text));
     assert(!bounded(text, 4, "%s", "long string") && !memcmp(text, "long", 4));
-    Ring<4> ring;
+    tunix_log_record storage[4]{};
+    Ring ring{storage, 4};
     tunix_log_record message{};
     for (unsigned i = 0; i < 6; ++i) {
         message.cpu = i;
@@ -48,7 +58,8 @@ int main() {
     cursor = next;
     assert(ring.read(cursor, limit, out, next) == Read::empty && !ring.ready(cursor, limit));
 
-    static Ring<32> concurrent;
+    static tunix_log_record concurrent_storage[31];
+    static Ring concurrent{concurrent_storage, 31};
     std::atomic<unsigned> finished{};
     constexpr unsigned writers = 4, rounds = 10000;
     std::thread threads[writers];

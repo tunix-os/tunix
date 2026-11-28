@@ -35,8 +35,14 @@ terminal control instructions. There is no destructive clear/write-log API.
 ## Bounds and operation
 
 `include/tunix/kernel_log.h` defines the fixed record and `tunix_log_open`.
-Each online CPU has 128 slots, plus a 128-slot early ring. A record
-holds up to 32 component bytes and 384 message bytes. Readers get one complete record per read; short buffers fail
+The early ring has 128 slots. Each online CPU gets 128 runtime slots by default.
+Use the GRUB parameter `log_buf_len` or build with
+`make disk-uefi KERNEL_LOG_BUF_LEN=4M` to grow runtime retention. Like Linux,
+requests round up to a power of two and clamp at 2 GiB. Tunix splits the
+budget evenly into whole per-CPU record slots and retains its baseline capacity
+when the requested allocation fails. [Linux printk buffer sizing](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c)
+
+A record holds up to 32 component bytes and 384 message bytes. Readers get one complete record per read; short buffers fail
 with EMSGSIZE, and nonblocking empty follow reads fail with EAGAIN. A snapshot's
 ends are captured independently, not as one global atomic instant. Duplicated
 or inherited descriptors share consumption; new opens have independent cursors.

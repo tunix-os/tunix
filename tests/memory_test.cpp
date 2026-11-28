@@ -316,7 +316,8 @@ void reserved_dma_tests() {
 
 void parser_tests() {
     BootInfo info;
-    for (const char* command : {"quiet root=tunix:disk1p2 log", "root=", "root=a root=b"}) {
+    for (const char* command : {"quiet root=tunix:disk1p2 log_buf_len=4M",
+                                "root=", "root=a root=b", "log_buf_len=1M log_buf_len=4M"}) {
         Fixture image;
         image.map({{0x100000, 0x10000, 1}});
         const auto start = image.bytes.size();
@@ -331,8 +332,16 @@ void parser_tests() {
         if (command[0] == 'q') {
             assert(info.root_source(source, sizeof(source)) && !strcmp(source, "tunix:disk1p2"));
             assert(!info.root_source(source, 4));
-        } else {
+            ByteView value;
+            assert(info.argument("log_buf_len", value) && value.size == 2 &&
+                   !memcmp(value.data, "4M", 2));
+            assert(info.argument("log_buf", value) && !value.data && !value.size);
+        } else if (command[0] == 'r') {
             assert(!info.root_source(source, sizeof(source)));
+        } else {
+            ByteView value;
+            assert(!info.argument("log_buf_len", value));
+            assert(info.root_source(source, sizeof(source)) && !source[0]);
         }
     }
     Fixture valid;

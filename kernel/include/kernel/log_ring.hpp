@@ -15,9 +15,16 @@ enum class Read { record, empty, busy };
 // Writers only try the lock, including on the shared early ring. Readers hold
 // it for one copied record and never pin a slot across user access. Normal
 // callers mask IRQs so a writer cannot interrupt its own critical section.
-template <size_t Capacity> class Ring {
+class Ring {
 public:
-    static_assert(Capacity > 0);
+    constexpr Ring() = default;
+    constexpr Ring(tunix_log_record* records, size_t count) : records_(records), count_(count) {}
+
+    /// Bind permanent storage before publishing the ring to writers/readers.
+    void bind(tunix_log_record* records, size_t count) {
+        records_ = records;
+        count_ = count;
+    }
 
     bool append(tunix_log_record record) {
         if (__atomic_exchange_n(&locked_, true, __ATOMIC_ACQUIRE)) {
@@ -30,7 +37,7 @@ public:
             return false;
         }
         record.sequence = ++sequence_;
-        records_[(sequence_ - 1) % Capacity] = record;
+        records_[index(sequence_ - 1)] = record;
         __atomic_store_n(&published_, sequence_, __ATOMIC_RELEASE);
         unlock();
         return true;
@@ -51,7 +58,7 @@ public:
         if (__atomic_exchange_n(&locked_, true, __ATOMIC_ACQUIRE))
             return Read::busy;
         const auto last = minimum(sequence_, limit.sequence);
-        const auto first = sequence_ >= Capacity ? sequence_ - Capacity + 1 : 1;
+        const auto first = sequence_ >= count_ ? sequence_ - count_ + 1 : 1;
         const auto dropped = minimum(__atomic_load_n(&dropped_, __ATOMIC_ACQUIRE), limit.dropped);
         const auto skipped = cursor.sequence < first && cursor.sequence <= last
                                  ? minimum(first, last + 1) - cursor.sequence
@@ -71,7 +78,7 @@ public:
             return Read::record;
         }
         if (cursor.sequence <= last) {
-            out = records_[(cursor.sequence - 1) % Capacity];
+            out = records_[index(cursor.sequence - 1)];
             ++next.sequence;
             unlock();
             return Read::record;
@@ -81,6 +88,11 @@ public:
     }
 
 private:
+    size_t index(uint64_t sequence) const {
+        const auto mask = count_ - 1;
+        return count_ & mask ? sequence % count_ : sequence & mask;
+    }
+
     static uint64_t minimum(uint64_t a, uint64_t b) {
         return a < b ? a : b;
     }
@@ -99,8 +111,44 @@ private:
         }
     }
 
-    tunix_log_record records_[Capacity]{};
+    tunix_log_record* records_ = nullptr;
+    size_t count_ = 0;
     uint64_t sequence_ = 0, published_ = 0, dropped_ = 0;
     bool locked_ = false;
 };
+/** Linux-style byte requests with K/M/G units. The maximum request follows
+ * printk's 2 GiB log-buffer limit; overflow and malformed units refuse. */
+inline bool parse_buffer_size(const uint8_t* text, size_t length, uint64_t& bytes) {
+    if (!length || !text)
+        return false;
+    size_t at = 0;
+    uint64_t value = 0;
+    while (at < length && text[at] >= '0' && text[at] <= '9') {
+        const unsigned digit = text[at++] - '0';
+        if (value > (UINT64_MAX - digit) / 10)
+            return false;
+        value = value * 10 + digit;
+    }
+    if (!at || length - at > 1)
+        return false;
+    unsigned shift = 0;
+    if (at < length) {
+        switch (text[at] | 32) {
+        case 'k': shift = 10; break;
+        case 'm': shift = 20; break;
+        case 'g': shift = 30; break;
+        default: return false;
+        }
+    }
+    constexpr uint64_t maximum = uint64_t(1) << 31;
+    bytes = value > (maximum >> shift) ? maximum : value << shift;
+    if (bytes) {
+        uint64_t rounded = 1;
+        while (rounded < bytes)
+            rounded <<= 1;
+        bytes = rounded;
+    }
+    return true;
+}
+
 }
