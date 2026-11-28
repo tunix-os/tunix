@@ -1,5 +1,6 @@
 #include <tunix.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/auxv.h>
 #include <dlfcn.h>
 #include <tunix/service.h>
@@ -400,10 +401,18 @@ struct ThreadData {
         void* argument;
         unsigned slot;
         uint64_t identity;
+        Destructor* next;
     };
 
-    Destructor destructors[128]{};
-    unsigned count = 0;
+    Destructor* destructors{};
+
+    Destructor pop_destructor() {
+        auto* record = destructors;
+        const auto call = *record;
+        destructors = record->next;
+        free(record);
+        return call;
+    }
 };
 
 constexpr size_t thread_bytes = (sizeof(ThreadData) + 4095) & ~size_t(4095);
@@ -787,12 +796,17 @@ extern "C" int __cxa_thread_atexit_impl(void (*function)(void*), void* argument,
             break;
         }
     auto* state = slot >= 0 ? data(c) : nullptr;
-    if (!state || state->count == 128 || !registry.pin_tls(slot)) {
+    auto* record = state ? static_cast<ThreadData::Destructor*>(
+                               malloc(sizeof(ThreadData::Destructor)))
+                         : nullptr;
+    if (!record || !registry.pin_tls(slot)) {
+        free(record);
         unlock();
         return -1;
     }
-    state->destructors[state->count++] = {function, argument, unsigned(slot),
-                                          registry.module(slot).identity};
+    *record = {function, argument, unsigned(slot), registry.module(slot).identity,
+               state->destructors};
+    state->destructors = record;
     unlock();
     return 0;
 }
@@ -802,8 +816,8 @@ extern "C" void __tunix_loader_thread_exit(Control* c) {
     if (!state)
         return;
     // Pop before calling: destructors may register more thread-local objects.
-    while (state->count) {
-        const auto call = state->destructors[--state->count];
+    while (state->destructors) {
+        const auto call = state->pop_destructor();
         call.function(call.argument);
         lock();
         if (!registry.unpin_tls(call.slot, call.identity))
@@ -819,8 +833,8 @@ extern "C" void __tunix_loader_thread_discard(Control* c) {
         return;
     // Normal retirement has no callbacks left. Fork's child owns the loader
     // gate and discards vanished siblings without invoking their callbacks.
-    for (unsigned n = 0; n < state->count; ++n) {
-        const auto& call = state->destructors[n];
+    while (state->destructors) {
+        const auto call = state->pop_destructor();
         if (!registry.unpin_tls(call.slot, call.identity))
             _exit(127);
     }

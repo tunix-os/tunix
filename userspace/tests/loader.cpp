@@ -11,6 +11,7 @@ unsigned events[4];
 bool recursive;
 int exit_report = -1;
 unsigned slow_constructor, constructor_entered, constructor_release;
+constexpr unsigned thread_destructors = 192;
 
 void check(bool okay, const char* why) {
     if (okay)
@@ -34,7 +35,9 @@ void* work(void* pointer) {
     auto& state = *static_cast<Worker*>(pointer);
     while (!__atomic_load_n(&state.start, __ATOMIC_ACQUIRE))
         sched_yield();
-    check(state.touch() == 12 && !state.registration(), "existing thread dynamic TLS");
+    check(state.touch() == 12, "existing thread dynamic TLS");
+    for (unsigned i = 0; i < thread_destructors; ++i)
+        check(!state.registration(), "demand-allocated TLS destructor");
     __atomic_store_n(&state.ready, 1u, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&state.finish, __ATOMIC_ACQUIRE))
         sched_yield();
@@ -151,7 +154,8 @@ extern "C" void loader_tests() {
           "stale handle");
     __atomic_store_n(&state.finish, 1u, __ATOMIC_RELEASE);
     check(!pthread_join(worker, nullptr), "join destructor worker");
-    check(events[2] == 1 && events[3] == 1, "deferred finalizer and TLS destructor");
+    check(events[2] == 1 && events[3] == thread_destructors,
+          "deferred finalizer and all TLS destructors");
     auto probe = fork();
     check(probe >= 0, "unmapped code probe");
     if (!probe) {

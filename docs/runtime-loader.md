@@ -220,7 +220,8 @@ Before final `dlclose`, the application must quiesce all calls into the library,
 remove callbacks and stop using its exported code/data/TLS pointers. The loader
 cannot discover arbitrary application pointers or active instruction streams.
 Handles, dependencies, relocation providers and registered TLS destructors retain
-objects. Final close finds the unreachable group, runs finalizers in reverse
+objects. Each thread allocates destructor records as they are registered and
+releases them in reverse order. Final close finds the unreachable group, runs finalizers in reverse
 initialization order, then unmaps the entire group. Keeping every group member
 mapped through all finalizers also handles relocation-provider cycles. Stale
 handles fail even after a slot is reused. `dlclose` never unmaps startup modules;
